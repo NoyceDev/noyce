@@ -43,6 +43,8 @@ import { ChatActions } from '../ui/ChatActions';
 import { hostSwitchRows } from '../data/host-selection';
 import { projectHere } from '../data/new-chat-place';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
+import { WORKER_ALERT_EVENT } from './WorkersPane';
+import type { WorkerAlert } from '../ui/workers';
 import { useDismissMenus } from '../ui/dismiss';
 import { OPEN_SETUP_EVENT, SetupChecklist, SetupWizard, focusWhenShown, useSetup } from '../ui/Onboarding';
 import { demoBackend, desktopBackend } from '../data/onboarding';
@@ -628,6 +630,15 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     return () => window.removeEventListener('hashchange', apply);
   }, [embedded]);
   const [toast, setToast] = useState('');
+  const [workerAlert, setWorkerAlert] = useState<WorkerAlert | null>(null);
+  useEffect(() => {
+    const onAlert = (event: Event) => {
+      const detail = (event as CustomEvent<WorkerAlert>).detail;
+      if (detail?.sessionId) setWorkerAlert(detail);
+    };
+    window.addEventListener(WORKER_ALERT_EVENT, onAlert);
+    return () => window.removeEventListener(WORKER_ALERT_EVENT, onAlert);
+  }, []);
   // Project archive and restore run once per project: a second press while one runs does nothing.
   const projectBusy = useBusy();
   // Any navigation closes the phone sidebar and overview sheets.
@@ -737,6 +748,9 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
   // the real chat replaces it as soon as the agent writes its first lines.
   const [launchedAt, setLaunchedAt] = useState(0);
   const [initialLaunch, setInitialLaunch] = useState<InitialLaunch | null>(null);
+  const consumeInitialLaunch = useCallback((launch: InitialLaunch) => {
+    setInitialLaunch((cur) => (cur && cur.chatId === launch.chatId && cur.sentAt === launch.sentAt ? null : cur));
+  }, []);
   useEffect(() => {
     if (!launchedAt) return;
     const timer = window.setInterval(() => { if (Date.now() - launchedAt > 60000) window.clearInterval(timer); else refresh(); }, 2000);
@@ -1052,6 +1066,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId && !chatMatches(current, nextId)) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
           initialLaunch={initialLaunch && chatMatches(current, initialLaunch.chatId) ? initialLaunch : null}
+          onInitialLaunchConsumed={consumeInitialLaunch}
           openDiffRequest={diffRequest && chatMatches(current, diffRequest.chatId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
           <main className="panel empty" style={{ flex: 1 }}>{chats === null || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : deletedOpen ? (
@@ -1155,6 +1170,33 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
             go('home');
             if (picked) focusWhenShown('composer-input');
           }} />
+      )}
+      {workerAlert && (
+        <div className="toast toast-corner" role="alert" aria-label={`Worker ${workerAlert.label} needs attention`}>
+          <button
+            type="button"
+            className="toast-corner-body"
+            onClick={() => {
+              const target = workerAlert.sessionId;
+              setWorkerAlert(null);
+              go('chat', target);
+            }}
+          >
+            <span className="dot waiting" aria-hidden="true" />
+            <span className="toast-corner-text">
+              <strong>{workerAlert.label}</strong>
+              <span className="toast-corner-reason">{workerAlert.reason}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn toast-corner-close"
+            aria-label="Dismiss worker alert"
+            onClick={() => setWorkerAlert(null)}
+          >
+            <Icon name="close" size={14} />
+          </button>
+        </div>
       )}
       {toast &&<div className="toast" role="status" onAnimationEnd={() => setToast('')}>{toast}</div>}
       <LinkMenu />

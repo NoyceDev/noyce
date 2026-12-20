@@ -1124,6 +1124,14 @@ pub(crate) fn build_chat(
             ));
         }
     }
+    // Orchestration plans this chat leads: one collapsed node per plan by default.
+    for plan in ctx.plans.iter().filter(|plan| {
+        plan.lead_id
+            .as_deref()
+            .is_some_and(|lead| ids.contains(lead))
+    }) {
+        add_lead_plan(graph, plan, &chat_id, options);
+    }
     for bot in &ctx.bots {
         if bot.session_id.as_ref().is_some_and(|sid| ids.contains(sid))
             && let Some(url) = bot.pr_url.as_deref().filter(|url| url.starts_with("http"))
@@ -1608,6 +1616,117 @@ fn worker_node(
     node
 }
 
+fn plan_status(state: crate::orchestration::PlanState) -> Status {
+    use crate::orchestration::PlanState;
+    match state {
+        PlanState::PausedQuota => Status::NeedsYou,
+        PlanState::PartialFailed => Status::Error,
+        PlanState::Running => Status::Working,
+        PlanState::Draft | PlanState::Cancelled | PlanState::Completed => Status::Done,
+    }
+}
+
+fn plan_state_label(state: crate::orchestration::PlanState) -> &'static str {
+    use crate::orchestration::PlanState;
+    match state {
+        PlanState::Draft => "draft",
+        PlanState::Running => "running",
+        PlanState::PausedQuota => "paused at limit",
+        PlanState::Cancelled => "cancelled",
+        PlanState::Completed => "completed",
+        PlanState::PartialFailed => "partial failed",
+    }
+}
+
+fn plan_worker_node(
+    plan: &crate::orchestration::OrchestrationPlan,
+    step: &crate::orchestration::WorkerNode,
+    parent: &str,
+    rank: u8,
+) -> Node {
+    use crate::orchestration::WorkerStatus;
+    let status = match step.status {
+        WorkerStatus::Running => Status::Working,
+        WorkerStatus::Failed => Status::Error,
+        _ => Status::Done,
+    };
+    let mut node = worker_node(
+        format!("plan-step:{}:{}", plan.id, step.id),
+        redact_chat_content(&step.label),
+        &step.prompt,
+        status,
+        step.session_id.as_deref(),
+        parent,
+    );
+    node.rank = rank;
+    node.agent = Some(step.agent.clone());
+    node.output = step
+        .error
+        .as_deref()
+        .or(step.output_summary.as_deref())
+        .and_then(|text| clean(text, OUTPUT_CHARS));
+    if step.status == WorkerStatus::Pending {
+        node.subtitle = format!("Waiting to start · {}", node.subtitle);
+    }
+    node
+}
+
+/// Adds one orchestration plan under the chat that leads it: collapsed to a single node by
+/// default, with its workers added as children only when expanded.
+fn add_lead_plan(
+    graph: &mut Graph,
+    plan: &crate::orchestration::OrchestrationPlan,
+    chat_id: &str,
+    options: &Options,
+) {
+    use crate::orchestration::{PlanState, WorkerStatus};
+    let total = plan.workers.len();
+    let done = plan
+        .workers
+        .iter()
+        .filter(|step| step.status == WorkerStatus::Completed)
+        .count();
+    let plan_id = format!("plan:{}", plan.id);
+    let expand_key = format!("plan:{}", plan.id);
+    let shown = options
+        .expand
+        .get(&expand_key)
+        .copied()
+        .unwrap_or(0)
+        .min(total);
+    let hidden = total.saturating_sub(shown);
+    let mut node = Node::new(
+        plan_id.clone(),
+        NodeKind::Task,
+        2,
+        format!("Plan: {}", one_line(&redact_chat_content(&plan.title), 60)),
+        plan_status(plan.state),
+    );
+    node.parent = Some(chat_id.to_owned());
+    node.subtitle = format!("{done} of {total} done · {}", plan_state_label(plan.state));
+    if plan.state == PlanState::PausedQuota {
+        node.note = Some("Paused at a usage limit. Open Workers to resume it.".to_owned());
+    }
+    if hidden > 0 {
+        node.expand = Some(Expand {
+            key: expand_key,
+            hidden,
+            shown,
+        });
+    }
+    if !graph.add(node) {
+        return;
+    }
+    graph.edge(chat_id, &plan_id, EdgeKind::Spawned);
+    for step in plan.workers.iter().take(shown) {
+        let worker = plan_worker_node(plan, step, &plan_id, 3);
+        let worker_id = worker.id.clone();
+        if graph.add(worker) {
+            graph.edge(&plan_id, &worker_id, EdgeKind::Spawned);
+        }
+    }
+}
+
 fn add_worker(graph: &mut Graph, worker: &crate::workers::Worker, parent: &str) {
     use crate::workers::WorkerState;
     let status = match worker.state {
@@ -1749,12 +1868,7 @@ pub(crate) fn build_all(
                 NodeKind::Task,
                 0,
                 format!("Plan: {}", one_line(&redact_chat_content(&plan.title), 60)),
-                match plan.state {
-                    PlanState::PausedQuota => Status::NeedsYou,
-                    PlanState::PartialFailed => Status::Error,
-                    PlanState::Running => Status::Working,
-                    _ => Status::Done,
-                },
+                plan_status(plan.state),
             );
             node.subtitle = format!(
                 "{} of {} steps done",
@@ -1780,29 +1894,7 @@ pub(crate) fn build_all(
                     plan_parent.insert(chat_root, Parent { id: id.clone() });
                     continue;
                 }
-                let status = match step.status {
-                    WorkerStatus::Running => Status::Working,
-                    WorkerStatus::Failed => Status::Error,
-                    _ => Status::Done,
-                };
-                let mut node = worker_node(
-                    format!("plan-step:{}:{}", plan.id, step.id),
-                    redact_chat_content(&step.label),
-                    &step.prompt,
-                    status,
-                    step.session_id.as_deref(),
-                    &id,
-                );
-                node.rank = 1;
-                node.agent = Some(step.agent.clone());
-                node.output = step
-                    .error
-                    .as_deref()
-                    .or(step.output_summary.as_deref())
-                    .and_then(|text| clean(text, OUTPUT_CHARS));
-                if step.status == WorkerStatus::Pending {
-                    node.subtitle = format!("Waiting to start · {}", node.subtitle);
-                }
+                let node = plan_worker_node(plan, step, &id, 1);
                 let node_id = node.id.clone();
                 if graph.add(node) {
                     graph.edge(&id, &node_id, EdgeKind::Spawned);

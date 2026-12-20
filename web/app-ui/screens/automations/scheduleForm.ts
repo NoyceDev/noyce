@@ -1,3 +1,5 @@
+import { REMOTE_AGENTS } from '../../data/remote-agents.js';
+
 // Scheduled task form and run list logic, kept free of React so it can be unit tested.
 
 export type When = 'every' | 'daily' | 'weekdays' | 'pr_opened' | 'pr_check_failed' | 'pr_review_requested';
@@ -6,7 +8,9 @@ export type Access = 'project' | 'edits' | 'commands';
 /** A project's trust setting: Ask, Trust edits or Trust fully. */
 export type Trust = 'ask' | 'edits' | 'full';
 export type Missed = 'run_once' | 'skip';
-export type AgentId = 'claude-code' | 'codex' | 'antigravity';
+export type AgentId = string;
+export type CliProfile = { id: string; name: string };
+export type TerminalCli = { id: string; name?: string; label?: string; binary: string; installed: boolean };
 
 /** A saved task as the desktop sends it (`automation_jobs_list`). */
 export type Job = {
@@ -44,6 +48,7 @@ export type Run = {
   agent: string;
   model?: string | null;
   prompt: string;
+  machine_id?: string | null;
   session_id: string;
   status: string;
   created_at: string;
@@ -75,7 +80,66 @@ export type FormState = {
   machine: string;
 };
 
-export const AGENT_NAMES: Record<AgentId, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+export const AGENT_NAMES: Record<string, string> = Object.fromEntries(REMOTE_AGENTS.map((a) => [a.agent, a.name]));
+const CORE_AGENTS: [string, string][] = REMOTE_AGENTS.filter((a) => !usesAgentDefaults(a.agent)).map((a) => [a.agent, a.name]);
+
+/** Whether Noyce has no scoped permission options for `agent` and leaves permissions to the agent's own defaults. */
+export function usesAgentDefaults(agent: string): boolean {
+  return !['claude-code', 'claude', 'codex', 'antigravity', 'agy'].includes(agent);
+}
+
+/** Whether Noyce can reopen a run's chat and ask it to continue once a usage limit resets. */
+export function canResumeOnLimit(agent: string): boolean {
+  return ['claude-code', 'claude', 'codex'].includes(agent);
+}
+
+/** Display name for any automation agent id (built-in, OpenCode, terminal agent, plugin preset, or saved CLI profile). */
+export function agentLabel(agent: string, profiles: CliProfile[] = []): string {
+  if (agent in AGENT_NAMES) return AGENT_NAMES[agent];
+  if (agent.startsWith('cli:')) {
+    const id = agent.slice(4);
+    return profiles.find((p) => p.id === id)?.name || id;
+  }
+  if (agent.startsWith('generic-cli:plugin:')) {
+    return agent.replace(/^generic-cli:plugin:/, '').split(':').pop() || agent;
+  }
+  return agent.replace(/^generic-cli:/, '');
+}
+
+/** The agent options offered by the scheduled task form for a target. */
+export function automationAgentOptions({
+  machineAgents,
+  installedClis = [],
+  cliProfiles = [],
+  currentAgent = '',
+}: {
+  machineAgents?: string[] | null;
+  installedClis?: TerminalCli[];
+  cliProfiles?: CliProfile[];
+  currentAgent?: string;
+}): [string, string][] {
+  const options: [string, string][] = [];
+  const push = (id: string, label: string) => {
+    if (id && !options.some(([existing]) => existing === id)) options.push([id, label]);
+  };
+  if (machineAgents) {
+    for (const id of machineAgents) push(id, agentLabel(id, cliProfiles));
+  } else {
+    for (const [id, label] of CORE_AGENTS) push(id, label);
+    for (const cli of installedClis) {
+      if (!cli.installed) continue;
+      const id = cli.id === 'opencode' ? 'opencode' : `generic-cli:${cli.binary}`;
+      push(id, cli.name || cli.label || agentLabel(id, cliProfiles));
+    }
+  }
+  for (const profile of cliProfiles) {
+    if (profile.id) push(`cli:${profile.id}`, `${profile.name || profile.id} (CLI profile)`);
+  }
+  if (currentAgent && !options.some(([id]) => id === currentAgent)) {
+    push(currentAgent, agentLabel(currentAgent, cliProfiles));
+  }
+  return options;
+}
 
 /** Time limits offered in the form, in minutes. */
 export const TIMEOUTS: [string, string][] = [['15', '15 minutes'], ['30', '30 minutes'], ['60', '1 hour'], ['120', '2 hours'], ['240', '4 hours'], ['480', '8 hours'], ['720', '12 hours']];
@@ -99,7 +163,7 @@ export function formFromJob(job: Job): FormState {
   return {
     ...base,
     name: job.name,
-    agent: (['claude-code', 'codex', 'antigravity'].includes(job.agent) ? job.agent : 'codex') as AgentId,
+    agent: job.agent?.trim() || 'codex',
     model: job.model?.trim() || '',
     repo: job.repo,
     prompt: job.prompt,
@@ -291,7 +355,10 @@ const TRUST_NAMES: Record<Trust, string> = { ask: 'Ask', edits: 'Trust edits', f
  * The line under "What it may do without asking": the project's trust setting and what it means
  * for a run nobody is watching. `trust` is null when it is not known yet.
  */
-export function trustLine(trust: Trust | null): { text: string; warn: boolean } {
+export function trustLine(trust: Trust | null, agent = ''): { text: string; warn: boolean } {
+  if (agent && usesAgentDefaults(agent)) {
+    return { text: 'Uses this agent’s own permission defaults. Noyce has no scoped permission options for it and never passes a bypass flag.', warn: false };
+  }
   if (trust === null) return { text: 'Runs with this project’s trust. If the project is set to Ask, a run stops at the first permission question and waits for you.', warn: false };
   if (trust === 'ask') return { text: 'Runs with this project’s trust: Ask. A run will stop at the first permission question and wait for you. Choose Trust edits so it can finish on its own.', warn: true };
   return { text: `Runs with this project’s trust: ${TRUST_NAMES[trust]}.`, warn: false };

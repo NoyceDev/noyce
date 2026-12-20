@@ -1,3 +1,4 @@
+import { ResumeOnReset } from '../ui/ResumeOnReset';
 import { planWorkspaceShells, workspaceShellFailure } from './workspace-shell';
 import { MetaState } from '../ui/MetaState';
 import { Lightbox, type LightboxImage } from '../ui/Lightbox';
@@ -9,8 +10,7 @@ import { addPaneChoices, chatPaneChoices } from './addPaneChoices';
 import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from './paneSwap';
 import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { chatMatches, conversationKey } from '../data/snapshot-chats';
-import { highlightLines, isCode } from '../ui/highlight';
-import MarkdownIt from 'markdown-it';
+import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { limitsForOrigin, originOfWorkspace } from '../data/limits-origin';
@@ -26,7 +26,7 @@ import { ExportChatMenu } from '../ui/ExportChat';
 import { revealActiveTab } from '../ui/tabStrip';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { useDataChanged, wasDeleted } from '../data/changes';
-import { CHAT_TAIL, mergeTail, pendingArrived, UNSEEN_AFTER_MS, type PendingMark } from '../data/chat-tail';
+import { CHAT_TAIL, mergeTail, pendingArrived, unseenStatus, type PendingMark } from '../data/chat-tail';
 import { hasMessagesFor } from '../data/message-news';
 import { useBusy } from '../ui/busy';
 import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
@@ -54,7 +54,7 @@ import { ANNOTATE_TOGGLE, notesLabel } from '../ui/annotate';
 import { allowedBrowserUrl, hideBrowserView, showBrowserView, type BrowserView } from '../ui/browser-tabs.mjs';
 import { PreviewPorts } from '../ui/PreviewPorts';
 import { DiffView, type NewChatOffer } from '../ui/DiffView';
-import { seedInitialLaunch, type InitialLaunch } from './new-chat-seed';
+import { isInitialLaunchSeeded, markInitialLaunchSeeded, seedInitialLaunch, type InitialLaunch } from './new-chat-seed';
 import { PluginPane, PluginPrompts } from '../ui/PluginPane';
 import { usePluginContributions } from '../data/plugins';
 import { reviewTargets } from '../ui/diff-review';
@@ -86,53 +86,7 @@ import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { sendNowReceipt } from '../ui/queue';
 import { buildChatGallery, cacheBounded, collectChatImageSlots, type ImageGallery } from '../data/image-gallery';
-import { Attachments, followLink, hasNoFolder, onlyWebLinks, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
-
-// html: false escapes any HTML in agent output, so rendering it is safe.
-// Code blocks in replies get the same colors as files.
-const md = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight: (code, lang) => (code.length <= 400_000 && isCode(lang, '') ? highlightLines(code, lang).join('\n') : '') });
-onlyWebLinks(md);
-// Agents (Antigravity) link files as file:///C:/...; markdown-it refuses that scheme and left the
-// Markdown as text. Chat replies accept it; a click asks the computer for the file, never navigates.
-const linkCheck = md as unknown as { validateLink: (url: string) => boolean };
-const validateLink = linkCheck.validateLink.bind(md);
-linkCheck.validateLink = (url: string) => validateLink(url) || /^file:\/\//i.test(url.trim());
-const renderInlineCode = md.renderer.rules.code_inline;
-md.renderer.rules.code_inline = (tokens, index, options, env, renderer) => {
-  const code = renderInlineCode(tokens, index, options, env, renderer);
-  const path = tokens[index].content;
-  const linkBoundary = tokens.slice(0, index).findLast((token) => token.type === 'link_open' || token.type === 'link_close');
-  if (linkBoundary?.type === 'link_open') return code;
-  // Inline code that is exactly one web address opens like any other web link.
-  if (/^https?:\/\/[^\s`<>"]+$/i.test(path)) return `<a class="inline-url" href="${md.utils.escapeHtml(path)}">${code}</a>`;
-  if (!/^[\w.@+=-]+(?:[/\\][\w.@+= -]+)*\.[a-z\d]{1,12}(?::\d+(?::\d+)?)?$/i.test(path)) return code;
-  return `<a class="inline-file" data-inline-file href="${md.utils.escapeHtml(path.replace(/\\/g, '/'))}">${code}</a>`;
-};
-for (const rule of ['fence', 'code_block'] as const) {
-  const render = md.renderer.rules[rule];
-  md.renderer.rules[rule] = (tokens, index, options, env, renderer) =>
-    '<div class="reply-snippet"><div class="snippet-bar"><button type="button" class="btn snippet-copy" aria-label="Copy snippet">Copy</button></div>' +
-    render(tokens, index, options, env, renderer).replace(/^<pre(?=[ >])/, '<pre tabindex="0"') + '</div>';
-}
-
-function ReplyMarkdown({ text, thought = false }: { text: string; thought?: boolean }) {
-  const html = useMemo(() => ({ __html: md.render(text) }), [text]);
-  return <div className={thought ? 'thought md' : 'md'} dangerouslySetInnerHTML={html} onClick={(event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLButtonElement) || !target.classList.contains('snippet-copy')) return;
-    const code = target.closest('.reply-snippet')?.querySelector('pre > code');
-    if (!code) return;
-    void copyText(code.textContent ?? '').then((ok) => {
-      const label = ok ? 'Copied' : 'Could not copy';
-      target.textContent = label;
-      target.setAttribute('aria-label', label);
-      window.setTimeout(() => {
-        target.textContent = 'Copy';
-        target.setAttribute('aria-label', 'Copy snippet');
-      }, 1600);
-    });
-  }} />;
-}
+import { Attachments, followLink, hasNoFolder, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 type Step = { id?: string; tool: string; text: string };
 type Block =
@@ -488,13 +442,14 @@ type ConversationOptions = {
   focusEventId?: string | null;
   onFocused?: () => void;
   initialLaunch?: InitialLaunch | null;
+  onInitialLaunchConsumed?: (launch: InitialLaunch) => void;
 };
 
 /**
  * One chat's conversation: its messages (paged and polled), what you just sent, approvals, setup
  * blockers and limit notices. The main chat and every chat pane each hold their own.
  */
-function useConversation({ source, chat, limits, onChanged, onSwitchedSession, focusEventId = null, onFocused, initialLaunch = null }: ConversationOptions) {
+function useConversation({ source, chat, limits, onChanged, onSwitchedSession, focusEventId = null, onFocused, initialLaunch = null, onInitialLaunchConsumed }: ConversationOptions) {
   const [latest, setLatest] = useState<Message[] | null>(null);
   const heldLatest = useRef<Message[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -505,8 +460,14 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const pagedOlder = useRef(false);
   const keepFrom = useRef<number | null>(null);
 
+  const initialSeed = useRef<ReturnType<typeof seedInitialLaunch> | null>(null);
+  if (!initialSeed.current) {
+    initialSeed.current = seedInitialLaunch(chat, initialLaunch, {
+      alreadySeeded: isInitialLaunchSeeded(initialLaunch),
+    });
+  }
   // What you just sent shows at once, until the agent's own history has it.
-  const [pending, setPending] = useState<Message[]>(() => seedInitialLaunch(chat, initialLaunch).pending);
+  const [pending, setPending] = useState<Message[]>(() => initialSeed.current!.pending);
   const pendingNow = useRef<Message[]>([]);
   pendingNow.current = pending;
   // What each pending message knew when sent, to match it however the agent stores your words.
@@ -515,7 +476,10 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     try { sessionStorage.removeItem(`noyce-pending:${chat.id}`); } catch { /* unavailable storage */ }
   }, [chat.id]);
   // When you last sent: the chat shows the agent working until its first sign of a reply.
-  const [sentAt, setSentAt] = useState<number | null>(() => seedInitialLaunch(chat, initialLaunch).sentAt);
+  const [sentAt, setSentAt] = useState<number | null>(() => initialSeed.current!.sentAt);
+  useEffect(() => {
+    if (initialLaunch && initialSeed.current?.pending.length) markInitialLaunchSeeded(initialLaunch);
+  }, [initialLaunch]);
   // A send waits for its reply (sentAt clears on the reply, or after two minutes); the poll timer
   // reads this without restarting.
   const awaitingReply = useRef(false);
@@ -535,6 +499,11 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const arrived = useCallback((p: Message) => pendingArrived(loaded || [], p, pendingMarks.current.get(p.id)), [loaded]);
   useEffect(() => { setPending((list) => (list.some(arrived) ? list.filter((p) => !arrived(p)) : list)); }, [arrived]);
   useEffect(() => {
+    if (!initialLaunch || !loaded?.length) return;
+    markInitialLaunchSeeded(initialLaunch);
+    onInitialLaunchConsumed?.(initialLaunch);
+  }, [initialLaunch, loaded, onInitialLaunchConsumed]);
+  useEffect(() => {
     if (sentAt === null) { sawRunning.current = false; return; }
     // A reply is any agent message not present when you sent: compared by id, so a clock
     // difference between this device and the host cannot keep the chat waiting.
@@ -550,13 +519,11 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   // the chat says so instead of showing it as sent forever.
   const [unseen, setUnseen] = useState<Message | null>(null);
   useEffect(() => {
-    const waiting = loaded === null ? [] : pending.filter((p) => !arrived(p) && !p.text.startsWith('!'));
-    const oldest = waiting[0];
-    if (!oldest || chat.state === 'running') { setUnseen(null); return; }
-    const due = Date.parse(oldest.at) + UNSEEN_AFTER_MS - Date.now();
-    if (due <= 0) { setUnseen(oldest); return; }
+    const { unseen: ready, candidate, dueMs } = unseenStatus(loaded, pending, arrived, chat.state);
+    if (ready) { setUnseen(ready); return; }
     setUnseen(null);
-    const timer = window.setTimeout(() => setUnseen(oldest), due);
+    if (!candidate || dueMs === null) return;
+    const timer = window.setTimeout(() => setUnseen(candidate), dueMs);
     return () => window.clearTimeout(timer);
   }, [loaded, pending, arrived, chat.state]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -1029,12 +996,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={conversationKey(chat)} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
           <SpendLimitNotice source={source} chatId={chat.id} />
           <HabitNotice source={source} chatId={chat.id} />
-          {agentLimits?.headline?.leftPct === 0 && !watchOnly && (
-            <div className="notice" role="status">
-              <span className="grow">{agentLimits.name} limit reached.{chat.agent === 'antigravity' && ' Noyce cannot resume Antigravity chats on its own: send a message after the limit resets.'}</span>
-              {chat.agent !== 'antigravity' && <button type="button" className="btn" disabled={busy.busy('resume')} onClick={() => void act(() => source.command({ type: 'resume_on_reset', session_id: chat.id, enabled: true }, 'resume_on_reset_ack').then(() => setToast('When the limit resets, Noyce asks the agent to continue.')), 'resume')}>{busy.busy('resume') ? 'Saving...' : 'Resume when it resets'}</button>}
-            </div>
-          )}
+          {!watchOnly && <ResumeOnReset key={conversationKey(chat)} source={source} sessionId={chat.id} offer={agentLimits?.headline?.leftPct === 0} />}
         </div>
       </div>
 
@@ -1324,7 +1286,7 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenMachineSettings, onOpenSpotifySettings, spotifyConnected, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenMachineSettings, onOpenSpotifySettings, spotifyConnected, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null, onInitialLaunchConsumed }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
@@ -1352,6 +1314,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   openDiffRequest?: number | null;
   onDiffOpened?: () => void;
   initialLaunch?: InitialLaunch | null;
+  onInitialLaunchConsumed?: (launch: InitialLaunch) => void;
 }) {
   const chatViewsRef = useRef<string[]>([]);
   const conv = useConversation({
@@ -1367,6 +1330,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     focusEventId,
     onFocused,
     initialLaunch,
+    onInitialLaunchConsumed,
   });
   const { messages, load, act, setError, setToast, watchOnly } = conv;
   const [openDiff, setOpenDiffState] = useState<Change | null>(null);

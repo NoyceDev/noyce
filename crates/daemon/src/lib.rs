@@ -1,6 +1,8 @@
 //! Long-running background daemon: single-instance lock, bearer token security,
 //! background log watcher & periodic reconciler (`SPEC §3.1`, `§4.4`).
 
+#![recursion_limit = "256"]
+
 mod account_devices;
 mod accounts;
 mod agent_commands;
@@ -112,6 +114,7 @@ mod slack_socket;
 mod spend_watch;
 pub mod spotify;
 mod ssh;
+mod ssh_always_on;
 mod ssh_host;
 mod ssh_remote;
 mod support;
@@ -139,6 +142,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+pub use workers::{TraySessionCounts, tray_session_counts, tray_session_counts_with_hosts};
 
 /// Daemon subsystem error type.
 #[derive(Debug, Error)]
@@ -1177,12 +1181,14 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     } else {
         (prompt, false)
     };
+    let worker_watches = orchestration::prompt_watch(db, &record.session_id).await;
     noyce_pty::send_prompt(&record, &prompt)
         .await
         .map_err(|error| match error {
             noyce_pty::Error::NotReady => HandoffError::NotReady,
             other => HandoffError::Launch(other.to_string()),
         })?;
+    orchestration::session_prompted(db, worker_watches).await;
     if added_tools_note {
         let live: Vec<(String, u32)> = noyce_pty::list_active_sessions()
             .into_iter()
@@ -1926,7 +1932,11 @@ impl DaemonOrchestrator {
         tokio::spawn(async move {
             let guard = db.clone().lock_owned().await;
             if !matches!(
-                tokio::task::spawn_blocking(move || guard.recover_scheduled_messages()).await,
+                tokio::task::spawn_blocking(move || {
+                    guard.recover_scheduled_messages()?;
+                    guard.recover_resume_feedback()
+                })
+                .await,
                 Ok(Ok(()))
             ) {
                 tracing::error!("scheduled messages could not be recovered");

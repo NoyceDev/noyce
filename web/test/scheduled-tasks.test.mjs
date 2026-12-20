@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  defaultForm, describeSchedule, formFromJob, intervalMinutes, lastRunByTask, missingSummary,
-  previewNextRun, runView, skipText, sortRuns, startedBy, toRequest, trustLine, validate,
+  agentLabel, automationAgentOptions, canResumeOnLimit, defaultForm, describeSchedule, formFromJob, intervalMinutes, lastRunByTask, missingSummary,
+  previewNextRun, runView, skipText, sortRuns, startedBy, toRequest, trustLine, usesAgentDefaults, validate,
 } from '../app-ui/screens/automations/scheduleForm.ts';
 import { parseAmount, ruleText, shownHit, spendingErrors } from '../app-ui/screens/automations/spending.ts';
 
@@ -179,4 +179,36 @@ test('Automations has exactly three tabs and no jargon', () => {
     assert.doesNotMatch(text, /Retry loading automations|coming soon/i);
     assert.doesNotMatch(text, /—/, `${file} uses an em dash`);
   }
+});
+
+test('all agent kinds work in scheduled task options, labels, and trust copy', () => {
+  const installedClis = [
+    { id: 'opencode', name: 'OpenCode', binary: 'opencode', installed: true },
+    { id: 'aider', name: 'Aider', binary: 'aider', installed: true },
+    { id: 'goose', name: 'Goose', binary: 'goose', installed: false },
+  ];
+  const cliProfiles = [{ id: 'nightly', name: 'Nightly check' }];
+  const local = automationAgentOptions({ machineAgents: null, installedClis, cliProfiles, currentAgent: 'claude-code' });
+  assert.deepEqual(local.map(([id]) => id), ['claude-code', 'codex', 'antigravity', 'opencode', 'generic-cli:aider', 'cli:nightly']);
+
+  const ssh = automationAgentOptions({ machineAgents: ['codex', 'opencode', 'generic-cli:gemini'], cliProfiles, currentAgent: 'codex' });
+  assert.deepEqual(ssh.map(([id]) => id), ['codex', 'opencode', 'generic-cli:gemini', 'cli:nightly']);
+
+  // Editing preserves non-core agents without rewriting them to codex.
+  const baseJob = { id: 'j', name: 'T', repo: '/r', prompt: 'p', trigger_kind: 'interval', repeat: 'daily', interval_minutes: 60, time_of_day: '09:00', paused: false, cancelled: false, next_run_at: '' };
+  for (const agent of ['opencode', 'generic-cli:aider', 'cli:nightly']) {
+    assert.equal(formFromJob({ ...baseJob, agent }).agent, agent);
+    assert.equal(usesAgentDefaults(agent), true);
+    assert.equal(canResumeOnLimit(agent), false);
+    const trust = trustLine('full', agent);
+    assert.match(trust.text, /own permission defaults/);
+    assert.match(trust.text, /never passes a bypass flag/);
+  }
+  assert.equal(usesAgentDefaults('claude-code'), false);
+  assert.equal(canResumeOnLimit('claude-code'), true);
+  assert.equal(canResumeOnLimit('codex'), true);
+  assert.equal(canResumeOnLimit('antigravity'), false);
+  assert.equal(agentLabel('cli:nightly', cliProfiles), 'Nightly check');
+  assert.equal(agentLabel('generic-cli:aider'), 'Aider');
+  assert.equal(agentLabel('opencode'), 'OpenCode');
 });

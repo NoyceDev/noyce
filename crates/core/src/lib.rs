@@ -4,6 +4,7 @@
 
 pub mod agent_cli;
 pub mod agent_habits;
+pub mod always_on;
 pub mod approval;
 pub mod branding;
 pub mod byovm;
@@ -41,6 +42,7 @@ pub mod slash_commands;
 pub mod spotify;
 pub mod subagent;
 pub mod update;
+pub mod worker_lifecycle;
 pub mod worktree_recipe;
 pub mod wsl;
 

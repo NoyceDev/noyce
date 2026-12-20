@@ -14,7 +14,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { ago, reason } from '../ui/format';
 import { XTermView } from '../screens/ChatTools';
 
-import { announceSshAttached, loadMachines, machineName, machineStatus, REMOTE_AGENTS, STATUS_TEXT, targetLabel, type RemoteState, type AgentSetupRow, type AgentSetupState, type SshCheck, type SshTarget, type SshTunnel } from '../data/machines';
+import { announceSshAttached, loadMachines, machineName, machineStatus, REMOTE_AGENTS, SERVICE_KIND_LABEL, STATUS_TEXT, targetLabel, type AlwaysOnPlan, type AlwaysOnSignInSyncInfo, type AlwaysOnStatus, type RemoteState, type AgentSetupRow, type AgentSetupState, type SshCheck, type SshTarget, type SshTunnel } from '../data/machines';
 
 export { REMOTE_AGENTS, isRemoteChat, machineName, targetLabel } from '../data/machines';
 export type { SshCheck, SshTarget } from '../data/machines';
@@ -31,9 +31,9 @@ export interface RemoteChat {
   attempts: number;
 }
 
-export async function loadTargets(source: Source): Promise<{ targets: SshTarget[]; checks: Record<string, SshCheck>; tunnels: SshTunnel[] }> {
-  const { targets, checks, tunnels } = await loadMachines(source);
-  return { targets, checks, tunnels };
+export async function loadTargets(source: Source): Promise<{ targets: SshTarget[]; checks: Record<string, SshCheck>; alwaysOn: Record<string, AlwaysOnStatus>; tunnels: SshTunnel[] }> {
+  const { targets, checks, alwaysOn, tunnels } = await loadMachines(source);
+  return { targets, checks, alwaysOn, tunnels };
 }
 
 const STATE_TEXT: Record<RemoteChat['state'], string> = {
@@ -207,12 +207,54 @@ function MachineAgents({ machine, rows, onRun }: { machine: string; rows: AgentS
   );
 }
 
+const ALWAYS_ON_TEXT: Record<AlwaysOnStatus['state'], string> = {
+  not_configured: 'Off',
+  awaiting_sign_in: 'Waiting for sign-in',
+  running: 'Running',
+  stopped: 'Stopped',
+  error: 'Needs attention',
+};
+
+function AlwaysOnSummary({ status }: { status: AlwaysOnStatus }) {
+  const serviceLabel = status.service_kind ? SERVICE_KIND_LABEL[status.service_kind] : '';
+  const seen = status.last_seen ? ago(status.last_seen) : '';
+  const parts = [
+    status.version ? `v${status.version}` : '',
+    serviceLabel,
+    seen ? (seen === 'now' ? 'last seen just now' : `last seen ${seen} ago`) : '',
+  ].filter(Boolean);
+  return (
+    <div className="always-on-summary">
+      <span className={`status ${status.state === 'running' ? 'ok' : status.state === 'awaiting_sign_in' ? 'warn' : 'muted'}`}>
+        {ALWAYS_ON_TEXT[status.state]}
+      </span>
+      {parts.length > 0 && <span className="faint" title={status.last_seen || undefined}> · {parts.join(' · ')}</span>}
+      {status.note && <p className="faint small always-on-note">{status.note}</p>}
+      {status.error && <p className="error small always-on-note" role="alert">{status.error}</p>}
+    </div>
+  );
+}
+
+interface AlwaysOnModal {
+  target: SshTarget;
+  plan: AlwaysOnPlan;
+  signInSync: AlwaysOnSignInSyncInfo | null;
+  provider: 'github' | 'google';
+  syncSignIns: boolean;
+  syncAgents: string[];
+}
+
 export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source; refreshKey?: number; onLoading?: (loading: boolean) => void }) {
   const uid = useId();
   const [targets, setTargets] = useState<SshTarget[] | null>(null);
   const [checks, setChecks] = useState<Record<string, SshCheck>>({});
+  const [alwaysOn, setAlwaysOn] = useState<Record<string, AlwaysOnStatus>>({});
   const [tunnels, setTunnels] = useState<SshTunnel[]>([]);
   const [testing, setTesting] = useState<string[]>([]);
+  const [alwaysOnBusy, setAlwaysOnBusy] = useState<Record<string, string>>({});
+  const [alwaysOnModal, setAlwaysOnModal] = useState<AlwaysOnModal | null>(null);
+  const [signInCodes, setSignInCodes] = useState<Record<string, string>>({});
+  const [signInErrors, setSignInErrors] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState<TargetDraft>(EMPTY_DRAFT);
   const [editing, setEditing] = useState<{ id: string; draft: TargetDraft } | null>(null);
   const [error, setError] = useState('');
@@ -247,7 +289,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
   const load = useCallback(() => {
     onLoading?.(true);
     return loadTargets(source)
-      .then((r) => { setTargets(r.targets); setChecks(r.checks); setTunnels(r.tunnels); setForwardTarget((v) => v || r.targets[0]?.id || ''); })
+      .then((r) => { setTargets(r.targets); setChecks(r.checks); setAlwaysOn(r.alwaysOn); setTunnels(r.tunnels); setForwardTarget((v) => v || r.targets[0]?.id || ''); })
       .catch((e: Error) => { setError(`Could not load your machines: ${reason(e, 'no answer')}.`); setTargets((t) => t ?? []); })
       .finally(() => onLoading?.(false));
   }, [source, onLoading]);
@@ -371,6 +413,110 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
   };
   const closeTunnel = (id: string) => source.command({ type: 'ssh_tunnel_close', id }, 'ssh_tunnel_closed', 5000).then(() => load()).catch((e: Error) => setError(`Could not close the forward: ${reason(e, 'no answer')}.`));
 
+  const setCardBusy = (id: string, labelText: string) => setAlwaysOnBusy((prev) => {
+    const next = { ...prev };
+    if (labelText) next[id] = labelText;
+    else delete next[id];
+    return next;
+  });
+
+  const openAlwaysOnPlan = (t: SshTarget) => {
+    setError('');
+    setOutput('');
+    setCardBusy(t.id, 'Checking...');
+    source.command({ type: 'ssh_always_on_plan', target_id: t.id }, 'ssh_always_on_plan', 45000)
+      .then((r) => {
+        const plan = r.plan as AlwaysOnPlan;
+        const signInSync = (r.sign_in_sync as AlwaysOnSignInSyncInfo | null) ?? null;
+        const defaultAgents = (signInSync?.agents || []).filter((a) => a.available && (a.on || !signInSync?.enabled)).map((a) => a.id);
+        setAlwaysOnModal({ target: t, plan, signInSync, provider: 'github', syncSignIns: false, syncAgents: defaultAgents });
+      })
+      .catch((e: Error) => setError(`Could not inspect ${machineName(t)} for always-on setup: ${reason(e, 'no answer')}.`))
+      .finally(() => setCardBusy(t.id, ''));
+  };
+
+  const runAlwaysOnSetup = async (modal: AlwaysOnModal) => {
+    setError('');
+    setOutput('');
+    setSignInErrors((prev) => { const next = { ...prev }; delete next[modal.target.id]; return next; });
+    try {
+      const r = await source.command({
+        type: 'ssh_always_on_setup',
+        target_id: modal.target.id,
+        confirmed: true,
+        provider: modal.provider,
+        sync_sign_ins: modal.syncSignIns,
+        sync_agents: modal.syncSignIns ? modal.syncAgents : undefined,
+      }, 'ssh_always_on_setup', 240000);
+      const status = r.status as AlwaysOnStatus | undefined;
+      if (status) {
+        setAlwaysOn((prev) => ({ ...prev, [modal.target.id]: status }));
+        if (status.state === 'running') {
+          setOutput(`${machineName(modal.target)} is now always on from your phone.`);
+        }
+      }
+      setAlwaysOnModal(null);
+    } catch (e) {
+      setAlwaysOnModal(null);
+      setError(`Always-on setup on ${machineName(modal.target)} did not finish: ${reason(e as Error, 'no answer')}.`);
+    }
+  };
+
+  const finishAlwaysOnSignIn = (t: SshTarget) => {
+    const code = (signInCodes[t.id] || '').trim();
+    if (!code) {
+      setSignInErrors((prev) => ({ ...prev, [t.id]: 'Paste the one-time code from the sign-in page first.' }));
+      return;
+    }
+    setCardBusy(t.id, 'Finishing sign-in...');
+    setSignInErrors((prev) => { const next = { ...prev }; delete next[t.id]; return next; });
+    source.command({ type: 'ssh_always_on_finish_signin', target_id: t.id, code }, 'ssh_always_on_finish_signin', 60000)
+      .then((r) => {
+        const status = r.status as AlwaysOnStatus | undefined;
+        if (status) setAlwaysOn((prev) => ({ ...prev, [t.id]: status }));
+        setSignInCodes((prev) => { const next = { ...prev }; delete next[t.id]; return next; });
+        setOutput(`${machineName(t)} is signed in and enrolled. Open Noyce on your phone to reach it directly.`);
+      })
+      .catch((e: Error) => setSignInErrors((prev) => ({ ...prev, [t.id]: reason(e, 'Could not finish sign-in') })))
+      .finally(() => setCardBusy(t.id, ''));
+  };
+
+  const refreshAlwaysOnStatus = (t: SshTarget) => {
+    setError('');
+    setCardBusy(t.id, 'Checking status...');
+    source.command({ type: 'ssh_always_on_status', target_id: t.id }, 'ssh_always_on_status', 45000)
+      .then((r) => {
+        const status = r.status as AlwaysOnStatus | undefined;
+        setAlwaysOn((prev) => {
+          const next = { ...prev };
+          if (!status || status.state === 'not_configured') delete next[t.id];
+          else next[t.id] = status;
+          return next;
+        });
+      })
+      .catch((e: Error) => setError(`Could not refresh always-on status for ${machineName(t)}: ${reason(e, 'no answer')}.`))
+      .finally(() => setCardBusy(t.id, ''));
+  };
+
+  const turnOffAlwaysOn = (t: SshTarget, ao: AlwaysOnStatus) => setConfirm({
+    title: `Turn off always-on Remote on ${machineName(t)}?`,
+    body: ao.installed_by_noyce
+      ? `This revokes Remote access for ${machineName(t)}, signs out its headless daemon, stops and removes the background service, and removes the Noyce binary that Noyce installed there. Your repositories, worktrees and chats stay untouched.`
+      : `This revokes Remote access for ${machineName(t)}, signs out its headless daemon, and stops and removes the background service. Your existing Noyce install, repositories and chats stay untouched.`,
+    action: 'Turn off',
+    run: () => {
+      setError('');
+      setCardBusy(t.id, 'Turning off...');
+      void source.command({ type: 'ssh_always_on_teardown', target_id: t.id, confirmed: true }, 'ssh_always_on_teardown', 60000)
+        .then(() => {
+          setAlwaysOn((prev) => { const next = { ...prev }; delete next[t.id]; return next; });
+          setOutput(`Turned off always-on Remote on ${machineName(t)}.`);
+        })
+        .catch((e: Error) => setError(`Could not turn off always-on Remote on ${machineName(t)}: ${reason(e, 'no answer')}.`))
+        .finally(() => setCardBusy(t.id, ''));
+    },
+  });
+
   const missing = draftProblem(draft);
   const editMissing = editing ? draftProblem(editing.draft) : '';
   const portsValid = [localPort, remotePort].every((v) => /^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 65535);
@@ -382,6 +528,9 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
       {targets?.length === 0 && <p className="dev-note">No SSH machines yet. Add one below; Noyce connects with your own SSH config, keys and ssh-agent.</p>}
       {(targets || []).map((t) => {
         const c = checks[t.id];
+        const ao = alwaysOn[t.id];
+        const aoActive = ao && ao.state !== 'not_configured';
+        const aoBusy = alwaysOnBusy[t.id] || '';
         const busy = testing.includes(t.id);
         const found = c?.agents.map((a) => REMOTE_AGENTS.find((r) => r.cli === a.id)?.name || a.id) || [];
         return (
@@ -408,9 +557,9 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
               </form>
             )}
             {!c && !busy && <p className="dev-note">Not tested yet. Press Test to check the connection and what is installed there.</p>}
-            {c && (
+            {(c || aoActive) && (
               <dl className="ssh-facts">
-                {c.reachable && <>
+                {c?.reachable && <>
                   <dt>Agents</dt>
                   <dd>{c.setup ? <MachineAgents machine={machineName(t)} rows={c.setup} onRun={(line) => openTerminal(t.id, line)} /> : found.length ? found.join(', ') : 'None found. Install Claude Code or Codex there, then press Test.'}</dd>
                   <dt>tmux</dt>
@@ -418,10 +567,56 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
                   <dt>Folder</dt>
                   <dd>{!c.folder_exists ? 'Not found on that machine. Create it there or add the target again with the right folder.' : c.git_repo ? 'Found, git repository' : 'Found, not a git repository (no worktrees or changes)'}</dd>
                 </>}
+                {aoActive && <>
+                  <dt>Always on</dt>
+                  <dd><AlwaysOnSummary status={ao} /></dd>
+                </>}
               </dl>
             )}
             {c?.error && <p className="dev-note ssh-error" role="alert">{c.error}</p>}
+            {ao?.state === 'awaiting_sign_in' && ao.sign_in_url && (
+              <form className="always-on-signin" aria-label={`Sign in on ${machineName(t)}`} onSubmit={(e) => { e.preventDefault(); finishAlwaysOnSignIn(t); }}>
+                <p className="dev-note">
+                  Open the sign-in link in your browser, sign in, and paste the one-time code the page shows within 5 minutes.
+                  This machine gets its own session; this computer&apos;s sign-in is never copied.
+                </p>
+                <div className="ov-actions">
+                  <button type="button" className="btn sm primary" onClick={() => window.open(ao.sign_in_url || '', '_blank', 'noopener')}><Icon name="external" size={14} /> Open sign-in link</button>
+                  <CopyButton text={ao.sign_in_url} label="Copy sign-in link" />
+                </div>
+                <div className="always-on-code-row">
+                  <input
+                    type="text"
+                    value={signInCodes[t.id] || ''}
+                    onChange={(e) => setSignInCodes((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                    placeholder="Paste one-time code"
+                    aria-label={`One-time sign-in code for ${machineName(t)}`}
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    disabled={Boolean(aoBusy)}
+                  />
+                  <button type="submit" className="btn sm primary" disabled={Boolean(aoBusy) || !(signInCodes[t.id] || '').trim()}>{aoBusy || 'Finish sign-in'}</button>
+                </div>
+                {signInErrors[t.id] && <p className="error small" role="alert">{signInErrors[t.id]}</p>}
+              </form>
+            )}
             <div className="ov-actions">
+              {(!aoActive || ao.state === 'stopped' || ao.state === 'error') && (
+                <button type="button" className="btn sm primary" disabled={Boolean(aoBusy) || busy} onClick={() => openAlwaysOnPlan(t)}>
+                  <Icon name="phone" size={14} /> {aoBusy || 'Always on from your phone'}
+                </button>
+              )}
+              {aoActive && (
+                <>
+                  <button type="button" className="btn sm outline" disabled={Boolean(aoBusy)} onClick={() => refreshAlwaysOnStatus(t)}>
+                    <Icon name="refresh" size={14} /> {aoBusy === 'Checking status...' ? 'Checking...' : 'Refresh status'}
+                  </button>
+                  <button type="button" className="btn sm outline" disabled={Boolean(aoBusy)} onClick={() => turnOffAlwaysOn(t, ao)}>
+                    {aoBusy === 'Turning off...' ? 'Turning off...' : 'Turn off'}
+                  </button>
+                </>
+              )}
               <button type="button" className="btn sm outline" aria-expanded={term?.id === t.id} onClick={() => openTerminal(t.id)}><Icon name="terminal" size={14} /> Terminal</button>
               {c?.reachable && <button type="button" className="btn sm outline" aria-expanded={open?.id === t.id && open.kind === 'agents'} onClick={() => showList(t.id, 'agents')}>Running agents</button>}
               {c?.reachable && c.git_repo && <button type="button" className="btn sm outline" aria-expanded={open?.id === t.id && open.kind === 'worktrees'} onClick={() => showList(t.id, 'worktrees')}>Worktrees</button>}
@@ -509,6 +704,56 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
         </div>
       ))}
       {output && <p className="dev-note" role="status">{output}</p>}
+      {alwaysOnModal && (
+        <Confirm
+          title={`Set up always-on Remote on ${machineName(alwaysOnModal.target)}?`}
+          body={`Noyce will run these steps over SSH on ${targetLabel(alwaysOnModal.target)}. No network port is opened; the daemon listens on 127.0.0.1 only and your phone connects through the encrypted relay.`}
+          action="Set up always-on"
+          busyAction="Setting up..."
+          tone="primary"
+          onCancel={() => setAlwaysOnModal(null)}
+          onConfirm={() => runAlwaysOnSetup(alwaysOnModal)}
+        >
+          <ol className="always-on-steps">
+            {alwaysOnModal.plan.steps.map((step) => (
+              <li key={step.id}>
+                <strong>{step.title}</strong>
+                <span className="faint small">{step.detail}</span>
+              </li>
+            ))}
+            {alwaysOnModal.syncSignIns && !alwaysOnModal.plan.steps.some((s) => s.id === 'sign_in_sync') && (
+              <li key="sign_in_sync">
+                <strong>Turn on agent sign-in sync</strong>
+                <span className="faint small">Enable sign-in sync for this machine so your chosen coding agents stay signed in there (backups are written before replacing any sign-in file).</span>
+              </li>
+            )}
+          </ol>
+          {alwaysOnModal.plan.service_note && <p className="dev-note">{alwaysOnModal.plan.service_note}</p>}
+          {!alwaysOnModal.plan.already_signed_in && (
+            <div className="always-on-provider">
+              <span className="small faint">Sign-in provider for the one-time code:</span>
+              <div className="ov-seg" role="group" aria-label="Sign-in provider">
+                <button type="button" className="dev-tab" aria-pressed={alwaysOnModal.provider === 'github'} onClick={() => setAlwaysOnModal({ ...alwaysOnModal, provider: 'github' })}>GitHub</button>
+                <button type="button" className="dev-tab" aria-pressed={alwaysOnModal.provider === 'google'} onClick={() => setAlwaysOnModal({ ...alwaysOnModal, provider: 'google' })}>Google</button>
+              </div>
+            </div>
+          )}
+          {alwaysOnModal.signInSync && !alwaysOnModal.signInSync.read_only && !alwaysOnModal.signInSync.machine_on && (
+            <label className="always-on-sync-opt">
+              <input
+                type="checkbox"
+                className="control-check"
+                checked={alwaysOnModal.syncSignIns}
+                onChange={(e) => setAlwaysOnModal({ ...alwaysOnModal, syncSignIns: e.target.checked })}
+              />
+              <span>
+                <strong>Also sync my agent sign-ins to this machine</strong>
+                <span className="faint small">Copies your chosen agent sign-ins over SSH and keeps renewals in sync.</span>
+              </span>
+            </label>
+          )}
+        </Confirm>
+      )}
       {confirm && <Confirm title={confirm.title} body={confirm.body} action={confirm.action} onCancel={() => setConfirm(null)} onConfirm={() => { const go = confirm.run; setConfirm(null); go(); }} />}
     </>
   );

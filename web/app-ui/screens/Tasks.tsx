@@ -7,9 +7,11 @@ import { Select, SelectOption } from '../ui/Select';
 import { SkRows } from '../ui/Skeleton';
 import { onRovingKey } from '../ui/roving';
 import { explainServiceError } from '../ui/service-error';
-import type { Machine } from '../data/machines';
+import { REMOTE_AGENTS, type Machine } from '../data/machines';
 import { RunsOnSelect, useSshMachines } from '../ui/RunsOn';
 import { isRemoteProject } from '../data/new-chat-place';
+import { originOfWorkspace } from '../data/limits-origin';
+import { type CliProfile, type TerminalCli, automationAgentOptions, usesAgentDefaults } from './automations/scheduleForm';
 import { branchNameForIssue, initialPromptForIssue, jiraLink, jiraStatusTone, jiraUpdated, searchJiraIssues, type JiraIssue } from '../ui/jira';
 
 /**
@@ -41,7 +43,7 @@ interface DaemonTask {
 
 const PROVIDERS: Array<[Provider, string]> = [['github', 'GitHub'], ['linear', 'Linear'], ['jira', 'Jira']];
 const SETTINGS: Record<Provider, string> = { github: 'GitHub', linear: 'Linear', jira: 'Jira' };
-const AGENTS: Array<[string, string]> = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity']];
+const AGENTS: Array<[string, string]> = REMOTE_AGENTS.map((a) => [a.agent, a.name]);
 const PAGE = 20;
 const PROVIDER_KEY = 'noyce.tasks.provider';
 
@@ -104,13 +106,27 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
   const [stale, setStale] = useState('');
   const [selected, setSelected] = useState<Item | null>(null);
   const [agent, setAgent] = useState(AGENTS[0][0]);
+  const [installedClis, setInstalledClis] = useState<TerminalCli[]>([]);
+  const [cliProfiles, setCliProfiles] = useState<CliProfile[]>([]);
   // Where the chat runs: '' is this computer (or WSL, by the project folder), else an SSH machine.
   const machines = useSshMachines(source);
   const [runOn, setRunOn] = useState('');
   const machine = machines.find((m) => m.id === runOn) ?? null;
-  const agentChoices = machine ? AGENTS.filter(([id]) => machine.agents.includes(id)) : AGENTS;
+  const folderOrigin = machine ? '' : originOfWorkspace(folder);
   useEffect(() => {
-    if (machine && !machine.agents.includes(agent) && agentChoices[0]) { setAgent(agentChoices[0][0]); setModel(''); }
+    let alive = true;
+    source.command({ type: 'generic_clis', ...(folderOrigin ? { origin: folderOrigin } : {}) }, 'generic_clis', 5000)
+      .then((reply) => {
+        if (!alive) return;
+        setInstalledClis(Array.isArray(reply.clis) ? (reply.clis as TerminalCli[]) : []);
+        setCliProfiles(Array.isArray(reply.profiles) ? (reply.profiles as CliProfile[]) : []);
+      })
+      .catch(() => { if (alive) setInstalledClis([]); });
+    return () => { alive = false; };
+  }, [source, folderOrigin]);
+  const agentChoices = automationAgentOptions({ machineAgents: machine ? machine.agents : null, installedClis, cliProfiles, currentAgent: agent });
+  useEffect(() => {
+    if (machine && !agent.startsWith('cli:') && !machine.agents.includes(agent) && agentChoices[0]) { setAgent(agentChoices[0][0]); setModel(''); }
   }, [machine, agent, agentChoices]);
   const [models, setModels] = useState<Model[]>([]);
   const [model, setModel] = useState('');
@@ -228,7 +244,9 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
     const { branch, prompt } = await prepare(item);
     let chatId = '';
     try {
-      chatId = await source.launch(agent, folder, pickedModel || undefined, { worktree, ...(worktree ? { branch } : {}) });
+      chatId = agent.startsWith('cli:')
+        ? await source.launch('generic-cli', folder, undefined, { worktree, ...(worktree ? { branch } : {}), profileId: agent.slice(4) })
+        : await source.launch(agent, folder, pickedModel || undefined, { worktree, ...(worktree ? { branch } : {}) });
     } catch (e) {
       const why = explainServiceError(e, 'Noyce', 'the chat did not start.').text;
       setActionError(`Could not start a chat for ${item.key}: ${why}${/[.!?]$/.test(why) ? '' : '.'} Check that the project folder is there${worktree ? ` and that branch ${branch} does not exist yet` : ''}, then try again.`);
@@ -372,11 +390,14 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
                     <Select aria-label="Agent" value={agent} onValueChange={(v) => { setAgent(v); setModel(''); }}>
                       {agentChoices.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
                     </Select>
-                    <Select aria-label="Model" value={pickedModel} onValueChange={setModel}>
-                      <SelectOption value="">Default model</SelectOption>
-                      {agentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
-                    </Select>
+                    {!agent.startsWith('cli:') && (
+                      <Select aria-label="Model" value={pickedModel} onValueChange={setModel}>
+                        <SelectOption value="">Default model</SelectOption>
+                        {agentModels.map((m) => <SelectOption key={m.id} value={m.id}>{m.name}</SelectOption>)}
+                      </Select>
+                    )}
                   </div>
+                  {usesAgentDefaults(agent) && <p className="faint small">Uses this agent&apos;s own permission defaults. Noyce has no scoped permission options for it and never passes a bypass flag.</p>}
                   {machine ? <p className="faint small">Starts in {machine.folder || 'the project folder'} on {machine.name}.</p> : branch && <p className="faint small">Start in worktree creates branch {branch}.</p>}
                   <div className="row-actions">
                     <button type="button" className="btn primary" disabled={busy !== '' || (!folder && !machine)} onClick={() => void start(selected, true)}>{busy === 'worktree' ? 'Starting...' : 'Start in worktree'}</button>

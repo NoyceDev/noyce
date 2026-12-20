@@ -60,6 +60,192 @@ impl WorkerState {
     }
 }
 
+/// Why a worker needs the user's attention right now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WorkerAttention {
+    /// True when the worker is waiting on approval, a question, trust, sign-in, or is stalled.
+    pub(crate) needs_user: bool,
+    /// Short stable kind: `approval`, `question`, `trust`, `sign_in`, `stalled`, or `attention`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<String>,
+    /// Short plain-text reason suitable for badges and toasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+impl WorkerAttention {
+    pub(crate) fn none() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn of(kind: &str, reason: &str) -> Self {
+        Self {
+            needs_user: true,
+            kind: Some(kind.to_owned()),
+            reason: Some(reason.to_owned()),
+        }
+    }
+}
+
+/// Returns `"question"` or `"approval"` if a pending request matches `session_id` (or its
+/// mapped host / native session id).
+pub(crate) fn pending_request_kind(
+    db: &Database,
+    pending: &[noyce_core::approval::Approval],
+    session_id: &str,
+) -> Option<&'static str> {
+    if pending.is_empty() {
+        return None;
+    }
+    let target = db.conversation_target(session_id).ok().flatten();
+    let hit = pending.iter().find(|a| {
+        a.session_id == session_id
+            || target.as_ref().is_some_and(|(host, native, _)| {
+                a.session_id == *host || native.as_deref() == Some(a.session_id.as_str())
+            })
+    })?;
+    Some(if hit.questions.is_empty() {
+        "approval"
+    } else {
+        "question"
+    })
+}
+
+/// Looks up the latest session state for `session_id`, checking the mapped host or native id
+/// when the hosted session id itself has no row.
+pub(crate) fn lookup_session_state(
+    db: &Database,
+    session_id: &str,
+) -> Option<noyce_core::SessionState> {
+    if let Ok(Some(state)) = db.session_state(session_id) {
+        return Some(state);
+    }
+    if let Ok(Some((host, native, _))) = db.conversation_target(session_id) {
+        if host != session_id
+            && let Ok(Some(state)) = db.session_state(&host)
+        {
+            return Some(state);
+        }
+        if let Some(native_id) = native
+            && let Ok(Some(state)) = db.session_state(&native_id)
+        {
+            return Some(state);
+        }
+    }
+    None
+}
+
+/// Pure derivation of whether an active worker needs user attention across all agents.
+pub(crate) fn derive_attention(
+    is_active: bool,
+    is_stalled: bool,
+    session_state: Option<noyce_core::SessionState>,
+    pending_kind: Option<&str>,
+    delivery_failed: Option<&str>,
+    tail: &[String],
+    agent: &str,
+) -> WorkerAttention {
+    if !is_active {
+        return WorkerAttention::none();
+    }
+    match pending_kind {
+        Some("question") => {
+            return WorkerAttention::of("question", "Waiting for your answer");
+        }
+        Some("approval") => {
+            return WorkerAttention::of("approval", "Waiting for approval");
+        }
+        _ => {}
+    }
+    if session_state == Some(noyce_core::SessionState::AwaitingApproval) {
+        return WorkerAttention::of("approval", "Waiting for approval");
+    }
+    if let Some(failed) = delivery_failed {
+        let lower = failed.to_ascii_lowercase();
+        if lower.contains("sign-in") || lower.contains("sign in") || lower.contains("first-run") {
+            return WorkerAttention::of("sign_in", "Sign-in required");
+        }
+        if lower.contains("trust") {
+            return WorkerAttention::of("trust", "Waiting for trust confirmation");
+        }
+        return WorkerAttention::of("attention", "Needs attention");
+    }
+    let (base_agent, _) = split_environment(agent);
+    if is_claude_first_run(base_agent, tail) {
+        return WorkerAttention::of("sign_in", "Sign-in required");
+    }
+    if !tail.is_empty() {
+        let lower = tail.join("\n").to_ascii_lowercase();
+        if lower.contains("do you trust")
+            || lower.contains("trust this folder")
+            || lower.contains("trust the files in this folder")
+            || lower.contains("trust this directory")
+        {
+            return WorkerAttention::of("trust", "Waiting for trust confirmation");
+        }
+        if lower.contains("please sign in")
+            || lower.contains("not signed in")
+            || lower.contains("select login method")
+            || lower.contains("waiting for authentication")
+        {
+            return WorkerAttention::of("sign_in", "Sign-in required");
+        }
+        if lower.contains("waiting for your input")
+            || lower.contains("waiting for input")
+            || lower.contains("waiting for approval")
+        {
+            return WorkerAttention::of("attention", "Waiting for your input");
+        }
+    }
+    if is_stalled {
+        return WorkerAttention::of("stalled", "Stalled with no recent output");
+    }
+    WorkerAttention::none()
+}
+
+/// Emits a deduplicated notification through the existing `automation_notice_with_push`
+/// pipeline when a worker needs user attention. Respects user notification settings and
+/// redacts the label before storing. Returns whether a new notice was recorded.
+pub(crate) fn emit_attention_notice(
+    db: &Database,
+    worker_key: &str,
+    session_id: &str,
+    agent: &str,
+    label: &str,
+    attention: &WorkerAttention,
+) -> bool {
+    if !attention.needs_user {
+        return false;
+    }
+    let kind = attention.kind.as_deref().unwrap_or("attention");
+    let event = match kind {
+        "approval" | "question" => {
+            noyce_core::notifications::NotificationEventKind::ApprovalWaiting
+        }
+        _ => noyce_core::notifications::NotificationEventKind::NeedsAttention,
+    };
+    let settings = db.get_notification_settings().unwrap_or_default();
+    if !settings.is_enabled(event) {
+        return false;
+    }
+    let reason = attention.reason.as_deref().unwrap_or("Needs attention");
+    let safe_label: String = noyce_core::redact::redact_chat_content(label)
+        .chars()
+        .take(64)
+        .collect();
+    let message = format!("{safe_label}: {reason}");
+    let dedup_key = format!("worker-needs-user:{worker_key}:{session_id}:{kind}");
+    let payload = noyce_core::notifications::RedactedNotificationPayload {
+        event,
+        agent: noyce_core::notifications::agent_display_name(agent),
+        session_title: noyce_core::notifications::redact_notification_title(Some(&safe_label)),
+    };
+    matches!(
+        db.automation_notice_with_push(&dedup_key, session_id, &message, &payload),
+        Ok(true)
+    )
+}
+
 /// State of one pipeline step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -131,6 +317,9 @@ pub(crate) struct Worker {
     pub(crate) pr_number: Option<u64>,
     /// Set when this worker was replaced by a retry.
     pub(crate) retried_as: Option<String>,
+    /// True once this worker has been merged or discarded and collapsed out of the active list.
+    #[serde(default)]
+    pub(crate) archived: bool,
     #[serde(default)]
     digest: u64,
     #[serde(default)]
@@ -211,6 +400,190 @@ pub(crate) fn protects_from_hibernation(db: &Database, session_id: &str) -> bool
                     )
             })
         })
+}
+
+/// Maps every known worker session id (both one-task workers and orchestration plan workers) to
+/// its preferred short display label.
+pub(crate) fn chat_labels(db: &Database) -> std::collections::HashMap<String, String> {
+    let mut labels = crate::orchestration::chat_labels(db);
+    for worker in load_all(db) {
+        let label = first_line(&worker.task, 64);
+        if !worker.session_id.is_empty() && !label.is_empty() {
+            labels.insert(worker.session_id, label);
+        }
+    }
+    labels
+}
+
+/// Looks up a worker label matching the conversation root, session id, or any alias id.
+pub(crate) fn label_for_conversation<'a>(
+    labels: &'a std::collections::HashMap<String, String>,
+    root: &str,
+    id: &str,
+    aliases: &[String],
+) -> Option<&'a str> {
+    labels
+        .get(root)
+        .or_else(|| labels.get(id))
+        .or_else(|| aliases.iter().find_map(|alias| labels.get(alias)))
+        .map(String::as_str)
+}
+
+/// Session counts used by the desktop tray icon badge and tooltip.
+///
+/// Background worker chats (both one-task workers and orchestration plan workers)
+/// are excluded from `ongoing_count` and `active_count` unless they need user attention
+/// (`awaiting_approval`), and are surfaced separately in `worker_count`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TraySessionCounts {
+    /// Ongoing user chats plus any worker chats currently needing user attention.
+    pub ongoing_count: usize,
+    /// Active (non-idle) user chats plus any worker chats currently needing user attention.
+    pub active_count: usize,
+    /// Ongoing sessions (including workers) currently awaiting user approval.
+    pub awaiting_approval_count: usize,
+    /// Active background worker chats not awaiting approval.
+    pub worker_count: usize,
+}
+
+#[derive(Default)]
+struct WorkerSessionSets {
+    all_ids: std::collections::HashSet<String>,
+    active_ids: std::collections::HashSet<String>,
+}
+
+fn add_worker_session_aliases(
+    db: &Database,
+    hosted: &[noyce_pty::SessionRecord],
+    session_id: &str,
+    is_active: bool,
+    sets: &mut WorkerSessionSets,
+) {
+    if session_id.trim().is_empty() {
+        return;
+    }
+    let mut insert = |id: String| {
+        if is_active {
+            sets.active_ids.insert(id.clone());
+        }
+        sets.all_ids.insert(id);
+    };
+    insert(session_id.to_owned());
+    if let Ok(members) = db.conversation_member_ids(session_id) {
+        for member in members {
+            insert(member);
+        }
+    }
+    for record in hosted {
+        if record.session_id == session_id
+            && let Some(native) = &record.native_id
+        {
+            insert(native.clone());
+        }
+    }
+}
+
+fn collect_worker_session_sets(
+    db: &Database,
+    hosted: &[noyce_pty::SessionRecord],
+) -> WorkerSessionSets {
+    let mut sets = WorkerSessionSets::default();
+    if let Some(workers) = db
+        .conn_query_pref(WORKERS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+    {
+        for worker in workers {
+            let Some(session_id) = worker.get("session_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let is_active = !matches!(
+                worker.get("state").and_then(Value::as_str),
+                Some("finished" | "failed" | "stopped")
+            );
+            add_worker_session_aliases(db, hosted, session_id, is_active, &mut sets);
+        }
+    }
+    if let Some(plans) = db
+        .conn_query_pref(crate::orchestration::PLANS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+    {
+        for plan in plans {
+            let plan_finished = matches!(
+                plan.get("state").and_then(Value::as_str),
+                Some("cancelled" | "completed" | "partial_failed")
+            );
+            let Some(workers) = plan.get("workers").and_then(Value::as_array) else {
+                continue;
+            };
+            for worker in workers {
+                let Some(session_id) = worker.get("session_id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let is_active = !plan_finished
+                    && !matches!(
+                        worker.get("status").and_then(Value::as_str),
+                        Some("pending" | "completed" | "failed" | "cancelled" | "skipped")
+                    );
+                add_worker_session_aliases(db, hosted, session_id, is_active, &mut sets);
+            }
+        }
+    }
+    sets
+}
+
+/// Computes tray badge and tooltip counts, excluding running background worker chats
+/// while keeping any worker awaiting user attention (`awaiting_approval`).
+///
+/// # Errors
+/// Returns a store error if querying ongoing sessions fails.
+pub fn tray_session_counts_with_hosts(
+    db: &Database,
+    live_hosted: &[String],
+    hosted: &[noyce_pty::SessionRecord],
+) -> Result<TraySessionCounts, noyce_store::Error> {
+    let workers = collect_worker_session_sets(db, hosted);
+    let (ongoing, _) = db.list_sessions_paginated_with_hosts(
+        None,
+        Some("ongoing"),
+        live_hosted,
+        0,
+        i64::MAX as usize,
+    )?;
+    let mut counts = TraySessionCounts::default();
+    for session in ongoing {
+        let needs_attention = session.state == "awaiting_approval"
+            || session.subagents.iter().any(|child| {
+                child.presence == noyce_core::presence::SessionPresence::AwaitingApproval
+            });
+        let is_worker = workers.all_ids.contains(&session.id);
+        if needs_attention {
+            counts.awaiting_approval_count += 1;
+            counts.ongoing_count += 1;
+            counts.active_count += 1;
+        } else if !is_worker {
+            counts.ongoing_count += 1;
+            if session.is_active {
+                counts.active_count += 1;
+            }
+        } else if workers.active_ids.contains(&session.id) {
+            counts.worker_count += 1;
+        }
+    }
+    Ok(counts)
+}
+
+/// Computes tray badge and tooltip counts using currently live local PTY hosts.
+///
+/// # Errors
+/// Returns a store error if querying ongoing sessions fails.
+pub fn tray_session_counts(db: &Database) -> Result<TraySessionCounts, noyce_store::Error> {
+    let hosted = noyce_pty::try_list_active_sessions().unwrap_or_default();
+    let live_hosted = crate::remote::live_hosted_native_ids(db);
+    tray_session_counts_with_hosts(db, &live_hosted, &hosted)
 }
 
 fn save_all(db: &Database, workers: &[Worker]) {
@@ -404,7 +777,7 @@ fn worker_cancelled(probe: &Probe) -> bool {
 /// Whether a report says enough to stand as the record of a completed task. A worker reaching
 /// `Finished` is what starts its checks, pull request and merge, so a file holding only a prompt
 /// character must not count: that is the whole of the evidence those steps run on.
-fn reported_work(report: Option<&str>) -> bool {
+pub(crate) fn reported_work(report: Option<&str>) -> bool {
     report
         .is_some_and(|text| text.chars().filter(|c| c.is_alphabetic()).count() >= REPORT_SUBSTANCE)
 }
@@ -412,18 +785,15 @@ fn reported_work(report: Option<&str>) -> bool {
 /// A report or a clean idle end-of-turn with output establishes completion. Merely going
 /// quiet or exiting does not establish that the worker finished its task.
 fn worker_completion_evidence(probe: &Probe, reported: bool) -> bool {
-    let clean_turn = probe.busy == Some(false)
-        && probe
-            .tail
-            .iter()
-            .rev()
-            .find(|line| line.starts_with("[DONE]"))
-            .is_some_and(|line| matches!(line.trim(), "[DONE] end_turn" | "[DONE] done"))
-        && probe
-            .tail
-            .iter()
-            .any(|line| worker_output_line(line) && !line.starts_with("[DONE]"));
-    clean_turn || (!worker_cancelled(probe) && reported)
+    use noyce_core::worker_lifecycle::{TurnOutcome, turn_outcome};
+    if probe.busy == Some(true) || worker_cancelled(probe) {
+        return false;
+    }
+    match turn_outcome(&probe.tail) {
+        TurnOutcome::Failed | TurnOutcome::Limited | TurnOutcome::Cancelled => false,
+        TurnOutcome::Completed => probe.busy == Some(false),
+        TurnOutcome::Unknown => reported,
+    }
 }
 
 fn worker_output_line(line: &str) -> bool {
@@ -440,6 +810,10 @@ pub(crate) trait Host: Send + Sync {
     fn probe<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, Probe>;
     /// Stops the PTY; resolves only once the agent process is gone.
     fn stop<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, ()>;
+    /// Root folder holding managed worktrees created by this host.
+    fn worktrees_root(&self) -> std::path::PathBuf {
+        wt::managed_root()
+    }
 }
 
 /// The real host: the same launch, prompt and stop paths a normal chat uses.
@@ -1132,6 +1506,7 @@ impl Supervisor {
             pr_url: None,
             pr_number: None,
             retried_as: None,
+            archived: false,
             digest: 0,
             seen_busy: false,
         };
@@ -1140,6 +1515,14 @@ impl Supervisor {
             return Err(StartError::Failed(format!(
                 "The task file could not be written into the worker's worktree ({error}). The worker was stopped. Check free disk space and folder permissions, then start it again."
             )));
+        }
+        let label = first_line(&task, 64);
+        if !label.is_empty() {
+            let _ = self
+                .db
+                .lock()
+                .await
+                .rename_chat(&launched.session_id, &label);
         }
         self.insert(worker.clone()).await;
         let me = self.clone();
@@ -1284,6 +1667,14 @@ impl Supervisor {
             Outcome::Failed(crate::claude_token::RUN_FALLBACK.to_owned())
         } else if signed_out {
             Outcome::Failed(SIGNED_OUT.to_owned())
+        } else if probe.busy != Some(true)
+            && matches!(
+                noyce_core::worker_lifecycle::turn_outcome(&probe.tail),
+                noyce_core::worker_lifecycle::TurnOutcome::Failed
+                    | noyce_core::worker_lifecycle::TurnOutcome::Limited
+            )
+        {
+            Outcome::Failed("The worker's turn failed or reached a provider limit. Open its chat to recover, then Retry.".to_owned())
         } else if quiet >= self.timing.settle && worker_completion_evidence(&probe, reported) {
             Outcome::Finished
         } else if worker_cancelled(&probe) {
@@ -1383,6 +1774,27 @@ impl Supervisor {
         }
         if let Some(updated) = self.get(id).await {
             self.ping_spawner(&updated, prev_state).await;
+            let pending = crate::approvals::global().pending();
+            let guard = self.db.lock().await;
+            let attention = derive_attention(
+                updated.state.active(),
+                updated.state == WorkerState::Stalled,
+                lookup_session_state(&guard, &updated.session_id),
+                pending_request_kind(&guard, &pending, &updated.session_id),
+                None,
+                &probe.tail,
+                &updated.agent,
+            );
+            if attention.needs_user {
+                let _ = emit_attention_notice(
+                    &guard,
+                    &updated.id,
+                    &updated.session_id,
+                    &updated.agent,
+                    &updated.agent_name,
+                    &attention,
+                );
+            }
         }
     }
 
@@ -1489,6 +1901,59 @@ impl Supervisor {
         self.get(id)
             .await
             .ok_or_else(|| "That worker no longer exists.".to_owned())
+    }
+
+    /// Stops (if active), safely removes the worktree, prunes empty/merged branches, and archives
+    /// the worker chat row while preserving conversation history.
+    pub(crate) async fn discard(&self, id: &str, force: bool) -> Result<Value, String> {
+        let worker = self
+            .get(id)
+            .await
+            .ok_or_else(|| "That worker no longer exists. Reload the Workers list.".to_owned())?;
+        if worker.state.active() {
+            self.host.stop(&worker.session_id).await?;
+        }
+        let cleanup =
+            wt::cleanup_worker_worktree(&self.host.worktrees_root(), &worker.worktree, force)
+                .await
+                .map_err(|e| e.to_string())?;
+        if (cleanup.kept_dirty || cleanup.kept_unmerged) && !force {
+            return Ok(json!({
+                "type": "workers_discard",
+                "ok": false,
+                "needs_confirm": true,
+                "worker": worker_json(&worker),
+                "cleanup": cleanup,
+                "message": cleanup.warning.clone().unwrap_or_else(|| {
+                    "This worktree has uncommitted changes. Confirm discard to remove them.".to_owned()
+                }),
+            }));
+        }
+        if let Err(error) = self.db.lock().await.archive_chat(&worker.session_id, true) {
+            tracing::debug!(
+                worker = id,
+                session = %worker.session_id,
+                %error,
+                "could not archive discarded worker chat"
+            );
+        }
+        let updated = self
+            .update(id, |w| {
+                if w.state.active() {
+                    w.state = WorkerState::Stopped;
+                    w.finished_at = Some(now_string());
+                }
+                w.archived = true;
+                w.clone()
+            })
+            .await
+            .ok_or_else(|| "That worker no longer exists.".to_owned())?;
+        Ok(json!({
+            "type": "workers_discard",
+            "ok": true,
+            "worker": worker_json(&updated),
+            "cleanup": cleanup,
+        }))
     }
 
     /// Replaces a failed, stopped or stalled worker with a fresh one on the same task.
@@ -1781,29 +2246,39 @@ impl Supervisor {
             .await
         {
             Ok(()) => {
-                {
-                    let _control = crate::CONVERSATION_CONTROL.lock().await;
-                    if let Err(error) =
-                        crate::api::delete_conversation(&self.db, &worker.session_id).await
-                    {
-                        tracing::debug!(
-                            worker = id,
-                            session = %worker.session_id,
-                            %error,
-                            "could not auto-delete merged worker chat"
-                        );
-                    }
+                // Archive the worker chat instead of deleting it so conversation history stays intact (invariant #1).
+                if let Err(error) = self.db.lock().await.archive_chat(&worker.session_id, true) {
+                    tracing::debug!(
+                        worker = id,
+                        session = %worker.session_id,
+                        %error,
+                        "could not archive merged worker chat"
+                    );
                 }
-                self.finish_step(
-                    id,
-                    "merge",
-                    StepState::Passed,
-                    format!(
-                        "Merged pull request #{number} into {}.",
-                        worker.worktree.base_branch
-                    ),
+                let cleanup_note = match wt::cleanup_worker_worktree(
+                    &self.host.worktrees_root(),
+                    &worker.worktree,
+                    false,
                 )
+                .await
+                {
+                    Ok(outcome) => outcome.warning,
+                    Err(error) => Some(error.to_string()),
+                };
+                self.update(id, |w| {
+                    w.archived = true;
+                })
                 .await;
+                let mut detail = format!(
+                    "Merged pull request #{number} into {}.",
+                    worker.worktree.base_branch
+                );
+                if let Some(warning) = cleanup_note {
+                    detail.push(' ');
+                    detail.push_str(&warning);
+                }
+                self.finish_step(id, "merge", StepState::Passed, detail)
+                    .await;
             }
             Err(error) => {
                 self.finish_step(id, "merge", StepState::Failed, error.message)
@@ -2011,6 +2486,10 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
 }
 
 fn worker_json(worker: &Worker) -> Value {
+    worker_json_with_attention(worker, None)
+}
+
+fn worker_json_with_attention(worker: &Worker, attention: Option<&WorkerAttention>) -> Value {
     let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
         object.remove("digest");
@@ -2024,8 +2503,46 @@ fn worker_json(worker: &Worker) -> Value {
         object.insert("branch".into(), json!(worker.worktree.branch));
         object.insert("base_branch".into(), json!(worker.worktree.base_branch));
         object.remove("worktree");
+        let default_attention = if worker.state == WorkerState::Stalled {
+            WorkerAttention::of("stalled", "Stalled with no recent output")
+        } else {
+            WorkerAttention::none()
+        };
+        let att = attention.unwrap_or(&default_attention);
+        object.insert("needs_user".into(), json!(att.needs_user));
+        if let Some(kind) = &att.kind {
+            object.insert("needs_user_kind".into(), json!(kind));
+        }
+        if let Some(reason) = &att.reason {
+            object.insert("needs_user_reason".into(), json!(reason));
+        }
     }
     value
+}
+
+fn worker_summary_json(workers: &[Worker], attentions: &[WorkerAttention]) -> Value {
+    let active = workers.iter().filter(|w| w.state.active()).count();
+    let stalled = workers
+        .iter()
+        .filter(|w| w.state == WorkerState::Stalled)
+        .count();
+    let needs_user = attentions.iter().filter(|a| a.needs_user).count();
+    let finished = workers
+        .iter()
+        .filter(|w| w.state == WorkerState::Finished)
+        .count();
+    let failed = workers
+        .iter()
+        .filter(|w| w.state == WorkerState::Failed)
+        .count();
+    json!({
+        "active": active,
+        "needs_user": needs_user,
+        "stalled": stalled,
+        "finished": finished,
+        "failed": failed,
+        "total": workers.len(),
+    })
 }
 
 fn error(message: &str) -> Value {
@@ -2151,26 +2668,55 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
             let workers = supervisor.list(&lead).await;
             let lead_for_read = lead.clone();
+            let workers_for_read = workers.clone();
+            let pending = crate::approvals::global().pending();
             let installs = agent_installs_now().await;
-            let Some((agents, auto_merge)) = crate::reads::read(db, move |guard| {
+            let Some((agents, auto_merge, attentions)) = crate::reads::read(db, move |guard| {
                 let settings = load_settings(guard);
+                let attentions = workers_for_read
+                    .iter()
+                    .map(|w| {
+                        let tail = if w.last_line.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![w.last_line.clone()]
+                        };
+                        derive_attention(
+                            w.state.active(),
+                            w.state == WorkerState::Stalled,
+                            lookup_session_state(guard, &w.session_id),
+                            pending_request_kind(guard, &pending, &w.session_id),
+                            None,
+                            &tail,
+                            &w.agent,
+                        )
+                    })
+                    .collect::<Vec<_>>();
                 (
                     agent_choices(guard, &installs),
                     settings
                         .auto_merge_leads
                         .iter()
                         .any(|l| l == &lead_for_read),
+                    attentions,
                 )
             })
             .await
             else {
                 return error("Could not read workers right now. Try again.");
             };
+            let worker_values = workers
+                .iter()
+                .zip(attentions.iter())
+                .map(|(w, a)| worker_json_with_attention(w, Some(a)))
+                .collect::<Vec<_>>();
+            let summary = worker_summary_json(&workers, &attentions);
             json!({
                 "type": "workers_list",
-                "workers": workers.iter().map(worker_json).collect::<Vec<_>>(),
+                "workers": worker_values,
                 "agents": agents,
                 "auto_merge": auto_merge,
+                "summary": summary,
             })
         }
         "workers_start" => {
@@ -2221,6 +2767,16 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
             Err(why) => error(&why),
         },
+        "workers_discard" => {
+            let force = request
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match Supervisor::live(db).discard(text("id"), force).await {
+                Ok(reply) => reply,
+                Err(why) => error(&why),
+            }
+        }
         "workers_step" => {
             let supervisor = Supervisor::live(db);
             let result = match text("step") {

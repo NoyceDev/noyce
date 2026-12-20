@@ -290,12 +290,8 @@ pub(crate) async fn launch_with_db(
 
 /// Registered WSL distros for the "Run in" picker (ADR 0060). Registry only plus the
 /// running list; never starts a distro. Empty off Windows or without WSL.
-pub(super) async fn wsl_distros_handler(
-    headers: HeaderMap,
-    State(state): State<AppState>,
-) -> Result<impl IntoResponse, StatusCode> {
-    validate_auth(&headers, &state.bearer_token)?;
-    let distros = tokio::task::spawn_blocking(|| {
+pub(crate) async fn list_wsl_distros() -> Result<Vec<Value>, StatusCode> {
+    tokio::task::spawn_blocking(|| {
         let running = noyce_platform::wsl::running_distros();
         noyce_platform::wsl::registered_distros()
             .into_iter()
@@ -319,7 +315,17 @@ pub(super) async fn wsl_distros_handler(
             .collect::<Vec<Value>>()
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// Registered WSL distros for the "Run in" picker (ADR 0060). Registry only plus the
+/// running list; never starts a distro. Empty off Windows or without WSL.
+pub(super) async fn wsl_distros_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    let distros = list_wsl_distros().await?;
     Ok(Json(json!({ "distros": distros })))
 }
 
@@ -917,6 +923,7 @@ fn hosted_session_rows_readonly(
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<serde_json::Value, StatusCode> {
     let bindings = crate::remote::session_bindings(sessions, hosted);
+    let worker_labels = crate::workers::chat_labels(db);
     let records: Vec<serde_json::Value> = hosted
         .iter()
         .filter(|record| {
@@ -948,7 +955,16 @@ fn hosted_session_rows_readonly(
                 .shown_model(&root, native.map(|session| session.id.as_str()))
                 .ok()
                 .flatten();
-            let title = crate::conversation_title(db, &root)
+            let alias_ids = db.conversation_member_ids(&root).unwrap_or_default();
+            let worker_label = crate::workers::label_for_conversation(
+                &worker_labels,
+                &root,
+                &r.session_id,
+                &alias_ids,
+            );
+            let title = worker_label
+                .map(str::to_owned)
+                .or_else(|| crate::conversation_title(db, &root))
                 .or_else(|| {
                     native.and_then(|session| {
                         noyce_core::chat_title::clean_title(session.title.as_deref())
@@ -963,9 +979,11 @@ fn hosted_session_rows_readonly(
             json!({
                 "session_id": root,
                 "conversation_id": root,
-                "alias_ids": db.conversation_member_ids(&root).unwrap_or_default(),
+                "alias_ids": alias_ids,
                 "agent": r.agent,
                 "title": title,
+                "is_worker": worker_label.is_some(),
+                "worker_label": worker_label,
                 "archived": db.chat_presentation(&root).is_ok_and(|(_, archived)| archived),
                 "repo_path": r.repo_path,
                 "model": shown.as_ref().or(r.model.as_ref()),
@@ -1449,7 +1467,7 @@ pub(super) async fn proxy_pty_ws(client_ws: axum::extract::ws::WebSocket, backen
 }
 
 /// The rows and counts of one chat list page, read on `db` (a read connection).
-type SessionPage = (Vec<serde_json::Value>, usize, usize, usize, usize);
+type SessionPage = (Vec<serde_json::Value>, usize, crate::TraySessionCounts);
 
 fn list_session_rows(
     db: &noyce_store::Database,
@@ -1469,6 +1487,7 @@ fn list_session_rows(
 
     let host = noyce_platform::hostname();
     let hibernated = crate::hibernation::load_hibernated(db);
+    let worker_labels = crate::workers::chat_labels(db);
     for s in &mut sessions {
         s.title = crate::conversation_title(db, &s.id)
             .or_else(|| noyce_core::chat_title::clean_title(s.title.as_deref()));
@@ -1510,8 +1529,8 @@ fn list_session_rows(
                 serde_json::json!(!managed && crate::continue_here::possible(db, &s.id));
             // One id for the chat whichever id the row is listed under (its host before the
             // agent writes a transcript, the agent's own after), so a console keys it once.
-            row["conversation_id"] =
-                serde_json::json!(db.conversation_id(&s.id).unwrap_or_else(|_| s.id.clone()));
+            let root = db.conversation_id(&s.id).unwrap_or_else(|_| s.id.clone());
+            row["conversation_id"] = serde_json::json!(root);
             if let Ok(model) = db.shown_model(&s.id, None) {
                 row["model"] = serde_json::json!(model);
             }
@@ -1519,14 +1538,41 @@ fn list_session_rows(
             row["can_switch_model"] = serde_json::json!(
                 crate::agent_for_model("@default", Some(s.agent.as_str())).is_some()
             );
-            if let Ok(mut aliases) = db.conversation_member_ids(&s.id) {
+            let aliases = if let Ok(mut aliases) = db.conversation_member_ids(&s.id) {
                 aliases.retain(|id| id != &s.id);
                 row["alias_ids"] = serde_json::json!(aliases);
+                aliases
+            } else {
+                Vec::new()
+            };
+            if let Some(label) =
+                crate::workers::label_for_conversation(&worker_labels, &root, &s.id, &aliases)
+            {
+                row["is_worker"] = serde_json::json!(true);
+                row["worker_label"] = serde_json::json!(label);
+                row["title"] = serde_json::json!(label);
             }
             row["archived"] = serde_json::json!(
                 db.chat_presentation(&s.id)
                     .is_ok_and(|(_, archived)| archived)
             );
+            let remote_exposed = db.is_conversation_remote_exposed(&s.id).unwrap_or(false);
+            row["remote_exposed"] = serde_json::json!(remote_exposed);
+            if let Some(subagents) = row
+                .get_mut("subagents")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for sub in subagents {
+                    let sub_exposed = remote_exposed
+                        || sub
+                            .get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|id| {
+                                db.is_conversation_remote_exposed(id).unwrap_or(false)
+                            });
+                    sub["remote_exposed"] = serde_json::json!(sub_exposed);
+                }
+            }
             if let Some(hib) = hibernated.get(&s.id) {
                 row["hibernated"] = serde_json::json!(true);
                 row["freed_memory_bytes"] = serde_json::json!(hib.freed_memory_bytes);
@@ -1537,22 +1583,10 @@ fn list_session_rows(
         })
         .collect();
 
-    let (_, ongoing_count) = db
-        .list_sessions_paginated_with_hosts(None, Some("ongoing"), &live_hosted, 0, 1)
-        .unwrap_or_default();
-    let (_, active_count) = db
-        .list_sessions_paginated_with_hosts(None, Some("active"), &live_hosted, 0, 1)
-        .unwrap_or_default();
-    let (_, awaiting_approval_count) = db
-        .list_sessions_paginated_with_hosts(None, Some("awaiting_approval"), &live_hosted, 0, 1)
-        .unwrap_or_default();
-    Ok((
-        sessions,
-        total_count,
-        ongoing_count,
-        active_count,
-        awaiting_approval_count,
-    ))
+    let hosted = noyce_pty::try_list_active_sessions().unwrap_or_default();
+    let counts =
+        crate::tray_session_counts_with_hosts(db, &live_hosted, &hosted).unwrap_or_default();
+    Ok((sessions, total_count, counts))
 }
 
 pub(super) async fn list_sessions_handler(
@@ -1567,13 +1601,12 @@ pub(super) async fn list_sessions_handler(
 
     // A read connection of its own, off the async workers: the list never waits behind the
     // shared database lock, and the host listing and folder checks inside never hold it.
-    let (sessions, total_count, ongoing_count, active_count, awaiting_approval_count) =
-        crate::reads::read(&state.db, move |db| {
-            list_session_rows(db, &params, offset, limit)
-        })
-        .await
-        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (sessions, total_count, counts) = crate::reads::read(&state.db, move |db| {
+        list_session_rows(db, &params, offset, limit)
+    })
+    .await
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     #[derive(Serialize)]
     struct PaginatedResponse {
@@ -1585,6 +1618,7 @@ pub(super) async fn list_sessions_handler(
         active_count: usize,
         ongoing_count: usize,
         awaiting_approval_count: usize,
+        worker_count: usize,
     }
 
     let total_pages = total_count.div_ceil(limit);
@@ -1595,9 +1629,10 @@ pub(super) async fn list_sessions_handler(
         page,
         limit,
         total_pages: total_pages.max(1),
-        active_count,
-        ongoing_count,
-        awaiting_approval_count,
+        active_count: counts.active_count,
+        ongoing_count: counts.ongoing_count,
+        awaiting_approval_count: counts.awaiting_approval_count,
+        worker_count: counts.worker_count,
     }))
 }
 
@@ -1628,49 +1663,37 @@ pub(super) async fn live_snapshot_handler(
     let to = params.to.clone();
     let agent_filter = params.agent.clone();
     let status_filter = params.status.clone();
-    let (
-        report,
-        user_profile,
-        mut sessions,
-        total_count,
-        ongoing_count,
-        active_count,
-        quota,
-        custom_pricing,
-    ) = crate::reads::read(&state.db, move |db| {
-        let report =
-            db.generate_usage_report_timeline(&query_range, from.as_deref(), to.as_deref())?;
-        let user_profile = db.get_user_profile()?;
-        let live_hosted = crate::remote::live_hosted_native_ids(db);
-        let (sessions, total_count) = db.list_sessions_paginated_with_hosts(
-            agent_filter.as_deref(),
-            status_filter.as_deref(),
-            &live_hosted,
-            offset,
-            limit,
-        )?;
-        let (_, ongoing_count) = db
-            .list_sessions_paginated_with_hosts(None, Some("ongoing"), &live_hosted, 0, 1)
-            .unwrap_or_default();
-        let (_, active_count) = db
-            .list_sessions_paginated_with_hosts(None, Some("active"), &live_hosted, 0, 1)
-            .unwrap_or_default();
-        let quota = db.get_latest_quota_snapshots()?;
-        let custom_pricing = db.get_custom_model_pricings()?;
-        Ok::<_, noyce_store::Error>((
-            report,
-            user_profile,
-            sessions,
-            total_count,
-            ongoing_count,
-            active_count,
-            quota,
-            custom_pricing,
-        ))
-    })
-    .await
-    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (report, user_profile, mut sessions, total_count, tray_counts, quota, custom_pricing) =
+        crate::reads::read(&state.db, move |db| {
+            let report =
+                db.generate_usage_report_timeline(&query_range, from.as_deref(), to.as_deref())?;
+            let user_profile = db.get_user_profile()?;
+            let live_hosted = crate::remote::live_hosted_native_ids(db);
+            let (sessions, total_count) = db.list_sessions_paginated_with_hosts(
+                agent_filter.as_deref(),
+                status_filter.as_deref(),
+                &live_hosted,
+                offset,
+                limit,
+            )?;
+            let hosted = noyce_pty::try_list_active_sessions().unwrap_or_default();
+            let tray_counts = crate::tray_session_counts_with_hosts(db, &live_hosted, &hosted)
+                .unwrap_or_default();
+            let quota = db.get_latest_quota_snapshots()?;
+            let custom_pricing = db.get_custom_model_pricings()?;
+            Ok::<_, noyce_store::Error>((
+                report,
+                user_profile,
+                sessions,
+                total_count,
+                tray_counts,
+                quota,
+                custom_pricing,
+            ))
+        })
+        .await
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let host = noyce_platform::hostname();
     for s in &mut sessions {
@@ -1791,8 +1814,10 @@ pub(super) async fn live_snapshot_handler(
             "page": page,
             "limit": limit,
             "total_pages": total_pages.max(1),
-            "active_count": active_count,
-            "ongoing_count": ongoing_count,
+            "active_count": tray_counts.active_count,
+            "ongoing_count": tray_counts.ongoing_count,
+            "awaiting_approval_count": tray_counts.awaiting_approval_count,
+            "worker_count": tray_counts.worker_count,
             "custom_pricing": custom_pricing,
         })),
     ))
@@ -2678,5 +2703,242 @@ mod tests {
             .expect("req4");
         let res4 = app.oneshot(req4).await.expect("res4");
         assert_eq!(res4.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn list_sessions_returns_remote_exposed_for_shared_unshared_and_subagent() {
+        let now = chrono::Utc::now();
+        let db = Arc::new(Mutex::new(
+            Database::open_in_memory().expect("in-memory database"),
+        ));
+        {
+            let mut guard = db.lock().await;
+            let project = noyce_core::Project::from_origin(None, "/work/remote-proj", None);
+            let session = |id: &str, parent: Option<&str>| noyce_core::Session {
+                id: id.into(),
+                agent: noyce_core::AgentId::ClaudeCode,
+                surface: noyce_core::Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: parent.map(str::to_owned),
+                model: None,
+                title: Some(id.into()),
+                state: noyce_core::SessionState::Idle,
+                pid: None,
+                started_at: now,
+                last_event_at: now,
+            };
+            let sessions = [
+                session("claude-code:shared", None),
+                session("claude-code:unshared", None),
+                session("claude-code:sub-of-shared", Some("claude-code:shared")),
+                session("claude-code:sub-of-unshared", Some("claude-code:unshared")),
+            ];
+            let cp = noyce_store::SourceCheckpoint {
+                file_path: "/fixture/remote-exposed.jsonl".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "fixture".into(),
+                last_ingested_at: now,
+            };
+            guard
+                .commit_batch(
+                    std::slice::from_ref(&project),
+                    &sessions,
+                    &[],
+                    &[],
+                    &[],
+                    &cp,
+                )
+                .expect("seed");
+            guard
+                .set_conversation_remote_exposed("claude-code:shared", true)
+                .expect("mark shared");
+        }
+
+        let app = build_router(AppState {
+            db,
+            bearer_token: "remote-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/sessions?page=1&limit=50")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer remote-token")
+            .body(Body::empty())
+            .expect("request");
+        let res = app.oneshot(req).await.expect("response");
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        let rows = json["sessions"].as_array().expect("sessions array");
+
+        for (id, expected, sub_id) in [
+            ("claude-code:shared", true, "claude-code:sub-of-shared"),
+            ("claude-code:unshared", false, "claude-code:sub-of-unshared"),
+        ] {
+            let row = rows
+                .iter()
+                .find(|row| row["id"] == id)
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(row["id"], id, "missing row for {id}");
+            assert_eq!(
+                row["remote_exposed"], expected,
+                "unexpected remote_exposed for {id}"
+            );
+            let subagents = row["subagents"].as_array().cloned().unwrap_or_default();
+            let sub = subagents
+                .iter()
+                .find(|s| s["id"] == sub_id)
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(sub["id"], sub_id, "missing nested subagent {sub_id}");
+            assert_eq!(
+                sub["remote_exposed"], expected,
+                "unexpected remote_exposed for nested subagent {sub_id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn list_sessions_tray_counts_exclude_running_workers_but_keep_attention() {
+        let now = chrono::Utc::now();
+        let mut raw_db = Database::open_in_memory().expect("db");
+        let mut insert_session =
+            |id: &str, agent: noyce_core::AgentId, state: noyce_core::SessionState, repo: &str| {
+                let project = noyce_core::Project::from_origin(None, repo, None);
+                let session = noyce_core::Session {
+                    id: id.to_owned(),
+                    agent,
+                    surface: noyce_core::Surface::Cli,
+                    project_id: project.id.clone(),
+                    parent_session_id: None,
+                    model: None,
+                    title: Some(id.to_owned()),
+                    state,
+                    pid: None,
+                    started_at: now,
+                    last_event_at: now,
+                };
+                let cp = noyce_store::SourceCheckpoint {
+                    file_path: format!("{repo}/{id}.log"),
+                    last_read_offset: 1,
+                    file_size: 1,
+                    fingerprint: format!("fp-{id}"),
+                    last_ingested_at: now,
+                };
+                raw_db
+                    .commit_batch(&[project], &[session], &[], &[], &[], &cp)
+                    .expect("commit");
+            };
+
+        insert_session(
+            "claude-code:user-1",
+            noyce_core::AgentId::ClaudeCode,
+            noyce_core::SessionState::Thinking,
+            "/repo/user",
+        );
+        let mut workers = Vec::new();
+        for idx in 0..10 {
+            let host = format!("w-host-{idx}");
+            let native = format!("codex:w-native-{idx}");
+            insert_session(
+                &native,
+                noyce_core::AgentId::Codex,
+                noyce_core::SessionState::Tool,
+                &format!("/repo/w{idx}"),
+            );
+            workers
+                .push(json!({ "id": format!("w{idx}"), "session_id": host, "state": "running" }));
+        }
+        for idx in 0..10 {
+            raw_db
+                .bind_conversation_host(&format!("w-host-{idx}"), &format!("codex:w-native-{idx}"))
+                .expect("bind");
+        }
+        raw_db
+            .conn_execute_pref(
+                "agent_workers",
+                &serde_json::Value::Array(workers).to_string(),
+            )
+            .expect("save workers");
+
+        let db = Arc::new(Mutex::new(raw_db));
+        let app = build_router(AppState {
+            db: Arc::clone(&db),
+            bearer_token: "tray-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/sessions?status=ongoing&limit=1")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer tray-token")
+            .body(Body::empty())
+            .expect("req");
+        let res = app.clone().oneshot(req).await.expect("res");
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .expect("bytes"),
+        )
+        .expect("json");
+        assert_eq!(body["ongoing_count"], 1);
+        assert_eq!(body["awaiting_approval_count"], 0);
+        assert_eq!(body["worker_count"], 10);
+
+        // One running worker blocks on approval -> both ongoing_count and awaiting_approval_count rise.
+        {
+            let mut guard = db.lock().await;
+            let now = chrono::Utc::now();
+            let session = noyce_core::Session {
+                id: "codex:w-native-0".to_owned(),
+                project_id: "p-codex:w-native-0".to_owned(),
+                agent: noyce_core::AgentId::Codex,
+                model: None,
+                title: Some("codex:w-native-0".to_owned()),
+                state: noyce_core::SessionState::AwaitingApproval,
+                pid: None,
+                started_at: now,
+                last_event_at: now,
+                parent_session_id: None,
+                surface: noyce_core::Surface::Cli,
+            };
+            let cp = noyce_store::SourceCheckpoint {
+                file_path: "/repo/w0/codex:w-native-0.log".to_owned(),
+                last_read_offset: 1,
+                file_size: 1,
+                fingerprint: "fp-codex:w-native-0".to_owned(),
+                last_ingested_at: now,
+            };
+            guard
+                .commit_batch(&[], &[session], &[], &[], &[], &cp)
+                .expect("update state");
+        }
+        let req2 = Request::builder()
+            .method("GET")
+            .uri("/api/v1/sessions?status=ongoing&limit=1")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer tray-token")
+            .body(Body::empty())
+            .expect("req2");
+        let res2 = app.oneshot(req2).await.expect("res2");
+        assert_eq!(res2.status(), StatusCode::OK);
+        let body2: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res2.into_body(), usize::MAX)
+                .await
+                .expect("bytes"),
+        )
+        .expect("json2");
+        assert_eq!(body2["ongoing_count"], 2);
+        assert_eq!(body2["awaiting_approval_count"], 1);
+        assert_eq!(body2["worker_count"], 9);
     }
 }

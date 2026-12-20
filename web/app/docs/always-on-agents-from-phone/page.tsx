@@ -11,14 +11,12 @@ export const metadata = pageMetadata(
 
 const howto = buildHowToJsonLd(
   "Keep agents reachable from your phone with your computer off",
-  "Install Noyce on a server that stays on, run it headless, sign in and turn on Remote, then use it from your phone.",
+  "Use Always on from your phone on an SSH machine card in Settings, Machines, or install Noyce headless manually on a server.",
   [
-    { name: "Install the agents", text: "Install Claude Code, Codex or another agent on the server and sign in to it there." },
-    { name: "Install Noyce", text: "Run npm install -g @noycedev/cli on the server." },
-    { name: "Start Noyce headless", text: "Run noyce daemon --headless in tmux or as a service so it keeps running." },
-    { name: "Sign in", text: "Run noyce account login, open the link on any device, sign in and paste the code back." },
-    { name: "Turn on Remote", text: "Run noyce host enroll --confirm." },
-    { name: "Use it from your phone", text: "Open the Android app or the web app, signed in to the same account, and pick the server." },
+    { name: "Add the server in Settings, Machines", text: "Add your SSH machine and press Test so Noyce verifies SSH access and installed agents." },
+    { name: "Select Always on from your phone", text: "Review the single confirmation listing the matching Noyce version, checksum verification, background service (systemd + linger, launchd, Windows scheduled task, or tmux fallback), one-time code sign-in, Remote enrollment, and optional agent sign-in sync." },
+    { name: "Sign the server in with a one-time code", text: "Open the link from the card in your browser, sign in, and paste the one-time code back within 5 minutes. Your desktop session token is never copied." },
+    { name: "Use it from your phone", text: "Open the Android app or the web app, signed in to the same account, and pick the server directly while your laptop is off." },
   ],
 );
 
@@ -40,7 +38,18 @@ export default function Page() {
       </section>
 
       <section>
-        <h2>Set up an always-on server</h2>
+        <h2>One-button setup from Settings, Machines</h2>
+        <p>{"If the server is already listed as an SSH machine under Settings, Machines, you do not need to run commands by hand:"}</p>
+        <ol>
+          <li>{"Open Settings, Machines and select Always on from your phone on that server's card."}</li>
+          <li>{"Review the single confirmation listing every step: installing the matching Noyce version verified against release SHA-256 checksums, setting up a persistent background service (systemd user service with linger on Linux, launchd on macOS, scheduled task on Windows, or tmux fallback), signing the server in with a one-time code, enrolling it for Remote on 127.0.0.1 only, and optionally turning on agent sign-in sync."}</li>
+          <li>{"Confirm to install and start the service. When the card shows a sign-in link, open it in your browser, sign in, and paste the one-time code back within 5 minutes. Your desktop's own session token is never copied to the server."}</li>
+          <li>{"Once enrolled, the card shows Always on: Running with the version, service type and last seen time. Use Turn off at any time to revoke Remote, stop and remove the service, and remove what Noyce installed."}</li>
+        </ol>
+      </section>
+
+      <section>
+        <h2>Manual setup on the server</h2>
         <p>{"Any Linux, macOS or Windows machine that stays on works: a cloud VM, a home server or a spare computer. Every step runs in a terminal on that machine; it needs no browser or screen."}</p>
         <ol>
           <li>{"Install the agents you want and sign in to each one on the server, for example claude, then codex login. If the server is already under Settings, Machines, the machine card shows which agents are ready, and sign-in sync can copy your sign-ins there."}</li>

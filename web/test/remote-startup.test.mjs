@@ -62,6 +62,23 @@ function build({ session = Promise.resolve({ data: { session: { user: { id: 'u1'
 const setup = () => { FakeSocket.all = []; storage(); mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] }); };
 const teardown = () => mock.timers.reset();
 
+test('replacing a ready socket rejects pending work immediately and publishes connecting', async () => {
+  setup();
+  try {
+    const { link } = build();
+    link.reconnect();
+    await tick(60);
+    await FakeSocket.all[0].handshake();
+    const pending = link.request({ type: 'upload_attachment', filename: 'one.txt', data_base64: 'YQ==' }, 'attachment_ack');
+    const rejected = assert.rejects(pending, /Connection lost/);
+    await tick();
+    link.reconnect();
+    assert.equal(link.state, 'connecting');
+    await rejected;
+    await tick(60);
+  } finally { teardown(); }
+});
+
 test('overlapping connect attempts share one directory lookup', async () => {
   setup();
   try {

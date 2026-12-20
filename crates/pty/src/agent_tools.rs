@@ -73,15 +73,21 @@ pub(crate) fn launch_env_for(session_id: &str, repo: &Path) -> Vec<(String, Stri
 }
 
 /// Names of the tools `noyce mcp-server` offers (the daemon's tests keep this in step).
-pub const TOOL_NAMES: [&str; 16] = [
+pub const TOOL_NAMES: &[&str] = &[
     "ask_question",
     "noyce_quota_status",
+    "noyce_targets",
     "noyce_propose_handoff",
     "noyce_proof_add",
     "noyce_proof_list",
     "noyce_browser",
     "noyce_workspace",
+    "noyce_worktree",
     "noyce_device",
+    "noyce_automation",
+    "noyce_running",
+    "noyce_pr_status",
+    "noyce_worker",
     "noyce_session_status",
     "noyce_github",
     "noyce_gitlab",
@@ -1016,7 +1022,7 @@ mod tests {
     #[test]
     fn the_antigravity_note_names_every_tool_and_is_hidden_from_display() {
         let note = first_prompt_note("antigravity", true).expect("note");
-        for name in TOOL_NAMES {
+        for &name in TOOL_NAMES {
             assert!(note.contains(name), "{name}");
         }
         assert!(!note.contains('\u{2014}'));

@@ -1,8 +1,9 @@
+import { ResumeOnReset } from '../../ui/ResumeOnReset';
 // Automations > Runs: every run from scheduled tasks and bots, the ones that need you first.
 import { useState } from 'react';
 import type { Source } from '../../data/source';
 import { LoadingState, SkRows } from '../../ui/Skeleton';
-import { AGENT_NAMES, type AgentId, type Run, formatWhen, runActive, runView, sortRuns, startedBy } from './scheduleForm';
+import { type CliProfile, type Run, agentLabel, canResumeOnLimit, formatWhen, runActive, runView, sortRuns, startedBy } from './scheduleForm';
 
 type Review = { loading: boolean; error?: string; files: string[]; exists: boolean; result?: { ok: boolean; text: string } };
 
@@ -22,7 +23,7 @@ const duration = (from?: string | null, to?: string | null) => {
   return minutes < 1 ? 'under a minute' : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 };
 
-export function RunsTab({ source, runs, error, onRetry, onChanged }: { source: Source; runs: Run[] | null; error: string; onRetry: () => void; onChanged: (run?: Run) => void }) {
+export function RunsTab({ source, runs, cliProfiles = [], error, onRetry, onChanged }: { source: Source; runs: Run[] | null; cliProfiles?: CliProfile[]; error: string; onRetry: () => void; onChanged: (run?: Run) => void }) {
   const [busy, setBusy] = useState('');
   const [problem, setProblem] = useState<{ id: string; text: string; ok?: boolean } | null>(null);
   const [reviews, setReviews] = useState<Record<string, Review>>({});
@@ -84,10 +85,11 @@ export function RunsTab({ source, runs, error, onRetry, onChanged }: { source: S
                   <div className="auto-item-title"><b>{run.name}</b><span className={`auto-pill ${view.tone}`}>{view.label}</span></div>
                   <div className="auto-item-meta">
                     <span>{startedBy(run)}</span>
-                    <span>{AGENT_NAMES[run.agent as AgentId] ?? run.agent.replace(/^cli:/, '')}</span>
+                    <span>{agentLabel(run.agent, cliProfiles)}</span>
                     <span>Started {formatWhen(new Date(run.started_at || run.created_at), now)}</span>
                     {run.finished_at && <span>Ended {formatWhen(new Date(run.finished_at), now)}{duration(run.started_at || run.created_at, run.finished_at) && ` (${duration(run.started_at || run.created_at, run.finished_at)})`}</span>}
                   </div>
+                  {run.output && <p className="auto-run-detail">{run.output}</p>}
                   <p className={`auto-run-detail${view.tone === 'failed' ? ' error' : ''}`}>{view.detail}</p>
                   {problem?.id === run.id && <p className={problem.ok ? 'faint small' : 'auto-field-error'} role={problem.ok ? 'status' : 'alert'}>{problem.text}</p>}
                 </div>
@@ -96,11 +98,11 @@ export function RunsTab({ source, runs, error, onRetry, onChanged }: { source: S
                     <button type="button" className="btn primary sm" disabled={Boolean(busy)} onClick={() => act(run, 'start', { type: 'automation_run_action', id: run.id, action: 'start' }, 'automation_run_updated')}>Approve and start</button>
                     <button type="button" className="btn outline sm" disabled={Boolean(busy)} onClick={() => act(run, 'stop', { type: 'automation_run_action', id: run.id, action: 'stop' }, 'automation_run_updated')}>Decline</button>
                   </>}
-                  {run.launched && <a className="btn outline sm" href={`#/chat/${encodeURIComponent(run.session_id)}`}>Open chat</a>}
-                  {run.limit_hit && !ended && !['antigravity', 'agy'].includes(run.agent) && <button type="button" className="btn outline sm" disabled={Boolean(busy)} onClick={() => act(run, 'resume', { type: 'resume_on_reset', session_id: run.session_id, enabled: true }, 'resume_on_reset_ack', () => setProblem({ id: run.id, text: 'When the limit resets, Noyce asks the agent to continue.', ok: true }))}>Resume when it resets</button>}
+                  {run.launched && (!run.agent.startsWith('cli:') || run.machine_id) && <a className="btn outline sm" href={`#/chat/${encodeURIComponent(run.session_id)}`}>Open chat</a>}
                   {!ended && run.status !== 'awaiting_approval' && <button type="button" className="btn ghost sm" disabled={Boolean(busy) || run.status === 'stopping'} onClick={() => act(run, 'stop', { type: 'automation_run_action', id: run.id, action: 'stop' }, 'automation_run_updated')}>{working && busy.startsWith('stop') ? 'Stopping...' : 'Stop run'}</button>}
                   {ended && run.launched && run.source === 'job' && !rv?.result && <button type="button" className="btn outline sm" aria-expanded={Boolean(rv)} onClick={() => review(run)}>{rv ? 'Hide changes' : 'Review changes'}</button>}
                 </div>
+                {run.session_id && <ResumeOnReset key={run.session_id} source={source} sessionId={run.session_id} offer={run.limit_hit && !ended} />}
                 {rv && (
                   <div className="auto-review">
                     {rv.loading && <p className="faint small">Loading the changes...</p>}

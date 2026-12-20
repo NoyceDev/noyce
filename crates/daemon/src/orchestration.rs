@@ -8,8 +8,8 @@
 //! chat's SSH target when it has one, the same task file, first message and report file.
 //!
 //! A background watcher ([`spawn`]) looks at every running worker's session with the same signals
-//! lead-chat workers use (its report file, the agent going idle after its turn, or the process
-//! exiting), marks the worker completed or failed, then starts dependents that became ready
+//! lead-chat workers use (a current report or an explicit successful turn), records errors before
+//! completion, reconciles resumed sessions, then starts dependents that became ready
 //! within the plan's concurrency, and stops at quota pauses.
 
 use chrono::{DateTime, Utc};
@@ -24,10 +24,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
-const PLANS_KEY: &str = "orchestration_plans";
+pub(crate) const PLANS_KEY: &str = "orchestration_plans";
 /// How long a worker's screen must stay unchanged before an idle agent counts as done.
 const SETTLE: Duration = Duration::from_secs(20);
-/// An idle agent whose busy turn fell between two looks counts as done after this much quiet.
+/// Legacy watcher timing argument; idle duration no longer establishes completion.
 const QUIET_DONE: Duration = Duration::from_secs(120);
 /// How often the watcher looks at running workers.
 const WATCH_EVERY: Duration = Duration::from_secs(3);
@@ -97,6 +97,15 @@ pub(crate) struct WorkerNode {
     /// How many times Retry started this worker again; each try gets its own branch.
     #[serde(default)]
     pub attempt: u32,
+    /// True when the worker is waiting on user attention (approval, question, trust, sign-in, or stalled).
+    #[serde(default)]
+    pub needs_user: bool,
+    /// Short stable kind: `approval`, `question`, `trust`, `sign_in`, `stalled`, or `attention`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_user_kind: Option<String>,
+    /// Short plain-text reason suitable for badges and toasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_user_reason: Option<String>,
 }
 
 /// Whether a plan worker's first message has reached its agent.
@@ -122,6 +131,15 @@ pub(crate) struct WatchState {
     /// When the screen last changed (RFC 3339).
     #[serde(default)]
     pub last_output_at: Option<String>,
+    /// Report already present before this turn; persisted across restarts.
+    #[serde(default)]
+    pub stale_report: Option<u64>,
+    /// Older persisted workers must establish a baseline before trusting a report.
+    #[serde(default)]
+    pub baseline_set: bool,
+    /// Screen already present when a resumed turn was observed.
+    #[serde(default)]
+    pub stale_tail: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,6 +158,184 @@ pub(crate) struct OrchestrationPlan {
     /// on its SSH target.
     #[serde(default)]
     pub lead_id: Option<String>,
+    /// True once a finished or cancelled plan has been cleaned up and archived out of the active list.
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// Maps each orchestration worker's session id to its own short label.
+pub(crate) fn chat_labels(db: &Database) -> HashMap<String, String> {
+    let mut labels = HashMap::new();
+    let Ok(plans) = load_plans(db) else {
+        return labels;
+    };
+    for plan in plans {
+        for worker in plan.workers {
+            let label = worker.label.trim();
+            let chosen = if label.is_empty() {
+                worker.id.as_str()
+            } else {
+                label
+            };
+            if let Some(sid) = worker.session_id.filter(|s| !s.is_empty()) {
+                labels.insert(sid, chosen.to_owned());
+            }
+        }
+    }
+    labels
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct CleanupItem {
+    pub worker_id: String,
+    pub label: String,
+    pub branch: String,
+    pub dirty: bool,
+    pub unmerged_commits: u64,
+    pub worktree_exists: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct CleanupSummary {
+    pub worktrees_removed: usize,
+    pub branches_deleted: usize,
+    pub chats_archived: usize,
+    pub kept_dirty: usize,
+    pub kept_unmerged: usize,
+    pub needs_confirm: bool,
+    pub items: Vec<CleanupItem>,
+    pub warnings: Vec<String>,
+}
+
+async fn inspect_plan_cleanup(root: &Path, plan: &OrchestrationPlan) -> CleanupSummary {
+    let mut summary = CleanupSummary::default();
+    for worker in &plan.workers {
+        let record = worker
+            .session_id
+            .as_deref()
+            .and_then(|sid| crate::worktree_session::load_record(root, sid));
+        if let Some(record) = record {
+            let status = crate::worktree_session::inspect(&record).await;
+            let base_ref = if !record.base_branch.is_empty() {
+                record.base_branch.as_str()
+            } else {
+                record.base_commit.as_str()
+            };
+            let unmerged_commits = crate::worktree_session::branch_unmerged_commits(
+                Path::new(&record.repo),
+                &record.branch,
+                base_ref,
+            )
+            .await
+            .unwrap_or(status.ahead);
+            if status.dirty {
+                summary.kept_dirty += 1;
+            }
+            if unmerged_commits > 0 {
+                summary.kept_unmerged += 1;
+            }
+            if status.dirty || unmerged_commits > 0 {
+                summary.items.push(CleanupItem {
+                    worker_id: worker.id.clone(),
+                    label: worker.label.clone(),
+                    branch: record.branch,
+                    dirty: status.dirty,
+                    unmerged_commits,
+                    worktree_exists: status.exists,
+                });
+            }
+        } else if let Some(branch) = worker
+            .worktree_branch
+            .as_deref()
+            .filter(|b| b.starts_with("orch/"))
+        {
+            let repo = Path::new(&plan.repo_path);
+            let unmerged_commits =
+                crate::worktree_session::branch_unmerged_commits(repo, branch, "HEAD")
+                    .await
+                    .unwrap_or(0);
+            if unmerged_commits > 0 {
+                summary.kept_unmerged += 1;
+                summary.items.push(CleanupItem {
+                    worker_id: worker.id.clone(),
+                    label: worker.label.clone(),
+                    branch: branch.to_owned(),
+                    dirty: false,
+                    unmerged_commits,
+                    worktree_exists: false,
+                });
+            }
+        }
+    }
+    summary.needs_confirm = summary.kept_dirty > 0 || summary.kept_unmerged > 0;
+    summary
+}
+
+async fn cleanup_plan_worktrees(
+    db: &Arc<Mutex<Database>>,
+    root: &Path,
+    plan: &OrchestrationPlan,
+    force: bool,
+) -> CleanupSummary {
+    let mut summary = CleanupSummary::default();
+    let repo = Path::new(&plan.repo_path);
+    for worker in &plan.workers {
+        let mut record = None;
+        if let Some(sid) = worker.session_id.as_deref() {
+            // Archive worker chat row without deleting history (invariant #1).
+            if db.lock().await.archive_chat(sid, true).is_ok() {
+                summary.chats_archived += 1;
+            }
+            record = crate::worktree_session::load_record(root, sid);
+        }
+        let outcome = if let Some(record) = record {
+            match crate::worktree_session::cleanup_worker_worktree(root, &record, force).await {
+                Ok(out) => Some((record.branch, out)),
+                Err(err) => {
+                    summary.warnings.push(err.to_string());
+                    None
+                }
+            }
+        } else if let Some(branch) = worker
+            .worktree_branch
+            .as_deref()
+            .filter(|b| b.starts_with("orch/"))
+        {
+            let out = crate::worktree_session::prune_orch_branch(repo, branch, force).await;
+            Some((branch.to_owned(), out))
+        } else {
+            None
+        };
+        if let Some((branch, out)) = outcome {
+            if out.worktree_removed {
+                summary.worktrees_removed += 1;
+            }
+            if out.branch_deleted {
+                summary.branches_deleted += 1;
+            }
+            if out.kept_dirty {
+                summary.kept_dirty += 1;
+            }
+            if out.kept_unmerged {
+                summary.kept_unmerged += 1;
+            }
+            if out.kept_dirty || out.kept_unmerged {
+                summary.items.push(CleanupItem {
+                    worker_id: worker.id.clone(),
+                    label: worker.label.clone(),
+                    branch,
+                    dirty: out.kept_dirty,
+                    unmerged_commits: out.unmerged_commits,
+                    worktree_exists: out.kept_dirty,
+                });
+            }
+            if let Some(warning) = out.warning {
+                summary.warnings.push(warning);
+            }
+        }
+    }
+    summary.needs_confirm = summary.kept_dirty > 0 || summary.kept_unmerged > 0;
+    summary
 }
 
 fn load_plans(db: &Database) -> Result<Vec<OrchestrationPlan>, String> {
@@ -295,7 +491,11 @@ fn quota_exhausted_reason(db: &Database, plan: &OrchestrationPlan) -> Option<Str
     }
     if let Ok(snapshots) = db.get_latest_quota_snapshots() {
         for snap in snapshots {
-            if snap.used_pct >= 100.0 {
+            let used_by_plan = plan
+                .workers
+                .iter()
+                .any(|w| w.status != WorkerStatus::Completed && w.agent == snap.provider);
+            if used_by_plan && snap.used_pct >= 100.0 {
                 return Some(format!(
                     "Quota exhausted for {} ({:?})",
                     snap.provider.as_str(),
@@ -385,6 +585,7 @@ async fn run_plan(db: &Arc<Mutex<Database>>, plan_id: &str, spawn_real: bool) ->
         // Marked dispatched under the plans lock, so a later run never starts it twice.
         plan.workers[idx].dispatched = true;
         plan.workers[idx].status = WorkerStatus::Running;
+        plan.workers[idx].watch.baseline_set = true;
         plan.workers[idx].worktree_branch = Some(branch.clone());
         if !spawn_real {
             let session_id = format!("orch-{}-{}", plan.id, worker_id);
@@ -403,6 +604,7 @@ async fn run_plan(db: &Arc<Mutex<Database>>, plan_id: &str, spawn_real: bool) ->
                 ));
                 worker.session_id = Some(run.session_id.clone());
                 worker.worktree_branch = Some(run.branch);
+                worker.watch.stale_report = run.stale_report;
                 worker.cwd = Some(run.cwd);
                 worker.delivery = Some(Delivery::Sending);
                 started.push((worker_id, run.session_id));
@@ -436,6 +638,7 @@ struct Started {
     session_id: String,
     cwd: String,
     branch: String,
+    stale_report: Option<u64>,
 }
 
 /// Starts one plan worker the way a one-task worker starts: the same launch for every agent
@@ -468,9 +671,16 @@ async fn launch_worker(
             "The task file could not be written into the worker's worktree ({error}), so the worker was stopped. Check free disk space and folder permissions, then select Retry."
         ));
     }
-    let title = format!("{} · {}", plan.title, worker.label);
-    let _ = db.lock().await.rename_chat(&launched.session_id, &title);
+    let _ = db
+        .lock()
+        .await
+        .rename_chat(&launched.session_id, &worker.label);
     Ok(Started {
+        stale_report: report_digest(
+            crate::workers::read_report_in(&launched.worktree.cwd)
+                .await
+                .as_deref(),
+        ),
         session_id: launched.session_id,
         cwd: launched.worktree.cwd,
         branch: launched.worktree.branch,
@@ -573,6 +783,9 @@ async fn retry_worker(
         cwd: None,
         watch: WatchState::default(),
         delivery: None,
+        needs_user: false,
+        needs_user_kind: None,
+        needs_user_reason: None,
     };
     // Workers skipped only because of this one wait for it again.
     loop {
@@ -713,6 +926,10 @@ enum Verdict {
     Failed(String),
 }
 
+fn report_digest(report: Option<&str>) -> Option<u64> {
+    report.map(|text| digest_of(&[text.to_owned()]))
+}
+
 fn digest_of(lines: &[String]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -721,8 +938,8 @@ fn digest_of(lines: &[String]) -> u64 {
 }
 
 /// Short output summary: the report when there is one, else the last lines on screen.
-fn summary_of(look: &Look) -> String {
-    let raw = look.report.clone().unwrap_or_else(|| {
+fn summary_of(look: &Look, reported: bool) -> String {
+    let raw = look.report.clone().filter(|_| reported).unwrap_or_else(|| {
         let skip = look.probe.tail.len().saturating_sub(12);
         noyce_core::redact::redact_chat_content(&look.probe.tail[skip..].join("\n"))
     });
@@ -735,50 +952,35 @@ fn summary_of(look: &Look) -> String {
 }
 
 /// Decides from one look whether a worker is still working, done or failed, and records what
-/// it saw in `watch`. Same signals as lead-chat workers: a written report, the agent going idle
-/// after its turn with the screen quiet for `settle`, or the process exiting.
+/// it saw in `watch`. A current report or successful turn must settle; idle alone is waiting.
 fn judge(
     watch: &mut WatchState,
     agent: &str,
     look: &Look,
     now: DateTime<Utc>,
     settle: Duration,
-    quiet_done: Duration,
+    _quiet_done: Duration,
 ) -> Verdict {
+    use noyce_core::worker_lifecycle::{TurnOutcome, turn_outcome};
     let probe = &look.probe;
     let delivered = look.task == TaskDelivery::Delivered;
     if let TaskDelivery::Failed(why) = &look.task {
         return Verdict::Failed(why.clone());
     }
-    if !probe.alive {
-        return match (probe.exit_code, look.report.is_some(), probe.stopped) {
-            _ if !delivered && look.report.is_none() => Verdict::Failed(
-                "The agent closed before it received its task. Open the worker's chat to see why, then select Retry.".to_owned(),
-            ),
-            (_, true, _) | (Some(0), _, _) => Verdict::Done(summary_of(look)),
-            (Some(code), false, _) => Verdict::Failed(format!(
-                "The agent exited with code {code} before it finished. Open the worker's chat to read what it printed."
-            )),
-            (None, false, true) => Verdict::Failed(
-                "The worker's chat was stopped before the task finished.".to_owned(),
-            ),
-            (None, false, false) => Verdict::Failed(
-                "The worker's session ended without a report or an exit code, so Noyce cannot tell whether the task finished. Open its chat to check.".to_owned(),
-            ),
-        };
-    }
     if look.task == TaskDelivery::Missing {
         return Verdict::Failed(
-            "This worker never received its task, so Noyce cannot tell when it is done. Open its chat and give it the task, or start a new plan.".to_owned(),
+            "This worker never received its task. Open its chat or select Retry.".to_owned(),
         );
     }
     if !delivered {
         if crate::workers::is_claude_first_run(agent, &probe.tail) {
-            return Verdict::Failed(
-                "Claude is waiting for its first-run setup, so the task was never sent. Run `claude` once in a terminal to sign in, then select Retry.".to_owned(),
-            );
+            return Verdict::Failed("Claude is waiting for its first-run setup. Run `claude` once in a terminal to sign in, then select Retry.".to_owned());
         }
         return Verdict::Working;
+    }
+    if !watch.baseline_set {
+        watch.stale_report = report_digest(look.report.as_deref());
+        watch.baseline_set = true;
     }
     let digest = digest_of(&probe.tail);
     let last_output = match watch
@@ -794,16 +996,45 @@ fn judge(
         }
     };
     if probe.busy == Some(true) {
+        if !watch.seen_busy {
+            watch.stale_tail = Some(digest);
+        }
         watch.seen_busy = true;
+        return Verdict::Working;
+    }
+    let turn = if watch.stale_tail == Some(digest) {
+        TurnOutcome::Unknown
+    } else {
+        turn_outcome(&probe.tail)
+    };
+    if probe.stopped || turn == TurnOutcome::Cancelled {
+        return Verdict::Failed(
+            "The worker's turn was stopped before the task finished.".to_owned(),
+        );
+    }
+    if let Some(code) = probe.exit_code.filter(|code| *code != 0) {
+        return Verdict::Failed(format!(
+            "The agent exited with code {code} before it finished. Open its chat to recover."
+        ));
+    }
+    match turn {
+        TurnOutcome::Limited => return Verdict::Failed("Limit reached. Open the worker's chat to resume when the provider allows it, or select Retry.".to_owned()),
+        TurnOutcome::Failed => return Verdict::Failed("The worker's turn failed. Open its chat to recover, or select Retry.".to_owned()),
+        _ => {}
+    }
+    let reported = crate::workers::reported_work(look.report.as_deref())
+        && report_digest(look.report.as_deref()) != watch.stale_report;
+    if !probe.alive {
+        return if reported {
+            Verdict::Done(summary_of(look, reported))
+        } else {
+            Verdict::Failed("The worker's session ended without a current report, so Noyce cannot tell whether the task finished. Open its chat to check.".to_owned())
+        };
     }
     let quiet = (now - last_output).to_std().unwrap_or_default();
-    let idle = probe.busy == Some(false);
-    if quiet >= settle && (look.report.is_some() || (idle && watch.seen_busy)) {
-        return Verdict::Done(summary_of(look));
-    }
-    // A short turn can start and end between two looks; a long quiet idle agent is done too.
-    if quiet >= quiet_done && idle {
-        return Verdict::Done(summary_of(look));
+    let clean_turn = turn == TurnOutcome::Completed && watch.stale_tail != Some(digest);
+    if quiet >= settle && (reported || clean_turn) {
+        return Verdict::Done(summary_of(look, reported));
     }
     Verdict::Working
 }
@@ -824,11 +1055,16 @@ pub(crate) async fn advance<F>(
         load_plans(&guard)
             .unwrap_or_default()
             .iter()
-            .filter(|p| !matches!(p.state, PlanState::Cancelled | PlanState::Draft))
+            .filter(|p| !p.archived && !matches!(p.state, PlanState::Cancelled | PlanState::Draft))
             .flat_map(|p| {
                 p.workers
                     .iter()
-                    .filter(|w| w.status == WorkerStatus::Running)
+                    .filter(|w| {
+                        matches!(
+                            w.status,
+                            WorkerStatus::Running | WorkerStatus::Completed | WorkerStatus::Failed
+                        )
+                    })
                     .filter_map(|w| {
                         Some(Target {
                             plan_id: p.id.clone(),
@@ -855,21 +1091,59 @@ pub(crate) async fn advance<F>(
             return;
         };
         let now = Utc::now();
+        let stall_after = {
+            let minutes = crate::workers::load_settings(&guard).stall_minutes.max(0.0);
+            Duration::from_secs_f64(minutes * 60.0)
+        };
+        let pending = crate::approvals::global().pending();
         let mut changed = false;
         for (target, seen) in &looks {
             let Some(plan) = plans.iter_mut().find(|p| p.id == target.plan_id) else {
                 continue;
             };
-            if matches!(plan.state, PlanState::Cancelled | PlanState::Draft) {
+            if plan.archived || matches!(plan.state, PlanState::Cancelled | PlanState::Draft) {
                 continue;
             }
             let Some(worker) = plan.workers.iter_mut().find(|w| {
                 w.id == target.worker_id
-                    && w.status == WorkerStatus::Running
+                    && matches!(
+                        w.status,
+                        WorkerStatus::Running | WorkerStatus::Completed | WorkerStatus::Failed
+                    )
                     && w.session_id.as_deref() == Some(target.session_id.as_str())
             }) else {
                 continue;
             };
+            let resumed = seen.probe.alive
+                && seen.probe.busy == Some(true)
+                && worker.status != WorkerStatus::Running;
+            if resumed {
+                worker.status = WorkerStatus::Running;
+                worker.watch = WatchState {
+                    baseline_set: true,
+                    stale_report: report_digest(seen.report.as_deref()),
+                    stale_tail: Some(digest_of(&seen.probe.tail)),
+                    ..WatchState::default()
+                };
+                worker.output_summary = None;
+                worker.error = None;
+                if plan.state == PlanState::PausedQuota {
+                    plan.state = PlanState::Running;
+                }
+                changed = true;
+            } else if worker.status != WorkerStatus::Running {
+                // Repair false successes from explicit failure evidence, never from an old report.
+                if worker.status != WorkerStatus::Completed
+                    || !matches!(
+                        noyce_core::worker_lifecycle::turn_outcome(&seen.probe.tail),
+                        noyce_core::worker_lifecycle::TurnOutcome::Failed
+                            | noyce_core::worker_lifecycle::TurnOutcome::Limited
+                            | noyce_core::worker_lifecycle::TurnOutcome::Cancelled
+                    )
+                {
+                    continue;
+                }
+            }
             let before = worker.watch.clone();
             let verdict = judge(
                 &mut worker.watch,
@@ -881,15 +1155,76 @@ pub(crate) async fn advance<F>(
             );
             changed |= worker.watch != before;
             match verdict {
-                Verdict::Working => continue,
+                Verdict::Working => {
+                    let quiet = worker
+                        .watch
+                        .last_output_at
+                        .as_deref()
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                        .map(|at| (now - at.to_utc()).to_std().unwrap_or_default())
+                        .unwrap_or_default();
+                    let is_stalled = stall_after > Duration::ZERO && quiet >= stall_after;
+                    let delivery_failed = match worker.delivery.as_ref() {
+                        Some(Delivery::Failed(why)) => Some(why.as_str()),
+                        _ => None,
+                    };
+                    let attention = crate::workers::derive_attention(
+                        true,
+                        is_stalled,
+                        crate::workers::lookup_session_state(&guard, &target.session_id),
+                        crate::workers::pending_request_kind(&guard, &pending, &target.session_id),
+                        delivery_failed,
+                        &seen.probe.tail,
+                        &target.agent,
+                    );
+                    if worker.needs_user != attention.needs_user
+                        || worker.needs_user_kind != attention.kind
+                        || worker.needs_user_reason != attention.reason
+                    {
+                        worker.needs_user = attention.needs_user;
+                        worker.needs_user_kind.clone_from(&attention.kind);
+                        worker.needs_user_reason.clone_from(&attention.reason);
+                        changed = true;
+                    }
+                    if attention.needs_user {
+                        let key = format!("{}:{}", plan.id, worker.id);
+                        let _ = crate::workers::emit_attention_notice(
+                            &guard,
+                            &key,
+                            &target.session_id,
+                            &target.agent,
+                            &worker.label,
+                            &attention,
+                        );
+                    }
+                    if resumed {
+                        for downstream in &mut plan.workers {
+                            if downstream.status == WorkerStatus::Skipped {
+                                downstream.status = WorkerStatus::Pending;
+                                downstream.error = None;
+                            }
+                        }
+                        recompute_plan_state(plan);
+                    }
+                    continue;
+                }
                 Verdict::Done(summary) => {
                     worker.status = WorkerStatus::Completed;
                     worker.output_summary = Some(summary);
                     worker.error = None;
+                    worker.needs_user = false;
+                    worker.needs_user_kind = None;
+                    worker.needs_user_reason = None;
                 }
                 Verdict::Failed(why) => {
                     worker.status = WorkerStatus::Failed;
+                    if why.starts_with("Limit reached.") {
+                        plan.state = PlanState::PausedQuota;
+                    }
                     worker.error = Some(why);
+                    worker.needs_user = false;
+                    worker.needs_user_kind = None;
+                    worker.needs_user_reason = None;
                 }
             }
             changed = true;
@@ -916,6 +1251,87 @@ fn task_delivery(delivery: &Delivery) -> TaskDelivery {
         Delivery::Sending => TaskDelivery::Waiting,
         Delivery::Delivered => TaskDelivery::Delivered,
         Delivery::Failed(why) => TaskDelivery::Failed(why.clone()),
+    }
+}
+
+/// Captures report and screen baselines before sending a prompt to a worker session.
+pub(crate) async fn prompt_watch(
+    db: &Arc<Mutex<Database>>,
+    session_id: &str,
+) -> Vec<(Target, Look)> {
+    let targets: Vec<Target> = {
+        let guard = db.lock().await;
+        load_plans(&guard)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !p.archived && !matches!(p.state, PlanState::Cancelled | PlanState::Draft))
+            .flat_map(|p| {
+                p.workers.into_iter().filter_map(move |w| {
+                    (w.session_id.as_deref() == Some(session_id)).then(|| Target {
+                        plan_id: p.id.clone(),
+                        worker_id: w.id,
+                        agent: w.agent,
+                        session_id: session_id.to_owned(),
+                        cwd: w.cwd,
+                        delivery: w.delivery,
+                        lead_id: p.lead_id.clone(),
+                    })
+                })
+            })
+            .collect()
+    };
+    let mut watches = Vec::new();
+    for target in targets {
+        let seen = live_look(Arc::clone(db), target.clone()).await;
+        watches.push((target, seen));
+    }
+    watches
+}
+
+/// Records a delivered prompt even when its whole turn fits between watcher polls.
+pub(crate) async fn session_prompted(db: &Arc<Mutex<Database>>, watches: Vec<(Target, Look)>) {
+    for (target, seen) in watches {
+        let session_id = target.session_id.as_str();
+        let _plans = PLANS_LOCK.lock().await;
+        let guard = db.lock().await;
+        let Ok(mut plans) = load_plans(&guard) else {
+            return;
+        };
+        let Some(plan) = plans.iter_mut().find(|p| {
+            p.id == target.plan_id
+                && !p.archived
+                && !matches!(p.state, PlanState::Cancelled | PlanState::Draft)
+        }) else {
+            continue;
+        };
+        let Some(worker) = plan
+            .workers
+            .iter_mut()
+            .find(|w| w.id == target.worker_id && w.session_id.as_deref() == Some(session_id))
+        else {
+            continue;
+        };
+        worker.status = WorkerStatus::Running;
+        worker.delivery = Some(Delivery::Delivered);
+        worker.output_summary = None;
+        worker.error = None;
+        worker.watch = WatchState {
+            baseline_set: true,
+            stale_report: report_digest(seen.report.as_deref()),
+            stale_tail: Some(digest_of(&seen.probe.tail)),
+            ..WatchState::default()
+        };
+        plan.state = PlanState::Running;
+        for downstream in &mut plan.workers {
+            if downstream.status == WorkerStatus::Skipped {
+                downstream.status = WorkerStatus::Pending;
+                downstream.error = None;
+            }
+        }
+        recompute_plan_state(plan);
+        if let Err(msg) = save_plans(&guard, &plans) {
+            tracing::warn!("resumed worker state could not be saved: {msg}");
+        }
     }
 }
 
@@ -1036,9 +1452,56 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     match request.get("type").and_then(Value::as_str) {
         Some("orchestration_list") => {
+            let pending = crate::approvals::global().pending();
             let guard = db.lock().await;
             match load_plans(&guard) {
-                Ok(plans) => json!({"type":"orchestration_list","plans":plans}),
+                Ok(mut plans) => {
+                    let enriched: Vec<Value> = plans
+                        .iter_mut()
+                        .map(|plan| {
+                            let mut needs_user_count = 0usize;
+                            for w in &mut plan.workers {
+                                if w.status == WorkerStatus::Running {
+                                    if let Some(sid) = w.session_id.as_deref() {
+                                        let delivery_failed = match w.delivery.as_ref() {
+                                            Some(Delivery::Failed(why)) => Some(why.as_str()),
+                                            _ => None,
+                                        };
+                                        let live = crate::workers::derive_attention(
+                                            true,
+                                            w.needs_user_kind.as_deref() == Some("stalled"),
+                                            crate::workers::lookup_session_state(&guard, sid),
+                                            crate::workers::pending_request_kind(
+                                                &guard, &pending, sid,
+                                            ),
+                                            delivery_failed,
+                                            &[],
+                                            &w.agent,
+                                        );
+                                        if live.needs_user {
+                                            w.needs_user = true;
+                                            w.needs_user_kind = live.kind;
+                                            w.needs_user_reason = live.reason;
+                                        }
+                                    }
+                                    if w.needs_user {
+                                        needs_user_count += 1;
+                                    }
+                                } else {
+                                    w.needs_user = false;
+                                    w.needs_user_kind = None;
+                                    w.needs_user_reason = None;
+                                }
+                            }
+                            let mut value = serde_json::to_value(&*plan).unwrap_or(Value::Null);
+                            if let Some(obj) = value.as_object_mut() {
+                                obj.insert("needs_user_count".into(), json!(needs_user_count));
+                            }
+                            value
+                        })
+                        .collect();
+                    json!({"type":"orchestration_list","plans":enriched})
+                }
                 Err(msg) => json!({"type":"error","message":msg}),
             }
         }
@@ -1140,6 +1603,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     watch: WatchState::default(),
                     delivery: None,
                     attempt: 0,
+                    needs_user: false,
+                    needs_user_kind: None,
+                    needs_user_reason: None,
                 });
             }
             if let Err(msg) = validate_dag(&workers) {
@@ -1165,6 +1631,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 spent_usd: 0.0,
                 state: PlanState::Draft,
                 workers,
+                archived: false,
             };
             let guard = db.lock().await;
             let mut plans = match load_plans(&guard) {
@@ -1223,6 +1690,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     w.status = WorkerStatus::Cancelled;
                 }
             }
+            let cleanup =
+                cleanup_plan_worktrees(db, &crate::worktree_session::managed_root(), &plan, false)
+                    .await;
             let guard = db.lock().await;
             if let Ok(mut plans) = load_plans(&guard) {
                 if let Some(slot) = plans.iter_mut().find(|p| p.id == plan.id) {
@@ -1230,7 +1700,49 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 }
                 let _ = save_plans(&guard, &plans);
             }
-            json!({"type":"orchestration_ack","plan":plan})
+            json!({"type":"orchestration_ack","plan":plan,"cleanup":cleanup})
+        }
+        Some("orchestration_cleanup") => {
+            let Some(plan_id) = request.get("plan_id").and_then(Value::as_str) else {
+                return json!({"type":"error","message":"Missing plan_id"});
+            };
+            let preview = request.get("preview").and_then(Value::as_bool) == Some(true);
+            let force = request.get("force").and_then(Value::as_bool) == Some(true);
+            let _plans = PLANS_LOCK.lock().await;
+            let mut plan = {
+                let guard = db.lock().await;
+                let plans = match load_plans(&guard) {
+                    Ok(p) => p,
+                    Err(msg) => return json!({"type":"error","message":msg}),
+                };
+                let Some(plan) = plans.into_iter().find(|p| p.id == plan_id) else {
+                    return json!({"type":"error","message":"Orchestration plan not found"});
+                };
+                plan
+            };
+            if !matches!(
+                plan.state,
+                PlanState::Completed | PlanState::PartialFailed | PlanState::Cancelled
+            ) {
+                return json!({"type":"error","message":"Only finished or cancelled plans can be cleaned up."});
+            }
+            let root = crate::worktree_session::managed_root();
+            if preview {
+                let cleanup = inspect_plan_cleanup(&root, &plan).await;
+                return json!({"type":"orchestration_ack","plan":plan,"cleanup":cleanup,"needs_confirm":cleanup.needs_confirm});
+            }
+            let cleanup = cleanup_plan_worktrees(db, &root, &plan, force).await;
+            plan.archived = true;
+            let guard = db.lock().await;
+            if let Ok(mut plans) = load_plans(&guard) {
+                if let Some(slot) = plans.iter_mut().find(|p| p.id == plan.id) {
+                    *slot = plan.clone();
+                }
+                if let Err(msg) = save_plans(&guard, &plans) {
+                    return json!({"type":"error","message":msg});
+                }
+            }
+            json!({"type":"orchestration_ack","plan":plan,"cleanup":cleanup,"needs_confirm":cleanup.needs_confirm})
         }
         Some("orchestration_worker_update") => {
             let Some(plan_id) = request.get("plan_id").and_then(Value::as_str) else {
@@ -1585,6 +2097,161 @@ mod tests {
     }
 
     #[test]
+    fn lifecycle_requires_clean_completion_and_current_report() {
+        for agent in ["codex", "claude-code", "antigravity", "opencode", "custom"] {
+            for tail in [
+                "[ERROR] turn failed",
+                "Usage limit reached\n[ERROR] turn failed",
+                "[DONE] cancelled",
+            ] {
+                let f = Fake {
+                    report: Some("Old report: tests passed".into()),
+                    ..fake(true, Some(false), tail)
+                };
+                assert!(
+                    matches!(
+                        judge(
+                            &mut WatchState::default(),
+                            agent,
+                            &look_of(&f),
+                            Utc::now(),
+                            Duration::ZERO,
+                            Duration::ZERO
+                        ),
+                        Verdict::Failed(_)
+                    ),
+                    "{agent}: {tail}"
+                );
+            }
+            for (busy, tail) in [(Some(false), "waiting for input"), (Some(true), "working")] {
+                let f = fake(true, busy, tail);
+                assert_eq!(
+                    judge(
+                        &mut WatchState::default(),
+                        agent,
+                        &look_of(&f),
+                        Utc::now(),
+                        Duration::ZERO,
+                        Duration::ZERO
+                    ),
+                    Verdict::Working
+                );
+            }
+            let f = Fake {
+                report: Some("Report written before work finished".into()),
+                ..fake(true, Some(true), "working")
+            };
+            assert_eq!(
+                judge(
+                    &mut WatchState::default(),
+                    agent,
+                    &look_of(&f),
+                    Utc::now(),
+                    Duration::ZERO,
+                    Duration::ZERO
+                ),
+                Verdict::Working
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resumed_terminal_workers_reconcile_after_reload() {
+        let db = test_db();
+        let created = remote_command(&db, &json!({"type":"orchestration_create", "title":"Resume", "repo_path":"/tmp/repo", "workers":[{"id":"a", "prompt":"Work"}]})).await;
+        let id = created["plan"]["id"].as_str().unwrap();
+        let _ = remote_command(
+            &db,
+            &json!({"type":"orchestration_run", "plan_id":id, "dry_run":true}),
+        )
+        .await;
+        let sessions: Sessions = Arc::default();
+        for status in [WorkerStatus::Completed, WorkerStatus::Failed] {
+            {
+                let guard = db.lock().await;
+                let mut plans = load_plans(&guard).unwrap();
+                plans[0].workers[0].status = status;
+                plans[0].state = PlanState::Completed;
+                save_plans(&guard, &plans).unwrap();
+            }
+            sessions.lock().unwrap().insert(
+                "a".into(),
+                Fake {
+                    report: Some("Previous attempt report".into()),
+                    ..fake(true, Some(true), "working again")
+                },
+            );
+            step(&db, &sessions).await;
+            let plan = plan_of(&db, id).await;
+            assert_eq!(plan.state, PlanState::Running);
+            assert_eq!(worker(&plan, "a").status, WorkerStatus::Running);
+            sessions.lock().unwrap().insert(
+                "a".into(),
+                Fake {
+                    report: Some("Previous attempt report".into()),
+                    ..fake(true, Some(false), "waiting for input")
+                },
+            );
+            step(&db, &sessions).await;
+            assert_eq!(
+                worker(&plan_of(&db, id).await, "a").status,
+                WorkerStatus::Running
+            );
+            sessions.lock().unwrap().insert(
+                "a".into(),
+                fake(
+                    true,
+                    Some(false),
+                    "Implemented change\n[DONE] turn complete",
+                ),
+            );
+            step(&db, &sessions).await;
+            assert_eq!(
+                worker(&plan_of(&db, id).await, "a").status,
+                WorkerStatus::Completed
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn quota_failure_pauses_dispatch_and_prompt_restores_counts() {
+        let db = test_db();
+        let created = remote_command(&db, &json!({"type":"orchestration_create", "title":"Limits", "repo_path":"/tmp/repo", "max_concurrency":1, "workers":[{"id":"a", "prompt":"Work"}, {"id":"b", "prompt":"Later"}]})).await;
+        let id = created["plan"]["id"].as_str().unwrap();
+        let _ = remote_command(
+            &db,
+            &json!({"type":"orchestration_run", "plan_id":id, "dry_run":true}),
+        )
+        .await;
+        let sessions: Sessions = Arc::default();
+        sessions.lock().unwrap().insert(
+            "a".into(),
+            fake(
+                true,
+                Some(false),
+                "Usage limit reached\n[ERROR] turn failed",
+            ),
+        );
+        step(&db, &sessions).await;
+        let plan = plan_of(&db, id).await;
+        assert_eq!(plan.state, PlanState::PausedQuota);
+        assert_eq!(worker(&plan, "a").status, WorkerStatus::Failed);
+        assert_eq!(worker(&plan, "b").status, WorkerStatus::Pending);
+        assert!(!worker(&plan, "b").dispatched);
+        let sid = worker(&plan, "a").session_id.as_deref().unwrap();
+        let watches = prompt_watch(&db, sid).await;
+        session_prompted(&db, watches).await;
+        let resumed = plan_of(&db, id).await;
+        assert_eq!(resumed.state, PlanState::Running);
+        assert_eq!(worker(&resumed, "a").status, WorkerStatus::Running);
+        assert!(worker(&resumed, "a").error.is_none());
+        assert_eq!(
+            worker(&resumed, "a").session_id,
+            worker(&plan, "a").session_id
+        );
+    }
+
+    #[test]
     fn judge_uses_report_idle_turn_and_exit() {
         let now = Utc::now();
         let settle = Duration::from_secs(20);
@@ -1623,7 +2290,11 @@ mod tests {
             Verdict::Working
         );
         assert!(watch.seen_busy);
-        let idle = fake(true, Some(false), "Done: added the route");
+        let idle = fake(
+            true,
+            Some(false),
+            "Done: added the route\n[DONE] turn complete",
+        );
         assert_eq!(
             judge(
                 &mut watch,
@@ -1646,11 +2317,14 @@ mod tests {
                 settle,
                 quiet_done
             ),
-            Verdict::Done("Done: added the route".to_owned())
+            Verdict::Done("Done: added the route\n[DONE] turn complete".to_owned())
         );
 
         // A written report wins over the screen.
-        let mut fresh = WatchState::default();
+        let mut fresh = WatchState {
+            baseline_set: true,
+            ..WatchState::default()
+        };
         let reported = Fake {
             report: Some("Changed api.rs; tests pass".to_owned()),
             ..fake(true, None, "x")
@@ -1675,7 +2349,8 @@ mod tests {
             Verdict::Done("Changed api.rs; tests pass".to_owned())
         );
 
-        // Idle without a seen busy turn only counts after the long quiet.
+        // Idle without a successful outcome remains waiting, however long it stays quiet.
+        let idle = fake(true, Some(false), "waiting for input");
         let mut short = WatchState::default();
         let _ = judge(
             &mut short,
@@ -1706,10 +2381,10 @@ mod tests {
                 settle,
                 quiet_done
             ),
-            Verdict::Done(_)
+            Verdict::Working
         ));
 
-        // Exits: code 0 is done, other codes fail with the code, a missing task fails.
+        // A clean process exit without a report is not proof the task finished.
         let mut w = WatchState::default();
         let exited_ok = Fake {
             exit_code: Some(0),
@@ -1724,7 +2399,7 @@ mod tests {
                 settle,
                 quiet_done
             ),
-            Verdict::Done(_)
+            Verdict::Failed(_)
         ));
         let crashed = Fake {
             exit_code: Some(2),
@@ -1796,10 +2471,13 @@ mod tests {
             worker(&plan_of(&db, &plan_id).await, "api").status,
             WorkerStatus::Running
         );
-        sessions
-            .lock()
-            .unwrap()
-            .insert("api".into(), fake(true, Some(false), "Built the API"));
+        sessions.lock().unwrap().insert(
+            "api".into(),
+            Fake {
+                report: Some("Built the API".into()),
+                ..fake(true, Some(false), "Built the API")
+            },
+        );
         step(&db, &sessions).await;
         let plan = plan_of(&db, &plan_id).await;
         assert_eq!(worker(&plan, "api").status, WorkerStatus::Completed);
@@ -1829,7 +2507,7 @@ mod tests {
             "e2e".into(),
             Fake {
                 report: Some("All 12 tests pass".into()),
-                ..fake(true, Some(true), "running tests")
+                ..fake(true, Some(false), "tests finished")
             },
         );
         step(&db, &sessions).await;
@@ -1933,5 +2611,310 @@ mod tests {
         let plan = plan_of(&db, &plan_id).await;
         assert_eq!(worker(&plan, "b").status, WorkerStatus::Completed);
         assert_eq!(plan.state, PlanState::Completed);
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn branch_exists(repo: &Path, branch: &str) -> bool {
+        std::process::Command::new("git")
+            .current_dir(repo)
+            .args([
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn temp_git_repo() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let root = dir.path().join("worktrees");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        std::fs::create_dir_all(&root).expect("wt root");
+        git_ok(&repo, &["init", "-b", "main"]);
+        git_ok(&repo, &["config", "user.email", "test@example.com"]);
+        git_ok(&repo, &["config", "user.name", "Test User"]);
+        std::fs::write(repo.join("README.md"), "hello\n").expect("write");
+        git_ok(&repo, &["add", "README.md"]);
+        git_ok(&repo, &["commit", "-q", "-m", "init"]);
+        (dir, repo, root)
+    }
+
+    #[tokio::test]
+    async fn cleanup_safety_preserves_unmerged_commits_and_archives_chats() {
+        let db = test_db();
+        let (_dir, repo, root) = temp_git_repo();
+
+        // 1. Clean worktree on empty orch/* branch -> removed and branch pruned.
+        let empty_wt =
+            crate::worktree_session::create(&root, &repo, "s-empty", Some("orch/plan-clean-w1"))
+                .await
+                .expect("create empty wt");
+        // 2. Dirty worktree -> kept when force=false.
+        let dirty_wt =
+            crate::worktree_session::create(&root, &repo, "s-dirty", Some("orch/plan-dirty-w2"))
+                .await
+                .expect("create dirty wt");
+        std::fs::write(Path::new(&dirty_wt.path).join("wip.txt"), "uncommitted\n").expect("write");
+        // 3. Clean worktree with an unmerged commit -> checkout removed, branch kept when force=false.
+        let ahead_wt =
+            crate::worktree_session::create(&root, &repo, "s-ahead", Some("orch/plan-ahead-w3"))
+                .await
+                .expect("create ahead wt");
+        std::fs::write(Path::new(&ahead_wt.path).join("feat.txt"), "done\n").expect("write");
+        git_ok(Path::new(&ahead_wt.path), &["add", "feat.txt"]);
+        git_ok(
+            Path::new(&ahead_wt.path),
+            &["commit", "-q", "-m", "unmerged work"],
+        );
+
+        // 4. Non-orch branch is never deleted by prune_orch_branch even if empty.
+        git_ok(&repo, &["branch", "user/keep-me"]);
+        let non_orch =
+            crate::worktree_session::prune_orch_branch(&repo, "user/keep-me", true).await;
+        assert!(!non_orch.branch_deleted);
+        assert!(branch_exists(&repo, "user/keep-me"));
+
+        let plan = OrchestrationPlan {
+            id: "plan-clean".into(),
+            title: "Very long plan title that should not appear as worker label".into(),
+            repo_path: repo.to_string_lossy().into_owned(),
+            max_concurrency: 2,
+            budget_usd: None,
+            spent_usd: 0.0,
+            state: PlanState::Cancelled,
+            lead_id: Some("lead-1".into()),
+            archived: false,
+            workers: vec![
+                WorkerNode {
+                    id: "w1".into(),
+                    label: "Fix #766 remote_exposed".into(),
+                    agent: "codex".into(),
+                    prompt: "Fix it".into(),
+                    model: None,
+                    effort: None,
+                    depends_on: vec![],
+                    worktree_branch: Some(empty_wt.branch.clone()),
+                    session_id: Some("s-empty".into()),
+                    status: WorkerStatus::Cancelled,
+                    dispatched: true,
+                    output_summary: None,
+                    provenance: None,
+                    error: None,
+                    cwd: Some(empty_wt.cwd.clone()),
+                    watch: WatchState::default(),
+                    delivery: None,
+                    attempt: 0,
+                    needs_user: false,
+                    needs_user_kind: None,
+                    needs_user_reason: None,
+                },
+                WorkerNode {
+                    id: "w2".into(),
+                    label: "Keep dirty".into(),
+                    agent: "codex".into(),
+                    prompt: "WIP".into(),
+                    model: None,
+                    effort: None,
+                    depends_on: vec![],
+                    worktree_branch: Some(dirty_wt.branch.clone()),
+                    session_id: Some("s-dirty".into()),
+                    status: WorkerStatus::Cancelled,
+                    dispatched: true,
+                    output_summary: None,
+                    provenance: None,
+                    error: None,
+                    cwd: Some(dirty_wt.cwd.clone()),
+                    watch: WatchState::default(),
+                    delivery: None,
+                    attempt: 0,
+                    needs_user: false,
+                    needs_user_kind: None,
+                    needs_user_reason: None,
+                },
+                WorkerNode {
+                    id: "w3".into(),
+                    label: "Unmerged commits".into(),
+                    agent: "codex".into(),
+                    prompt: "Commit".into(),
+                    model: None,
+                    effort: None,
+                    depends_on: vec![],
+                    worktree_branch: Some(ahead_wt.branch.clone()),
+                    session_id: Some("s-ahead".into()),
+                    status: WorkerStatus::Completed,
+                    dispatched: true,
+                    output_summary: None,
+                    provenance: None,
+                    error: None,
+                    cwd: Some(ahead_wt.cwd.clone()),
+                    watch: WatchState::default(),
+                    delivery: None,
+                    attempt: 0,
+                    needs_user: false,
+                    needs_user_kind: None,
+                    needs_user_reason: None,
+                },
+            ],
+        };
+        {
+            let guard = db.lock().await;
+            save_plans(&guard, &[plan.clone()]).expect("save");
+            let labels = crate::workers::chat_labels(&guard);
+            assert_eq!(
+                labels.get("s-empty").map(String::as_str),
+                Some("Fix #766 remote_exposed")
+            );
+        }
+
+        // Safe cleanup (force=false).
+        let preview = inspect_plan_cleanup(&root, &plan).await;
+        assert!(preview.needs_confirm);
+        assert_eq!(preview.kept_dirty, 1);
+        assert_eq!(preview.kept_unmerged, 1);
+
+        let summary = cleanup_plan_worktrees(&db, &root, &plan, false).await;
+        assert_eq!(
+            summary.worktrees_removed, 1,
+            "only the merged checkout is removed without confirmation"
+        );
+        assert_eq!(summary.branches_deleted, 1, "only empty orch branch pruned");
+        assert_eq!(summary.chats_archived, 3);
+        assert_eq!(summary.kept_dirty, 1);
+        assert_eq!(summary.kept_unmerged, 1);
+        assert!(!Path::new(&empty_wt.path).exists());
+        assert!(!branch_exists(&repo, "orch/plan-clean-w1"));
+        assert!(Path::new(&dirty_wt.path).exists(), "dirty worktree kept");
+        assert!(branch_exists(&repo, "orch/plan-dirty-w2"));
+        assert!(Path::new(&ahead_wt.path).exists());
+        assert!(
+            branch_exists(&repo, "orch/plan-ahead-w3"),
+            "unmerged branch kept"
+        );
+
+        // History preserved: chats are archived, never hidden/deleted.
+        {
+            let guard = db.lock().await;
+            let hidden = guard.hidden_conversations().expect("hidden");
+            for sid in ["s-empty", "s-dirty", "s-ahead"] {
+                assert!(
+                    guard.chat_presentation(sid).expect("pres").1,
+                    "{sid} must be archived"
+                );
+                assert!(!hidden.contains(sid), "{sid} must not be deleted/hidden");
+            }
+        }
+
+        // Explicit force cleanup removes remaining dirty worktree and unmerged orch branch.
+        let forced = cleanup_plan_worktrees(&db, &root, &plan, true).await;
+        assert_eq!(forced.kept_dirty, 0);
+        assert_eq!(forced.kept_unmerged, 0);
+        assert!(!Path::new(&dirty_wt.path).exists());
+        assert!(!branch_exists(&repo, "orch/plan-dirty-w2"));
+        assert!(!branch_exists(&repo, "orch/plan-ahead-w3"));
+    }
+
+    #[tokio::test]
+    async fn orchestration_cleanup_rejects_active_plans_and_archives_finished() {
+        let db = test_db();
+        let created = remote_command(
+            &db,
+            &json!({
+                "type": "orchestration_create",
+                "title": "Finish me",
+                "repo_path": "/tmp/nonexistent-repo",
+                "workers": [{"id": "w1", "label": "W1", "agent": "codex", "prompt": "Work"}]
+            }),
+        )
+        .await;
+        let plan_id = created["plan"]["id"].as_str().unwrap().to_owned();
+
+        let refused = remote_command(
+            &db,
+            &json!({"type": "orchestration_cleanup", "plan_id": plan_id}),
+        )
+        .await;
+        assert_eq!(refused["type"], "error");
+
+        let _ = remote_command(
+            &db,
+            &json!({"type": "orchestration_cancel", "plan_id": plan_id}),
+        )
+        .await;
+        let cleaned = remote_command(
+            &db,
+            &json!({"type": "orchestration_cleanup", "plan_id": plan_id}),
+        )
+        .await;
+        assert_eq!(cleaned["type"], "orchestration_ack");
+        assert_eq!(cleaned["plan"]["archived"], true);
+    }
+    #[tokio::test]
+    async fn watcher_sets_needs_user_dedups_notice_and_list_reports_count() {
+        let db = test_db();
+        let created = remote_command(
+            &db,
+            &json!({
+                "type": "orchestration_create",
+                "title": "Needs-user test",
+                "repo_path": "/repo",
+                "max_concurrency": 1,
+                "workers": [{"id": "a", "label": "Worker A", "agent": "codex", "prompt": "do it"}]
+            }),
+        )
+        .await;
+        let plan_id = created["plan"]["id"].as_str().unwrap().to_owned();
+        let _ = remote_command(
+            &db,
+            &json!({"type": "orchestration_run", "plan_id": plan_id, "dry_run": true}),
+        )
+        .await;
+        let sessions = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        sessions
+            .lock()
+            .unwrap()
+            .insert("a".into(), fake(true, None, "Do you trust this folder?"));
+
+        // Two consecutive poll ticks set needs_user and emit exactly one notice.
+        step(&db, &sessions).await;
+        step(&db, &sessions).await;
+        let plan = plan_of(&db, &plan_id).await;
+        assert!(worker(&plan, "a").needs_user);
+        assert_eq!(worker(&plan, "a").needs_user_kind.as_deref(), Some("trust"));
+        let notices = db.lock().await.automation_notices().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].message.contains("Worker A"));
+
+        // orchestration_list reports needs_user_count on the plan.
+        let list = remote_command(&db, &json!({"type": "orchestration_list"})).await;
+        assert_eq!(list["plans"][0]["needs_user_count"], 1);
+        assert_eq!(list["plans"][0]["workers"][0]["needs_user"], true);
+
+        // When the worker finishes, needs_user clears.
+        sessions.lock().unwrap().insert(
+            "a".into(),
+            Fake {
+                report: Some("Done".into()),
+                ..fake(true, None, "")
+            },
+        );
+        step(&db, &sessions).await;
+        let list = remote_command(&db, &json!({"type": "orchestration_list"})).await;
+        assert_eq!(list["plans"][0]["needs_user_count"], 0);
+        assert_eq!(list["plans"][0]["workers"][0]["needs_user"], false);
     }
 }

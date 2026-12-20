@@ -20,7 +20,7 @@ function Cmd({ name, children }: { name: string; children: ReactNode }) {
 export default function Page() {
   return (
     <DocPage
-      path="/docs/cli-reference" updated="2026-12-19"
+      path="/docs/cli-reference" updated="2026-12-20"
       published="2026-12-05"
       title="Noyce CLI Reference"
       answer="The noyce command starts the app and its local daemon, reports usage and limits, sets up integrations, and scripts chats, worktrees and workers. Run noyce --help or noyce COMMAND --help for the same text. With no command, noyce opens the local console on port 41738."
@@ -68,7 +68,7 @@ export default function Page() {
         <p>{"These commands talk to the running daemon and print a JSON result. Shared options: --json for a compact result on stdout, --dry-run to print the request without running it, -y/--yes to confirm a change, and --timeout-ms (default 10000, or 35000 for browser). Exit codes: 0 success, 2 needs --yes or bad input, 3 daemon not running or timed out, 4 daemon error."}</p>
         <Cmd name="noyce worktree"><p>{"status, merge, discard, archive and recover, each with --session ID. merge, discard and archive need --yes. recover reconciles a worktree changed outside Noyce: it forgets one whose folder was deleted (files are not restored) or records a new branch."}</p></Cmd>
         <Cmd name="noyce session"><p>{"list; launch --agent AGENT --repo PATH with optional --model, --profile and --worktree; resume --session ID; export ID prints a whole chat as Markdown for a manual handoff (--out FILE writes it to a file, --brief keeps only the handoff brief)."}</p></Cmd>
-        <Cmd name="noyce worker"><p>{"Orchestration plans. list; create --title --repo --agent --prompt with --max-concurrency 1 to 8 (default 2); run --plan ID and cancel --plan ID, which need --yes."}</p></Cmd>
+        <Cmd name="noyce worker"><p>{"Orchestration plans. list; create --title --repo --agent --prompt with optional --model, --effort, --session-id (lead chat) and --max-concurrency 1 to 8 (default 2); run --plan ID and cancel --plan ID, which need --yes."}</p></Cmd>
         <Cmd name="noyce schedule"><p>{"list --session ID lists a chat's scheduled messages. create --session ID --prompt TEXT --delay-seconds N (default 60, up to one year) schedules one and prints its ID. cancel --id ID needs --yes and finds the chat from the ID; --session is optional."}</p></Cmd>
         <Cmd name="noyce target"><p>{"workspaces lists the folders you can open as a workspace: your home folder's, or those in --path. profiles lists account profiles, and tasks lists GitHub or Linear issues (--provider github or linear, --session ID)."}</p></Cmd>
         <Cmd name="noyce browser ACTION"><p>{"Asks the browser pane of a chat open in the desktop app to open (--url), list, text or screenshot (--tab). --session ID picks the chat. The app has up to 30 seconds to answer, and the command waits 35 seconds by default."}</p></Cmd>

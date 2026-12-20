@@ -710,6 +710,223 @@ pub(crate) async fn discard(root: &Path, record: &WorktreeRecord) -> Result<(), 
     remove_worktree(root, record, true).await
 }
 
+/// Outcome of cleaning up a worker's git worktree and branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct WorkerCleanupOutcome {
+    pub(crate) worktree_removed: bool,
+    pub(crate) branch_deleted: bool,
+    /// True when the worktree was kept because it has uncommitted changes and `force` was false.
+    pub(crate) kept_dirty: bool,
+    /// True when the branch was kept because it has unmerged commits and `force` was false.
+    pub(crate) kept_unmerged: bool,
+    pub(crate) unmerged_commits: u64,
+    pub(crate) warning: Option<String>,
+}
+
+/// Counts commits on `branch` not reachable from `base_ref` in `repo`.
+/// Returns `Some(0)` when the branch does not exist or has no unique commits, and `None` when
+/// git could not verify the count.
+pub(crate) async fn branch_unmerged_commits(
+    repo: &Path,
+    branch: &str,
+    base_ref: &str,
+) -> Option<u64> {
+    let exists = git_succeeds(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .await
+    .ok()?;
+    if !exists {
+        return Some(0);
+    }
+    let range = format!("{base_ref}..{branch}");
+    git(repo, &["rev-list", "--count", &range])
+        .await
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+}
+
+/// Safely removes a worker's git worktree and prunes its branch when safe.
+///
+/// Uncommitted changes and unmerged commits are never deleted unless `force` is true.
+/// Reuses [`remove_worktree`] for managed-path checks, port release, and SSH-remote handling.
+pub(crate) async fn cleanup_worker_worktree(
+    root: &Path,
+    record: &WorktreeRecord,
+    force: bool,
+) -> Result<WorkerCleanupOutcome, WorktreeError> {
+    let status = inspect(record).await;
+    let repo = Path::new(&record.repo);
+    let base_ref = if !record.base_branch.is_empty() {
+        record.base_branch.as_str()
+    } else {
+        record.base_commit.as_str()
+    };
+    let unmerged_opt = branch_unmerged_commits(repo, &record.branch, base_ref).await;
+    let unmerged_commits = unmerged_opt.unwrap_or(status.ahead);
+
+    if status.exists && status.dirty && !force {
+        return Ok(WorkerCleanupOutcome {
+            worktree_removed: false,
+            branch_deleted: false,
+            kept_dirty: true,
+            kept_unmerged: unmerged_commits > 0,
+            unmerged_commits,
+            warning: Some(format!(
+                "Kept worktree {} because it has uncommitted changes.",
+                record.branch
+            )),
+        });
+    }
+
+    // `git branch -d` may accept a branch merged only into its upstream.
+    // Keep the checkout until its commits are known to be in the base branch.
+    if !force && unmerged_opt != Some(0) {
+        return Ok(WorkerCleanupOutcome {
+            worktree_removed: false,
+            branch_deleted: false,
+            kept_dirty: false,
+            kept_unmerged: true,
+            unmerged_commits,
+            warning: Some(format!(
+                "Kept {} until its commits are merged or discard is confirmed.",
+                record.branch
+            )),
+        });
+    }
+
+    let delete_branch_hard =
+        force || (record.branch != record.base_branch && unmerged_opt == Some(0));
+    let remove_res = if status.exists {
+        remove_worktree(root, record, delete_branch_hard).await
+    } else {
+        let _ = run("git", repo, &["worktree", "prune"]).await;
+        if record.branch != record.base_branch {
+            let flag = if delete_branch_hard { "-D" } else { "-d" };
+            let _ = run("git", repo, &["branch", flag, &record.branch]).await;
+        }
+        remove_record(root, &record.session_id).await
+    };
+
+    if let Err(err) = remove_res {
+        return Ok(WorkerCleanupOutcome {
+            worktree_removed: false,
+            branch_deleted: false,
+            kept_dirty: status.dirty,
+            kept_unmerged: unmerged_commits > 0,
+            unmerged_commits,
+            warning: Some(err.to_string()),
+        });
+    }
+
+    let branch_still_exists = git_succeeds(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{}", record.branch),
+        ],
+    )
+    .await
+    .unwrap_or(false);
+
+    let kept_unmerged = branch_still_exists && unmerged_commits > 0;
+    let warning = kept_unmerged.then(|| {
+        format!(
+            "Kept branch {} ({unmerged_commits} unmerged commit{}).",
+            record.branch,
+            if unmerged_commits == 1 { "" } else { "s" }
+        )
+    });
+
+    Ok(WorkerCleanupOutcome {
+        worktree_removed: status.exists,
+        branch_deleted: !branch_still_exists,
+        kept_dirty: false,
+        kept_unmerged,
+        unmerged_commits,
+        warning,
+    })
+}
+
+/// Safely prunes an orphaned `orch/*` branch when its worktree record is already gone.
+/// Never deletes non-`orch/` branches or branches with unmerged commits unless `force` is true.
+pub(crate) async fn prune_orch_branch(
+    repo: &Path,
+    branch: &str,
+    force: bool,
+) -> WorkerCleanupOutcome {
+    if !branch.starts_with("orch/") {
+        return WorkerCleanupOutcome {
+            worktree_removed: false,
+            branch_deleted: false,
+            kept_dirty: false,
+            kept_unmerged: false,
+            unmerged_commits: 0,
+            warning: None,
+        };
+    }
+    let exists = git_succeeds(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .await
+    .unwrap_or(false);
+    if !exists {
+        return WorkerCleanupOutcome {
+            worktree_removed: false,
+            branch_deleted: false,
+            kept_dirty: false,
+            kept_unmerged: false,
+            unmerged_commits: 0,
+            warning: None,
+        };
+    }
+    let unmerged_opt = branch_unmerged_commits(repo, branch, "HEAD").await;
+    let unmerged_commits = unmerged_opt.unwrap_or(0);
+    if !force && unmerged_opt != Some(0) {
+        let warning = match unmerged_opt {
+            Some(count) => format!(
+                "Kept branch {branch} ({count} unmerged commit{}).",
+                if count == 1 { "" } else { "s" }
+            ),
+            None => format!("Kept branch {branch} (could not verify merge status)."),
+        };
+        return WorkerCleanupOutcome {
+            worktree_removed: false,
+            branch_deleted: false,
+            kept_dirty: false,
+            kept_unmerged: true,
+            unmerged_commits,
+            warning: Some(warning),
+        };
+    }
+    let deleted = run("git", repo, &["branch", "-D", branch])
+        .await
+        .is_ok_and(|out| out.ok);
+    let warning = (!deleted).then(|| format!("Kept branch {branch} (could not safely delete)."));
+    WorkerCleanupOutcome {
+        worktree_removed: false,
+        branch_deleted: deleted,
+        kept_dirty: false,
+        kept_unmerged: !deleted,
+        unmerged_commits,
+        warning,
+    }
+}
+
 /// Inspects a worktree on disk to detect dirty state, ahead commits, or outside-app changes.
 pub(crate) async fn inspect(record: &WorktreeRecord) -> WorktreeStatus {
     let path = Path::new(&record.path);
@@ -2498,6 +2715,28 @@ mod tests {
         sh(dir.path(), &["add", "-A"]);
         sh(dir.path(), &["commit", "-q", "-m", "init"]);
         dir
+    }
+
+    #[tokio::test]
+    async fn orphan_cleanup_preserves_unknown_merge_status_even_with_merged_upstream() {
+        let dir = repo();
+        sh(dir.path(), &["branch", "orch/test"]);
+        sh(
+            dir.path(),
+            &["branch", "--set-upstream-to=main", "orch/test"],
+        );
+        sh(dir.path(), &["symbolic-ref", "HEAD", "refs/heads/missing"]);
+        assert_eq!(
+            branch_unmerged_commits(dir.path(), "orch/test", "HEAD").await,
+            None
+        );
+        let result = prune_orch_branch(dir.path(), "orch/test", false).await;
+        assert!(!result.branch_deleted);
+        assert!(result.kept_unmerged);
+        sh(
+            dir.path(),
+            &["show-ref", "--verify", "refs/heads/orch/test"],
+        );
     }
 
     #[tokio::test]

@@ -11,10 +11,10 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/mcp-tools"
-      updated="2026-12-19"
+      updated="2026-12-20"
       published="2026-12-05"
       title="Noyce Tools for Agents (MCP Server)"
-      answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, attach proof, drive the browser pane or a connected phone, and propose a handoff. The tools cannot approve anything, read chat text, start agents or change files. Agents started from Noyce get them automatically."
+      answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, attach proof, drive the browser pane or a connected phone, manage worker orchestration plans, and propose a handoff. The tools cannot approve anything, bypass permissions, read chat text or change files directly. Agents started from Noyce get them automatically."
     >
       <section>
         <h2>{"How do agents get the tools?"}</h2>
@@ -24,13 +24,19 @@ export default function Page() {
       <section>
         <h2>{"Which tools are there?"}</h2>
         <ul>
+          <li>{"noyce_pr_status: read pull request status for a session; action status (default) reads Git PR status, action loop reads review and CI loop status with workspace. Optional session_id defaults to the current chat."}</li>
           <li>{"noyce_session_status: active and recent sessions with their agent, model, state, title and API-equivalent cost_usd with a cost_basis trust label (estimated, or unknown with a null cost), without chat content. Optional session_id."}</li>
+          <li>{"noyce_running: read-only Running snapshot of background tasks, listening ports and Docker/Kubernetes status. Optional kind: all (default), tasks, ports or containers. Requires the daemon."}</li>
           <li>{"noyce_quota_status: each provider's limit windows with a trust label (exact, api, estimated or unknown). Unknown values are null, never zero. Optional provider: claude-code, codex or antigravity."}</li>
+          <li>{"noyce_targets: read-only discovery of installed agents, reported models, execution machines (WSL distros and SSH targets), saved CLI profile IDs and names, and CLI presets. Profile launch configuration and credentials are omitted. Optional kind: all (default), agents, models, machines or profiles."}</li>
           <li>{"noyce_proof_add: attaches proof to a session. session_id and kind (screenshot, test, log or trace) are required, with file_path or inline text, and optional title and note. Stored under the Noyce data folder, never in the repository, up to 10 MiB."}</li>
           <li>{"noyce_proof_list: proof items and review counts for a session_id."}</li>
           <li>{"noyce_browser: uses the browser pane of the agent's own chat in the desktop app, never your own browser. It can open a url, list tabs, read a tab's text, list its buttons, links and fields (snapshot), take a screenshot of the view, the whole page or one element, read recent page errors, and click, type, press keys, scroll, choose options and wait for something to appear. Everything the page wrote is returned marked as data, not instructions. A screenshot returns a local file path."}</li>
           <li>{"noyce_workspace: sees and arranges the panes of the agent's own chat in the desktop app. It reports what is open and where, opens or brings forward the browser, the agent terminal, a diff, a file, Overview or Git, and sets how much of its split a pane takes."}</li>
+          <li>{"noyce_worktree: lists, inspects, creates and removes managed git worktrees for Noyce sessions using the daemon's existing worktree handlers. Actions are list, status (returns path, branch, git state, setup state and dev ports when available), setup_status, create (repo_path and optional branch) and remove (refused while an agent is running inside it)."}</li>
           <li>{"noyce_device: sees and drives the Android phone, emulator or iOS Simulator picked in the chat's Device pane. It can list devices, read the on-screen layout (ui_tree), take a screenshot, tap an element or a point, long-press, swipe, type text, press keys such as back and home, wait for the screen to settle or for an element, install, launch, stop or clear the chat's app, and read logs and crashes. install, launch, stop and clear_data only touch the app picked for that chat, and an install file must be inside the chat's project folder. Typed text is never echoed back. Settings > Agents > Let agents control devices turns off everything that changes the device; list, status, screenshot, ui_tree, logs and crash_check still work. See Test on devices for the pane itself."}</li>
+          <li>{"noyce_automation: manages scheduled and event-triggered automation jobs. Supports list_jobs, create_job, toggle_job (pause or resume by id), run_job (queue an immediate run while Noyce is running) and list_runs. Jobs follow each repository's project trust setting and never bypass or escalate permissions."}</li>
+          <li>{"noyce_worker: manages worker orchestration plans in git worktrees. Actions are list, status (by plan_id and optional worker_id), create (single-task prompt or a workers array with id, label, agent, prompt and optional model, effort and depends_on), run (with optional retry for a failed worker) and cancel. create requires a title and saves a draft; run starts the returned plan_id. session_id defaults to the calling chat (stored as lead_id and used to resolve repo_path when omitted). Returns structured plan and worker IDs, branches and statuses. Never accepts permission-bypass flags."}</li>
           <li>{"noyce_propose_handoff: proposes moving a session to target_agent and target_model, with an optional reason of up to 300 characters and an idempotency_key of up to 64. The proposal shows with your other approvals. It never switches by itself: if you allow it, Noyce switches the chat once the agent finishes its turn."}</li>
         </ul>
       </section>
@@ -52,7 +58,7 @@ export default function Page() {
         <h2>{"What can agents never do through it?"}</h2>
         <ul>
           <li>{"Approve or grant a permission. A request that tries is refused with Agent requests cannot grant permission."}</li>
-          <li>{"Read chat messages, start or stop agents, send prompts, edit files or merge worktrees."}</li>
+          <li>{"Read chat messages, bypass permissions, send prompts directly to existing chats, edit files or merge worktrees."}</li>
           <li>{"Use the browser out of your sight. Browser actions show in the pane, and you can stop them. A stopped action tells the agent to ask you before trying again."}</li>
           <li>{"Type into card, bank or verification-code fields. The agent is told to ask you to fill those in. It may type into a password field, and Noyce never shows or stores what it typed."}</li>
           <li>{"Act in another chat's browser pane, or in your own browser and its profile."}</li>
@@ -67,7 +73,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Technical details"}</h2>
-        <p>{"The server speaks JSON-RPC 2.0 over stdio, one message per line, and supports initialize, tools/list and tools/call. It reads the local Noyce database directly, so only noyce_browser and noyce_propose_handoff need the desktop app running."}</p>
+        <p>{"The server speaks JSON-RPC 2.0 over stdio, one message per line, and supports initialize, tools/list and tools/call. It reads the local Noyce database directly, so noyce_browser, noyce_propose_handoff, and noyce_worker create, run and cancel need the desktop app running (noyce_worker list and status can read the local database)."}</p>
       </section>
       <section>
         <h2>Related reading</h2>

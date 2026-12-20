@@ -829,7 +829,7 @@ async fn run_connection(
                 // told apart only by arrival order, which the concurrent reads below do not keep.
                 let request_id = value.get("request_id").filter(|id| id.is_string()).cloned();
                 if request_type.as_str()==Some("interrupt") {room.activity().await;}
-                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"terminal_subscribe"|"terminal_unsubscribe"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"requeue_message"|"dismiss_message"|"send_now" | "send_all"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"unified_profiles"|"unified_profile_save"|"unified_profile_delete"|"unified_profile_activate"|"unified_profile_resolve"|"unified_profile_agent_enabled"|"unified_profile_agent_unlink"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"host_readiness"|"set_profile_secret"|"host_repo_map_get"|"host_repo_map_set"|"host_affinity_get"|"host_affinity_set"|"byovm_auto_clone_set"|"preflight_agent"|"resolve_or_clone_repo"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"ssh_clone"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_lease_status"|"bot_take_over"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
+                if matches!(request_type.as_str(),Some("terminal_screen"|"terminal_input"|"terminal_subscribe"|"terminal_unsubscribe"|"activity"|"prompt"|"launch"|"switch"|"workspaces"|"schedule"|"cancel_schedule"|"requeue_message"|"dismiss_message"|"send_now" | "send_all"|"resume_on_reset"|"approval"|"repo_files"|"repo_file"|"save_repo_file"|"workspace_terminal"|"close_workspace_terminal"|"changes"|"artifacts"|"upload_attachment"|"quick_actions"|"continue_here"|"worktree_status"|"worktree_merge"|"worktree_discard"|"worktree_open_pr"|"worktree_archive"|"worktree_recover"|"git_pr_status"|"git_stage"|"git_unstage"|"git_commit"|"git_push"|"git_sync"|"git_branches" | "git_switch_branch"|"git_open_pr"|"git_stashes"|"git_stash_apply"|"git_stash_pop"|"git_stash_drop"|"git_log"|"git_commit_diff"|"git_file_diff"|"git_apply_selection"|"git_discard_file"|"git_pull"|"git_amend"|"git_force_push_preview"|"git_force_push"|"git_repo_state"|"git_conflict_details"|"git_continue"|"git_abort"|"git_write_commit_message"|"git_merge_pr"|"git_approve_pr"|"git_ready_pr"|"git_unapprove_pr"|"worktree_ports"|"worktree_move"|"approvals"|"trust_folder"|"profiles"|"save_profile"|"delete_profile"|"unified_profiles"|"unified_profile_save"|"unified_profile_delete"|"unified_profile_activate"|"unified_profile_resolve"|"unified_profile_agent_enabled"|"unified_profile_agent_unlink"|"tasks"|"task_preview"|"task_start_worktree"|"orchestration_list"|"orchestration_create"|"orchestration_run"|"orchestration_cancel"|"orchestration_cleanup"|"orchestration_worker_update"|"remote_design_start"|"remote_design_status"|"remote_design_frame"|"remote_design_input"|"remote_design_revoke"|"playwright_status"|"playwright_configure"|"playwright_run"|"playwright_cancel"|"android_devices"|"android_action"|"ios_simulators"|"ios_action"|"desktop_qa_windows"|"desktop_qa_authorize"|"desktop_qa_action"|"desktop_qa_stop"|"host_capabilities"|"host_readiness"|"set_profile_secret"|"host_repo_map_get"|"host_repo_map_set"|"host_affinity_get"|"host_affinity_set"|"byovm_auto_clone_set"|"preflight_agent"|"resolve_or_clone_repo"|"ssh_targets"|"ssh_target_save"|"ssh_target_delete"|"ssh_tunnel_open"|"ssh_tunnel_close"|"ssh_probe"|"ssh_clone"|"ssh_always_on_plan"|"ssh_always_on_setup"|"ssh_always_on_finish_signin"|"ssh_always_on_status"|"ssh_always_on_teardown"|"cloud_env_list"|"cloud_env_preview"|"cloud_env_provision"|"cloud_env_reconcile"|"cloud_env_teardown"|"plugin_list"|"plugin_preview"|"plugin_install"|"plugin_toggle"|"plugin_remove"|"plugin_rollback"|"automation_jobs_list"|"automation_job_create"|"automation_job_update"|"automation_job_pause"|"automation_job_cancel"|"automation_job_trigger"|"spending_limit_resume"|"chat_queue_list"|"chat_queue_add"|"chat_queue_update"|"chat_queue_delete"|"bot_connectors_list"|"bot_connector_save"|"bot_connector_delete"|"bot_defaults_save"|"bot_ingest_event"|"bot_task_action"|"bot_lease_status"|"bot_take_over"|"bot_memory_get"|"bot_memory_save"|"bot_memory_clear"|"bot_memory_export"|"bot_memory_delete"|"dictation_status"|"dictation_configure"|"dictation_transcribe")) {room.activity().await;}
                 if request_type.as_str()==Some("activity") {continue;}
                 // The subscribe and unsubscribe handlers below own connection state and answer at once.
                 // Every other request goes to the lane: it runs on its own task, so nothing here
@@ -1414,7 +1414,19 @@ async fn dispatch_request(
             })
             .await
             .unwrap_or_default();
-            json!({ "type": "generic_clis", "clis": clis })
+            let profiles: Vec<Value> = db
+                .lock()
+                .await
+                .generic_cli_profiles()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|row| {
+                    let id = row["id"].as_str()?;
+                    let name = row["name"].as_str().unwrap_or(id);
+                    Some(json!({ "id": id, "name": name }))
+                })
+                .collect();
+            json!({ "type": "generic_clis", "clis": clis, "profiles": profiles })
         }
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
         Some("chat_controls" | "chat_compact") => crate::chat_controls::command(db, &request).await,
@@ -1910,10 +1922,15 @@ async fn dispatch_request(
             let Some(agent) = request.get("agent").and_then(Value::as_str) else {
                 return json!({"type":"error","message":"Missing agent"});
             };
-            if !matches!(
-                agent,
-                "claude" | "claude-code" | "codex" | "antigravity" | "agy" | "opencode"
-            ) && !agent.starts_with("generic-cli:")
+            let is_profile = agent == "generic-cli"
+                || agent.starts_with("cli:")
+                || agent.starts_with("generic-cli:plugin:");
+            if !is_profile
+                && !matches!(
+                    agent,
+                    "claude" | "claude-code" | "codex" | "antigravity" | "agy" | "opencode"
+                )
+                && !agent.starts_with("generic-cli:")
             {
                 return json!({"type":"error","message":"Remote launch supports agent CLIs only"});
             }
@@ -1923,6 +1940,56 @@ async fn dispatch_request(
             let model = request.get("model").and_then(Value::as_str);
             let repo = Path::new(repo_path);
             let worktree = request.get("worktree").and_then(Value::as_bool) == Some(true);
+            if is_profile {
+                let profile_id = agent
+                    .strip_prefix("cli:")
+                    .or_else(|| agent.strip_prefix("generic-cli:"))
+                    .or_else(|| request.get("profile_id").and_then(Value::as_str))
+                    .map(str::to_owned);
+                let launch_req = crate::api::LaunchSessionRequest {
+                    agent: "generic-cli".to_owned(),
+                    repo_path: repo_path.to_owned(),
+                    model: None,
+                    effort: None,
+                    worktree,
+                    worktree_branch: request
+                        .get("worktree_branch")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    profile_id,
+                    prepared: None,
+                };
+                return match crate::api::generic_cli::launch_with_db(db.clone(), launch_req).await {
+                    Ok(response) => {
+                        let ok = response.status().is_success();
+                        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                            .await
+                            .unwrap_or_default();
+                        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                        if !ok {
+                            let message = body["message"]
+                                .as_str()
+                                .unwrap_or("The CLI profile could not be started.");
+                            return json!({"type":"error","message":message});
+                        }
+                        let mut ack = json!({
+                            "type": "launch_ack",
+                            "session_id": body["session_id"],
+                        });
+                        if let (Value::Object(dst), Value::Object(src)) = (&mut ack, &body) {
+                            for key in ["worktree_branch", "worktree_path"] {
+                                if let Some(value) = src.get(key) {
+                                    dst.insert(key.to_owned(), value.clone());
+                                }
+                            }
+                        }
+                        ack
+                    }
+                    Err(_) => {
+                        json!({"type":"error","message":"The CLI profile could not be started."})
+                    }
+                };
+            }
             let starting = match crate::wsl_launch::preflight(agent, repo, worktree).await {
                 Ok(starting) => starting,
                 Err(crate::wsl_launch::Refusal::BadFolder) => {
@@ -2520,6 +2587,7 @@ async fn dispatch_request(
             | "orchestration_create"
             | "orchestration_run"
             | "orchestration_cancel"
+            | "orchestration_cleanup"
             | "orchestration_worker_update",
         ) => crate::orchestration::remote_command(db, &request).await,
         Some(
@@ -2549,6 +2617,7 @@ async fn dispatch_request(
             | "workers_start"
             | "workers_retry"
             | "workers_stop"
+            | "workers_discard"
             | "workers_step"
             | "workers_auto_merge"
             | "workers_settings"
@@ -2595,6 +2664,10 @@ async fn dispatch_request(
             | "preflight_agent"
             | "resolve_or_clone_repo",
         ) => crate::byovm::remote_command(db, &request).await,
+        Some(kind) if crate::ssh_always_on::handles(kind) => {
+            let read_only = origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode();
+            crate::ssh_always_on::remote_command(db, &request, read_only).await
+        }
         Some(
             "ssh_targets"
             | "ssh_target_save"
@@ -3419,23 +3492,51 @@ fn legacy_tool_session(id: &str) -> bool {
 /// Nests each subagent row under its parent as `subagents`, `subagent_count` and
 /// `subagents_ongoing`. A subagent is ongoing while its displayed state is a running one.
 /// Each child gets a Rust-derived `name`, and a parent that is not itself busy reports
-/// `state: "thinking"` with a `state_label` such as `Working · 5 subagents running`, unless
-/// its own turn ended (`turn_ended`): then it stays idle, labelled `Idle · 5 subagents running`.
+/// `state: "thinking"` with a `state_label` such as `Working Â· 5 subagents running`, unless
+/// its own turn ended (`turn_ended`): then it stays idle, labelled `Idle Â· 5 subagents running`.
 pub(crate) fn nest_subagents(rows: &mut [Value]) {
+    let ended_parents: std::collections::HashSet<String> = rows
+        .iter()
+        .filter(|row| {
+            row["state"].as_str() == Some("ended")
+                || row["live"]["state"].as_str() == Some("stopped")
+        })
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect();
     let mut children: std::collections::HashMap<String, Vec<Value>> =
         std::collections::HashMap::new();
     for row in rows.iter() {
         let Some(parent) = row["parent_session_id"].as_str() else {
             continue;
         };
-        let ongoing = matches!(
+        let state_running = matches!(
             row["state"].as_str(),
             Some("thinking" | "tool" | "awaiting_approval")
         );
+        // A child whose live status explicitly reports idle or stopped (for example after a
+        // kill or host exit) is not ongoing even if its raw state still reflects the last step.
+        let live_not_running = matches!(row["live"]["state"].as_str(), Some("idle" | "stopped"));
+        // An unhosted child under an ended or stopped parent cannot still be executing.
+        let parent_ended = ended_parents.contains(parent) && row["hosted"] != true;
+        let ongoing = state_running && !live_not_running && !parent_ended;
+        let child_state = if (parent_ended || live_not_running) && state_running {
+            json!("idle")
+        } else {
+            row["state"].clone()
+        };
+        let child_live = if parent_ended && state_running {
+            json!(noyce_core::presence::LiveStatus {
+                state: noyce_core::presence::LiveState::Stopped,
+                basis: noyce_core::TrustLevel::Estimated,
+                step: String::new(),
+            })
+        } else {
+            row["live"].clone()
+        };
         children.entry(parent.to_owned()).or_default().push(json!({
-            "id": row["id"], "title": row["title"], "model": row["model"], "state": row["state"],
+            "id": row["id"], "title": row["title"], "model": row["model"], "state": child_state,
             "ongoing": ongoing, "started_at": row["started_at"], "last_event_at": row["last_event_at"],
-            "parent_session_id": parent, "agent": row["agent"], "live": row["live"],
+            "parent_session_id": parent, "agent": row["agent"], "live": child_live,
         }));
     }
     for row in rows.iter_mut() {
@@ -3468,10 +3569,16 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
             .count();
         row["subagent_count"] = json!(nested.len());
         row["subagents_ongoing"] = json!(running);
-        if running > 0 && row["turn_ended"] == true && row["state"] != "awaiting_approval" {
+        let parent_stopped = row["state"].as_str() == Some("ended")
+            || row["live"]["state"].as_str() == Some("stopped");
+        if running > 0
+            && !parent_stopped
+            && row["turn_ended"] == true
+            && row["state"] != "awaiting_approval"
+        {
             // The agent ended its turn and waits at its prompt while background subagents run.
             row["state_label"] = json!(noyce_core::subagent::idle_label(running));
-        } else if running > 0 && row["state"] != "awaiting_approval" {
+        } else if running > 0 && !parent_stopped && row["state"] != "awaiting_approval" {
             row["state"] = json!("thinking");
             row["state_label"] = json!(noyce_core::subagent::working_label(running));
             // Inferred from subagent activity: the parent's own log is quiet.
@@ -3786,6 +3893,7 @@ fn conversation_sessions_inner(
     let mut visible = Vec::new();
     let hidden = db.hidden_conversations()?;
     let remote_exposed = db.list_remote_exposed_conversations()?;
+    let worker_labels = crate::workers::chat_labels(db);
     // Every lookup by id goes through a map: a scan per row made 1,440 chats take 40 s.
     let by_id: std::collections::HashMap<&str, &Session> = sessions
         .iter()
@@ -4124,6 +4232,16 @@ fn conversation_sessions_inner(
         if let Some(title) = crate::conversation_title(db, &root) {
             row["title"] = json!(title);
         }
+        if !worker_labels.is_empty() {
+            let member_ids = db.conversation_member_ids(&root).unwrap_or_default();
+            if let Some(label) =
+                crate::workers::label_for_conversation(&worker_labels, &root, native, &member_ids)
+            {
+                row["is_worker"] = json!(true);
+                row["worker_label"] = json!(label);
+                row["title"] = json!(label);
+            }
+        }
         if row["title"]
             .as_str()
             .is_none_or(|title| title.trim().is_empty() || title.eq_ignore_ascii_case("unknown"))
@@ -4148,7 +4266,7 @@ fn conversation_sessions_inner(
                 })
                 .unwrap_or_else(|| "Saved conversation".into());
             row["title"] = json!(format!(
-                "{label} · {}",
+                "{label} Â· {}",
                 row["last_event_at"]
                     .as_str()
                     .unwrap_or("")
@@ -6492,7 +6610,7 @@ mod tests {
         ];
         nest_subagents(&mut rows);
         assert_eq!(rows[0]["state"], "thinking");
-        assert_eq!(rows[0]["state_label"], "Working · 2 subagents running");
+        assert_eq!(rows[0]["state_label"], "Working Â· 2 subagents running");
         assert_eq!(rows[0]["subagents"][0]["parent_session_id"], "p");
         assert_eq!(rows[0]["subagents"][0]["project_name"], "Workspace");
         let names: Vec<_> = rows[0]["subagents"]
@@ -6550,7 +6668,7 @@ mod tests {
             assert_eq!(rows[0]["state"], "idle", "{agent}");
             assert_eq!(rows[0]["live"]["state"], "idle", "{agent}");
             assert_eq!(
-                rows[0]["state_label"], "Idle · 2 subagents running",
+                rows[0]["state_label"], "Idle Â· 2 subagents running",
                 "{agent}"
             );
             assert_eq!(rows[0]["subagents_ongoing"], 2, "{agent}");
@@ -6578,6 +6696,63 @@ mod tests {
             .map(|row| row["id"].as_str().expect("id"))
             .collect();
         assert_eq!(ids, ["p"]);
+    }
+
+    #[test]
+    fn stopped_or_idle_live_subagents_and_ended_parents_do_not_count_as_ongoing() {
+        for agent in ["claude-code", "codex", "antigravity", "opencode"] {
+            // 1. Parent with ended turn and only dead/stopped subagents shows 0 ongoing.
+            let mut rows = vec![
+                json!({"id":"p","agent":agent,"state":"idle","turn_ended":true,"live":{"state":"idle","basis":"exact","step":""},"parent_session_id":null,"last_event_at":"2026-11-13T05:00:00Z"}),
+                json!({"id":"k1","agent":agent,"state":"tool","live":{"state":"stopped","basis":"exact","step":""},"parent_session_id":"p","last_event_at":"2026-11-13T05:05:00Z"}),
+                json!({"id":"k2","agent":agent,"state":"thinking","live":{"state":"idle","basis":"estimated","step":""},"parent_session_id":"p","last_event_at":"2026-11-13T05:04:00Z"}),
+                json!({"id":"k3","agent":agent,"state":"awaiting_approval","live":{"state":"stopped","basis":"exact","step":""},"parent_session_id":"p","last_event_at":"2026-11-13T05:03:00Z"}),
+            ];
+            nest_subagents(&mut rows);
+            assert_eq!(rows[0]["subagent_count"], 3, "{agent}");
+            assert_eq!(rows[0]["subagents_ongoing"], 0, "{agent}");
+            assert_eq!(rows[0]["state"], "idle", "{agent}");
+            assert!(rows[0]["state_label"].is_null(), "{agent}");
+            let page = conversation_page(rows, &json!({"status":"ongoing"}));
+            assert_eq!(
+                page["sessions"].as_array().expect("sessions").len(),
+                0,
+                "{agent}: ended parent with dead subagents leaves ongoing filter"
+            );
+
+            // 2. Explicitly ended parent stops dangling unhosted children, keeps hosted ones.
+            let mut ended = vec![
+                json!({"id":"ep","agent":agent,"state":"ended","live":{"state":"stopped","basis":"exact","step":""},"parent_session_id":null,"last_event_at":"2026-11-13T05:00:00Z"}),
+                json!({"id":"d1","agent":agent,"state":"tool","live":{"state":"working","basis":"estimated","step":"Running Bash"},"hosted":false,"parent_session_id":"ep","last_event_at":"2026-11-13T05:05:00Z"}),
+                json!({"id":"h1","agent":agent,"state":"tool","live":{"state":"working","basis":"exact","step":"Running Bash"},"hosted":true,"parent_session_id":"ep","last_event_at":"2026-11-13T05:06:00Z"}),
+            ];
+            nest_subagents(&mut ended);
+            assert_eq!(ended[0]["subagent_count"], 2, "{agent}");
+            assert_eq!(ended[0]["subagents_ongoing"], 1, "{agent}");
+            assert_eq!(ended[0]["state"], "ended", "{agent}");
+            assert!(ended[0]["state_label"].is_null(), "{agent}");
+            let children = ended[0]["subagents"].as_array().expect("nested");
+            let dead = children.iter().find(|c| c["id"] == "d1").expect("d1");
+            assert_eq!(dead["ongoing"], false, "{agent}");
+            assert_eq!(dead["state"], "idle", "{agent}");
+            assert_eq!(dead["live"]["state"], "stopped", "{agent}");
+            let live = children.iter().find(|c| c["id"] == "h1").expect("h1");
+            assert_eq!(live["ongoing"], true, "{agent}");
+        }
+    }
+
+    #[test]
+    fn actively_running_subagent_remains_ongoing_alongside_killed_sibling() {
+        let mut rows = vec![
+            json!({"id":"p","agent":"claude-code","state":"idle","parent_session_id":null,"last_event_at":"2026-11-13T05:00:00Z"}),
+            json!({"id":"alive","agent":"claude-code","state":"tool","live":{"state":"working","basis":"estimated","step":"Running a command"},"parent_session_id":"p","last_event_at":"2026-11-13T05:10:00Z"}),
+            json!({"id":"killed","agent":"claude-code","state":"tool","live":{"state":"stopped","basis":"exact","step":""},"parent_session_id":"p","last_event_at":"2026-11-13T05:08:00Z"}),
+        ];
+        nest_subagents(&mut rows);
+        assert_eq!(rows[0]["subagent_count"], 2);
+        assert_eq!(rows[0]["subagents_ongoing"], 1);
+        assert_eq!(rows[0]["state"], "thinking");
+        assert_eq!(rows[0]["state_label"], "Working Â· 1 subagent running");
     }
 
     #[tokio::test]

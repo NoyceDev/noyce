@@ -103,10 +103,12 @@ pub(super) async fn resume_queue_arm_handler(
         json!({"type":"resume_on_reset","session_id":payload.session_id,"enabled":true}),
     )
     .await;
-    if reply["type"] == "error" {
-        return Err(StatusCode::CONFLICT);
-    }
-    Ok(Json(reply))
+    let status = if reply["type"] == "error" {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(reply)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,10 +122,17 @@ pub(super) async fn resume_queue_disarm_handler(
     Json(payload): Json<DisarmResumeQueueRequest>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let db = state.db.lock().await;
-    db.disarm_resume_queue(&payload.session_id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(json!({ "success": true })))
+    let reply = crate::automation::command(
+        &state.db,
+        json!({"type":"resume_on_reset","session_id":payload.session_id,"enabled":false}),
+    )
+    .await;
+    let status = if reply["type"] == "error" {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(reply)))
 }
 
 pub(super) async fn relay_get_handler(

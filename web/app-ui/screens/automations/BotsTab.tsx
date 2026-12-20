@@ -11,6 +11,7 @@ import { LoadError } from '../../ui/Skeleton';
 import { PasswordInput } from '../../ui/PasswordInput';
 import { BrandIcon } from '../../ui/BrandIcon';
 import { Switch } from '../Settings';
+import { REMOTE_AGENTS } from '../../data/machines';
 import { effortLabel } from '../../shell/Composer';
 
 type Kind = 'slack' | 'discord' | 'github' | 'linear';
@@ -44,7 +45,7 @@ const KINDS: Kind[] = ['slack', 'discord', 'github', 'linear'];
 const NAMES: Record<Kind, string> = { slack: 'Slack', discord: 'Discord', github: 'GitHub', linear: 'Linear' };
 // Chat sources: people mention the bot or message it, and a listed channel lets anyone there ask.
 const isChat = (kind: Kind) => kind === 'slack' || kind === 'discord';
-const AGENTS: [string, string][] = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['opencode', 'OpenCode']];
+const AGENTS: [string, string][] = REMOTE_AGENTS.map((a) => [a.agent, a.name]);
 const SECRET: Record<Kind, string> = { slack: 'slack_app', discord: 'discord', github: 'github', linear: 'linear' };
 const SLACK_SCOPES = ['app_mentions:read', 'channels:history', 'channels:read', 'chat:write', 'groups:history', 'groups:read', 'im:history', 'im:read', 'users:read'];
 const SLACK_EVENTS = ['app_mention', 'message.im'];

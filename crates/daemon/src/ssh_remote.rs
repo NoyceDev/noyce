@@ -891,6 +891,39 @@ fn start_plan<'a>(
     fits(&without).then_some((without, prompt))
 }
 
+/// The shell command line for a validated saved CLI profile run on a remote host. Never adds
+/// permission-bypass flags; `validate` rejects them before this runs.
+fn profile_command_line(profile: &noyce_adapters::generic_cli::Profile) -> String {
+    let mut words = Vec::new();
+    if !profile.env.is_empty() {
+        words.push("env".to_owned());
+        for (key, value) in &profile.env {
+            words.push(format!("{key}={value}"));
+        }
+    }
+    words.push(profile.command.clone());
+    words.extend(profile.args.iter().cloned());
+    let line = words
+        .into_iter()
+        .map(|word| sh_quote(&word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let directory = profile.directory.replace('\\', "/");
+    // Resolve symlinks too: a relative folder must still stay in this worktree.
+    format!(
+        "noyce_profile_root=$(pwd -P); cd {} && case \"$(pwd -P)/\" in \"$noyce_profile_root/\"*) {line};; *) printf '%s\\n' 'The profile working folder is outside the worktree.' >&2; exit 97;; esac",
+        sh_quote(&format!("./{directory}"))
+    )
+}
+
+/// Keeps an agent's exit result on its machine, independent of the SSH client's connection.
+fn unattended_line(line: &str) -> String {
+    let script = format!(
+        "mkdir -p .noyce/automation || exit 1; : > .noyce/automation/REPORT.md; rm -f .noyce/automation/EXIT; ex=$(git rev-parse --git-path info/exclude 2>/dev/null); if [ -n \"$ex\" ]; then grep -qxF '.noyce/' \"$ex\" 2>/dev/null || printf '%s\\n' '.noyce/' >> \"$ex\"; fi; ({line}); code=$?; printf '%s\\n' \"$code\" > .noyce/automation/EXIT; exit \"$code\""
+    );
+    format!("sh -c {}", sh_quote(&script))
+}
+
 /// The agent's command line on the host, as shell words.
 pub(crate) fn agent_command_line(path: &str, args: &[String]) -> String {
     std::iter::once(path)
@@ -1876,12 +1909,58 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         .get("agent")
         .and_then(Value::as_str)
         .unwrap_or("claude-code");
-    let Some(agent) = remote_agent(wanted) else {
+    let profile_id = wanted.strip_prefix("cli:").or_else(|| {
+        wanted
+            .strip_prefix("generic-cli:")
+            .filter(|id| id.starts_with("plugin:"))
+    });
+    let (agent, custom_profile) = if let Some(profile_id) = profile_id {
+        let loaded = {
+            let guard = db.lock().await;
+            crate::api::generic_cli::load(&guard, Some(profile_id))
+        };
+        let profile = match loaded {
+            Ok(profile) => profile,
+            Err(message) => return refuse("profile_missing", message),
+        };
+        if let Err(message) = crate::api::generic_cli::validate(&profile) {
+            return refuse("bad_profile", message);
+        }
+        if crate::api::generic_cli::is_windows_program(&profile.command) {
+            return refuse(
+                "windows_program",
+                format!(
+                    "This CLI profile points at a Windows program ({}), which cannot run on {host}. Create a profile with a POSIX command or full Linux path.",
+                    profile.command
+                ),
+            );
+        }
+        (None, Some(profile))
+    } else if let Some(agent) = remote_agent(wanted) {
+        (Some(agent), None)
+    } else if let Some(program) = wanted
+        .strip_prefix("generic-cli:")
+        .filter(|program| noyce_core::agent_cli::valid_terminal_program(program))
+    {
+        (
+            None,
+            Some(noyce_adapters::generic_cli::Profile {
+                name: program.to_owned(),
+                command: program.to_owned(),
+                ..Default::default()
+            }),
+        )
+    } else {
         return refuse(
             "agent_unsupported",
             "Noyce does not know how to start that agent on a remote host. Pick another agent in the message box.",
         );
     };
+    let agent_id = agent.map_or(wanted, |a| a.id);
+    let agent_name = agent
+        .map(|a| a.name)
+        .or_else(|| custom_profile.as_ref().map(|p| p.name.as_str()))
+        .unwrap_or(wanted);
     let persistent = request
         .get("persistent")
         .and_then(Value::as_bool)
@@ -1902,7 +1981,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         .map(str::trim)
         .filter(|m| !m.is_empty());
     let effort = request.get("effort").and_then(Value::as_str);
-    if effort.is_some_and(|effort| !noyce_core::effort::supports(agent.id, None, effort)) {
+    if effort.is_some_and(|effort| !noyce_core::effort::supports(agent_id, None, effort)) {
         return refuse(
             "bad_effort",
             "That agent and model do not support the selected effort.",
@@ -1939,19 +2018,27 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
             ),
         );
     }
-    let Some(agent_path) = check.agent_path(agent.cli).map(str::to_owned) else {
-        return refuse("agent_missing", install_hint(agent.cli, &host));
+    let agent_path = if let Some(agent) = agent {
+        let Some(path) = check.agent_path(agent.cli).map(str::to_owned) else {
+            return refuse("agent_missing", install_hint(agent.cli, &host));
+        };
+        if unattended
+            && crate::agent_ready::status_args(agent.cli).is_some()
+            && check.signed_in(agent.cli) == Some("no")
+        {
+            return refuse(
+                "signed_out",
+                format!(
+                    "{} is not signed in on {host}. Run `{}` there, then press Test in Settings, Machines.",
+                    agent.name,
+                    agent_setup(agent.cli).sign_in
+                ),
+            );
+        }
+        path
+    } else {
+        String::new()
     };
-    if unattended && check.signed_in(agent.cli) == Some("no") {
-        return refuse(
-            "signed_out",
-            format!(
-                "{} is not signed in on {host}. Run `{}` there, then press Test in Settings, Machines.",
-                agent.name,
-                agent_setup(agent.cli).sign_in
-            ),
-        );
-    }
     if persistent && check.tmux.is_none() {
         return refuse("tmux_missing", tmux_missing(&host));
     }
@@ -1976,26 +2063,76 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         Err(message) => return refuse("attachment_failed", message),
     };
     let prompt_text = crate::ssh_host::with_attachments(prompt, &paths);
+    let prompt_text = custom_profile
+        .as_ref()
+        .and_then(|profile| {
+            prompt_text
+                .as_deref()
+                .map(|text| crate::api::generic_cli::automation_prompt(profile, text))
+        })
+        .or(prompt_text);
     let prompt = prompt_text.as_deref();
     let tmux = persistent.then(|| tmux_name(&id));
-    // The project's trust (Project trust) goes first, before the first message.
-    let mut words = trust_words(agent.id, &workspace_label(&target, &folder), unattended);
-    words.extend(web_words(db, agent).await);
-    if let Some(effort) = effort {
-        match agent.id {
-            "claude-code" => words.extend(["--effort".into(), effort.to_owned()]),
-            "codex" => words.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]),
-            _ => {}
-        }
-    }
-    // Checked with the attached files listed, before a worktree is made.
     let tmux_max = tmux_command_max(check.tmux_version.as_deref());
-    let Some((line, typed)) = start_plan(agent, &agent_path, &words, model, prompt, |line| {
-        start_fits(&folder, tmux.as_deref(), line, tmux_max, SSH_COMMAND_MAX)
-    }) else {
+    let (line, typed) = if let Some(agent) = agent {
+        // The project's trust (Project trust) goes first, before the first message.
+        let mut words = trust_words(agent.id, &workspace_label(&target, &folder), unattended);
+        words.extend(web_words(db, agent).await);
+        if let Some(effort) = effort {
+            match agent.id {
+                "claude-code" => words.extend(["--effort".into(), effort.to_owned()]),
+                "codex" => {
+                    words.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")])
+                }
+                _ => {}
+            }
+        }
+        // Checked with the attached files listed, before a worktree is made.
+        let Some(planned) = start_plan(agent, &agent_path, &words, model, prompt, |line| {
+            start_fits(&folder, tmux.as_deref(), line, tmux_max, SSH_COMMAND_MAX)
+        }) else {
+            remove_attachments(&target, &id, &paths).await;
+            return refuse("start_too_long", START_TOO_LONG);
+        };
+        planned
+    } else if let Some(profile) = &custom_profile {
+        // Saved CLI profiles carry no scoped permission flags; run with the profile's own args.
+        let mut line = profile_command_line(profile);
+        // Saved profiles run once with the request on stdin, as on this computer.
+        if wanted.starts_with("cli:")
+            && let Some(prompt) = prompt
+        {
+            line = format!(
+                "printf '%s' {} | sh -c {}",
+                sh_quote(prompt),
+                sh_quote(&line)
+            );
+        }
+        if !start_fits(&folder, tmux.as_deref(), &line, tmux_max, SSH_COMMAND_MAX) {
+            remove_attachments(&target, &id, &paths).await;
+            return refuse("start_too_long", START_TOO_LONG);
+        }
+        (
+            line,
+            if wanted.starts_with("cli:") {
+                None
+            } else {
+                prompt
+            },
+        )
+    } else {
+        remove_attachments(&target, &id, &paths).await;
+        return refuse("agent_unsupported", "Agent is not supported on this host.");
+    };
+    let line = if unattended {
+        unattended_line(&line)
+    } else {
+        line
+    };
+    if !start_fits(&folder, tmux.as_deref(), &line, tmux_max, SSH_COMMAND_MAX) {
         remove_attachments(&target, &id, &paths).await;
         return refuse("start_too_long", START_TOO_LONG);
-    };
+    }
     let worktree = if isolate {
         match create_worktree(&target, &folder, &id).await {
             Ok(tree) => Some(tree),
@@ -2029,7 +2166,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         }
         remove_attachments(&target, &id, &paths).await;
     };
-    let record = match start_client(&id, &target, &workspace, remote, Some(agent.id)).await {
+    let record = match start_client(&id, &target, &workspace, remote, Some(agent_id)).await {
         Ok(record) => record,
         Err(message) => {
             undo().await;
@@ -2037,13 +2174,13 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         }
     };
 
-    let title = format!("{} on {}", agent.name, crate::ssh::machine_name(&target));
+    let title = format!("{agent_name} on {}", crate::ssh::machine_name(&target));
     let started_at = chrono::DateTime::parse_from_rfc3339(&record.started_at)
         .map_or(stamp, |time| time.to_utc());
     let session = RemoteSession {
         session_id: id.clone(),
         target_id: target.id.clone(),
-        agent: agent.id.to_owned(),
+        agent: agent_id.to_owned(),
         folder: run_in.clone(),
         tmux: tmux.clone(),
         worktree: worktree.clone(),
@@ -2091,13 +2228,13 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         tokio::spawn(deliver_first_message(
             Arc::clone(db),
             id.clone(),
-            agent.name,
+            agent_name.to_owned(),
             text.to_owned(),
         ));
     }
     json!({
         "type": "ssh_launched",
-        "agent": agent.id,
+        "agent": agent_id,
         "first_message": typed.map(|_| "typed"),
         "session_id": id,
         "host": host,
@@ -2696,7 +2833,7 @@ pub(crate) async fn type_first_message(db: &AsyncMutex<Database>, id: &str, text
 
 /// Types the first message of a chat just started (see [`type_first_message`]) and, when it
 /// never went in, says so in the chat, so nobody waits on an answer to a message never sent.
-async fn deliver_first_message(db: Db, id: String, agent: &'static str, text: String) {
+async fn deliver_first_message(db: Db, id: String, agent: String, text: String) {
     if type_first_message(&db, &id, &text).await {
         return;
     }
@@ -3262,7 +3399,7 @@ mod tests {
         deliver_first_message(
             Arc::clone(&db),
             "ssh-gone-1".into(),
-            "Codex",
+            "Codex".to_owned(),
             "hello".into(),
         )
         .await;
@@ -4517,5 +4654,83 @@ exec /bin/sh -c "$cmd"
         .await;
         assert!(timed_out.is_err());
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn profile_command_line_quotes_env_and_args_without_bypass_flags() {
+        let mut profile = noyce_adapters::generic_cli::Profile {
+            name: "Aider CI".into(),
+            command: "aider".into(),
+            args: vec!["--no-auto-commits".into(), "two words".into()],
+            ..noyce_adapters::generic_cli::Profile::default()
+        };
+        profile.env.insert("FOO".into(), "bar baz".into());
+        assert!(crate::api::generic_cli::validate(&profile).is_ok());
+        assert!(!crate::api::generic_cli::is_windows_program(
+            &profile.command
+        ));
+        let line = super::profile_command_line(&profile);
+        assert!(
+            line.contains("env 'FOO=bar baz' aider --no-auto-commits 'two words'"),
+            "{line}"
+        );
+        assert!(!line.contains("dangerously") && !line.contains("yolo"));
+
+        let mut bad = profile.clone();
+        bad.args
+            .push("--dangerously-bypass-approvals-and-sandbox".into());
+        assert!(crate::api::generic_cli::validate(&bad).is_err());
+        assert!(crate::api::generic_cli::is_windows_program(
+            r"C:\tools\aider.exe"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_profile_working_folder_cannot_escape_through_a_symlink() {
+        let folder = tempfile::tempdir().expect("worktree");
+        let outside = tempfile::tempdir().expect("outside");
+        std::os::unix::fs::symlink(outside.path(), folder.path().join("linked")).expect("symlink");
+        let profile = noyce_adapters::generic_cli::Profile {
+            name: "Check".into(),
+            command: "touch".into(),
+            args: vec!["escaped".into()],
+            directory: "linked".into(),
+            ..Default::default()
+        };
+        let output = std::process::Command::new("sh")
+            .args(["-c", &profile_command_line(&profile)])
+            .current_dir(folder.path())
+            .output()
+            .expect("shell");
+        assert_eq!(output.status.code(), Some(97));
+        assert!(!outside.path().join("escaped").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_run_retains_exit_status_and_does_not_erase_finished_report() {
+        let folder = tempfile::tempdir().expect("folder");
+        for code in [0, 7] {
+            let line = unattended_line(&format!(
+                "printf 'Finished checks' > .noyce/automation/REPORT.md; exit {code}"
+            ));
+            let result = std::process::Command::new("sh")
+                .args(["-c", &line])
+                .current_dir(folder.path())
+                .status()
+                .expect("run shell");
+            assert_eq!(result.code(), Some(code));
+            assert_eq!(
+                std::fs::read_to_string(folder.path().join(".noyce/automation/EXIT"))
+                    .expect("exit"),
+                format!("{code}\n")
+            );
+            assert_eq!(
+                std::fs::read_to_string(folder.path().join(".noyce/automation/REPORT.md"))
+                    .expect("report"),
+                "Finished checks"
+            );
+        }
     }
 }

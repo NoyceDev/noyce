@@ -178,6 +178,8 @@ export type RawSession = {
   project_id?: string;
   home_group?: string | null;
   archived?: boolean;
+  is_worker?: boolean;
+  worker_label?: string | null;
   hibernated?: boolean;
   freed_memory_bytes?: number | null;
   live?: { state?: string; send_now_mode?: string | null; can_background?: boolean; native_queue?: unknown };
@@ -234,7 +236,8 @@ function state(raw: RawSession): ChatState {
 export function chatFromRow(raw: RawSession): Chat {
   const rawTitle = raw.title?.trim();
   const rawName = raw.name?.trim();
-  const title = (rawTitle && rawTitle !== 'Subagent' ? rawTitle : rawName) || rawTitle || 'Untitled chat';
+  const rawWorkerLabel = raw.worker_label?.trim();
+  const title = rawWorkerLabel || (rawTitle && rawTitle !== 'Subagent' ? rawTitle : rawName) || rawTitle || 'Untitled chat';
   const project = raw.project_name || raw.repo_path?.split(/[\\/]/).filter(Boolean).pop() || 'No project';
   return {
     id: raw.id,
@@ -245,6 +248,8 @@ export function chatFromRow(raw: RawSession): Chat {
     title,
     parentSessionId: raw.parent_session_id || undefined,
     subagentDescription: rawTitle === 'Subagent' ? undefined : rawTitle,
+    ...(raw.is_worker && { isWorker: true }),
+    ...(rawWorkerLabel && { workerLabel: rawWorkerLabel }),
     archived: raw.archived,
     ...(typeof raw.remote_exposed === 'boolean' && { remoteExposed: raw.remote_exposed }),
     hibernated: Boolean(raw.hibernated),
@@ -372,7 +377,7 @@ export class LocalSource implements Source {
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
       get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true'),
-      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; archived?: boolean; model?: string | null; conversation_id?: string; native_id?: string | null; alias_ids?: string[]; waiting?: string | null; can_switch_model?: boolean }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
+      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; is_worker?: boolean; worker_label?: string | null; archived?: boolean; model?: string | null; conversation_id?: string; native_id?: string | null; alias_ids?: string[]; waiting?: string | null; can_switch_model?: boolean }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
     const chats = (data.sessions || []).map(chatFromRow);
@@ -397,6 +402,11 @@ export class LocalSource implements Source {
         // Only when the host actually knows a folder: an empty one would replace the chat's
         // own workspace with nothing, and the chat then looks like it belongs nowhere.
         if (h.repo_path) existing.workspace = h.repo_path;
+        if (h.is_worker) existing.isWorker = true;
+        if (h.worker_label?.trim()) {
+          existing.workerLabel = h.worker_label.trim();
+          existing.title = h.worker_label.trim();
+        }
       }
       if (
         existing
@@ -406,11 +416,22 @@ export class LocalSource implements Source {
       // Once the agent has written its own history the chat is already listed: keep one row,
       // and remember the hosted id so a chat opened by that id stays open.
       const known = h.native_id ? chats.find((c) => c.id === h.native_id || c.id.endsWith(`:${h.native_id}`)) : undefined;
-      if (known) { known.hostedId = h.session_id; known.conversationId = h.conversation_id || h.session_id; known.managed = true; continue; }
+      if (known) {
+        known.hostedId = h.session_id;
+        known.conversationId = h.conversation_id || h.session_id;
+        known.managed = true;
+        if (h.is_worker) known.isWorker = true;
+        if (h.worker_label?.trim()) {
+          known.workerLabel = h.worker_label.trim();
+          known.title = h.worker_label.trim();
+        }
+        continue;
+      }
       const project = h.repo_path.split(/[\\/]/).filter(Boolean).pop() || 'No project';
+      const workerLabel = h.worker_label?.trim();
       // Started, but the agent has not written its transcript yet: start as working so the chat
       // does not flash an idle empty state before the first turn flushes to disk.
-      chats.unshift({ id: h.session_id, conversationId: h.conversation_id || h.session_id, hostedId: h.session_id, aliasIds: h.alias_ids, title: h.title || project, ...(h.model && { model: h.model }), ...(h.can_switch_model === false && { canSwitchModel: false }), archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
+      chats.unshift({ id: h.session_id, conversationId: h.conversation_id || h.session_id, hostedId: h.session_id, aliasIds: h.alias_ids, title: workerLabel || h.title || project, ...(h.is_worker && { isWorker: true }), ...(workerLabel && { workerLabel }), ...(h.model && { model: h.model }), ...(h.can_switch_model === false && { canSwitchModel: false }), archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
     }
     return chats;
   }

@@ -181,7 +181,9 @@ test.describe('Workers', () => {
     const plan = pane.getByRole('article', { name: 'Plan Parallel check' });
     await expect(plan).toContainText('0 of 2 workers done');
     await expect(plan).toContainText('Waiting for earlier workers');
-    await expect(plan).toContainText('Its report: Checked 2 files');
+    await expect(plan).not.toContainText('Checked 2 files');
+    await plan.getByRole('button', { name: 'Worker 1: Working. Show details.' }).click();
+    await expect(plan).toContainText('Checked 2 files');
     await expect(plan.getByRole('button', { name: 'Worker 1: Working. Open its chat.' })).toBeVisible();
     await expect(overview.getByRole('button', { name: /^Workers: Running 1/ })).toBeVisible();
 

@@ -131,6 +131,10 @@ impl Host for ScriptHost {
     fn stop<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, ()> {
         Box::pin(async move { stop_session_fully(session_id).await })
     }
+
+    fn worktrees_root(&self) -> PathBuf {
+        self.worktrees.clone()
+    }
 }
 
 #[derive(Default)]
@@ -581,17 +585,33 @@ async fn finished_worker_runs_checks_then_pr_then_merges_only_on_click() {
         .await;
     assert_eq!(*rig.forge.merged.lock().expect("merged"), vec![7]);
     assert!(merged.steps[2].detail.contains("#7"));
-    // Merging a worker auto-deletes/hides its worker chat so it doesn't clutter the sidebar.
-    let hidden = rig
-        .supervisor
-        .db
-        .lock()
-        .await
-        .hidden_conversations()
-        .expect("hidden");
+    // Merging archives the worker chat (preserving history per invariant #1), collapses the
+    // worker, preserves its PR link, and removes its git worktree checkout.
+    assert!(merged.archived, "merged worker must be marked archived");
+    assert_eq!(merged.pr_number, Some(7));
+    assert!(merged.pr_url.is_some());
     assert!(
-        hidden.contains(&worker.session_id),
-        "merged worker chat {} must be hidden",
+        !PathBuf::from(&worker.worktree.path).exists(),
+        "merged worker worktree must be removed"
+    );
+    let (archived, hidden) = {
+        let guard = rig.supervisor.db.lock().await;
+        (
+            guard
+                .chat_presentation(&worker.session_id)
+                .expect("presentation")
+                .1,
+            guard.hidden_conversations().expect("hidden"),
+        )
+    };
+    assert!(
+        archived,
+        "merged worker chat {} must be archived",
+        worker.session_id
+    );
+    assert!(
+        !hidden.contains(&worker.session_id),
+        "merged worker chat {} must not be deleted/hidden",
         worker.session_id
     );
     rig.cleanup(&worker).await;
@@ -1137,4 +1157,430 @@ fn agent_choices_use_installs_found_before_the_read() {
     assert_eq!(ids, ["codex", "codex@wsl:Ubuntu"]);
     assert_eq!(choices[0]["installed"], true);
     assert_eq!(choices[1]["origin"], "wsl:Ubuntu");
+}
+
+fn seed_tray_session(
+    db: &mut Database,
+    id: &str,
+    agent: noyce_core::AgentId,
+    state: noyce_core::SessionState,
+    parent_session_id: Option<&str>,
+    repo: &str,
+) {
+    let now = Utc::now();
+    let project = noyce_core::Project::from_origin(None, repo, None);
+    let session = noyce_core::Session {
+        id: id.to_owned(),
+        agent,
+        surface: noyce_core::Surface::Cli,
+        project_id: project.id.clone(),
+        parent_session_id: parent_session_id.map(str::to_owned),
+        model: None,
+        title: Some(format!("Chat {id}")),
+        state,
+        pid: None,
+        started_at: now,
+        last_event_at: now,
+    };
+    let cp = noyce_store::SourceCheckpoint {
+        file_path: format!("{repo}/{id}.log"),
+        last_read_offset: 1,
+        file_size: 1,
+        fingerprint: format!("fp-{id}"),
+        last_ingested_at: now,
+    };
+    db.commit_batch(&[project], &[session], &[], &[], &[], &cp)
+        .expect("commit session");
+}
+
+#[test]
+fn tray_counts_exclude_running_one_task_and_plan_workers_across_agents() {
+    use noyce_core::{AgentId, SessionState};
+
+    let mut db = Database::open_in_memory().expect("db");
+    seed_tray_session(
+        &mut db,
+        "claude-code:user-chat",
+        AgentId::ClaudeCode,
+        SessionState::Thinking,
+        None,
+        "/repo/user",
+    );
+
+    let agents = [
+        AgentId::ClaudeCode,
+        AgentId::Codex,
+        AgentId::Antigravity,
+        AgentId::OpenCode,
+        AgentId::GenericCli,
+    ];
+
+    // 5 one-task workers + 5 orchestration plan workers = 10 running workers across all agents.
+    let mut one_task = Vec::new();
+    let mut plan_workers = Vec::new();
+    for idx in 0..5 {
+        let agent = agents[idx];
+        let one_host = format!("one-task-host-{idx}");
+        let one_native = format!("{}:{one_host}", agent.as_str());
+        seed_tray_session(
+            &mut db,
+            &one_native,
+            agent,
+            SessionState::Tool,
+            None,
+            &format!("/repo/one-{idx}"),
+        );
+        db.bind_conversation_host(&one_host, &one_native)
+            .expect("bind one-task");
+        one_task.push(json!({
+            "id": format!("w-one-{idx}"),
+            "session_id": one_host,
+            "state": "running",
+        }));
+
+        let plan_host = format!("plan-host-{idx}");
+        let plan_native = format!("{}:{plan_host}", agent.as_str());
+        seed_tray_session(
+            &mut db,
+            &plan_native,
+            agent,
+            SessionState::Thinking,
+            None,
+            &format!("/repo/plan-{idx}"),
+        );
+        db.bind_conversation_host(&plan_host, &plan_native)
+            .expect("bind plan");
+        plan_workers.push(json!({
+            "id": format!("pw-{idx}"),
+            "label": format!("Worker {idx}"),
+            "agent": agent.as_str(),
+            "prompt": "do work",
+            "session_id": plan_host,
+            "status": "running",
+        }));
+    }
+
+    // Also include a finished worker still inside the recent idle window: it must not count
+    // in either ongoing_count or worker_count.
+    seed_tray_session(
+        &mut db,
+        "codex:finished-worker",
+        AgentId::Codex,
+        SessionState::Idle,
+        None,
+        "/repo/finished",
+    );
+    db.bind_conversation_host("finished-host", "codex:finished-worker")
+        .expect("bind finished");
+    one_task.push(json!({
+        "id": "w-finished",
+        "session_id": "finished-host",
+        "state": "finished",
+    }));
+
+    db.conn_execute_pref(WORKERS_KEY, &Value::Array(one_task).to_string())
+        .expect("save workers");
+    db.conn_execute_pref(
+        crate::orchestration::PLANS_KEY,
+        &json!([{
+            "id": "plan-1",
+            "title": "Plan",
+            "repo_path": "/repo/plan",
+            "state": "running",
+            "workers": plan_workers,
+        }])
+        .to_string(),
+    )
+    .expect("save plans");
+
+    let counts = tray_session_counts_with_hosts(&db, &[], &[]).expect("counts");
+    assert_eq!(counts.ongoing_count, 1);
+    assert_eq!(counts.active_count, 1);
+    assert_eq!(counts.awaiting_approval_count, 0);
+    assert_eq!(counts.worker_count, 10);
+}
+
+#[test]
+fn tray_counts_include_workers_needing_attention_across_agents() {
+    use noyce_core::{AgentId, SessionState};
+
+    for agent in [
+        AgentId::ClaudeCode,
+        AgentId::Codex,
+        AgentId::Antigravity,
+        AgentId::OpenCode,
+        AgentId::GenericCli,
+    ] {
+        let mut db = Database::open_in_memory().expect("db");
+        seed_tray_session(
+            &mut db,
+            "claude-code:user-chat",
+            AgentId::ClaudeCode,
+            SessionState::Thinking,
+            None,
+            "/repo/user",
+        );
+
+        let host_id = format!("worker-host-{}", agent.as_str());
+        let native_id = format!("{}:worker-native", agent.as_str());
+        seed_tray_session(
+            &mut db,
+            &native_id,
+            agent,
+            SessionState::AwaitingApproval,
+            None,
+            "/repo/worker",
+        );
+        db.bind_conversation_host(&host_id, &native_id)
+            .expect("bind");
+        db.conn_execute_pref(
+            WORKERS_KEY,
+            &json!([{ "id": "w1", "session_id": host_id, "state": "running" }]).to_string(),
+        )
+        .expect("save worker");
+
+        let counts = tray_session_counts_with_hosts(&db, &[], &[]).expect("counts");
+        assert_eq!(
+            counts.ongoing_count,
+            2,
+            "agent {} awaiting approval must be counted",
+            agent.as_str()
+        );
+        assert_eq!(counts.awaiting_approval_count, 1);
+        assert_eq!(counts.worker_count, 0);
+
+        // Same when an orchestration plan worker's subagent is awaiting approval.
+        let plan_native = format!("{}:plan-native", agent.as_str());
+        seed_tray_session(
+            &mut db,
+            &plan_native,
+            agent,
+            SessionState::Thinking,
+            None,
+            "/repo/plan",
+        );
+        seed_tray_session(
+            &mut db,
+            &format!("{}:plan-sub", agent.as_str()),
+            agent,
+            SessionState::AwaitingApproval,
+            Some(&plan_native),
+            "/repo/plan",
+        );
+        db.bind_conversation_host("plan-host", &plan_native)
+            .expect("bind plan");
+        db.conn_execute_pref(
+            crate::orchestration::PLANS_KEY,
+            &json!([{
+                "id": "p1",
+                "state": "running",
+                "workers": [{ "id": "pw1", "session_id": "plan-host", "status": "running" }]
+            }])
+            .to_string(),
+        )
+        .expect("save plan");
+
+        let with_sub = tray_session_counts_with_hosts(&db, &[], &[]).expect("counts with sub");
+        assert_eq!(with_sub.ongoing_count, 3);
+        assert_eq!(with_sub.awaiting_approval_count, 2);
+        assert_eq!(with_sub.worker_count, 0);
+    }
+}
+
+#[test]
+fn derive_attention_covers_all_agents_and_states() {
+    use noyce_core::SessionState;
+
+    // Inactive workers never need attention even if tail mentions sign-in or trust.
+    let tail_sign_in = vec!["Please sign in to continue".to_owned()];
+    assert!(
+        !derive_attention(
+            false,
+            true,
+            Some(SessionState::AwaitingApproval),
+            Some("approval"),
+            None,
+            &tail_sign_in,
+            "claude-code"
+        )
+        .needs_user
+    );
+
+    // Pending approval and question take priority across any agent.
+    for agent in [
+        "claude-code",
+        "codex",
+        "antigravity",
+        "opencode",
+        "generic-cli:custom",
+    ] {
+        let q = derive_attention(true, false, None, Some("question"), None, &[], agent);
+        assert!(q.needs_user);
+        assert_eq!(q.kind.as_deref(), Some("question"));
+        assert_eq!(q.reason.as_deref(), Some("Waiting for your answer"));
+
+        let a = derive_attention(true, false, None, Some("approval"), None, &[], agent);
+        assert!(a.needs_user);
+        assert_eq!(a.kind.as_deref(), Some("approval"));
+        assert_eq!(a.reason.as_deref(), Some("Waiting for approval"));
+
+        let db_wait = derive_attention(
+            true,
+            false,
+            Some(SessionState::AwaitingApproval),
+            None,
+            None,
+            &[],
+            agent,
+        );
+        assert!(db_wait.needs_user);
+        assert_eq!(db_wait.kind.as_deref(), Some("approval"));
+
+        let trust = derive_attention(
+            true,
+            false,
+            None,
+            None,
+            None,
+            &["Do you trust this folder?".to_owned()],
+            agent,
+        );
+        assert!(trust.needs_user);
+        assert_eq!(trust.kind.as_deref(), Some("trust"));
+
+        let sign_in = derive_attention(
+            true,
+            false,
+            None,
+            None,
+            None,
+            &["Please sign in".to_owned()],
+            agent,
+        );
+        assert!(sign_in.needs_user);
+        assert_eq!(sign_in.kind.as_deref(), Some("sign_in"));
+
+        let stalled = derive_attention(true, true, None, None, None, &[], agent);
+        assert!(stalled.needs_user);
+        assert_eq!(stalled.kind.as_deref(), Some("stalled"));
+
+        let ok = derive_attention(
+            true,
+            false,
+            Some(SessionState::Thinking),
+            None,
+            None,
+            &["Compiling...".to_owned()],
+            agent,
+        );
+        assert!(!ok.needs_user);
+    }
+
+    // Claude first-run screen and delivery failure mapping.
+    let first_run = derive_attention(
+        true,
+        false,
+        None,
+        None,
+        None,
+        &["Select login method".to_owned()],
+        "claude-code@wsl:Ubuntu",
+    );
+    assert!(first_run.needs_user);
+    assert_eq!(first_run.kind.as_deref(), Some("sign_in"));
+
+    let delivery_trust = derive_attention(
+        true,
+        false,
+        None,
+        None,
+        Some("finish its trust prompt"),
+        &[],
+        "codex",
+    );
+    assert!(delivery_trust.needs_user);
+    assert_eq!(delivery_trust.kind.as_deref(), Some("trust"));
+}
+
+#[test]
+fn emit_attention_notice_dedups_respects_settings_and_redacts() {
+    let db = Database::open_in_memory().expect("db");
+    let approval = WorkerAttention::of("approval", "Waiting for approval");
+
+    // First emission succeeds; repeated poll ticks are deduplicated.
+    assert!(emit_attention_notice(
+        &db,
+        "w1",
+        "sess-1",
+        "codex",
+        "Worker sk-1234567890abcdef1234567890abcdef",
+        &approval
+    ));
+    assert!(!emit_attention_notice(
+        &db, "w1", "sess-1", "codex", "Worker 1", &approval
+    ));
+
+    // Stored notice is redacted.
+    let notices = db.automation_notices().expect("notices");
+    assert_eq!(notices.len(), 1);
+    assert!(!notices[0].message.contains("sk-1234567890abcdef"));
+
+    // Distinct kind (stalled) emits once.
+    let stalled = WorkerAttention::of("stalled", "Stalled with no recent output");
+    assert!(emit_attention_notice(
+        &db, "w1", "sess-1", "codex", "Worker 1", &stalled
+    ));
+    assert!(!emit_attention_notice(
+        &db, "w1", "sess-1", "codex", "Worker 1", &stalled
+    ));
+
+    // Respects disabled approval_waiting / needs_attention settings.
+    let mut settings = db.get_notification_settings().expect("settings");
+    settings.approval_waiting = false;
+    db.save_notification_settings(&settings).expect("save");
+    assert!(!emit_attention_notice(
+        &db,
+        "w2",
+        "sess-2",
+        "claude-code",
+        "Worker 2",
+        &approval
+    ));
+
+    settings.needs_attention = false;
+    db.save_notification_settings(&settings).expect("save");
+    assert!(!emit_attention_notice(
+        &db,
+        "w2",
+        "sess-2",
+        "claude-code",
+        "Worker 2",
+        &stalled
+    ));
+}
+
+#[test]
+fn failed_turn_overrides_report_and_busy_is_not_completion() {
+    for tail in [
+        "[ERROR] turn failed",
+        "[ERROR] resource_exhausted",
+        "[CANCEL] turn interrupted",
+    ] {
+        let probe = Probe {
+            alive: true,
+            exit_code: None,
+            stopped: false,
+            busy: Some(false),
+            tail: vec![tail.into()],
+        };
+        assert!(!worker_completion_evidence(&probe, true), "{tail}");
+    }
+    let probe = Probe {
+        alive: true,
+        exit_code: None,
+        stopped: false,
+        busy: Some(true),
+        tail: vec!["working".into()],
+    };
+    assert!(!worker_completion_evidence(&probe, true));
 }

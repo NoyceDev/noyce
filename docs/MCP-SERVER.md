@@ -18,7 +18,7 @@ session ID from `noyce_session_status`.
 
 ## Tools
 
-The server exposes nine Noyce tools, plus one typed tool for each connected service
+The server exposes ten Noyce tools, plus one typed tool for each connected service
 (`noyce_github`, `noyce_gitlab`, `noyce_bitbucket`, `noyce_jira`, `noyce_linear`, `noyce_slack`,
 `noyce_discord`). A service's write actions are left out when the chat's profile turns them off.
 
@@ -31,6 +31,13 @@ The server exposes nine Noyce tools, plus one typed tool for each connected serv
 - `noyce_device`: Sees and drives the Android device or iOS Simulator bound to the chat's Device
   pane (screenshot, UI tree, taps, text, keys, install, launch, logs and crash checks). Install,
   launch, stop and clear data act only on the bound app.
+- `noyce_worker`: Manages worker orchestration plans in git worktrees (`list`, `status`,
+  `create`, `run`, `cancel`). `create` takes either a single-task `prompt` or a `workers` array
+  with `id`, `label`, `agent`, `prompt`, and optional `model`, `effort` and `depends_on`.
+  `create` requires a `title` and saves a draft; call `run` with its returned `plan_id` to
+  start it. `session_id` defaults to the calling chat (used as `lead_id` and to resolve `repo_path` when
+  omitted). Never accepts permission-bypass flags. `create`, `run` and `cancel` require the
+  running Noyce daemon; `list` and `status` can read the local database directly.
 - `noyce_browser`: Opens, reads and operates pages in the browser pane of the agent's own
   Noyce chat, never the user's own browser. `action` is `open` (with `url`), `list`, or one of
   `text`, `snapshot`, `screenshot` (optionally `full_page`, or one element by `ref` or
