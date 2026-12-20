@@ -112,6 +112,7 @@ mod slack_socket;
 mod spend_watch;
 pub mod spotify;
 mod ssh;
+mod ssh_always_on;
 mod ssh_host;
 mod ssh_remote;
 mod support;

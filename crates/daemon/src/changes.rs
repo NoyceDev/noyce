@@ -413,7 +413,12 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         | "bot_ingest_event" => BOTS,
         "plugin_install" | "plugin_toggle" | "plugin_enable" | "plugin_remove"
         | "plugin_rollback" | "plugin_update" | "plugin_stage" | "plugin_cancel" => PLUGINS,
-        "ssh_target_save" | "ssh_target_delete" | "ssh_worktree_remove" => SSH,
+        "ssh_target_save"
+        | "ssh_target_delete"
+        | "ssh_worktree_remove"
+        | "ssh_always_on_setup"
+        | "ssh_always_on_finish_signin"
+        | "ssh_always_on_teardown" => SSH,
         "ssh_launch" | "ssh_end" | "ssh_reattach" => SSH_CHATS,
         "save_profile"
         | "delete_profile"

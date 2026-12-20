@@ -1,6 +1,26 @@
 # Headless Remote Host Setup
 
-Noyce can run on a headless server (Linux, macOS, or Windows) while keeping the daemon bound strictly to `127.0.0.1` (loopback only). Install the `noyce` CLI with `npm install -g @noycedev/cli`.
+Noyce can run on a headless server (Linux, macOS, or Windows) while keeping the daemon bound strictly to `127.0.0.1` (loopback only). No network port is opened; phones connect through the end-to-end encrypted relay.
+
+## One-button setup from Settings > Machines
+
+If the server is already added as an SSH machine in Settings > Machines, select **Always on from your phone** on its card. Noyce inspects the machine and shows a single confirmation listing every step before making any change:
+
+1. **Install the matching Noyce version** (matching this desktop) from the release archive, verified against `SHA256SUMS-v<version>.txt` (falling back to `npm install -g @noycedev/cli@<version>` only when `curl` or a SHA-256 tool is unavailable), or keep the existing binary when the exact version is already installed.
+2. **Configure a background service** for `noyce daemon --headless` bound to `127.0.0.1` only:
+   - Linux: `~/.config/systemd/user/noyce.service` plus `loginctl enable-linger` so it survives logouts and reboots.
+   - macOS: `~/Library/LaunchAgents/dev.noyce.headless.plist` loaded with `launchctl`.
+   - Windows: Scheduled Task `NoyceHeadlessDaemon` (`schtasks`).
+   - Fallback when no native service manager is available: detached `tmux` session `noyce-headless` (survives SSH disconnects and logouts, not reboots).
+3. **Sign the machine in without a browser**: the remote daemon starts its own out-of-band PKCE OAuth flow (`noyce.dev/auth/cli`, same mechanism as `noyce account login`). Open the link in your browser and paste the one-time code back into the card within 5 minutes; the code is sent over SSH stdin and the desktop's own session token is never copied.
+4. **Enroll for Remote** (`noyce host enroll --confirm`) so your phone reaches the machine directly while your computer is off.
+5. **Optional agent sign-in sync**: opt in during the same confirmation to enable sign-in sync for that SSH machine (backups are kept as `.noyce-backup` before replacing any sign-in file).
+
+The card reports the live **Always on** status (running, version, service type, and last seen), offers **Refresh status**, and provides **Turn off** to revoke Remote, sign out the remote daemon, stop and remove the service, and remove the Noyce binary if Noyce installed it (leaving repositories and chats untouched).
+
+## Manual setup from the server terminal
+
+You can also install and enroll a headless host directly in a terminal on that machine. Install the `noyce` CLI with `npm install -g @noycedev/cli` or the verified release installer (`install.sh`).
 
 ## 1. Start the daemon
 

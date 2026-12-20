@@ -4,6 +4,7 @@
 
 pub mod agent_cli;
 pub mod agent_habits;
+pub mod always_on;
 pub mod approval;
 pub mod branding;
 pub mod byovm;

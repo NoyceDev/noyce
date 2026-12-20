@@ -377,12 +377,13 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
             crate::ssh_remote::remote_command(db, request).await
         }
         Some("ssh_targets") => {
-            let (targets, found, sessions) = {
+            let (targets, found, sessions, always_on) = {
                 let guard = db.lock().await;
                 (
                     load_targets(&guard),
                     crate::ssh_remote::load_checks(&guard),
                     crate::ssh_remote::session_summaries(&guard),
+                    crate::ssh_always_on::load_records(&guard),
                 )
             };
             let checks = found
@@ -403,7 +404,7 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
                 .views();
             // Opening the app lists targets: remote agents left running reconnect from here.
             crate::ssh_remote::resume_watchers(db).await;
-            json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels, "checks": checks, "launch": launch, "sessions": sessions})
+            json!({"type": "ssh_targets", "targets": targets, "tunnels": tunnels, "checks": checks, "launch": launch, "sessions": sessions, "always_on": always_on})
         }
         Some("ssh_target_save") => {
             let (host, user, port, cwd) = target_fields(request);
@@ -464,6 +465,9 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
                     // The old result describes another machine or folder; a new name keeps it.
                     crate::ssh_remote::forget_check(&guard, &target.id);
                 }
+                if other_machine {
+                    crate::ssh_always_on::forget_record(&guard, &target.id);
+                }
                 *slot = target.clone();
             } else {
                 targets.push(target.clone());
@@ -488,6 +492,7 @@ pub(crate) async fn remote_command(db: &Arc<AsyncMutex<Database>>, request: &Val
                 return json!({"type": "error", "message": err});
             }
             crate::ssh_remote::forget_check(&guard, id);
+            crate::ssh_always_on::forget_record(&guard, id);
             json!({"type": "ssh_target_deleted", "id": id, "targets": targets})
         }
         Some("ssh_tunnel_open") => {

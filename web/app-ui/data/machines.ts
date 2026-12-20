@@ -22,6 +22,54 @@ export interface SshCheck {
 }
 export type AgentSetupState = 'ready' | 'sign_in_required' | 'not_checked' | 'not_installed' | 'error';
 export interface AgentSetupRow { cli: string; name: string; state: AgentSetupState; install: string; sign_in: string; status_check?: string | null }
+export type AlwaysOnRunState = 'not_configured' | 'awaiting_sign_in' | 'running' | 'stopped' | 'error';
+export type AlwaysOnServiceKind = 'systemd_user' | 'launchd' | 'windows_scheduled_task' | 'tmux_fallback';
+export interface AlwaysOnStatus {
+  state: AlwaysOnRunState;
+  platform?: 'linux' | 'macos' | 'windows' | null;
+  version?: string | null;
+  desktop_id?: string | null;
+  service_kind?: AlwaysOnServiceKind | null;
+  service_active?: boolean;
+  daemon_running?: boolean;
+  signed_in?: boolean;
+  enrolled?: boolean;
+  linger_enabled?: boolean;
+  installed_by_noyce?: boolean;
+  install_path?: string | null;
+  last_seen?: string | null;
+  checked_at?: string | null;
+  sign_in_url?: string | null;
+  note?: string | null;
+  error?: string | null;
+}
+export interface AlwaysOnStep { id: string; title: string; detail: string }
+export interface AlwaysOnPlan {
+  version: string;
+  platform: 'linux' | 'macos' | 'windows';
+  arch: 'x86_64' | 'aarch64';
+  install_method: 'release_archive' | 'npm';
+  already_installed: boolean;
+  service_kind: AlwaysOnServiceKind;
+  service_note?: string | null;
+  already_signed_in: boolean;
+  include_sign_in_sync: boolean;
+  steps: AlwaysOnStep[];
+}
+export interface AlwaysOnSignInSyncInfo {
+  enabled: boolean;
+  read_only: boolean;
+  machine_on: boolean;
+  agents?: { id: string; name: string; on: boolean; available: boolean }[];
+}
+
+export const SERVICE_KIND_LABEL: Record<AlwaysOnServiceKind, string> = {
+  systemd_user: 'systemd user service',
+  launchd: 'launchd agent',
+  windows_scheduled_task: 'Windows scheduled task',
+  tmux_fallback: 'tmux session',
+};
+
 export interface SshTunnel { id: string; target_id: string; host: string; local_port: number; remote_port: number; status: 'active' | 'stale' }
 /** Connection state of a chat whose agent runs on an SSH target. */
 export type RemoteState = 'connected' | 'reconnecting' | 'detached' | 'disconnected' | 'ended';
@@ -153,14 +201,15 @@ export function buildInventory(targets: SshTarget[], checks: Record<string, SshC
 const STATES = new Set<RemoteState>(['connected', 'reconnecting', 'detached', 'disconnected', 'ended']);
 
 /** Reads an `ssh_targets` reply; anything malformed becomes an empty list, not a crash. */
-export function parseInventory(reply: Record<string, unknown>): MachineInventory & { targets: SshTarget[]; checks: Record<string, SshCheck> } {
+export function parseInventory(reply: Record<string, unknown>): MachineInventory & { targets: SshTarget[]; checks: Record<string, SshCheck>; alwaysOn: Record<string, AlwaysOnStatus> } {
   const targets = Array.isArray(reply.targets) ? reply.targets as SshTarget[] : [];
   const checks = reply.checks && typeof reply.checks === 'object' ? reply.checks as Record<string, SshCheck> : {};
+  const alwaysOn = reply.always_on && typeof reply.always_on === 'object' ? reply.always_on as Record<string, AlwaysOnStatus> : {};
   const tunnels = Array.isArray(reply.tunnels) ? reply.tunnels as SshTunnel[] : [];
   const launch = reply.launch && typeof reply.launch === 'object' ? reply.launch as Record<string, unknown> : {};
   const sessions = (Array.isArray(reply.sessions) ? reply.sessions : [])
     .filter((s): s is RemoteSessionSummary => Boolean(s) && typeof s.session_id === 'string' && typeof s.target_id === 'string' && STATES.has(s.state));
-  return { targets, checks, tunnels, sessions, machines: buildInventory(targets, checks, launch) };
+  return { targets, checks, alwaysOn, tunnels, sessions, machines: buildInventory(targets, checks, launch) };
 }
 
 export async function loadMachines(source: Pick<Source, 'command'>): Promise<ReturnType<typeof parseInventory>> {
