@@ -189,3 +189,2542 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": { "kind": { "type": "string", "enum": ["all", "tasks", "ports", "containers"], "default": "all" } },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "noyce_pr_status",
+            "description": "Read pull request status for a session. action status reads git PR status; loop reads PR review and CI loop status and requires workspace. No changes are made.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "loop"] },
+                    "session_id": { "type": "string" },
+                    "workspace": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "noyce_session_status",
+            "description": "List active and recent agent sessions Noyce knows about: session ID, agent, model, state, title, and API-equivalent cost_usd with its cost_basis trust label (estimated, or unknown with a null cost). No chat content. current_session_id is the session of the chat that started this agent, or null when Noyce did not start it. The session IDs here are the ones the proof and handoff tools take.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string", "description": "Optional session ID filter." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "noyce_quota_status",
+            "description": "Read how much of each provider's usage limit is used and when it resets. Every number carries a trust label (exact, api, estimated or unknown); unknown values are null, not zero.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "provider": { "type": "string", "description": "Optional provider filter: claude-code, codex or antigravity." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "noyce_propose_handoff",
+            "description": "Ask the user to move this work to another agent or model, for example when a usage limit is close. Creates a pending proposal the user approves or declines in Noyce (it waits up to 30 minutes); if approved, Noyce switches the chat once the agent finishes its turn. It never switches, executes or grants permission by itself. Repeating a call with the same idempotency_key does not create a second proposal.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["target_agent", "target_model", "idempotency_key"],
+                "properties": {
+                    "session_id": { "type": "string", "description": "Optional. Defaults to the chat that started this agent; otherwise a session ID from noyce_session_status." },
+                    "target_agent": { "type": "string", "description": "Agent to continue in: claude-code, codex or antigravity." },
+                    "target_model": { "type": "string", "description": "Model to continue with." },
+                    "reason": { "type": "string", "description": "Short reason shown to the user, up to 300 characters." },
+                    "idempotency_key": { "type": "string", "description": "Any stable string up to 64 characters for this proposal." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "noyce_proof_add",
+            "description": "Attach proof that the work is done, such as test output, a screenshot, a log or a trace, to a session. Pass file_path to copy a file, or text for inline output. Stored under ~/.noyce/proof, never inside the user's repository. The noyce proof add command does the same from a shell.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["kind"],
+                "properties": {
+                    "session_id": { "type": "string", "description": "Optional. Defaults to the chat that started this agent; otherwise a session ID from noyce_session_status." },
+                    "kind": { "type": "string", "enum": ["screenshot", "test", "log", "trace"] },
+                    "file_path": { "type": "string", "description": "Local path to copy into the session proof folder." },
+                    "text": { "type": "string", "description": "Inline UTF-8 output (test, log, or trace) to store as proof." },
+                    "title": { "type": "string", "description": "Optional short label." },
+                    "note": { "type": "string", "description": "Optional context note." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "noyce_proof_list",
+            "description": "List the proof attached to a session, with a count of items by review state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string", "description": "Optional. Defaults to the chat that started this agent; otherwise a session ID from noyce_session_status." }
+                },
+                "additionalProperties": false
+            }
+        }
+    ]);
+    if let Some(list) = tools.as_array_mut() {
+        list.extend(crate::integration_tools::definitions());
+    }
+    tools
+}
+
+/// The tools an agent from the chat host `host` sees: every tool, with the write actions of an
+/// integration whose policy is off in that chat's profile left out.
+async fn listed_tools(db: &Arc<AsyncMutex<Database>>, host: Option<&str>) -> Value {
+    let mut tools = tool_definitions();
+    let policies = match host {
+        Some(host) => crate::integration_tools::chat_policies(&*db.lock().await, host),
+        None => std::collections::BTreeMap::new(),
+    };
+    if let Some(list) = tools.as_array_mut() {
+        crate::integration_tools::apply_policies(list, &policies);
+    }
+    tools
+}
+
+/// Handles a single JSON-RPC 2.0 request line and returns an optional response JSON value.
+pub async fn handle_jsonrpc(db: &Arc<AsyncMutex<Database>>, raw: &str) -> Option<Value> {
+    let host = std::env::var(noyce_pty::agent_tools::SESSION_ENV)
+        .ok()
+        .filter(|host| !host.is_empty());
+    respond(db, raw, host.as_deref(), &Endpoint::from_daemon_info).await
+}
+
+/// [`handle_jsonrpc`] for an agent started from the Noyce chat host `host`, if any, sending
+/// handoff proposals to the daemon `daemon` finds.
+async fn respond(
+    db: &Arc<AsyncMutex<Database>>,
+    raw: &str,
+    host: Option<&str>,
+    daemon: DaemonFinder<'_>,
+) -> Option<Value> {
+    let req: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(_) => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": "Parse error" }
+            }));
+        }
+    };
+    let id = req.get("id").cloned();
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    if id.is_none() && method.starts_with("notifications/") {
+        return None;
+    }
+    let id = id.unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": { "tools": {} },
+            "serverInfo": {
+                "name": "noyce-mcp",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            "instructions": instructions(db, host).await,
+        }),
+        "tools/list" => json!({ "tools": listed_tools(db, host).await }),
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            call_tool(db, name, &args, host, daemon).await
+        }
+        _ => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("Method not found: {method}") }
+            }));
+        }
+    };
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+/// All MCP clients receive the same habits. A hosted chat uses its saved launch folder;
+/// integrated clients use the directory in which they started the Noyce server.
+async fn instructions(db: &Arc<AsyncMutex<Database>>, host: Option<&str>) -> String {
+    let db = Arc::clone(db);
+    let host = host.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        let (settings, tools, project) = {
+            let db = db.blocking_lock();
+            let settings = crate::agent_habits::load(&db).ok();
+            let tools = db
+                .get_feature_toggles()
+                .is_ok_and(|t| t.agent_tools_enabled);
+            let project = host
+                .as_deref()
+                .and_then(|id| db.conversation_launch(id).ok().flatten())
+                .map(|launch| launch.repo);
+            (settings, tools, project)
+        };
+        let mut text = INSTRUCTIONS.to_owned();
+        let Some(settings) = settings else {
+            return text;
+        };
+        if !tools {
+            return text;
+        }
+        let project = project
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                host.as_deref()
+                    .and_then(|id| noyce_pty::load_session_record(id).ok())
+                    .map(|record| record.repo_path.into())
+            })
+            .or_else(|| std::env::current_dir().ok());
+        let selected = crate::agent_habits::project_key(&settings, project.as_deref());
+        text.push_str(&settings.instructions(selected, true));
+        text
+    })
+    .await
+    .unwrap_or_else(|_| INSTRUCTIONS.to_owned())
+}
+
+async fn call_tool(
+    db: &Arc<AsyncMutex<Database>>,
+    name: &str,
+    args: &Value,
+    host: Option<&str>,
+    daemon: DaemonFinder<'_>,
+) -> Value {
+    match name {
+        "ask_question" => ask_question(db, args, host, daemon()).await,
+        "noyce_browser" => {
+            if args["action"] == "open" && !web_allowed(db).await {
+                let url = args["url"].as_str().unwrap_or_default();
+                if !local_page(url) {
+                    return tool_err(WEB_OFF);
+                }
+            }
+            let session_id = browser_session(args, host);
+            let mut payload = if args.is_object() {
+                args.clone()
+            } else {
+                json!({})
+            };
+            payload["type"] = json!("browser_agent");
+            payload["session_id"] = session_id;
+            let reply = crate::browser_commands::call_daemon(payload).await;
+            if let Some(message) = reply["message"].as_str() {
+                tool_err(message)
+            } else {
+                tool_ok(reply["result"].clone())
+            }
+        }
+        "noyce_workspace" => {
+            let action = args["action"].as_str().unwrap_or_default();
+            if !crate::browser_commands::PANE_ACTIONS.contains(&action) {
+                return tool_err(
+                    "Could not run the workspace action because it is unknown. Use panes, pane_open or pane_split.",
+                );
+            }
+            if args["pane"] == "browser"
+                && let Some(url) = args["url"].as_str()
+                && !local_page(url)
+                && !web_allowed(db).await
+            {
+                return tool_err(WEB_OFF);
+            }
+            let mut payload = if args.is_object() {
+                args.clone()
+            } else {
+                json!({})
+            };
+            payload["type"] = json!("browser_agent");
+            payload["session_id"] = browser_session(args, host);
+            let reply = crate::browser_commands::call_daemon(payload).await;
+            if let Some(message) = reply["message"].as_str() {
+                tool_err(message)
+            } else {
+                tool_ok(reply["result"].clone())
+            }
+        }
+        "noyce_worktree" => {
+            let root = crate::worktree_session::managed_root();
+            run_worktree_tool(db, &root, args, host).await
+        }
+        "noyce_device" => {
+            let session_id = browser_session(args, host);
+            let mut payload = if args.is_object() {
+                args.clone()
+            } else {
+                json!({})
+            };
+            payload["type"] = json!("device_agent");
+            payload["session_id"] = session_id;
+            let reply = if let Some(endpoint) = daemon() {
+                call_daemon_command(&endpoint, &payload).await
+            } else {
+                crate::device::handle_agent_command(db, &payload).await
+            };
+            format_device_tool_reply(reply)
+        }
+        "noyce_automation" => automation_call(db, args, daemon()).await,
+        "noyce_running" => {
+            let kind = args.get("kind").unwrap_or(&Value::Null);
+            let kind = if kind.is_null() && args.get("kind").is_none() {
+                "all"
+            } else if let Some(kind) = kind.as_str() {
+                kind
+            } else {
+                return tool_err("kind must be all, tasks, ports or containers.");
+            };
+            if !["all", "tasks", "ports", "containers"].contains(&kind)
+                || args
+                    .as_object()
+                    .is_none_or(|args| args.keys().any(|key| key != "kind"))
+            {
+                return tool_err("Expected only kind: all, tasks, ports or containers.");
+            }
+            let Some(endpoint) = daemon() else {
+                return tool_err("Noyce is not running. Open the Noyce app and retry.");
+            };
+            let reply = call_daemon_command(&endpoint, &json!({"type":"running", "include_containers": matches!(kind, "all" | "containers")})).await;
+            if let Some(message) = reply["message"].as_str() {
+                return tool_err(message);
+            }
+            tool_ok(filter_running(reply, kind))
+        }
+        "noyce_pr_status" => {
+            let kind = match args["action"].as_str().unwrap_or("status") {
+                "status" => "git_pr_status",
+                "loop" => "pr_loop_status",
+                _ => return tool_err("Unknown action. Use status or loop."),
+            };
+            let Some(endpoint) = daemon() else {
+                return tool_err(DAEMON_OFFLINE);
+            };
+            let payload = json!({
+                "type": kind,
+                "session_id": browser_session(args, host),
+                "workspace": args["workspace"],
+            });
+            let reply = call_daemon_command(&endpoint, &payload).await;
+            if reply["type"] == "error" || reply["ok"] == false {
+                tool_err(&reply.to_string())
+            } else {
+                tool_ok(reply)
+            }
+        }
+        "noyce_session_status" => {
+            let filter_id = requested_session(args);
+            let guard = db.lock().await;
+            let current = host.map(|host| chat_session(&guard, host));
+            let sessions = guard.list_active_sessions(50).unwrap_or_default();
+            let hosts = noyce_pty::list_active_sessions();
+            let now = chrono::Utc::now();
+            let items: Vec<Value> = sessions
+                .iter()
+                .filter(|s| filter_id.is_none_or(|id| s.id == id))
+                .map(|s| {
+                    let (cost_usd, cost_basis) = guard
+                        .session_cost(&s.id)
+                        .unwrap_or((None, noyce_core::TrustLevel::Unknown));
+                    json!({
+                        "session_id": s.id,
+                        "agent": s.agent.as_str(),
+                        "model": s.model,
+                        "state": noyce_core::presence::settled_state(
+                            s.state,
+                            (now - s.last_event_at).num_milliseconds(),
+                            crate::remote::conversation_host(&guard, &s.id, &sessions, &hosts)
+                                .ok()
+                                .flatten()
+                                .is_some(),
+                        )
+                        .as_str(),
+                        "title": s.title,
+                        "cost_usd": cost_usd,
+                        "cost_basis": cost_basis,
+                    })
+                })
+                .collect();
+            drop(guard);
+            tool_ok(json!({
+                "sessions": items,
+                "current_session_id": current,
+                "missing_is_null": true,
+            }))
+        }
+        "noyce_quota_status" => {
+            let provider = args.get("provider").and_then(Value::as_str);
+            let snapshots = {
+                let guard = db.lock().await;
+                guard.get_latest_quota_snapshots().unwrap_or_default()
+            };
+            let views = crate::api::quota::quota_views_with_issues(snapshots);
+            let filtered: Vec<Value> = views
+                .into_iter()
+                .filter(|v| provider.is_none_or(|p| v.snapshot.provider == p))
+                .filter_map(|v| serde_json::to_value(v).ok())
+                .collect();
+            tool_ok(json!({
+                "quotas": filtered,
+                "unknown_is_null": true,
+            }))
+        }
+        "noyce_propose_handoff" => {
+            if args.get("auto_approve").is_some() || args.get("grant_permission").is_some() {
+                return tool_err("Agent requests cannot grant permission.");
+            }
+            let session_id = match (requested_session(args), host) {
+                (Some(id), _) => id.to_owned(),
+                (None, Some(host)) => chat_session(&*db.lock().await, host),
+                (None, None) => return tool_err(NO_SESSION),
+            };
+            let text = |field: &str| {
+                args.get(field)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            let proposal = HandoffProposal {
+                session_id,
+                target_agent: text("target_agent"),
+                target_model: text("target_model"),
+                reason: args
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                idempotency_key: text("idempotency_key"),
+            };
+            if let Err(error) = proposal.check() {
+                return tool_err(&error);
+            }
+            let exists = {
+                let guard = db.lock().await;
+                guard
+                    .list_active_sessions(200)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|s| s.id == proposal.session_id)
+            };
+            if !exists {
+                return tool_err(if Some(proposal.session_id.as_str()) == host {
+                    "Noyce has not matched this chat to the agent's history yet, so a handoff cannot be proposed. Retry after the agent's first reply, or pass session_id from noyce_session_status."
+                } else {
+                    "Session not found. Pass an active session ID from noyce_session_status."
+                });
+            }
+            propose(daemon(), &proposal).await
+        }
+        "noyce_proof_add" => {
+            let requested = requested_session(args);
+            if requested.is_none() && host.is_none() {
+                return tool_err(NO_SESSION);
+            }
+            let Some(kind_str) = args.get("kind").and_then(Value::as_str) else {
+                return tool_err("Missing kind. Choose screenshot, test, log, or trace.");
+            };
+            let Some(kind) = noyce_store::ProofKind::parse_str(kind_str) else {
+                return tool_err(&format!(
+                    "Unsupported proof kind '{kind_str}'. Choose screenshot, test, log, or trace."
+                ));
+            };
+            let title = args.get("title").and_then(Value::as_str);
+            let note = args.get("note").and_then(Value::as_str);
+            let root = match crate::proof::proof_root_dir() {
+                Ok(r) => r,
+                Err(e) => return tool_err(&e.to_string()),
+            };
+            let guard = db.lock().await;
+            let session_id = requested.map_or_else(
+                || {
+                    host.map(|host| chat_session(&guard, host))
+                        .unwrap_or_default()
+                },
+                str::to_owned,
+            );
+            let session_id = session_id.as_str();
+            let result = if let Some(file_path) = args.get("file_path").and_then(Value::as_str) {
+                crate::proof::attach_proof_from_file(
+                    &guard,
+                    &root,
+                    session_id,
+                    std::path::Path::new(file_path),
+                    kind,
+                    title,
+                    note,
+                    noyce_store::ProofSource::Agent,
+                )
+            } else if let Some(text) = args.get("text").and_then(Value::as_str) {
+                crate::proof::attach_proof_from_bytes(
+                    &guard,
+                    &root,
+                    session_id,
+                    text.as_bytes(),
+                    title.unwrap_or("output.txt"),
+                    kind,
+                    title,
+                    note,
+                    noyce_store::ProofSource::Agent,
+                )
+            } else {
+                return tool_err("Provide either file_path or text to attach proof evidence.");
+            };
+            match result {
+                Ok(item) => {
+                    let summary = guard.proof_summary(session_id).unwrap_or_default();
+                    drop(guard);
+                    if let Some(endpoint) = daemon() {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            crate::proof::announce_change(&endpoint);
+                        })
+                        .await;
+                    }
+                    tool_ok(json!({ "item": item, "summary": summary }))
+                }
+                Err(e) => tool_err(&e.to_string()),
+            }
+        }
+        "noyce_proof_list" => {
+            let guard = db.lock().await;
+            let session_id = match (requested_session(args), host) {
+                (Some(id), _) => id.to_owned(),
+                (None, Some(host)) => chat_session(&guard, host),
+                (None, None) => return tool_err(NO_SESSION),
+            };
+            let session_id = session_id.as_str();
+            match (
+                guard.list_proof(session_id),
+                guard.proof_summary(session_id),
+            ) {
+                (Ok(items), Ok(summary)) => tool_ok(json!({
+                    "session_id": session_id,
+                    "summary": summary,
+                    "items": items,
+                })),
+                (Err(e), _) | (_, Err(e)) => {
+                    tool_err(&format!("Could not list proof attachments: {e}"))
+                }
+            }
+        }
+        name if crate::integration_tools::Tool::from_tool_name(name).is_some() => {
+            integration_call(name, args, host, daemon()).await
+        }
+        _ => tool_err(&format!("Unknown tool: {name}")),
+    }
+}
+
+fn filter_running(mut snapshot: Value, kind: &str) -> Value {
+    if kind == "containers" {
+        if let Some(object) = snapshot.as_object_mut() {
+            object.remove("chats");
+        }
+    } else if kind != "all" {
+        if let Some(object) = snapshot.as_object_mut() {
+            for key in ["docker", "kubernetes", "machines"] {
+                object.remove(key);
+            }
+        }
+        if let Some(chats) = snapshot["chats"].as_array_mut() {
+            for chat in chats {
+                if let Some(object) = chat.as_object_mut() {
+                    for key in if kind == "tasks" {
+                        &["ports", "processes", "process_notice"][..]
+                    } else {
+                        &["tasks", "tasks_notice"][..]
+                    } {
+                        object.remove(*key);
+                    }
+                }
+            }
+        }
+    }
+    snapshot
+}
+
+const INTEGRATIONS_OFFLINE: &str = "Noyce is not running, so the integration tools cannot reach GitHub, GitLab, Bitbucket, Jira, Linear, Slack or Discord. Ask the user to open the Noyce app, then retry.";
+
+/// Forwards an integration tool call to the running daemon, which resolves the chat's profile
+/// and credentials, asks the person before any write, and runs it. Nothing here sees a token.
+async fn integration_call(
+    name: &str,
+    args: &Value,
+    host: Option<&str>,
+    endpoint: Option<Endpoint>,
+) -> Value {
+    let Some(host) = host else {
+        return tool_err(crate::integration_tools::NOT_HOSTED);
+    };
+    let Some(endpoint) = endpoint else {
+        return tool_err(INTEGRATIONS_OFFLINE);
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(
+            crate::integration_tools::WRITE_HOLD_SECS + 60,
+        ))
+        .build()
+    else {
+        return tool_err(INTEGRATIONS_OFFLINE);
+    };
+    let Ok(response) = client
+        .post(format!(
+            "http://127.0.0.1:{}/api/v1/agent-tools/call",
+            endpoint.port
+        ))
+        .bearer_auth(&endpoint.token)
+        .json(&json!({ "session_id": host, "tool": name, "arguments": args }))
+        .send()
+        .await
+    else {
+        return tool_err(INTEGRATIONS_OFFLINE);
+    };
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    if body["ok"] == true {
+        tool_ok(body["content"].clone())
+    } else if let Some(error) = body["error"].as_str() {
+        tool_err(error)
+    } else {
+        tool_err(&format!(
+            "Noyce did not run {name} (HTTP {status}). Ask the user to restart the Noyce app, then retry."
+        ))
+    }
+}
+
+const DAEMON_OFFLINE: &str = "Noyce is not running, so the handoff could not be proposed. Ask the user to open the Noyce app, then retry.";
+
+async fn call_daemon_command(endpoint: &Endpoint, payload: &Value) -> Value {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(35))
+        .build()
+    else {
+        return json!({"type":"error","message":"Could not build local HTTP client."});
+    };
+    let response = client
+        .post(format!("http://127.0.0.1:{}/api/v1/command", endpoint.port))
+        .bearer_auth(&endpoint.token)
+        .json(payload)
+        .send()
+        .await;
+    if let Ok(resp) = response.and_then(reqwest::Response::error_for_status)
+        && let Ok(body) = resp.json().await
+    {
+        return body;
+    }
+    json!({"type":"error","message":"Could not reach the running Noyce daemon for device action."})
+}
+
+const AUTOMATION_RUN_OFFLINE: &str = "Noyce is not running, so the automation job could not be started. Ask the user to open the Noyce app, then retry.";
+
+fn automation_payload(args: &Value) -> Result<(String, Value), String> {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let payload = match action.as_str() {
+        "list_jobs" => json!({ "type": "automation_jobs_list" }),
+        "list_runs" => json!({ "type": "automation_runs_list" }),
+        "create_job" => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("type".to_owned(), json!("automation_job_create"));
+            for key in [
+                "name",
+                "repo",
+                "prompt",
+                "agent",
+                "model",
+                "profile_id",
+                "trigger_kind",
+                "repeat",
+                "interval_minutes",
+                "time_of_day",
+                "timezone_offset_minutes",
+                "ask_before_run",
+                "timeout_minutes",
+                "missed",
+                "machine_id",
+            ] {
+                if let Some(value) = args.get(key) {
+                    obj.insert(key.to_owned(), value.clone());
+                }
+            }
+            Value::Object(obj)
+        }
+        "run_job" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing id. Pass an automation job ID from noyce_automation list_jobs.")?;
+            json!({ "type": "automation_job_run", "id": id })
+        }
+        "toggle_job" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing id. Pass an automation job ID from noyce_automation list_jobs.")?;
+            let paused = args
+                .get("paused")
+                .and_then(Value::as_bool)
+                .ok_or("Missing paused. Pass true to pause or false to resume.")?;
+            json!({ "type": "automation_job_pause", "id": id, "paused": paused })
+        }
+        _ => {
+            return Err(format!(
+                "Unknown action '{action}'. Use list_jobs, create_job, run_job, toggle_job or list_runs."
+            ));
+        }
+    };
+    Ok((action, payload))
+}
+
+async fn automation_call(
+    db: &Arc<AsyncMutex<Database>>,
+    args: &Value,
+    endpoint: Option<Endpoint>,
+) -> Value {
+    let (action, payload) = match automation_payload(args) {
+        Ok(pair) => pair,
+        Err(message) => return tool_err(&message),
+    };
+    let reply = if let Some(endpoint) = endpoint {
+        call_daemon_command(&endpoint, &payload).await
+    } else if action == "run_job" {
+        return tool_err(AUTOMATION_RUN_OFFLINE);
+    } else if action == "list_runs" {
+        crate::automation_runs::command(db, &payload).await
+    } else {
+        crate::repo_triggers::remote_command(db, &payload).await
+    };
+    if reply["type"] == "error" {
+        tool_err(
+            reply["message"]
+                .as_str()
+                .unwrap_or("Automation action failed."),
+        )
+    } else {
+        tool_ok(reply)
+    }
+}
+
+async fn ask_question(
+    db: &Arc<AsyncMutex<Database>>,
+    args: &Value,
+    host: Option<&str>,
+    endpoint: Option<Endpoint>,
+) -> Value {
+    use noyce_pty::codex_app_server::{QuestionOutcome, request_question_card};
+
+    let Some(session_id) = host else {
+        return tool_err("Question cards require a chat started by Noyce. Ask in a chat reply.");
+    };
+    let launch = db
+        .lock()
+        .await
+        .conversation_launch(session_id)
+        .ok()
+        .flatten();
+    let Some(launch) = launch else {
+        return tool_err("Noyce could not find this chat. Ask in a chat reply.");
+    };
+    let Some(questions) =
+        serde_json::from_value::<Vec<noyce_core::question::Question>>(args["questions"].clone())
+            .ok()
+            .and_then(|questions| noyce_core::question::sanitize(&questions))
+    else {
+        return tool_err("Provide one or more valid questions with choices or free text enabled.");
+    };
+    let Some(endpoint) = endpoint else {
+        return tool_err(DAEMON_OFFLINE);
+    };
+    match request_question_card(
+        endpoint.port,
+        &endpoint.token,
+        session_id,
+        &launch.agent,
+        &questions,
+    )
+    .await
+    {
+        QuestionOutcome::Answered(answers) => {
+            tool_ok(json!({"outcome":"answered", "answers":answers}))
+        }
+        QuestionOutcome::Skipped => tool_ok(json!({"outcome":"skipped"})),
+        QuestionOutcome::NoDecision => tool_err(
+            "No answer came from the question card. Ask in a chat reply if you still need it.",
+        ),
+    }
+}
+
+/// Sends a proposal to the running daemon, which lists it with the app's other approvals.
+async fn propose(endpoint: Option<Endpoint>, proposal: &HandoffProposal) -> Value {
+    let Some(endpoint) = endpoint else {
+        return tool_err(DAEMON_OFFLINE);
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+    else {
+        return tool_err(DAEMON_OFFLINE);
+    };
+    let Ok(response) = client
+        .post(format!(
+            "http://127.0.0.1:{}/api/v1/handoff-proposals",
+            endpoint.port
+        ))
+        .bearer_auth(&endpoint.token)
+        .json(proposal)
+        .send()
+        .await
+    else {
+        return tool_err(DAEMON_OFFLINE);
+    };
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    if status.is_success() && body.is_object() {
+        tool_ok(body)
+    } else if let Some(error) = body["error"].as_str() {
+        tool_err(error)
+    } else {
+        tool_err(&format!(
+            "Noyce did not accept the handoff proposal (HTTP {status}). Ask the user to restart the Noyce app, then retry."
+        ))
+    }
+}
+
+const NO_SESSION: &str = "Missing session_id. This agent was not started from a Noyce chat, so pass a session ID from noyce_session_status.";
+
+/// A non-empty `session_id` argument.
+fn requested_session(args: &Value) -> Option<&str> {
+    args.get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+/// Why the browser pane refused a page while "Let agents use the web" is off.
+const WEB_OFF: &str = "Let agents use the web is off in Noyce (Settings > Agents), so the browser pane opens only pages on this computer, such as localhost. Ask the user to turn it on to read web pages.";
+
+/// "Let agents use the web" for this agent: the setting, unless its launch turned the web off.
+/// An unreadable setting keeps the default, on.
+async fn web_allowed(db: &Arc<AsyncMutex<Database>>) -> bool {
+    let setting = db
+        .lock()
+        .await
+        .get_feature_toggles()
+        .map_or(true, |toggles| toggles.agent_web_enabled);
+    let launch: Vec<(String, String)> = std::env::var(noyce_pty::WEB_ACCESS_ENV)
+        .map(|value| vec![(noyce_pty::WEB_ACCESS_ENV.to_owned(), value)])
+        .unwrap_or_default();
+    noyce_pty::web_allowed(setting, &launch)
+}
+
+/// Whether `url` is a page on this computer (a running app on localhost, a local file), which
+/// the browser pane may open with the web off. Anything that does not parse is not.
+fn local_page(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
+        return parsed.scheme() == "file";
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => {
+            let name = host.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost")
+        }
+    }
+}
+
+/// The chat whose browser pane to use: the one asked for, else the chat host that started this
+/// agent (the pane is routed by host).
+fn browser_session(args: &Value, host: Option<&str>) -> Value {
+    requested_session(args)
+        .or(host)
+        .map_or(Value::Null, Value::from)
+}
+
+/// The session ID that proof and handoffs use for the chat host `host` started: the agent's
+/// native session once the daemon has bound the host to its history (or the host record names
+/// it), else the host ID itself. Proof lists cover items filed under either. The
+/// `noyce proof` commands resolve `NOYCE_HOST_SESSION_ID` the same way.
+#[must_use]
+pub fn chat_session(db: &Database, host: &str) -> String {
+    db.host_native_id(host)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            noyce_pty::load_session_record(host)
+                .ok()
+                .and_then(|record| record.native_id)
+        })
+        .unwrap_or_else(|| host.to_owned())
+}
+
+fn tool_ok(payload: Value) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": payload.to_string() }],
+        "structuredContent": payload,
+        "isError": false
+    })
+}
+
+fn tool_ok_with_image(payload: Value, image_data: &str, mime_type: &str) -> Value {
+    json!({
+        "content": [
+            { "type": "image", "data": image_data, "mimeType": mime_type },
+            { "type": "text", "text": payload.to_string() }
+        ],
+        "structuredContent": payload,
+        "isError": false
+    })
+}
+
+fn format_device_tool_reply(mut reply: Value) -> Value {
+    if let Some(message) = reply["message"].as_str()
+        && reply["type"] == "error"
+    {
+        return tool_err(message);
+    }
+    if reply.get("action").and_then(Value::as_str) == Some("screenshot")
+        && let Some(dc) = reply
+            .get_mut("device_content")
+            .and_then(Value::as_object_mut)
+        && let Some(Value::String(b64)) = dc.remove("png_base64")
+        && !b64.is_empty()
+    {
+        dc.insert("image_attached".to_owned(), json!(true));
+        return tool_ok_with_image(reply, &b64, "image/png");
+    }
+    tool_ok(reply)
+}
+
+fn tool_err(message: &str) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": message }],
+        "isError": true
+    })
+}
+
+async fn run_worktree_tool(
+    db: &Arc<AsyncMutex<Database>>,
+    root: &std::path::Path,
+    args: &Value,
+    host: Option<&str>,
+) -> Value {
+    use crate::worktree_api as wt_api;
+    use crate::worktree_recipe as recipe;
+    use crate::worktree_session as wt;
+
+    let display = |p: &str| noyce_platform::workspaces::display_path(std::path::Path::new(p));
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    if action == "list" {
+        let mut records: Vec<_> = wt::record_index(root).into_values().collect();
+        records.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        let worktrees: Vec<Value> = records
+            .into_iter()
+            .map(|r| {
+                let setup = recipe::load_state(root, &r.session_id);
+                json!({
+                    "session_id": r.session_id,
+                    "path": display(&r.path),
+                    "cwd": display(&r.cwd),
+                    "repo": display(&r.repo),
+                    "branch": r.branch,
+                    "base_branch": r.base_branch,
+                    "base_commit": r.base_commit,
+                    "archived": r.archived,
+                    "created_at": r.created_at,
+                    "setup": setup,
+                })
+            })
+            .collect();
+        return tool_ok(json!({
+            "action": "list",
+            "count": worktrees.len(),
+            "worktrees": worktrees,
+        }));
+    }
+
+    if !matches!(action, "status" | "setup_status" | "create" | "remove") {
+        return tool_err(&format!(
+            "Unknown worktree action '{action}'. Use list, status, setup_status, create, or remove."
+        ));
+    }
+
+    let Some(session_id) = requested_session(args).or(host).map(str::to_owned) else {
+        return tool_err(NO_SESSION);
+    };
+
+    match action {
+        "status" => {
+            let record = match wt_api::find(db, root, &session_id).await {
+                Ok(record) => record,
+                Err(error) => return tool_err(&error.to_string()),
+            };
+            let status = wt::inspect(&record).await;
+            let setup = recipe::load_state(root, &record.session_id);
+            let ports_raw =
+                crate::worktree_ports::inspect(root.to_path_buf(), record.clone()).await;
+            let ports = if ports_raw["type"] == "worktree_ports" {
+                ports_raw
+            } else {
+                Value::Null
+            };
+            tool_ok(json!({
+                "action": "status",
+                "session_id": session_id,
+                "path": display(&record.path),
+                "cwd": display(&record.cwd),
+                "repo": display(&record.repo),
+                "branch": status.branch,
+                "expected_branch": status.expected_branch,
+                "base_branch": status.base_branch,
+                "base_commit": status.base_commit,
+                "exists": status.exists,
+                "dirty": status.dirty,
+                "ahead": status.ahead,
+                "archived": status.archived,
+                "branch_changed": status.branch_changed,
+                "setup": setup,
+                "ports": ports,
+            }))
+        }
+        "setup_status" => {
+            let record = match wt_api::find(db, root, &session_id).await {
+                Ok(record) => record,
+                Err(error) => return tool_err(&error.to_string()),
+            };
+            let setup = recipe::load_state(root, &record.session_id);
+            tool_ok(json!({
+                "action": "setup_status",
+                "session_id": session_id,
+                "path": display(&record.path),
+                "branch": record.branch,
+                "setup": setup,
+            }))
+        }
+        "create" => {
+            let repo_path = match args
+                .get("repo_path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+            {
+                Some(path) => path,
+                None => {
+                    let guard = db.lock().await;
+                    match crate::workspace_files::resolve_session_workspace(&guard, &session_id) {
+                        Ok(path) => path.to_string_lossy().into_owned(),
+                        Err(_) => {
+                            return tool_err(
+                                "Missing repo_path. Provide the git repository path for the new worktree.",
+                            );
+                        }
+                    }
+                }
+            };
+            let branch = args
+                .get("branch")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let record =
+                match wt::create(root, std::path::Path::new(&repo_path), &session_id, branch).await
+                {
+                    Ok(record) => record,
+                    Err(error) => return tool_err(&error.to_string()),
+                };
+            let setup = recipe::initialize_for_worktree(root, &record);
+            tool_ok(json!({
+                "action": "create",
+                "session_id": record.session_id,
+                "path": display(&record.path),
+                "cwd": display(&record.cwd),
+                "repo": display(&record.repo),
+                "branch": record.branch,
+                "base_branch": record.base_branch,
+                "base_commit": record.base_commit,
+                "setup": setup,
+            }))
+        }
+        "remove" => match wt_api::perform(
+            db,
+            root,
+            &session_id,
+            wt_api::Action::Discard,
+            "gh",
+            wt::in_use,
+        )
+        .await
+        {
+            Ok(outcome) => tool_ok(json!({
+                "action": "remove",
+                "session_id": session_id,
+                "ok": true,
+                "message": outcome.message,
+            })),
+            Err(error) => tool_err(&error.to_string()),
+        },
+        _ => unreachable!(),
+    }
+}
+
+/// Runs the MCP JSON-RPC 2.0 stdio server loop until EOF.
+///
+/// # Errors
+/// Returns an I/O error if reading stdin or writing stdout fails.
+pub async fn run_stdio(db: &Arc<AsyncMutex<Database>>) -> std::io::Result<()> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    while let Some(line) = rx.recv().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(reply) = handle_jsonrpc(db, trimmed).await {
+            let encoded = format!("{reply}\n");
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(encoded.as_bytes())?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn pr_status_schema_and_read_only_actions() {
+        let tools = tool_definitions();
+        let definition = tools
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|tool| tool["name"] == "noyce_pr_status")
+            .expect("PR tool");
+        assert_eq!(definition["annotations"]["readOnlyHint"], true);
+        assert_eq!(
+            definition["inputSchema"]["properties"]["action"]["enum"],
+            json!(["status", "loop"])
+        );
+        let db = Arc::new(AsyncMutex::new(database_with(&[])));
+        for action in ["status", "loop", "merge"] {
+            let reply = call(
+                &db,
+                None,
+                Some("host"),
+                "noyce_pr_status",
+                json!({"action": action}),
+            )
+            .await;
+            assert_eq!(reply["isError"], true);
+            let text = reply["content"][0]["text"].as_str().expect("error");
+            assert!(text.contains(if action == "merge" {
+                "Unknown action"
+            } else {
+                DAEMON_OFFLINE
+            }));
+        }
+    }
+
+    #[test]
+    fn the_tool_names_pty_announces_match_the_tools_offered() {
+        let mut offered: Vec<String> = tool_definitions()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect();
+        let mut named: Vec<String> = noyce_pty::agent_tools::TOOL_NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        offered.sort();
+        named.sort();
+        assert_eq!(offered, named);
+    }
+
+    use super::*;
+
+    #[tokio::test]
+    async fn habits_reach_every_agent_and_follow_project_and_tools_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("state.db")).expect("db");
+        let mut settings = noyce_core::agent_habits::HabitSettings::default();
+        settings.defaults.check_limits = false;
+        settings.projects.insert(
+            "/work/project".into(),
+            noyce_core::agent_habits::Habits {
+                check_limits: true,
+                attach_proof: false,
+                ..noyce_core::agent_habits::Habits::default()
+            },
+        );
+        db.conn_execute_pref(
+            noyce_core::agent_habits::PREF_KEY,
+            &serde_json::to_string(&settings).expect("json"),
+        )
+        .expect("save");
+        let shared = Arc::new(AsyncMutex::new(db));
+        for agent in [
+            "claude-code",
+            "codex",
+            "antigravity",
+            "opencode",
+            "custom-cli",
+        ] {
+            shared
+                .lock()
+                .await
+                .save_conversation_launch("host-habits", agent, "/work/project", None)
+                .expect("launch");
+            let reply = respond(
+                &shared,
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+                Some("host-habits"),
+                &|| None,
+            )
+            .await
+            .expect("reply");
+            let text = reply["result"]["instructions"]
+                .as_str()
+                .expect("instructions");
+            assert!(text.contains("Before long work"), "{agent}");
+            assert!(!text.contains("Before opening a pull request"), "{agent}");
+        }
+        // Reconnecting picks up edits; aliases and subfolders use the same project policy.
+        settings.projects.insert(
+            "C:/Work/Project".into(),
+            noyce_core::agent_habits::Habits {
+                check_limits: true,
+                attach_proof: false,
+                ..noyce_core::agent_habits::Habits::default()
+            },
+        );
+        shared
+            .lock()
+            .await
+            .conn_execute_pref(
+                noyce_core::agent_habits::PREF_KEY,
+                &serde_json::to_string(&settings).expect("json"),
+            )
+            .expect("save");
+        shared
+            .lock()
+            .await
+            .save_conversation_launch("host-habits", "codex", r"c:\work\PROJECT\subfolder", None)
+            .expect("launch");
+        let text = instructions(&shared, Some("host-habits")).await;
+        assert!(text.contains("Before long work"));
+        assert!(!text.contains("Before opening a pull request"));
+        shared
+            .lock()
+            .await
+            .save_conversation_launch("host-habits", "codex", "/other/project", None)
+            .expect("launch");
+        let text = instructions(&shared, Some("host-habits")).await;
+        assert!(!text.contains("Before long work"));
+        assert!(text.contains("Before opening a pull request"));
+        shared
+            .lock()
+            .await
+            .save_conversation_launch("host-habits", "codex", "/work/project", None)
+            .expect("launch");
+        let mut toggles = shared.lock().await.get_feature_toggles().expect("toggles");
+        toggles.agent_tools_enabled = false;
+        shared
+            .lock()
+            .await
+            .set_feature_toggles(&toggles)
+            .expect("save");
+        let reply = respond(
+            &shared,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+            Some("host-habits"),
+            &|| None,
+        )
+        .await
+        .expect("reply");
+        assert!(
+            !reply["result"]["instructions"]
+                .as_str()
+                .expect("text")
+                .contains("Before long work")
+        );
+        toggles.agent_tools_enabled = true;
+        shared
+            .lock()
+            .await
+            .set_feature_toggles(&toggles)
+            .expect("enable tools");
+        shared
+            .lock()
+            .await
+            .conn_execute_pref(noyce_core::agent_habits::PREF_KEY, "malformed")
+            .expect("corrupt pref");
+        assert_eq!(
+            instructions(&shared, Some("host-habits")).await,
+            INSTRUCTIONS
+        );
+    }
+
+    #[test]
+    fn with_the_web_off_the_browser_pane_opens_only_local_pages() {
+        for url in [
+            "http://localhost:3000/",
+            "https://LOCALHOST",
+            "http://app.localhost:8080/x",
+            "http://127.0.0.1:5173",
+            "http://[::1]:8080/",
+            "http://0.0.0.0:3000",
+            "file:///C:/repo/index.html",
+        ] {
+            assert!(local_page(url), "{url}");
+        }
+        for url in [
+            "https://blog.rust-lang.org/",
+            "http://localhost.example.com/",
+            "http://10.0.0.5/",
+            "ftp://localhost/",
+            "not a url",
+            "",
+        ] {
+            assert!(!local_page(url), "{url}");
+        }
+        assert!(!WEB_OFF.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn browser_defaults_to_the_chat_that_started_the_agent() {
+        let launched = Some("host-1");
+        assert_eq!(
+            browser_session(&json!({"session_id": "other"}), launched),
+            "other"
+        );
+        assert_eq!(browser_session(&json!({}), launched), "host-1");
+        assert_eq!(
+            browser_session(&json!({"session_id": ""}), launched),
+            "host-1"
+        );
+        assert!(browser_session(&json!({}), None).is_null());
+    }
+    use chrono::Utc;
+    use noyce_core::{
+        AgentId, Project, QuotaSnapshot, QuotaWindow, Session, SessionState, Surface, TrustLevel,
+    };
+    use noyce_store::SourceCheckpoint;
+
+    fn active_session(id: &str) -> (Project, Session) {
+        let proj = Project::from_origin(None, "repo", None);
+        let sess = Session {
+            id: id.to_owned(),
+            agent: AgentId::ClaudeCode,
+            surface: Surface::Cli,
+            project_id: proj.id.clone(),
+            parent_session_id: None,
+            model: Some("claude-sonnet-4".to_owned()),
+            title: None,
+            state: SessionState::Idle,
+            started_at: Utc::now(),
+            last_event_at: Utc::now(),
+            pid: None,
+        };
+        (proj, sess)
+    }
+
+    /// Calls `tool` as an agent started from chat host `host`, with `daemon` running (or none).
+    async fn call(
+        db: &Arc<AsyncMutex<Database>>,
+        daemon: Option<&Endpoint>,
+        host: Option<&str>,
+        tool: &str,
+        args: Value,
+    ) -> Value {
+        let raw = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}})
+        .to_string();
+        respond(db, &raw, host, &|| daemon.cloned())
+            .await
+            .expect("reply")["result"]
+            .clone()
+    }
+
+    /// One raw JSON-RPC line, never reaching a daemon running on this machine.
+    async fn rpc(db: &Arc<AsyncMutex<Database>>, daemon: Option<&Endpoint>, raw: &str) -> Value {
+        respond(db, raw, None, &|| daemon.cloned())
+            .await
+            .expect("reply")
+    }
+
+    /// A database holding the sessions `ids`, as ingest records them.
+    fn database_with(ids: &[&str]) -> Database {
+        let mut db = Database::open_in_memory().expect("db");
+        for id in ids {
+            let (proj, sess) = active_session(id);
+            db.commit_batch(
+                &[proj],
+                &[sess],
+                &[],
+                &[],
+                &[],
+                &SourceCheckpoint {
+                    file_path: format!("f-{id}"),
+                    last_read_offset: 0,
+                    file_size: 0,
+                    fingerprint: "fp".to_owned(),
+                    last_ingested_at: Utc::now(),
+                },
+            )
+            .expect("commit");
+        }
+        db
+    }
+
+    /// Serves the real daemon API on a loopback port, knowing the sessions `ids`.
+    async fn daemon_with(ids: &[&str]) -> Endpoint {
+        let token = "mcp-test-token".to_owned();
+        let app = crate::api::build_router(crate::api::AppState {
+            db: std::sync::Arc::new(AsyncMutex::new(database_with(ids))),
+            bearer_token: token.clone(),
+            orchestrator: None,
+            remote: std::sync::Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Endpoint { port, token }
+    }
+
+    #[tokio::test]
+    async fn antigravity_mcp_question_waits_for_the_chat_answer() {
+        let host = "antigravity-mcp-question";
+        let db = Arc::new(AsyncMutex::new(database_with(&[host])));
+        db.lock()
+            .await
+            .save_conversation_launch(host, "antigravity", "/work/project", None)
+            .expect("hosted chat");
+        let daemon = daemon_with(&[host]).await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("HTTP client");
+        let approvals = format!("http://127.0.0.1:{}/api/v1/approvals", daemon.port);
+        client
+            .get(&approvals)
+            .bearer_auth(&daemon.token)
+            .send()
+            .await
+            .expect("console watching")
+            .error_for_status()
+            .expect("approvals");
+
+        let ask = call(
+            &db,
+            Some(&daemon),
+            Some(host),
+            "ask_question",
+            json!({
+                "questions": [{"id":"scope", "text":"Which scope?", "options":[{"label":"Whole chat"}]}]
+            }),
+        );
+        let answer = async {
+            let id = loop {
+                let body: Value = client
+                    .get(&approvals)
+                    .bearer_auth(&daemon.token)
+                    .send()
+                    .await
+                    .expect("approve list")
+                    .json()
+                    .await
+                    .expect("JSON");
+                if let Some(item) = body["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|item| item["session_id"] == host)
+                {
+                    assert_eq!(item["agent"], "antigravity");
+                    assert_eq!(item["questions"][0]["text"], "Which scope?");
+                    break item["id"].as_str().expect("approval ID").to_owned();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            };
+            client
+                .post(format!("{approvals}/{id}/answer"))
+                .bearer_auth(&daemon.token)
+                .json(&json!({"answers":[{"question_id":"scope", "values":["Whole chat"]}]}))
+                .send()
+                .await
+                .expect("send answer")
+                .error_for_status()
+                .expect("answer accepted");
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(ask, answer)
+        })
+        .await
+        .expect("question round trip");
+        assert_eq!(
+            result["structuredContent"],
+            json!({
+                "outcome":"answered", "answers":[{"question_id":"scope", "values":["Whole chat"]}]
+            })
+        );
+    }
+
+    /// Issue: proof an agent attached never showed in the open chat's Overview ("No proof")
+    /// because the tool server writes the database directly and the app was never told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn announcing_proof_tells_open_views_to_refresh() {
+        let daemon = daemon_with(&["sess-proof"]).await;
+        let mut changes = crate::changes::subscribe();
+        tokio::task::spawn_blocking(move || crate::proof::announce_change(&daemon))
+            .await
+            .expect("announce");
+        let heard = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let change = changes.recv().await.expect("change");
+                if change.topics.contains(&"proof") {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(heard.is_ok(), "no proof change was announced");
+    }
+
+    /// The pending approval `reply` created, so a test can read and then answer it.
+    fn created(reply: &Value) -> noyce_core::approval::Approval {
+        let id = reply["structuredContent"]["approval_id"]
+            .as_str()
+            .expect("approval id");
+        crate::approvals::global()
+            .pending()
+            .into_iter()
+            .find(|item| item.id == id)
+            .expect("listed with the app's approvals")
+    }
+
+    fn decline(reply: &Value) {
+        let id = created(reply).id;
+        let _ = crate::approvals::global().decide(
+            &id,
+            noyce_core::approval::Decision::Deny,
+            noyce_core::approval::Decider::Console,
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_proposals_reach_the_running_daemon_with_their_reason() {
+        let db = Arc::new(AsyncMutex::new(database_with(&["sess-handoff"])));
+        let daemon = daemon_with(&["sess-handoff"]).await;
+        let propose = |key: &str, reason: &str| {
+            json!({"session_id": "sess-handoff", "target_agent": "codex", "target_model": "gpt-5",
+                "idempotency_key": key, "reason": reason})
+        };
+
+        // Without a running daemon there is nowhere the user could see it: say so.
+        let offline = call(
+            &db,
+            None,
+            None,
+            "noyce_propose_handoff",
+            propose("k-off", ""),
+        )
+        .await;
+        assert_eq!(offline["isError"], true);
+        assert_eq!(offline["content"][0]["text"], DAEMON_OFFLINE);
+
+        let first = call(
+            &db,
+            Some(&daemon),
+            None,
+            "noyce_propose_handoff",
+            propose("k-reason", "Claude weekly limit is at 95%"),
+        )
+        .await;
+        assert_eq!(first["isError"], false, "{first}");
+        assert_eq!(first["structuredContent"]["status"], "pending_approval");
+        assert_eq!(first["structuredContent"]["permission_granted"], false);
+        let item = created(&first);
+        assert_eq!(item.tool, "handoff_proposal");
+        assert_eq!(item.session_id, "sess-handoff");
+        assert!(item.summary.contains("codex (gpt-5)"), "{}", item.summary);
+        assert!(
+            item.summary.contains("weekly limit is at 95%"),
+            "{}",
+            item.summary
+        );
+        assert!(
+            item.expires_at - item.created_at >= crate::approvals::PROPOSAL_HOLD_SECS,
+            "a proposal waits far longer than a tool prompt"
+        );
+
+        // The same key again is the same proposal.
+        let again = call(
+            &db,
+            Some(&daemon),
+            None,
+            "noyce_propose_handoff",
+            propose("k-reason", "Claude weekly limit is at 95%"),
+        )
+        .await;
+        assert_eq!(again["structuredContent"]["status"], "duplicate");
+        assert_eq!(
+            again["structuredContent"]["approval_id"],
+            first["structuredContent"]["approval_id"]
+        );
+
+        // An over-long key is called that, not "missing".
+        let long_key = "k".repeat(65);
+        let long = call(
+            &db,
+            Some(&daemon),
+            None,
+            "noyce_propose_handoff",
+            propose(&long_key, ""),
+        )
+        .await;
+        assert_eq!(long["isError"], true);
+        let text = long["content"][0]["text"].as_str().expect("text");
+        assert!(
+            text.contains("65 characters") && text.contains("64"),
+            "{text}"
+        );
+        assert!(!text.contains("Missing"), "{text}");
+        let missing = call(
+            &db,
+            Some(&daemon),
+            None,
+            "noyce_propose_handoff",
+            propose("", ""),
+        )
+        .await;
+        assert!(
+            missing["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .starts_with("Missing idempotency_key")
+        );
+
+        // The daemon checks too: a caller skipping this server's checks gets the same answers.
+        let client = reqwest::Client::new();
+        let refused = client
+            .post(format!(
+                "http://127.0.0.1:{}/api/v1/handoff-proposals",
+                daemon.port
+            ))
+            .bearer_auth(&daemon.token)
+            .json(&propose(&long_key, ""))
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+        let body: Value = refused.json().await.expect("json");
+        assert!(body["error"].as_str().expect("error").contains("64"));
+        let unknown = client
+            .post(format!(
+                "http://127.0.0.1:{}/api/v1/handoff-proposals",
+                daemon.port
+            ))
+            .bearer_auth(&daemon.token)
+            .json(
+                &json!({"session_id": "nobody", "target_agent": "codex", "target_model": "gpt-5",
+                "idempotency_key": "k-nobody"}),
+            )
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(unknown.status(), reqwest::StatusCode::NOT_FOUND);
+
+        decline(&first);
+    }
+
+    #[tokio::test]
+    async fn tools_without_a_session_id_use_the_chat_that_started_the_agent() {
+        let mut db = Database::open_in_memory().expect("db");
+        let (proj, sess) = active_session("claude-code:native-1");
+        db.commit_batch(
+            &[proj],
+            &[sess],
+            &[],
+            &[],
+            &[],
+            &SourceCheckpoint {
+                file_path: "f".to_owned(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "fp".to_owned(),
+                last_ingested_at: Utc::now(),
+            },
+        )
+        .expect("commit");
+        db.bind_conversation_host("host-bound", "claude-code:native-1")
+            .expect("bind");
+        // Proof an agent attached before Noyce saw its history was filed under the host.
+        db.insert_proof(&noyce_store::NewProofAttachment {
+            id: "early".to_owned(),
+            session_id: "host-bound".to_owned(),
+            kind: noyce_store::ProofKind::Test,
+            title: "tests.txt".to_owned(),
+            relative_path: "host-bound/tests.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            byte_size: 4,
+            source: noyce_store::ProofSource::Agent,
+            note: None,
+        })
+        .expect("proof");
+        let db = Arc::new(AsyncMutex::new(db));
+        let daemon = daemon_with(&["claude-code:native-1"]).await;
+
+        let status = call(
+            &db,
+            None,
+            Some("host-bound"),
+            "noyce_session_status",
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            status["structuredContent"]["current_session_id"],
+            "claude-code:native-1"
+        );
+        let list = call(
+            &db,
+            Some(&daemon),
+            Some("host-bound"),
+            "noyce_proof_list",
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            list["structuredContent"]["session_id"],
+            "claude-code:native-1"
+        );
+        assert_eq!(list["structuredContent"]["items"][0]["id"], "early");
+
+        // Before the host is bound, proof goes under the host ID, which the new chat is listed by.
+        let unbound = call(
+            &db,
+            Some(&daemon),
+            Some("host-new"),
+            "noyce_proof_list",
+            json!({}),
+        )
+        .await;
+        assert_eq!(unbound["structuredContent"]["session_id"], "host-new");
+        let early_handoff = call(
+            &db,
+            Some(&daemon),
+            Some("host-new"),
+            "noyce_propose_handoff",
+            json!({"target_agent": "codex", "target_model": "gpt-5", "idempotency_key": "h0"}),
+        )
+        .await;
+        assert_eq!(early_handoff["isError"], true);
+        assert!(
+            early_handoff["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("first reply")
+        );
+
+        let handoff = call(
+            &db,
+            Some(&daemon),
+            Some("host-bound"),
+            "noyce_propose_handoff",
+            json!({"target_agent": "codex", "target_model": "gpt-5", "idempotency_key": "h1"}),
+        )
+        .await;
+        assert_eq!(handoff["structuredContent"]["status"], "pending_approval");
+        assert_eq!(created(&handoff).session_id, "claude-code:native-1");
+        decline(&handoff);
+
+        // An agent Noyce did not start is told what to pass.
+        for tool in [
+            "noyce_proof_list",
+            "noyce_proof_add",
+            "noyce_propose_handoff",
+        ] {
+            let reply = call(&db, Some(&daemon), None, tool,
+                json!({"kind": "log", "text": "x", "target_agent": "codex", "target_model": "m", "idempotency_key": "k"})).await;
+            assert_eq!(reply["isError"], true, "{tool}");
+            assert_eq!(reply["content"][0]["text"], NO_SESSION, "{tool}");
+        }
+        let none = call(&db, None, None, "noyce_session_status", json!({})).await;
+        assert!(none["structuredContent"]["current_session_id"].is_null());
+    }
+
+    #[tokio::test]
+    async fn mcp_schema_trust_labels_unknown_null_and_pending_approval_flow() {
+        let mut db = Database::open_in_memory().expect("db");
+        let proj = Project::from_origin(None, "repo", None);
+        let sess = Session {
+            id: "sess-mcp-1".to_owned(),
+            agent: AgentId::ClaudeCode,
+            surface: Surface::Cli,
+            project_id: proj.id.clone(),
+            parent_session_id: None,
+            model: Some("claude-sonnet-4".to_owned()),
+            title: Some("Test".to_owned()),
+            state: SessionState::Idle,
+            started_at: Utc::now(),
+            last_event_at: Utc::now(),
+            pid: None,
+        };
+        let snap = QuotaSnapshot {
+            provider: "codex".to_owned(),
+            limit_id: "default".to_owned(),
+            window: QuotaWindow::FiveHour,
+            used_pct: 42.0,
+            resets_at: None,
+            plan: None,
+            basis: TrustLevel::Api,
+            observed_at: Utc::now(),
+            origin: String::new(),
+        };
+        db.commit_batch(
+            &[proj],
+            &[sess],
+            &[],
+            &[],
+            &[snap],
+            &SourceCheckpoint {
+                file_path: "f".to_owned(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "fp".to_owned(),
+                last_ingested_at: Utc::now(),
+            },
+        )
+        .expect("commit");
+        let shared = Arc::new(AsyncMutex::new(db));
+        let daemon = daemon_with(&["sess-mcp-1"]).await;
+
+        let init = rpc(
+            &shared,
+            None,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+        )
+        .await;
+        assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
+        let instructions = init["result"]["instructions"]
+            .as_str()
+            .expect("instructions");
+        assert_eq!(
+            instructions,
+            format!(
+                "{INSTRUCTIONS}{}",
+                noyce_core::agent_habits::HabitSettings::default().instructions(None, true)
+            )
+        );
+        assert!(INSTRUCTIONS.len() < 1800);
+        let habits = noyce_core::agent_habits::HabitSettings::default().instructions(None, true);
+        assert!(habits.len() < 500, "habits text is {} bytes", habits.len());
+        for name in [
+            "noyce_quota_status",
+            "noyce_propose_handoff",
+            "noyce_proof_add",
+            "noyce_browser",
+            "noyce proof",
+        ] {
+            assert!(instructions.contains(name), "{name}");
+        }
+        assert!(instructions.is_ascii() && !instructions.contains("must"));
+
+        let list = rpc(
+            &shared,
+            None,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        )
+        .await;
+        let tools = list["result"]["tools"].as_array().expect("tools");
+        assert_eq!(tools.len(), noyce_pty::agent_tools::TOOL_NAMES.len());
+        assert!(tools.iter().any(|tool| tool["name"] == "noyce_browser"));
+        assert!(tools.iter().any(|tool| tool["name"] == "noyce_device"));
+
+        let status = rpc(&shared, Some(&daemon), r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"noyce_session_status","arguments":{"session_id":"sess-mcp-1"}}}"#).await;
+        assert_eq!(
+            status["result"]["structuredContent"]["sessions"][0]["session_id"],
+            "sess-mcp-1"
+        );
+        let listed = &status["result"]["structuredContent"]["sessions"][0];
+        assert_eq!(listed["title"], "Test");
+        // No usage yet: the cost is unknown, so it is null rather than zero.
+        assert!(listed["cost_usd"].is_null());
+        assert_eq!(listed["cost_basis"], "unknown");
+
+        // Quota preserves TrustLevel
+        let quota = rpc(&shared, Some(&daemon), r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"noyce_quota_status","arguments":{}}}"#).await;
+        assert_eq!(
+            quota["result"]["structuredContent"]["quotas"][0]["basis"],
+            "api"
+        );
+
+        // Agent cannot grant permission
+        let forbidden = rpc(&shared, Some(&daemon), r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"noyce_propose_handoff","arguments":{"session_id":"sess-mcp-1","target_agent":"codex","target_model":"gpt-5","idempotency_key":"k1","auto_approve":true}}}"#).await;
+        assert_eq!(forbidden["result"]["isError"], true);
+
+        // Pending proposal creates approval & dedupes
+        let propose = rpc(&shared, Some(&daemon), r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"noyce_propose_handoff","arguments":{"session_id":"sess-mcp-1","target_agent":"codex","target_model":"gpt-5","idempotency_key":"k-mcp-1"}}}"#).await;
+        assert_eq!(
+            propose["result"]["structuredContent"]["status"],
+            "pending_approval"
+        );
+        assert_eq!(
+            propose["result"]["structuredContent"]["permission_granted"],
+            false
+        );
+        assert_eq!(created(&propose["result"]).tool, "handoff_proposal");
+
+        let dedup = rpc(&shared, Some(&daemon), r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"noyce_propose_handoff","arguments":{"session_id":"sess-mcp-1","target_agent":"codex","target_model":"gpt-5","idempotency_key":"k-mcp-1"}}}"#).await;
+        assert_eq!(dedup["result"]["structuredContent"]["status"], "duplicate");
+        decline(&propose["result"]);
+    }
+
+    #[tokio::test]
+    async fn integration_tools_are_listed_follow_the_chat_policy_and_run_in_the_daemon() {
+        let host = "host-mcp-integrations";
+        let profile = "mcp-integrations";
+        let make_db = || {
+            let db = Database::open_in_memory().expect("db");
+            let mut record =
+                noyce_core::profiles::Profile::default_personal("2026-12-16T00:00:00Z");
+            record.id = profile.to_owned();
+            record.name = "Work".to_owned();
+            record.is_default = false;
+            db.save_profile(&record).expect("profile");
+            db.save_conversation_launch(host, "codex", "/work/app", None)
+                .expect("launch");
+            db.save_conversation_profile(host, profile)
+                .expect("chat profile");
+            db
+        };
+        let db = Arc::new(AsyncMutex::new(make_db()));
+        let list = |db: Arc<AsyncMutex<Database>>, host: Option<&'static str>| async move {
+            let reply = respond(
+                &db,
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                host,
+                &|| None,
+            )
+            .await
+            .expect("reply");
+            reply["result"]["tools"].as_array().expect("tools").clone()
+        };
+        let tools = list(Arc::clone(&db), Some(host)).await;
+        for name in [
+            "noyce_github",
+            "noyce_gitlab",
+            "noyce_bitbucket",
+            "noyce_jira",
+            "noyce_linear",
+            "noyce_slack",
+            "noyce_discord",
+        ] {
+            assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+            let tool = tools
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .expect("listed");
+            assert_eq!(tool["annotations"]["openWorldHint"], true, "{name}");
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{name}");
+        }
+
+        // Off in this chat's profile: GitHub only reads, Discord is gone.
+        {
+            let guard = db.lock().await;
+            for tool in [
+                crate::integration_tools::Tool::Github,
+                crate::integration_tools::Tool::Discord,
+            ] {
+                crate::integration_tools::set_policy(
+                    &guard,
+                    profile,
+                    tool,
+                    crate::integration_tools::Policy::Off,
+                )
+                .expect("off");
+            }
+        }
+        let tools = list(Arc::clone(&db), Some(host)).await;
+        assert!(!tools.iter().any(|tool| tool["name"] == "noyce_discord"));
+        let github = tools
+            .iter()
+            .find(|tool| tool["name"] == "noyce_github")
+            .expect("github");
+        let actions = github["inputSchema"]["properties"]["action"]["enum"].to_string();
+        assert!(
+            actions.contains("list_issues") && !actions.contains("comment"),
+            "{actions}"
+        );
+        assert_eq!(github["annotations"]["readOnlyHint"], true);
+        // An agent Noyce did not start sees every tool, and is told why a call cannot run.
+        assert_eq!(
+            list(Arc::clone(&db), None).await.len(),
+            noyce_pty::agent_tools::TOOL_NAMES.len()
+        );
+        let unhosted = call(
+            &db,
+            None,
+            None,
+            "noyce_gitlab",
+            json!({"action": "list_merge_requests", "project": "a/b"}),
+        )
+        .await;
+        assert_eq!(
+            unhosted["content"][0]["text"],
+            crate::integration_tools::NOT_HOSTED
+        );
+        let offline = call(
+            &db,
+            None,
+            Some(host),
+            "noyce_gitlab",
+            json!({"action": "list_merge_requests", "project": "a/b"}),
+        )
+        .await;
+        assert_eq!(offline["content"][0]["text"], INTEGRATIONS_OFFLINE);
+
+        // The call goes to the running daemon, which uses this chat's profile there.
+        let token = "mcp-integrations-token".to_owned();
+        let app = crate::api::build_router(crate::api::AppState {
+            db: Arc::new(AsyncMutex::new(make_db())),
+            bearer_token: token.clone(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let daemon = Endpoint { port, token };
+        let reply = call(
+            &db,
+            Some(&daemon),
+            Some(host),
+            "noyce_slack",
+            json!({"action": "post_message", "channel": "#builds", "text": "hi"}),
+        )
+        .await;
+        assert_eq!(reply["isError"], true);
+        let text = reply["content"][0]["text"].as_str().expect("text");
+        assert!(
+            text.contains("Slack is not connected for this chat's profile (Work)")
+                && text.contains("Settings > Slack"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn noyce_device_enforces_toggle_scope_and_non_echo() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(AsyncMutex::new(
+            Database::open(&dir.path().join("state.db")).expect("db"),
+        ));
+        {
+            let guard = db.lock().await;
+            let mut toggles = guard.get_feature_toggles().expect("toggles");
+            toggles.agent_device_control_enabled = false;
+            guard.set_feature_toggles(&toggles).expect("save toggles");
+        }
+        let denied = call_tool(
+            &db,
+            "noyce_device",
+            &json!({"session_id": "sess-dev-1", "action": "tap", "x": 10, "y": 20}),
+            None,
+            &|| None,
+        )
+        .await;
+        assert_eq!(denied["isError"], true);
+        assert!(
+            denied["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Settings > Agents")
+        );
+
+        // Read-only status works even when control toggle is off.
+        let status = call_tool(
+            &db,
+            "noyce_device",
+            &json!({"session_id": "sess-dev-1", "action": "status"}),
+            None,
+            &|| None,
+        )
+        .await;
+        assert_ne!(status["isError"], true);
+        assert_eq!(status["structuredContent"]["bound"], false);
+
+        // Re-enable toggle and bind a device without target_app: launch must be refused.
+        {
+            let guard = db.lock().await;
+            let mut toggles = guard.get_feature_toggles().expect("toggles");
+            toggles.agent_device_control_enabled = true;
+            guard.set_feature_toggles(&toggles).expect("save toggles");
+        }
+        crate::device::set_binding(
+            "sess-dev-1",
+            crate::device::DeviceBinding {
+                kind: crate::device::DeviceKind::Android,
+                device_id: "emulator-5554".to_owned(),
+                target_app: None,
+                repo_root: None,
+            },
+        )
+        .await;
+        let no_pkg = call_tool(
+            &db,
+            "noyce_device",
+            &json!({"session_id": "sess-dev-1", "action": "launch"}),
+            None,
+            &|| None,
+        )
+        .await;
+        assert_eq!(no_pkg["isError"], true);
+        assert!(
+            no_pkg["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("No target app")
+        );
+    }
+
+    #[test]
+    fn noyce_device_screenshot_returns_image_content_without_base64_in_text() {
+        let reply = json!({
+            "type": "device_agent_ack",
+            "action": "screenshot",
+            "device_content": {
+                "type": "android_action_ack",
+                "serial": "cd0e1313",
+                "action": "screenshot",
+                "png_base64": "iVBORw0KGgo=",
+                "width": 1080,
+                "height": 2340
+            },
+            "notice": "Device content"
+        });
+        let formatted = format_device_tool_reply(reply);
+        assert_eq!(formatted["isError"], false);
+        assert_eq!(formatted["content"][0]["type"], "image");
+        assert_eq!(formatted["content"][0]["data"], "iVBORw0KGgo=");
+        assert_eq!(formatted["content"][0]["mimeType"], "image/png");
+        assert_eq!(formatted["content"][1]["type"], "text");
+        let text = formatted["content"][1]["text"].as_str().unwrap();
+        assert!(!text.contains("iVBORw0KGgo="));
+        assert_eq!(
+            formatted["structuredContent"]["device_content"]["image_attached"],
+            true
+        );
+        assert!(
+            formatted["structuredContent"]["device_content"]
+                .get("png_base64")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn noyce_worktree_schema_and_lifecycle_actions() {
+        fn git(dir: &std::path::Path, args: &[&str]) {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        let tools = tool_definitions();
+        let wt_tool = tools
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .find(|t| t["name"] == "noyce_worktree")
+            .expect("noyce_worktree registered");
+        assert_eq!(wt_tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(
+            wt_tool["inputSchema"]["properties"]["action"]["enum"],
+            json!(["list", "status", "setup_status", "create", "remove"])
+        );
+
+        let repo = tempfile::tempdir().expect("repo");
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        git(repo.path(), &["config", "user.email", "t@example.com"]);
+        git(repo.path(), &["config", "user.name", "Test"]);
+        git(repo.path(), &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.path().join("README.md"), "hello\n").expect("write");
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-q", "-m", "init"]);
+
+        let root = tempfile::tempdir().expect("root");
+        let db = Arc::new(AsyncMutex::new(Database::open_in_memory().expect("db")));
+
+        // Unknown action returns actionable error.
+        let bad = run_worktree_tool(&db, root.path(), &json!({"action": "bogus"}), None).await;
+        assert_eq!(bad["isError"], true);
+        assert!(
+            bad["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("list, status, setup_status, create, or remove")
+        );
+
+        // Missing session_id outside a hosted chat returns NO_SESSION.
+        let no_sess = run_worktree_tool(&db, root.path(), &json!({"action": "status"}), None).await;
+        assert_eq!(no_sess["isError"], true);
+        assert_eq!(no_sess["content"][0]["text"], NO_SESSION);
+
+        // Empty list initially.
+        let empty = run_worktree_tool(&db, root.path(), &json!({"action": "list"}), None).await;
+        assert_eq!(empty["isError"], false);
+        assert_eq!(empty["structuredContent"]["count"], 0);
+
+        // Create missing repo_path without saved launch folder.
+        let no_repo = run_worktree_tool(
+            &db,
+            root.path(),
+            &json!({"action": "create", "session_id": "wt-mcp-1"}),
+            None,
+        )
+        .await;
+        assert_eq!(no_repo["isError"], true);
+        assert!(
+            no_repo["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("repo_path")
+        );
+
+        // Create a worktree.
+        let created = run_worktree_tool(
+            &db,
+            root.path(),
+            &json!({
+                "action": "create",
+                "session_id": "wt-mcp-1",
+                "repo_path": repo.path(),
+                "branch": "feat/mcp-wt"
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!(created["structuredContent"]["branch"], "feat/mcp-wt");
+        assert!(
+            created["structuredContent"]["path"]
+                .as_str()
+                .is_some_and(|p| !p.is_empty())
+        );
+
+        // List includes the created worktree.
+        let listed = run_worktree_tool(&db, root.path(), &json!({"action": "list"}), None).await;
+        assert_eq!(listed["isError"], false);
+        assert_eq!(listed["structuredContent"]["count"], 1);
+        assert_eq!(
+            listed["structuredContent"]["worktrees"][0]["session_id"],
+            "wt-mcp-1"
+        );
+        assert_eq!(
+            listed["structuredContent"]["worktrees"][0]["branch"],
+            "feat/mcp-wt"
+        );
+
+        // Status returns path, branch, git state, setup and ports fields.
+        let status = run_worktree_tool(
+            &db,
+            root.path(),
+            &json!({"action": "status", "session_id": "wt-mcp-1"}),
+            None,
+        )
+        .await;
+        assert_eq!(status["isError"], false, "{status}");
+        assert_eq!(status["structuredContent"]["branch"], "feat/mcp-wt");
+        assert_eq!(status["structuredContent"]["exists"], true);
+        assert_eq!(status["structuredContent"]["dirty"], false);
+        assert!(status["structuredContent"].get("setup").is_some());
+        assert!(status["structuredContent"].get("ports").is_some());
+
+        // Setup status works and returns setup key.
+        let setup_status = run_worktree_tool(
+            &db,
+            root.path(),
+            &json!({"action": "setup_status", "session_id": "wt-mcp-1"}),
+            None,
+        )
+        .await;
+        assert_eq!(setup_status["isError"], false, "{setup_status}");
+        assert_eq!(setup_status["structuredContent"]["branch"], "feat/mcp-wt");
+        assert!(setup_status["structuredContent"].get("setup").is_some());
+
+        // Remove discards the worktree.
+        let removed = run_worktree_tool(
+            &db,
+            root.path(),
+            &json!({"action": "remove", "session_id": "wt-mcp-1"}),
+            None,
+        )
+        .await;
+        assert_eq!(removed["isError"], false, "{removed}");
+        assert_eq!(removed["structuredContent"]["ok"], true);
+
+        // Status after remove returns actionable not-found error.
+        let missing = run_worktree_tool(
+            &db,
+            root.path(),
+            &json!({"action": "status", "session_id": "wt-mcp-1"}),
+            None,
+        )
+        .await;
+        assert_eq!(missing["isError"], true);
+        assert!(
+            missing["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("no worktree")
+        );
+    }
+
+    #[tokio::test]
+    async fn noyce_automation_schema_has_no_bypass_flags_and_wraps_commands() {
+        let tools = tool_definitions();
+        let tool = tools
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|t| t["name"] == "noyce_automation")
+            .expect("noyce_automation listed");
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        let props = tool["inputSchema"]["properties"]
+            .as_object()
+            .expect("properties");
+        for forbidden in [
+            "access",
+            "skip_permissions",
+            "dangerously_skip_permissions",
+            "dangerously_bypass_approvals_and_sandbox",
+            "yolo",
+            "auto_approve",
+        ] {
+            assert!(!props.contains_key(forbidden), "{forbidden}");
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(AsyncMutex::new(
+            Database::open(&dir.path().join("state.db")).expect("db"),
+        ));
+
+        // Unknown action and missing required fields return actionable errors.
+        let bad_action = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "nope"}),
+        )
+        .await;
+        assert_eq!(bad_action["isError"], true);
+        assert!(
+            bad_action["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("list_jobs")
+        );
+
+        let missing_id = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "run_job"}),
+        )
+        .await;
+        assert_eq!(missing_id["isError"], true);
+        assert!(
+            missing_id["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("Missing id")
+        );
+
+        let missing_paused = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "toggle_job", "id": "job-1"}),
+        )
+        .await;
+        assert_eq!(missing_paused["isError"], true);
+        assert!(
+            missing_paused["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("Missing paused")
+        );
+
+        // create_job validates through repo_triggers::settings.
+        let invalid_create = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "create_job", "name": "", "repo": "/tmp/app", "prompt": "check"}),
+        )
+        .await;
+        assert_eq!(invalid_create["isError"], true);
+
+        // create_job, list_jobs, toggle_job, list_runs work against the local DB.
+        let created = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({
+                "action": "create_job",
+                "name": "Nightly checks",
+                "repo": dir.path().to_string_lossy(),
+                "prompt": "Run checks",
+                "agent": "codex",
+                "interval_minutes": 60
+            }),
+        )
+        .await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!(
+            created["structuredContent"]["type"],
+            "automation_job_created"
+        );
+        let job_id = created["structuredContent"]["job"]["id"]
+            .as_str()
+            .expect("job id")
+            .to_owned();
+        assert_eq!(created["structuredContent"]["job"]["access"], "project");
+
+        let jobs = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "list_jobs"}),
+        )
+        .await;
+        assert_eq!(jobs["isError"], false);
+        assert_eq!(
+            jobs["structuredContent"]["jobs"]
+                .as_array()
+                .expect("jobs")
+                .len(),
+            1
+        );
+
+        let paused = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "toggle_job", "id": job_id, "paused": true}),
+        )
+        .await;
+        assert_eq!(paused["isError"], false, "{paused}");
+        assert_eq!(paused["structuredContent"]["paused"], true);
+        assert_eq!(paused["structuredContent"]["job"]["paused"], true);
+
+        let runs = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "list_runs"}),
+        )
+        .await;
+        assert_eq!(runs["isError"], false, "{runs}");
+        assert_eq!(runs["structuredContent"]["type"], "automation_runs_list");
+
+        // run_job requires the running daemon.
+        let offline_run = call(
+            &db,
+            None,
+            None,
+            "noyce_automation",
+            json!({"action": "run_job", "id": job_id}),
+        )
+        .await;
+        assert_eq!(offline_run["isError"], true);
+        assert_eq!(offline_run["content"][0]["text"], AUTOMATION_RUN_OFFLINE);
+    }
+}
+
+#[cfg(test)]
+mod running_tool_tests {
+    use super::*;
+
+    #[test]
+    fn running_schema_and_filters() {
+        let definitions = tool_definitions();
+        let tool = definitions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "noyce_running")
+            .unwrap();
+        assert_eq!(tool["inputSchema"]["properties"]["kind"]["default"], "all");
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        let snapshot = json!({"chats":[{"tasks":[],"ports":[],"processes":[]}],"docker":{},"kubernetes":{},"machines":[],"observed_at":"now"});
+        assert_eq!(filter_running(snapshot.clone(), "all"), snapshot);
+        let tasks = filter_running(snapshot.clone(), "tasks");
+        assert!(tasks["chats"][0].get("tasks").is_some());
+        assert!(tasks["chats"][0].get("ports").is_none());
+        assert!(tasks.get("docker").is_none());
+        let ports = filter_running(snapshot.clone(), "ports");
+        assert!(ports["chats"][0].get("tasks").is_none());
+        assert!(ports["chats"][0].get("ports").is_some());
+        let containers = filter_running(snapshot, "containers");
+        assert!(containers.get("chats").is_none());
+        assert!(containers.get("docker").is_some());
+        assert_eq!(containers["observed_at"], "now");
+    }
+}
