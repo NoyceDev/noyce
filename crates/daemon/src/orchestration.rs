@@ -2773,7 +2773,7 @@ mod tests {
         };
         {
             let guard = db.lock().await;
-            save_plans(&guard, &[plan.clone()]).expect("save");
+            save_plans(&guard, std::slice::from_ref(&plan)).expect("save");
             let labels = crate::workers::chat_labels(&guard);
             assert_eq!(
                 labels.get("s-empty").map(String::as_str),

@@ -1218,8 +1218,7 @@ fn tray_counts_exclude_running_one_task_and_plan_workers_across_agents() {
     // 5 one-task workers + 5 orchestration plan workers = 10 running workers across all agents.
     let mut one_task = Vec::new();
     let mut plan_workers = Vec::new();
-    for idx in 0..5 {
-        let agent = agents[idx];
+    for (idx, &agent) in agents.iter().enumerate() {
         let one_host = format!("one-task-host-{idx}");
         let one_native = format!("{}:{one_host}", agent.as_str());
         seed_tray_session(

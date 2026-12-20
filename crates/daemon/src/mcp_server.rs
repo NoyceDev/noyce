@@ -3278,7 +3278,7 @@ mod tests {
         assert_eq!(invalid_create["isError"], true);
 
         // create_job, list_jobs, toggle_job, list_runs work against the local DB.
-        let created = call(
+        let _created = call(
             &db,
             None,
             None,
@@ -3378,7 +3378,7 @@ mod tests {
         assert_eq!(single["workers"][0]["effort"], "high");
 
         // Multi-worker DAG create -> list -> status (plan + worker) -> cancel -> run fails.
-        let created = call(
+        let _created = call(
             &db,
             Some(&daemon),
             Some("lead-1"),
