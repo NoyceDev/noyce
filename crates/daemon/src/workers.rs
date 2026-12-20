@@ -213,6 +213,163 @@ pub(crate) fn protects_from_hibernation(db: &Database, session_id: &str) -> bool
         })
 }
 
+/// Session counts used by the desktop tray icon badge and tooltip.
+///
+/// Background worker chats (both one-task workers and orchestration plan workers)
+/// are excluded from `ongoing_count` and `active_count` unless they need user attention
+/// (`awaiting_approval`), and are surfaced separately in `worker_count`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TraySessionCounts {
+    /// Ongoing user chats plus any worker chats currently needing user attention.
+    pub ongoing_count: usize,
+    /// Active (non-idle) user chats plus any worker chats currently needing user attention.
+    pub active_count: usize,
+    /// Ongoing sessions (including workers) currently awaiting user approval.
+    pub awaiting_approval_count: usize,
+    /// Active background worker chats not awaiting approval.
+    pub worker_count: usize,
+}
+
+#[derive(Default)]
+struct WorkerSessionSets {
+    all_ids: std::collections::HashSet<String>,
+    active_ids: std::collections::HashSet<String>,
+}
+
+fn add_worker_session_aliases(
+    db: &Database,
+    hosted: &[noyce_pty::SessionRecord],
+    session_id: &str,
+    is_active: bool,
+    sets: &mut WorkerSessionSets,
+) {
+    if session_id.trim().is_empty() {
+        return;
+    }
+    let mut insert = |id: String| {
+        if is_active {
+            sets.active_ids.insert(id.clone());
+        }
+        sets.all_ids.insert(id);
+    };
+    insert(session_id.to_owned());
+    if let Ok(members) = db.conversation_member_ids(session_id) {
+        for member in members {
+            insert(member);
+        }
+    }
+    for record in hosted {
+        if record.session_id == session_id
+            && let Some(native) = &record.native_id
+        {
+            insert(native.clone());
+        }
+    }
+}
+
+fn collect_worker_session_sets(
+    db: &Database,
+    hosted: &[noyce_pty::SessionRecord],
+) -> WorkerSessionSets {
+    let mut sets = WorkerSessionSets::default();
+    if let Some(workers) = db
+        .conn_query_pref(WORKERS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+    {
+        for worker in workers {
+            let Some(session_id) = worker.get("session_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let is_active = !matches!(
+                worker.get("state").and_then(Value::as_str),
+                Some("finished" | "failed" | "stopped")
+            );
+            add_worker_session_aliases(db, hosted, session_id, is_active, &mut sets);
+        }
+    }
+    if let Some(plans) = db
+        .conn_query_pref(crate::orchestration::PLANS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+    {
+        for plan in plans {
+            let plan_finished = matches!(
+                plan.get("state").and_then(Value::as_str),
+                Some("cancelled" | "completed" | "partial_failed")
+            );
+            let Some(workers) = plan.get("workers").and_then(Value::as_array) else {
+                continue;
+            };
+            for worker in workers {
+                let Some(session_id) = worker.get("session_id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let is_active = !plan_finished
+                    && !matches!(
+                        worker.get("status").and_then(Value::as_str),
+                        Some("pending" | "completed" | "failed" | "cancelled" | "skipped")
+                    );
+                add_worker_session_aliases(db, hosted, session_id, is_active, &mut sets);
+            }
+        }
+    }
+    sets
+}
+
+/// Computes tray badge and tooltip counts, excluding running background worker chats
+/// while keeping any worker awaiting user attention (`awaiting_approval`).
+///
+/// # Errors
+/// Returns a store error if querying ongoing sessions fails.
+pub fn tray_session_counts_with_hosts(
+    db: &Database,
+    live_hosted: &[String],
+    hosted: &[noyce_pty::SessionRecord],
+) -> Result<TraySessionCounts, noyce_store::Error> {
+    let workers = collect_worker_session_sets(db, hosted);
+    let (ongoing, _) = db.list_sessions_paginated_with_hosts(
+        None,
+        Some("ongoing"),
+        live_hosted,
+        0,
+        i64::MAX as usize,
+    )?;
+    let mut counts = TraySessionCounts::default();
+    for session in ongoing {
+        let needs_attention = session.state == "awaiting_approval"
+            || session.subagents.iter().any(|child| {
+                child.presence == noyce_core::presence::SessionPresence::AwaitingApproval
+            });
+        let is_worker = workers.all_ids.contains(&session.id);
+        if needs_attention {
+            counts.awaiting_approval_count += 1;
+            counts.ongoing_count += 1;
+            counts.active_count += 1;
+        } else if !is_worker {
+            counts.ongoing_count += 1;
+            if session.is_active {
+                counts.active_count += 1;
+            }
+        } else if workers.active_ids.contains(&session.id) {
+            counts.worker_count += 1;
+        }
+    }
+    Ok(counts)
+}
+
+/// Computes tray badge and tooltip counts using currently live local PTY hosts.
+///
+/// # Errors
+/// Returns a store error if querying ongoing sessions fails.
+pub fn tray_session_counts(db: &Database) -> Result<TraySessionCounts, noyce_store::Error> {
+    let hosted = noyce_pty::try_list_active_sessions().unwrap_or_default();
+    let live_hosted = crate::remote::live_hosted_native_ids(db);
+    tray_session_counts_with_hosts(db, &live_hosted, &hosted)
+}
+
 fn save_all(db: &Database, workers: &[Worker]) {
     if let Ok(raw) = serde_json::to_string(workers)
         && db.conn_execute_pref(WORKERS_KEY, &raw).is_err()

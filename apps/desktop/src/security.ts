@@ -27,11 +27,18 @@ export function trayTooltip(value: unknown): string {
   const rec = value as Record<string, unknown>;
   const count = rec.ongoing_count;
   if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return 'Noyce: daemon unavailable';
+  const workers = rec.worker_count;
+  const workerPart = typeof workers === 'number' && Number.isSafeInteger(workers) && workers > 0
+    ? `, ${workers} worker${workers === 1 ? '' : 's'}`
+    : '';
+  const base = count === 0
+    ? `No ongoing sessions${workerPart}`
+    : `${count} ongoing session${count === 1 ? '' : 's'}${workerPart}`;
   const awaiting = rec.awaiting_approval_count;
   if (typeof awaiting === 'number' && Number.isSafeInteger(awaiting) && awaiting > 0) {
-    return `${count} ongoing session${count === 1 ? '' : 's'} · ${awaiting} awaiting approval (estimated)`;
+    return `${base} · ${awaiting} awaiting approval (estimated)`;
   }
-  return count === 0 ? 'No ongoing sessions (estimated)' : `${count} ongoing session${count === 1 ? '' : 's'} (estimated)`;
+  return `${base} (estimated)`;
 }
 
 export function trayBadgeName(value: unknown): string {

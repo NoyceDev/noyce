@@ -139,6 +139,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+pub use workers::{TraySessionCounts, tray_session_counts, tray_session_counts_with_hosts};
 
 /// Daemon subsystem error type.
 #[derive(Debug, Error)]
