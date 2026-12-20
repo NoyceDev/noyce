@@ -116,23 +116,8 @@ fn quota_views_with_history(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Vec<QuotaPoolView> {
     use noyce_core::quota;
-    // A source reports all of its provider's pools at once, so rows older than that source's
-    // latest snapshot belong to renamed or regrouped pools and are superseded. Sources are
-    // per origin: another origin's fresher reading never retires this one (it shows as stale).
-    let mut latest = std::collections::HashMap::new();
-    for snapshot in &snapshots {
-        let seen = latest
-            .entry((snapshot.provider.clone(), snapshot.origin.clone()))
-            .or_insert(snapshot.observed_at);
-        *seen = (*seen).max(snapshot.observed_at);
-    }
-    let kept: Vec<_> = snapshots
+    let kept: Vec<_> = quota::current_pools(&snapshots)
         .into_iter()
-        .filter(|snapshot| {
-            latest
-                .get(&(snapshot.provider.clone(), snapshot.origin.clone()))
-                .is_none_or(|at| *at - snapshot.observed_at <= chrono::Duration::minutes(10))
-        })
         // A pool whose window reset over a week ago without a new reading is retired, not "awaiting".
         .filter(|snapshot| {
             snapshot
