@@ -35,7 +35,11 @@ fn check_command(program: &str, args: &[String]) -> Result<(), &'static str> {
                         .unwrap_or_default()
                         .to_ascii_lowercase()
                         .as_str(),
-                    "--dangerously-skip-permissions" | "--yolo" | "--allow-all" | "--approve-all"
+                    "--dangerously-skip-permissions"
+                        | "--dangerously-bypass-approvals-and-sandbox"
+                        | "--yolo"
+                        | "--allow-all"
+                        | "--approve-all"
                 )
         })
     {
@@ -46,7 +50,7 @@ fn check_command(program: &str, args: &[String]) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn validate(profile: &Profile) -> Result<(), &'static str> {
+pub(crate) fn validate(profile: &Profile) -> Result<(), &'static str> {
     if profile.name.trim().is_empty()
         || profile.name.chars().count() > 80
         || profile.icon.chars().count() > 4
@@ -55,7 +59,8 @@ fn validate(profile: &Profile) -> Result<(), &'static str> {
             "The profile name or icon is invalid. Enter a name of 1 to 80 characters and an optional mark of up to 4 characters.",
         );
     }
-    if FsPath::new(&profile.directory)
+    let directory = profile.directory.replace('\\', "/");
+    if FsPath::new(&directory)
         .components()
         .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
     {
@@ -87,6 +92,23 @@ fn validate(profile: &Profile) -> Result<(), &'static str> {
         check_command(program, args)?;
     }
     Ok(())
+}
+
+/// Keeps the automation report at the worktree root when a profile starts in a subfolder.
+pub(crate) fn automation_prompt(profile: &Profile, prompt: &str) -> String {
+    let depth = profile
+        .directory
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .count();
+    if depth == 0 {
+        return prompt.to_owned();
+    }
+    format!(
+        "{prompt}\n\nThis CLI profile starts in a subfolder. Write the automation summary to {}{} relative to this working folder (the worktree root).",
+        "../".repeat(depth),
+        crate::automation_runs::MACHINE_REPORT
+    )
 }
 
 /// Saved CLI profiles and locally installed presets shared by HTTP and MCP discovery.
@@ -131,9 +153,10 @@ pub(super) async fn save_profile(
     // Without WSL the program must be on this computer. With WSL distros it may be installed in
     // one of them instead; each launch looks for it where its folder is.
     // Blocking: `reg.exe` and PATH lookups, so off the async workers.
+    let has_remote = !crate::ssh::load_targets(&*state.db.lock().await).is_empty();
     let checking = profile.clone();
     tokio::task::spawn_blocking(move || {
-        if !noyce_platform::wsl::registered_distros().is_empty() {
+        if has_remote || !noyce_platform::wsl::registered_distros().is_empty() {
             return Ok(());
         }
         command(&checking.command, &checking.args).and_then(|_| {
@@ -169,7 +192,7 @@ pub(super) async fn save_profile(
     Ok(Json(json!(profile)))
 }
 
-pub(super) fn load(db: &Database, id: Option<&str>) -> Result<Profile, &'static str> {
+pub(crate) fn load(db: &Database, id: Option<&str>) -> Result<Profile, &'static str> {
     // A plugin's agent preset: only while the plugin is on and its command is the approved one.
     if let Some(plugin_agent) = id.filter(|id| id.starts_with("plugin:")) {
         return crate::plugins::agent_profile(plugin_agent).ok_or(
@@ -186,7 +209,7 @@ pub(super) fn load(db: &Database, id: Option<&str>) -> Result<Profile, &'static 
     )
 }
 
-pub(super) fn prepare(
+pub(crate) fn prepare(
     profile: Profile,
     workspace: &FsPath,
     resume: bool,
@@ -275,7 +298,7 @@ fn prepare_with(
 
 /// A Windows program path (`C:\tool.exe`, `\\server\share\tool`, or `/mnt/c/...` from inside
 /// WSL): it cannot run as the profile's program inside a distro.
-fn is_windows_program(program: &str) -> bool {
+pub(crate) fn is_windows_program(program: &str) -> bool {
     let bytes = program.as_bytes();
     (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
         || program.starts_with("\\\\")
@@ -457,6 +480,70 @@ pub(crate) async fn launch_with_db(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_profile_can_be_saved_for_a_program_only_on_an_ssh_machine() {
+        const CHILD: &str = "NOYCE_REMOTE_PROFILE_SAVE_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().expect("home");
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "api::generic_cli::tests::a_profile_can_be_saved_for_a_program_only_on_an_ssh_machine", "--nocapture"])
+                .env(CHILD, "1").env("NOYCE_HOME", home.path()).env("NOYCE_DISABLE_WSL", "1")
+                .status().expect("isolated process");
+            assert!(status.success());
+            return;
+        }
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        db.lock()
+            .await
+            .conn_execute_pref(
+                "ssh_targets",
+                r#"[{"id":"vm","host":"vm.example","cwd":"/srv/app"}]"#,
+            )
+            .expect("machine");
+        let state = AppState {
+            db: db.clone(),
+            bearer_token: "test".into(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer test".parse().expect("header"));
+        let profile = Profile {
+            name: "Remote agent".into(),
+            command: "/opt/remote-only-agent/bin/agent".into(),
+            ..Default::default()
+        };
+        let saved = save_profile(headers, State(state), Json(profile)).await;
+        assert!(
+            saved.is_ok(),
+            "The program is looked up on the chosen machine at launch"
+        );
+        assert_eq!(
+            db.lock()
+                .await
+                .generic_cli_profiles()
+                .expect("profiles")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn automation_reports_stay_at_the_root_for_profile_subfolders() {
+        let mut profile = Profile {
+            name: "Checks".into(),
+            command: "fixture".into(),
+            directory: r"tools\checks".into(),
+            ..Default::default()
+        };
+        assert!(
+            automation_prompt(&profile, "Run checks").contains("../../.noyce/automation/REPORT.md")
+        );
+        assert!(validate(&profile).is_ok());
+        profile.directory = r"tools\..\..".into();
+        assert!(validate(&profile).is_err());
+    }
 
     #[test]
     fn validates_profile_and_preserves_launch_arguments() {

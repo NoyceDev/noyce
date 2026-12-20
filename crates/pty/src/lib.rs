@@ -7115,10 +7115,7 @@ pub fn validate_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>
 /// [`validate_generic_argv`] without looking for the program on this computer.
 fn check_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>, Error> {
     let bin = program.trim();
-    if bin.is_empty()
-        || bin.contains(['/', '\\', '|', '&', ';', '$', '`', '>', '<', '\n', '\r'])
-        || bin.contains("..")
-    {
+    if !noyce_core::agent_cli::valid_terminal_program(bin) {
         return Err(Error::UnsafeFlag(format!(
             "Unsafe CLI executable name: {program}"
         )));
@@ -7133,8 +7130,12 @@ fn check_generic_argv(program: &str, args: &[&str]) -> Result<Vec<String>, Error
         }
         let lower = arg.to_ascii_lowercase();
         if matches!(
-            lower.as_str(),
-            "--dangerously-skip-permissions" | "--yolo" | "--allow-all" | "--approve-all"
+            lower.split('=').next().unwrap_or_default(),
+            "--dangerously-skip-permissions"
+                | "--dangerously-bypass-approvals-and-sandbox"
+                | "--yolo"
+                | "--allow-all"
+                | "--approve-all"
         ) {
             return Err(Error::UnsafeFlag(format!(
                 "Permission escalation flag is not allowed: {arg}"
@@ -7338,6 +7339,16 @@ mod generic_cli_tests {
             validate_generic_argv("opencode", &["--yolo"]),
             Err(Error::UnsafeFlag(_))
         ));
+        for flag in [
+            "--yolo=true",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--dangerously-skip-permissions=true",
+        ] {
+            assert!(matches!(
+                check_generic_argv("opencode", &[flag]),
+                Err(Error::UnsafeFlag(_))
+            ));
+        }
         assert!(matches!(
             validate_generic_argv("opencode", &["foo;rm -rf /"]),
             Err(Error::UnsafeFlag(_))

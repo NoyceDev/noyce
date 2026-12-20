@@ -909,13 +909,66 @@ pub(crate) async fn start_command(db: &Arc<Mutex<Database>>, run: &mut Automatio
             return;
         }
     };
-    let repo = run.request.repo.clone();
-    let prompt = run.request.prompt.clone();
+    let repo = if run.request.source == "job" {
+        let folder = std::path::Path::new(&run.request.repo);
+        if !folder.is_dir() {
+            run.status = RunStatus::Failed;
+            run.error = Some(
+                "The project folder is unavailable. Edit the task and choose an existing folder."
+                    .into(),
+            );
+            return;
+        }
+        match crate::worktree_api::prepare_launch(
+            folder,
+            &run.session_id,
+            true,
+            Some(&format!("automation/{}", run.id)),
+        )
+        .await
+        {
+            Ok(Some(tree)) => tree.cwd,
+            Ok(None) => run.request.repo.clone(),
+            Err(error) => {
+                run.status = RunStatus::Failed;
+                run.error = Some(error.to_string());
+                return;
+            }
+        }
+    } else {
+        run.request.repo.clone()
+    };
+    if run.request.source == "job"
+        && let Err(error) =
+            crate::automation_runs::prepare_report(std::path::Path::new(&repo)).await
+    {
+        run.status = RunStatus::Failed;
+        run.error = Some(error);
+        return;
+    }
+    if run.request.source == "job" {
+        let guard = db.lock().await;
+        if let Err(error) = guard
+            .save_conversation_launch(&run.session_id, "generic-cli", &repo, None)
+            .and_then(|()| guard.rename_chat(&run.session_id, &run.request.name))
+        {
+            run.status = RunStatus::Failed;
+            run.error = Some(error.to_string());
+            return;
+        }
+        run.launched = true;
+    }
+    let prompt = crate::api::generic_cli::automation_prompt(&profile, &run.request.prompt);
     let run_id = run.id.clone();
+    let timeout = if run.request.source == "job" {
+        Duration::from_secs(12 * 60 * 60)
+    } else {
+        COMMAND_TIMEOUT
+    };
     let task = tokio::spawn({
         let run_id = run_id.clone();
         async move {
-            let result = run_profile(&profile, &repo, &prompt).await;
+            let result = run_profile(&profile, &repo, &prompt, timeout).await;
             let mut all = commands();
             if matches!(all.get(&run_id), Some(CommandSlot::Running(_))) {
                 all.insert(run_id, CommandSlot::Done(result));
@@ -925,6 +978,7 @@ pub(crate) async fn start_command(db: &Arc<Mutex<Database>>, run: &mut Automatio
     commands().insert(run_id, CommandSlot::Running(task.abort_handle()));
     run.status = RunStatus::Running;
     run.submitted_at = Some(now_rfc3339());
+    run.started_at = run.submitted_at.clone();
 }
 
 /// Applies a finished CLI run. Returns `false` while it is still running.
@@ -964,58 +1018,49 @@ pub(crate) fn cancel_command(run_id: &str) {
     }
 }
 
-fn bypasses_permissions(arg: &str) -> bool {
-    matches!(
-        arg.split('=')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str(),
-        "--dangerously-skip-permissions" | "--yolo" | "--allow-all" | "--approve-all"
-    )
-}
-
 async fn run_profile(
     profile: &noyce_adapters::generic_cli::Profile,
     repo: &str,
     prompt: &str,
+    timeout: Duration,
 ) -> Result<String, String> {
     use tokio::io::AsyncWriteExt;
-    if profile.args.iter().any(|arg| bypasses_permissions(arg)) {
-        return Err("The CLI profile uses a flag that skips permission checks, so bots will not run it. Remove the flag in Settings.".into());
+    let is_wsl = noyce_pty::wsl::target(std::path::Path::new(repo)).is_some();
+    let launch_profile = profile.clone();
+    let launch_repo = std::path::PathBuf::from(repo);
+    let launch = tokio::task::spawn_blocking(move || {
+        crate::api::generic_cli::prepare(launch_profile, &launch_repo, false)
+    })
+    .await
+    .map_err(|_| "Could not prepare the CLI profile. Try again.".to_owned())??;
+    let mut cmd = tokio::process::Command::from(noyce_platform::executables::background_command(
+        &launch.command.executable,
+    ));
+    cmd.args(&launch.command.arguments)
+        .envs(launch.env.iter().map(|(key, value)| (key, value)))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if !is_wsl {
+        cmd.current_dir(&launch.cwd);
     }
-    let executable = noyce_platform::executables::resolve_terminal_executable(&profile.command)
-        .ok_or(
-            "The CLI profile's command could not be found. Install it or fix the path in Settings.",
-        )?;
-    let root = std::path::Path::new(repo)
-        .canonicalize()
-        .map_err(|_| "The bot's project folder is unavailable. Choose an existing folder.")?;
-    let cwd = root
-        .join(&profile.directory)
-        .canonicalize()
-        .ok()
-        .filter(|cwd| cwd.starts_with(&root) && cwd.is_dir())
-        .ok_or("The CLI profile's working folder is outside the project. Fix it in Settings.")?;
-    let mut child =
-        tokio::process::Command::from(noyce_platform::executables::background_command(executable))
-            .args(&profile.args)
-            .current_dir(cwd)
-            .envs(&profile.env)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("The CLI profile's command could not start: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("The CLI profile's command could not start: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         // A command that ignores its input may close it early; that is not a failure.
         let _ = stdin.write_all(prompt.as_bytes()).await;
         let _ = stdin.shutdown().await;
     }
-    let output = tokio::time::timeout(COMMAND_TIMEOUT, child.wait_with_output())
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
         .await
-        .map_err(|_| "The command ran for more than 10 minutes and was stopped.".to_owned())?
+        .map_err(|_| {
+            format!(
+                "The command ran for more than {} minutes and was stopped.",
+                timeout.as_secs() / 60
+            )
+        })?
         .map_err(|e| format!("The command could not be read: {e}"))?;
     let bounded = |bytes: &[u8]| {
         let end = bytes.len().min(MAX_COMMAND_OUTPUT);
@@ -1033,6 +1078,14 @@ async fn run_profile(
             .into_iter()
             .rev()
             .collect();
+        if noyce_pty::claude_token::is_auth_failure(&stderr) {
+            return Err(format!(
+                "{} {tail}",
+                crate::vendor_limits::signed_out_run(&format!("cli:{}", profile.id))
+            )
+            .trim_end()
+            .to_owned());
+        }
         Err(format!(
             "The command exited with code {}. {tail}",
             output.status.code().unwrap_or(-1)

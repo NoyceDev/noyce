@@ -80,16 +80,8 @@ export interface RemoteSessionSummary { session_id: string; target_id: string; s
  * Agents Noyce can start on a remote host, by the CLI the check finds there (same list as
  * AGENTS in ssh_remote.rs). `resume` says whether End can be undone with Resume.
  */
-export const REMOTE_AGENTS: { agent: string; cli: string; name: string; resume: boolean }[] = [
-  { agent: 'claude-code', cli: 'claude', name: 'Claude Code', resume: true },
-  { agent: 'codex', cli: 'codex', name: 'Codex', resume: true },
-  { agent: 'antigravity', cli: 'agy', name: 'Antigravity', resume: false },
-  { agent: 'opencode', cli: 'opencode', name: 'OpenCode', resume: false },
-  { agent: 'generic-cli:aider', cli: 'aider', name: 'Aider', resume: false },
-  { agent: 'generic-cli:goose', cli: 'goose', name: 'Goose', resume: false },
-  { agent: 'generic-cli:cline', cli: 'cline', name: 'Cline', resume: false },
-  { agent: 'generic-cli:gemini', cli: 'gemini', name: 'Gemini CLI', resume: false },
-];
+import { REMOTE_AGENTS } from './remote-agents.js';
+export { REMOTE_AGENTS };
 
 /** A chat whose agent runs on an SSH target (ids made by ssh_remote.rs). */
 export function isRemoteChat(chat: { id: string; hostedId?: string; agent: string }): boolean {
