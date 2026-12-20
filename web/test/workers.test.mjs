@@ -4,8 +4,9 @@ import { register } from 'node:module';
 register('./ts-resolve-hook.mjs', import.meta.url);
 
 const {
-  actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, parseBounded, planProgress, planWorkerStart, planWorkerState,
-  plansForChat, stateBadge, stepBadge, workersRowStatus,
+  actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, parseBounded,
+  planNeedsUserCount, planProgress, planWorkerStart, planWorkerState, plansForChat, stateBadge,
+  stepBadge, workerAttentionTransitions, workerNeedsUser, workersNeedsUserCount, workersRowStatus,
 } = await import('../app-ui/ui/workers.ts');
 
 const step = (name, state) => ({ name, state, detail: '' });
@@ -65,7 +66,7 @@ const plan = (workers, over = {}) => ({ id: 'p1', title: 'Plan', repo_path: 'C:\
 
 test('the Workers row counts one-task workers and plan workers together, in plain words', () => {
   assert.equal(workersRowStatus([], []), 'None yet');
-  assert.equal(workersRowStatus([worker(), worker({ state: 'stalled' })], [plan([node('w1', 'running')])]), 'Running 3');
+  assert.equal(workersRowStatus([worker(), worker({ state: 'stalled' })], [plan([node('w1', 'running')])]), 'Running 3 · Needs you 1');
   assert.equal(workersRowStatus([worker({ state: 'finished' }), worker({ state: 'failed' })], [plan([node('w1', 'completed'), node('w2', 'completed'), node('w3', 'failed')])]), '3 of 5 done');
 });
 
@@ -124,4 +125,54 @@ test('WorkersPane includes a model picker alongside the agent picker', async () 
   assert.match(pane, /type: 'orchestration_create',[\s\S]*pickedModel/);
   assert.match(pane, /setAgent\(alt\.agent\);\s*setModel\(''\);\s*startSingle\(alt\.agent,\s*''\)/);
   assert.match(pane, /Install Claude Code, Codex or Antigravity on your computer/);
+});
+
+test('needs-user helpers count single and plan workers and surface reason in status', () => {
+  const waiting = worker({ id: 'w1', needs_user: true, needs_user_kind: 'approval', needs_user_reason: 'Waiting for approval' });
+  const stalled = worker({ id: 'w2', state: 'stalled', session_id: 's2' });
+  const done = worker({ id: 'w3', state: 'finished', needs_user: true });
+  assert.equal(workerNeedsUser(waiting), true);
+  assert.equal(workerNeedsUser(stalled), true);
+  assert.equal(workerNeedsUser(done), false);
+
+  const p = plan([node('w1', 'running', { session_id: 'ps1', needs_user: true, needs_user_kind: 'trust', needs_user_reason: 'Waiting for trust confirmation' })], { needs_user_count: 1 });
+  assert.equal(planNeedsUserCount(p), 1);
+  assert.equal(planWorkerState(p, p.workers[0]), 'Waiting for trust confirmation');
+  assert.equal(workersNeedsUserCount([waiting, stalled, done], [p]), 3);
+  assert.equal(workersRowStatus([waiting], [p]), 'Running 2 · Needs you 2');
+});
+
+test('workerAttentionTransitions emits once per state transition and ignores unchanged polls', () => {
+  const w1 = worker({ id: 'w1', session_id: 's1', agent_name: 'Codex', needs_user: true, needs_user_kind: 'approval', needs_user_reason: 'Waiting for approval' });
+  const p = plan([node('w1', 'running', { session_id: 'ps1', label: 'Worker A', needs_user: true, needs_user_kind: 'trust', needs_user_reason: 'Waiting for trust confirmation' })]);
+
+  const first = workerAttentionTransitions(new Map(), [w1], [p]);
+  assert.equal(first.alerts.length, 2);
+  assert.equal(first.alerts[0].sessionId, 's1');
+  assert.equal(first.alerts[0].reason, 'Waiting for approval');
+  assert.equal(first.alerts[1].sessionId, 'ps1');
+  assert.equal(first.alerts[1].label, 'Worker A');
+
+  // Repeating the same poll state emits nothing.
+  const second = workerAttentionTransitions(first.next, [w1], [p]);
+  assert.equal(second.alerts.length, 0);
+
+  // Changing attention kind emits a new alert.
+  const escalated = worker({ ...w1, state: 'stalled', needs_user_kind: 'stalled', needs_user_reason: 'Stalled with no recent output' });
+  const third = workerAttentionTransitions(second.next, [escalated], [p]);
+  assert.equal(third.alerts.length, 1);
+  assert.equal(third.alerts[0].kind, 'stalled');
+});
+
+test('App renders a dismissible clickable corner toast and WorkersPane renders Needs you badges', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const app = fs.readFileSync(path.resolve(import.meta.dirname, '../app-ui/shell/App.tsx'), 'utf8');
+  const pane = fs.readFileSync(path.resolve(import.meta.dirname, '../app-ui/shell/WorkersPane.tsx'), 'utf8');
+  assert.match(app, /toast-corner/);
+  assert.match(app, /Dismiss worker alert/);
+  assert.match(app, /WORKER_ALERT_EVENT/);
+  assert.match(app, /go\('chat', target\)/);
+  assert.match(pane, /Needs you \{needsCount\}/);
+  assert.match(pane, /Needs you\{needsYou > 1 \? ` \(\$\{needsYou\}\)` : ''\}/);
 });

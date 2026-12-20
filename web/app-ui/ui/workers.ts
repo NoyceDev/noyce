@@ -30,6 +30,9 @@ export interface Worker {
   worktree_path: string;
   branch: string;
   base_branch: string;
+  needs_user?: boolean;
+  needs_user_kind?: string | null;
+  needs_user_reason?: string | null;
 }
 
 export interface AgentChoice {
@@ -165,6 +168,9 @@ export interface PlanWorker {
   error?: string | null;
   /** How many times Retry started it again. */
   attempt?: number;
+  needs_user?: boolean;
+  needs_user_kind?: string | null;
+  needs_user_reason?: string | null;
 }
 
 export type PlanState = 'draft' | 'running' | 'paused_quota' | 'cancelled' | 'completed' | 'partial_failed';
@@ -180,6 +186,15 @@ export interface Plan {
   spent_usd: number;
   state: PlanState;
   workers: PlanWorker[];
+  needs_user_count?: number;
+}
+
+export interface WorkerAlert {
+  key: string;
+  sessionId: string;
+  label: string;
+  reason: string;
+  kind: string;
 }
 
 export const PLAN_STATE: Record<PlanState, string> = {
@@ -220,6 +235,9 @@ export function planWorkerState(plan: Plan, worker: PlanWorker): string {
     const waitingOnOthers = (worker.depends_on ?? []).some((dep) => plan.workers.find((o) => o.id === dep)?.status !== 'completed');
     return waitingOnOthers ? 'Waiting for earlier workers' : 'Waiting for an open slot';
   }
+  if (worker.status === 'running' && worker.needs_user) {
+    return worker.needs_user_reason || 'Needs you';
+  }
   return PLAN_WORKER_STATE[worker.status];
 }
 
@@ -241,13 +259,83 @@ export function plansForChat(plans: Plan[], chat: { id: string; hostedId?: strin
   return plans.filter((plan) => (plan.lead_id ? chatMatches(chat, plan.lead_id) : key === null || folderKey(plan.repo_path) === key));
 }
 
+/** True when a one-task worker needs the user's attention right now. */
+export function workerNeedsUser(worker: Pick<Worker, 'state' | 'needs_user'>): boolean {
+  return Boolean(isActive(worker.state) && (worker.needs_user || worker.state === 'stalled'));
+}
+
+/** Count of running workers in a plan that currently need user attention. */
+export function planNeedsUserCount(plan: Plan): number {
+  if (typeof plan.needs_user_count === 'number') return plan.needs_user_count;
+  return plan.workers.filter((w) => w.status === 'running' && w.needs_user).length;
+}
+
+/** Total count of one-task and plan workers that need user attention. */
+export function workersNeedsUserCount(workers: Worker[], plans: Plan[]): number {
+  const singleCount = workers.filter((w) => workerNeedsUser(w)).length;
+  const planCount = plans
+    .filter((plan) => plan.state !== 'cancelled')
+    .reduce((sum, plan) => sum + planNeedsUserCount(plan), 0);
+  return singleCount + planCount;
+}
+
+/**
+ * Pure transition detector for worker attention alerts. Emits an alert only when a worker enters
+ * `needs_user` or `stalled` or changes its attention kind, so polling never spams duplicates.
+ */
+export function workerAttentionTransitions(
+  prev: Map<string, string>,
+  workers: Worker[],
+  plans: Plan[],
+): { next: Map<string, string>; alerts: WorkerAlert[] } {
+  const next = new Map<string, string>();
+  const alerts: WorkerAlert[] = [];
+  for (const w of workers) {
+    if (!workerNeedsUser(w)) continue;
+    const kind = w.needs_user_kind || (w.state === 'stalled' ? 'stalled' : 'attention');
+    const key = `worker:${w.id}`;
+    next.set(key, kind);
+    if (prev.get(key) !== kind && w.session_id) {
+      alerts.push({
+        key: `${key}:${kind}`,
+        sessionId: w.session_id,
+        label: w.agent_name || w.agent,
+        reason: w.needs_user_reason || (w.state === 'stalled' ? 'Stalled with no recent output' : 'Needs attention'),
+        kind,
+      });
+    }
+  }
+  for (const plan of plans) {
+    if (plan.state === 'cancelled') continue;
+    for (const w of plan.workers) {
+      if (w.status !== 'running' || !w.needs_user) continue;
+      const kind = w.needs_user_kind || 'attention';
+      const key = `plan:${plan.id}:${w.id}`;
+      next.set(key, kind);
+      if (prev.get(key) !== kind && w.session_id) {
+        alerts.push({
+          key: `${key}:${kind}`,
+          sessionId: w.session_id,
+          label: w.label || w.agent,
+          reason: w.needs_user_reason || 'Needs attention',
+          kind,
+        });
+      }
+    }
+  }
+  return { next, alerts };
+}
+
 /**
  * The Workers row's status on the right of the Overview, over one-task workers and plans together:
- * "Running 2" while any work, else "3 of 5 done", else "None yet".
+ * "Needs you 1" / "Running 2 · Needs you 1" when any need input, else "Running 2", else "3 of 5 done", else "None yet".
  */
 export function workersRowStatus(workers: Worker[], plans: Plan[]): string {
   const planWorkers = plans.filter((plan) => plan.state !== 'cancelled').flatMap((plan) => plan.workers);
   const running = workers.filter((w) => isActive(w.state)).length + planWorkers.filter((w) => w.status === 'running').length;
+  const needsYou = workersNeedsUserCount(workers, plans);
+  if (running && needsYou) return `Running ${running} · Needs you ${needsYou}`;
+  if (needsYou) return `Needs you ${needsYou}`;
   if (running) return `Running ${running}`;
   const total = workers.length + planWorkers.length;
   if (!total) return 'None yet';

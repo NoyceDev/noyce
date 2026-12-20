@@ -1138,3 +1138,175 @@ fn agent_choices_use_installs_found_before_the_read() {
     assert_eq!(choices[0]["installed"], true);
     assert_eq!(choices[1]["origin"], "wsl:Ubuntu");
 }
+
+#[test]
+fn derive_attention_covers_all_agents_and_states() {
+    use noyce_core::SessionState;
+
+    // Inactive workers never need attention even if tail mentions sign-in or trust.
+    let tail_sign_in = vec!["Please sign in to continue".to_owned()];
+    assert!(
+        !derive_attention(
+            false,
+            true,
+            Some(SessionState::AwaitingApproval),
+            Some("approval"),
+            None,
+            &tail_sign_in,
+            "claude-code"
+        )
+        .needs_user
+    );
+
+    // Pending approval and question take priority across any agent.
+    for agent in [
+        "claude-code",
+        "codex",
+        "antigravity",
+        "opencode",
+        "generic-cli:custom",
+    ] {
+        let q = derive_attention(true, false, None, Some("question"), None, &[], agent);
+        assert!(q.needs_user);
+        assert_eq!(q.kind.as_deref(), Some("question"));
+        assert_eq!(q.reason.as_deref(), Some("Waiting for your answer"));
+
+        let a = derive_attention(true, false, None, Some("approval"), None, &[], agent);
+        assert!(a.needs_user);
+        assert_eq!(a.kind.as_deref(), Some("approval"));
+        assert_eq!(a.reason.as_deref(), Some("Waiting for approval"));
+
+        let db_wait = derive_attention(
+            true,
+            false,
+            Some(SessionState::AwaitingApproval),
+            None,
+            None,
+            &[],
+            agent,
+        );
+        assert!(db_wait.needs_user);
+        assert_eq!(db_wait.kind.as_deref(), Some("approval"));
+
+        let trust = derive_attention(
+            true,
+            false,
+            None,
+            None,
+            None,
+            &["Do you trust this folder?".to_owned()],
+            agent,
+        );
+        assert!(trust.needs_user);
+        assert_eq!(trust.kind.as_deref(), Some("trust"));
+
+        let sign_in = derive_attention(
+            true,
+            false,
+            None,
+            None,
+            None,
+            &["Please sign in".to_owned()],
+            agent,
+        );
+        assert!(sign_in.needs_user);
+        assert_eq!(sign_in.kind.as_deref(), Some("sign_in"));
+
+        let stalled = derive_attention(true, true, None, None, None, &[], agent);
+        assert!(stalled.needs_user);
+        assert_eq!(stalled.kind.as_deref(), Some("stalled"));
+
+        let ok = derive_attention(
+            true,
+            false,
+            Some(SessionState::Thinking),
+            None,
+            None,
+            &["Compiling...".to_owned()],
+            agent,
+        );
+        assert!(!ok.needs_user);
+    }
+
+    // Claude first-run screen and delivery failure mapping.
+    let first_run = derive_attention(
+        true,
+        false,
+        None,
+        None,
+        None,
+        &["Select login method".to_owned()],
+        "claude-code@wsl:Ubuntu",
+    );
+    assert!(first_run.needs_user);
+    assert_eq!(first_run.kind.as_deref(), Some("sign_in"));
+
+    let delivery_trust = derive_attention(
+        true,
+        false,
+        None,
+        None,
+        Some("finish its trust prompt"),
+        &[],
+        "codex",
+    );
+    assert!(delivery_trust.needs_user);
+    assert_eq!(delivery_trust.kind.as_deref(), Some("trust"));
+}
+
+#[test]
+fn emit_attention_notice_dedups_respects_settings_and_redacts() {
+    let db = Database::open_in_memory().expect("db");
+    let approval = WorkerAttention::of("approval", "Waiting for approval");
+
+    // First emission succeeds; repeated poll ticks are deduplicated.
+    assert!(emit_attention_notice(
+        &db,
+        "w1",
+        "sess-1",
+        "codex",
+        "Worker sk-1234567890abcdef1234567890abcdef",
+        &approval
+    ));
+    assert!(!emit_attention_notice(
+        &db, "w1", "sess-1", "codex", "Worker 1", &approval
+    ));
+
+    // Stored notice is redacted.
+    let notices = db.automation_notices().expect("notices");
+    assert_eq!(notices.len(), 1);
+    assert!(!notices[0].message.contains("sk-1234567890abcdef"));
+
+    // Distinct kind (stalled) emits once.
+    let stalled = WorkerAttention::of("stalled", "Stalled with no recent output");
+    assert!(emit_attention_notice(
+        &db, "w1", "sess-1", "codex", "Worker 1", &stalled
+    ));
+    assert!(!emit_attention_notice(
+        &db, "w1", "sess-1", "codex", "Worker 1", &stalled
+    ));
+
+    // Respects disabled approval_waiting / needs_attention settings.
+    let mut settings = db.get_notification_settings().expect("settings");
+    settings.approval_waiting = false;
+    db.save_notification_settings(&settings).expect("save");
+    assert!(!emit_attention_notice(
+        &db,
+        "w2",
+        "sess-2",
+        "claude-code",
+        "Worker 2",
+        &approval
+    ));
+
+    settings.needs_attention = false;
+    db.save_notification_settings(&settings).expect("save");
+    assert!(!emit_attention_notice(
+        &db,
+        "w2",
+        "sess-2",
+        "claude-code",
+        "Worker 2",
+        &stalled
+    ));
+}

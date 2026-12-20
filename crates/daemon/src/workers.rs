@@ -60,6 +60,192 @@ impl WorkerState {
     }
 }
 
+/// Why a worker needs the user's attention right now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WorkerAttention {
+    /// True when the worker is waiting on approval, a question, trust, sign-in, or is stalled.
+    pub(crate) needs_user: bool,
+    /// Short stable kind: `approval`, `question`, `trust`, `sign_in`, `stalled`, or `attention`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<String>,
+    /// Short plain-text reason suitable for badges and toasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+impl WorkerAttention {
+    pub(crate) fn none() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn of(kind: &str, reason: &str) -> Self {
+        Self {
+            needs_user: true,
+            kind: Some(kind.to_owned()),
+            reason: Some(reason.to_owned()),
+        }
+    }
+}
+
+/// Returns `"question"` or `"approval"` if a pending request matches `session_id` (or its
+/// mapped host / native session id).
+pub(crate) fn pending_request_kind(
+    db: &Database,
+    pending: &[noyce_core::approval::Approval],
+    session_id: &str,
+) -> Option<&'static str> {
+    if pending.is_empty() {
+        return None;
+    }
+    let target = db.conversation_target(session_id).ok().flatten();
+    let hit = pending.iter().find(|a| {
+        a.session_id == session_id
+            || target.as_ref().is_some_and(|(host, native, _)| {
+                a.session_id == *host || native.as_deref() == Some(a.session_id.as_str())
+            })
+    })?;
+    Some(if hit.questions.is_empty() {
+        "approval"
+    } else {
+        "question"
+    })
+}
+
+/// Looks up the latest session state for `session_id`, checking the mapped host or native id
+/// when the hosted session id itself has no row.
+pub(crate) fn lookup_session_state(
+    db: &Database,
+    session_id: &str,
+) -> Option<noyce_core::SessionState> {
+    if let Ok(Some(state)) = db.session_state(session_id) {
+        return Some(state);
+    }
+    if let Ok(Some((host, native, _))) = db.conversation_target(session_id) {
+        if host != session_id
+            && let Ok(Some(state)) = db.session_state(&host)
+        {
+            return Some(state);
+        }
+        if let Some(native_id) = native
+            && let Ok(Some(state)) = db.session_state(&native_id)
+        {
+            return Some(state);
+        }
+    }
+    None
+}
+
+/// Pure derivation of whether an active worker needs user attention across all agents.
+pub(crate) fn derive_attention(
+    is_active: bool,
+    is_stalled: bool,
+    session_state: Option<noyce_core::SessionState>,
+    pending_kind: Option<&str>,
+    delivery_failed: Option<&str>,
+    tail: &[String],
+    agent: &str,
+) -> WorkerAttention {
+    if !is_active {
+        return WorkerAttention::none();
+    }
+    match pending_kind {
+        Some("question") => {
+            return WorkerAttention::of("question", "Waiting for your answer");
+        }
+        Some("approval") => {
+            return WorkerAttention::of("approval", "Waiting for approval");
+        }
+        _ => {}
+    }
+    if session_state == Some(noyce_core::SessionState::AwaitingApproval) {
+        return WorkerAttention::of("approval", "Waiting for approval");
+    }
+    if let Some(failed) = delivery_failed {
+        let lower = failed.to_ascii_lowercase();
+        if lower.contains("sign-in") || lower.contains("sign in") || lower.contains("first-run") {
+            return WorkerAttention::of("sign_in", "Sign-in required");
+        }
+        if lower.contains("trust") {
+            return WorkerAttention::of("trust", "Waiting for trust confirmation");
+        }
+        return WorkerAttention::of("attention", "Needs attention");
+    }
+    let (base_agent, _) = split_environment(agent);
+    if is_claude_first_run(base_agent, tail) {
+        return WorkerAttention::of("sign_in", "Sign-in required");
+    }
+    if !tail.is_empty() {
+        let lower = tail.join("\n").to_ascii_lowercase();
+        if lower.contains("do you trust")
+            || lower.contains("trust this folder")
+            || lower.contains("trust the files in this folder")
+            || lower.contains("trust this directory")
+        {
+            return WorkerAttention::of("trust", "Waiting for trust confirmation");
+        }
+        if lower.contains("please sign in")
+            || lower.contains("not signed in")
+            || lower.contains("select login method")
+            || lower.contains("waiting for authentication")
+        {
+            return WorkerAttention::of("sign_in", "Sign-in required");
+        }
+        if lower.contains("waiting for your input")
+            || lower.contains("waiting for input")
+            || lower.contains("waiting for approval")
+        {
+            return WorkerAttention::of("attention", "Waiting for your input");
+        }
+    }
+    if is_stalled {
+        return WorkerAttention::of("stalled", "Stalled with no recent output");
+    }
+    WorkerAttention::none()
+}
+
+/// Emits a deduplicated notification through the existing `automation_notice_with_push`
+/// pipeline when a worker needs user attention. Respects user notification settings and
+/// redacts the label before storing. Returns whether a new notice was recorded.
+pub(crate) fn emit_attention_notice(
+    db: &Database,
+    worker_key: &str,
+    session_id: &str,
+    agent: &str,
+    label: &str,
+    attention: &WorkerAttention,
+) -> bool {
+    if !attention.needs_user {
+        return false;
+    }
+    let kind = attention.kind.as_deref().unwrap_or("attention");
+    let event = match kind {
+        "approval" | "question" => {
+            noyce_core::notifications::NotificationEventKind::ApprovalWaiting
+        }
+        _ => noyce_core::notifications::NotificationEventKind::NeedsAttention,
+    };
+    let settings = db.get_notification_settings().unwrap_or_default();
+    if !settings.is_enabled(event) {
+        return false;
+    }
+    let reason = attention.reason.as_deref().unwrap_or("Needs attention");
+    let safe_label: String = noyce_core::redact::redact_chat_content(label)
+        .chars()
+        .take(64)
+        .collect();
+    let message = format!("{safe_label}: {reason}");
+    let dedup_key = format!("worker-needs-user:{worker_key}:{session_id}:{kind}");
+    let payload = noyce_core::notifications::RedactedNotificationPayload {
+        event,
+        agent: noyce_core::notifications::agent_display_name(agent),
+        session_title: noyce_core::notifications::redact_notification_title(Some(&safe_label)),
+    };
+    matches!(
+        db.automation_notice_with_push(&dedup_key, session_id, &message, &payload),
+        Ok(true)
+    )
+}
+
 /// State of one pipeline step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1383,6 +1569,27 @@ impl Supervisor {
         }
         if let Some(updated) = self.get(id).await {
             self.ping_spawner(&updated, prev_state).await;
+            let pending = crate::approvals::global().pending();
+            let guard = self.db.lock().await;
+            let attention = derive_attention(
+                updated.state.active(),
+                updated.state == WorkerState::Stalled,
+                lookup_session_state(&guard, &updated.session_id),
+                pending_request_kind(&guard, &pending, &updated.session_id),
+                None,
+                &probe.tail,
+                &updated.agent,
+            );
+            if attention.needs_user {
+                let _ = emit_attention_notice(
+                    &guard,
+                    &updated.id,
+                    &updated.session_id,
+                    &updated.agent,
+                    &updated.agent_name,
+                    &attention,
+                );
+            }
         }
     }
 
@@ -2011,6 +2218,10 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
 }
 
 fn worker_json(worker: &Worker) -> Value {
+    worker_json_with_attention(worker, None)
+}
+
+fn worker_json_with_attention(worker: &Worker, attention: Option<&WorkerAttention>) -> Value {
     let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
         object.remove("digest");
@@ -2024,8 +2235,46 @@ fn worker_json(worker: &Worker) -> Value {
         object.insert("branch".into(), json!(worker.worktree.branch));
         object.insert("base_branch".into(), json!(worker.worktree.base_branch));
         object.remove("worktree");
+        let default_attention = if worker.state == WorkerState::Stalled {
+            WorkerAttention::of("stalled", "Stalled with no recent output")
+        } else {
+            WorkerAttention::none()
+        };
+        let att = attention.unwrap_or(&default_attention);
+        object.insert("needs_user".into(), json!(att.needs_user));
+        if let Some(kind) = &att.kind {
+            object.insert("needs_user_kind".into(), json!(kind));
+        }
+        if let Some(reason) = &att.reason {
+            object.insert("needs_user_reason".into(), json!(reason));
+        }
     }
     value
+}
+
+fn worker_summary_json(workers: &[Worker], attentions: &[WorkerAttention]) -> Value {
+    let active = workers.iter().filter(|w| w.state.active()).count();
+    let stalled = workers
+        .iter()
+        .filter(|w| w.state == WorkerState::Stalled)
+        .count();
+    let needs_user = attentions.iter().filter(|a| a.needs_user).count();
+    let finished = workers
+        .iter()
+        .filter(|w| w.state == WorkerState::Finished)
+        .count();
+    let failed = workers
+        .iter()
+        .filter(|w| w.state == WorkerState::Failed)
+        .count();
+    json!({
+        "active": active,
+        "needs_user": needs_user,
+        "stalled": stalled,
+        "finished": finished,
+        "failed": failed,
+        "total": workers.len(),
+    })
 }
 
 fn error(message: &str) -> Value {
@@ -2151,26 +2400,55 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
             let workers = supervisor.list(&lead).await;
             let lead_for_read = lead.clone();
+            let workers_for_read = workers.clone();
+            let pending = crate::approvals::global().pending();
             let installs = agent_installs_now().await;
-            let Some((agents, auto_merge)) = crate::reads::read(db, move |guard| {
+            let Some((agents, auto_merge, attentions)) = crate::reads::read(db, move |guard| {
                 let settings = load_settings(guard);
+                let attentions = workers_for_read
+                    .iter()
+                    .map(|w| {
+                        let tail = if w.last_line.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![w.last_line.clone()]
+                        };
+                        derive_attention(
+                            w.state.active(),
+                            w.state == WorkerState::Stalled,
+                            lookup_session_state(guard, &w.session_id),
+                            pending_request_kind(guard, &pending, &w.session_id),
+                            None,
+                            &tail,
+                            &w.agent,
+                        )
+                    })
+                    .collect::<Vec<_>>();
                 (
                     agent_choices(guard, &installs),
                     settings
                         .auto_merge_leads
                         .iter()
                         .any(|l| l == &lead_for_read),
+                    attentions,
                 )
             })
             .await
             else {
                 return error("Could not read workers right now. Try again.");
             };
+            let worker_values = workers
+                .iter()
+                .zip(attentions.iter())
+                .map(|(w, a)| worker_json_with_attention(w, Some(a)))
+                .collect::<Vec<_>>();
+            let summary = worker_summary_json(&workers, &attentions);
             json!({
                 "type": "workers_list",
-                "workers": workers.iter().map(worker_json).collect::<Vec<_>>(),
+                "workers": worker_values,
                 "agents": agents,
                 "auto_merge": auto_merge,
+                "summary": summary,
             })
         }
         "workers_start" => {
