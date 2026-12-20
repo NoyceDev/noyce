@@ -5,8 +5,8 @@ let feedback: unknown = JSON.parse(localStorage.getItem('resume') || 'null');
 let fail = false;
 let release: (() => void) | undefined;
 const listeners = new Set<() => void>();
-const connection = { state: 'ready', onChange: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); } } as Connection;
-const source = { kind: 'account', connection, command: async (req: Record<string, unknown>) => {
+const connection: { state: Connection['state']; desktopName: string; onChange: (fn: () => void) => () => boolean } = { state: 'ready', desktopName: 'test', onChange: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); } };
+const source = { kind: 'account', connection: connection as Connection, command: async (req: Record<string, unknown>) => {
   if (req.type === 'schedules') return { resume: feedback, resume_supported: true };
   await new Promise<void>((resolve) => { release = resolve; });
   if (fail) throw new Error('No fresh known exhausted quota is available. Refresh Limits, then retry.');

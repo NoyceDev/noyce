@@ -269,7 +269,7 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::Database;
+    use super::{Database, ResumeQueueEntry};
     use chrono::Utc;
     use noyce_core::AgentId;
     use noyce_core::rules::{GuardrailRule, RuleAction};

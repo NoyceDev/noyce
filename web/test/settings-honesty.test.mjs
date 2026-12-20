@@ -78,8 +78,10 @@ test('about never claims the latest version before a check, and names the right 
 
 test('fixed wording: resume button name, presets that are not installed, no fake cloud sandbox, PR triggers off', () => {
   const runs = source('app-ui/screens/automations/RunsTab.tsx');
-  assert.match(runs, /Resume when it resets/);
-  assert.doesNotMatch(runs, /Continue when it resets/);
+  const resumeUi = source('app-ui/ui/ResumeOnReset.tsx');
+  assert.match(runs, /ResumeOnReset/);
+  assert.match(resumeUi, /Resume when it resets/);
+  assert.doesNotMatch(resumeUi, /Continue when it resets/);
   // Pull request triggers can only be saved once GitHub is signed in, and say how to fix it.
   const tasks = source('app-ui/screens/automations/ScheduledTasksTab.tsx');
   assert.match(tasks, /bots\/setup/);
