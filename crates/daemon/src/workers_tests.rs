@@ -1158,3 +1158,231 @@ fn agent_choices_use_installs_found_before_the_read() {
     assert_eq!(choices[0]["installed"], true);
     assert_eq!(choices[1]["origin"], "wsl:Ubuntu");
 }
+
+fn seed_tray_session(
+    db: &mut Database,
+    id: &str,
+    agent: noyce_core::AgentId,
+    state: noyce_core::SessionState,
+    parent_session_id: Option<&str>,
+    repo: &str,
+) {
+    let now = Utc::now();
+    let project = noyce_core::Project::from_origin(None, repo, None);
+    let session = noyce_core::Session {
+        id: id.to_owned(),
+        agent,
+        surface: noyce_core::Surface::Cli,
+        project_id: project.id.clone(),
+        parent_session_id: parent_session_id.map(str::to_owned),
+        model: None,
+        title: Some(format!("Chat {id}")),
+        state,
+        pid: None,
+        started_at: now,
+        last_event_at: now,
+    };
+    let cp = noyce_store::SourceCheckpoint {
+        file_path: format!("{repo}/{id}.log"),
+        last_read_offset: 1,
+        file_size: 1,
+        fingerprint: format!("fp-{id}"),
+        last_ingested_at: now,
+    };
+    db.commit_batch(&[project], &[session], &[], &[], &[], &cp)
+        .expect("commit session");
+}
+
+#[test]
+fn tray_counts_exclude_running_one_task_and_plan_workers_across_agents() {
+    use noyce_core::{AgentId, SessionState};
+
+    let mut db = Database::open_in_memory().expect("db");
+    seed_tray_session(
+        &mut db,
+        "claude-code:user-chat",
+        AgentId::ClaudeCode,
+        SessionState::Thinking,
+        None,
+        "/repo/user",
+    );
+
+    let agents = [
+        AgentId::ClaudeCode,
+        AgentId::Codex,
+        AgentId::Antigravity,
+        AgentId::OpenCode,
+        AgentId::GenericCli,
+    ];
+
+    // 5 one-task workers + 5 orchestration plan workers = 10 running workers across all agents.
+    let mut one_task = Vec::new();
+    let mut plan_workers = Vec::new();
+    for idx in 0..5 {
+        let agent = agents[idx];
+        let one_host = format!("one-task-host-{idx}");
+        let one_native = format!("{}:{one_host}", agent.as_str());
+        seed_tray_session(
+            &mut db,
+            &one_native,
+            agent,
+            SessionState::Tool,
+            None,
+            &format!("/repo/one-{idx}"),
+        );
+        db.bind_conversation_host(&one_host, &one_native)
+            .expect("bind one-task");
+        one_task.push(json!({
+            "id": format!("w-one-{idx}"),
+            "session_id": one_host,
+            "state": "running",
+        }));
+
+        let plan_host = format!("plan-host-{idx}");
+        let plan_native = format!("{}:{plan_host}", agent.as_str());
+        seed_tray_session(
+            &mut db,
+            &plan_native,
+            agent,
+            SessionState::Thinking,
+            None,
+            &format!("/repo/plan-{idx}"),
+        );
+        db.bind_conversation_host(&plan_host, &plan_native)
+            .expect("bind plan");
+        plan_workers.push(json!({
+            "id": format!("pw-{idx}"),
+            "label": format!("Worker {idx}"),
+            "agent": agent.as_str(),
+            "prompt": "do work",
+            "session_id": plan_host,
+            "status": "running",
+        }));
+    }
+
+    // Also include a finished worker still inside the recent idle window: it must not count
+    // in either ongoing_count or worker_count.
+    seed_tray_session(
+        &mut db,
+        "codex:finished-worker",
+        AgentId::Codex,
+        SessionState::Idle,
+        None,
+        "/repo/finished",
+    );
+    db.bind_conversation_host("finished-host", "codex:finished-worker")
+        .expect("bind finished");
+    one_task.push(json!({
+        "id": "w-finished",
+        "session_id": "finished-host",
+        "state": "finished",
+    }));
+
+    db.conn_execute_pref(WORKERS_KEY, &Value::Array(one_task).to_string())
+        .expect("save workers");
+    db.conn_execute_pref(
+        crate::orchestration::PLANS_KEY,
+        &json!([{
+            "id": "plan-1",
+            "title": "Plan",
+            "repo_path": "/repo/plan",
+            "state": "running",
+            "workers": plan_workers,
+        }])
+        .to_string(),
+    )
+    .expect("save plans");
+
+    let counts = tray_session_counts_with_hosts(&db, &[], &[]).expect("counts");
+    assert_eq!(counts.ongoing_count, 1);
+    assert_eq!(counts.active_count, 1);
+    assert_eq!(counts.awaiting_approval_count, 0);
+    assert_eq!(counts.worker_count, 10);
+}
+
+#[test]
+fn tray_counts_include_workers_needing_attention_across_agents() {
+    use noyce_core::{AgentId, SessionState};
+
+    for agent in [
+        AgentId::ClaudeCode,
+        AgentId::Codex,
+        AgentId::Antigravity,
+        AgentId::OpenCode,
+        AgentId::GenericCli,
+    ] {
+        let mut db = Database::open_in_memory().expect("db");
+        seed_tray_session(
+            &mut db,
+            "claude-code:user-chat",
+            AgentId::ClaudeCode,
+            SessionState::Thinking,
+            None,
+            "/repo/user",
+        );
+
+        let host_id = format!("worker-host-{}", agent.as_str());
+        let native_id = format!("{}:worker-native", agent.as_str());
+        seed_tray_session(
+            &mut db,
+            &native_id,
+            agent,
+            SessionState::AwaitingApproval,
+            None,
+            "/repo/worker",
+        );
+        db.bind_conversation_host(&host_id, &native_id)
+            .expect("bind");
+        db.conn_execute_pref(
+            WORKERS_KEY,
+            &json!([{ "id": "w1", "session_id": host_id, "state": "running" }]).to_string(),
+        )
+        .expect("save worker");
+
+        let counts = tray_session_counts_with_hosts(&db, &[], &[]).expect("counts");
+        assert_eq!(
+            counts.ongoing_count,
+            2,
+            "agent {} awaiting approval must be counted",
+            agent.as_str()
+        );
+        assert_eq!(counts.awaiting_approval_count, 1);
+        assert_eq!(counts.worker_count, 0);
+
+        // Same when an orchestration plan worker's subagent is awaiting approval.
+        let plan_native = format!("{}:plan-native", agent.as_str());
+        seed_tray_session(
+            &mut db,
+            &plan_native,
+            agent,
+            SessionState::Thinking,
+            None,
+            "/repo/plan",
+        );
+        seed_tray_session(
+            &mut db,
+            &format!("{}:plan-sub", agent.as_str()),
+            agent,
+            SessionState::AwaitingApproval,
+            Some(&plan_native),
+            "/repo/plan",
+        );
+        db.bind_conversation_host("plan-host", &plan_native)
+            .expect("bind plan");
+        db.conn_execute_pref(
+            crate::orchestration::PLANS_KEY,
+            &json!([{
+                "id": "p1",
+                "state": "running",
+                "workers": [{ "id": "pw1", "session_id": "plan-host", "status": "running" }]
+            }])
+            .to_string(),
+        )
+        .expect("save plan");
+
+        let with_sub = tray_session_counts_with_hosts(&db, &[], &[]).expect("counts with sub");
+        assert_eq!(with_sub.ongoing_count, 3);
+        assert_eq!(with_sub.awaiting_approval_count, 2);
+        assert_eq!(with_sub.worker_count, 0);
+    }
+}

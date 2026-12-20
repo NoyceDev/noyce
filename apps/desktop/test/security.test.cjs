@@ -26,9 +26,12 @@ test('tray status shows daemon-provided ongoing counts and handles malformed dat
   assert.equal(trayTooltip({ ongoing_count: 0 }), 'No ongoing sessions (estimated)');
   assert.equal(trayTooltip({ ongoing_count: 1 }), '1 ongoing session (estimated)');
   assert.equal(trayTooltip({ ongoing_count: 3 }), '3 ongoing sessions (estimated)');
-  // awaiting_approval_count surfaced in tooltip
+  // awaiting_approval_count and worker_count surfaced in tooltip
   assert.equal(trayTooltip({ ongoing_count: 2, awaiting_approval_count: 1 }), '2 ongoing sessions · 1 awaiting approval (estimated)');
   assert.equal(trayTooltip({ ongoing_count: 1, awaiting_approval_count: 0 }), '1 ongoing session (estimated)');
+  assert.equal(trayTooltip({ ongoing_count: 1, worker_count: 9 }), '1 ongoing session, 9 workers (estimated)');
+  assert.equal(trayTooltip({ ongoing_count: 0, worker_count: 9 }), 'No ongoing sessions, 9 workers (estimated)');
+  assert.equal(trayTooltip({ ongoing_count: 2, worker_count: 9, awaiting_approval_count: 1 }), '2 ongoing sessions, 9 workers · 1 awaiting approval (estimated)');
   for (const value of [null, {}, {ongoing_count: -1}, {ongoing_count: 1.5}, {ongoing_count: '3'}]) {
     assert.equal(trayTooltip(value), 'Noyce: daemon unavailable');
   }

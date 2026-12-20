@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
-const PLANS_KEY: &str = "orchestration_plans";
+pub(crate) const PLANS_KEY: &str = "orchestration_plans";
 /// How long a worker's screen must stay unchanged before an idle agent counts as done.
 const SETTLE: Duration = Duration::from_secs(20);
 /// An idle agent whose busy turn fell between two looks counts as done after this much quiet.
