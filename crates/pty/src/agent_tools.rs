@@ -83,6 +83,7 @@ pub const TOOL_NAMES: [&str; 17] = [
     "noyce_workspace",
     "noyce_worktree",
     "noyce_device",
+    "noyce_automation",
     "noyce_session_status",
     "noyce_github",
     "noyce_gitlab",
