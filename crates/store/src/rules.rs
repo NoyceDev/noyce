@@ -100,6 +100,73 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)
     }
 
+    /// Reads durable resume feedback, preferring the current queue over a previous outcome.
+    ///
+    /// # Errors
+    /// Returns an error on storage or malformed local data.
+    pub fn resume_feedback(&self, session: &str) -> Result<serde_json::Value, Error> {
+        let root = self.conversation_id(session)?;
+        for entry in self.list_resume_queue()? {
+            if self.conversation_id(&entry.session_id)? == root {
+                let waiting = entry.eligible_after > Utc::now();
+                return Ok(serde_json::json!({
+                    "state": if waiting { "waiting" } else { "checking" },
+                    "message": if waiting { "Resume armed. Waiting for the limit reset." } else { "Resume armed. Waiting for fresh quota confirmation and an idle agent." },
+                    "eligible_after": entry.eligible_after,
+                    "mode": entry.resume_prompt,
+                }));
+            }
+        }
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM desktop_preferences WHERE key=?1",
+                [format!("resume_feedback:{root}")],
+                |row| row.get(0),
+            )
+            .optional()?;
+        value.map_or(Ok(serde_json::Value::Null), |value| {
+            Ok(serde_json::from_str(&value)?)
+        })
+    }
+
+    /// Saves a static resume outcome; claim/cancellation atomically removes the queued action.
+    /// Activity text is redacted before local persistence.
+    ///
+    /// # Errors
+    /// Returns an error if the transaction cannot be committed.
+    pub fn save_resume_feedback(
+        &self,
+        session: &str,
+        state: &str,
+        message: &str,
+    ) -> Result<(), Error> {
+        let transaction = self.conn.unchecked_transaction()?;
+        if matches!(state, "resuming" | "cancelled") {
+            self.disarm_resume_queue(session)?;
+        }
+        let root = self.conversation_id(session)?;
+        let feedback = serde_json::json!({"state":state,"message":noyce_core::redact::redact_summary("resume", message),"updated_at":Utc::now()});
+        self.conn.execute(
+            "INSERT INTO desktop_preferences(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![format!("resume_feedback:{root}"),serde_json::to_string(&feedback)?],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Marks a claimed continuation interrupted by restart as unconfirmed, without replaying it.
+    ///
+    /// # Errors
+    /// Returns an error on storage failure.
+    pub fn recover_resume_feedback(&self) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE desktop_preferences SET value=json_set(value,'$.state','failed','$.message','Resume was interrupted by a desktop restart. Check the chat before sending another message; Noyce will not retry automatically.') WHERE key LIKE 'resume_feedback:%' AND json_extract(value,'$.state')='resuming'",
+            [],
+        )?;
+        Ok(())
+    }
+
     /// Arms a session in the Resume Queue.
     ///
     /// # Errors
@@ -206,6 +273,70 @@ mod tests {
     use chrono::Utc;
     use noyce_core::AgentId;
     use noyce_core::rules::{GuardrailRule, RuleAction};
+
+    #[test]
+    fn resume_feedback_survives_restart_and_never_replays_a_claim() {
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("resume.db");
+        let entry = ResumeQueueEntry {
+            session_id: "codex:resume-feedback".into(),
+            agent: AgentId::Codex,
+            cwd: ".".into(),
+            resume_prompt: "message".into(),
+            max_runs: 1,
+            runs_completed: 0,
+            eligible_after: Utc::now() + chrono::Duration::hours(1),
+        };
+        {
+            let db = Database::open(&path).expect("open");
+            db.arm_resume_queue(&entry).expect("arm");
+        }
+        let db = Database::open(&path).expect("reopen");
+        assert_eq!(
+            db.resume_feedback(&entry.session_id).expect("status")["state"],
+            "waiting"
+        );
+        db.save_resume_feedback(&entry.session_id, "cancelled", "Cancelled.")
+            .expect("cancel");
+        assert!(db.list_resume_queue().expect("queue").is_empty());
+        assert_eq!(
+            db.resume_feedback(&entry.session_id).expect("status")["state"],
+            "cancelled"
+        );
+        db.arm_resume_queue(&ResumeQueueEntry {
+            eligible_after: Utc::now() - chrono::Duration::seconds(1),
+            ..entry.clone()
+        })
+        .expect("arm");
+        assert_eq!(
+            db.resume_feedback(&entry.session_id).expect("status")["state"],
+            "checking"
+        );
+        db.save_resume_feedback(&entry.session_id, "resuming", "Resuming.")
+            .expect("claim");
+        assert!(db.list_resume_queue().expect("queue").is_empty());
+        drop(db);
+        let db = Database::open(&path).expect("reopen");
+        db.recover_resume_feedback().expect("recover");
+        let failed = db.resume_feedback(&entry.session_id).expect("status");
+        assert_eq!(failed["state"], "failed");
+        assert!(
+            failed["message"]
+                .as_str()
+                .expect("message")
+                .contains("Check the chat")
+        );
+        assert!(db.list_resume_queue().expect("queue").is_empty());
+        db.save_resume_feedback(&entry.session_id, "resumed", "Agent asked to continue.")
+            .expect("finish");
+        drop(db);
+        let db = Database::open(&path).expect("reopen");
+        db.recover_resume_feedback().expect("recover");
+        assert_eq!(
+            db.resume_feedback(&entry.session_id).expect("status")["state"],
+            "resumed"
+        );
+    }
 
     #[test]
     fn guardrail_rules_and_alerts_persist_without_duplicates() {

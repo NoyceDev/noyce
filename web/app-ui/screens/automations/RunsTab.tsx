@@ -1,3 +1,4 @@
+import { ResumeOnReset } from '../../ui/ResumeOnReset';
 // Automations > Runs: every run from scheduled tasks and bots, the ones that need you first.
 import { useState } from 'react';
 import type { Source } from '../../data/source';
@@ -98,10 +99,10 @@ export function RunsTab({ source, runs, cliProfiles = [], error, onRetry, onChan
                     <button type="button" className="btn outline sm" disabled={Boolean(busy)} onClick={() => act(run, 'stop', { type: 'automation_run_action', id: run.id, action: 'stop' }, 'automation_run_updated')}>Decline</button>
                   </>}
                   {run.launched && (!run.agent.startsWith('cli:') || run.machine_id) && <a className="btn outline sm" href={`#/chat/${encodeURIComponent(run.session_id)}`}>Open chat</a>}
-                  {run.limit_hit && !ended && canResumeOnLimit(run.agent) && <button type="button" className="btn outline sm" disabled={Boolean(busy)} onClick={() => act(run, 'resume', { type: 'resume_on_reset', session_id: run.session_id, enabled: true }, 'resume_on_reset_ack', () => setProblem({ id: run.id, text: 'When the limit resets, Noyce asks the agent to continue.', ok: true }))}>Resume when it resets</button>}
                   {!ended && run.status !== 'awaiting_approval' && <button type="button" className="btn ghost sm" disabled={Boolean(busy) || run.status === 'stopping'} onClick={() => act(run, 'stop', { type: 'automation_run_action', id: run.id, action: 'stop' }, 'automation_run_updated')}>{working && busy.startsWith('stop') ? 'Stopping...' : 'Stop run'}</button>}
                   {ended && run.launched && run.source === 'job' && !rv?.result && <button type="button" className="btn outline sm" aria-expanded={Boolean(rv)} onClick={() => review(run)}>{rv ? 'Hide changes' : 'Review changes'}</button>}
                 </div>
+                {run.session_id && <ResumeOnReset key={run.session_id} source={source} sessionId={run.session_id} offer={run.limit_hit && !ended} />}
                 {rv && (
                   <div className="auto-review">
                     {rv.loading && <p className="faint small">Loading the changes...</p>}

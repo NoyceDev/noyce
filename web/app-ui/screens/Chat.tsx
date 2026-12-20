@@ -1,3 +1,4 @@
+import { ResumeOnReset } from '../ui/ResumeOnReset';
 import { planWorkspaceShells, workspaceShellFailure } from './workspace-shell';
 import { MetaState } from '../ui/MetaState';
 import { Lightbox, type LightboxImage } from '../ui/Lightbox';
@@ -995,12 +996,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={conversationKey(chat)} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
           <SpendLimitNotice source={source} chatId={chat.id} />
           <HabitNotice source={source} chatId={chat.id} />
-          {agentLimits?.headline?.leftPct === 0 && !watchOnly && (
-            <div className="notice" role="status">
-              <span className="grow">{agentLimits.name} limit reached.{chat.agent === 'antigravity' && ' Noyce cannot resume Antigravity chats on its own: send a message after the limit resets.'}</span>
-              {chat.agent !== 'antigravity' && <button type="button" className="btn" disabled={busy.busy('resume')} onClick={() => void act(() => source.command({ type: 'resume_on_reset', session_id: chat.id, enabled: true }, 'resume_on_reset_ack').then(() => setToast('When the limit resets, Noyce asks the agent to continue.')), 'resume')}>{busy.busy('resume') ? 'Saving...' : 'Resume when it resets'}</button>}
-            </div>
-          )}
+          {!watchOnly && <ResumeOnReset key={conversationKey(chat)} source={source} sessionId={chat.id} offer={agentLimits?.headline?.leftPct === 0} />}
         </div>
       </div>
 
