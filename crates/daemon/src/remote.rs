@@ -3423,23 +3423,51 @@ fn legacy_tool_session(id: &str) -> bool {
 /// Nests each subagent row under its parent as `subagents`, `subagent_count` and
 /// `subagents_ongoing`. A subagent is ongoing while its displayed state is a running one.
 /// Each child gets a Rust-derived `name`, and a parent that is not itself busy reports
-/// `state: "thinking"` with a `state_label` such as `Working · 5 subagents running`, unless
-/// its own turn ended (`turn_ended`): then it stays idle, labelled `Idle · 5 subagents running`.
+/// `state: "thinking"` with a `state_label` such as `Working Â· 5 subagents running`, unless
+/// its own turn ended (`turn_ended`): then it stays idle, labelled `Idle Â· 5 subagents running`.
 pub(crate) fn nest_subagents(rows: &mut [Value]) {
+    let ended_parents: std::collections::HashSet<String> = rows
+        .iter()
+        .filter(|row| {
+            row["state"].as_str() == Some("ended")
+                || row["live"]["state"].as_str() == Some("stopped")
+        })
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect();
     let mut children: std::collections::HashMap<String, Vec<Value>> =
         std::collections::HashMap::new();
     for row in rows.iter() {
         let Some(parent) = row["parent_session_id"].as_str() else {
             continue;
         };
-        let ongoing = matches!(
+        let state_running = matches!(
             row["state"].as_str(),
             Some("thinking" | "tool" | "awaiting_approval")
         );
+        // A child whose live status explicitly reports idle or stopped (for example after a
+        // kill or host exit) is not ongoing even if its raw state still reflects the last step.
+        let live_not_running = matches!(row["live"]["state"].as_str(), Some("idle" | "stopped"));
+        // An unhosted child under an ended or stopped parent cannot still be executing.
+        let parent_ended = ended_parents.contains(parent) && row["hosted"] != true;
+        let ongoing = state_running && !live_not_running && !parent_ended;
+        let child_state = if (parent_ended || live_not_running) && state_running {
+            json!("idle")
+        } else {
+            row["state"].clone()
+        };
+        let child_live = if parent_ended && state_running {
+            json!(noyce_core::presence::LiveStatus {
+                state: noyce_core::presence::LiveState::Stopped,
+                basis: noyce_core::TrustLevel::Estimated,
+                step: String::new(),
+            })
+        } else {
+            row["live"].clone()
+        };
         children.entry(parent.to_owned()).or_default().push(json!({
-            "id": row["id"], "title": row["title"], "model": row["model"], "state": row["state"],
+            "id": row["id"], "title": row["title"], "model": row["model"], "state": child_state,
             "ongoing": ongoing, "started_at": row["started_at"], "last_event_at": row["last_event_at"],
-            "parent_session_id": parent, "agent": row["agent"], "live": row["live"],
+            "parent_session_id": parent, "agent": row["agent"], "live": child_live,
         }));
     }
     for row in rows.iter_mut() {
@@ -3472,10 +3500,16 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
             .count();
         row["subagent_count"] = json!(nested.len());
         row["subagents_ongoing"] = json!(running);
-        if running > 0 && row["turn_ended"] == true && row["state"] != "awaiting_approval" {
+        let parent_stopped = row["state"].as_str() == Some("ended")
+            || row["live"]["state"].as_str() == Some("stopped");
+        if running > 0
+            && !parent_stopped
+            && row["turn_ended"] == true
+            && row["state"] != "awaiting_approval"
+        {
             // The agent ended its turn and waits at its prompt while background subagents run.
             row["state_label"] = json!(noyce_core::subagent::idle_label(running));
-        } else if running > 0 && row["state"] != "awaiting_approval" {
+        } else if running > 0 && !parent_stopped && row["state"] != "awaiting_approval" {
             row["state"] = json!("thinking");
             row["state_label"] = json!(noyce_core::subagent::working_label(running));
             // Inferred from subagent activity: the parent's own log is quiet.
@@ -4152,7 +4186,7 @@ fn conversation_sessions_inner(
                 })
                 .unwrap_or_else(|| "Saved conversation".into());
             row["title"] = json!(format!(
-                "{label} · {}",
+                "{label} Â· {}",
                 row["last_event_at"]
                     .as_str()
                     .unwrap_or("")
@@ -6496,7 +6530,7 @@ mod tests {
         ];
         nest_subagents(&mut rows);
         assert_eq!(rows[0]["state"], "thinking");
-        assert_eq!(rows[0]["state_label"], "Working · 2 subagents running");
+        assert_eq!(rows[0]["state_label"], "Working Â· 2 subagents running");
         assert_eq!(rows[0]["subagents"][0]["parent_session_id"], "p");
         assert_eq!(rows[0]["subagents"][0]["project_name"], "Workspace");
         let names: Vec<_> = rows[0]["subagents"]
@@ -6554,7 +6588,7 @@ mod tests {
             assert_eq!(rows[0]["state"], "idle", "{agent}");
             assert_eq!(rows[0]["live"]["state"], "idle", "{agent}");
             assert_eq!(
-                rows[0]["state_label"], "Idle · 2 subagents running",
+                rows[0]["state_label"], "Idle Â· 2 subagents running",
                 "{agent}"
             );
             assert_eq!(rows[0]["subagents_ongoing"], 2, "{agent}");
@@ -6582,6 +6616,63 @@ mod tests {
             .map(|row| row["id"].as_str().expect("id"))
             .collect();
         assert_eq!(ids, ["p"]);
+    }
+
+    #[test]
+    fn stopped_or_idle_live_subagents_and_ended_parents_do_not_count_as_ongoing() {
+        for agent in ["claude-code", "codex", "antigravity", "opencode"] {
+            // 1. Parent with ended turn and only dead/stopped subagents shows 0 ongoing.
+            let mut rows = vec![
+                json!({"id":"p","agent":agent,"state":"idle","turn_ended":true,"live":{"state":"idle","basis":"exact","step":""},"parent_session_id":null,"last_event_at":"2026-11-13T05:00:00Z"}),
+                json!({"id":"k1","agent":agent,"state":"tool","live":{"state":"stopped","basis":"exact","step":""},"parent_session_id":"p","last_event_at":"2026-11-13T05:05:00Z"}),
+                json!({"id":"k2","agent":agent,"state":"thinking","live":{"state":"idle","basis":"estimated","step":""},"parent_session_id":"p","last_event_at":"2026-11-13T05:04:00Z"}),
+                json!({"id":"k3","agent":agent,"state":"awaiting_approval","live":{"state":"stopped","basis":"exact","step":""},"parent_session_id":"p","last_event_at":"2026-11-13T05:03:00Z"}),
+            ];
+            nest_subagents(&mut rows);
+            assert_eq!(rows[0]["subagent_count"], 3, "{agent}");
+            assert_eq!(rows[0]["subagents_ongoing"], 0, "{agent}");
+            assert_eq!(rows[0]["state"], "idle", "{agent}");
+            assert!(rows[0]["state_label"].is_null(), "{agent}");
+            let page = conversation_page(rows, &json!({"status":"ongoing"}));
+            assert_eq!(
+                page["sessions"].as_array().expect("sessions").len(),
+                0,
+                "{agent}: ended parent with dead subagents leaves ongoing filter"
+            );
+
+            // 2. Explicitly ended parent stops dangling unhosted children, keeps hosted ones.
+            let mut ended = vec![
+                json!({"id":"ep","agent":agent,"state":"ended","live":{"state":"stopped","basis":"exact","step":""},"parent_session_id":null,"last_event_at":"2026-11-13T05:00:00Z"}),
+                json!({"id":"d1","agent":agent,"state":"tool","live":{"state":"working","basis":"estimated","step":"Running Bash"},"hosted":false,"parent_session_id":"ep","last_event_at":"2026-11-13T05:05:00Z"}),
+                json!({"id":"h1","agent":agent,"state":"tool","live":{"state":"working","basis":"exact","step":"Running Bash"},"hosted":true,"parent_session_id":"ep","last_event_at":"2026-11-13T05:06:00Z"}),
+            ];
+            nest_subagents(&mut ended);
+            assert_eq!(ended[0]["subagent_count"], 2, "{agent}");
+            assert_eq!(ended[0]["subagents_ongoing"], 1, "{agent}");
+            assert_eq!(ended[0]["state"], "ended", "{agent}");
+            assert!(ended[0]["state_label"].is_null(), "{agent}");
+            let children = ended[0]["subagents"].as_array().expect("nested");
+            let dead = children.iter().find(|c| c["id"] == "d1").expect("d1");
+            assert_eq!(dead["ongoing"], false, "{agent}");
+            assert_eq!(dead["state"], "idle", "{agent}");
+            assert_eq!(dead["live"]["state"], "stopped", "{agent}");
+            let live = children.iter().find(|c| c["id"] == "h1").expect("h1");
+            assert_eq!(live["ongoing"], true, "{agent}");
+        }
+    }
+
+    #[test]
+    fn actively_running_subagent_remains_ongoing_alongside_killed_sibling() {
+        let mut rows = vec![
+            json!({"id":"p","agent":"claude-code","state":"idle","parent_session_id":null,"last_event_at":"2026-11-13T05:00:00Z"}),
+            json!({"id":"alive","agent":"claude-code","state":"tool","live":{"state":"working","basis":"estimated","step":"Running a command"},"parent_session_id":"p","last_event_at":"2026-11-13T05:10:00Z"}),
+            json!({"id":"killed","agent":"claude-code","state":"tool","live":{"state":"stopped","basis":"exact","step":""},"parent_session_id":"p","last_event_at":"2026-11-13T05:08:00Z"}),
+        ];
+        nest_subagents(&mut rows);
+        assert_eq!(rows[0]["subagent_count"], 2);
+        assert_eq!(rows[0]["subagents_ongoing"], 1);
+        assert_eq!(rows[0]["state"], "thinking");
+        assert_eq!(rows[0]["state_label"], "Working Â· 1 subagent running");
     }
 
     #[tokio::test]
