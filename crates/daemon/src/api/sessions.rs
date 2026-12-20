@@ -1527,6 +1527,23 @@ fn list_session_rows(
                 db.chat_presentation(&s.id)
                     .is_ok_and(|(_, archived)| archived)
             );
+            let remote_exposed = db.is_conversation_remote_exposed(&s.id).unwrap_or(false);
+            row["remote_exposed"] = serde_json::json!(remote_exposed);
+            if let Some(subagents) = row
+                .get_mut("subagents")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for sub in subagents {
+                    let sub_exposed = remote_exposed
+                        || sub
+                            .get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|id| {
+                                db.is_conversation_remote_exposed(id).unwrap_or(false)
+                            });
+                    sub["remote_exposed"] = serde_json::json!(sub_exposed);
+                }
+            }
             if let Some(hib) = hibernated.get(&s.id) {
                 row["hibernated"] = serde_json::json!(true);
                 row["freed_memory_bytes"] = serde_json::json!(hib.freed_memory_bytes);
@@ -2678,5 +2695,104 @@ mod tests {
             .expect("req4");
         let res4 = app.oneshot(req4).await.expect("res4");
         assert_eq!(res4.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn list_sessions_returns_remote_exposed_for_shared_unshared_and_subagent() {
+        let now = chrono::Utc::now();
+        let db = Arc::new(Mutex::new(
+            Database::open_in_memory().expect("in-memory database"),
+        ));
+        {
+            let mut guard = db.lock().await;
+            let project = noyce_core::Project::from_origin(None, "/work/remote-proj", None);
+            let session = |id: &str, parent: Option<&str>| noyce_core::Session {
+                id: id.into(),
+                agent: noyce_core::AgentId::ClaudeCode,
+                surface: noyce_core::Surface::Cli,
+                project_id: project.id.clone(),
+                parent_session_id: parent.map(str::to_owned),
+                model: None,
+                title: Some(id.into()),
+                state: noyce_core::SessionState::Idle,
+                pid: None,
+                started_at: now,
+                last_event_at: now,
+            };
+            let sessions = [
+                session("claude-code:shared", None),
+                session("claude-code:unshared", None),
+                session("claude-code:sub-of-shared", Some("claude-code:shared")),
+                session("claude-code:sub-of-unshared", Some("claude-code:unshared")),
+            ];
+            let cp = noyce_store::SourceCheckpoint {
+                file_path: "/fixture/remote-exposed.jsonl".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "fixture".into(),
+                last_ingested_at: now,
+            };
+            guard
+                .commit_batch(
+                    std::slice::from_ref(&project),
+                    &sessions,
+                    &[],
+                    &[],
+                    &[],
+                    &cp,
+                )
+                .expect("seed");
+            guard
+                .set_conversation_remote_exposed("claude-code:shared", true)
+                .expect("mark shared");
+        }
+
+        let app = build_router(AppState {
+            db,
+            bearer_token: "remote-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/sessions?page=1&limit=50")
+            .header("Host", "127.0.0.1")
+            .header("Authorization", "Bearer remote-token")
+            .body(Body::empty())
+            .expect("request");
+        let res = app.oneshot(req).await.expect("response");
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        let rows = json["sessions"].as_array().expect("sessions array");
+
+        for (id, expected, sub_id) in [
+            ("claude-code:shared", true, "claude-code:sub-of-shared"),
+            ("claude-code:unshared", false, "claude-code:sub-of-unshared"),
+        ] {
+            let row = rows
+                .iter()
+                .find(|row| row["id"] == id)
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(row["id"], id, "missing row for {id}");
+            assert_eq!(
+                row["remote_exposed"], expected,
+                "unexpected remote_exposed for {id}"
+            );
+            let subagents = row["subagents"].as_array().cloned().unwrap_or_default();
+            let sub = subagents
+                .iter()
+                .find(|s| s["id"] == sub_id)
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(sub["id"], sub_id, "missing nested subagent {sub_id}");
+            assert_eq!(
+                sub["remote_exposed"], expected,
+                "unexpected remote_exposed for nested subagent {sub_id}"
+            );
+        }
     }
 }
