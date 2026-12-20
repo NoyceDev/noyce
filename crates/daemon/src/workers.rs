@@ -131,6 +131,9 @@ pub(crate) struct Worker {
     pub(crate) pr_number: Option<u64>,
     /// Set when this worker was replaced by a retry.
     pub(crate) retried_as: Option<String>,
+    /// True once this worker has been merged or discarded and collapsed out of the active list.
+    #[serde(default)]
+    pub(crate) archived: bool,
     #[serde(default)]
     digest: u64,
     #[serde(default)]
@@ -211,6 +214,33 @@ pub(crate) fn protects_from_hibernation(db: &Database, session_id: &str) -> bool
                     )
             })
         })
+}
+
+/// Maps every known worker session id (both one-task workers and orchestration plan workers) to
+/// its preferred short display label.
+pub(crate) fn chat_labels(db: &Database) -> std::collections::HashMap<String, String> {
+    let mut labels = crate::orchestration::chat_labels(db);
+    for worker in load_all(db) {
+        let label = first_line(&worker.task, 64);
+        if !worker.session_id.is_empty() && !label.is_empty() {
+            labels.insert(worker.session_id, label);
+        }
+    }
+    labels
+}
+
+/// Looks up a worker label matching the conversation root, session id, or any alias id.
+pub(crate) fn label_for_conversation<'a>(
+    labels: &'a std::collections::HashMap<String, String>,
+    root: &str,
+    id: &str,
+    aliases: &[String],
+) -> Option<&'a str> {
+    labels
+        .get(root)
+        .or_else(|| labels.get(id))
+        .or_else(|| aliases.iter().find_map(|alias| labels.get(alias)))
+        .map(String::as_str)
 }
 
 fn save_all(db: &Database, workers: &[Worker]) {
@@ -440,6 +470,10 @@ pub(crate) trait Host: Send + Sync {
     fn probe<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, Probe>;
     /// Stops the PTY; resolves only once the agent process is gone.
     fn stop<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, ()>;
+    /// Root folder holding managed worktrees created by this host.
+    fn worktrees_root(&self) -> std::path::PathBuf {
+        wt::managed_root()
+    }
 }
 
 /// The real host: the same launch, prompt and stop paths a normal chat uses.
@@ -1132,6 +1166,7 @@ impl Supervisor {
             pr_url: None,
             pr_number: None,
             retried_as: None,
+            archived: false,
             digest: 0,
             seen_busy: false,
         };
@@ -1140,6 +1175,14 @@ impl Supervisor {
             return Err(StartError::Failed(format!(
                 "The task file could not be written into the worker's worktree ({error}). The worker was stopped. Check free disk space and folder permissions, then start it again."
             )));
+        }
+        let label = first_line(&task, 64);
+        if !label.is_empty() {
+            let _ = self
+                .db
+                .lock()
+                .await
+                .rename_chat(&launched.session_id, &label);
         }
         self.insert(worker.clone()).await;
         let me = self.clone();
@@ -1491,6 +1534,59 @@ impl Supervisor {
             .ok_or_else(|| "That worker no longer exists.".to_owned())
     }
 
+    /// Stops (if active), safely removes the worktree, prunes empty/merged branches, and archives
+    /// the worker chat row while preserving conversation history.
+    pub(crate) async fn discard(&self, id: &str, force: bool) -> Result<Value, String> {
+        let worker = self
+            .get(id)
+            .await
+            .ok_or_else(|| "That worker no longer exists. Reload the Workers list.".to_owned())?;
+        if worker.state.active() {
+            self.host.stop(&worker.session_id).await?;
+        }
+        let cleanup =
+            wt::cleanup_worker_worktree(&self.host.worktrees_root(), &worker.worktree, force)
+                .await
+                .map_err(|e| e.to_string())?;
+        if (cleanup.kept_dirty || cleanup.kept_unmerged) && !force {
+            return Ok(json!({
+                "type": "workers_discard",
+                "ok": false,
+                "needs_confirm": true,
+                "worker": worker_json(&worker),
+                "cleanup": cleanup,
+                "message": cleanup.warning.clone().unwrap_or_else(|| {
+                    "This worktree has uncommitted changes. Confirm discard to remove them.".to_owned()
+                }),
+            }));
+        }
+        if let Err(error) = self.db.lock().await.archive_chat(&worker.session_id, true) {
+            tracing::debug!(
+                worker = id,
+                session = %worker.session_id,
+                %error,
+                "could not archive discarded worker chat"
+            );
+        }
+        let updated = self
+            .update(id, |w| {
+                if w.state.active() {
+                    w.state = WorkerState::Stopped;
+                    w.finished_at = Some(now_string());
+                }
+                w.archived = true;
+                w.clone()
+            })
+            .await
+            .ok_or_else(|| "That worker no longer exists.".to_owned())?;
+        Ok(json!({
+            "type": "workers_discard",
+            "ok": true,
+            "worker": worker_json(&updated),
+            "cleanup": cleanup,
+        }))
+    }
+
     /// Replaces a failed, stopped or stalled worker with a fresh one on the same task.
     pub(crate) async fn retry(&self, id: &str) -> Result<Worker, StartError> {
         let old = self.get(id).await.ok_or_else(|| {
@@ -1781,29 +1877,39 @@ impl Supervisor {
             .await
         {
             Ok(()) => {
-                {
-                    let _control = crate::CONVERSATION_CONTROL.lock().await;
-                    if let Err(error) =
-                        crate::api::delete_conversation(&self.db, &worker.session_id).await
-                    {
-                        tracing::debug!(
-                            worker = id,
-                            session = %worker.session_id,
-                            %error,
-                            "could not auto-delete merged worker chat"
-                        );
-                    }
+                // Archive the worker chat instead of deleting it so conversation history stays intact (invariant #1).
+                if let Err(error) = self.db.lock().await.archive_chat(&worker.session_id, true) {
+                    tracing::debug!(
+                        worker = id,
+                        session = %worker.session_id,
+                        %error,
+                        "could not archive merged worker chat"
+                    );
                 }
-                self.finish_step(
-                    id,
-                    "merge",
-                    StepState::Passed,
-                    format!(
-                        "Merged pull request #{number} into {}.",
-                        worker.worktree.base_branch
-                    ),
+                let cleanup_note = match wt::cleanup_worker_worktree(
+                    &self.host.worktrees_root(),
+                    &worker.worktree,
+                    false,
                 )
+                .await
+                {
+                    Ok(outcome) => outcome.warning,
+                    Err(error) => Some(error.to_string()),
+                };
+                self.update(id, |w| {
+                    w.archived = true;
+                })
                 .await;
+                let mut detail = format!(
+                    "Merged pull request #{number} into {}.",
+                    worker.worktree.base_branch
+                );
+                if let Some(warning) = cleanup_note {
+                    detail.push(' ');
+                    detail.push_str(&warning);
+                }
+                self.finish_step(id, "merge", StepState::Passed, detail)
+                    .await;
             }
             Err(error) => {
                 self.finish_step(id, "merge", StepState::Failed, error.message)
@@ -2221,6 +2327,16 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
             Err(why) => error(&why),
         },
+        "workers_discard" => {
+            let force = request
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match Supervisor::live(db).discard(text("id"), force).await {
+                Ok(reply) => reply,
+                Err(why) => error(&why),
+            }
+        }
         "workers_step" => {
             let supervisor = Supervisor::live(db);
             let result = match text("step") {

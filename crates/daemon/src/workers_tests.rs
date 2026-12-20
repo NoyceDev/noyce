@@ -131,6 +131,10 @@ impl Host for ScriptHost {
     fn stop<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, ()> {
         Box::pin(async move { stop_session_fully(session_id).await })
     }
+
+    fn worktrees_root(&self) -> PathBuf {
+        self.worktrees.clone()
+    }
 }
 
 #[derive(Default)]
@@ -581,17 +585,33 @@ async fn finished_worker_runs_checks_then_pr_then_merges_only_on_click() {
         .await;
     assert_eq!(*rig.forge.merged.lock().expect("merged"), vec![7]);
     assert!(merged.steps[2].detail.contains("#7"));
-    // Merging a worker auto-deletes/hides its worker chat so it doesn't clutter the sidebar.
-    let hidden = rig
-        .supervisor
-        .db
-        .lock()
-        .await
-        .hidden_conversations()
-        .expect("hidden");
+    // Merging archives the worker chat (preserving history per invariant #1), collapses the
+    // worker, preserves its PR link, and removes its git worktree checkout.
+    assert!(merged.archived, "merged worker must be marked archived");
+    assert_eq!(merged.pr_number, Some(7));
+    assert!(merged.pr_url.is_some());
     assert!(
-        hidden.contains(&worker.session_id),
-        "merged worker chat {} must be hidden",
+        !PathBuf::from(&worker.worktree.path).exists(),
+        "merged worker worktree must be removed"
+    );
+    let (archived, hidden) = {
+        let guard = rig.supervisor.db.lock().await;
+        (
+            guard
+                .chat_presentation(&worker.session_id)
+                .expect("presentation")
+                .1,
+            guard.hidden_conversations().expect("hidden"),
+        )
+    };
+    assert!(
+        archived,
+        "merged worker chat {} must be archived",
+        worker.session_id
+    );
+    assert!(
+        !hidden.contains(&worker.session_id),
+        "merged worker chat {} must not be deleted/hidden",
         worker.session_id
     );
     rig.cleanup(&worker).await;

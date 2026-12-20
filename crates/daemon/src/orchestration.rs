@@ -140,6 +140,184 @@ pub(crate) struct OrchestrationPlan {
     /// on its SSH target.
     #[serde(default)]
     pub lead_id: Option<String>,
+    /// True once a finished or cancelled plan has been cleaned up and archived out of the active list.
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// Maps each orchestration worker's session id to its own short label.
+pub(crate) fn chat_labels(db: &Database) -> HashMap<String, String> {
+    let mut labels = HashMap::new();
+    let Ok(plans) = load_plans(db) else {
+        return labels;
+    };
+    for plan in plans {
+        for worker in plan.workers {
+            let label = worker.label.trim();
+            let chosen = if label.is_empty() {
+                worker.id.as_str()
+            } else {
+                label
+            };
+            if let Some(sid) = worker.session_id.filter(|s| !s.is_empty()) {
+                labels.insert(sid, chosen.to_owned());
+            }
+        }
+    }
+    labels
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct CleanupItem {
+    pub worker_id: String,
+    pub label: String,
+    pub branch: String,
+    pub dirty: bool,
+    pub unmerged_commits: u64,
+    pub worktree_exists: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct CleanupSummary {
+    pub worktrees_removed: usize,
+    pub branches_deleted: usize,
+    pub chats_archived: usize,
+    pub kept_dirty: usize,
+    pub kept_unmerged: usize,
+    pub needs_confirm: bool,
+    pub items: Vec<CleanupItem>,
+    pub warnings: Vec<String>,
+}
+
+async fn inspect_plan_cleanup(root: &Path, plan: &OrchestrationPlan) -> CleanupSummary {
+    let mut summary = CleanupSummary::default();
+    for worker in &plan.workers {
+        let record = worker
+            .session_id
+            .as_deref()
+            .and_then(|sid| crate::worktree_session::load_record(root, sid));
+        if let Some(record) = record {
+            let status = crate::worktree_session::inspect(&record).await;
+            let base_ref = if !record.base_branch.is_empty() {
+                record.base_branch.as_str()
+            } else {
+                record.base_commit.as_str()
+            };
+            let unmerged_commits = crate::worktree_session::branch_unmerged_commits(
+                Path::new(&record.repo),
+                &record.branch,
+                base_ref,
+            )
+            .await
+            .unwrap_or(status.ahead);
+            if status.dirty {
+                summary.kept_dirty += 1;
+            }
+            if unmerged_commits > 0 {
+                summary.kept_unmerged += 1;
+            }
+            if status.dirty || unmerged_commits > 0 {
+                summary.items.push(CleanupItem {
+                    worker_id: worker.id.clone(),
+                    label: worker.label.clone(),
+                    branch: record.branch,
+                    dirty: status.dirty,
+                    unmerged_commits,
+                    worktree_exists: status.exists,
+                });
+            }
+        } else if let Some(branch) = worker
+            .worktree_branch
+            .as_deref()
+            .filter(|b| b.starts_with("orch/"))
+        {
+            let repo = Path::new(&plan.repo_path);
+            let unmerged_commits =
+                crate::worktree_session::branch_unmerged_commits(repo, branch, "HEAD")
+                    .await
+                    .unwrap_or(0);
+            if unmerged_commits > 0 {
+                summary.kept_unmerged += 1;
+                summary.items.push(CleanupItem {
+                    worker_id: worker.id.clone(),
+                    label: worker.label.clone(),
+                    branch: branch.to_owned(),
+                    dirty: false,
+                    unmerged_commits,
+                    worktree_exists: false,
+                });
+            }
+        }
+    }
+    summary.needs_confirm = summary.kept_dirty > 0 || summary.kept_unmerged > 0;
+    summary
+}
+
+async fn cleanup_plan_worktrees(
+    db: &Arc<Mutex<Database>>,
+    root: &Path,
+    plan: &OrchestrationPlan,
+    force: bool,
+) -> CleanupSummary {
+    let mut summary = CleanupSummary::default();
+    let repo = Path::new(&plan.repo_path);
+    for worker in &plan.workers {
+        let mut record = None;
+        if let Some(sid) = worker.session_id.as_deref() {
+            // Archive worker chat row without deleting history (invariant #1).
+            if db.lock().await.archive_chat(sid, true).is_ok() {
+                summary.chats_archived += 1;
+            }
+            record = crate::worktree_session::load_record(root, sid);
+        }
+        let outcome = if let Some(record) = record {
+            match crate::worktree_session::cleanup_worker_worktree(root, &record, force).await {
+                Ok(out) => Some((record.branch, out)),
+                Err(err) => {
+                    summary.warnings.push(err.to_string());
+                    None
+                }
+            }
+        } else if let Some(branch) = worker
+            .worktree_branch
+            .as_deref()
+            .filter(|b| b.starts_with("orch/"))
+        {
+            let out = crate::worktree_session::prune_orch_branch(repo, branch, force).await;
+            Some((branch.to_owned(), out))
+        } else {
+            None
+        };
+        if let Some((branch, out)) = outcome {
+            if out.worktree_removed {
+                summary.worktrees_removed += 1;
+            }
+            if out.branch_deleted {
+                summary.branches_deleted += 1;
+            }
+            if out.kept_dirty {
+                summary.kept_dirty += 1;
+            }
+            if out.kept_unmerged {
+                summary.kept_unmerged += 1;
+            }
+            if out.kept_dirty || out.kept_unmerged {
+                summary.items.push(CleanupItem {
+                    worker_id: worker.id.clone(),
+                    label: worker.label.clone(),
+                    branch,
+                    dirty: out.kept_dirty,
+                    unmerged_commits: out.unmerged_commits,
+                    worktree_exists: out.kept_dirty,
+                });
+            }
+            if let Some(warning) = out.warning {
+                summary.warnings.push(warning);
+            }
+        }
+    }
+    summary.needs_confirm = summary.kept_dirty > 0 || summary.kept_unmerged > 0;
+    summary
 }
 
 fn load_plans(db: &Database) -> Result<Vec<OrchestrationPlan>, String> {
@@ -468,8 +646,10 @@ async fn launch_worker(
             "The task file could not be written into the worker's worktree ({error}), so the worker was stopped. Check free disk space and folder permissions, then select Retry."
         ));
     }
-    let title = format!("{} · {}", plan.title, worker.label);
-    let _ = db.lock().await.rename_chat(&launched.session_id, &title);
+    let _ = db
+        .lock()
+        .await
+        .rename_chat(&launched.session_id, &worker.label);
     Ok(Started {
         session_id: launched.session_id,
         cwd: launched.worktree.cwd,
@@ -1165,6 +1345,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 spent_usd: 0.0,
                 state: PlanState::Draft,
                 workers,
+                archived: false,
             };
             let guard = db.lock().await;
             let mut plans = match load_plans(&guard) {
@@ -1223,6 +1404,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     w.status = WorkerStatus::Cancelled;
                 }
             }
+            let cleanup =
+                cleanup_plan_worktrees(db, &crate::worktree_session::managed_root(), &plan, false)
+                    .await;
             let guard = db.lock().await;
             if let Ok(mut plans) = load_plans(&guard) {
                 if let Some(slot) = plans.iter_mut().find(|p| p.id == plan.id) {
@@ -1230,7 +1414,49 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 }
                 let _ = save_plans(&guard, &plans);
             }
-            json!({"type":"orchestration_ack","plan":plan})
+            json!({"type":"orchestration_ack","plan":plan,"cleanup":cleanup})
+        }
+        Some("orchestration_cleanup") => {
+            let Some(plan_id) = request.get("plan_id").and_then(Value::as_str) else {
+                return json!({"type":"error","message":"Missing plan_id"});
+            };
+            let preview = request.get("preview").and_then(Value::as_bool) == Some(true);
+            let force = request.get("force").and_then(Value::as_bool) == Some(true);
+            let _plans = PLANS_LOCK.lock().await;
+            let mut plan = {
+                let guard = db.lock().await;
+                let plans = match load_plans(&guard) {
+                    Ok(p) => p,
+                    Err(msg) => return json!({"type":"error","message":msg}),
+                };
+                let Some(plan) = plans.into_iter().find(|p| p.id == plan_id) else {
+                    return json!({"type":"error","message":"Orchestration plan not found"});
+                };
+                plan
+            };
+            if !matches!(
+                plan.state,
+                PlanState::Completed | PlanState::PartialFailed | PlanState::Cancelled
+            ) {
+                return json!({"type":"error","message":"Only finished or cancelled plans can be cleaned up."});
+            }
+            let root = crate::worktree_session::managed_root();
+            if preview {
+                let cleanup = inspect_plan_cleanup(&root, &plan).await;
+                return json!({"type":"orchestration_ack","plan":plan,"cleanup":cleanup,"needs_confirm":cleanup.needs_confirm});
+            }
+            let cleanup = cleanup_plan_worktrees(db, &root, &plan, force).await;
+            plan.archived = true;
+            let guard = db.lock().await;
+            if let Ok(mut plans) = load_plans(&guard) {
+                if let Some(slot) = plans.iter_mut().find(|p| p.id == plan.id) {
+                    *slot = plan.clone();
+                }
+                if let Err(msg) = save_plans(&guard, &plans) {
+                    return json!({"type":"error","message":msg});
+                }
+            }
+            json!({"type":"orchestration_ack","plan":plan,"cleanup":cleanup,"needs_confirm":cleanup.needs_confirm})
         }
         Some("orchestration_worker_update") => {
             let Some(plan_id) = request.get("plan_id").and_then(Value::as_str) else {
@@ -1933,5 +2159,247 @@ mod tests {
         let plan = plan_of(&db, &plan_id).await;
         assert_eq!(worker(&plan, "b").status, WorkerStatus::Completed);
         assert_eq!(plan.state, PlanState::Completed);
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn branch_exists(repo: &Path, branch: &str) -> bool {
+        std::process::Command::new("git")
+            .current_dir(repo)
+            .args([
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn temp_git_repo() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        let root = dir.path().join("worktrees");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        std::fs::create_dir_all(&root).expect("wt root");
+        git_ok(&repo, &["init", "-b", "main"]);
+        git_ok(&repo, &["config", "user.email", "test@example.com"]);
+        git_ok(&repo, &["config", "user.name", "Test User"]);
+        std::fs::write(repo.join("README.md"), "hello\n").expect("write");
+        git_ok(&repo, &["add", "README.md"]);
+        git_ok(&repo, &["commit", "-q", "-m", "init"]);
+        (dir, repo, root)
+    }
+
+    #[tokio::test]
+    async fn cleanup_safety_preserves_unmerged_commits_and_archives_chats() {
+        let db = test_db();
+        let (_dir, repo, root) = temp_git_repo();
+
+        // 1. Clean worktree on empty orch/* branch -> removed and branch pruned.
+        let empty_wt =
+            crate::worktree_session::create(&root, &repo, "s-empty", Some("orch/plan-clean-w1"))
+                .await
+                .expect("create empty wt");
+        // 2. Dirty worktree -> kept when force=false.
+        let dirty_wt =
+            crate::worktree_session::create(&root, &repo, "s-dirty", Some("orch/plan-dirty-w2"))
+                .await
+                .expect("create dirty wt");
+        std::fs::write(Path::new(&dirty_wt.path).join("wip.txt"), "uncommitted\n").expect("write");
+        // 3. Clean worktree with an unmerged commit -> checkout removed, branch kept when force=false.
+        let ahead_wt =
+            crate::worktree_session::create(&root, &repo, "s-ahead", Some("orch/plan-ahead-w3"))
+                .await
+                .expect("create ahead wt");
+        std::fs::write(Path::new(&ahead_wt.path).join("feat.txt"), "done\n").expect("write");
+        git_ok(Path::new(&ahead_wt.path), &["add", "feat.txt"]);
+        git_ok(
+            Path::new(&ahead_wt.path),
+            &["commit", "-q", "-m", "unmerged work"],
+        );
+
+        // 4. Non-orch branch is never deleted by prune_orch_branch even if empty.
+        git_ok(&repo, &["branch", "user/keep-me"]);
+        let non_orch =
+            crate::worktree_session::prune_orch_branch(&repo, "user/keep-me", true).await;
+        assert!(!non_orch.branch_deleted);
+        assert!(branch_exists(&repo, "user/keep-me"));
+
+        let plan = OrchestrationPlan {
+            id: "plan-clean".into(),
+            title: "Very long plan title that should not appear as worker label".into(),
+            repo_path: repo.to_string_lossy().into_owned(),
+            max_concurrency: 2,
+            budget_usd: None,
+            spent_usd: 0.0,
+            state: PlanState::Cancelled,
+            lead_id: Some("lead-1".into()),
+            archived: false,
+            workers: vec![
+                WorkerNode {
+                    id: "w1".into(),
+                    label: "Fix #766 remote_exposed".into(),
+                    agent: "codex".into(),
+                    prompt: "Fix it".into(),
+                    model: None,
+                    effort: None,
+                    depends_on: vec![],
+                    worktree_branch: Some(empty_wt.branch.clone()),
+                    session_id: Some("s-empty".into()),
+                    status: WorkerStatus::Cancelled,
+                    dispatched: true,
+                    output_summary: None,
+                    provenance: None,
+                    error: None,
+                    cwd: Some(empty_wt.cwd.clone()),
+                    watch: WatchState::default(),
+                    delivery: None,
+                    attempt: 0,
+                },
+                WorkerNode {
+                    id: "w2".into(),
+                    label: "Keep dirty".into(),
+                    agent: "codex".into(),
+                    prompt: "WIP".into(),
+                    model: None,
+                    effort: None,
+                    depends_on: vec![],
+                    worktree_branch: Some(dirty_wt.branch.clone()),
+                    session_id: Some("s-dirty".into()),
+                    status: WorkerStatus::Cancelled,
+                    dispatched: true,
+                    output_summary: None,
+                    provenance: None,
+                    error: None,
+                    cwd: Some(dirty_wt.cwd.clone()),
+                    watch: WatchState::default(),
+                    delivery: None,
+                    attempt: 0,
+                },
+                WorkerNode {
+                    id: "w3".into(),
+                    label: "Unmerged commits".into(),
+                    agent: "codex".into(),
+                    prompt: "Commit".into(),
+                    model: None,
+                    effort: None,
+                    depends_on: vec![],
+                    worktree_branch: Some(ahead_wt.branch.clone()),
+                    session_id: Some("s-ahead".into()),
+                    status: WorkerStatus::Completed,
+                    dispatched: true,
+                    output_summary: None,
+                    provenance: None,
+                    error: None,
+                    cwd: Some(ahead_wt.cwd.clone()),
+                    watch: WatchState::default(),
+                    delivery: None,
+                    attempt: 0,
+                },
+            ],
+        };
+        {
+            let guard = db.lock().await;
+            save_plans(&guard, &[plan.clone()]).expect("save");
+            let labels = crate::workers::chat_labels(&guard);
+            assert_eq!(
+                labels.get("s-empty").map(String::as_str),
+                Some("Fix #766 remote_exposed")
+            );
+        }
+
+        // Safe cleanup (force=false).
+        let preview = inspect_plan_cleanup(&root, &plan).await;
+        assert!(preview.needs_confirm);
+        assert_eq!(preview.kept_dirty, 1);
+        assert_eq!(preview.kept_unmerged, 1);
+
+        let summary = cleanup_plan_worktrees(&db, &root, &plan, false).await;
+        assert_eq!(
+            summary.worktrees_removed, 1,
+            "only the merged checkout is removed without confirmation"
+        );
+        assert_eq!(summary.branches_deleted, 1, "only empty orch branch pruned");
+        assert_eq!(summary.chats_archived, 3);
+        assert_eq!(summary.kept_dirty, 1);
+        assert_eq!(summary.kept_unmerged, 1);
+        assert!(!Path::new(&empty_wt.path).exists());
+        assert!(!branch_exists(&repo, "orch/plan-clean-w1"));
+        assert!(Path::new(&dirty_wt.path).exists(), "dirty worktree kept");
+        assert!(branch_exists(&repo, "orch/plan-dirty-w2"));
+        assert!(Path::new(&ahead_wt.path).exists());
+        assert!(
+            branch_exists(&repo, "orch/plan-ahead-w3"),
+            "unmerged branch kept"
+        );
+
+        // History preserved: chats are archived, never hidden/deleted.
+        {
+            let guard = db.lock().await;
+            let hidden = guard.hidden_conversations().expect("hidden");
+            for sid in ["s-empty", "s-dirty", "s-ahead"] {
+                assert!(
+                    guard.chat_presentation(sid).expect("pres").1,
+                    "{sid} must be archived"
+                );
+                assert!(!hidden.contains(sid), "{sid} must not be deleted/hidden");
+            }
+        }
+
+        // Explicit force cleanup removes remaining dirty worktree and unmerged orch branch.
+        let forced = cleanup_plan_worktrees(&db, &root, &plan, true).await;
+        assert_eq!(forced.kept_dirty, 0);
+        assert_eq!(forced.kept_unmerged, 0);
+        assert!(!Path::new(&dirty_wt.path).exists());
+        assert!(!branch_exists(&repo, "orch/plan-dirty-w2"));
+        assert!(!branch_exists(&repo, "orch/plan-ahead-w3"));
+    }
+
+    #[tokio::test]
+    async fn orchestration_cleanup_rejects_active_plans_and_archives_finished() {
+        let db = test_db();
+        let created = remote_command(
+            &db,
+            &json!({
+                "type": "orchestration_create",
+                "title": "Finish me",
+                "repo_path": "/tmp/nonexistent-repo",
+                "workers": [{"id": "w1", "label": "W1", "agent": "codex", "prompt": "Work"}]
+            }),
+        )
+        .await;
+        let plan_id = created["plan"]["id"].as_str().unwrap().to_owned();
+
+        let refused = remote_command(
+            &db,
+            &json!({"type": "orchestration_cleanup", "plan_id": plan_id}),
+        )
+        .await;
+        assert_eq!(refused["type"], "error");
+
+        let _ = remote_command(
+            &db,
+            &json!({"type": "orchestration_cancel", "plan_id": plan_id}),
+        )
+        .await;
+        let cleaned = remote_command(
+            &db,
+            &json!({"type": "orchestration_cleanup", "plan_id": plan_id}),
+        )
+        .await;
+        assert_eq!(cleaned["type"], "orchestration_ack");
+        assert_eq!(cleaned["plan"]["archived"], true);
     }
 }

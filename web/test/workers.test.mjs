@@ -4,8 +4,8 @@ import { register } from 'node:module';
 register('./ts-resolve-hook.mjs', import.meta.url);
 
 const {
-  actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, parseBounded, planProgress, planWorkerStart, planWorkerState,
-  plansForChat, stateBadge, stepBadge, workersRowStatus,
+  actionsFor, agentOptionLabel, canCleanUpPlan, elapsedLabel, finishNote, isActive, isWorkerChat, limitLabel, parseBounded, planProgress, planWorkerStart, planWorkerState,
+  plansForChat, shouldShowInSidebar, stateBadge, stepBadge, workerChatTitle, workersRowStatus,
 } = await import('../app-ui/ui/workers.ts');
 
 const step = (name, state) => ({ name, state, detail: '' });
@@ -124,4 +124,47 @@ test('WorkersPane includes a model picker alongside the agent picker', async () 
   assert.match(pane, /type: 'orchestration_create',[\s\S]*pickedModel/);
   assert.match(pane, /setAgent\(alt\.agent\);\s*setModel\(''\);\s*startSingle\(alt\.agent,\s*''\)/);
   assert.match(pane, /Install Claude Code, Codex or Antigravity on your computer/);
+});
+
+test('sidebar hides worker chats by default and shows them when the toggle is on', () => {
+  const normal = { id: 'c1', archived: false };
+  const wkr = { id: 'w1', archived: false, isWorker: true };
+  const archivedWorker = { id: 'w2', archived: true, isWorker: true };
+  assert.equal(isWorkerChat(normal), false);
+  assert.equal(isWorkerChat(wkr), true);
+  assert.equal(shouldShowInSidebar(normal, { archivedChats: false, showWorkers: false }), true);
+  assert.equal(shouldShowInSidebar(wkr, { archivedChats: false, showWorkers: false }), false);
+  assert.equal(shouldShowInSidebar(wkr, { archivedChats: false, showWorkers: true }), true);
+  assert.equal(shouldShowInSidebar(archivedWorker, { archivedChats: true, showWorkers: false }), false);
+  assert.equal(shouldShowInSidebar(archivedWorker, { archivedChats: true, showWorkers: true }), true);
+});
+
+test('worker chat title prefers worker label over truncated plan title', () => {
+  assert.equal(workerChatTitle({ title: 'Issue #... truncated', workerLabel: 'Fix #766 remote_exposed' }), 'Fix #766 remote_exposed');
+  assert.equal(workerChatTitle({ title: 'Normal chat' }), 'Normal chat');
+  assert.equal(workerChatTitle({ title: 'Fallback', workerLabel: '   ' }), 'Fallback');
+});
+
+test('only unarchived finished or cancelled plans offer Clean up', () => {
+  assert.equal(canCleanUpPlan({ state: 'draft' }), false);
+  assert.equal(canCleanUpPlan({ state: 'running' }), false);
+  assert.equal(canCleanUpPlan({ state: 'paused_quota' }), false);
+  assert.equal(canCleanUpPlan({ state: 'completed' }), true);
+  assert.equal(canCleanUpPlan({ state: 'partial_failed' }), true);
+  assert.equal(canCleanUpPlan({ state: 'cancelled' }), true);
+  assert.equal(canCleanUpPlan({ state: 'completed', archived: true }), false);
+  assert.equal(workersRowStatus([worker({ state: 'finished', archived: true })], [plan([node('w1', 'completed')], { archived: true })]), 'None yet');
+});
+
+test('Sidebar includes Show worker chats toggle defaulting off and WorkersPane includes Clean up', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const sidebar = fs.readFileSync(path.resolve(import.meta.dirname, '../app-ui/shell/Sidebar.tsx'), 'utf8');
+  assert.match(sidebar, /usePref\('show-worker-chats',\s*false\)/);
+  assert.match(sidebar, /Show worker chats/);
+  assert.match(sidebar, /shouldShowInSidebar\(c,\s*\{\s*archivedChats,\s*showWorkers\s*\}\)/);
+  const pane = fs.readFileSync(path.resolve(import.meta.dirname, '../app-ui/shell/WorkersPane.tsx'), 'utf8');
+  assert.match(pane, /orchestration_cleanup/);
+  assert.match(pane, /Clean up/);
+  assert.match(pane, /Also discard uncommitted changes and delete unmerged branches/);
 });

@@ -103,6 +103,10 @@ export interface Chat {
   parentSessionId?: string;
   parent?: { id: string; title: string };
   subagentDescription?: string;
+  /** True when this chat belongs to a one-task worker or orchestration plan worker. */
+  isWorker?: boolean;
+  /** Short worker label preferred over a truncated plan title or prompt. */
+  workerLabel?: string;
   costUsd?: number;
   costBasis?: Trust;
   profileId?: string;

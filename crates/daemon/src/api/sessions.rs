@@ -917,6 +917,7 @@ fn hosted_session_rows_readonly(
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<serde_json::Value, StatusCode> {
     let bindings = crate::remote::session_bindings(sessions, hosted);
+    let worker_labels = crate::workers::chat_labels(db);
     let records: Vec<serde_json::Value> = hosted
         .iter()
         .filter(|record| {
@@ -948,7 +949,16 @@ fn hosted_session_rows_readonly(
                 .shown_model(&root, native.map(|session| session.id.as_str()))
                 .ok()
                 .flatten();
-            let title = crate::conversation_title(db, &root)
+            let alias_ids = db.conversation_member_ids(&root).unwrap_or_default();
+            let worker_label = crate::workers::label_for_conversation(
+                &worker_labels,
+                &root,
+                &r.session_id,
+                &alias_ids,
+            );
+            let title = worker_label
+                .map(str::to_owned)
+                .or_else(|| crate::conversation_title(db, &root))
                 .or_else(|| {
                     native.and_then(|session| {
                         noyce_core::chat_title::clean_title(session.title.as_deref())
@@ -963,9 +973,11 @@ fn hosted_session_rows_readonly(
             json!({
                 "session_id": root,
                 "conversation_id": root,
-                "alias_ids": db.conversation_member_ids(&root).unwrap_or_default(),
+                "alias_ids": alias_ids,
                 "agent": r.agent,
                 "title": title,
+                "is_worker": worker_label.is_some(),
+                "worker_label": worker_label,
                 "archived": db.chat_presentation(&root).is_ok_and(|(_, archived)| archived),
                 "repo_path": r.repo_path,
                 "model": shown.as_ref().or(r.model.as_ref()),
@@ -1469,6 +1481,7 @@ fn list_session_rows(
 
     let host = noyce_platform::hostname();
     let hibernated = crate::hibernation::load_hibernated(db);
+    let worker_labels = crate::workers::chat_labels(db);
     for s in &mut sessions {
         s.title = crate::conversation_title(db, &s.id)
             .or_else(|| noyce_core::chat_title::clean_title(s.title.as_deref()));
@@ -1510,8 +1523,8 @@ fn list_session_rows(
                 serde_json::json!(!managed && crate::continue_here::possible(db, &s.id));
             // One id for the chat whichever id the row is listed under (its host before the
             // agent writes a transcript, the agent's own after), so a console keys it once.
-            row["conversation_id"] =
-                serde_json::json!(db.conversation_id(&s.id).unwrap_or_else(|_| s.id.clone()));
+            let root = db.conversation_id(&s.id).unwrap_or_else(|_| s.id.clone());
+            row["conversation_id"] = serde_json::json!(root);
             if let Ok(model) = db.shown_model(&s.id, None) {
                 row["model"] = serde_json::json!(model);
             }
@@ -1519,9 +1532,19 @@ fn list_session_rows(
             row["can_switch_model"] = serde_json::json!(
                 crate::agent_for_model("@default", Some(s.agent.as_str())).is_some()
             );
-            if let Ok(mut aliases) = db.conversation_member_ids(&s.id) {
+            let aliases = if let Ok(mut aliases) = db.conversation_member_ids(&s.id) {
                 aliases.retain(|id| id != &s.id);
                 row["alias_ids"] = serde_json::json!(aliases);
+                aliases
+            } else {
+                Vec::new()
+            };
+            if let Some(label) =
+                crate::workers::label_for_conversation(&worker_labels, &root, &s.id, &aliases)
+            {
+                row["is_worker"] = serde_json::json!(true);
+                row["worker_label"] = serde_json::json!(label);
+                row["title"] = serde_json::json!(label);
             }
             row["archived"] = serde_json::json!(
                 db.chat_presentation(&s.id)

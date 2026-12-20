@@ -6,15 +6,16 @@ import { MetaState } from '../ui/MetaState';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Chat, Model, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
+import { Confirm } from '../ui/Confirm';
 import { Icon } from '../ui/Icon';
 import { Select, SelectOption } from '../ui/Select';
 import { SectionHelp } from '../ui/SectionHelp';
 import { LoadError, SkRows } from '../ui/Skeleton';
 import { useRefreshOnReturn } from '../ui/live';
 import {
-  PLAN_STATE, STEP_TITLES, actionsFor, agentOptionLabel, elapsedLabel, finishNote, isActive, limitLabel, planProgress, planWorkerStart,
+  PLAN_STATE, STEP_TITLES, actionsFor, agentOptionLabel, canCleanUpPlan, elapsedLabel, finishNote, isActive, limitLabel, planProgress, planWorkerStart,
   planWorkerState, plansForChat, stateBadge, stepBadge, workersRowStatus,
-  type AgentChoice, type Plan, type PlanWorker, type Refusal, type Worker, type WorkerAction,
+  type AgentChoice, type CleanupSummary, type Plan, type PlanWorker, type Refusal, type Worker, type WorkerAction,
 } from '../ui/workers';
 import { conversationKey } from '../data/snapshot-chats';
 
@@ -139,6 +140,9 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [cleanupPrompt, setCleanupPrompt] = useState<{ plan: Plan; summary: CleanupSummary } | null>(null);
+  const [forceCleanup, setForceCleanup] = useState(false);
+  const [discardPrompt, setDiscardPrompt] = useState<{ worker: Worker; message: string } | null>(null);
   useEffect(() => { source.models().then(setModels).catch(() => setModels([])); }, [source]);
   const anyActive = (workers ?? []).some((w) => isActive(w.state));
   useEffect(() => {
@@ -152,6 +156,10 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
   const actOnWorker = (worker: Worker, action: WorkerAction) => {
     const key = `${worker.id}:${action.kind}${action.step ?? ''}`;
     setBusy(key);
+    if (action.kind === 'discard') {
+      void discardWorker(worker, false).finally(() => setBusy(''));
+      return;
+    }
     const request: Record<string, unknown> =
       action.kind === 'stop' ? { type: 'workers_stop', id: worker.id }
         : action.kind === 'retry' ? { type: 'workers_retry', id: worker.id }
@@ -163,6 +171,55 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
       })
       .catch((e: Error) => report(false, `${action.label} did not work: ${e.message}`))
       .finally(() => setBusy(''));
+  };
+
+  const discardWorker = (worker: Worker, force: boolean) =>
+    source.command({ type: 'workers_discard', id: worker.id, force }, 'workers_discard', 60000)
+      .then((r) => {
+        if (r.ok === false && r.needs_confirm) {
+          setDiscardPrompt({ worker, message: typeof r.message === 'string' ? r.message : 'This worktree has uncommitted changes.' });
+          return;
+        }
+        report(true, 'Worker discarded and archived. Its chat history is kept.');
+      })
+      .catch((e: Error) => report(false, `Discard did not work: ${e.message}`));
+
+  const runPlanCleanup = (plan: Plan, force: boolean) => {
+    setBusy(`${plan.id}:cleanup`);
+    setNote(null);
+    return source.command({ type: 'orchestration_cleanup', plan_id: plan.id, force }, 'orchestration_ack', 60000)
+      .then((reply) => {
+        const updated = reply.plan as Plan | undefined;
+        if (updated) data.setPlans((list) => list.map((p) => (p.id === updated.id ? updated : p)));
+        const summary = reply.cleanup as CleanupSummary | undefined;
+        const parts: string[] = [];
+        if (summary) {
+          if (summary.worktrees_removed) parts.push(`${summary.worktrees_removed} ${summary.worktrees_removed === 1 ? 'worktree' : 'worktrees'} removed`);
+          if (summary.branches_deleted) parts.push(`${summary.branches_deleted} ${summary.branches_deleted === 1 ? 'branch' : 'branches'} pruned`);
+          if (summary.chats_archived) parts.push(`${summary.chats_archived} ${summary.chats_archived === 1 ? 'chat' : 'chats'} archived`);
+          if (summary.kept_dirty || summary.kept_unmerged) parts.push('unmerged work kept');
+        }
+        report(true, parts.length ? `${plan.title} cleaned up: ${parts.join(', ')}.` : `${plan.title} archived.`);
+      })
+      .catch((e: Error) => report(false, `Could not clean up ${plan.title}: ${e.message}`))
+      .finally(() => setBusy(''));
+  };
+
+  const requestPlanCleanup = (plan: Plan) => {
+    setBusy(`${plan.id}:cleanup`);
+    setNote(null);
+    void source.command({ type: 'orchestration_cleanup', plan_id: plan.id, preview: true }, 'orchestration_ack', 30000)
+      .then((reply) => {
+        const summary = reply.cleanup as CleanupSummary | undefined;
+        if (reply.needs_confirm && summary) {
+          setForceCleanup(false);
+          setCleanupPrompt({ plan, summary });
+          setBusy('');
+          return;
+        }
+        void runPlanCleanup(plan, false);
+      })
+      .catch((e: Error) => { report(false, `Could not inspect ${plan.title}: ${e.message}`); setBusy(''); });
   };
 
   const actOnPlan = (plan: Plan, kind: 'run' | 'cancel', retry?: PlanWorker) => {
@@ -194,7 +251,11 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
   const loading = workers === null || plans === null;
   const singles = workers ?? [];
   const planList = [...(plans ?? [])].reverse();
-  const nothing = !loading && singles.length === 0 && planList.length === 0;
+  const activePlans = planList.filter((p) => !p.archived);
+  const archivedPlans = planList.filter((p) => p.archived);
+  const activeSingles = singles.filter((w) => !w.archived);
+  const archivedSingles = singles.filter((w) => w.archived);
+  const nothing = !loading && activeSingles.length === 0 && activePlans.length === 0 && archivedSingles.length === 0 && archivedPlans.length === 0;
   return (
     <section className="panel wk-pane" data-pane="workers" style={position} aria-label="Workers">
       <header className="diff-head">
@@ -221,19 +282,29 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
         {loading && <SkRows n={3} />}
         {nothing && !failed && !composing && <p className="wk-hint">No workers yet. Choose New plan to hand off the first task.</p>}
 
-        {planList.map((plan) => (
-          <PlanCard key={plan.id} plan={plan} busy={busy} onOpenChat={onOpenChat} onRun={() => actOnPlan(plan, 'run')} onCancel={() => actOnPlan(plan, 'cancel')} onRetry={(w) => actOnPlan(plan, 'run', w)} />
+        {activePlans.map((plan) => (
+          <PlanCard key={plan.id} plan={plan} busy={busy} onOpenChat={onOpenChat} onRun={() => actOnPlan(plan, 'run')} onCancel={() => actOnPlan(plan, 'cancel')} onRetry={(w) => actOnPlan(plan, 'run', w)} onCleanup={() => requestPlanCleanup(plan)} />
         ))}
 
-        {singles.length > 0 && (
+        {activeSingles.length > 0 && (
           <div className="wk-group" role="group" aria-labelledby="wk-singles">
             <h3 id="wk-singles" className="wk-group-title">One-task workers</h3>
             <p className="wk-hint">When one finishes, Noyce runs your project checks. Then open its pull request and merge it here, or let Noyce do both with the switch below.</p>
-            {[...singles].reverse().map((w) => <WorkerCard key={w.id} worker={w} now={now} busy={busy} onOpenChat={() => onOpenChat(w.session_id)} onAct={(a) => actOnWorker(w, a)} />)}
+            {[...activeSingles].reverse().map((w) => <WorkerCard key={w.id} worker={w} now={now} busy={busy} onOpenChat={() => onOpenChat(w.session_id)} onAct={(a) => actOnWorker(w, a)} />)}
           </div>
         )}
 
-        {(singles.length > 0 || composing) && (
+        {(archivedPlans.length > 0 || archivedSingles.length > 0) && (
+          <details className="wk-group wk-archived">
+            <summary className="wk-group-title">Archived ({archivedPlans.length + archivedSingles.length})</summary>
+            {archivedPlans.map((plan) => (
+              <PlanCard key={plan.id} plan={plan} busy={busy} onOpenChat={onOpenChat} onRun={() => actOnPlan(plan, 'run')} onCancel={() => actOnPlan(plan, 'cancel')} onRetry={(w) => actOnPlan(plan, 'run', w)} />
+            ))}
+            {[...archivedSingles].reverse().map((w) => <WorkerCard key={w.id} worker={w} now={now} busy={busy} onOpenChat={() => onOpenChat(w.session_id)} onAct={(a) => actOnWorker(w, a)} />)}
+          </details>
+        )}
+
+        {(activeSingles.length > 0 || composing) && (
           <div className="wk-auto">
             <button type="button" role="switch" aria-checked={autoMerge} aria-labelledby="wk-auto-label" aria-describedby="wk-auto-desc" className="switch" onClick={() => toggleAuto(!autoMerge)}><span /></button>
             <div>
@@ -243,6 +314,29 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
           </div>
         )}
       </div>
+      {cleanupPrompt && (
+        <Confirm
+          title={`Clean up ${cleanupPrompt.plan.title}?`}
+          body={`Some worker worktrees still have uncommitted changes or unmerged commits: ${cleanupPrompt.summary.items.map((item) => `${item.branch} (${[item.dirty ? 'uncommitted changes' : '', item.unmerged_commits ? `${item.unmerged_commits} unmerged commit${item.unmerged_commits === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')})`).join('; ')}. Clean worktrees will be removed and worker chats archived (history stays intact).`}
+          action={forceCleanup ? 'Discard unmerged & clean up' : 'Keep unmerged & clean up'}
+          onCancel={() => { setCleanupPrompt(null); setForceCleanup(false); }}
+          onConfirm={() => { const p = cleanupPrompt.plan; const force = forceCleanup; setCleanupPrompt(null); setForceCleanup(false); void runPlanCleanup(p, force); }}
+        >
+          <label className="menu-item check-item confirm-check">
+            <input className="control-check" type="checkbox" checked={forceCleanup} onChange={(e) => setForceCleanup(e.target.checked)} />
+            <span className="grow">Also discard uncommitted changes and delete unmerged branches</span>
+          </label>
+        </Confirm>
+      )}
+      {discardPrompt && (
+        <Confirm
+          title="Discard worker with uncommitted changes?"
+          body={`${discardPrompt.message} Confirming deletes the worktree checkout and branch. The worker chat is archived, not deleted.`}
+          action="Discard changes"
+          onCancel={() => setDiscardPrompt(null)}
+          onConfirm={() => { const w = discardPrompt.worker; setDiscardPrompt(null); setBusy(`${w.id}:discard`); void discardWorker(w, true).finally(() => setBusy('')); }}
+        />
+      )}
     </section>
   );
 }
@@ -432,12 +526,13 @@ function PlanForm({ source, chat, agents, models, onCancel, onStarted }: {
   );
 }
 
-/** One plan: its progress, each worker's state (a row that opens the worker's chat), Run or Cancel. */
-function PlanCard({ plan, busy, onOpenChat, onRun, onCancel, onRetry }: {
-  plan: Plan; busy: string; onOpenChat: (id: string) => void; onRun: () => void; onCancel: () => void; onRetry: (worker: PlanWorker) => void;
+/** One plan: its progress, each worker's state (a row that opens the worker's chat), Run, Cancel or Clean up. */
+function PlanCard({ plan, busy, onOpenChat, onRun, onCancel, onRetry, onCleanup }: {
+  plan: Plan; busy: string; onOpenChat: (id: string) => void; onRun: () => void; onCancel: () => void; onRetry: (worker: PlanWorker) => void; onCleanup?: () => void;
 }) {
   const canRun = plan.state === 'draft' || plan.state === 'paused_quota';
   const canCancel = canRun || plan.state === 'running';
+  const canCleanup = Boolean(onCleanup) && canCleanUpPlan(plan);
   return (
     <article className="wk-card wk-plan" data-state={plan.state} aria-label={`Plan ${plan.title}`}>
       <header className="wk-head">
@@ -477,10 +572,11 @@ function PlanCard({ plan, busy, onOpenChat, onRun, onCancel, onRetry }: {
         })}
       </ul>
       {plan.state === 'paused_quota' && <p className="wk-hint">No new workers start while the limit is reached. Running workers keep going. Press Resume once the limit resets.</p>}
-      {canCancel && (
+      {(canCancel || canCleanup) && (
         <div className="wk-actions">
           {canRun && <button type="button" className="btn sm primary" disabled={Boolean(busy)} onClick={onRun}>{busy === `${plan.id}:run` ? 'Starting...' : plan.state === 'draft' ? 'Run' : 'Resume'}</button>}
-          <button type="button" className="btn sm outline" disabled={Boolean(busy)} onClick={onCancel}>{busy === `${plan.id}:cancel` ? 'Cancelling...' : 'Cancel plan'}</button>
+          {canCancel && <button type="button" className="btn sm outline" disabled={Boolean(busy)} onClick={onCancel}>{busy === `${plan.id}:cancel` ? 'Cancelling...' : 'Cancel plan'}</button>}
+          {canCleanup && <button type="button" className="btn sm outline" disabled={Boolean(busy)} onClick={onCleanup}>{busy === `${plan.id}:cleanup` ? 'Cleaning up...' : 'Clean up'}</button>}
         </div>
       )}
     </article>
@@ -491,6 +587,8 @@ function PlanCard({ plan, busy, onOpenChat, onRun, onCancel, onRetry }: {
 function WorkerCard({ worker, now, busy, onOpenChat, onAct }: { worker: Worker; now: number; busy: string; onOpenChat: () => void; onAct: (a: WorkerAction) => void }) {
   const badge = stateBadge(worker.state);
   const actions = actionsFor(worker).filter((a) => a.kind !== 'chat');
+  const merged = worker.steps.find((s) => s.name === 'merge')?.state === 'passed';
+  const canDiscard = !worker.archived && !merged && !isActive(worker.state);
   return (
     <article className="wk-card" data-state={worker.state} aria-label={`${worker.agent_name} worker`}>
       <button type="button" className="wk-head wk-head-btn" title="Open its chat" onClick={onOpenChat}>
@@ -529,7 +627,7 @@ function WorkerCard({ worker, now, busy, onOpenChat, onAct }: { worker: Worker; 
           })}
         </ol>
       )}
-      {(actions.length > 0 || worker.pr_url) && (
+      {(actions.length > 0 || canDiscard || worker.pr_url) && (
         <div className="wk-actions">
           {actions.map((a) => {
             const key = `${worker.id}:${a.kind}${a.step ?? ''}`;
@@ -539,6 +637,11 @@ function WorkerCard({ worker, now, busy, onOpenChat, onAct }: { worker: Worker; 
               </button>
             );
           })}
+          {canDiscard && (
+            <button type="button" className="btn sm outline" disabled={Boolean(busy)} onClick={() => onAct({ kind: 'discard', label: 'Discard' })}>
+              {busy === `${worker.id}:discard` ? 'Discarding...' : 'Discard'}
+            </button>
+          )}
           {worker.pr_url && <a className="btn sm" href={worker.pr_url} target="_blank" rel="noreferrer">View PR{worker.pr_number ? ` #${worker.pr_number}` : ''}</a>}
         </div>
       )}
