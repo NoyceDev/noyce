@@ -13,7 +13,7 @@ const descriptions = new Set();
 try {
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   for (const route of routes) {
-    const response = await page.goto(base + route, { waitUntil: 'networkidle' });
+    const response = await page.goto(base + route, { waitUntil: 'load' });
     assert.equal(response.status(), 200, route);
     const title = await page.title();
     assert.ok(!titles.has(title), `duplicate title: ${title}`); titles.add(title);
@@ -78,7 +78,7 @@ try {
   for (const width of [390, 1440]) for (const theme of ['dark', 'light']) {
     await page.setViewportSize({ width, height: 900 });
     for (const route of ['/', '/docs/model-switching', '/privacy', '/terms', '/downloads', '/pricing']) {
-      await page.goto(base + route, { waitUntil: 'networkidle' });
+      await page.goto(base + route, { waitUntil: 'load' });
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; localStorage.setItem('noyce-theme', theme); }, theme);
       await page.evaluate(() => document.fonts.ready);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow: ${route} ${width}`);
