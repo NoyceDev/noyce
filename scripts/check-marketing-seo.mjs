@@ -6,7 +6,7 @@ const { chromium } = createRequire(new URL('../web/package.json', import.meta.ur
 const base = process.argv[2] || 'http://127.0.0.1:43915';
 // Every folder under web/app/docs is a public page, so a new page is checked without being listed here.
 const guides = readdirSync(new URL('../web/app/docs', import.meta.url), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name);
-const routes = ['/', '/downloads', '/docs', '/changelog', '/privacy', '/terms', ...guides.map(slug => `/docs/${slug}`)];
+const routes = ['/', '/jake', '/downloads', '/docs', '/changelog', '/privacy', '/terms', ...guides.map(slug => `/docs/${slug}`)];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.NOYCE_TEST_BROWSER });
 const titles = new Set();
 const descriptions = new Set();

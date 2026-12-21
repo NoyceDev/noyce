@@ -8,6 +8,9 @@ import SiteFooter from "../components/SiteFooter";
 import { PlatformDownloads, useDownloadLabel } from "./downloads/PlatformDownloads";
 import { landingFaq } from "../lib/landing-faq";
 import FeatureShowcase from "./FeatureShowcase";
+import JakeNight from "../components/jake/JakeNight";
+import JakeWaitlist from "../components/jake/JakeWaitlist";
+import "../components/jake/jake.css";
 import "./landing.css";
 
 // The product name comes from one place so a rename is a one-line change.
@@ -107,6 +110,19 @@ export default function LandingPage() {
           </div>)}
         </div>
         <p className="pm-sr">Built in: Claude Code, Codex and Antigravity. Terminal agents include {agentRows.flat().slice(3).map((agent) => agent.name).join(", ")}, and any other coding CLI.</p>
+      </section>
+
+      <section className="pm-jake pm-width" id="jake" aria-labelledby="jake-title">
+        <div className="pm-jake-grid">
+          <div className="pm-jake-copy">
+            <p className="jk-kicker">Not out yet. Join the waitlist.</p>
+            <h2 id="jake-title">Meet Jake. He works while you sleep.</h2>
+            <p>Jake is {NAME}&apos;s always-on assistant. He watches your tickets, CI and agent limits, builds the fix on one agent and has another check it, then waits for your OK before anything leaves your computer.</p>
+            <JakeWaitlist compact />
+            <Link className="pm-jake-more" href="/jake">See everything Jake will do</Link>
+          </div>
+          <JakeNight compact />
+        </div>
       </section>
 
       <section className="pm-showcase pm-width" id="features" aria-labelledby="features-title">
