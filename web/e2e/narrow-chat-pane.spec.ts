@@ -188,7 +188,7 @@ test('the chat pane can be dragged narrow and keeps Send, its placeholder and it
   await dragChatTo(page, chat, narrowest);
   await chat.getByRole('button', { name: 'More actions' }).click();
   const more = page.getByRole('menu', { name: 'More actions' });
-  await expect(more.getByRole('menuitem')).toHaveText(['Compact context', 'Dictate', 'Send later']);
+  await expect(more.getByRole('menuitem')).toHaveText(['Compact context', 'Dictate', 'Send later', 'Thinking effort']);
   await more.getByRole('menuitem', { name: 'Send later' }).click();
   await expect(page.getByRole('dialog', { name: 'Send later' })).toBeVisible();
   await page.keyboard.press('Escape');
