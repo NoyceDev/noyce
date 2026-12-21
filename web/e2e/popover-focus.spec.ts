@@ -41,7 +41,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
 
     test('Approval settings and Send later take focus and give it back to their button', async ({ page, openApp }) => {
       await openManagedChat(page, openApp, width);
-      for (const name of ['Approval settings', 'Send later']) {
+      for (const name of width < 761 ? ['Approval settings'] : ['Approval settings', 'Send later']) {
         const trigger = page.locator('.composer').getByRole('button', { name, exact: true });
         await expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
         const dialog = page.getByRole('dialog', { name });

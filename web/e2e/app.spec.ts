@@ -60,7 +60,13 @@ test('on a phone, Send later opens as a titled sheet with a close button, like t
   const box = page.getByPlaceholder(/^Reply/);
   await expect(box).toBeVisible();
   await box.fill('check the build');
-  await page.getByRole('button', { name: 'Send later' }).click();
+  const more = page.getByLabel('More actions');
+  if (await more.isVisible()) {
+    await more.click();
+    await page.getByRole('menuitem', { name: 'Send later' }).click();
+  } else {
+    await page.getByRole('button', { name: 'Send later' }).click();
+  }
   const sheet = page.getByRole('dialog', { name: 'Send later' });
   await expect(sheet.getByText('Send later', { exact: true })).toBeVisible();
   const at = await sheet.boundingBox();

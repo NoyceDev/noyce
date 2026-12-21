@@ -22,7 +22,10 @@ for (const width of [1440, 360]) {
     await page.goto('http://controls.test/?compact=yes');
     await page.evaluate(() => (window as any).fixtureConnection('ready'));
     await page.getByPlaceholder('Write a message').fill('Keep my draft');
-    const compact = page.getByRole('button', { name: 'Compact context', exact: true });
+    const more = page.getByLabel('More actions');
+    const compact = (await more.isVisible())
+      ? (await more.click(), page.getByRole('menuitem', { name: 'Compact context', exact: true }))
+      : page.getByRole('button', { name: 'Compact context', exact: true });
     await compact.click();
     await expect(page.getByRole('alertdialog')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();

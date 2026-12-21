@@ -153,6 +153,18 @@ pub fn session_attachments_dir_in(root: &Path, session_id: &str) -> PathBuf {
     root.join(attachment_folder_name(session_id))
 }
 
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 #[cfg(test)]
 mod attachment_folder_tests {
     use super::*;
@@ -842,6 +854,18 @@ impl EchoOff {
     }
 }
 
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 #[cfg(test)]
 mod echo_tests {
     #[test]
@@ -1227,6 +1251,18 @@ fn desktop_agent_name(agent: &str, surface: &str) -> Option<&'static str> {
     }
 }
 
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 #[cfg(test)]
 mod focus_target_tests {
     #[test]
@@ -1398,6 +1434,18 @@ pub fn reap_in_background(mut child: std::process::Child) {
     if spawned.is_err() {
         tracing::debug!("could not start a thread to wait for a finished program");
     }
+}
+
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 #[cfg(test)]
@@ -2187,6 +2235,18 @@ mod file_lock {
     }
 }
 
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 #[cfg(test)]
 mod subscription_privacy_tests {
     #[test]
@@ -2218,6 +2278,18 @@ mod subscription_privacy_tests {
         );
     }
 }
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 #[cfg(test)]
 mod private_file_tests {
     #[test]
@@ -2251,6 +2323,18 @@ mod private_file_tests {
     }
 }
 
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 #[cfg(test)]
 mod daemon_lock_tests {
     #[test]
@@ -2275,6 +2359,18 @@ mod daemon_lock_tests {
             "lock was not released after the first daemon exited"
         );
     }
+}
+
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 #[cfg(test)]
@@ -2358,6 +2454,18 @@ pub fn list_candidate_windows() -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 #[cfg(test)]
@@ -2692,6 +2800,18 @@ pub fn remove_profile_files_in(
 /// Returns an error if `profile_id` is invalid, the directory is a symlink, or deletion fails.
 pub fn remove_profile_files(profile_id: &str, delete_isolated_homes: bool) -> Result<(), String> {
     remove_profile_files_in(&noyce_home(), profile_id, delete_isolated_homes)
+}
+
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 #[cfg(test)]
