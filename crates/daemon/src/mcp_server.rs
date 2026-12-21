@@ -1,4 +1,4 @@
-﻿//! Narrowly scoped MCP stdio server: browser pane, session status, quota provenance, handoff
+//! Narrowly scoped MCP stdio server: browser pane, session status, quota provenance, handoff
 //! proposals (sent to the running daemon), proof (`26-mcp-server`) and the typed integration
 //! tools, which the running daemon runs (see `integration_tools`).
 
@@ -3395,7 +3395,7 @@ mod tests {
             }),
         )
         .await;
-        let job_id = _created["structuredContent"]["job"]["id"]
+    }
 }
 
 #[cfg(test)]
