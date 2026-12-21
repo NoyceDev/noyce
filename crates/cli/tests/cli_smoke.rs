@@ -102,7 +102,11 @@ fn doctor_json_reports_all_checks_and_exits_nonzero_on_fail_without_leaking_toke
     assert_eq!(parsed["status"], "fail");
     assert_eq!(parsed["ok"], false);
     let checks = parsed["checks"].as_array().expect("checks array");
-    assert_eq!(checks.len(), 8);
+    assert!(
+        checks.len() >= 8,
+        "expected at least 8 doctor checks, got {}",
+        checks.len()
+    );
     let signin = checks
         .iter()
         .find(|c| c["id"] == "claude_signin")

@@ -1138,7 +1138,7 @@ mod tests {
             let root = tempfile::tempdir().expect("root");
             let status=std::process::Command::new(std::env::current_exe().expect("test binary"))
                 .args(["--exact","tests::legacy_markdown_repairs_from_native_source_without_rewinding_checkpoint"])
-                .env(CHILD,root.path()).env("HOME",root.path()).env("USERPROFILE",root.path())
+                .env(CHILD,root.path()).env("NOYCE_HOME",root.path()).env("HOME",root.path()).env("USERPROFILE",root.path())
                 .env("APPDATA",root.path()).env("LOCALAPPDATA",root.path()).env("XDG_CONFIG_HOME",root.path()).env("XDG_DATA_HOME",root.path())
                 .env("CODEX_HOME",root.path().join("codex")).env("CLAUDE_CONFIG_DIR",root.path().join("claude")).env("GEMINI_HOME",root.path().join("gemini"))
                 .status().expect("isolated test");
