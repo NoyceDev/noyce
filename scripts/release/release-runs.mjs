@@ -14,7 +14,7 @@ const NON_GATING_JOB = /^handoff evals/;
 // run has all of its own; the jobs that test the packages are listed only once they are built.
 const REQUIRED_JOBS = {
   '--package-run': ['native archive', 'desktop package'],
-  '--ci-run': ['release build / native archive', 'release build / desktop package', 'desktop smoke', 'console e2e (Windows release binary)'],
+  '--ci-run': ['release build / native archive', 'release build / desktop package', 'desktop smoke', 'console e2e (Windows release binary'],
   '--npm-run': ['npm binary'],
 };
 // gh finds the repository from its working folder, so it runs there wherever the script was started.

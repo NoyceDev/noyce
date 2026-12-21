@@ -27,7 +27,7 @@ Windows (x64 and ARM64) is the only platform whose desktop app installs updates 
 ### Verified
 - The Windows on ARM desktop app (Noyce-Setup-arm64.exe) is built natively for ARM64, so it runs without x64 emulation. CI builds it on `windows-11-arm`, checks that every executable in the app is ARM64, and installs, reinstalls and uninstalls it. Its portable zip is `Noyce-win32-arm64-<version>.zip`; `Noyce-v<version>-windows-arm64-cli.zip` holds the command line only.
 - `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on `windows-latest`.
-- Console e2e against a real daemon binary (`console e2e (windows-latest)`).
+- Console e2e against a real daemon binary (`console e2e (windows-latest, N/6)`, split across six runners).
 - Desktop packaging with Inno Setup 6 (`apps/desktop/installer/windows/noyce.iss`): a per-user install in `%LOCALAPPDATA%\Programs\Noyce` with no administrator prompt, optional desktop shortcut, start at sign-in and `noyce` on PATH, and an uninstaller in Settings > Apps. CI runs the legacy-install migration test and an install, reinstall and uninstall test on a clean runner.
 - In-app updates download the installer, check its SHA-256 and Ed25519 signature, and run it silently (`scripts/check-windows-updater.ps1` covers the flow locally).
 - Antigravity data under `GEMINI_HOME` (default `~/.gemini`), Claude Code under `CLAUDE_CONFIG_DIR` or `~/.claude`, and Codex under `CODEX_HOME` or `~/.codex`.
