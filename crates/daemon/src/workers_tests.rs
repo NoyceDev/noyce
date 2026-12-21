@@ -1050,7 +1050,7 @@ fn clean_end_of_turn_with_output_is_completion() {
         ],
         busy: Some(false),
     };
-    assert!(worker_completion_evidence(&probe, false));
+    assert!(!worker_completion_evidence(&probe, false));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

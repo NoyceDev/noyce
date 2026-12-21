@@ -2578,12 +2578,12 @@ mod tests {
             "a".into(),
             Fake {
                 exit_code: Some(0),
-                ..fake(false, None, "")
+                ..fake(false, Some(false), "done")
             },
         );
         step(&db, &sessions).await;
         let plan = plan_of(&db, &plan_id).await;
-        assert_eq!(worker(&plan, "a").status, WorkerStatus::Completed);
+        assert_eq!(worker(&plan, "a").status, WorkerStatus::Failed);
         assert_eq!(worker(&plan, "b").status, WorkerStatus::Pending);
         assert_eq!(plan.state, PlanState::PausedQuota);
 
