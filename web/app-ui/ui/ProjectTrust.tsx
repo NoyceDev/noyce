@@ -220,7 +220,7 @@ export function ProjectTrustList({ api }: { api: DesktopApi }) {
     api.post<Record<string, unknown>>('command', { type: 'project_trust' })
       .then((reply) => {
         const list = Array.isArray(reply.projects) ? (reply.projects as { folder?: unknown; level?: unknown }[]) : [];
-        setProjects(list.filter((p) => typeof p.folder === 'string' && ['ask', 'edits', 'full'].includes(String(p.level))) as { folder: string; level: TrustLevel }[]);
+        setProjects(list.filter((p) => typeof p.folder === 'string' && ['ask', 'edits', 'full', 'skip_all'].includes(String(p.level))) as { folder: string; level: TrustLevel }[]);
         setError('');
       })
       .catch((e) => setError(`Noyce could not read project trust: ${reason(e, 'no answer')}. Try again.`));
