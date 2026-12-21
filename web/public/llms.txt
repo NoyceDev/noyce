@@ -17,6 +17,10 @@ Anthropic Claude Code, OpenAI Codex and Google Antigravity are first-class: Noyc
 - **Search every chat.** Local full-text search across Claude Code, Codex and Antigravity history.
 - **Usage, quota and cost.** Tokens, estimated API-equivalent spend and quota per agent, with each number labelled exact, estimated, api or unknown, and the monthly plan value.
 
+## Next: Jake
+
+Jake is an always-on assistant for Noyce that is not released yet. It will watch your tickets, CI and agent limits without running a model, build a fix on one agent and have another verify it, and hold every pull request, comment and message for your approval. Waitlist and design: https://noyce.dev/jake
+
 ## Platforms and install
 
 - Windows x64 and Windows ARM64 (installer and zip for each), macOS (Apple Silicon and Intel .dmg and zip), Linux (x86_64 zip, .deb and tar.gz; arm64 and x86_64 musl tar.gz), Android 8+ (signed APK), and `npm install -g @noycedev/cli`.

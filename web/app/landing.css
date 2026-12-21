@@ -81,7 +81,7 @@
 .pm-downloads .pm-picker { margin-top: 40px; }
 
 /* ---------- final call ---------- */
-.pm-final { padding-block: clamp(112px, 14vw, 184px); text-align: center; border-top: 1px solid var(--pm-line); }
+.pm-final { padding-block: clamp(40px, 9svh, 160px); text-align: center; border-top: 1px solid var(--pm-line); }
 .pm-final h2 { font: 500 clamp(40px, 5.6vw, 72px)/1.02 var(--pm-display); letter-spacing: -.045em; color: var(--pm-text); }
 .pm-final p { margin-top: 18px; font-size: 18px; color: var(--pm-text-2); }
 .pm-final .pm-ctas { animation: none; }
