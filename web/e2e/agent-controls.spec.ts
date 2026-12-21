@@ -22,20 +22,24 @@ for (const width of [1440, 360]) {
     await page.goto('http://controls.test/?compact=yes');
     await page.evaluate(() => (window as any).fixtureConnection('ready'));
     await page.getByPlaceholder('Write a message').fill('Keep my draft');
-    const compact = page.getByRole('button', { name: 'Compact context', exact: true });
+    const more = page.getByLabel('More actions');
+    const compact = (await more.isVisible())
+      ? (await more.click(), page.getByRole('menuitem', { name: 'Compact context', exact: true }))
+      : page.getByRole('button', { name: 'Compact context', exact: true });
     await compact.click();
     await expect(page.getByRole('alertdialog')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).fixtureRequests.filter((r: any) => r.type === 'chat_compact').length)).toBe(0);
+    if (await more.isVisible()) await more.click();
     await compact.click();
     await page.getByRole('button', { name: 'Compact now', exact: true }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Sending compact command' })).toBeVisible();
     await expect(page.getByRole('status').filter({ hasText: 'Compact command sent' })).toBeVisible();
     await expect(page.getByPlaceholder('Write a message')).toHaveValue('Keep my draft');
     expect(await page.evaluate(() => (window as any).fixtureRequests.filter((r: any) => r.type === 'chat_compact'))).toEqual([{ type: 'chat_compact', session_id: 'chat-a8' }]);
-    const bounds = (await compact.boundingBox())!;
+    const bounds = (await (await more.isVisible() ? more : compact).boundingBox())!;
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
     if (width === 360) { expect(bounds.width).toBeGreaterThanOrEqual(44); expect(bounds.height).toBeGreaterThanOrEqual(44); }
     await page.screenshot({ path: testInfo.outputPath('controls.png') });
@@ -67,7 +71,7 @@ test('compact failure is recoverable and preserves the draft', async ({ page }) 
 test('Claude effort is sent with the launch and resets when its model changes', async ({ page }) => {
   await page.goto('http://controls.test/');
   await page.evaluate(() => (window as any).fixtureConnection('ready'));
-  await page.locator('.composer .bar > button.model-btn').click();
+  await page.locator('.composer .bar > button.model-btn:not(.effort-btn)').click();
   await page.getByRole('menuitemradio', { name: 'Claude Code', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Claude Code model 1', exact: true }).click();
   await page.getByRole('button', { name: 'Select effort', exact: true }).click();
@@ -79,7 +83,7 @@ test('Claude effort is sent with the launch and resets when its model changes', 
   expect(await page.evaluate(() => (window as any).fixtureSends)).toEqual([
     { agent: 'claude-code', model: 'claude-code-1', text: 'Fixture message', effort: 'low' },
   ]);
-  await page.locator('.composer .bar > button.model-btn').click();
+  await page.locator('.composer .bar > button.model-btn:not(.effort-btn)').click();
   await page.getByRole('menuitemradio', { name: 'Claude Code model 2', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Select effort', exact: true })).toBeVisible();
 });
@@ -87,7 +91,7 @@ test('Claude effort is sent with the launch and resets when its model changes', 
 test('Thinking effort opens on its picker and Escape gives focus back to its button (#719)', async ({ page }) => {
   await page.goto('http://controls.test/');
   await page.evaluate(() => (window as any).fixtureConnection('ready'));
-  await page.locator('.composer .bar > button.model-btn').click();
+  await page.locator('.composer .bar > button.model-btn:not(.effort-btn)').click();
   await page.getByRole('menuitemradio', { name: 'Claude Code', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Claude Code model 1', exact: true }).click();
   const trigger = page.getByRole('button', { name: 'Select effort', exact: true });

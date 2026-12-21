@@ -54,7 +54,10 @@ test.describe('a fresh install whose agents already have history', () => {
     fresh = await startDaemon({ setup: 'fresh' });
     await reportInstalled(page, fresh.base, ['claude']);
   });
-  test.afterEach(async () => { await fresh.stop(); });
+  test.afterEach(async ({ page }) => {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await fresh.stop();
+  });
 
   test('opens setup with live agent checks, moves focus to each step and resumes where it was left', async ({ page }) => {
     await page.goto(fresh.consoleUrl);

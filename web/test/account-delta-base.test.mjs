@@ -268,3 +268,88 @@ test('chats() returns cached offline sessions immediately at cold boot without b
     globalThis.localStorage = prevStorage;
   }
 });
+
+test('messages() expands tail limit and jumps to latest page when an after_seq delta hits the cap', async () => {
+  const prevStorage = globalThis.localStorage;
+  const mem = new Map([['noyce-last-link', JSON.stringify({ owner: 'u1', desktopId: 'd1' })]]);
+  globalThis.localStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, v),
+    removeItem: (k) => mem.delete(k),
+  };
+  const origGetChat = offlineChatStore.getChat.bind(offlineChatStore);
+  offlineChatStore.getChat = async () => ({
+    chat: { id: 'c-stale', title: 'Stale Chat', agent: 'codex', project: 'p', state: 'idle', lastAt: '2026-12-10T00:00:00Z', subagents: [] },
+    messages: [{ id: 'e1', role: 'user', text: 'old', tool: null, at: '2026-12-10T00:00:00Z', seq: 1 }],
+    hasMoreOnDesktop: false,
+    savedAt: '2026-12-10T00:00:00Z',
+    lastSeq: 1,
+  });
+  try {
+    const source = new AccountSource();
+    sources.push(source);
+    quiet(source.link);
+    source.link.state = 'ready';
+    source.link.desktopId = 'd1';
+
+    const requests = [];
+    source.link.request = async (req) => {
+      requests.push(req);
+      if (req.after_seq !== undefined) {
+        return {
+          type: 'chat',
+          session_id: 'c-stale',
+          delta: true,
+          after_seq: req.after_seq,
+          last_seq: req.limit + 1,
+          events: Array.from({ length: req.limit }, (_, i) => ({
+            ...makeEvent(`old-${i}`, i + 2, `old ${i}`),
+            seq: i + 2,
+          })),
+          cursor: '10:2',
+        };
+      }
+      return {
+        type: 'chat',
+        session_id: 'c-stale',
+        delta: false,
+        last_seq: 999,
+        events: [{ ...makeEvent('latest', 999, 'newest message'), seq: 999 }],
+        cursor: '999:999',
+      };
+    };
+
+    // Initial open uses persisted lastSeq: saturated delta triggers immediate full-page reset.
+    const msgs = await source.messages('c-stale');
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].after_seq, 1);
+    assert.equal(requests[0].limit, 150);
+    assert.equal(requests[1].after_seq, undefined);
+    assert.equal(requests[1].since, undefined);
+    assert.equal(requests[1].limit, 150);
+    assert.deepEqual(msgs.map((m) => [m.id, m.seq]), [['latest', 999]]);
+
+    // Subsequent tail poll (limit=12) with knownCursor.lastSeq=999 expands limit to CHAT_PAGE (150).
+    requests.length = 0;
+    source.link.request = async (req) => {
+      requests.push(req);
+      return {
+        type: 'chat',
+        session_id: 'c-stale',
+        delta: true,
+        after_seq: req.after_seq,
+        last_seq: 1000,
+        events: [{ ...makeEvent('newest-delta', 1000, 'next'), seq: 1000 }],
+        cursor: '1000:1000',
+      };
+    };
+    const tail = await source.messages('c-stale', undefined, 12);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].after_seq, 999);
+    assert.equal(requests[0].limit, 150);
+    assert.deepEqual(tail.map((m) => [m.id, m.seq]), [['latest', 999], ['newest-delta', 1000]]);
+  } finally {
+    offlineChatStore.getChat = origGetChat;
+    globalThis.localStorage = prevStorage;
+  }
+});

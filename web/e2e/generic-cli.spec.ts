@@ -14,7 +14,9 @@ for (const width of [1280, 390]) {
     expect(await settings.getByRole('button', { name: 'Browse folders' }).evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe('1px');
     await settings.getByLabel('Name', { exact: true }).fill(`Terminal fixture ${width}`);
     await settings.getByLabel('Executable', { exact: true }).fill('noyce-test-command-not-installed');
-    await settings.getByRole('button', { name: 'Save profile' }).click();
+    // Saving may allow a command installed on an SSH/WSL target; this launch must find it locally.
+    await settings.getByLabel('Workspace folder').fill(daemon.home);
+    await settings.getByRole('button', { name: 'Launch session' }).click();
     await expect(settings.getByRole('alert').filter({ hasText: 'Install the CLI on PATH' })).toBeVisible();
     await settings.getByLabel('Executable', { exact: true }).fill(process.execPath);
     await settings.getByLabel('Arguments (one per line)', { exact: true }).fill("-e\nconsole.log('fixture-ready'); process.stdin.resume(); process.stdin.on('data', () => process.exit(7))");

@@ -2330,4 +2330,4 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
 
 #[cfg(test)]
 #[path = "bot_inbound_tests.rs"]
-mod tests;
+pub(crate) mod tests;

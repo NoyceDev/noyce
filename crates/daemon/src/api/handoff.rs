@@ -77,7 +77,10 @@ pub struct PrepareHandoffSummaryRequest {
 }
 
 /// Timeout for asking the outgoing agent to write an AI handoff summary.
-const AI_SUMMARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+// Antigravity's print mode gets 40 seconds; leave time for it to exit with its answer.
+const AI_SUMMARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+// Also bound the serialized writer queue, inventory and cleanup, before the transport expires.
+const AI_SUMMARY_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(100);
 
 fn outgoing_agent_for_session(
     db: &noyce_store::Database,
@@ -232,7 +235,8 @@ pub(crate) async fn prepare_handoff_summary(
         "outgoing_agent_name": agent_name,
         "ai_available": unavailable_reason.is_none(),
         "ai_unavailable_reason": unavailable_reason,
-        "noyce_summary": ctx.middle_summary
+        "noyce_summary": ctx.middle_summary,
+        "recent_messages": ctx.recent_messages
     }))
 }
 
@@ -326,7 +330,16 @@ pub(crate) async fn summarize_handoff(
     };
 
     let prompt = ai_summary_prompt(writer, goal.as_deref(), &ctx.dropped_middle_text);
-    match crate::commit_writer::run_writer(writer, &prompt, AI_SUMMARY_TIMEOUT).await {
+    let answer = match tokio::time::timeout(
+        AI_SUMMARY_REQUEST_TIMEOUT,
+        crate::commit_writer::run_writer(writer, &prompt, AI_SUMMARY_TIMEOUT),
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(_) => Err("summary preparation took more than 100 seconds".to_owned()),
+    };
+    match answer {
         Ok(answer) => {
             let redacted = noyce_core::redact::redact_chat_content(answer.trim());
             Ok(json!({
@@ -484,6 +497,21 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
+
+    #[test]
+    fn summary_deadline_allows_antigravity_to_finish_printing() {
+        let args = crate::commit_writer::Writer::Antigravity
+            .args(std::path::Path::new("unused"), "summary");
+        let index = args
+            .iter()
+            .position(|arg| arg == "--print-timeout")
+            .expect("print timeout");
+        let seconds = args[index + 1]
+            .trim_end_matches('s')
+            .parse::<u64>()
+            .expect("seconds");
+        assert!(AI_SUMMARY_TIMEOUT > std::time::Duration::from_secs(seconds));
+    }
 
     #[tokio::test]
     async fn switch_session_endpoint_compiles_handoff_packet() {
@@ -743,6 +771,9 @@ mod tests {
         let summary = res["noyce_summary"].as_str().expect("summary");
         assert!(summary.contains("PostgreSQL advisory locks"));
         assert!(summary.contains("src/locks_test.rs"));
+        let recent = res["recent_messages"].as_array().expect("recent messages");
+        assert_eq!(recent.len(), noyce_core::handoff::HANDOFF_RECENT_MESSAGES);
+        assert!(recent.iter().all(|message| message["role"] == "assistant"));
 
         let fallback = summarize_handoff(&db, "handoff-long")
             .await

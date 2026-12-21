@@ -2193,20 +2193,25 @@ async fn dispatch_request(
                         &session_owned,
                         &native_id,
                         seq,
-                        limit as usize,
+                        (limit as usize).saturating_add(1),
                     )?;
-                    let (events, last_seq) = clean_and_serialize_chat_events(rows, Some(seq));
-                    return Ok(Some(json!({
-                        "type": "chat",
-                        "session_id": session_owned,
-                        "before": Value::Null,
-                        "events": events,
-                        "deleted": [],
-                        "cursor": cursor_owned,
-                        "delta": true,
-                        "after_seq": seq,
-                        "last_seq": last_seq,
-                    })));
+                    // Only serve an incremental delta when every event since `after_seq` fits in
+                    // `limit`; otherwise fall through to the newest `limit` page so stale clients
+                    // jump straight to the latest messages instead of crawling forward chunk by chunk.
+                    if rows.len() <= limit as usize {
+                        let (events, last_seq) = clean_and_serialize_chat_events(rows, Some(seq));
+                        return Ok(Some(json!({
+                            "type": "chat",
+                            "session_id": session_owned,
+                            "before": Value::Null,
+                            "events": events,
+                            "deleted": [],
+                            "cursor": cursor_owned,
+                            "delta": true,
+                            "after_seq": seq,
+                            "last_seq": last_seq,
+                        })));
+                    }
                 }
                 let rows = conversation_chat_with_seq_readonly(
                     db,
@@ -2279,7 +2284,7 @@ async fn dispatch_request(
                         &sessions,
                         &noyce_pty::list_active_sessions(),
                     );
-                    if before.is_none()
+                    let delta_reply = if before.is_none()
                         && let Some(seq) = after_seq
                     {
                         match conversation_chat_after_seq(
@@ -2288,12 +2293,12 @@ async fn dispatch_request(
                             &native_id,
                             &sessions,
                             seq,
-                            limit as usize,
+                            (limit as usize).saturating_add(1),
                         ) {
-                            Ok(rows) => {
+                            Ok(rows) if rows.len() <= limit as usize => {
                                 let (events, last_seq) =
                                     clean_and_serialize_chat_events(rows, Some(seq));
-                                json!({
+                                Some(json!({
                                     "type": "chat",
                                     "session_id": session_id,
                                     "before": Value::Null,
@@ -2303,10 +2308,16 @@ async fn dispatch_request(
                                     "delta": true,
                                     "after_seq": seq,
                                     "last_seq": last_seq,
-                                })
+                                }))
                             }
-                            Err(_) => json!({"type":"error","message":"Could not load chat"}),
+                            Ok(_) => None,
+                            Err(_) => Some(json!({"type":"error","message":"Could not load chat"})),
                         }
+                    } else {
+                        None
+                    };
+                    if let Some(reply) = delta_reply {
+                        reply
                     } else {
                         match conversation_chat_with_seq(
                             &db,
@@ -7565,6 +7576,24 @@ mod stable_identity_tests {
         assert_eq!(delta_events[0]["event_id"], "ev-2");
         assert_eq!(delta_events[1]["event_id"], "ev-3");
         assert_eq!(delta_chat["last_seq"], seq3);
+
+        // When more than `limit` new events arrived after `after_seq`, return the newest `limit` page
+        // with `delta: false` instead of truncating at the oldest rows.
+        let overflow_chat = dispatch(
+            &db,
+            json!({
+                "type": "chat",
+                "session_id": "codex:exposed",
+                "after_seq": seq1,
+                "limit": 1
+            }),
+        )
+        .await;
+        assert_eq!(overflow_chat["delta"], false);
+        let overflow_events = overflow_chat["events"].as_array().unwrap();
+        assert_eq!(overflow_events.len(), 1);
+        assert_eq!(overflow_events[0]["event_id"], "ev-3");
+        assert_eq!(overflow_chat["last_seq"], seq3);
 
         let toggle_set = dispatch(
             &db,

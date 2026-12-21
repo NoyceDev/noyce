@@ -27,10 +27,10 @@ async function openManagedChat(page: Page, openApp: (hash?: string) => Promise<v
   if (width < 761) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
   await page.locator('.chat-row').first().click();
   const box = page.getByRole('textbox', { name: 'Message' });
-  // The box may still be settling on the chat it opened: fill until Send later (shown with text) is there.
+  // The box may still be settling on the chat it opened: fill until its focused controls are there.
   await expect(async () => {
     await box.fill('check the build');
-    await expect(page.locator('.composer').getByRole('button', { name: 'Send later', exact: true })).toBeVisible({ timeout: 1000 });
+    await expect(page.locator('.composer').getByRole('button', { name: width < 761 ? 'More actions' : 'Send later', exact: true })).toBeVisible({ timeout: 1000 });
   }).toPass();
   return box;
 }
@@ -41,7 +41,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
 
     test('Approval settings and Send later take focus and give it back to their button', async ({ page, openApp }) => {
       await openManagedChat(page, openApp, width);
-      for (const name of ['Approval settings', 'Send later']) {
+      for (const name of width < 761 ? ['Approval settings'] : ['Approval settings', 'Send later']) {
         const trigger = page.locator('.composer').getByRole('button', { name, exact: true });
         await expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
         const dialog = page.getByRole('dialog', { name });
