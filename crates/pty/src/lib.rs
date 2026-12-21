@@ -1605,6 +1605,7 @@ pub async fn run_pty_host_with_env(
         if wsl::target(repo).is_none() {
             command.current_dir(child_cwd);
             command.env_remove(GENERIC_LAUNCH_ENV);
+            command.env_remove("CARGO_TARGET_DIR");
             if let Some(path) = agent_path(
                 custom.is_none() && override_command.is_none() && terminal.is_none(),
                 agent,
@@ -3521,6 +3522,7 @@ async fn start_host(
 
     let mut cmd = std::process::Command::new(exe);
     cmd.args(&args)
+        .env_remove("CARGO_TARGET_DIR")
         .envs(env_overrides.iter().map(|pair| (&pair.0, &pair.1)));
     // The long-lived Claude token rides in the host's environment, never in its arguments, so
     // it does not show in process lists or session records. A WSL folder runs the Claude
