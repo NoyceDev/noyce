@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.4.2 - 2026-12-21
+
+All-agent automations, always-on SSH Remote setup, new MCP tools for agents, worker lifecycle and sidebar cleanup, phone/Remote recovery fixes, and web dependency updates.
+
+### New
+
+- Automations and scheduled tasks now run with OpenCode, generic CLI agents, and saved CLI profiles across local, WSL, and SSH machines (`#718`).
+- One-button always-on headless Remote setup from SSH machine cards (`#765`).
+- New MCP tools for agents: `noyce_worker` (`#768`), `noyce_targets` (`#769`), `noyce_worktree` (`#770`), `noyce_automation` (`#771`), `noyce_running` (`#772`), and `noyce_pr_status` (`#773`).
+- Workers pane: collapsible plan groups, collapsed worker details by default, Markdown-rendered reports (`#775`), `Needs you` badges, notifications, and clickable attention toasts (`#779`).
+- Agent graph groups orchestration plan workers into one collapsible plan node under their lead chat (`#776`).
+
+### Fixes
+
+- Hide worker chats from the top-level sidebar by default, prefer worker labels, and add safe worktree/plan cleanup (`#777`, `#792`) while keeping tray/taskbar badges focused on user chats and workers needing attention (`#778`).
+- Settle killed or force-cancelled Antigravity subagents so they do not stay stuck as working (`#774`).
+- Include `remote_exposed` in desktop `GET /api/v1/sessions` so shared chats can be removed from Remote (`#766`).
+- Fix phantom initial pending message bubbles (`#780`), ignore superseded quota pools in auto-resume (`#786`), and show server-acknowledged durable auto-resume status (`#787`).
+- Worker lifecycle reliability: distinguish quota/turn failures from completion, follow resumed worker sessions, and check quota only for providers used by a plan (`#789`).
+- Handoff proposals accept a continuation briefing and auto-continue on approval (`#796`).
+- Phone and Device pane: compact keyboard-open composer, used-quota Limits bars, attachment/reconnect recovery (`#785`, `#795`), clear stale screenshot-fallback note on live H.264 frames, and 4s timeout for live phone taps.
+- Security and test reliability: resolve `dompurify` and `semver` advisories in `web/` (`#781`), strip inherited `CARGO_TARGET_DIR` on agent launch (`#784`), and harden CI test fixtures (`#783`, `#793`, `#794`).
+
 ## 2.4.1 - 2026-12-19
 
 Agents can drive your Android phone from the Device pane, pairing over Wi-Fi with a QR code, a calmer and much faster Running page, exact limits per place, and many fixes for the phone, Remote, SSH chats and narrow panes.
