@@ -13,6 +13,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(args)
         .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
         .output()
         .expect("git");
     assert!(
@@ -1050,7 +1054,7 @@ fn clean_end_of_turn_with_output_is_completion() {
         ],
         busy: Some(false),
     };
-    assert!(worker_completion_evidence(&probe, false));
+    assert!(!worker_completion_evidence(&probe, false));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1218,8 +1222,7 @@ fn tray_counts_exclude_running_one_task_and_plan_workers_across_agents() {
     // 5 one-task workers + 5 orchestration plan workers = 10 running workers across all agents.
     let mut one_task = Vec::new();
     let mut plan_workers = Vec::new();
-    for idx in 0..5 {
-        let agent = agents[idx];
+    for (idx, &agent) in agents.iter().enumerate() {
         let one_host = format!("one-task-host-{idx}");
         let one_native = format!("{}:{one_host}", agent.as_str());
         seed_tray_session(

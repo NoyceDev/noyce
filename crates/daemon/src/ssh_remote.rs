@@ -3383,7 +3383,7 @@ mod tests {
             attempts: 0,
         };
         store_sessions(&*db.lock().await, &[chat]).expect("store");
-        let _ = crate::api::delete_conversation(&db, "ssh-delete-1").await;
+        let _ = crate::api::delete_conversation_with_options(&db, "ssh-delete-1", false).await;
         let (session, _) = find_session(&db, "ssh-delete-1").await.expect("kept");
         assert_eq!(session.state, "ended");
     }

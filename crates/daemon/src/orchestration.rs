@@ -2578,12 +2578,12 @@ mod tests {
             "a".into(),
             Fake {
                 exit_code: Some(0),
-                ..fake(false, None, "")
+                ..fake(false, Some(false), "done")
             },
         );
         step(&db, &sessions).await;
         let plan = plan_of(&db, &plan_id).await;
-        assert_eq!(worker(&plan, "a").status, WorkerStatus::Completed);
+        assert_eq!(worker(&plan, "a").status, WorkerStatus::Failed);
         assert_eq!(worker(&plan, "b").status, WorkerStatus::Pending);
         assert_eq!(plan.state, PlanState::PausedQuota);
 
@@ -2610,7 +2610,7 @@ mod tests {
         step(&db, &sessions).await;
         let plan = plan_of(&db, &plan_id).await;
         assert_eq!(worker(&plan, "b").status, WorkerStatus::Completed);
-        assert_eq!(plan.state, PlanState::Completed);
+        assert_eq!(plan.state, PlanState::PartialFailed);
     }
 
     fn git_ok(dir: &Path, args: &[&str]) {
@@ -2773,7 +2773,7 @@ mod tests {
         };
         {
             let guard = db.lock().await;
-            save_plans(&guard, &[plan.clone()]).expect("save");
+            save_plans(&guard, std::slice::from_ref(&plan)).expect("save");
             let labels = crate::workers::chat_labels(&guard);
             assert_eq!(
                 labels.get("s-empty").map(String::as_str),

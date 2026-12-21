@@ -651,15 +651,6 @@ pub(crate) const DELETE_FAILED: &str = "Noyce could not delete this chat because
 /// never brings it back. The agent's own history files, the repository and any worktree are
 /// left untouched. The caller holds [`crate::CONVERSATION_CONTROL`].
 ///
-/// # Errors
-/// Returns an error when Noyce's records could not be read or updated.
-pub(crate) async fn delete_conversation(
-    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
-    id: &str,
-) -> Result<(), noyce_store::Error> {
-    delete_conversation_with_options(db, id, false).await
-}
-
 fn transcript_paths_for_delete(
     db: &noyce_store::Database,
     id: &str,

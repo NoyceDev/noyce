@@ -3492,8 +3492,8 @@ fn legacy_tool_session(id: &str) -> bool {
 /// Nests each subagent row under its parent as `subagents`, `subagent_count` and
 /// `subagents_ongoing`. A subagent is ongoing while its displayed state is a running one.
 /// Each child gets a Rust-derived `name`, and a parent that is not itself busy reports
-/// `state: "thinking"` with a `state_label` such as `Working Â· 5 subagents running`, unless
-/// its own turn ended (`turn_ended`): then it stays idle, labelled `Idle Â· 5 subagents running`.
+/// `state: "thinking"` with a `state_label` such as `Working · 5 subagents running`, unless
+/// its own turn ended (`turn_ended`): then it stays idle, labelled `Idle · 5 subagents running`.
 pub(crate) fn nest_subagents(rows: &mut [Value]) {
     let ended_parents: std::collections::HashSet<String> = rows
         .iter()
@@ -4266,7 +4266,7 @@ fn conversation_sessions_inner(
                 })
                 .unwrap_or_else(|| "Saved conversation".into());
             row["title"] = json!(format!(
-                "{label} Â· {}",
+                "{label} · {}",
                 row["last_event_at"]
                     .as_str()
                     .unwrap_or("")
@@ -6610,7 +6610,7 @@ mod tests {
         ];
         nest_subagents(&mut rows);
         assert_eq!(rows[0]["state"], "thinking");
-        assert_eq!(rows[0]["state_label"], "Working Â· 2 subagents running");
+        assert_eq!(rows[0]["state_label"], "Working · 2 subagents running");
         assert_eq!(rows[0]["subagents"][0]["parent_session_id"], "p");
         assert_eq!(rows[0]["subagents"][0]["project_name"], "Workspace");
         let names: Vec<_> = rows[0]["subagents"]
@@ -6668,7 +6668,7 @@ mod tests {
             assert_eq!(rows[0]["state"], "idle", "{agent}");
             assert_eq!(rows[0]["live"]["state"], "idle", "{agent}");
             assert_eq!(
-                rows[0]["state_label"], "Idle Â· 2 subagents running",
+                rows[0]["state_label"], "Idle · 2 subagents running",
                 "{agent}"
             );
             assert_eq!(rows[0]["subagents_ongoing"], 2, "{agent}");
@@ -6752,7 +6752,7 @@ mod tests {
         assert_eq!(rows[0]["subagent_count"], 2);
         assert_eq!(rows[0]["subagents_ongoing"], 1);
         assert_eq!(rows[0]["state"], "thinking");
-        assert_eq!(rows[0]["state_label"], "Working Â· 1 subagent running");
+        assert_eq!(rows[0]["state_label"], "Working · 1 subagent running");
     }
 
     #[tokio::test]
