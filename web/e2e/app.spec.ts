@@ -522,6 +522,7 @@ test('a chat says why its agent ended and offers Resume; an automatic restart is
   await openApp();
   await page.locator('.chat-row').first().click();
   const notice = page.locator('.notice', { hasText: 'Ctrl+C' });
+  await expect(notice).toHaveCount(1);
   await expect(notice).toContainText('The agent ended after Ctrl+C or Interrupt. Resume to continue where it stopped.');
   await notice.getByRole('button', { name: 'Resume' }).click();
   await expect.poll(() => resumed).toMatchObject({ type: 'resume_session' });
@@ -1206,7 +1207,7 @@ test('the images of a message can be browsed with the keyboard, in the group and
   await expect(thumbs.nth(2)).toBeFocused();
 });
 
-test('images can be browsed across a whole reply, whole chat, Sources and Artifacts', async ({ page, openApp }) => {
+test('images can be browsed across a whole reply, whole chat, Sources and Artifacts', async ({ page, openApp }, testInfo) => {
   const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
     json: [
@@ -1255,7 +1256,14 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('.img-position')).toHaveText('4 of 4');
   await page.keyboard.press('Escape');
-  await expect(page.locator('[data-thumb-key="t-2:1"]')).toBeFocused();
+  await expect(page.locator('[data-thumb-key="t-2:1"]')).toBeFocused().catch(async (error) => {
+    await testInfo.attach('image-focus.json', { contentType: 'application/json', body: JSON.stringify(await page.evaluate(() => ({
+      documentFocused: document.hasFocus(),
+      activeTag: document.activeElement?.tagName,
+      activeThumb: document.activeElement?.getAttribute('data-thumb-key'),
+    }))) });
+    throw error;
+  });
 
   // Sources gallery.
   await page.getByRole('button', { name: /Sources/ }).click();
@@ -3363,7 +3371,7 @@ for (const phone of [
     const send = page.getByRole('button', { name: 'Send', exact: true });
     const model = composer.locator('.model-btn');
     const approvals = composer.getByRole('button', { name: 'Approval settings', exact: true });
-    const schedule = composer.getByRole('button', { name: 'Send later', exact: true });
+    const more = composer.getByRole('button', { name: 'More actions', exact: true });
 
     // Idle: one row (attach, input, send), secondary controls hidden, no limit warning when healthy.
     await expect(composer).toBeVisible();
@@ -3372,7 +3380,7 @@ for (const phone of [
     await expect(send).toBeVisible();
     await expect(model).toBeHidden();
     await expect(approvals).toBeHidden();
-    await expect(schedule).toBeHidden();
+    await expect(more).toBeHidden();
     await expect(page.getByTestId('composer-limit-warning')).toHaveCount(0);
 
     const idleAttach = (await attach.boundingBox())!;
@@ -3381,7 +3389,7 @@ for (const phone of [
     expect(Math.abs((idleAttach.y + idleAttach.height / 2) - (idleInput.y + idleInput.height / 2))).toBeLessThan(2);
     expect(Math.abs((idleSend.y + idleSend.height / 2) - (idleInput.y + idleInput.height / 2))).toBeLessThan(2);
 
-    // Focus expands to show model (logo + short name, no limit text), approvals (distinct permissive state), and schedule.
+    // Focus expands to show model (logo + short name, no limit text), approvals (distinct permissive state), and More actions.
     await input.focus();
     await expect(model).toBeVisible();
     await expect(model.locator('.agent-mark')).toBeVisible();
@@ -3390,9 +3398,9 @@ for (const phone of [
     await expect(approvals).toBeVisible();
     await expect(approvals).toHaveAttribute('data-trust', 'edits');
     await expect(approvals.locator('.trust-dot')).toBeVisible();
-    await expect(schedule).toBeVisible();
+    await expect(more).toBeVisible();
 
-    for (const control of [attach, model, approvals, schedule, send]) {
+    for (const control of [attach, model, approvals, more, send]) {
       const b = (await control.boundingBox())!;
       expect(b.height).toBeGreaterThanOrEqual(44);
       expect(inside(b, phone)).toBe(true);
@@ -3400,10 +3408,18 @@ for (const phone of [
     const barAttach = (await attach.boundingBox())!;
     const barModel = (await model.boundingBox())!;
     const barApprovals = (await approvals.boundingBox())!;
-    const barSchedule = (await schedule.boundingBox())!;
+    const barMore = (await more.boundingBox())!;
     expect(Math.abs((barModel.y + barModel.height / 2) - (barAttach.y + barAttach.height / 2))).toBeLessThan(2);
     expect(Math.abs((barApprovals.y + barApprovals.height / 2) - (barAttach.y + barAttach.height / 2))).toBeLessThan(2);
-    expect(Math.abs((barSchedule.y + barSchedule.height / 2) - (barAttach.y + barAttach.height / 2))).toBeLessThan(2);
+    expect(Math.abs((barMore.y + barMore.height / 2) - (barAttach.y + barAttach.height / 2))).toBeLessThan(2);
+
+    await more.click();
+    await page.getByRole('menu', { name: 'More actions' }).getByRole('menuitem', { name: 'Send later', exact: true }).click();
+    const scheduleDialog = page.getByRole('dialog', { name: 'Send later' });
+    await expect(scheduleDialog).toBeVisible();
+    expect(inside(await scheduleDialog.boundingBox(), phone)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(scheduleDialog).toBeHidden();
 
     // Approval settings opens inside the composer menu and closes cleanly.
     await approvals.click();

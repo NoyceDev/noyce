@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { test, expect } from './fixtures';
+import AxeBuilder from '@axe-core/playwright';
+import { test, expect, setTheme } from './fixtures';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
@@ -22,7 +23,7 @@ test('Settings > General persists Handoff summary mode defaulting to Ask each ti
   await expect(group.getByRole('radio', { name: 'AI summary' })).toHaveAttribute('aria-checked', 'true');
 });
 
-test('long-chat handoff asks each time, disables AI when limit reached, remembers choice, and sends edited summary', async ({ page, openApp }) => {
+test('long-chat handoff asks each time, disables AI when limit reached, remembers choice, and sends edited summary', async ({ page, openApp }, testInfo) => {
   let savedPolicy: Record<string, unknown> | null = null;
   let switchBody: Record<string, unknown> | null = null;
 
@@ -64,6 +65,10 @@ test('long-chat handoff asks each time, disables AI when limit reached, remember
         ai_available: false,
         ai_unavailable_reason: "Claude Code's usage limit is used up.",
         noyce_summary: 'Decisions:\n- Use advisory locks in src/locks.rs',
+        recent_messages: [
+          { role: 'user', content: 'Keep the lock timeout under 250ms.' },
+          { role: 'assistant', content: 'All 42 tests passed.' },
+        ],
       },
     }),
   );
@@ -91,6 +96,13 @@ test('long-chat handoff asks each time, disables AI when limit reached, remember
 
   const editor = modal.getByRole('textbox', { name: /^Summary for / });
   await expect(editor).toHaveValue('Decisions:\n- Use advisory locks in src/locks.rs');
+  await modal.getByText('Recent messages carried over (2)', { exact: true }).click();
+  await expect(modal.getByText('Keep the lock timeout under 250ms.', { exact: true })).toBeVisible();
+  await expect(modal.getByText('All 42 tests passed.', { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setTheme(page, 'dark');
+  expect((await new AxeBuilder({ page }).include('.handoff-modal').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze()).violations).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath('preview-phone.png') });
   await editor.fill('Decisions:\n- Use advisory locks in src/locks.rs\n- Keep timeout under 250ms');
 
   await modal.getByRole('button', { name: /^Switch to / }).click();
@@ -104,6 +116,11 @@ test('long-chat handoff asks each time, disables AI when limit reached, remember
 
 test('AI summary failure falls back to Noyce summary without blocking the switch', async ({ page, openApp }) => {
   let switchBody: Record<string, unknown> | null = null;
+  let releasePrepare!: () => void;
+  const preparing = new Promise<void>((resolve) => { releasePrepare = resolve; });
+  let releaseSummary!: () => void;
+  const generating = new Promise<void>((resolve) => { releaseSummary = resolve; });
+  let summaries = 0;
 
   await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
     const response = await route.fetch();
@@ -124,8 +141,9 @@ test('AI summary failure falls back to Noyce summary without blocking the switch
     }),
   );
 
-  await page.route(/\/api\/v1\/sessions\/[^/]+\/handoff\/prepare$/, (route) =>
-    route.fulfill({
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/handoff\/prepare$/, async (route) => {
+    await preparing;
+    return route.fulfill({
       json: {
         needs_question: true,
         trimmed: true,
@@ -136,21 +154,23 @@ test('AI summary failure falls back to Noyce summary without blocking the switch
         ai_unavailable_reason: null,
         noyce_summary: 'Latest plan:\n- [ ] Finish tests',
       },
-    }),
-  );
+    });
+  });
 
-  await page.route(/\/api\/v1\/sessions\/[^/]+\/handoff\/summarize$/, (route) =>
-    route.fulfill({
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/handoff\/summarize$/, async (route) => {
+    summaries++;
+    await generating;
+    return route.fulfill({
       json: {
         ok: true,
-        summary: 'Latest plan:\n- [ ] Finish tests',
+        summary: summaries === 1 ? 'Latest plan:\n- [ ] Finish tests' : 'AI handoff after retry',
         agent: 'claude-code',
         agent_name: 'Claude Code',
-        fallback: true,
-        note: 'Could not get an AI summary from Claude Code (it did not answer within 30 seconds). Using Noyce summary instead.',
+        fallback: summaries === 1,
+        note: summaries === 1 ? 'Could not get an AI summary from Claude Code (it did not answer within 45 seconds). Using Noyce summary instead.' : null,
       },
-    }),
-  );
+    });
+  });
 
   await page.route(/\/api\/v1\/sessions\/[^/]+\/switch$/, (route) => {
     switchBody = route.request().postDataJSON() as Record<string, unknown>;
@@ -163,19 +183,85 @@ test('AI summary failure falls back to Noyce summary without blocking the switch
   await page.locator('.model-btn').first().click();
   await page.getByRole('menu', { name: 'Agent' }).locator('> button.menu-item[aria-checked="false"]').first().click();
 
+  await expect(page.getByRole('status').filter({ hasText: 'Preparing handoff' })).toBeVisible();
+  releasePrepare();
   const modal = page.getByRole('dialog', { name: 'Carry over long chat' });
   await expect(modal).toBeVisible();
   const aiButton = modal.getByRole('button', { name: /AI summary/ });
   await expect(aiButton).toBeEnabled();
   await expect(aiButton).toContainText('Uses tokens');
   await aiButton.click();
+  await expect(modal.getByRole('status')).toContainText('Generating summary');
+  await expect(modal.getByRole('progressbar', { name: 'Generating summary' })).toBeVisible();
+  releaseSummary();
 
   await expect(modal.getByRole('status')).toContainText('Using Noyce summary instead.');
+  await expect(modal.getByRole('button', { name: 'Retry AI summary' })).toBeVisible();
   await expect(modal.getByRole('textbox', { name: /^Summary for / })).toHaveValue('Latest plan:\n- [ ] Finish tests');
+  expect(summaries).toBe(1);
+  await modal.getByRole('button', { name: 'Retry AI summary' }).click();
+  await expect(modal.getByRole('textbox', { name: /^Summary for / })).toHaveValue('AI handoff after retry');
+  expect(summaries).toBe(2);
   await modal.getByRole('button', { name: /^Switch to / }).click();
   await expect(modal).toBeHidden();
-  await expect.poll(() => switchBody?.handoff_summary).toBe('Latest plan:\n- [ ] Finish tests');
+  await expect.poll(() => switchBody?.handoff_summary).toBe('AI handoff after retry');
 });
+
+for (const action of ['edit', 'cancel'] as const) {
+  test(`automatic AI handoff starts once and ignores a late response after ${action}`, async ({ page, openApp }, testInfo) => {
+    await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const session of body.sessions ?? []) session.managed = true;
+      await route.fulfill({ response, json: body });
+    });
+    await page.route('**/api/v1/model-catalog', (route) => route.fulfill({ json: { providers: [
+      { agent: 'claude-code', models: [{ model: 'claude-opus-5', display_name: 'Claude Opus 5' }] },
+      { agent: 'codex', models: [{ model: 'gpt-5.4', display_name: 'GPT-5.4' }] },
+    ] } }));
+    await page.route('**/handoff/prepare', (route) => route.fulfill({ json: {
+      needs_question: true, mode: 'ai', ai_available: true,
+      outgoing_agent_name: 'Claude Code', noyce_summary: 'Existing plan',
+    } }));
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    let summaries = 0;
+    await page.route('**/handoff/summarize', async (route) => {
+      summaries++;
+      await waiting;
+      await route.fulfill({ json: { ok: true, summary: 'Late AI response', fallback: false, agent_name: 'Claude Code' } });
+    });
+    await openApp();
+    await page.locator('.chat-row').first().click();
+    await page.locator('.model-btn').first().click();
+    await page.getByRole('menu', { name: 'Agent' }).locator('> button.menu-item[aria-checked="false"]').first().click();
+    const modal = page.getByRole('dialog', { name: 'Carry over long chat' });
+    await expect(modal.getByRole('progressbar', { name: 'Generating summary' })).toBeVisible();
+    await expect.poll(() => summaries).toBe(1);
+    await page.screenshot({ path: testInfo.outputPath('generating-desktop.png') });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setTheme(page, action === 'edit' ? 'light' : 'dark');
+    await expect(modal.getByRole('progressbar')).toBeVisible();
+    const bounds = (await modal.boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(844);
+    expect((await new AxeBuilder({ page }).include('.handoff-modal').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze()).violations).toEqual([]);
+    await page.screenshot({ path: testInfo.outputPath('generating-phone.png') });
+    if (action === 'edit') {
+      await modal.getByRole('button', { name: 'Use Noyce summary' }).click();
+      await modal.getByRole('textbox').fill('My edited handoff');
+    } else {
+      await modal.getByRole('button', { name: 'Cancel', exact: true }).click();
+    }
+    const answered = page.waitForResponse('**/handoff/summarize');
+    release();
+    await answered;
+    if (action === 'edit') await expect(modal.getByRole('textbox')).toHaveValue('My edited handoff');
+    else await expect(modal).toBeHidden();
+    expect(summaries).toBe(1);
+  });
+}
 
 test('quota warning opens the editable handoff without using outgoing AI quota', async ({ page, openApp }) => {
   let summaries = 0;

@@ -13,10 +13,15 @@ interface Fixtures {
 /** Makes the model catalog at `origin` report these agents installed, as on a computer that has their CLIs. */
 export async function reportInstalled(page: Page, origin: string, agents: string[]): Promise<void> {
   await page.route(`${origin}/api/v1/model-catalog**`, async (route) => {
-    const response = await route.fetch();
-    const json = await response.json() as { providers?: { agent?: string; installed?: boolean | null }[] };
-    for (const p of json.providers ?? []) if (p.agent && agents.includes(p.agent) && p.installed === false) p.installed = true;
-    await route.fulfill({ response, json });
+    try {
+      const response = await route.fetch();
+      const json = await response.json() as { providers?: { agent?: string; installed?: boolean | null }[] };
+      for (const p of json.providers ?? []) if (p.agent && agents.includes(p.agent) && p.installed === false) p.installed = true;
+      await route.fulfill({ response, json });
+    } catch {
+      // Navigation, reload, or test-owned daemon shutdown can reset an in-flight background fetch.
+      await route.abort().catch(() => undefined);
+    }
   });
 }
 

@@ -604,7 +604,7 @@ mod tests {
     };
     use noyce_core::profiles::Profile;
 
-    static TEST_SERIAL: Mutex<()> = Mutex::const_new(());
+    use crate::bot_inbound::tests::SERIAL as TEST_SERIAL;
 
     #[derive(Clone)]
     struct StateSnapshot {
