@@ -1,5 +1,5 @@
 //! OS-specific integration: paths, shared-mode file reading, process scanning,
-//! window focus, and autostart (`SPEC §3.5`, `§3.12`, `§4.5`).
+//! window focus, and autostart (`SPEC Â§3.5`, `Â§3.12`, `Â§4.5`).
 
 pub mod containers;
 pub mod editor;
@@ -151,18 +151,6 @@ pub fn attachment_folder_name(session_id: &str) -> String {
 #[must_use]
 pub fn session_attachments_dir_in(root: &Path, session_id: &str) -> PathBuf {
     root.join(attachment_folder_name(session_id))
-}
-
-/// Prevents a background child process from flashing a console window on Windows.
-pub fn no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
 }
 
 #[cfg(test)]
@@ -719,7 +707,7 @@ pub fn detect_local_subscriptions() -> DetectedSubscriptions {
 }
 
 /// Reads the fallback active model from `~/.gemini/antigravity/antigravity_state.pbtxt`
-/// (`last_selected_agent_model: "..."`) if present (`SPEC §3.5`).
+/// (`last_selected_agent_model: "..."`) if present (`SPEC Â§3.5`).
 #[must_use]
 pub fn read_antigravity_fallback_model() -> Option<String> {
     let gemini_base =
@@ -741,7 +729,7 @@ pub fn read_antigravity_fallback_model() -> Option<String> {
 }
 
 /// Opens a file with shared read/write/delete permissions on Windows so Noyce
-/// never blocks an active agent from appending or rotating its log (`SPEC §3.12`).
+/// never blocks an active agent from appending or rotating its log (`SPEC Â§3.12`).
 ///
 /// # Errors
 /// Returns [`Error::Io`] if the file cannot be opened.
@@ -852,18 +840,6 @@ impl EchoOff {
     pub fn is_active(&self) -> bool {
         self.0.is_some()
     }
-}
-
-/// Prevents a background child process from flashing a console window on Windows.
-pub fn no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
 }
 
 #[cfg(test)]
@@ -1118,7 +1094,7 @@ fn windows_focus_prelude() -> &'static str {
     r#"$ErrorActionPreference='Stop'; Add-Type 'using System; using System.Runtime.InteropServices; public class NoyceFocus { [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }'; $shell=New-Object -ComObject WScript.Shell; $focus={ param([int]$targetId) $window=Get-Process -Id $targetId -ErrorAction SilentlyContinue; if(!$window -or $window.MainWindowHandle -eq 0){return $false}; if([NoyceFocus]::IsIconic($window.MainWindowHandle)){[NoyceFocus]::ShowWindowAsync($window.MainWindowHandle,9)|Out-Null}; $null=$shell.AppActivate($targetId); [NoyceFocus]::SetForegroundWindow($window.MainWindowHandle)|Out-Null; return ([NoyceFocus]::GetForegroundWindow() -eq $window.MainWindowHandle) }; "#
 }
 
-/// Dispatches a window focus request for a process ID across OS platforms (`SPEC §3.13`).
+/// Dispatches a window focus request for a process ID across OS platforms (`SPEC Â§3.13`).
 ///
 /// Returns `true` if a focus attempt was dispatched, or `false` if unsupported.
 #[must_use]
@@ -1251,18 +1227,6 @@ fn desktop_agent_name(agent: &str, surface: &str) -> Option<&'static str> {
     }
 }
 
-/// Prevents a background child process from flashing a console window on Windows.
-pub fn no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
-}
-
 #[cfg(test)]
 mod focus_target_tests {
     #[test]
@@ -1304,7 +1268,7 @@ pub fn relay_launch_agent(agent: &str) -> Option<&'static str> {
     }
 }
 
-/// Starts a CLI agent through the independent PTY owner without shell interpolation (`SPEC §3.14.1`).
+/// Starts a CLI agent through the independent PTY owner without shell interpolation (`SPEC Â§3.14.1`).
 /// Returns false for identifiers [`relay_launch_agent`] does not recognise.
 #[must_use]
 pub fn spawn_agent_in_terminal(agent: &str, cwd: &str) -> bool {
@@ -1330,7 +1294,7 @@ pub fn spawn_agent_in_terminal(agent: &str, cwd: &str) -> bool {
 }
 
 /// Program and arguments of the operating system's own notification helper, used only when no
-/// Noyce desktop app is running to show the notification itself (`SPEC §3.10`). `None` where the
+/// Noyce desktop app is running to show the notification itself (`SPEC Â§3.10`). `None` where the
 /// system has no such helper (Windows), so nothing is shown there without the desktop app.
 ///
 /// Title and body travel as separate arguments and are never put into a script: AppleScript reads
@@ -1434,18 +1398,6 @@ pub fn reap_in_background(mut child: std::process::Child) {
     if spawned.is_err() {
         tracing::debug!("could not start a thread to wait for a finished program");
     }
-}
-
-/// Prevents a background child process from flashing a console window on Windows.
-pub fn no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
 }
 
 #[cfg(test)]
@@ -2235,18 +2187,6 @@ mod file_lock {
     }
 }
 
-/// Prevents a background child process from flashing a console window on Windows.
-pub fn no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
-}
-
 #[cfg(test)]
 mod subscription_privacy_tests {
     #[test]
@@ -2278,18 +2218,6 @@ mod subscription_privacy_tests {
         );
     }
 }
-/// Prevents a background child process from flashing a console window on Windows.
-pub fn no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
-}
-
 #[cfg(test)]
 mod private_file_tests {
     #[test]
@@ -2323,18 +2251,6 @@ mod private_file_tests {
     }
 }
 
-/// Prevents a background child process from flashing a console window on Windows.
-pub fn no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
-}
-
 #[cfg(test)]
 mod daemon_lock_tests {
     #[test]
@@ -2359,18 +2275,6 @@ mod daemon_lock_tests {
             "lock was not released after the first daemon exited"
         );
     }
-}
-
-/// Prevents a background child process from flashing a console window on Windows.
-pub fn no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
 }
 
 #[cfg(test)]
@@ -2454,18 +2358,6 @@ pub fn list_candidate_windows() -> Vec<(String, String)> {
         }
     }
     out
-}
-
-/// Prevents a background child process from flashing a console window on Windows.
-pub fn no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
 }
 
 #[cfg(test)]
@@ -2802,18 +2694,6 @@ pub fn remove_profile_files(profile_id: &str, delete_isolated_homes: bool) -> Re
     remove_profile_files_in(&noyce_home(), profile_id, delete_isolated_homes)
 }
 
-/// Prevents a background child process from flashing a console window on Windows.
-pub fn no_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
-}
-
 #[cfg(test)]
 mod profile_tests {
     use super::*;
@@ -3023,4 +2903,16 @@ mod profile_tests {
             assert_eq!(proof_mode, 0o700);
         }
     }
+}
+
+/// Prevents a background child process from flashing a console window on Windows.
+pub fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
