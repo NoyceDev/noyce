@@ -42,6 +42,7 @@
     "typescript": "^5.6.0"
   },
   "overrides": {
+    "dompurify": ">=3.4.19",
     "next": {
       "postcss": "8.5.32"
     }
