@@ -560,26 +560,31 @@ export class AccountSource implements Source {
   }
 
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
+    return this.loadMessages(chatId, before, limit, true);
+  }
+
+  private async loadMessages(chatId: string, before: string | undefined, limit: number, allowDelta: boolean): Promise<Message[]> {
     const host = this.syncHost();
     // Over a live link the request goes out at once; looking up which saved copy it belongs to
     // (which may wait on the account session) runs beside it instead of in front of it.
     const desktopId = this.link.desktopId;
-    const cachedCursor = !before ? this.chatCursors.get(chatId) : undefined;
+    const cachedCursor = allowDelta && !before ? this.chatCursors.get(chatId) : undefined;
     const knownCursor = cachedCursor && cachedCursor.desktopId === desktopId ? cachedCursor : undefined;
     const syncScope = this.resolveScopeSync();
-    const preSaved = !before && !knownCursor && limit >= CHAT_PAGE && syncScope && isOfflineHistoryEnabled()
+    const preSaved = allowDelta && !before && !knownCursor && limit >= CHAT_PAGE && syncScope && isOfflineHistoryEnabled()
       ? await offlineChatStore.getChat(syncScope, chatId).catch(() => null)
       : null;
     const afterTurn = knownCursor ? knownCursor.lastTurn : preSaved?.lastTurn;
     const afterSeq = knownCursor ? knownCursor.lastSeq : preSaved?.lastSeq;
+    const requestLimit = !before && afterSeq !== undefined ? Math.max(limit, CHAT_PAGE) : limit;
     const asking = this.live
       ? this.link.request(
           {
             type: 'chat',
             session_id: chatId,
             before: before ?? null,
-            limit,
-            ...(knownCursor?.cursor ? { since: knownCursor.cursor } : {}),
+            limit: requestLimit,
+            ...(allowDelta && knownCursor?.cursor ? { since: knownCursor.cursor } : {}),
             ...(afterTurn !== undefined ? { after_turn: afterTurn } : {}),
             ...(afterSeq !== undefined ? { after_seq: afterSeq } : {}),
           },
@@ -612,7 +617,7 @@ export class AccountSource implements Source {
     }
     const reply = await asking;
     // Asked of the computer selected before a switch: read it again from the one selected now.
-    if (!this.stillHost(host)) return this.messages(chatId, before, limit);
+    if (!this.stillHost(host)) return this.loadMessages(chatId, before, limit, allowDelta);
     const rawEvents = (reply.events as { turn_index?: number; seq?: number }[] | undefined) || [];
     const maxTurn = rawEvents.reduce<number | undefined>((max, e) => (typeof e.turn_index === 'number' ? Math.max(max ?? 0, e.turn_index) : max), afterTurn ?? saved?.lastTurn);
     const nextSeq = typeof reply.last_seq === 'number'
@@ -620,22 +625,28 @@ export class AccountSource implements Source {
       : rawEvents.reduce<number | undefined>((max, e) => (typeof e.seq === 'number' ? Math.max(max ?? 0, e.seq) : max), afterSeq ?? saved?.lastSeq);
     const incoming = this.mapMessages(reply);
     const isDelta = reply.delta === true;
-    const base = knownCursor?.messages ?? saved?.messages;
-    if (!before && isDelta && !base) {
+    // An older daemon can cap an `after_seq` delta at `requestLimit` and return old rows instead
+    // of the newest page; drop the stale cursor and fetch the latest page once.
+    if (allowDelta && !before && isDelta && afterSeq !== undefined && rawEvents.length >= requestLimit) {
       this.chatCursors.delete(chatId);
-      return this.messages(chatId, before, limit);
+      return this.loadMessages(chatId, undefined, Math.max(limit, CHAT_PAGE), false);
+    }
+    const base = knownCursor?.messages ?? saved?.messages;
+    if (allowDelta && !before && isDelta && !base) {
+      this.chatCursors.delete(chatId);
+      return this.loadMessages(chatId, before, limit, true);
     }
     const deleted = Array.isArray(reply.deleted) ? reply.deleted.map(String) : [];
     const msgs = !before && isDelta && base ? mergeMessagesDelta(base, incoming, true, deleted) : incoming;
     const nextCursor = typeof reply.cursor === 'string' ? reply.cursor : undefined;
-    const canBeBase = !before && (limit >= CHAT_PAGE || (isDelta && Boolean(base)));
+    const canBeBase = !before && (requestLimit >= CHAT_PAGE || (isDelta && Boolean(base)));
     if (canBeBase && (nextCursor || nextSeq !== undefined)) {
       this.chatCursors.set(chatId, { desktopId, cursor: nextCursor || '', lastTurn: maxTurn, lastSeq: nextSeq, messages: msgs });
     } else if (!before && !nextCursor && nextSeq === undefined) {
       this.chatCursors.delete(chatId);
     }
     // A short read of a chat's end is not a full page: the next full read saves it instead.
-    if (scope && isOfflineHistoryEnabled() && (limit >= CHAT_PAGE || isDelta)) {
+    if (scope && isOfflineHistoryEnabled() && (requestLimit >= CHAT_PAGE || isDelta)) {
       const chat = this.findChatMeta(chatId);
       const hasMore = msgs.length >= CHAT_PAGE;
       if (!before) {
@@ -695,7 +706,7 @@ export class AccountSource implements Source {
       { type: 'handoff_summarize', session_id: chatId },
       'handoff_summarize',
       undefined,
-      45000,
+      120000,
     ) as unknown as Promise<HandoffSummaryResult>;
   }
 

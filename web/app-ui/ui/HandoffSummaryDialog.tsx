@@ -43,13 +43,17 @@ export function HandoffSummaryDialog({
   const [notice, setNotice] = useState(initialNotice);
   const [error, setError] = useState('');
   const [switching, setSwitching] = useState(false);
+  const [canRetry, setCanRetry] = useState(false);
   const cancelledRef = useRef(false);
+  const requestRef = useRef(0);
+  const generatingRef = useRef(false);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
   // A ref, so a new onCancel from the parent does not move focus back to Cancel.
   const cancelFn = useRef(onCancel);
   cancelFn.current = onCancel;
   useEffect(() => {
+    cancelledRef.current = false;
     cancelBtnRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -59,7 +63,11 @@ export function HandoffSummaryDialog({
       }
     };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    return () => {
+      cancelledRef.current = true;
+      requestRef.current++;
+      window.removeEventListener('keydown', onKey, true);
+    };
   }, []);
 
   const persistChoice = async (mode: HandoffSummaryMode) => {
@@ -76,7 +84,13 @@ export function HandoffSummaryDialog({
   };
 
   const startAiSummary = async () => {
+    if (generatingRef.current) return;
+    generatingRef.current = true;
+    cancelledRef.current = false;
+    const request = ++requestRef.current;
     setError('');
+    setNotice('');
+    setCanRetry(false);
     setStep('generating');
     try {
       if (!source.generateAiHandoffSummary) {
@@ -86,27 +100,30 @@ export function HandoffSummaryDialog({
         return;
       }
       const result = await source.generateAiHandoffSummary(chatId);
-      if (cancelledRef.current) return;
-      setSummary(result.summary || prep.noyce_summary);
+      if (cancelledRef.current || request !== requestRef.current) return;
+      if (!result.fallback) setSummary(result.summary || prep.noyce_summary);
       setNotice(
         result.note ||
           (result.fallback
             ? 'Using Noyce summary instead.'
             : `Written by ${result.agent_name || prep.outgoing_agent_name}.`),
       );
+      setCanRetry(result.fallback);
       setStep('preview');
     } catch {
-      if (cancelledRef.current) return;
-      setSummary(prep.noyce_summary);
+      if (cancelledRef.current || request !== requestRef.current) return;
       setNotice('Could not get an AI summary. Using Noyce summary instead.');
+      setCanRetry(true);
       setStep('preview');
+    } finally {
+      if (request === requestRef.current) generatingRef.current = false;
     }
   };
 
   useEffect(() => {
-    if (initialStep === 'generating') {
-      void startAiSummary();
-    }
+    // Defer until after mount so StrictMode's effect replay cannot start two paid calls.
+    const timer = initialStep === 'generating' ? window.setTimeout(() => void startAiSummary(), 0) : undefined;
+    return () => window.clearTimeout(timer);
     // Run once on mount when mode === 'ai' and ai_available is true.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -124,9 +141,11 @@ export function HandoffSummaryDialog({
   };
 
   const editHandoff = (draft: string) => {
-    cancelledRef.current = true;
+    requestRef.current++;
+    generatingRef.current = false;
     setSummary(draft);
     setNotice('');
+    setCanRetry(false);
     setStep('preview');
   };
 
@@ -213,8 +232,9 @@ export function HandoffSummaryDialog({
 
         {step === 'generating' && (
           <>
+            <progress className="handoff-progress" aria-label="Generating summary" />
             <p className="set-desc" role="status">
-              Asking {outgoingLabel} to summarize earlier turns. This uses tokens on {outgoingLabel}&apos;s plan.
+              Generating summary with {outgoingLabel}. This uses tokens on {outgoingLabel}&apos;s plan. You can use the Noyce summary while you wait.
             </p>
             <div className="confirm-actions">
               <button
@@ -229,7 +249,7 @@ export function HandoffSummaryDialog({
                 Cancel
               </button>
               <button type="button" className="btn primary lg" onClick={() => editHandoff(prep.noyce_summary)}>
-                Edit handoff now
+                Use Noyce summary
               </button>
             </div>
           </>
@@ -256,12 +276,31 @@ export function HandoffSummaryDialog({
             <p className="set-desc small">
               Edit this summary or replace it with your own handoff. Secrets are redacted automatically.
             </p>
+            {!!prep.recent_messages?.length && (
+              <details className="handoff-recent">
+                <summary>Recent messages carried over ({prep.recent_messages.length})</summary>
+                <p className="set-desc small">These travel with your summary in conversation order. Long messages show where they were clipped.</p>
+                <div className="handoff-recent-messages" role="region" aria-label="Recent messages carried over" tabIndex={0}>
+                  {prep.recent_messages.map((message, index) => (
+                    <div className="handoff-recent-message" key={index}>
+                      <b>{message.role === 'user' ? 'You' : 'Assistant'}</b>
+                      <p>{message.content}</p>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
             {error && (
               <p className="error small" role="alert">
                 {error}
               </p>
             )}
             <div className="confirm-actions">
+              {canRetry && prep.ai_available && (
+                <button type="button" className="btn outline lg" disabled={switching} onClick={() => void startAiSummary()}>
+                  Retry AI summary
+                </button>
+              )}
               <button
                 type="button"
                 ref={cancelBtnRef}

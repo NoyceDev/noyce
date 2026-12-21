@@ -20,6 +20,10 @@ All-agent automations, always-on SSH Remote setup, new MCP tools for agents, wor
 - Fix phantom initial pending message bubbles (`#780`), ignore superseded quota pools in auto-resume (`#786`), and show server-acknowledged durable auto-resume status (`#787`).
 - Worker lifecycle reliability: distinguish quota/turn failures from completion, follow resumed worker sessions, and check quota only for providers used by a plan (`#789`).
 - Handoff proposals accept a continuation briefing and auto-continue on approval (`#796`).
+- Long-chat handoffs keep the latest 12 messages within the context budget, mark clipped messages, and preview recent turns alongside the editable summary (`#804`).
+- Show handoff preparation and AI summary progress, offer retry after fallback, align Antigravity summary deadlines, and preserve edits when an older response arrives (`#803`).
+- Give chat notices distinct keys to prevent duplicate Resume and CLI exit messages (`#805`), and update compact-composer interaction checks (`#802`).
+- Remote chat catch-up: when opening or resuming a stale cached chat with more new events than the page limit, jump straight to the latest messages instead of replaying deltas chunk by chunk.
 - Phone and Device pane: compact keyboard-open composer, used-quota Limits bars, attachment/reconnect recovery (`#785`, `#795`), clear stale screenshot-fallback note on live H.264 frames, and 4s timeout for live phone taps.
 - Security and test reliability: resolve `dompurify` and `semver` advisories in `web/` (`#781`), strip inherited `CARGO_TARGET_DIR` on agent launch (`#784`), and harden CI test fixtures (`#783`, `#793`, `#794`).
 

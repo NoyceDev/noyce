@@ -497,7 +497,7 @@ export class LocalSource implements Source {
   }
 
   async generateAiHandoffSummary(chatId: string): Promise<HandoffSummaryResult> {
-    return send<HandoffSummaryResult>(`/api/v1/sessions/${enc(chatId)}/handoff/summarize`, 'POST', {});
+    return send<HandoffSummaryResult>(`/api/v1/sessions/${enc(chatId)}/handoff/summarize`, 'POST', {}, 120000);
   }
 
   async models(origin?: string): Promise<Model[]> {

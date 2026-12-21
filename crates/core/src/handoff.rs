@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub const HANDOFF_HISTORY_BUDGET_CHARS: usize = 32_000;
 /// Maximum characters kept for any single recent message.
 pub const MAX_HANDOFF_MESSAGE_CHARS: usize = 4_000;
+/// Target number of recent user/assistant messages kept in a long-chat handoff.
+pub const HANDOFF_RECENT_MESSAGES: usize = 12;
 /// Maximum characters reserved for middle highlights or a custom/AI summary.
 pub const MAX_HANDOFF_SUMMARY_CHARS: usize = 8_000;
 /// Maximum characters kept for the conversation title.
@@ -74,10 +76,28 @@ pub struct HandoffContext {
     pub middle_summary: String,
     /// Redacted transcript of the dropped middle events for AI summarization.
     pub dropped_middle_text: String,
+    /// Recent messages carried separately from the editable summary in a long chat.
+    pub recent_messages: Vec<HandoffContextMessage>,
 }
 
 fn take_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
+}
+
+fn clip_message(text: &str, max_chars: usize) -> String {
+    const MARKER: &str = "\n[Message clipped]";
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let marker = take_chars(MARKER, max_chars);
+    let body_chars = max_chars.saturating_sub(marker.chars().count());
+    let head_chars = body_chars / 2;
+    let tail: String = text.chars().rev().take(body_chars - head_chars).collect();
+    format!(
+        "{}{marker}{}",
+        take_chars(text, head_chars),
+        tail.chars().rev().collect::<String>()
+    )
 }
 
 fn redacted_event_content(event: &ChatEvent) -> String {
@@ -93,8 +113,8 @@ fn redacted_event_content(event: &ChatEvent) -> String {
 ///
 /// Short chats that fit within [`HANDOFF_HISTORY_BUDGET_CHARS`] are returned untrimmed.
 /// Long chats keep the title, the first user goal, either `custom_summary` or extracted
-/// middle highlights (pinned messages, latest plan/todo list, key decisions), and as many
-/// newest turns as fit in the remaining budget.
+/// middle highlights (pinned messages, latest plan/todo list, key decisions), and the latest
+/// twelve messages, sharing their remaining budget with explicit clipping markers.
 #[must_use]
 pub fn build_handoff_context(
     events: &[ChatEvent],
@@ -106,7 +126,7 @@ pub fn build_handoff_context(
 
     let title_msg = title.filter(|t| !t.trim().is_empty()).map(|t| {
         let content = take_chars(&redact::redact_chat_content(t), MAX_HANDOFF_TITLE_CHARS);
-        remaining = remaining.saturating_sub(content.chars().count());
+        remaining = remaining.saturating_sub(content.chars().count() + MESSAGE_JSON_OVERHEAD);
         HandoffContextMessage {
             role: "system".to_owned(),
             content,
@@ -119,8 +139,13 @@ pub fn build_handoff_context(
     });
 
     let goal_msg = original_idx.map(|idx| {
-        let content = take_chars(&redacted_event_content(&events[idx]), remaining);
-        remaining = remaining.saturating_sub(content.chars().count());
+        let content = clip_message(
+            &redacted_event_content(&events[idx]),
+            remaining
+                .saturating_sub(MESSAGE_JSON_OVERHEAD)
+                .min(MAX_HANDOFF_MESSAGE_CHARS),
+        );
+        remaining = remaining.saturating_sub(content.chars().count() + MESSAGE_JSON_OVERHEAD);
         HandoffContextMessage {
             role: "user".to_owned(),
             content,
@@ -136,7 +161,7 @@ pub fn build_handoff_context(
         .map(|(idx, event)| {
             (
                 idx,
-                take_chars(&redacted_event_content(event), MAX_HANDOFF_MESSAGE_CHARS),
+                clip_message(&redacted_event_content(event), MAX_HANDOFF_MESSAGE_CHARS),
             )
         })
         .collect();
@@ -167,13 +192,13 @@ pub fn build_handoff_context(
             trimmed: false,
             middle_summary: String::new(),
             dropped_middle_text: String::new(),
+            recent_messages: Vec::new(),
         };
     }
 
     let trimmed = total_candidate_chars > remaining;
     let summary_reserve = remaining.min(MAX_HANDOFF_SUMMARY_CHARS);
-    let recent_budget_estimate = remaining.saturating_sub(summary_reserve);
-    let recent_start_pos = find_recent_start(&candidates, recent_budget_estimate);
+    let recent_start_pos = candidates.len().saturating_sub(HANDOFF_RECENT_MESSAGES);
     let dropped_indices: Vec<usize> = candidates[..recent_start_pos]
         .iter()
         .map(|(idx, _)| *idx)
@@ -214,14 +239,21 @@ pub fn build_handoff_context(
     };
 
     let mut recent = Vec::new();
-    for (idx, content) in candidates.into_iter().rev() {
+    let recent_count = candidates.len() - recent_start_pos;
+    for (offset, (idx, content)) in candidates
+        .into_iter()
+        .skip(recent_start_pos)
+        .rev()
+        .enumerate()
+    {
         if remaining <= MESSAGE_JSON_OVERHEAD {
             break;
         }
-        let budget = remaining
+        // Share the remaining space so a few large messages cannot crowd out earlier turns.
+        let budget = (remaining / (recent_count - offset))
             .saturating_sub(MESSAGE_JSON_OVERHEAD)
             .min(MAX_HANDOFF_MESSAGE_CHARS);
-        let clipped = take_chars(&content, budget);
+        let clipped = clip_message(&content, budget);
         remaining = remaining.saturating_sub(clipped.chars().count() + MESSAGE_JSON_OVERHEAD);
         recent.push(HandoffContextMessage {
             role: events[idx].role.as_str().to_owned(),
@@ -229,28 +261,15 @@ pub fn build_handoff_context(
         });
     }
     recent.reverse();
-    messages.extend(recent);
+    messages.extend(recent.iter().cloned());
 
     HandoffContext {
         messages,
         trimmed,
         middle_summary,
         dropped_middle_text,
+        recent_messages: recent,
     }
-}
-
-fn find_recent_start(candidates: &[(usize, String)], budget: usize) -> usize {
-    let mut used = 0usize;
-    let mut start = candidates.len();
-    for (pos, (_, content)) in candidates.iter().enumerate().rev() {
-        let len = content.chars().count() + MESSAGE_JSON_OVERHEAD;
-        if used + len > budget {
-            break;
-        }
-        used += len;
-        start = pos;
-    }
-    start
 }
 
 fn build_dropped_transcript(
@@ -309,7 +328,7 @@ pub fn middle_highlights(
         }
         let text = redacted_event_content(event);
         let text = text.trim();
-        (text.chars().count() > 120).then(|| take_chars(text, 700))
+        (!text.is_empty()).then(|| take_chars(text, 700))
     });
     if let Some(result) = last_result {
         sections.push(format!(
@@ -596,6 +615,69 @@ mod tests {
         assert!(!ctx.trimmed);
         assert!(ctx.middle_summary.is_empty());
         assert_eq!(ctx.messages.len(), 3);
+    }
+
+    #[test]
+    fn long_handoff_keeps_twelve_recent_messages_even_with_an_oversized_goal() {
+        let mut events = vec![event(0, ChatRole::User, &"original goal ".repeat(4000))];
+        for i in 1..=30 {
+            let role = if i % 2 == 0 {
+                ChatRole::User
+            } else {
+                ChatRole::Assistant
+            };
+            events.push(event(
+                i,
+                role,
+                &format!("message-{i}: {}", "detail ".repeat(900)),
+            ));
+        }
+        let ctx = build_handoff_context(&events, Some("Long chat"), &[], None);
+        let recent: Vec<_> = ctx
+            .messages
+            .iter()
+            .filter(|message| message.content.starts_with("message-"))
+            .collect();
+        assert_eq!(recent.len(), 12);
+        for (message, number) in recent.iter().zip(19..=30) {
+            assert!(message.content.starts_with(&format!("message-{number}:")));
+            assert!(message.content.contains("[Message clipped]"));
+            assert_eq!(
+                message.role,
+                if number % 2 == 0 { "user" } else { "assistant" }
+            );
+        }
+        assert!(ctx.trimmed);
+        assert!(
+            ctx.messages
+                .iter()
+                .map(|message| message.content.chars().count() + MESSAGE_JSON_OVERHEAD)
+                .sum::<usize>()
+                <= HANDOFF_HISTORY_BUDGET_CHARS
+        );
+    }
+
+    #[test]
+    fn highlights_keep_short_assistant_results() {
+        let events = [
+            event(0, ChatRole::User, "Run the tests"),
+            event(1, ChatRole::Assistant, "All 42 tests passed."),
+        ];
+        let summary = middle_highlights(&events, &[0, 1], &[], 1000);
+        assert!(summary.contains("All 42 tests passed."));
+    }
+
+    #[test]
+    fn clipping_keeps_both_ends_and_marks_the_missing_middle() {
+        let text = format!(
+            "Original goal: {} Keep the tail constraint",
+            "界".repeat(8000)
+        );
+        let clipped = clip_message(&text, 100);
+        assert!(clipped.starts_with("Original goal:"));
+        assert!(clipped.ends_with("Keep the tail constraint"));
+        assert!(clipped.contains("[Message clipped]"));
+        assert_eq!(clipped.chars().count(), 100);
     }
 
     #[test]

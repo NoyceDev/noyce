@@ -776,6 +776,8 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     act(() => source.answer!(id, answers)).finally(() => setDeciding((d) => { const next = new Set(d); next.delete(id); return next; }));
   };
   const [switching, setSwitching] = useState(false);
+  const switchInFlight = useRef(false);
+  const [switchStatus, setSwitchStatus] = useState('');
   const [pendingHandoff, setPendingHandoff] = useState<{
     targetAgent: string;
     targetAgentName: string;
@@ -797,9 +799,11 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     return key ? busy.run(key, run).then((done) => done ?? false) : run();
   };
   const beginSwitch = async (provider: string, model?: string, quotaWarning = false) => {
-    if (switching) return;
+    if (switchInFlight.current) return;
     if (provider === chat.agent && (!model || model === chat.model)) return;
+    switchInFlight.current = true;
     setSwitching(true);
+    setSwitchStatus('Preparing handoff...');
     try {
       await act(async () => {
         const targetModel = model ?? await firstModelId(source, provider);
@@ -815,6 +819,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
             return;
           }
         }
+        setSwitchStatus('Switching agents...');
         const result = await source.switchModel(chat.id, provider, targetModel);
         // The agent is mid-turn: like its own CLI, it changes model when this turn ends.
         if (result?.afterTurn) setToast('The new model applies once the current turn ends.');
@@ -822,7 +827,9 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
         if (nextId) onSwitchedSession?.(nextId);
       });
     } finally {
+      switchInFlight.current = false;
       setSwitching(false);
+      setSwitchStatus('');
     }
   };
 
@@ -830,7 +837,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
-    pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
+    pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act, switchStatus,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState,
     onImageLoaded, buildGallery, unseen,
   };
@@ -863,7 +870,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching,
     onImageLoaded, buildGallery,
-    pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act,
+    pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act, switchStatus,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
     unseen,
   } = conv;
@@ -987,16 +994,17 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             </div>
           ))}
 
+          {switchStatus && !pendingHandoff && <div className="notice" role="status"><progress className="handoff-progress" aria-label={switchStatus} /><span>{switchStatus}</span></div>}
           {next && (
             <div className="notice" role="status">
               <span className="grow">{agentLimits?.name} runs out around {when(agentLimits?.headline?.runsOutAt ?? null)} (est.). {next.name} has {Math.round(next.headline?.leftPct ?? 0)}% left.</span>
               <SwitchButton targetName={next.name} busy={switching} onSwitch={() => void beginSwitch(next.provider, undefined, true)} />
             </div>
           )}
-          {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={conversationKey(chat)} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
+          {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={`exit-${conversationKey(chat)}`} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
           <SpendLimitNotice source={source} chatId={chat.id} />
           <HabitNotice source={source} chatId={chat.id} />
-          {!watchOnly && <ResumeOnReset key={conversationKey(chat)} source={source} sessionId={chat.id} offer={agentLimits?.headline?.leftPct === 0} />}
+          {!watchOnly && <ResumeOnReset key={`resume-${conversationKey(chat)}`} source={source} sessionId={chat.id} offer={agentLimits?.headline?.leftPct === 0} />}
         </div>
       </div>
 

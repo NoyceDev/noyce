@@ -24,6 +24,7 @@ export type HandoffPrepare = {
   ai_available: boolean;
   ai_unavailable_reason: string | null;
   noyce_summary: string;
+  recent_messages?: { role: 'user' | 'assistant'; content: string }[];
 };
 
 export type HandoffSummaryResult = {

@@ -3966,6 +3966,12 @@ html[data-resizing='true'] body { user-select: none; }
 }
 /* Long-chat handoff summary dialog */
 .handoff-modal { width: min(520px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: var(--s3); }
+.handoff-progress { width: 100%; max-width: 160px; height: 6px; accent-color: var(--accent); }
+.handoff-recent summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
+.handoff-recent-messages { max-height: 180px; overflow: auto; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r-sm); }
+.handoff-recent-message { font-size: 13px; }
+.handoff-recent-message + .handoff-recent-message { margin-top: var(--s3); }
+.handoff-recent-message p { margin: var(--s1) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .handoff-choices { display: flex; flex-direction: column; gap: var(--s2); }
 .handoff-choice { height: auto; min-height: 54px; padding: var(--s2) var(--s3); display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; white-space: normal; }
 .handoff-choice-title { font-weight: 600; color: var(--text); }
