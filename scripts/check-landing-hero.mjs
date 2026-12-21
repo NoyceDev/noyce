@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir, readFile } from 'node:fs/promises';
-const { chromium } = createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
+const { chromium, expect } = createRequire(new URL('../web/package.json', import.meta.url))('@playwright/test');
 const browser = await chromium.launch({headless:true, executablePath:process.env.NOYCE_TEST_BROWSER});
 const base = process.argv[2] || 'http://127.0.0.1:43929';
 await mkdir('.tmp/marketing', {recursive:true});
@@ -13,9 +13,12 @@ try {
   const page = await browser.newPage({reducedMotion:'reduce'});
   for (const width of [390, 768, 1440]) {
     await page.setViewportSize({width, height:1000});
-    await page.goto(base, {waitUntil:'networkidle'});
+    await page.goto(base, {waitUntil:'load'});
     assert.ok(await page.locator('#hero-title').isVisible(), 'hero headline shows');
-    assert.ok(await page.locator('.pm-hero-shot img').evaluate(img => img.complete && img.naturalWidth > 0), 'hero screenshot loads');
+    const demo = page.frameLocator('.pm-hero-shot iframe');
+    await expect(demo.getByRole('button', { name: 'Switch to Codex', exact: true })).toBeVisible();
+    assert.equal(await page.locator('iframe[title="Noyce live demo"]').count(), 1, 'only the hero contains the live demo');
+    assert.ok((await page.locator('.pm-hero-shot iframe').boundingBox()).height >= 400, 'demo has enough height to use');
     assert.equal(await page.locator('#content > section#agents').count(), 1, 'agents carousel is its own section');
     const marks = page.locator('.pm-marquee img');
     assert.ok(await marks.count() >= 17, 'every agent in the carousel has a logo');
@@ -35,19 +38,28 @@ try {
   }
   for (const route of ['/docs', '/docs/getting-started', '/downloads', '/changelog', '/privacy', '/no-such-page']) for (const width of [390, 1440]) {
     await page.setViewportSize({width, height:900});
-    await page.goto(base + route, {waitUntil:'networkidle'});
+    await page.goto(base + route, {waitUntil:'load'});
     assert.equal(await page.locator('header.pm-header').count(), 1, `${route} has the site header`);
     assert.equal(await page.locator('footer.pm-footer').count(), 1, `${route} has the site footer`);
     assert.ok(await fits(page), `${route} fits ${width}px`);
   }
   await page.emulateMedia({reducedMotion:'no-preference'});
   await page.setViewportSize({width:1440, height:900});
-  await page.goto(base, {waitUntil:'networkidle'});
+  await page.goto(base, {waitUntil:'load'});
   const row = '.pm-marquee-row.r1';
   const first = await page.locator(row).evaluate(node => getComputedStyle(node).transform);
   await page.waitForFunction(([sel, first]) => getComputedStyle(document.querySelector(sel)).transform !== first, [row, first]);
   await page.locator('.pm-marquee').hover();
   await page.waitForFunction(sel => document.querySelector(sel).getAnimations()[0]?.playState === 'paused', row);
+  const agent = page.locator('.pm-marquee-row.r1 li').nth(2);
+  await agent.hover();
+  await expect(agent).toHaveCSS('cursor', 'default');
+  await expect(agent).toHaveCSS('opacity', '1');
+  await expect(page.locator('.pm-marquee-row.r2 li').first()).toHaveCSS('opacity', '0.28');
+  await page.waitForFunction(() => {
+    const hovered = document.querySelector('.pm-marquee li:hover');
+    return hovered && new DOMMatrixReadOnly(getComputedStyle(hovered).transform).a > 1.15;
+  });
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.waitForFunction(sel => getComputedStyle(document.querySelector(sel)).animationName === 'none', row);
   // The signed-in header uses the account project the site was built with: web/.env.local when it
@@ -65,9 +77,9 @@ try {
     await context.route('**/auth/v1/**', route => route.fulfill({status:200, contentType:'application/json', body:JSON.stringify({id:'00000000-0000-4000-8000-000000000001', aud:'authenticated', role:'authenticated', email:'preview@example.invalid'})}));
     const signedIn = await context.newPage();
     for (const route of ['/', '/docs']) {
-      await signedIn.goto(base + route, {waitUntil:'networkidle'});
+      await signedIn.goto(base + route, {waitUntil:'load'});
       const account = signedIn.locator('.pm-header-actions .pm-login');
-      assert.equal(await account.innerText(), 'Console');
+      await expect(account).toHaveText('Console');
       assert.equal(await account.getAttribute('href'), '/console');
     }
     await context.close();
