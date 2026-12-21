@@ -67,7 +67,7 @@ test('compact failure is recoverable and preserves the draft', async ({ page }) 
 test('Claude effort is sent with the launch and resets when its model changes', async ({ page }) => {
   await page.goto('http://controls.test/');
   await page.evaluate(() => (window as any).fixtureConnection('ready'));
-  await page.locator('.composer .bar > button[aria-haspopup="menu"]').click();
+  await page.locator('.composer .bar > button.model-btn').click();
   await page.getByRole('menuitemradio', { name: 'Claude Code', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Claude Code model 1', exact: true }).click();
   await page.getByRole('button', { name: 'Select effort', exact: true }).click();
@@ -79,7 +79,7 @@ test('Claude effort is sent with the launch and resets when its model changes', 
   expect(await page.evaluate(() => (window as any).fixtureSends)).toEqual([
     { agent: 'claude-code', model: 'claude-code-1', text: 'Fixture message', effort: 'low' },
   ]);
-  await page.locator('.composer .bar > button[aria-haspopup="menu"]').click();
+  await page.locator('.composer .bar > button.model-btn').click();
   await page.getByRole('menuitemradio', { name: 'Claude Code model 2', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Select effort', exact: true })).toBeVisible();
 });
@@ -87,7 +87,7 @@ test('Claude effort is sent with the launch and resets when its model changes', 
 test('Thinking effort opens on its picker and Escape gives focus back to its button (#719)', async ({ page }) => {
   await page.goto('http://controls.test/');
   await page.evaluate(() => (window as any).fixtureConnection('ready'));
-  await page.locator('.composer .bar > button[aria-haspopup="menu"]').click();
+  await page.locator('.composer .bar > button.model-btn').click();
   await page.getByRole('menuitemradio', { name: 'Claude Code', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Claude Code model 1', exact: true }).click();
   const trigger = page.getByRole('button', { name: 'Select effort', exact: true });

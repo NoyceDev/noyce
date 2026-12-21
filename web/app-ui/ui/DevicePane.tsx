@@ -389,11 +389,13 @@ export function DevicePane({
   const sendAction = async (payload: Record<string, unknown>): Promise<boolean> => {
     if (!deviceId) return false;
     setError('');
+    const interactive = payload.action === 'tap' || payload.action === 'swipe' || payload.action === 'key' || payload.action === 'text';
+    const timeoutMs = interactive ? 4000 : 12000;
     try {
       if (kind === 'android') {
-        await source.command({ type: 'android_action', serial: deviceId, package: targetApp.trim() || undefined, ...payload }, 'android_action_ack', 12000);
+        await source.command({ type: 'android_action', serial: deviceId, package: targetApp.trim() || undefined, ...payload }, 'android_action_ack', timeoutMs);
       } else {
-        await source.command({ type: 'ios_action', udid: deviceId, bundle_id: targetApp.trim() || undefined, ...payload }, 'ios_action_ack', 12000);
+        await source.command({ type: 'ios_action', udid: deviceId, bundle_id: targetApp.trim() || undefined, ...payload }, 'ios_action_ack', timeoutMs);
       }
       return true;
     } catch (e: unknown) {
