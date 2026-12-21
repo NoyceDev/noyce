@@ -350,7 +350,7 @@ function NotifyPrompt() {
  * `embedded` keeps navigation in memory instead of the page URL, for the live demo on the
  * website's landing page.
  */
-export function App({ source, embedded = false, setupDemo = false }: { source: Source; embedded?: boolean; setupDemo?: false | 'local' | 'wsl' }) {
+export function App({ source, embedded = false, setupDemo = false, initialChat = null }: { source: Source; embedded?: boolean; setupDemo?: false | 'local' | 'wsl'; initialChat?: string | null }) {
   const spotify = useSpotify(source, { enabled: source.kind === 'local' });
   const spotifyConnected = source.kind === 'local' && spotify.connected === true;
   useDismissMenus();
@@ -375,7 +375,7 @@ export function App({ source, embedded = false, setupDemo = false }: { source: S
     sync();
     return c.onChange(sync);
   }, [source]);
-  const [route, setRoute] = useState<Route>(() => (embedded ? { view: 'home', chatId: null } : readRoute()));
+  const [route, setRoute] = useState<Route>(() => (embedded ? (initialChat ? { view: 'chat', chatId: initialChat } : { view: 'home', chatId: null }) : readRoute()));
   const go = (view: string, id?: string) => {
     if (phone()) {
       setSidebarOpen(false);

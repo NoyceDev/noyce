@@ -996,7 +996,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={conversationKey(chat)} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
           <SpendLimitNotice source={source} chatId={chat.id} />
           <HabitNotice source={source} chatId={chat.id} />
-          {!watchOnly && <ResumeOnReset key={conversationKey(chat)} source={source} sessionId={chat.id} offer={agentLimits?.headline?.leftPct === 0} />}
+          {!watchOnly && <ResumeOnReset key={`resume-${conversationKey(chat)}`} source={source} sessionId={chat.id} offer={agentLimits?.headline?.leftPct === 0} />}
         </div>
       </div>
 

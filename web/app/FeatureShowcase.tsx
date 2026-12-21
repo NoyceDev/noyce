@@ -97,15 +97,12 @@ export default function FeatureShowcase() {
   const pct = running || elapsed ? Math.min(100, (elapsed / DURATION) * 100) : 0;
 
   return <div className="pm-show" ref={root}>
-    <div className="pm-show-tabs" role="tablist" aria-label="Features" aria-orientation="vertical" onKeyDown={onKey}>
-      {showcaseItems.map((item, i) => <button key={item.id} type="button" role="tab" id={`show-tab-${item.id}`} aria-selected={i === index} aria-controls="show-panel" tabIndex={i === index ? 0 : -1} className={i === index ? "is-active" : ""} onClick={() => jump(i)}>
-        <span className="pm-show-tab-name">{item.tab}</span>
-        <span className="pm-show-bar" aria-hidden="true"><i style={{ width: i === index ? `${pct}%` : i < index ? "100%" : "0%" }} /></span>
-      </button>)}
-    </div>
-    <div className="pm-show-stage" id="show-panel" role="tabpanel" aria-labelledby={`show-tab-${cur.id}`}>
-      <div className="pm-show-media pm-window">
-        {showcaseItems.map((item, i) => <Frame key={item.id} item={item} active={i === index} near={i === index || i === (index + 1) % showcaseItems.length || visible && touched.current} playing={running && !reduced} />)}
+    <div className="pm-show-rail">
+      <div className="pm-show-tabs" role="tablist" aria-label="Features" aria-orientation="vertical" onKeyDown={onKey}>
+        {showcaseItems.map((item, i) => <button key={item.id} type="button" role="tab" id={`show-tab-${item.id}`} aria-selected={i === index} aria-controls="show-panel" tabIndex={i === index ? 0 : -1} className={i === index ? "is-active" : ""} onClick={() => jump(i)}>
+          <span className="pm-show-tab-name">{item.tab}</span>
+          <span className="pm-show-bar" aria-hidden="true"><i style={{ width: i === index ? `${pct}%` : i < index ? "100%" : "0%" }} /></span>
+        </button>)}
       </div>
       <div className="pm-show-caption">
         <div>
@@ -113,6 +110,11 @@ export default function FeatureShowcase() {
           <p>{cur.body}</p>
         </div>
         <button type="button" className="pm-show-play" aria-pressed={playing} onClick={() => setPlaying((p) => !p)}>{playing ? "Pause tour" : "Play tour"}</button>
+      </div>
+    </div>
+    <div className="pm-show-stage" id="show-panel" role="tabpanel" aria-labelledby={`show-tab-${cur.id}`}>
+      <div className="pm-show-media pm-window">
+        {showcaseItems.map((item, i) => <Frame key={item.id} item={item} active={i === index} near={i === index || i === (index + 1) % showcaseItems.length || visible && touched.current} playing={running && !reduced} />)}
       </div>
     </div>
   </div>;

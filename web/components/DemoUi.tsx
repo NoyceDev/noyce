@@ -9,6 +9,7 @@ export default function DemoUi() {
   // Created in the browser only, like the live app.
   const [source, setSource] = useState<DemoSource | null>(null);
   const [setup, setSetup] = useState<false | "local" | "wsl">(false);
+  const [initialChat, setInitialChat] = useState<string | null>(null);
   useEffect(() => {
     // The homepage embeds the demo with ?theme=dark so it matches the black site; not saved.
     const params = new URLSearchParams(window.location.search);
@@ -18,7 +19,8 @@ export default function DemoUi() {
     // The demo checks nothing.
     const setupParam = params.get("setup");
     setSetup(setupParam === "1" ? "local" : setupParam === "wsl" ? "wsl" : false);
+    setInitialChat(params.get("chat"));
     setSource(new DemoSource());
   }, []);
-  return <div className="gc-app-host">{source && <App source={source} embedded setupDemo={setup} />}</div>;
+  return <div className="gc-app-host">{source && <App source={source} embedded setupDemo={setup} initialChat={initialChat} />}</div>;
 }

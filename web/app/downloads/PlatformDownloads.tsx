@@ -24,7 +24,7 @@ const platforms = [
       {label: "Download Windows on ARM ZIP", href: `/downloads/Noyce-win32-arm64-${version}.zip`, detail: "Portable ARM64 desktop app"},
       {label: "Download ZIP", href: `/downloads/Noyce-v${version}-windows-x64.zip`, detail: "x64 CLI and setup archive"},
       {label: "Download Windows ARM64 CLI", href: `/downloads/Noyce-v${armCli}-windows-arm64-cli.zip`, detail: "The noyce command line alone, without the desktop app"},
-    ] as DownloadAction[], command: null,
+    ] as DownloadAction[], command: "irm https://noyce.dev/downloads/install.ps1 | iex",
     note: `${facts.arm64} ${facts.updates} ${facts.signing} If SmartScreen says "Windows protected your PC", click More info, then Run anyway. With Scoop: scoop bucket add noyce https://github.com/NoyceDev/scoop-noyce, then scoop install noyce. Review the release notes and SHA-256 checksums before installing.`,
     help: true,
   },
@@ -61,7 +61,7 @@ const platforms = [
     body: "Check your agents, limits and waiting chats from your phone, reply over the encrypted connection to your desktop, and add home-screen widgets.",
     actions: [
       {label: "Download Android app (APK)", href: `/downloads/noyce-android-${version}.apk`, detail: "Install the APK; allow installs from your browser when asked"},
-    ] as DownloadAction[], command: null,
+    ] as DownloadAction[], command: "irm https://noyce.dev/downloads/install.ps1 | iex",
     note: "Signed APK distributed outside the Play Store. Pair it with the desktop app after signing in.",
   },
 ] as const;
