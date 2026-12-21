@@ -2258,7 +2258,7 @@ impl Supervisor {
                 let cleanup_note = match wt::cleanup_worker_worktree(
                     &self.host.worktrees_root(),
                     &worker.worktree,
-                    false,
+                    true,
                 )
                 .await
                 {

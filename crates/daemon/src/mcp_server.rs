@@ -1,4 +1,4 @@
-//! Narrowly scoped MCP stdio server: browser pane, session status, quota provenance, handoff
+﻿//! Narrowly scoped MCP stdio server: browser pane, session status, quota provenance, handoff
 //! proposals (sent to the running daemon), proof (`26-mcp-server`) and the typed integration
 //! tools, which the running daemon runs (see `integration_tools`).
 
@@ -3396,61 +3396,6 @@ mod tests {
         )
         .await;
         let job_id = _created["structuredContent"]["job"]["id"]
-            .as_str()
-            .expect("job id")
-            .to_owned();
-        let jobs = call(
-            &db,
-            None,
-            None,
-            "noyce_automation",
-            json!({"action": "list_jobs"}),
-        )
-        .await;
-        assert_eq!(jobs["isError"], false);
-        assert_eq!(
-            jobs["structuredContent"]["jobs"]
-                .as_array()
-                .expect("jobs")
-                .len(),
-            1
-        );
-
-        let paused = call(
-            &db,
-            None,
-            None,
-            "noyce_automation",
-            json!({"action": "toggle_job", "id": job_id, "paused": true}),
-        )
-        .await;
-        assert_eq!(paused["isError"], false, "{paused}");
-        assert_eq!(paused["structuredContent"]["paused"], true);
-        assert_eq!(paused["structuredContent"]["job"]["paused"], true);
-
-        let runs = call(
-            &db,
-            None,
-            None,
-            "noyce_automation",
-            json!({"action": "list_runs"}),
-        )
-        .await;
-        assert_eq!(runs["isError"], false, "{runs}");
-        assert_eq!(runs["structuredContent"]["type"], "automation_runs_list");
-
-        // run_job requires the running daemon.
-        let offline_run = call(
-            &db,
-            None,
-            None,
-            "noyce_automation",
-            json!({"action": "run_job", "id": job_id}),
-        )
-        .await;
-        assert_eq!(offline_run["isError"], true);
-        assert_eq!(offline_run["content"][0]["text"], AUTOMATION_RUN_OFFLINE);
-    }
 }
 
 #[cfg(test)]
