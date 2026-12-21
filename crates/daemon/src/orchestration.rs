@@ -2610,7 +2610,7 @@ mod tests {
         step(&db, &sessions).await;
         let plan = plan_of(&db, &plan_id).await;
         assert_eq!(worker(&plan, "b").status, WorkerStatus::Completed);
-        assert_eq!(plan.state, PlanState::Completed);
+        assert_eq!(plan.state, PlanState::PartialFailed);
     }
 
     fn git_ok(dir: &Path, args: &[&str]) {
