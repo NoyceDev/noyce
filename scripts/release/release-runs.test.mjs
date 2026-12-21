@@ -446,14 +446,25 @@ test('the release run runs only first-party code and tools that ship, and ci.yml
 });
 
 test('release-build.yml smoke-tests the archive each native archive job uploads, for every target', () => {
-  const job = jobsOf(readWorkflow('release-build.yml')).find((text) => text.startsWith('package:')) ?? '';
-  const step = /\n +- name: Smoke-test the archive\n(?: {8}.*\n)+/.exec(job)?.[0] ?? '';
-  assert.match(step, /tar -xzf target\/release-assets\/\*\.tar\.gz -C "\$RUNNER_TEMP\/smoke"\n +node scripts\/smoke\/run-packaged-smoke\.mjs --binary "\$RUNNER_TEMP\/smoke\/noyce"\n/);
-  // Between staging the archive and uploading it, in the job every target runs.
-  assert.ok(job.indexOf('Stage current target only') < job.indexOf(step) && job.indexOf(step) < job.indexOf('upload-artifact@'));
-  assert.equal([...job.matchAll(/^ {12}target: /gm)].length, 4);
-  assert.doesNotMatch(job, /^ {4}if:/m);
+  const jobs = jobsOf(readWorkflow('release-build.yml'));
+  const smoke = (job) => /\n +- name: Smoke-test the archive\n(?: {8}.*\n)+/.exec(job)?.[0] ?? '';
+  const unpackAndRun = /tar -xzf target\/release-assets\/\*\.tar\.gz -C "\$RUNNER_TEMP\/smoke"\n +node scripts\/smoke\/run-packaged-smoke\.mjs --binary "\$RUNNER_TEMP\/smoke\/noyce"\n/;
+  // Linux: the native archive job, every target.
+  const linux = jobs.find((text) => text.startsWith('package:')) ?? '';
+  const step = smoke(linux);
+  assert.match(step, unpackAndRun);
+  assert.ok(linux.indexOf('Stage current target only') < linux.indexOf(step) && linux.indexOf(step) < linux.indexOf('upload-artifact@'));
+  assert.doesNotMatch(linux, /^ {4}if:/m);
   assert.doesNotMatch(step, /^ {8}if:/m);
+  // macOS: the desktop package job builds the binary once and makes the archive too, smoke-tested before its upload.
+  const desktop = jobs.find((text) => text.startsWith('package-desktop:')) ?? '';
+  const macStep = smoke(desktop);
+  assert.match(macStep, unpackAndRun);
+  assert.match(macStep, /^ {8}if: runner\.os == 'macOS'\n/m);
+  const nativeUpload = desktop.indexOf('name: native-${{ matrix.target }}');
+  assert.ok(desktop.indexOf('Package the native archive (macOS)') < desktop.indexOf(macStep) && desktop.indexOf(macStep) < nativeUpload);
+  // Four targets in all: two Linux, two macOS.
+  assert.equal([...linux.matchAll(/^ {12}target: /gm)].length + [...desktop.matchAll(/^ {12}target: /gm)].length, 4);
   // ci.yml no longer smoke-tests its own copies of the archives instead.
   assert.ok(!jobsOf(readWorkflow('ci.yml')).some((text) => text.startsWith('package-smoke:')));
   assert.equal(releaseRunState({ status: 'completed', jobs: packaged }), 'done');

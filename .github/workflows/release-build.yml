@@ -33,12 +33,7 @@ jobs:
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             argument: linux-aarch64
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            argument: darwin-x86-64
-          - os: macos-15
-            target: aarch64-apple-darwin
-            argument: darwin-aarch64
+          # The macOS archives come from the desktop package jobs, which build the same binary once for both.
     runs-on: ${{ matrix.os }}
     # About 25 minutes at most without a cache; a hung step must not hold a runner for GitHub's 6 hours.
     timeout-minutes: 90
@@ -60,14 +55,10 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      # Pinned prebuilts only; there is none for Intel macOS, so build that one from crates.io.
+      # Pinned prebuilts only (every job runs on a host taiki-e ships one for).
       - uses: taiki-e/install-action@40d213321337d7b6959c23dd0018c3c0580f1a96 # cargo-about 0.9.3
-        if: matrix.os != 'macos-15-intel'
         with:
           fallback: none
-      - name: Install cargo-about (Intel macOS)
-        if: matrix.os == 'macos-15-intel'
-        run: cargo install cargo-about --locked --features cli --version 0.9.3
       - run: cargo build --locked --release -p noyce
       - name: Check the binary embeds the update public key
         run: node scripts/release/check-embedded-key.mjs target/release/noyce
@@ -106,11 +97,20 @@ jobs:
           - os: ubuntu-22.04
             arch: x64
             targets: "@electron-forge/maker-deb,@electron-forge/maker-zip"
+          # Each macOS job also makes, smoke-tests and uploads that target's native archive (native-<target>),
+          # so the binary is built once per target. Intel is cross-built on Apple silicon (Intel runners are
+          # far slower); the name keeps macos-15-intel so job and artifact names do not change, and every check
+          # that runs the binary runs it under Rosetta.
           - os: macos-15-intel
+            runner: macos-15
             arch: x64
+            target: x86_64-apple-darwin
+            argument: darwin-x86-64
             targets: "@electron-forge/maker-dmg,@electron-forge/maker-zip"
           - os: macos-15
             arch: arm64
+            target: aarch64-apple-darwin
+            argument: darwin-aarch64
             targets: "@electron-forge/maker-dmg,@electron-forge/maker-zip"
           - os: windows-latest
             arch: x64
@@ -119,7 +119,7 @@ jobs:
           - os: windows-11-arm
             arch: arm64
             targets: "inno,@electron-forge/maker-zip"
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner || matrix.os }}
     # About 25 minutes at most without a cache; a hung step must not hold a runner for GitHub's 6 hours.
     timeout-minutes: 90
     env:
@@ -133,20 +133,16 @@ jobs:
       - run: rustup toolchain install
       # No cache of any kind (Rust, npm): a release file is always built from a clean tree, so nothing
       # an earlier run or another branch left behind can reach a signed file.
-      # Pinned prebuilts only; there is none for Intel macOS, so build that one from crates.io.
+      # Pinned prebuilts only (every job runs on a host taiki-e ships one for).
       - uses: taiki-e/install-action@40d213321337d7b6959c23dd0018c3c0580f1a96 # cargo-about 0.9.3
-        if: matrix.os != 'macos-15-intel'
         with:
           fallback: none
-      - name: Install cargo-about (Intel macOS)
-        if: matrix.os == 'macos-15-intel'
-        run: cargo install cargo-about --locked --features cli --version 0.9.3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           package-manager-cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: matrix.os == 'windows-latest'
+        if: matrix.os == 'windows-latest' || runner.os == 'macOS'
         with:
           python-version: '3.12'
       # The Windows x64 job also makes the release's Windows files (setup, noyce.exe, zip, checksums).
@@ -160,8 +156,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-tray.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # Runs the x86_64 binary on the Apple silicon runner for the checks below.
+      - name: Install Rosetta (Intel macOS)
+        if: matrix.os == 'macos-15-intel'
+        run: softwareupdate --install-rosetta --agree-to-license
       - name: Build daemon binary
-        run: cargo build --locked --release -p noyce
+        shell: bash
+        run: |
+          if [[ "${{ matrix.os }}" == "macos-15-intel" ]]; then
+            rustup target add x86_64-apple-darwin
+            cargo build --locked --release -p noyce --target x86_64-apple-darwin
+            # Where every later step expects it.
+            mkdir -p target/release
+            cp target/x86_64-apple-darwin/release/noyce target/release/noyce
+          else
+            cargo build --locked --release -p noyce
+          fi
+      - name: Check the macOS binary's architecture
+        if: runner.os == 'macOS'
+        shell: bash
+        run: test "$(lipo -archs target/release/noyce)" = "${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}"
       - name: Check the binary embeds the update public key
         run: node scripts/release/check-embedded-key.mjs target/release/noyce
       - name: Check the binary is the release version
@@ -184,6 +198,38 @@ jobs:
           fi
           cp LICENSE apps/desktop/staging/LICENSE
           node scripts/release/third-party-notices.mjs apps/desktop/staging/THIRD_PARTY_NOTICES.html
+      # macOS: the native archive for this target, from the same binary (it was a separate job on its own runner).
+      - name: Package the native archive (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cp apps/desktop/staging/THIRD_PARTY_NOTICES.html web/public/downloads/THIRD_PARTY_NOTICES.html
+          python scripts/package-artifacts.py --${{ matrix.argument }} target/release/noyce
+          # The updater check installs the archive for the machine's architecture: x86_64 under Rosetta for Intel.
+          # /usr/bin/python3 is universal, so arch -x86_64 runs it, and the shell and binary it starts, as x86_64.
+          if [[ "${{ matrix.os }}" == "macos-15-intel" ]]; then
+            arch -x86_64 /usr/bin/python3 scripts/check-unix-installer.py
+          else
+            python scripts/check-unix-installer.py
+          fi
+          version=$(./target/release/noyce --version | cut -d ' ' -f 2)
+          mkdir -p target/release-assets
+          cp web/public/downloads/noyce-v${version}-darwin-*.tar.gz target/release-assets/
+      # The archive this job uploads, unpacked the way a person installs it, so the bytes that ship are the ones tested.
+      - name: Smoke-test the archive
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke"
+          tar -xzf target/release-assets/*.tar.gz -C "$RUNNER_TEMP/smoke"
+          node scripts/smoke/run-packaged-smoke.mjs --binary "$RUNNER_TEMP/smoke/noyce"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: native-${{ matrix.target }}
+          overwrite: true
+          path: target/release-assets/*.tar.gz
+          if-no-files-found: error
       - name: Install Inno Setup
         if: runner.os == 'Windows'
         shell: pwsh
