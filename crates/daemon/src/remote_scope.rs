@@ -233,7 +233,14 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
         _ => {}
     }
     // The conversation with Jake is open to the person's phone; its files are too, nothing else.
-    if matches!(kind, "upload_attachment" | "repo_file") {
+    if matches!(kind, "upload_attachment" | "repo_file")
+        && named.iter().any(|id| id == crate::jake::HERE)
+    {
+        let open =
+            crate::byovm::is_headless_mode() || db.jake_settings().is_ok_and(|jake| jake.on_phone);
+        if !open {
+            return Some(refusal(kind, crate::jake::NOT_ON_PHONE));
+        }
         named.retain(|id| id != crate::jake::HERE);
     }
     if named.iter().any(|id| !chat_visible_to_remote(db, id)) {
@@ -908,6 +915,21 @@ mod tests {
             &json!({"type": "error", "terminal_id": "workspace-terminal-unit-2"}),
         );
         assert!(terminal_owner("workspace-terminal-unit-2").is_none());
+    }
+
+    #[test]
+    fn a_phone_sees_what_was_sent_to_jake_only_while_he_is_on_it() {
+        let db = Database::open_in_memory().expect("db");
+        let file = json!({"type": "repo_file", "session_id": "jake", "path": "note.txt"});
+        let refused = remote_refusal(&db, &file).expect("refused");
+        assert!(
+            refused.to_string().contains("on your phone yet"),
+            "{refused}"
+        );
+        let mut settings = db.jake_settings().expect("settings");
+        settings.on_phone = true;
+        db.jake_set_settings(&settings).expect("save");
+        assert!(remote_refusal(&db, &file).is_none());
     }
 
     #[test]

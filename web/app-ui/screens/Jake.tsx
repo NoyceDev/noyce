@@ -100,6 +100,9 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
   // A message from longer ago is loaded first.
   useEffect(() => { if (target && jump(target)) setTarget(null); }, [target, messages]);
   const show = (it: { id: string; at?: string }) => { setFinding(false); setTarget(it.id); if (!messages.some((m) => m.id === it.id)) void back(it.at); };
+  // What waits for the person is always here, however long ago he said so.
+  const lost = loaded && earlier ? state?.tasks.find(({ task }) => task.status === 'drafted' && !messages.some((m) => m.task_id === task.id))?.task : undefined;
+  useEffect(() => { if (lost) void back(lost.updated_at); }, [lost?.id]);
   // More of the past comes when the top is near; what is read stays where it is.
   const past = useRef<number | null>(null);
   const height = useRef(0);

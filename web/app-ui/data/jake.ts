@@ -137,13 +137,15 @@ export function useJakeThread(source: Source) {
   // Shown at once; dropped when the desktop has it too.
   const [sent, setSent] = useState<JakeMessage[]>([]);
   const files = useRef(new Map<string, File[]>());
+  // One after the other, so a short message does not overtake one with a large file.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
   const since = useRef<string | undefined>(undefined);
   const turn = useRef(0);
   const take = useCallback((mine: number, next: JakeThread) => {
     if (mine < turn.current) return;
     turn.current = mine;
     setThread(next); setError('');
-    setSent((all) => all.filter((it) => it.error || !next.messages.some((m) => m.id === it.id)));
+    setSent((all) => all.filter((it) => !next.messages.some((m) => m.id === it.id)));
   }, []);
   const asked = useRef(0);
   const load = useCallback(async () => {
@@ -165,7 +167,11 @@ export function useJakeThread(source: Source) {
     const own = files.current.get(id) ?? [];
     const message: JakeMessage = { id, mine: true, text, at: new Date().toISOString(), about: null, task_id: null, error: null, reply_to: more.replyTo ?? null, reactions: [], starred: false, files: own };
     setSent((all) => [...all.filter((it) => it.id !== id), message]);
+    const before = queue.current;
+    let sentOff = () => {};
+    queue.current = new Promise<void>((done) => { sentOff = done; });
     try {
+      await before;
       const whole = await withAttachments(source, JAKE_CHAT, text, own);
       const mine = ++asked.current;
       take(mine, await askJake<JakeThread>(source, 'say', { id, text: whole, since: since.current, ...(more.replyTo ? { reply_to: more.replyTo.id } : {}) }));
@@ -173,7 +179,7 @@ export function useJakeThread(source: Source) {
       announceChange(source, ['jake']);
     } catch (e) {
       setSent((all) => all.map((it) => (it.id === id ? { ...it, error: (e as Error).message } : it)));
-    }
+    } finally { sentOff(); }
   }, [source, take]);
   const react = useCallback(async (id: string, emoji: string | null) => {
     setThread((all) => all && { ...all, messages: all.messages.map((it) => (it.id === id ? { ...it, reactions: [...(emoji ? [{ mine: true, emoji }] : []), ...it.reactions.filter((r) => !r.mine)] } : it)) });

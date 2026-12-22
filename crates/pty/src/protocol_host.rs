@@ -271,9 +271,6 @@ pub async fn run_protocol_host(
                 let own = crate::agent_tools::own_names(agent, repo);
                 args.extend(crate::agent_tools::only_noyce_args(agent, &own));
             }
-            if std::env::var(crate::PROJECT_TRUST_ENV).is_ok_and(|level| level == crate::TALK) {
-                args.extend(crate::talk_args(agent));
-            }
             // "Let agents use the web": a root `-c` like the others.
             args.extend(crate::web_args(agent, false, crate::web_enabled()));
             args
@@ -308,6 +305,10 @@ pub async fn run_protocol_host(
             session_id,
             &crate::mcp_servers::record_for(agent, &plan, tools.is_some()),
         );
+    }
+    // Both take these before the subcommand (checked live with codex and agy).
+    if std::env::var(crate::PROJECT_TRUST_ENV).is_ok_and(|level| level == crate::TALK) {
+        arguments.extend(crate::talk_args(agent));
     }
     arguments.push(subcommand.to_owned());
     let mut env = crate::agent_tools::launch_env_for(session_id, repo);

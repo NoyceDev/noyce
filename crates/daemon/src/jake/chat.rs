@@ -53,10 +53,11 @@ pub(super) async fn say(
     let id = crate::api::valid_message_id(id).ok_or("That message has no id.")?;
     let sends = {
         let db = db.lock().await;
+        // What it answers may be gone by now; what they say about it is not lost with it.
+        let answers = answers.and_then(|it| message(&db, it).ok());
         let new = db.jake_add_message(id, &redact_chat_content(text), Utc::now());
         let new = new.map_err(|error| error.to_string())?;
-        let answers = answers.filter(|_| new).map(|it| message(&db, it));
-        let answers = answers.transpose()?;
+        let answers = answers.filter(|_| new);
         if let Some(to) = &answers {
             db.jake_replies_to(id, &Quote::of(to))
                 .map_err(|error| error.to_string())?;
@@ -488,19 +489,19 @@ pub(super) async fn show(
     since: Option<DateTime<Utc>>,
 ) -> Result<Value, String> {
     let (chat, waiting) = store(db, |db| Ok((db.jake_chat()?, db.jake_unanswered()?))).await?;
-    let mut typing = !waiting.is_empty();
+    let mut busy = false;
     if let Some(chat) = &chat
-        && !typing
         && matches!(noyce_pty::host_is_running(&chat.host_id), Ok(true))
     {
-        typing = !crate::conversation_accepts_prompt(db, &chat.session_id)
+        busy = !crate::conversation_accepts_prompt(db, &chat.session_id)
             .await
             .unwrap_or(true);
     }
+    let typing = busy || !waiting.is_empty();
     let lately = Utc::now() - chrono::Duration::days(THREAD_DAYS);
     let from = since.map_or(lately, |it| it.min(lately));
     let (messages, doing, first) = store(db, move |db| {
-        let (messages, doing) = read_from(db, typing, from)?;
+        let (messages, doing) = read_from(db, busy, from)?;
         Ok((messages, doing, db.jake_first_message()?))
     })
     .await?;
@@ -611,8 +612,12 @@ mod tests {
             all[0]["error"].as_str().unwrap().contains("no agent"),
             "{thread}"
         );
+        // What it answers is gone: the message is not.
+        let late = json!({"type":"jake","op":"say","id":"m2","text":"ok","reply_to":"gone"});
+        let kept = ask(late).await;
+        assert_eq!(kept["messages"].as_array().unwrap().len(), 2, "{kept}");
         let again = ask(said).await;
-        assert_eq!(again["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(again["messages"].as_array().unwrap().len(), 2);
         assert_eq!(again["typing"], true, "tried again: {again}");
     }
 }

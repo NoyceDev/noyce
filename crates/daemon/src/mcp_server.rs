@@ -526,6 +526,13 @@ async fn call_tool(
     host: Option<&str>,
     daemon: DaemonFinder<'_>,
 ) -> Value {
+    // An agent can call what its list left out.
+    if let Some(host) = host
+        && !crate::jake::needs(name)
+        && db.lock().await.jake_speaks_in(host).unwrap_or(false)
+    {
+        return tool_err("Jake does not have that tool. Give the work to an agent as a task.");
+    }
     match name {
         "ask_question" => ask_question(db, args, host, daemon()).await,
         "noyce_browser" => {
@@ -2931,6 +2938,11 @@ mod tests {
         let his = list(Arc::clone(&db), Some("jakes")).await;
         let has = |name: &str| his.iter().any(|tool| tool["name"] == name);
         assert!(has("noyce_jake") && has("noyce_linear") && !has("noyce_worktree"));
+        // What is not on his list does not run when he calls it anyway.
+        let args = json!({"action": "pane_open", "pane": "terminal"});
+        let refused = call_tool(&db, "noyce_workspace", &args, Some("jakes"), &|| None).await;
+        assert_eq!(refused["isError"], true);
+        assert!(refused.to_string().contains("Jake does not have that tool"));
         let unhosted = call(
             &db,
             None,
