@@ -127,7 +127,7 @@ pub(crate) fn write_steps(
          WHERE NOT EXISTS (SELECT 1 FROM ledger_step
                            WHERE call_id=?3 AND conversation_id=?1 AND session_id<>?2)
          ON CONFLICT(session_id, call_id) DO UPDATE SET
-            ended_at=excluded.ended_at, paths_json=excluded.paths_json, outcome=excluded.outcome,
+            ended_at=excluded.ended_at, outcome=excluded.outcome,
             exit_code=excluded.exit_code, test_json=excluded.test_json,
             error_line_redacted=excluded.error_line_redacted, handle=excluded.handle
          WHERE ledger_step.ended_at IS NULL",
@@ -182,6 +182,9 @@ pub(crate) fn attach(conn: &Connection, session_id: &str) -> Result<(), Error> {
         return Ok(());
     }
     for sql in [
+        // A fork's log repeats its parent's calls.
+        "DELETE FROM ledger_step WHERE conversation_id=?1 AND call_id IN
+            (SELECT call_id FROM ledger_step WHERE conversation_id=?2)",
         "UPDATE ledger_step SET conversation_id=?2 WHERE conversation_id=?1",
         "UPDATE OR IGNORE ledger_mark SET conversation_id=?2 WHERE conversation_id=?1",
         "DELETE FROM ledger_mark WHERE conversation_id=?1 AND ?2<>?1",
@@ -297,8 +300,8 @@ impl Database {
     /// Returns [`Error`] if the store cannot be read.
     pub fn ledger_open_steps(&self, source_file: &str) -> Result<Vec<ToolStep>, Error> {
         let sql = format!(
-            "SELECT * FROM (SELECT {STEP_COLUMNS} FROM ledger_step
-             WHERE source_file=?1 AND ended_at IS NULL ORDER BY id DESC LIMIT 200) ORDER BY started_at"
+            "SELECT {STEP_COLUMNS} FROM ledger_step
+             WHERE source_file=?1 AND ended_at IS NULL ORDER BY started_at, id"
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
         let rows = statement.query_map([source_file], step_from_row)?;
@@ -581,5 +584,34 @@ mod tests {
         commit(&mut db, &[("claude-code:a", None)], &[old, fresh]);
         db.purge_chat_events_older_than(30).unwrap();
         assert_eq!(calls(&db, "claude-code:a"), ["new"]);
+    }
+
+    #[test]
+    fn a_fork_attached_late_does_not_repeat_its_parents_calls() {
+        let mut db = recording();
+        commit(
+            &mut db,
+            &[("codex:p", None), ("codex:f", None)],
+            &[
+                step("codex:p", "c1", 1),
+                step("codex:f", "c1", 1),
+                step("codex:f", "c2", 2),
+            ],
+        );
+        commit(&mut db, &[("codex:f", Some("codex:p"))], &[]);
+        assert_eq!(calls(&db, "codex:p"), ["c1", "c2"]);
+    }
+
+    #[test]
+    fn every_unfinished_call_is_handed_back() {
+        let mut db = recording();
+        let steps: Vec<ToolStep> = (0..201)
+            .map(|n| ToolStep {
+                ended_at: None,
+                ..step("codex:a", &format!("c{n}"), 1)
+            })
+            .collect();
+        commit(&mut db, &[("codex:a", None)], &steps);
+        assert_eq!(db.ledger_open_steps("/log.jsonl").unwrap().len(), 201);
     }
 }

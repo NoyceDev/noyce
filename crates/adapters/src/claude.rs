@@ -275,7 +275,10 @@ impl SourceAdapter for ClaudeAdapter {
                     at: ts,
                     cwd: Some(cwd),
                 };
-                record_steps(&mut self.steps, site, content, &mut batch);
+                // Only calls with a time: read again, one without would look new.
+                if parsed_ts.is_some() {
+                    record_steps(&mut self.steps, site, content, &mut batch);
+                }
                 let text = match content {
                     Some(Value::String(text)) => text.clone(),
                     Some(Value::Array(blocks)) => blocks

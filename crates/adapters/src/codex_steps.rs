@@ -273,7 +273,12 @@ struct Reading {
 }
 
 fn read_result(text: &str) -> Reading {
-    let json = text
+    // What comes after "Output:" was printed by the command; only what is before it is Codex's.
+    let (head, output) = match text.split_once("Output:\n") {
+        Some((head, output)) => (head, output),
+        None => (text, text),
+    };
+    let json = head
         .find('{')
         .and_then(|at| serde_json::from_str::<Value>(&text[at..]).ok());
     if let Some(value) = json.filter(|v| v.get("output").is_some() || v.get("exit_code").is_some())
@@ -297,18 +302,15 @@ fn read_result(text: &str) -> Reading {
     // Plain text, or a JSON result Codex cut in the middle.
     let code = ["exited with code ", "Exit code: ", "\"exit_code\":"]
         .iter()
-        .find_map(|label| number_after(text, label));
+        .find_map(|label| number_after(head, label));
     let running = ["running with session ID ", "\"session_id\":"]
         .iter()
-        .find_map(|label| number_after(text, label))
+        .find_map(|label| number_after(head, label))
         .filter(|_| code.is_none());
     Reading {
         exit_code: code,
         running: running.map(|id| id.to_string()),
-        output: text
-            .split_once("Output:\n")
-            .map_or(text, |(_, output)| output)
-            .to_owned(),
+        output: output.to_owned(),
     }
 }
 

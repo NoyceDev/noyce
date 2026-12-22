@@ -47,6 +47,7 @@ fn spelled(folder: &str) -> String {
 }
 
 fn relative(path: &str, folder: &str, root: &str) -> String {
+    let path = &noyce_core::wsl::unc_to_linux(path).map_or_else(|| path.to_owned(), |(_, p)| p);
     let drive = path.as_bytes().get(1) == Some(&b':');
     let whole = if drive || path.starts_with(['/', '~']) {
         path.to_owned()
@@ -86,7 +87,7 @@ mod tests {
                 format!("projects/x/{claude}.jsonl"),
                 format!("claude-code:{claude}"),
                 10,
-                "src/cart.rs",
+                "shop/src/cart.rs",
             ),
             (
                 AgentId::Codex,
@@ -94,7 +95,7 @@ mod tests {
                 format!("sessions/rollout-2026-12-22T09-00-00-{native}.jsonl"),
                 format!("codex:{native}"),
                 15,
-                "src/cart.py",
+                "shop/src/cart.py",
             ),
             (
                 AgentId::Antigravity,
@@ -102,12 +103,13 @@ mod tests {
                 format!("antigravity-cli/brain/{agy}/.system_generated/logs/transcript.jsonl"),
                 format!("antigravity:{agy}"),
                 8,
-                "src/cart.ts",
+                "shop/src/cart.ts",
             ),
         ] {
             let home = tempfile::tempdir().expect("home");
             let shop = home.path().join("shop");
-            std::fs::create_dir_all(shop.join(".git")).expect("checkout");
+            // The chat works in a subfolder of its checkout.
+            std::fs::create_dir_all(home.path().join(".git")).expect("checkout");
             let shop = shop.to_string_lossy().replace('\\', "/");
             let text = std::fs::read_to_string(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -171,6 +173,14 @@ mod tests {
         assert_eq!(relative("/r-other/a.rs", "/r", "/r"), "/r-other/a.rs");
         assert_eq!(relative("c:/R/a.rs", "C:/r", "C:/r"), "a.rs");
         assert_eq!(relative("/tmp/x", "/r", "/r"), "/tmp/x");
+        assert_eq!(
+            relative(
+                "//wsl.localhost/Ubuntu/home/a/x/b.rs",
+                "/home/a/x",
+                "/home/a/x"
+            ),
+            "b.rs"
+        );
         assert_eq!(spelled(r"C:\repo\"), "C:/repo");
         assert_eq!(spelled(r"\\wsl.localhost\Ubuntu\home\a\x"), "/home/a/x");
     }

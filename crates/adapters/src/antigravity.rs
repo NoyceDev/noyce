@@ -120,11 +120,12 @@ impl SourceAdapter for AntigravityAdapter {
                 continue;
             };
 
-            let ts = obj
+            let logged_at = obj
                 .get("created_at")
                 .and_then(Value::as_str)
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
+                .map(|dt| dt.with_timezone(&Utc));
+            let ts = logged_at.unwrap_or_else(Utc::now);
 
             let step_idx = obj.get("step_index").and_then(Value::as_u64).unwrap_or(0);
             let step_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
@@ -136,7 +137,10 @@ impl SourceAdapter for AntigravityAdapter {
                 at: ts,
                 cwd: ctx.fallback_cwd.as_deref(),
             };
-            record_steps(&mut self.steps, site, conv_id, obj, &mut batch);
+            // Only calls with a time: read again, one without would look new.
+            if logged_at.is_some() {
+                record_steps(&mut self.steps, site, conv_id, obj, &mut batch);
+            }
             if let Some(raw_content) = obj.get("content").and_then(Value::as_str) {
                 // Only a child's opening system message names its parent; later sender=
                 // messages in a parent are replies from the subagents it created.

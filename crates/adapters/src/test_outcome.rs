@@ -198,12 +198,17 @@ pub(crate) fn strip_ansi(text: &str) -> String {
     out
 }
 
+/// A count of tests. Past a million it is not one, and sums of several must not overflow.
+fn count(digits: &str) -> Option<u32> {
+    digits.parse().ok().filter(|count| *count <= 1_000_000)
+}
+
 /// The number written just before `word` (`3 failed`).
 fn before(line: &str, word: &str) -> Option<u32> {
     let mut previous = "";
     for part in line.split(|c: char| c.is_whitespace() || matches!(c, ',' | '|' | ';' | '.')) {
         if part == word {
-            return previous.parse().ok();
+            return count(previous);
         }
         if !part.is_empty() {
             previous = part;
@@ -218,7 +223,7 @@ fn after(line: &str, label: &str) -> Option<u32> {
     let end = rest
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(rest.len());
-    rest[..end].parse().ok()
+    count(&rest[..end])
 }
 
 /// The last line `matches` accepts.
@@ -244,7 +249,12 @@ fn cargo(lines: &[&str]) -> Option<Summary> {
     if results.is_empty() {
         return None;
     }
-    let total = |word| results.iter().filter_map(|line| before(line, word)).sum();
+    let total = |word| {
+        results
+            .iter()
+            .filter_map(|line| before(line, word))
+            .fold(0, u32::saturating_add)
+    };
     Some(
         Summary::counts(total("passed"), total("failed")).naming(lines.iter().filter_map(|line| {
             line.strip_prefix("test ")?
@@ -363,7 +373,12 @@ fn dotnet(lines: &[&str]) -> Option<Summary> {
     if results.is_empty() {
         return None;
     }
-    let total = |label| results.iter().filter_map(|line| after(line, label)).sum();
+    let total = |label| {
+        results
+            .iter()
+            .filter_map(|line| after(line, label))
+            .fold(0, u32::saturating_add)
+    };
     let names = named(lines, "Failed ")
         .into_iter()
         .filter_map(|rest| Some(rest.split_once(" [")?.0.to_owned()));
@@ -654,6 +669,34 @@ mod tests {
         let outcome = parse_test_outcome("npm test", tap).expect("outcome");
         assert_eq!((outcome.passed, outcome.failed), (Some(2), Some(1)));
         assert_eq!(outcome.failing, ["adds tax"]);
+    }
+
+    #[test]
+    fn absurd_counts_do_not_overflow() {
+        let max = u32::MAX;
+        for (command, output) in [
+            ("pytest", format!("== {max} failed, 1 error in 0.01s ==")),
+            (
+                "mvn test",
+                format!("Tests run: 1, Failures: {max}, Errors: {max}, Skipped: 1"),
+            ),
+            (
+                "cargo test",
+                format!(
+                    "test result: FAILED. 1 passed; {max} failed;\ntest result: FAILED. 1 passed; {max} failed;"
+                ),
+            ),
+            (
+                "dotnet test",
+                format!("Failed! - Failed: {max}, Passed: 1\nFailed! - Failed: {max}, Passed: 1"),
+            ),
+            (
+                "vendor/bin/phpunit",
+                format!("Tests: 3, Assertions: 3, Failures: {max}, Errors: {max}, Skipped: {max}."),
+            ),
+        ] {
+            let _ = parse_test_outcome(command, &output);
+        }
     }
 
     #[test]

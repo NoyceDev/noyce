@@ -368,3 +368,47 @@ fn codex_results_that_cannot_be_matched_are_unknown() {
         story(&steps)
     );
 }
+
+/// Without a time, a call cannot be told apart from one made before recording began or before
+/// its chat was deleted, so a log read again would bring it back as new.
+#[test]
+fn calls_without_a_time_are_not_recorded() {
+    let blank = |log: &str| {
+        log.replace("\"2026-12-22T09", "\"no-time-")
+            .replace("\"2026-12-22 09", "\"no-time-")
+    };
+    let read = |mut adapter: Box<dyn SourceAdapter>, log: &str, path: &str| {
+        let ctx = FileCtx {
+            source_path: path.into(),
+            ..FileCtx::default()
+        };
+        adapter.parse(&ctx, blank(log).as_bytes()).tool_steps
+    };
+    let claude = read(Box::new(ClaudeAdapter::new()), &fixture(CLAUDE), "s.jsonl");
+    let codex = read(Box::new(CodexAdapter::new()), &fixture(CODEX), CODEX_PATH);
+    let agy = read(Box::new(AntigravityAdapter::new()), &fixture(AGY), AGY_PATH);
+    assert_eq!((claude.len(), codex.len(), agy.len()), (0, 0, 0));
+}
+
+/// A command may print JSON of its own; what Codex says about the command comes before it.
+#[test]
+fn printed_json_does_not_override_the_exit_code() {
+    let line = |payload: serde_json::Value| {
+        serde_json::json!({"timestamp":"2026-12-22T09:00:00Z","type":"response_item","payload":payload})
+            .to_string()
+    };
+    let log = [
+        line(serde_json::json!({"type":"function_call","name":"exec_command","call_id":"c","arguments":"{\"cmd\":\"./check\"}"})),
+        line(serde_json::json!({"type":"function_call_output","call_id":"c","output":"Process exited with code 1\nOutput:\n{\"exit_code\":0,\"output\":\"Process exited with code 0\"}"})),
+    ]
+    .join("\n");
+    let ctx = FileCtx {
+        source_path: CODEX_PATH.into(),
+        ..FileCtx::default()
+    };
+    let steps = CodexAdapter::new().parse(&ctx, log.as_bytes()).tool_steps;
+    assert_eq!(
+        (steps[0].exit_code, steps[0].outcome),
+        (Some(1), StepOutcome::Failed)
+    );
+}

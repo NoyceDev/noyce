@@ -258,11 +258,23 @@ fn complete(step: &mut ToolStep, at: DateTime<Utc>, result: &CallResult<'_>) {
     } else {
         StepOutcome::Unknown
     };
-    step.error_line = failed.then(|| error_line(result.output)).flatten();
+    step.error_line = failed
+        .then(|| {
+            error_line(result.output).or_else(|| {
+                // A refused edit prints no file: its first line is the agent's own reason.
+                let edit = matches!(
+                    step.class,
+                    StepClass::Edit | StepClass::Write | StepClass::Delete
+                );
+                let reason = result.output.lines().find(|line| !line.trim().is_empty())?;
+                edit.then(|| bounded_redacted(reason, MAX_ERROR_LINE))
+            })
+        })
+        .flatten();
 }
 
 /// The line that says what went wrong: a Python traceback's last line, else the first line that
-/// mentions an error, else the first line.
+/// mentions an error. Any other output may be a file's text, so none of it is kept.
 pub(crate) fn error_line(output: &str) -> Option<String> {
     let clean = strip_ansi(output);
     let lines = || {
@@ -280,6 +292,21 @@ pub(crate) fn error_line(output: &str) -> Option<String> {
             "fatal",
             "not found",
             "denied",
+            "no such",
+            "cannot",
+            "can't",
+            "could not",
+            "unable to",
+            "invalid",
+            "unexpected",
+            "unknown option",
+            "refused",
+            "timed out",
+            "exception",
+            "canceled",
+            "cancelled",
+            "aborted",
+            "interrupted",
         ]
         .iter()
         .any(|word| lower.contains(word))
@@ -299,7 +326,6 @@ pub(crate) fn error_line(output: &str) -> Option<String> {
         .find(|line| !line.starts_with(char::is_whitespace));
     traceback
         .or_else(|| lines().find(telling))
-        .or_else(|| lines().next())
         .map(|line| bounded_redacted(line, MAX_ERROR_LINE))
 }
 
@@ -409,9 +435,11 @@ mod tests {
             Some("npm ERR! Test failed")
         );
         assert_eq!(
-            error_line("no such branch").as_deref(),
-            Some("no such branch")
+            error_line("On main\nno such branch: x").as_deref(),
+            Some("no such branch: x")
         );
+        // Output that says nothing about an error may be a file's text, so none of it is kept.
+        assert_eq!(error_line("Customer account 48291\nTotal 12"), None);
         assert_eq!(error_line("Exit code 1\n\n"), None);
         assert!(
             error_line(&format!("error {}", "é".repeat(400)))

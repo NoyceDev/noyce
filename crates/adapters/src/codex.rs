@@ -102,11 +102,12 @@ impl SourceAdapter for CodexAdapter {
                 continue;
             };
 
-            let ts = obj
+            let logged_at = obj
                 .get("timestamp")
                 .and_then(Value::as_str)
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
+                .map(|dt| dt.with_timezone(&Utc));
+            let ts = logged_at.unwrap_or_else(Utc::now);
 
             let ordinal = obj.get("ordinal").and_then(Value::as_u64).unwrap_or(0);
             let line_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
@@ -380,7 +381,10 @@ impl SourceAdapter for CodexAdapter {
                         // a path that stays relative.
                         cwd: self.cwd.as_deref(),
                     };
-                    crate::codex_steps::record(&mut self.steps, site, payload, &mut batch);
+                    // Only calls with a time: read again, one without would look new.
+                    if logged_at.is_some() {
+                        crate::codex_steps::record(&mut self.steps, site, payload, &mut batch);
+                    }
                     let offset = i64::try_from(current_offset).unwrap_or(i64::MAX);
                     let call_id = payload.get("call_id").and_then(Value::as_str);
                     match payload.get("type").and_then(Value::as_str) {
