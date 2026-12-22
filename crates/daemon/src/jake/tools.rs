@@ -20,6 +20,8 @@ use tokio::sync::Mutex;
 
 /// Longest answer, in characters.
 const MAX_ANSWER: usize = 8_000;
+/// Characters of a file in one answer.
+const MAX_PAGE: usize = 7_500;
 const ONLY_JAKE: &str = "Only Jake's own chat can do this.";
 
 pub(crate) fn definitions() -> Vec<Value> {
@@ -47,12 +49,12 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_jake",
             "annotations": own,
-            "description": "Jake's work, lists and reminders. status: everything going on. task: one task with its drafts. start: work on a ticket (key or address), or on what the person asked for (project and what). cancel. edit: new wording of a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, reminders and anything for later. react (text: one emoji): on their last message.",
+            "description": "Jake's work, lists and reminders. status: everything going on. task: one task with its drafts. start: work on a ticket (key or address), or on what the person asked for (project and what). cancel. edit: new wording of a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, reminders and anything for later. read (file, page): a file or picture they sent. react (text: one emoji): on their last message.",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],
                 "properties": {
-                    "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "react"] },
+                    "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "read", "react"] },
                     "task": { "type": "string", "description": "Ticket key or task name." },
                     "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or its address." },
                     "project": { "type": "string", "description": "Name of the project." },
@@ -60,6 +62,8 @@ pub(crate) fn definitions() -> Vec<Value> {
                     "how": { "type": "string", "enum": ["fix", "implement_only", "investigate_only"], "description": "fix has a second agent check it (default); investigate_only changes nothing." },
                     "part": { "type": "string", "enum": ["pull_request", "comment"] },
                     "list": { "type": "string", "description": "Name of the list; to-do when left out." },
+                    "file": word,
+                    "page": { "type": "integer", "minimum": 1 },
                     "text": word,
                     "at": { "type": "string", "description": "Their local time: YYYY-MM-DD HH:MM." },
                     "in_minutes": { "type": "integer", "minimum": 1 },
@@ -92,7 +96,8 @@ pub(crate) async fn call(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     match run(db, word("session_id"), word("tool"), &request["args"]).await {
         Ok(text) => {
             crate::changes::notify(&["jake"], Vec::new());
-            json!({"type": "jake_agent", "text": text})
+            let picture = picture(word("tool"), &request["args"]).await;
+            json!({"type": "jake_agent", "text": text, "picture": picture})
         }
         Err(message) => json!({"type": "error", "message": message}),
     }
@@ -207,6 +212,56 @@ async fn remembering(
     .map_err(|_| "Noyce could not read the memory. Try again.")?
 }
 
+/// A file the person sent Jake. Only what is in his own folder has a name here.
+async fn sent(args: &Value) -> Result<Value, String> {
+    let name = word(args, "file").ok_or("Pass file: which one.")?;
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.to_owned();
+    let file = tokio::task::spawn_blocking(move || {
+        crate::workspace_files::preview_workspace_file(&super::chat::folder(), &name)
+    });
+    file.await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| "They sent no file with that name.".to_owned())
+}
+
+async fn read_sent(args: &Value) -> Result<String, String> {
+    let file = sent(args).await?;
+    if picture_in(&file).is_some() {
+        return Ok("The picture:".to_owned());
+    }
+    let text = file["content"].as_str().filter(|_| file["lossy"] != true);
+    let text = text.ok_or("That kind of file cannot be read here.")?;
+    let page = args["page"].as_u64().unwrap_or(1).max(1);
+    let skip = usize::try_from(page - 1).unwrap_or(usize::MAX);
+    let mut rest = text.chars().skip(skip.saturating_mul(MAX_PAGE));
+    let mut out: String = rest.by_ref().take(MAX_PAGE).collect();
+    if rest.next().is_some() {
+        let _ = write!(out, "\n(Goes on: page {}.)", page + 1);
+    }
+    Ok(if out.is_empty() {
+        "There is nothing more in it.".to_owned()
+    } else {
+        out
+    })
+}
+
+fn picture_in(file: &Value) -> Option<Value> {
+    let url = file["data_url"].as_str()?.strip_prefix("data:")?;
+    let (kind, data) = url.split_once(";base64,")?;
+    let is = kind.starts_with("image/") && kind != "image/svg+xml";
+    is.then(|| json!({"data": data, "kind": kind}))
+}
+
+/// What `read` found, when it is a picture.
+async fn picture(tool: &str, args: &Value) -> Option<Value> {
+    if tool != "noyce_jake" || word(args, "op") != Some("read") {
+        return None;
+    }
+    picture_in(&sent(args).await.ok()?)
+}
+
 /// `noyce_jake`.
 pub(super) async fn work(
     db: &Arc<Mutex<Database>>,
@@ -217,6 +272,7 @@ pub(super) async fn work(
     let list = word(args, "list").unwrap_or("to-do");
     match word(args, "op").unwrap_or_default() {
         "status" => store(db, overview).await,
+        "read" => read_sent(args).await,
         "task" => {
             let name = named()?;
             let guard = db.lock().await;

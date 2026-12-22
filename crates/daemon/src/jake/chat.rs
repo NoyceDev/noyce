@@ -404,8 +404,10 @@ async fn start(
     })
     .await??
     .1;
-    // Nothing of the person's is in there.
-    env.push((noyce_pty::PROJECT_TRUST_ENV.to_owned(), "edits".to_owned()));
+    env.push((
+        noyce_pty::PROJECT_TRUST_ENV.to_owned(),
+        noyce_pty::TALK.to_owned(),
+    ));
     env.push(crate::automation_runs::only_noyce_tools());
     let started = noyce_pty::launch_session_with_env(
         &chat.session_id,

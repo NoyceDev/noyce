@@ -601,10 +601,17 @@ async fn call_tool(
                 None => json!({"message": "Noyce is not running. Ask the person to open it."}),
             };
             let text = reply["text"].as_str().map(str::to_owned);
-            tool_text(text.ok_or_else(|| {
+            let mut answer = tool_text(text.ok_or_else(|| {
                 let why = reply["message"].as_str();
                 why.unwrap_or("Noyce did not answer. Try again.").to_owned()
-            }))
+            }));
+            let picture = &reply["picture"];
+            if let (Some(content), Some(data)) =
+                (answer["content"].as_array_mut(), picture["data"].as_str())
+            {
+                content.push(json!({"type": "image", "data": data, "mimeType": picture["kind"]}));
+            }
+            answer
         }
         "noyce_record_decision" => tool_text(crate::context_tool::record_decision(
             &*db.lock().await,
