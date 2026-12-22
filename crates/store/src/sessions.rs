@@ -83,6 +83,9 @@ pub struct SessionListItem {
     /// Originating device name (e.g. hostname or "local").
     #[serde(default)]
     pub device_name: Option<String>,
+    /// The folder the session runs in: its own if it said one, else its project's.
+    #[serde(default)]
+    pub repo_path: Option<String>,
     /// Whether this session has a native usage source.
     pub usage_available: bool,
     /// Trust level of the API-equivalent cost; unknown when pricing or usage is missing.
@@ -109,6 +112,9 @@ pub struct SubagentItem {
     pub live: Option<noyce_core::presence::LiveStatus>,
     /// Session ID.
     pub id: String,
+    /// Its agent, which is not the chat's own after a switch.
+    #[serde(default)]
+    pub agent: String,
     /// Subagent title if known.
     pub title: Option<String>,
     /// Display name derived in Rust: the recorded description or `Subagent N`.
@@ -687,7 +693,9 @@ impl Database {
                 s.parent_session_id,
                 (SELECT tool_name FROM activity_event ae WHERE ae.session_id = s.id ORDER BY julianday(ae.timestamp) DESC, ae.id DESC LIMIT 1),
                 (SELECT MAX(ce.created_at) FROM chat_event ce WHERE ce.session_id = s.id AND ce.role = 'user'),
-                s.project_id
+                s.project_id,
+                (SELECT COALESCE(x.cwd, CASE WHEN p.canonical_key = '/unknown' OR p.canonical_key LIKE 'scratch/%' THEN NULL ELSE p.repo_root END)
+                 FROM session x LEFT JOIN project p ON p.id = x.project_id WHERE x.id = s.id)
             FROM page s
             LEFT JOIN usage_record u ON s.id = u.session_id
             GROUP BY s.id
@@ -807,6 +815,7 @@ impl Database {
                 title,
                 parent_session_id: row.get(19)?,
                 device_name: None,
+                repo_path: row.get(23)?,
                 usage_available: true,
                 cost_basis: if usage_count == 0 || unknown_pricing.unwrap_or(0) > 0 {
                     TrustLevel::Unknown
@@ -868,10 +877,7 @@ impl Database {
                 owners.insert(parent, owner);
             }
         }
-        let agents: std::collections::HashMap<String, String> = items
-            .iter()
-            .map(|item| (item.id.clone(), item.agent.clone()))
-            .collect();
+        let left = self.left_members()?;
         let marks = vec!["?"; owners.len()].join(",");
         let mut stmt = self.conn.prepare(&format!(
             "SELECT s.parent_session_id, s.id, s.title, s.model, s.state, s.started_at, s.last_event_at,
@@ -902,9 +908,8 @@ impl Database {
             );
             let raw_presence = classify_presence(&state, age, open_execution);
             // Those of an agent the chat left ended with it.
-            let parent_ended = ended_parents.contains(&owner)
-                || agents.get(&owner).is_some_and(|now| *now != agent);
-            let presence = if parent_ended && raw_presence.is_active() {
+            let parent_ended = ended_parents.contains(&owner) || left.contains(&parent);
+            let presence = if parent_ended && raw_presence.is_ongoing() {
                 SessionPresence::Inactive
             } else {
                 raw_presence
@@ -925,6 +930,7 @@ impl Database {
                 owner,
                 SubagentItem {
                     id: row.get(1)?,
+                    agent,
                     title: row.get(2)?,
                     name: String::new(),
                     model: model

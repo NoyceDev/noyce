@@ -23,7 +23,7 @@ type Sealed = { seal(value: unknown): Promise<unknown>; open(frame: unknown): Pr
 export const RECONNECT_AFTER_AWAY_MS = 8000;
 
 /** How long that link gets to show it still works before it is rebuilt. */
-export const STILL_THERE_MS = 1500;
+export const STILL_THERE_MS = 3000;
 /** A start, a return to the app or a drop is not "offline" yet: it gets this long to come back. */
 export const QUIET_MS = 15000;
 

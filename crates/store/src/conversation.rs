@@ -625,6 +625,19 @@ impl Database {
         Ok(events)
     }
 
+    /// Sessions a conversation went on from: another agent or session has its place now.
+    ///
+    /// # Errors
+    /// Returns an error if the lookup fails.
+    pub fn left_members(&self) -> Result<std::collections::HashSet<String>, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT native_id FROM conversation_member m WHERE native_id IS NOT NULL AND position <
+                (SELECT MAX(position) FROM conversation_member WHERE conversation_id = m.conversation_id)",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<Result<_, _>>().map_err(Error::from)
+    }
+
     /// The person's messages that name attached files, oldest first, from every agent of the
     /// conversation.
     ///

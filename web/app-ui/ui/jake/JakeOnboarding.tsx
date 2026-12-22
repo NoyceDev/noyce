@@ -19,7 +19,7 @@ const everywhere = ['fix', 'implement_only', 'investigate_only'].map((template) 
 const TITLE: Record<MeetStep, [title: string, text: string]> = {
   meet: ['Hi, I\u2019m Jake.', 'You sleep. I get things done. Drag through a night with me.'],
   watch: ['What should I watch?', 'I look for work that is yours. Nothing is watched until you pick it.'],
-  agents: ['Who should do the work?', 'I ask your own agents, first one first.'],
+  agents: ['Who should do the work?', 'I ask your own agents: the one with the most left, or the one you put first.'],
   ask: ['What may I do without asking?', 'I ask first, unless you trust me with it.'],
   ready: ['This is our night.', 'You can change all of it later, in my settings.'],
 };
@@ -51,11 +51,24 @@ export function JakeOnboarding({ source, state, onState }: { source: Source; sta
     return () => { live = false; };
   }, [source]);
 
-  const run = useCallback(async (op: string, more: Record<string, unknown>) => {
+  // One change at a time, each made to what the one before it saved: two quick taps both count.
+  const latest = useRef(value);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const run = useCallback((op: string, more: (now: JakeSettings) => Record<string, unknown>): Promise<boolean> => {
     setBusy(true); setError('');
-    try { onState(await askJake(source, op, more)); return true; } catch (e) { setError((e as Error).message); return false; } finally { setBusy(false); }
+    const done = queue.current.then(async () => {
+      try {
+        const next = await askJake(source, op, more(latest.current));
+        latest.current = next.settings as unknown as JakeSettings;
+        onState(next);
+        return true;
+      } catch (e) { setError((e as Error).message); return false; }
+    });
+    queue.current = done;
+    void done.then(() => { if (queue.current === done) setBusy(false); });
+    return done;
   }, [source, onState]);
-  const set = (settings: Partial<JakeSettings>) => run('settings', { settings });
+  const set = (change: (now: JakeSettings) => Partial<JakeSettings>) => run('settings', (now) => ({ settings: change(now) }));
   const go = (next: MeetStep) => {
     setBack(MEET_STEPS.indexOf(next) < MEET_STEPS.indexOf(step));
     setStep(next); setAt(STEP_AT[next]); setError('');
@@ -63,7 +76,7 @@ export function JakeOnboarding({ source, state, onState }: { source: Source; sta
     requestAnimationFrame(() => title.current?.focus({ preventScroll: true }));
   };
   const finish = async (on: boolean) => {
-    if (!await run('meet', { on })) return;
+    if (!await run('meet', () => ({ on }))) return;
     try { localStorage.removeItem(STEP_KEY); } catch { /* private window */ }
     announceChange(source, ['jake']);
   };
@@ -78,7 +91,8 @@ export function JakeOnboarding({ source, state, onState }: { source: Source; sta
   const night = nightOf({ watches, agents: workers.map((it) => it.name), sends });
   const now = momentAt(night, at);
   const place = MEET_STEPS.indexOf(step);
-  const first = (id: string) => void set({ agent_order: [id, ...others.map((it) => it.id).filter((it) => it !== id)] });
+  const ordered = value.agent_order.length > 0;
+  const first = (id: string) => void set(() => ({ agent_order: [id, ...others.map((it) => it.id).filter((it) => it !== id)] }));
 
   return (
     <main className="panel jake-meet">
@@ -103,7 +117,7 @@ export function JakeOnboarding({ source, state, onState }: { source: Source; sta
               <div className="meet-picks">
                 {SOURCES.map(([id, name, desc]) => {
                   const on = value.sources.includes(id);
-                  return <Pick key={id} on={on} name={name} desc={desc} onClick={() => { setAt(0); void set({ sources: on ? value.sources.filter((it) => it !== id) : [...value.sources, id] }); }} />;
+                  return <Pick key={id} on={on} name={name} desc={desc} onClick={() => { setAt(0); void set((now) => ({ sources: now.sources.includes(id) ? now.sources.filter((it) => it !== id) : [...now.sources, id] })); }} />;
                 })}
               </div>
             )}
@@ -113,17 +127,17 @@ export function JakeOnboarding({ source, state, onState }: { source: Source; sta
                 {agents?.length === 0 && <p>I found no agent here yet. I need one to think and work with; set one up in Settings &gt; Agents.</p>}
                 <ol className="meet-agents">
                   {others.map((it, i) => (
-                    <li key={it.id}><span className="meet-rank" aria-hidden="true">{i + 1}</span><span className="grow"><strong>{it.name}</strong><span>{it.left}</span></span>
-                      {i > 0 && <button type="button" className="icon-btn" aria-label={`Ask ${it.name} first`} title="Ask first" onClick={() => first(it.id)}><Icon name="send" size={16} /></button>}</li>
+                    <li key={it.id}>{ordered && <span className="meet-rank" aria-hidden="true">{i + 1}</span>}<span className="grow"><strong>{it.name}</strong><span>{it.left}</span></span>
+                      {(i > 0 || !ordered) && others.length > 1 && <button type="button" className="icon-btn" aria-label={`Ask ${it.name} first`} title="Ask first" onClick={() => first(it.id)}><Icon name="send" size={16} /></button>}</li>
                   ))}
                 </ol>
-                {theirClaude && <div className="meet-picks"><Pick on={claude} name="Claude Code too" desc={claude ? theirClaude.left : 'Only when you say so. It keeps its limit for you.'} onClick={() => void set({ claude_for: claude ? [] : everywhere })} /></div>}
+                {theirClaude && <div className="meet-picks"><Pick on={claude} name="Claude Code too" desc={claude ? theirClaude.left : 'Only when you say so. It keeps its limit for you.'} onClick={() => void set((now) => ({ claude_for: now.claude_for.length ? [] : everywhere }))} /></div>}
               </>
             )}
             {step === 'ask' && (
               <div className="meet-picks">
-                <Pick on={sends} disabled={phone && !sends} name="Open pull requests" desc={phone && !sends ? 'Allowed at your computer.' : 'Finished and checked work goes up for review.'} onClick={() => { setAt(STEP_AT.ask); if (sends) void run('trust', { action: 'pr_ready', on: false }); else setAsking(true); }} />
-                <Pick on={value.on_phone} disabled={phone} name="Reach you on your phone" desc="Text me, and say yes or no, from a paired phone." onClick={() => void set({ on_phone: !value.on_phone })} />
+                <Pick on={sends} disabled={phone && !sends} name="Open pull requests" desc={phone && !sends ? 'Allowed at your computer.' : 'Finished and checked work goes up for review.'} onClick={() => { setAt(STEP_AT.ask); if (sends) void run('trust', () => ({ action: 'pr_ready', on: false })); else setAsking(true); }} />
+                <Pick on={value.on_phone} disabled={phone} name="Reach you on your phone" desc="Text me, and say yes or no, from a paired phone." onClick={() => void set((now) => ({ on_phone: !now.on_phone }))} />
               </div>
             )}
             {step === 'ready' && (
@@ -146,7 +160,7 @@ export function JakeOnboarding({ source, state, onState }: { source: Source; sta
         </section>
       </div>
       {asking && <Confirm tone="primary" title="Open pull requests: without asking?" body="Jake will do this on his own and tell you afterwards." action="Trust Jake" onCancel={() => setAsking(false)}
-        onConfirm={async () => { await run('trust', { action: 'pr_ready', on: true, confirmed: true }); setAsking(false); }} />}
+        onConfirm={async () => { await run('trust', () => ({ action: 'pr_ready', on: true, confirmed: true })); setAsking(false); }} />}
     </main>
   );
 }

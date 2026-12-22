@@ -15,7 +15,7 @@ export const MAX_BULK_IN_FLIGHT = 4;
 
 const READ_ONLY = new Set([
   'sessions', 'chat', 'session_changes', 'provider_usage', 'insights', 'agent_graph', 'repo_files', 'repo_file', 'changes',
-  'artifacts', 'host_capabilities', 'approvals', 'git_pr_status', 'git_repo_state', 'git_branches', 'git_stashes', 'worktree_status',
+  'artifacts', 'chat_sources', 'host_capabilities', 'approvals', 'git_pr_status', 'git_repo_state', 'git_branches', 'git_stashes', 'worktree_status',
   'conflicts', 'workers_list', 'workers_of', 'workers_settings', 'running', 'profiles', 'quick_actions', 'notification_settings',
   'project_trust_get', 'project_trust', 'schedules', 'terminal_shells', 'workspace_terminals', 'ssh_targets', 'generic_clis',
   'review_drafts', 'wsl_distros', 'worktree_ports', 'spending_limit_hits', 'side_chat_info', 'chat_state', 'chat_handoff', 'setup', 'browser_waiting', 'projects',
@@ -31,7 +31,7 @@ const READ_ONLY = new Set([
 /** Reads the person is waiting on (a chat, the agent picker, the / menu): never queued behind bulk reads. */
 const INTERACTIVE = new Set(['chat', 'host_capabilities', 'approvals', 'sessions', 'models', 'agent_commands', 'workspaces']);
 
-const BULK = new Set(['insights', 'provider_usage', 'agent_graph', 'repo_files', 'artifacts', 'changes', 'git_stashes', 'git_branches', 'conflicts', 'workers_list', 'workers_of', 'workers_settings', 'schedules', 'review_drafts', 'quick_actions', 'notification_settings', 'generic_clis', 'ssh_targets', 'wsl_distros', 'worktree_ports', 'profiles']);
+const BULK = new Set(['insights', 'provider_usage', 'agent_graph', 'repo_files', 'artifacts', 'chat_sources', 'changes', 'git_stashes', 'git_branches', 'conflicts', 'workers_list', 'workers_of', 'workers_settings', 'schedules', 'review_drafts', 'quick_actions', 'notification_settings', 'generic_clis', 'ssh_targets', 'wsl_distros', 'worktree_ports', 'profiles']);
 
 /** Which lane a request type belongs to. Anything that changes something or is typed is interactive. */
 export function requestPriority(type: unknown): number {

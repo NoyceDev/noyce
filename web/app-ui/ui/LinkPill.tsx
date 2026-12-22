@@ -15,7 +15,9 @@ export function LinkPill({ id, connection, link, asOf }: { id: string; connectio
   const pending = link === 'connecting' || link === 'finding';
   const slow = useSlowLoading(pending, PATIENCE_MS);
   useEffect(() => { if (link === 'ready') setOpen(false); }, [link]);
-  if (link === 'ready' || link === 'signed-out' || (pending && !slow)) return null;
+  if (link === 'ready' || link === 'signed-out') return null;
+  // The message box points here to say why it cannot send yet.
+  if (pending && !slow) return <span className="sr-only" id={id}>{linkPillWord(link)}</span>;
   const age = asOf ? ago(asOf) : '';
   const why = linkBannerText(link, connection.desktopName, connection.reason);
   return (

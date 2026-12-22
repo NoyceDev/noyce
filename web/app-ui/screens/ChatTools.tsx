@@ -866,12 +866,14 @@ export function SourcesSection({ source, chat, messages, onOpen, onUpdatePreview
   const [known, setKnown] = useState<string[]>([]);
   const conversation = conversationKey(chat);
   useEffect(() => setKnown([]), [conversation]);
+  const connected = !source.connection || source.connection.state === 'ready';
   useEffect(() => {
+    if (!connected) return;
     let live = true;
     // An older desktop does not know the question: the messages on screen are what there is.
     source.command({ type: 'chat_sources', session_id: chat.id }, 'chat_sources', 15000).then((r) => { if (live && Array.isArray(r.files)) setKnown(r.files as string[]); }, () => undefined);
     return () => { live = false; };
-  }, [source, chat.id]);
+  }, [source, chat.id, connected]);
   const items = useMemo(() => collectSessionSources(messages || [], known), [messages, known]);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');

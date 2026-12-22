@@ -1512,14 +1512,9 @@ fn list_session_rows(
             let mut row = serde_json::to_value(&s).unwrap_or_default();
             // Where the chat runs, also when its agent has stopped: it names the computer (a WSL
             // distribution is part of the path) and decides whose limits and models are shown.
-            row["repo_path"] = serde_json::json!(
-                db.get_session_focus_target(&s.id)
-                    .ok()
-                    .flatten()
-                    .and_then(|target| target.repo_root)
-                    .or_else(|| launch.map(|launch| launch.repo))
-                    .filter(|path| !path.trim().is_empty())
-            );
+            if s.repo_path.is_none() {
+                row["repo_path"] = serde_json::json!(launch.map(|launch| launch.repo));
+            }
             // Grouped by the project the chat runs in, never by its attachment folder (some
             // agents report that folder as their working folder).
             if let Some((project, repo)) =
