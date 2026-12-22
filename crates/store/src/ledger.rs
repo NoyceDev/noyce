@@ -352,6 +352,18 @@ impl Database {
             .take(20)
             .map(|file| bounded_redacted(file, 400))
             .collect();
+        // The latest mark wins, so one made after the computer's clock was set back must not look
+        // older than what is on record.
+        let last: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT at FROM ledger_mark WHERE conversation_id=?1 ORDER BY at DESC LIMIT 1",
+                [conversation_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let after = last.map(|last| time(&last) + chrono::Duration::milliseconds(1));
+        let at = after.map_or(mark.at, |after| mark.at.max(after));
         self.conn.execute(
             "INSERT INTO ledger_mark(conversation_id, kind, key, text_redacted, status, origin,
                 detail_json, at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
@@ -366,7 +378,7 @@ impl Database {
                 mark.status,
                 mark.origin.as_str(),
                 (!files.is_empty()).then(|| json(&files)),
-                mark.at.to_rfc3339(),
+                at.to_rfc3339(),
             ],
         )?;
         Ok(())
@@ -746,6 +758,27 @@ mod tests {
             .collect();
         commit(&mut db, &[("codex:a", None)], &steps);
         assert_eq!(db.ledger_open_steps("/log.jsonl").unwrap().len(), 201);
+    }
+
+    #[test]
+    fn the_last_mark_stands_when_the_clock_steps_back() {
+        let db = recording();
+        let mark = |kind, minute| Mark {
+            kind,
+            key: "r1".into(),
+            text: String::new(),
+            status: None,
+            origin: Origin::UserPinned,
+            files: Vec::new(),
+            at: at(minute),
+        };
+        db.ledger_put_mark("c", &mark(MarkKind::Request, 5))
+            .unwrap();
+        db.ledger_put_mark("c", &mark(MarkKind::RequestStatus, 3))
+            .unwrap();
+        let marks = db.ledger_marks("c").unwrap();
+        assert_eq!(marks[1].kind, MarkKind::RequestStatus);
+        assert!(marks[1].at > marks[0].at);
     }
 
     #[test]
