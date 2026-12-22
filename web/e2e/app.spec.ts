@@ -1255,6 +1255,9 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
   await expect(page.locator('.img-position')).toHaveText('3 of 4');
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('.img-position')).toHaveText('4 of 4');
+  // toBeFocused also needs the page itself to hold focus, which another browser running beside
+  // a full suite can take away (#807); the restored thumbnail is what this checks.
+  await page.bringToFront();
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-thumb-key="t-2:1"]')).toBeFocused().catch(async (error) => {
     await testInfo.attach('image-focus.json', { contentType: 'application/json', body: JSON.stringify(await page.evaluate(() => ({
