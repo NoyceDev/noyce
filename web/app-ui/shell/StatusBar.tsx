@@ -11,6 +11,7 @@ import type { SpotifyController } from '../ui/useSpotify';
 import { MediaPlayer } from './MediaPlayer';
 import { usePref } from '../ui/prefs';
 import { usePopoverFocus } from '../ui/popover-focus';
+import { originName } from '../data/limits-origin';
 import { loadTargets, targetLabel, type SshCheck } from './RemoteSession';
 
 /** `reachable` is set for SSH hosts: true or false from the last Test, null when never tested. */
@@ -38,7 +39,8 @@ function resetText(iso: string | null): string {
   return ` Resets ${sameDay ? '' : at.toLocaleDateString([], { weekday: 'short' }) + ' '}${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
 }
 
-export function StatusBar({ source, spotify, limits, onOpenInsights, onReport, extra }: { source: Source; spotify: SpotifyController; limits: ProviderLimits[] | null; onOpenInsights: () => void; onReport?: () => void; extra?: ReactNode }) {
+/** `origin` is where the open chat runs (`wsl:<distro>`, `ssh:<address>`); empty for this computer or no chat. */
+export function StatusBar({ source, spotify, limits, origin, onOpenInsights, onReport, extra }: { source: Source; origin?: string; spotify: SpotifyController; limits: ProviderLimits[] | null; onOpenInsights: () => void; onReport?: () => void; extra?: ReactNode }) {
   const [name, setName] = useState<string | null>(null);
   const [hosts, setHosts] = useState<Host[] | null>(null);
   const [open, setOpen] = useState(false);
@@ -164,7 +166,8 @@ export function StatusBar({ source, spotify, limits, onOpenInsights, onReport, e
               <span className="status-tip" role="tooltip" id="status-report-tip">Report a problem</span>
             </span>
           )}
-          {name && <span className="status-name" title="This computer">{name}</span>}
+          {origin ? <span className="status-name" title={`This chat runs on ${originName(origin)}`}>{originName(origin)}</span>
+            : name && <span className="status-name" title="This computer">{name}</span>}
           <button type="button" className="status-host-btn" aria-haspopup="dialog" aria-expanded={open} onClick={() => { if (!open) loadHosts(); setOpen(!open); }}>
             {hosts ? `${hosts.length} ${hosts.length === 1 ? 'host' : 'hosts'}` : 'Hosts'}
           </button>

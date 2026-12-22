@@ -61,3 +61,12 @@ test('a chat on an SSH machine uses that machine reading, named by its address',
   assert.equal(limitsForOrigin(both, 'codex', 'ssh:dev@box:2222').headline.leftPct, 7);
   assert.equal(originName('ssh:dev@box'), 'SSH: dev@box');
 });
+
+test('the status bar and the Overview name where the open chat runs, not always this computer', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const read = (file) => readFile(new URL(`../app-ui/shell/${file}`, import.meta.url), 'utf8');
+  assert.equal(originName(limitsOriginOfWorkspace('\\\\wsl.localhost\\Ubuntu-22.04\\home\\me\\app')), 'WSL: Ubuntu-22.04');
+  assert.match(await read('App.tsx'), /<StatusBar [^>]*origin=\{openChatOrigin\}/);
+  assert.match(await read('StatusBar.tsx'), /origin \? <span className="status-name"[^>]*>\{originName\(origin\)\}/);
+  assert.match(await read('MachineRow.tsx'), /distro \? originName\(distro\)/);
+});

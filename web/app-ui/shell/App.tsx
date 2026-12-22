@@ -63,6 +63,7 @@ import { Switch } from '../screens/Settings';
 import type { RemoteToggleState } from '../data/source';
 import { REMOTE_ON_LOCK, REMOTE_SWITCH, remoteToggleError } from '../ui/remote-toggle';
 import { usePref } from '../ui/prefs';
+import { limitsOriginOfWorkspace } from '../data/limits-origin';
 import { usePopoverFocus } from '../ui/popover-focus';
 
 function DesktopRemotePill({
@@ -794,6 +795,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   const deletedOpen = Boolean(route.chatId && !found && wasDeleted(source, route.chatId, shown.current?.chat.id, shown.current?.chat.hostedId));
   const kept = !deletedOpen && shown.current && shown.current.route === route.chatId && shown.current.misses < 2 ? shown.current.chat : null;
   const current = found || kept;
+  const openChatOrigin = route.view === 'chat' && !settingsOpen ? limitsOriginOfWorkspace(current?.workspace) : '';
   const workspaceLayout = useWorkspaceLayout(current?.workspace || current?.id || '');
 
   if (link === 'signed-out') {
@@ -1145,7 +1147,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           </>
         )}
       </div>
-      <StatusBar source={source} spotify={spotify} limits={limits} onOpenInsights={() => { setSettingsOpen(false); go('insights'); }} onReport={() => openSettings('Report a problem')}
+      <StatusBar source={source} spotify={spotify} limits={limits} origin={openChatOrigin} onOpenInsights={() => { setSettingsOpen(false); go('insights'); }} onReport={() => openSettings('Report a problem')}
         extra={link === 'ready' ? <BrowserUseChip source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} /> : null} />
 
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
