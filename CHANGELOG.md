@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.4.3 - 2026-12-22
+
+A much lighter daemon while idle or with a chat open, no more false "Limit reached." warnings, and project trust that holds for WSL projects.
+
+### Fixes
+
+- The daemon no longer uses about a core while nothing happens. New indexes cover the reads repeated while idle and with a chat open, whole-history totals are kept until the database changes, a chat's host is found without reading every chat, and unchanged limit readings are folded into one row and kept for two days, so the limit table stops growing by tens of thousands of rows (`#820`).
+- "Limit reached." shows only for a real limit screen or error, not when the words appear in a reply, a file or a command's output, for every agent (`#820`).
+- A WSL project set to Skip all no longer says "Trust: ask" or keeps prompting, Codex and Antigravity in WSL start in the right folder, and a WSL project no longer appears twice (`#817`).
+- The pin control in a chat pane is an icon with its name in the tooltip, and the effort control names the agent's default level instead of "Select effort" (`#820`).
+- New checks keep idle load, the cost of repeated reads, table growth and windowless launches on Windows from regressing (`#820`, `#806`, `#807`).
+
+### Installation note
+
+The Windows installers are not Authenticode-signed and may show a Microsoft Defender SmartScreen warning.
+
 ## 2.4.2 - 2026-12-21
 
 All-agent automations, always-on SSH Remote setup, new MCP tools for agents, worker lifecycle and sidebar cleanup, phone/Remote recovery fixes, and web dependency updates.
