@@ -954,12 +954,17 @@ fn ingest_file_list(
             map_wsl_projects(&mut batch, distro);
         }
         let mut cwds = resolve_batch_projects(&mut batch);
-        ledger_paths::relative_to_checkout(db, &mut batch.tool_steps, &cwds);
         let fallback_cwds = if file.agent == AgentId::ClaudeCode {
             keep_claude_start_folders(&file.path, &mut cwds)
         } else {
             Vec::new()
         };
+        ledger_paths::relative_to_checkout(
+            db,
+            &mut batch.tool_steps,
+            &batch.sessions,
+            &[cwds.as_slice(), fallback_cwds.as_slice()].concat(),
+        );
         if repair_chat_format {
             db.repair_chat_contents(&batch.chat_events)?;
             db.repair_session_metadata(&batch.projects, &batch.sessions)?;

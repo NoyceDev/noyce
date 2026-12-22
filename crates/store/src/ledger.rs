@@ -128,7 +128,8 @@ pub(crate) fn write_steps(
                            WHERE call_id=?3 AND conversation_id=?1 AND session_id<>?2)
          ON CONFLICT(session_id, call_id) DO UPDATE SET
             ended_at=excluded.ended_at, outcome=excluded.outcome,
-            exit_code=excluded.exit_code, test_json=excluded.test_json,
+            source_file=excluded.source_file, exit_code=excluded.exit_code,
+            test_json=excluded.test_json,
             error_line_redacted=excluded.error_line_redacted, handle=excluded.handle
          WHERE ledger_step.ended_at IS NULL",
     )?;
@@ -168,7 +169,12 @@ pub(crate) fn write_steps(
             step.error_line,
             step.todos.as_ref().map(json),
             step.handle,
-            source_file,
+            // Only needed to hand an unfinished call back to the next read of its log.
+            if step.ended_at.is_none() {
+                source_file
+            } else {
+                ""
+            },
         ])?;
     }
     Ok(())
