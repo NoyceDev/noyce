@@ -614,6 +614,18 @@ impl Database {
         Ok(())
     }
 
+    /// The chats of the agents Jake started for a task. The person can open each of them.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_runs(&self) -> Result<std::collections::HashSet<String>, Error> {
+        let mut query = self
+            .conn
+            .prepare_cached("SELECT run_id FROM jake_session WHERE kind = 'step'")?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// What Jake's sessions used since `from`: those of one task, or all of them.
     ///
     /// # Errors

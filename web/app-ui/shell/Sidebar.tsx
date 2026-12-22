@@ -256,6 +256,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                 return (
                 <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" data-machine={where ? 'remote' : undefined} aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
                   <span className={`dot ${dotState(c)}`} aria-label={dotState(c) === 'none' ? undefined : dotState(c) === 'running' ? 'Running' : 'Needs you'} />
+                  {c.byJake && <span className="by-jake" title="Started by Jake"><JakeMark size={15} /><span className="sr-only">Started by Jake</span></span>}
                   <span className="title">{workerChatTitle(c)}</span>
                   {source.kind === 'local' && c.remoteExposed && <span className="remote-chat-badge" title="Shared with Remote"><Icon name="cloud" size={13} /><span className="sr-only">Remote</span></span>}
                   {(() => { const cf = conflicts?.get(c.id) ?? (c.hostedId ? conflicts?.get(c.hostedId) : undefined); return cf ? <span className="cf-badge" title={badgeTitle(cf)}>{badgeLabel(cf)}</span> : null; })()}

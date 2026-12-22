@@ -863,7 +863,16 @@ const SOURCE_NEIGHBOUR_RADIUS = 2;
 const SOURCE_CONCURRENCY = 2;
 
 export function SourcesSection({ source, chat, messages, onOpen, onUpdatePreview }: { source: Source; chat: Chat; messages: { role: string; text: string }[] | null; onOpen: (p: Preview) => void; onUpdatePreview?: (p: Preview) => void }) {
-  const items = useMemo(() => collectSessionSources(messages || []), [messages]);
+  const [known, setKnown] = useState<string[]>([]);
+  const conversation = conversationKey(chat);
+  useEffect(() => setKnown([]), [conversation]);
+  useEffect(() => {
+    let live = true;
+    // An older desktop does not know the question: the messages on screen are what there is.
+    source.command({ type: 'chat_sources', session_id: chat.id }, 'chat_sources', 15000).then((r) => { if (live && Array.isArray(r.files)) setKnown(r.files as string[]); }, () => undefined);
+    return () => { live = false; };
+  }, [source, chat.id]);
+  const items = useMemo(() => collectSessionSources(messages || [], known), [messages, known]);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [lastPath, setLastPath] = useState('');

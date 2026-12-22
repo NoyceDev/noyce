@@ -56,7 +56,7 @@ export function StatusBar({ source, spotify, limits, origin, onOpenInsights, onR
 
   // This computer, its WSL distributions and saved SSH targets: every place an agent can run.
   const loadHosts = () => {
-    const local: Host = { key: 'local', label: name || 'This computer', detail: 'This computer' };
+    const local: Host = { key: 'local', label: 'This computer', detail: name || '' };
     Promise.all([
       source.command({ type: 'wsl_distros' }, 'wsl_distros', 10000).then((r) => (r.distros as { name: string; label: string }[]) || []).catch(() => []),
       loadTargets(source).catch(() => ({ targets: [], checks: {} as Record<string, SshCheck> })),
@@ -167,7 +167,7 @@ export function StatusBar({ source, spotify, limits, origin, onOpenInsights, onR
             </span>
           )}
           {origin ? <span className="status-name" title={`This chat runs on ${originName(origin)}`}>{originName(origin)}</span>
-            : name && <span className="status-name" title="This computer">{name}</span>}
+            : name && <span className="status-name" title={name}>This computer</span>}
           <button type="button" className="status-host-btn" aria-haspopup="dialog" aria-expanded={open} onClick={() => { if (!open) loadHosts(); setOpen(!open); }}>
             {hosts ? `${hosts.length} ${hosts.length === 1 ? 'host' : 'hosts'}` : 'Hosts'}
           </button>

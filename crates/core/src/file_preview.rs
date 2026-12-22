@@ -252,6 +252,21 @@ mod tests {
     }
 }
 
+/// The files a message was sent with: the `- <path>` lines right under each `Attached files:`.
+#[must_use]
+pub fn attached_files(text: &str) -> Vec<&str> {
+    let mut files = Vec::new();
+    let mut listed = false;
+    for line in text.lines() {
+        let path = line.strip_prefix("- ").map(str::trim);
+        match path.filter(|path| listed && !path.is_empty()) {
+            Some(path) => files.push(path),
+            None => listed = line == "Attached files:",
+        }
+    }
+    files
+}
+
 /// Local Markdown link destinations referenced by a conversation, independent of provider.
 /// Network links and fragment-only links never become file access requests.
 #[must_use]
@@ -290,5 +305,15 @@ mod reference_tests {
             ),
             vec!["localdocs/handoff.md", "docs/a b.md"]
         );
+    }
+
+    #[test]
+    fn attached_files_are_the_lines_under_their_heading_only() {
+        let text = "Look\r\n\r\nAttached files:\r\n- /a/b.png\r\n- C:\\c d.pdf\r\n\r\n- not one\nAttached files:\n- /e";
+        assert_eq!(
+            super::attached_files(text),
+            ["/a/b.png", "C:\\c d.pdf", "/e"]
+        );
+        assert!(super::attached_files("- /a\nAttached files: none\n- /b").is_empty());
     }
 }

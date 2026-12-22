@@ -217,6 +217,30 @@ pub(crate) async fn get_handler(
     })
 }
 
+/// The files the person sent in a conversation, oldest first: from every agent it ran on, however
+/// long ago, which the page of messages on screen does not hold.
+pub(crate) async fn sources_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
+    let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
+        return json!({"type": "error", "message": "Missing session"});
+    };
+    let (db, id) = (Arc::clone(db), session_id.to_owned());
+    let read = tokio::task::spawn_blocking(move || {
+        let mut files: Vec<String> = Vec::new();
+        for text in db.blocking_lock().conversation_messages_with_files(&id)? {
+            for path in noyce_core::file_preview::attached_files(&text) {
+                if !files.iter().any(|it| it == path) {
+                    files.push(path.to_owned());
+                }
+            }
+        }
+        Ok::<_, noyce_store::Error>(files)
+    });
+    match read.await {
+        Ok(Ok(files)) => json!({"type": "chat_sources", "session_id": session_id, "files": files}),
+        _ => json!({"type": "error", "message": "Could not read this chat's sources"}),
+    }
+}
+
 /// Handles E2EE Remote artifacts with the same session and filesystem checks as the local API.
 pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {

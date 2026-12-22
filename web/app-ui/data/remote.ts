@@ -22,6 +22,11 @@ type Sealed = { seal(value: unknown): Promise<unknown>; open(frame: unknown): Pr
 /** How long the page may be hidden before its link is rebuilt on return (a locked phone). */
 export const RECONNECT_AFTER_AWAY_MS = 8000;
 
+/** How long that link gets to show it still works before it is rebuilt. */
+export const STILL_THERE_MS = 1500;
+/** A start, a return to the app or a drop is not "offline" yet: it gets this long to come back. */
+export const QUIET_MS = 15000;
+
 /** How long a connection may take from a fresh start to ready before it is abandoned and retried. */
 const HANDSHAKE_MS = 20000;
 /** The first attempt after a cold open is cut short: a quiet relay then is retried at once, not after 20 s. */
@@ -106,7 +111,6 @@ export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
   desktopId = '';
-  connectStep: 1 | 2 | 3 = 1;
   /** A desktop the person switched to this session: kept even while it is away. */
   private switchedTo = '';
   hosts: PairedHost[] = [];
@@ -128,6 +132,11 @@ export class RemoteLink {
   private failures = 0;
   private started = false;
   private hiddenAt = 0;
+  private quietUntil = 0;
+  /** Said to be offline: the tries that follow stay silent until one works or the person asks. */
+  private down = false;
+  /** Frames heard so far, to tell a live socket from one that only looks open. */
+  private heard = 0;
   private readonly deps: RemoteDeps;
   private readonly lane = new RequestLane();
   /** In-flight reads that identical requests may join; `stale` ones started before the latest change or write. */
@@ -169,8 +178,15 @@ export class RemoteLink {
   /** Rebuilds the link now (the Reconnect button). */
   reconnect() {
     this.reason = '';
-    this.failures = 0;
+    this.fresh();
     void this.connect();
+  }
+
+  /** What failed before no longer counts, and what fails now is quiet for a moment. */
+  private fresh() {
+    this.failures = 0;
+    this.down = false;
+    this.quietUntil = Date.now() + QUIET_MS;
   }
 
   /** Switches the active paired desktop host and reconnects immediately. */
@@ -183,7 +199,7 @@ export class RemoteLink {
     if (match) this.desktopName = match.name;
     this.capabilities = null;
     this.reason = '';
-    this.failures = 0;
+    this.fresh();
     this.listeners.forEach((fn) => fn());
     void this.connect();
   }
@@ -211,11 +227,11 @@ export class RemoteLink {
     this.listeners.forEach((fn) => fn());
   }
 
-  private set(state: LinkState, step?: 1 | 2 | 3) {
-    if (state === 'ready') { this.reason = ''; this.failures = 0; this.connectStep = 3; }
-    else if (step) this.connectStep = step;
-    else if (state === 'finding') this.connectStep = 1;
-    else if (state === 'connecting' && this.connectStep < 2) this.connectStep = 2;
+  private set(state: LinkState) {
+    if (state === 'offline') this.down = true;
+    else if (this.down && (state === 'connecting' || state === 'finding')) return;
+    else this.down = false;
+    if (state === 'ready') { this.reason = ''; this.failures = 0; }
     this.state = state;
     this.listeners.forEach((fn) => fn());
   }
@@ -223,27 +239,46 @@ export class RemoteLink {
   start() {
     if (this.started) return;
     this.started = true;
+    this.fresh();
     void this.connect();
     // Signing out (or in) on another tab or device must move this link too.
     supabase.auth.onAuthStateChange((event) => {
       if (event === 'SIGNED_OUT') { this.reason = ''; this.failures = 0; void this.connect(); }
     });
-    // A phone that was locked or lost signal keeps a socket that looks open but is dead, and the
-    // relay may still hold it. On coming back, reconnect unless the link was never away.
     const comeBack = () => {
-      if (this.state === 'signed-out' || this.state === 'no-desktop' || this.state === 'approving') return;
       const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
       this.hiddenAt = 0;
-      // visibilitychange and pageshow can describe the same return from a file picker.
-      if (!away && (this.state === 'connecting' || this.state === 'finding')) return;
-      if (away > RECONNECT_AFTER_AWAY_MS || this.state !== 'ready' || !this.socket || this.socket.readyState !== WebSocket.OPEN) void this.connect();
+      this.cameBack(away);
     };
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.hiddenAt = Date.now();
       else comeBack();
     });
     window.addEventListener('pageshow', comeBack);
-    window.addEventListener('online', () => { if (this.state !== 'ready') void this.connect(); });
+    window.addEventListener('online', () => { if (this.state !== 'ready') { this.fresh(); void this.connect(); } });
+  }
+
+  /**
+   * The page is on screen again after `away` ms. A phone that was locked or lost signal keeps a
+   * socket that looks open but may be dead, so after a while it has to answer; one that does stays.
+   */
+  cameBack(away: number) {
+    if (this.state === 'signed-out' || this.state === 'no-desktop' || this.state === 'approving') return;
+    // visibilitychange and pageshow can describe the same return from a file picker.
+    if (!away && (this.state === 'connecting' || this.state === 'finding')) return;
+    if (this.state !== 'ready' || !this.socket || this.socket.readyState !== 1) {
+      this.fresh();
+      void this.connect();
+      return;
+    }
+    if (away <= RECONNECT_AFTER_AWAY_MS) return;
+    const { epoch, heard } = this;
+    void this.refreshCapabilities();
+    setTimeout(() => {
+      if (epoch !== this.epoch || heard !== this.heard) return;
+      this.fresh();
+      void this.connect();
+    }, STILL_THERE_MS);
   }
 
   /**
@@ -549,7 +584,7 @@ export class RemoteLink {
       if (epoch !== this.epoch) return;
       // Removed since it was looked up (another tab, sign-out, app lock); the next try pairs again.
       if (!saved?.proofKey && !saved?.enrollment) throw new Error(PAIRING_GONE);
-      this.set('connecting', 2);
+      this.set('connecting');
       await this.openSocket(epoch, session.user.id, link, saved.proofKey || null, saved.proofKey ? undefined : saved.enrollment);
     } catch (error) {
       early?.cancel();
@@ -557,7 +592,8 @@ export class RemoteLink {
       console.warn('[remote] link setup failed:', error instanceof Error ? `${error.name}: ${error.message}` : String(error));
       this.reason = setupFailureReason(error, navigator.onLine !== false);
       // The first failure of a cold open is retried quickly and quietly: it is often one slow step.
-      this.set(this.failures === 0 && this.state !== 'ready' ? 'connecting' : 'offline');
+      const quiet = navigator.onLine !== false && (Date.now() < this.quietUntil || (this.failures === 0 && this.state !== 'ready'));
+      this.set(quiet ? 'connecting' : 'offline');
       this.retry = setTimeout(() => void this.connect(), this.retryDelay(15000));
     }
   }
@@ -593,10 +629,11 @@ export class RemoteLink {
     let helloTimer: ReturnType<typeof setInterval> | undefined;
     const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
     let opened = false;
-    ws.onopen = () => { opened = true; console.info('[remote] relay socket open'); remoteTiming.markSocketOpen(); if (ws === this.socket && this.state === 'connecting') this.set('connecting', 3); hello(); helloTimer = setInterval(hello, 2000); };
+    ws.onopen = () => { opened = true; console.info('[remote] relay socket open'); remoteTiming.markSocketOpen(); hello(); helloTimer = setInterval(hello, 2000); };
     ws.onmessage = (event) => {
       this.incoming = this.incoming.then(async () => {
         if (ws !== this.socket || epoch !== this.epoch) return;
+        this.heard += 1;
         const frame = JSON.parse(new TextDecoder().decode(event.data as ArrayBuffer));
         if (frame.type === 'challenge') {
           console.info('[remote] challenge received');
@@ -642,8 +679,11 @@ export class RemoteLink {
       clearTimeout(handshake);
       if (ws !== this.socket || epoch !== this.epoch) return;
       this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
+      // A working link that dropped mostly comes right back.
+      if (this.state === 'ready') this.quietUntil = Date.now() + QUIET_MS;
       // The very first handshake timing out is not "offline": try again quietly in 2 s.
-      const quiet = this.failures === 0 && this.state !== 'ready' && !removed && (unanswered || !opened);
+      const quiet = !removed && navigator.onLine !== false
+        && (Date.now() < this.quietUntil || (this.failures === 0 && (unanswered || !opened)));
       this.reason = quiet ? ''
         : removed ? 'This phone was removed from your desktop. It will ask your desktop to approve it again; accept the prompt there.'
         : event.reason === 'Peer disconnected' ? 'Your desktop went away. It may be asleep or closed.'

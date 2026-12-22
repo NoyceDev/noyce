@@ -14,10 +14,18 @@
 - You can talk to Jake: ask him things, have him keep lists, set reminders and timers, do something later or every week, and start or change work on a ticket. He uses one of your agents with Noyce's tools only, so nothing goes through apps your agent account is connected to.
 - Jake has his own screen, on the computer and on your phone when you allow it. It is a conversation: reply to a message, react to it, star it, search, send pictures and files. What he finished waits there with its text, ready to send or throw away. He has no terminal; for work in a project he sets an agent going and reports back.
 - Jake introduces himself. Drag through an example night and see it follow what you choose: what he watches, which agents do the work and what he may do without asking. Nothing is watched or started before you turn him on. Noyce's own setup has the same look and ends with him.
+- The chats Jake starts are in the list like any other, with his icon, and what he asked the agent is marked as his.
 - Settings > Jake: what he watches, which tickets go to which project, what he starts or sends without asking, and how much he may use.
 - The tray icon is Jake, whether he takes on tickets or not. He works while an agent works, looks up when something needs you and rests otherwise. It no longer shows a number. The menu has a part for him.
 - Agents remember projects. What they learn about conventions, decisions and pitfalls is kept in a Markdown file per project that you can read and edit (`noyce_memory`).
 - In a project you trust, Codex uses Noyce's own tools without asking first, as Claude Code does. Writes to connected services still ask.
+
+### Fixes
+
+- A chat that goes on with another agent keeps its sources and subagents. Sources also lists files sent long ago, not only those in the messages on screen.
+- The phone shows one small pill when the computer cannot be reached, instead of several banners, and only after a moment. A connection that drops or was in the background comes back quietly, one that still works is kept, and while the app starts it shows loading instead of an empty list or "offline".
+- A chat in WSL says so also when its agent has stopped, with the limits and models of that distribution, and this computer has one name in the overview and the status bar.
+- Chat history is read after every start. Before, a start while the database was busy could leave it unread until the next one.
 
 ## 2.4.3 - 2026-12-22
 

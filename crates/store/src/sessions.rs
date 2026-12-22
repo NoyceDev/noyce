@@ -838,10 +838,45 @@ impl Database {
         if items.is_empty() {
             return Ok(());
         }
-        let marks = vec!["?"; items.len()].join(",");
+        // A chat that went on with another agent or session keeps the subagents of the ones before:
+        // each parent is mapped to the newest member listed here.
+        let mut owners: std::collections::HashMap<String, String> = items
+            .iter()
+            .map(|item| (item.id.clone(), item.id.clone()))
+            .collect();
+        {
+            let marks = (1..=items.len())
+                .map(|n| format!("?{n}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT o.native_id, m.native_id, m.position FROM conversation_member m
+                    JOIN conversation_member o ON o.conversation_id = m.conversation_id
+                    WHERE m.native_id IN ({marks}) AND o.native_id IS NOT NULL
+                 UNION ALL
+                 SELECT a.native_id, m.native_id, m.position FROM conversation_member m
+                    JOIN conversation_native_alias a ON a.conversation_id = m.conversation_id
+                    WHERE m.native_id IN ({marks})
+                 ORDER BY 3"
+            ))?;
+            let members = stmt.query_map(
+                rusqlite::params_from_iter(items.iter().map(|item| item.id.as_str())),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            for member in members {
+                let (parent, owner) = member?;
+                owners.insert(parent, owner);
+            }
+        }
+        let agents: std::collections::HashMap<String, String> = items
+            .iter()
+            .map(|item| (item.id.clone(), item.agent.clone()))
+            .collect();
+        let marks = vec!["?"; owners.len()].join(",");
         let mut stmt = self.conn.prepare(&format!(
             "SELECT s.parent_session_id, s.id, s.title, s.model, s.state, s.started_at, s.last_event_at,
-                (SELECT kind FROM activity_event ae WHERE ae.session_id = s.id ORDER BY julianday(ae.timestamp) DESC, ae.id DESC LIMIT 1)
+                (SELECT kind FROM activity_event ae WHERE ae.session_id = s.id ORDER BY julianday(ae.timestamp) DESC, ae.id DESC LIMIT 1),
+                s.agent
              FROM session s
              WHERE s.parent_session_id IN ({marks}) AND s.id <> s.parent_session_id
              ORDER BY julianday(s.last_event_at) DESC"
@@ -851,64 +886,65 @@ impl Database {
             .filter(|item| item.state == "ended")
             .map(|item| item.id.clone())
             .collect();
-        let rows = stmt.query_map(
-            rusqlite::params_from_iter(items.iter().map(|item| item.id.as_str())),
-            |row| {
-                let parent: String = row.get(0)?;
-                let state: String = row.get(4)?;
-                let last_event_at: String = row.get(6)?;
-                let latest_kind: Option<String> = row.get(7)?;
-                let age = DateTime::parse_from_rfc3339(&last_event_at)
-                    .ok()
-                    .map(|date| (now - date.with_timezone(&Utc)).num_milliseconds());
-                let open_execution = matches!(
-                    (state.as_str(), latest_kind.as_deref()),
-                    ("thinking", Some("prompt")) | ("tool", Some("tool_start"))
-                );
-                let raw_presence = classify_presence(&state, age, open_execution);
-                let parent_ended = ended_parents.contains(&parent);
-                let presence = if parent_ended && raw_presence.is_active() {
-                    SessionPresence::Inactive
-                } else {
-                    raw_presence
-                };
-                let stale_open = presence == SessionPresence::Inactive
-                    && matches!(state.as_str(), "thinking" | "tool");
-                let model: Option<String> = row.get(3)?;
-                let live = if parent_ended && raw_presence.is_active() {
-                    noyce_core::presence::LiveStatus {
-                        state: noyce_core::presence::LiveState::Stopped,
-                        basis: noyce_core::TrustLevel::Estimated,
-                        step: String::new(),
-                    }
-                } else {
-                    noyce_core::presence::live_status(presence, &state, false, false, None)
-                };
-                Ok((
-                    parent,
-                    SubagentItem {
-                        id: row.get(1)?,
-                        title: row.get(2)?,
-                        name: String::new(),
-                        model: model
-                            .filter(|m| !m.trim().is_empty() && !m.contains("MODEL_PLACEHOLDER"))
-                            .unwrap_or_else(|| "Unspecified".to_owned()),
-                        live: Some(live),
-                        state: if stale_open {
-                            "unknown".to_owned()
-                        } else {
-                            state
-                        },
-                        presence,
-                        is_active: presence.is_active(),
-                        is_ongoing: presence.is_ongoing(),
-                        home_group: presence.home_group(),
-                        started_at: row.get(5)?,
-                        last_event_at,
+        let rows = stmt.query_map(rusqlite::params_from_iter(owners.keys()), |row| {
+            let parent: String = row.get(0)?;
+            let agent: String = row.get(8)?;
+            let owner = owners.get(&parent).unwrap_or(&parent).clone();
+            let state: String = row.get(4)?;
+            let last_event_at: String = row.get(6)?;
+            let latest_kind: Option<String> = row.get(7)?;
+            let age = DateTime::parse_from_rfc3339(&last_event_at)
+                .ok()
+                .map(|date| (now - date.with_timezone(&Utc)).num_milliseconds());
+            let open_execution = matches!(
+                (state.as_str(), latest_kind.as_deref()),
+                ("thinking", Some("prompt")) | ("tool", Some("tool_start"))
+            );
+            let raw_presence = classify_presence(&state, age, open_execution);
+            // Those of an agent the chat left ended with it.
+            let parent_ended = ended_parents.contains(&owner)
+                || agents.get(&owner).is_some_and(|now| *now != agent);
+            let presence = if parent_ended && raw_presence.is_active() {
+                SessionPresence::Inactive
+            } else {
+                raw_presence
+            };
+            let stale_open = presence == SessionPresence::Inactive
+                && matches!(state.as_str(), "thinking" | "tool");
+            let model: Option<String> = row.get(3)?;
+            let live = if parent_ended && raw_presence.is_active() {
+                noyce_core::presence::LiveStatus {
+                    state: noyce_core::presence::LiveState::Stopped,
+                    basis: noyce_core::TrustLevel::Estimated,
+                    step: String::new(),
+                }
+            } else {
+                noyce_core::presence::live_status(presence, &state, false, false, None)
+            };
+            Ok((
+                owner,
+                SubagentItem {
+                    id: row.get(1)?,
+                    title: row.get(2)?,
+                    name: String::new(),
+                    model: model
+                        .filter(|m| !m.trim().is_empty() && !m.contains("MODEL_PLACEHOLDER"))
+                        .unwrap_or_else(|| "Unspecified".to_owned()),
+                    live: Some(live),
+                    state: if stale_open {
+                        "unknown".to_owned()
+                    } else {
+                        state
                     },
-                ))
-            },
-        )?;
+                    presence,
+                    is_active: presence.is_active(),
+                    is_ongoing: presence.is_ongoing(),
+                    home_group: presence.home_group(),
+                    started_at: row.get(5)?,
+                    last_event_at,
+                },
+            ))
+        })?;
         let mut running_children: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
         for row in rows {

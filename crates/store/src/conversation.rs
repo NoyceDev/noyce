@@ -625,6 +625,28 @@ impl Database {
         Ok(events)
     }
 
+    /// The person's messages that name attached files, oldest first, from every agent of the
+    /// conversation.
+    ///
+    /// # Errors
+    /// Returns an error if history cannot be read.
+    pub fn conversation_messages_with_files(&self, id: &str) -> Result<Vec<String>, Error> {
+        let root = self.conversation_id(id)?;
+        let mut stmt = self.conn.prepare_cached(
+            "WITH members(id) AS (
+                SELECT ?1
+                UNION SELECT native_id FROM conversation_member WHERE conversation_id=?1
+                UNION SELECT host_id FROM conversation_member WHERE conversation_id=?1
+                UNION SELECT native_id FROM conversation_native_alias WHERE conversation_id=?1
+            )
+            SELECT content FROM chat_event
+            WHERE session_id IN members AND role='user' AND instr(content, 'Attached files:') > 0
+            ORDER BY julianday(created_at), rowid",
+        )?;
+        let rows = stmt.query_map([root], |row| row.get(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)
+    }
+
     /// Reads conversation events whose persistent `rowid` sequence is strictly greater than `after_seq`.
     ///
     /// # Errors

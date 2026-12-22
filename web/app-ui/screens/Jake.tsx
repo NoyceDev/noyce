@@ -9,6 +9,7 @@ import {
 import { announceChange, useDataChanged } from '../data/changes';
 import type { Approval, Source } from '../data/source';
 import { compact, money } from '../ui/format';
+import { linkTone } from '../ui/link-status';
 import { Icon } from '../ui/Icon';
 import { Bubble, Quoted, plain, quoteOf } from '../ui/jake/Bubble';
 import { JakeFace } from '../ui/jake/JakeFace';
@@ -138,7 +139,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
   if (state && !state.settings.met) return <JakeOnboarding source={source} state={state} onState={setState} />;
   const mood = state?.mood ?? 'watching';
   const here = !source.connection || source.connection.state === 'ready';
-  const line = !here ? 'offline' : typing ? 'typing' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : 'online';
+  const line = !here ? (linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : typing ? 'typing' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : 'online';
   const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
   const failed = !loaded && (error || stateError);
   return (
