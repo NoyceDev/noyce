@@ -28,6 +28,8 @@ mod chat;
 mod graph;
 pub use chat::{ChatSearchFilters, ChatSearchHit, ChatSearchPage, QueuedMessage, escape_fts_query};
 pub use graph::{ConversationMemberRow, GraphMark};
+#[cfg(test)]
+mod idle_cost_tests;
 mod ingest;
 mod pricing;
 mod profiles;
