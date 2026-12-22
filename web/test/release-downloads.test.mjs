@@ -30,6 +30,14 @@ test('a platform still on its last release does not offer the current version', 
   assert.equal((await get(`Noyce-${version}-arm64.dmg`)).status, 404);
   assert.equal((await get(`noyce-v${version}-linux-x86_64.tar.gz`)).status, 404);
 });
+test('command-line archives of an older release stay available, for a desktop not updated yet', async () => {
+  for (const name of ['noyce-v2.4.1-linux-aarch64.tar.gz', 'noyce-v2.4.1-linux-x86_64-musl.tar.gz', 'noyce-v2.4.1-darwin-aarch64.tar.gz', 'Noyce-v2.4.1-windows-x64.zip', 'Noyce-v2.4.1-windows-arm64-cli.zip']) {
+    const response = await get(name);
+    assert.equal(response.status, 302, name);
+    assert.equal(response.headers.get('location'), `https://github.com/NoyceDev/noyce/releases/download/v2.4.1/${name}`);
+  }
+  for (const name of ['noyce-v2.4.1-linux-riscv.tar.gz', 'noyce-v2.4.1/../x-linux-aarch64.tar.gz', 'Noyce-2.4.1-arm64.dmg']) assert.equal((await get(name)).status, 404, name);
+});
 test('unknown versions and paths cannot become arbitrary redirects', async () => {
   for (const name of ['../noyce.exe', 'https://example.com', 'Gnomcode-v0.0.0-windows-x64.zip']) assert.equal((await get(name)).status, 404);
 });
