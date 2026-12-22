@@ -197,6 +197,22 @@ impl Database {
         Ok(chat.optional()?)
     }
 
+    /// Every session he ever spoke in, by each id it is known by: chats of his, not of the person.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_chats(&self) -> Result<Vec<String>, Error> {
+        let mut query = self.conn.prepare_cached(
+            "WITH his(id) AS (SELECT run_id FROM jake_session WHERE kind = 'chat')
+             SELECT id FROM his
+             UNION SELECT host_id FROM conversation_member WHERE conversation_id IN his
+             UNION SELECT native_id FROM conversation_member
+                WHERE conversation_id IN his AND native_id IS NOT NULL",
+        )?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Whether this session speaks as Jake now. One he spoke in before does not.
     ///
     /// # Errors

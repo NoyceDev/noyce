@@ -1,0 +1,142 @@
+// Jake's screen: one conversation with everything he found, finished or needs in it. The database
+// holds a day with him, so nothing here starts an agent or sends anything.
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
+import { type Daemon, startDaemon } from './daemon';
+import { expect, setTheme, test } from './fixtures';
+
+const SESSION = 'his-session';
+const PR = '# Keep items in the cart when the page reloads\n\nThe cart was only kept in memory. It is now stored with the session.\n\n- Tests: 214 passed\n- Checked by a second agent';
+
+function day(home: string): DatabaseSync {
+  const db = new DatabaseSync(path.join(home, 'state.db'));
+  db.exec('PRAGMA busy_timeout = 10000');
+  return db;
+}
+
+/** A yesterday and a today with Jake. */
+function seedDay(home: string): void {
+  const db = day(home);
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  db.exec("INSERT INTO project(id, canonical_key, repo_root, name) VALUES ('demo', 'demo', '/work/shop', 'shop')");
+  db.prepare("INSERT INTO session(id, agent, surface, project_id, title, state, started_at, last_event_at) VALUES (?, 'codex', 'cli', 'demo', 'What Jake was told', 'idle', ?, ?)").run(SESSION, ago(1500), ago(41));
+  db.prepare("INSERT INTO jake_session(run_id, kind, agent, started_at) VALUES ('his', 'chat', 'codex', ?)").run(ago(1500));
+  db.prepare("INSERT INTO conversation_member(host_id, conversation_id, native_id, position, agent) VALUES ('his', 'his', ?, 0, 'codex')").run(SESSION);
+  const says = db.prepare("INSERT INTO chat_event(event_id, session_id, turn_index, role, content, created_at) VALUES (?, ?, ?, 'assistant', ?, ?)");
+  const mine = db.prepare("INSERT INTO jake_message(id, text, created_at, session_id, about) VALUES (?, ?, ?, 'his', ?)");
+  mine.run('m1', 'can you put milk, stamps and the plumber on a list for today', ago(1450), null);
+  says.run('j1', SESSION, 900, 'Done. Milk, stamps and calling the plumber are on your **today** list.', ago(1449));
+  mine.run('m2', 'remind me at five to call the plumber', ago(1448), null);
+  says.run('j2', SESSION, 901, 'Will do, at 17:00.', ago(1447));
+  mine.run('r1', 'Call the plumber', ago(1300), 'reminder');
+  mine.run('m3', 'morning! anything new?', ago(42), null);
+  says.run('j3', SESSION, 902, 'Morning. Two things:\n\n1. The cart fix is finished and waits for you.\n2. The nightly tests passed.', ago(41));
+  const task = db.prepare("INSERT INTO jake_task(id, source, external_id, project_id, ticket_key, title, body_redacted, template, status, created_at, updated_at) VALUES (?, 'linear', ?, 'demo', ?, ?, '', 'fix', ?, ?, ?)");
+  task.run('t1', 'x1', 'SHOP-41', 'Cart loses items on reload', 'drafted', ago(200), ago(40));
+  task.run('t2', 'x2', 'SHOP-52', 'Prices show the wrong currency for visitors from Switzerland', 'proposed', ago(12), ago(12));
+  db.prepare("INSERT INTO jake_outbox(id, task_id, seq, kind, target, body_redacted, state, created_at) VALUES ('o1', 't1', 1, 'draft_pr_early', '{}', ?, 'draft', ?)").run(PR, ago(40));
+  const event = db.prepare("INSERT INTO jake_event(id, source, kind, external_id, title, labels_json, payload_redacted, updated_at, seen_at) VALUES (?, 'linear', 'assigned', ?, ?, '[]', ?, ?, ?)");
+  const news = db.prepare('INSERT INTO jake_brief_item(id, event_id, kind, task_id, created_at) VALUES (?, ?, ?, ?, ?)');
+  event.run(1, 'x1', 'SHOP-41: Cart loses items on reload', 'Items stay in the cart now. A second agent checked it and all 214 tests pass.', ago(40), ago(40));
+  news.run(1, 1, 'draft_ready', 't1', ago(40));
+  event.run(2, 'x2', 'SHOP-52: Prices show the wrong currency for visitors from Switzerland', '', ago(12), ago(12));
+  news.run(2, 2, 'task_proposed', 't2', ago(12));
+  const list = db.prepare("INSERT INTO jake_list_item(list, text, created_at, done_at) VALUES ('today', ?, ?, ?)");
+  list.run('Milk', ago(1449), ago(100));
+  list.run('Stamps', ago(1449), null);
+  const soon = new Date(Date.now() + 25 * 60_000).toISOString();
+  db.prepare("INSERT INTO jake_reminder(text, first_local, repeat, act, due_at, created_at) VALUES ('Stand-up with the team', ?, 'weekdays', 0, ?, ?)").run(soon.slice(0, 19), soon, ago(9));
+  db.close();
+}
+
+let daemon: Daemon;
+test.beforeAll(async () => { daemon = await startDaemon(); });
+test.afterAll(async () => { await daemon.stop(); });
+
+const open = async (page: Page) => {
+  await page.goto(`${daemon.consoleUrl}#jake`);
+  await expect(page.getByRole('log', { name: 'Messages' })).toBeVisible();
+};
+
+test('an empty conversation says hello and offers a start', async ({ page }) => {
+  await open(page);
+  await expect(page.getByRole('heading', { name: /I.m Jake/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remind me in 20 minutes to stretch' })).toBeVisible();
+  if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/empty.png` });
+});
+
+test.describe('after a day with him', () => {
+  test.beforeAll(() => seedDay(daemon.home));
+
+  test('it reads as one conversation', async ({ page }) => {
+    await open(page);
+    const thread = page.getByRole('log', { name: 'Messages' });
+    await expect(thread.getByText('Today', { exact: true })).toBeVisible();
+    await expect(thread.getByText('Yesterday', { exact: true })).toHaveCount(1);
+    await expect(thread.getByText('Reminder', { exact: true })).toHaveCount(1);
+    await expect(thread.getByRole('listitem').filter({ hasText: 'nightly tests passed' })).toBeVisible();
+    // His status, and the dot where he is found from elsewhere.
+    await expect(page.getByRole('status').filter({ hasText: 'Needs you for SHOP-41' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Jake, needs you' }).first()).toBeAttached();
+    // The newest message is in view.
+    await expect(thread.getByRole('button', { name: 'Start on it' })).toBeInViewport();
+    // The session he speaks in is no chat of the person.
+    await page.goto(`${daemon.consoleUrl}#home`);
+    await expect(page.locator('.chat-row').first()).toBeVisible();
+    await expect(page.getByText('What Jake was told')).toHaveCount(0);
+  });
+
+  test('a draft opens in its message, and only what was shown is sent', async ({ page }) => {
+    await open(page);
+    let asked: Record<string, unknown> | null = null;
+    await page.route('**/api/v1/command', async (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      if (body.op !== 'approve') return route.continue();
+      asked = body;
+      return route.fulfill({ status: 409, json: { type: 'error', message: 'The draft changed. Have another look.' } });
+    });
+    await page.getByText('Keep items in the cart when the page reloads').first().click();
+    await expect(page.getByText('Checked by a second agent')).toBeVisible();
+    await page.getByRole('button', { name: 'Send it' }).click();
+    await expect.poll(() => asked).toMatchObject({ op: 'approve', task: 't1', seen: { o1: PR } });
+    await expect(page.getByRole('alert')).toContainText('Have another look');
+  });
+
+  test('behind his name are reminders, lists and what he knows', async ({ page }) => {
+    await open(page);
+    await page.getByRole('button', { name: /^Jake/ }).filter({ hasText: 'Needs you' }).click();
+    const about = page.getByRole('complementary', { name: 'About Jake' });
+    await expect(about.getByText(/in 2\d min, weekdays/)).toBeVisible();
+    await about.getByRole('checkbox', { name: 'Stamps' }).check();
+    await expect(about.getByRole('checkbox', { name: 'Stamps' })).toBeChecked();
+    await about.getByRole('textbox', { name: 'What Jake knows about you' }).fill('I work until six.');
+    await about.getByRole('button', { name: 'Save' }).click();
+    await expect(about.getByText('Saved.')).toBeVisible();
+    await about.getByRole('button', { name: 'Cancel reminder: Stand-up with the team' }).click();
+    await expect(about.getByText(/None set/)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(about).toHaveCount(0);
+  });
+
+  for (const theme of ['dark', 'light']) {
+    test(`it fits every width and passes the accessibility checks (${theme})`, async ({ page }) => {
+      await open(page);
+      for (const width of [320, 390, 768, 1024, 1440, 2560]) {
+        await page.setViewportSize({ width, height: width < 700 ? 844 : 900 });
+        for (const about of [false, true]) {
+          const name = page.locator('.jake-who');
+          if ((await name.getAttribute('aria-expanded')) !== String(about)) await (about ? name : page.locator('.jake-about').getByRole('button', { name: 'Close' })).click();
+          expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${width} px`).toBeLessThanOrEqual(0);
+          await setTheme(page, theme);
+          if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/${theme}-${width}${about ? '-about' : ''}.png` });
+          if (width === 390 || width === 1440) {
+            const found = await new AxeBuilder({ page }).include('.jake').analyze();
+            expect(found.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`)).toEqual([]);
+          }
+        }
+      }
+    });
+  }
+});

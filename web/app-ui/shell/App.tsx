@@ -33,6 +33,9 @@ import { Settings, type SettingsSection } from '../screens/Settings';
 import { desktopAccountState, onDesktopAccountChanged, shouldShowSignedOutBanner, type DesktopAccountSession, type DesktopAccountState } from '../ui/account-status';
 import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
+import { Jake } from '../screens/Jake';
+import { useJakeState } from '../data/jake';
+import { JakeMark } from '../ui/jake/JakeFace';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
 import { ProjectTrustHost } from '../ui/ProjectTrust';
@@ -181,7 +184,7 @@ function DesktopRemotePill({
   );
 }
 
-type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts' | 'running'; chatId: string | null };
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts' | 'running' | 'jake'; chatId: string | null };
 
 const legacy = () => legacyLink(window.location.hash);
 
@@ -190,7 +193,7 @@ function readRoute(): Route {
   const [view, id] = hash.split('/');
   if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
   if (view === 'compare' && id) return { view: 'compare', chatId: decodeURIComponent(id) };
-  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts' || view === 'running') return { view, chatId: null };
+  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts' || view === 'running' || view === 'jake') return { view, chatId: null };
   // Old links: the phone's PRs & Linear tab is now Tasks.
   if (view === 'prs') return { view: 'tasks', chatId: null };
   return { view: 'home', chatId: null };
@@ -783,6 +786,12 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   }, [refresh, source, embedded]);
 
   // A subagent opens like any chat; it is found inside its parent.
+  const jake = useJakeState(source, link === 'ready');
+  // The sessions Jake speaks in are his; the person talks to him on his own screen.
+  const ownChats = useMemo(() => {
+    const his = new Set(jake.state?.chats);
+    return his.size ? chats?.filter((c) => !his.has(c.id) && !his.has(c.hostedId ?? '')) ?? null : chats;
+  }, [chats, jake.state?.chats]);
   const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => chatMatches(c, route.chatId!)) : null;
   // A list read over a wobbly connection can briefly leave out the open chat; keep showing it
   // rather than blanking the screen. A chat that is really gone disappears on the next good read.
@@ -932,7 +941,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
       {searchMode && (
         <Search
           mode={searchMode}
-          chats={(chats || []).filter((c) => !c.archived).flatMap((c) => [c, ...c.subagents])}
+          chats={(ownChats || []).filter((c) => !c.archived).flatMap((c) => [c, ...c.subagents])}
           projects={projects}
           workspace={route.view === 'chat' ? workspaceBridgeRef.current : null}
           onSearchMessages={source.searchMessages ? (q, f) => source.searchMessages!(q, f) : undefined}
@@ -940,6 +949,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
             { id: 'nav-home', title: 'New chat', detail: 'Navigation', action: () => go('home') },
             { id: 'nav-tasks', title: 'Tasks', detail: 'Navigation', action: () => go('tasks') },
             { id: 'nav-hosts', title: 'Hosts', detail: 'Navigation', action: () => go('hosts') },
+            { id: 'nav-jake', title: 'Jake', detail: 'Navigation', action: () => go('jake') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
             { id: 'nav-running', title: 'Running', detail: 'Navigation', action: () => go('running') },
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
@@ -1056,14 +1066,14 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           onFocus={() => { if (!sidebarOpen && !phone()) schedulePeek(true, 0); }}
           onBlur={(event) => { if (!sidebarOpen && !event.currentTarget.contains(event.relatedTarget as Node | null)) schedulePeek(false, 120); }}
           onKeyDown={(event) => { if (event.key === 'Escape' && sidebarPeek && !sidebarOpen) { setPeek(false); sidebarToggleRef.current?.focus(); } }}>
-          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} onChanged={chatChanged} chats={chats} projects={projects} searchContent={searchContent} width={sidebarWidth}
+          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} onChanged={chatChanged} chats={ownChats} jakeWaits={jake.state?.mood === 'waiting'} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))}
             onDeleteChats={(list, options) => void deleteChats(list, options)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
         {route.view === 'home' && (
-          <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={chats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
+          <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={ownChats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId && !chatMatches(current, nextId)) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
@@ -1093,7 +1103,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
             key={tasksProvider || 'saved'}
             source={source}
             projects={projects}
-            chats={chats}
+            chats={ownChats}
             initialProvider={tasksProvider || undefined}
             onOpenChat={(id) => { refresh(); go('chat', id); }}
             onOpenSettings={(section) => openSettings(section as Parameters<typeof openSettings>[0])}
@@ -1114,6 +1124,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         )}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} onOpenLimitsSettings={source.kind === 'local' ? () => openSettings('Agents') : undefined} />}
         {route.view === 'automations' && <Automations source={source} />}
+        {route.view === 'jake' && <Jake source={source} onOpenChat={(id) => go('chat', id)} onOpenSettings={() => openSettings()} />}
         {route.view === 'running' && <Running source={source} onOpenChat={(id) => go('chat', id)} />}
         {route.view === 'browser' && (
           <main className="browser-standalone-wrap">
@@ -1153,6 +1164,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>
         <button type="button" className="tab" aria-current={tab === 'chats' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setPanelOpen(false); setActivityOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
+        <button type="button" className="tab" aria-current={tab === 'jake' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('jake'); }}><span className="jake-spot" data-waits={jake.state?.mood === 'waiting' || undefined}><JakeMark size={21} /></span>Jake{jake.state?.mood === 'waiting' && <span className="sr-only">, needs you</span>}</button>
         <button type="button" className="tab" aria-current={tab === 'tasks' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('tasks'); }}><Icon name="issue" size={21} />Tasks</button>
         <button type="button" className="tab" aria-current={tab === 'hosts' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
         <button type="button" className="tab" aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
