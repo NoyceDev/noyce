@@ -1,5 +1,6 @@
 //! Jira: the person's open issues.
 
+use super::talks;
 use super::watch::{Polled, WatchError, event};
 use crate::jira::JiraClient;
 use noyce_core::jake::{EventKind, EventSource};
@@ -12,11 +13,25 @@ use tokio::sync::Mutex;
 const JQL: &str = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC";
 const MOST: u32 = 100;
 
-pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError> {
+/// Issues with a conversation the person may be part of.
+const TALKS: &str = "(assignee = currentUser() OR reporter = currentUser() OR watcher = currentUser()) AND statusCategory != Done AND updated >= -14d ORDER BY updated DESC";
+
+pub(super) async fn poll(db: &Arc<Mutex<Database>>, talks: bool) -> Result<Polled, WatchError> {
     let client = JiraClient::from_saved_for_profile(&*db.lock().await, DEFAULT_PROFILE_ID, "")
         .map_err(|_| WatchError::NotSignedIn)?
         .0;
-    ask(&client).await
+    let mut polled = ask(&client).await?;
+    if talks && let Ok(me) = client.test_connection().await {
+        let found = client.search(TALKS, 40, &["summary", "comment"]).await;
+        polled.talks = talks::jira(&found.unwrap_or_default(), &me.account_id);
+    }
+    Ok(polled)
+}
+
+/// Jira writes the offset without a colon.
+pub(super) fn time(at: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>> {
+    let at = chrono::DateTime::parse_from_str(at?, "%Y-%m-%dT%H:%M:%S%.f%z").ok()?;
+    Some(at.to_utc())
 }
 
 pub(super) async fn ask(client: &JiraClient) -> Result<Polled, WatchError> {
@@ -28,12 +43,7 @@ pub(super) async fn ask(client: &JiraClient) -> Result<Polled, WatchError> {
     let tickets = issues
         .into_iter()
         .map(|issue| {
-            // Jira writes the offset without a colon.
-            let updated = issue
-                .updated
-                .as_deref()
-                .and_then(|at| chrono::DateTime::parse_from_str(at, "%Y-%m-%dT%H:%M:%S%.f%z").ok())
-                .map_or_else(chrono::Utc::now, |at| at.to_utc());
+            let updated = time(issue.updated.as_deref()).unwrap_or_else(chrono::Utc::now);
             let mut ticket = event(
                 EventSource::Jira,
                 EventKind::Assigned,

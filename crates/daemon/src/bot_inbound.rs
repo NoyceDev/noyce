@@ -1846,6 +1846,9 @@ pub(crate) async fn receive_for_profile(
     inbound: Inbound,
     email: Option<&str>,
 ) -> Result<Intake, String> {
+    if crate::jake::receive(db, profile_id, endpoints, creds, &inbound).await? {
+        return Ok(Intake::Ignored);
+    }
     let (outcome, name) = {
         let guard = db.lock().await;
         (
@@ -1901,7 +1904,10 @@ fn refusal_allowed_for(profile_id: &str, inbound: &Inbound) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Background service.
 
-async fn load_profile_secret_async(profile_id: &str, name: &'static str) -> Option<String> {
+pub(crate) async fn load_profile_secret_async(
+    profile_id: &str,
+    name: &'static str,
+) -> Option<String> {
     let pid = profile_id.to_owned();
     tokio::task::spawn_blocking(move || crate::profiles::load_profile_secret(&pid, name))
         .await
@@ -2037,20 +2043,25 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
         }
 
         for profile_id in profile_ids {
-            let (connectors, any_triggers, owes): (Vec<BotConnector>, bool, bool) = {
+            let (connectors, any_triggers, owes, jake) = {
                 let guard = db.lock().await;
-                let connectors = crate::bots::load_json_for_profile(
+                let connectors: Vec<BotConnector> = crate::bots::load_json_for_profile(
                     &guard,
                     &profile_id,
                     crate::bots::CONNECTORS_KEY,
                 )
                 .unwrap_or_default();
+                let jake = match profile_id.as_str() {
+                    DEFAULT_PROFILE_ID => crate::jake::listens(&guard),
+                    _ => Vec::new(),
+                };
                 let triggers =
                     crate::repo_triggers::has_pr_triggers_for_profile(&guard, &profile_id);
                 let owes = owes_replies_for_profile(&guard, &profile_id);
-                (connectors, triggers, owes)
+                (connectors, triggers, owes, jake)
             };
-            let any_listening = connectors.iter().any(|c| c.enabled && c.intake);
+            let any_listening =
+                !jake.is_empty() || connectors.iter().any(|c| c.enabled && c.intake);
             if !any_listening && !any_triggers && !owes {
                 for kind in [
                     ConnectorKind::Slack,
@@ -2096,9 +2107,10 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
             .into_iter()
             .enumerate()
             {
-                let listening = connectors
-                    .iter()
-                    .any(|c| c.kind == kind && c.enabled && c.intake);
+                let listening = jake.contains(&kind)
+                    || connectors
+                        .iter()
+                        .any(|c| c.kind == kind && c.enabled && c.intake);
                 let needs_lease = listening || (kind == ConnectorKind::Github && any_triggers);
                 let token = needs_lease.then(|| lease_token(kind, &creds)).flatten();
                 let key = (profile_id.clone(), kind);
@@ -2127,9 +2139,10 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
             }
 
             // Slack: one Socket Mode connection per listening profile holding the Slack lease.
-            let slack_on = connectors
-                .iter()
-                .any(|c| c.kind == ConnectorKind::Slack && c.enabled && c.intake);
+            let slack_on = jake.contains(&ConnectorKind::Slack)
+                || connectors
+                    .iter()
+                    .any(|c| c.kind == ConnectorKind::Slack && c.enabled && c.intake);
             let slack_key = (profile_id.clone(), ConnectorKind::Slack);
             if slack_on && creds.slack_app.is_some() && !active_by_kind[0] {
                 abort_socket(&mut sockets, &slack_key);
@@ -2171,9 +2184,10 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
             }
 
             // Discord: one Gateway connection per listening profile holding the Discord lease.
-            let discord_on = connectors
-                .iter()
-                .any(|c| c.kind == ConnectorKind::Discord && c.enabled && c.intake);
+            let discord_on = jake.contains(&ConnectorKind::Discord)
+                || connectors
+                    .iter()
+                    .any(|c| c.kind == ConnectorKind::Discord && c.enabled && c.intake);
             let discord_key = (profile_id.clone(), ConnectorKind::Discord);
             if discord_on && creds.discord.is_some() && !active_by_kind[1] {
                 abort_socket(&mut sockets, &discord_key);

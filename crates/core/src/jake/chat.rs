@@ -45,6 +45,8 @@ const MAX_EARLIER: usize = 6_000;
 /// Longest single message of it.
 const MAX_LINE: usize = 800;
 
+/// Jake says good morning.
+pub const MORNING: &str = "morning";
 /// Jake says hello.
 pub const HELLO: &str = "hello";
 
@@ -277,6 +279,13 @@ pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
         BriefKind::ApprovalWaiting => format!("I need you for {title}."),
         BriefKind::Sent => format!("Sent: {title}."),
         BriefKind::ReviewRequested => format!("Your review is wanted on {title}."),
+        BriefKind::ReviewWaiting => {
+            format!("{title} still waits for your review. Shall I look at it with you?")
+        }
+        BriefKind::Unanswered => {
+            format!("Somebody asked you something on {title}. Shall I draft an answer?")
+        }
+        BriefKind::Promised => format!("You said you\u{2019}d do this on {title}. Shall I start?"),
         BriefKind::CiRed => format!("Checks failed: {title}."),
         BriefKind::QuotaReset => format!("{title}."),
         BriefKind::RunFailed => format!("This run failed: {title}."),
@@ -294,7 +303,7 @@ pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
     // A ticket's own text stays with the ticket.
     let own = matches!(
         kind,
-        BriefKind::DraftReady | BriefKind::ApprovalWaiting | BriefKind::Sent
+        BriefKind::DraftReady | BriefKind::ApprovalWaiting | BriefKind::Sent | BriefKind::Promised
     );
     if own && !detail.is_empty() {
         said.push_str("\n\n");

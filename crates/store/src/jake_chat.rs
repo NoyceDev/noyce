@@ -384,6 +384,15 @@ impl Database {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Whether a message with this id is there.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_message_exists(&self, id: &str) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM jake_message WHERE id = ?1)";
+        Ok(self.conn.query_row(sql, [id], |row| row.get(0))?)
+    }
+
     /// Adds something Jake himself writes in the thread: [`noyce_core::jake::REMINDER`], or
     /// [`noyce_core::jake::DUE`], which his agent still has to get.
     ///

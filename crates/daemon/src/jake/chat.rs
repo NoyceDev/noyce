@@ -438,7 +438,7 @@ fn read(db: &Database, typing: bool) -> Result<(Vec<ThreadMessage>, Option<Strin
     read_from(db, typing, Utc::now() - chrono::Duration::days(THREAD_DAYS))
 }
 
-fn read_from(
+pub(super) fn read_from(
     db: &Database,
     typing: bool,
     from: DateTime<Utc>,
@@ -483,20 +483,25 @@ pub(super) async fn search(
     Ok(json!({"type": "jake", "messages": found}))
 }
 
+/// Whether his agent is in the middle of an answer.
+pub(super) async fn is_busy(db: &Arc<Mutex<Database>>, chat: Option<&JakeChat>) -> bool {
+    match chat {
+        Some(chat) if matches!(noyce_pty::host_is_running(&chat.host_id), Ok(true)) => {
+            !crate::conversation_accepts_prompt(db, &chat.session_id)
+                .await
+                .unwrap_or(true)
+        }
+        _ => false,
+    }
+}
+
 /// What the person sees of the conversation: from `since` on, or the last two weeks.
 pub(super) async fn show(
     db: &Arc<Mutex<Database>>,
     since: Option<DateTime<Utc>>,
 ) -> Result<Value, String> {
     let (chat, waiting) = store(db, |db| Ok((db.jake_chat()?, db.jake_unanswered()?))).await?;
-    let mut busy = false;
-    if let Some(chat) = &chat
-        && matches!(noyce_pty::host_is_running(&chat.host_id), Ok(true))
-    {
-        busy = !crate::conversation_accepts_prompt(db, &chat.session_id)
-            .await
-            .unwrap_or(true);
-    }
+    let busy = is_busy(db, chat.as_ref()).await;
     let typing = busy || !waiting.is_empty();
     let lately = Utc::now() - chrono::Duration::days(THREAD_DAYS);
     let from = since.map_or(lately, |it| it.min(lately));

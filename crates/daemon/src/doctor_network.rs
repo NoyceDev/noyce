@@ -174,18 +174,19 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
             })
         }),
         discord: db.is_some_and(|db| {
-            crate::bots::all_profile_ids(db).into_iter().any(|pid| {
-                crate::bots::load_json_for_profile::<crate::bots::BotConnector>(
-                    db,
-                    &pid,
-                    crate::bots::CONNECTORS_KEY,
-                )
-                .unwrap_or_default()
-                .iter()
-                .any(|bot| {
-                    bot.kind == crate::bots::ConnectorKind::Discord && bot.enabled && bot.intake
+            crate::jake::listens(db).contains(&crate::bots::ConnectorKind::Discord)
+                || crate::bots::all_profile_ids(db).into_iter().any(|pid| {
+                    crate::bots::load_json_for_profile::<crate::bots::BotConnector>(
+                        db,
+                        &pid,
+                        crate::bots::CONNECTORS_KEY,
+                    )
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|bot| {
+                        bot.kind == crate::bots::ConnectorKind::Discord && bot.enabled && bot.intake
+                    })
                 })
-            })
         }),
         sign_in_service: Provider::ALL
             .into_iter()
@@ -659,7 +660,11 @@ mod tests {
         jake.sources.extend([EventSource::Ci, EventSource::Linear]);
         let on = row(&jake);
         assert_eq!(on.state, Use::On);
-        let checks = ["api.github.com", "gitlab.com or your GitLab server", "api.bitbucket.org"];
+        let checks = [
+            "api.github.com",
+            "gitlab.com or your GitLab server",
+            "api.bitbucket.org",
+        ];
         assert_eq!(on.hosts[..3], checks);
         assert_eq!(on.hosts[3..], ["api.linear.app"]);
         jake.paused = true;

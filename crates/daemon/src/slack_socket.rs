@@ -210,11 +210,14 @@ pub(crate) async fn post_reply(
 ) -> Result<(bool, String), String> {
     let mut message = json!({
         "channel": channel,
-        "thread_ts": thread_ts,
         "text": text,
         "unfurl_links": false,
         "unfurl_media": false,
     });
+    // Without one it is a message of its own.
+    if !thread_ts.is_empty() {
+        message["thread_ts"] = json!(thread_ts);
+    }
     if let Some(name) = username.filter(|name| !name.trim().is_empty()) {
         message["username"] = json!(name.trim());
     }

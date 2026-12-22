@@ -1,5 +1,5 @@
 use super::watch::{Polled, WatchError, Watcher, save};
-use super::{bitbucket, github, gitlab, jira, linear, local};
+use super::{bitbucket, github, gitlab, jira, linear, local, talks};
 use crate::connections::{Endpoints, Provider, connect_for_test};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -7,7 +7,7 @@ use axum::response::IntoResponse;
 use axum::{Json, Router, routing::post};
 use noyce_core::jake::{
     AutoStartRule, BriefKind, EventKind, EventSource, JakeEvent, JakeSettings, SourceMapping,
-    TaskStatus,
+    StateNow, TaskStatus,
 };
 use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::Database;
@@ -69,6 +69,7 @@ pub(super) async fn serve() -> (Arc<Fake>, String) {
 fn settings(sources: &[EventSource]) -> JakeSettings {
     JakeSettings {
         enabled: true,
+        nudges: false,
         sources: sources.to_vec(),
         mappings: vec![
             SourceMapping {
@@ -274,7 +275,7 @@ async fn nothing_is_asked_while_he_is_off_paused_or_not_signed_in() {
     // Not signed in to Jira: no request, and no error either.
     let db = database(&settings(&[EventSource::Jira]));
     assert!(matches!(
-        jira::poll(&db).await,
+        jira::poll(&db, true).await,
         Err(WatchError::NotSignedIn)
     ));
 }
@@ -547,6 +548,152 @@ async fn gitlab_answers_issues_reviews_and_pipelines() {
     // A sign-in that ran out is a failure, never an empty list.
     fake.answers(json!({ "data": { "currentUser": null } }));
     assert!(gitlab::ask(&api, "t", &all, &repos).await.is_err());
+}
+
+#[tokio::test]
+async fn what_the_person_promised_and_who_waits_for_them_is_brought_up_once() {
+    let (fake, url) = serve().await;
+    let url = format!("{url}/graphql");
+    let ago = |hours: i64| (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+    let says = |who: &str, text: &str, hours: i64| {
+        json!({ "author": { "__typename": "User", "login": who, "username": who }, "user": { "isMe": who == "sam" },
+            "body": text, "createdAt": ago(hours) })
+    };
+    let kinds = |talks: Vec<talks::Talk>| -> Vec<_> {
+        let found = talks::nudges(talks);
+        found
+            .into_iter()
+            .map(|it| (it.external_id, it.kind, it.payload_redacted))
+            .collect()
+    };
+    let promise = json!({ "nodes": [says("kim", "@sam can you?", 80), says("sam", "I'll look tomorrow", 70)] });
+    let question = json!({ "nodes": [says("sam", "Done", 80), says("kim", "Really, @sam?", 30)] });
+    let promised = (EventKind::Promised, "I'll look tomorrow".to_owned());
+    let asked = (EventKind::Unanswered, String::new());
+    let found = |a: &str, b: &str| {
+        vec![
+            (a.to_owned(), promised.0, promised.1.clone()),
+            (b.to_owned(), asked.0, asked.1.clone()),
+        ]
+    };
+
+    let mut mine = github_item(12);
+    mine["comments"] = promise.clone();
+    let mut theirs = github_item(13);
+    theirs["comments"] = question.clone();
+    // They pushed to their own pull request after they said they would.
+    let mut pushed = mine.clone();
+    pushed["number"] = json!(14);
+    pushed["author"] = json!({ "login": "sam" });
+    pushed["commits"] = json!({ "nodes": [{ "commit": { "committedDate": ago(3) } }] });
+    fake.answers(json!({ "data": { "viewer": { "login": "sam" }, "search": { "nodes": [mine, theirs, pushed] } } }));
+    let all = talks::github(&url, "t").await.unwrap();
+    assert_eq!(kinds(all), found("acme/shop#12", "acme/shop#13"));
+
+    let mut mine = linear_issue("NOY-1", &ago(1), &[]);
+    mine["comments"] = promise.clone();
+    let mut theirs = linear_issue("NOY-2", &ago(1), &[]);
+    theirs["comments"] = question.clone();
+    fake.answers(json!({ "data": { "viewer": { "displayName": "sam" }, "issues": { "nodes": [mine, theirs] } } }));
+    let all = talks::linear(&url, "t").await.unwrap();
+    assert_eq!(kinds(all), found("NOY-1", "NOY-2"));
+
+    let on = "https://gitlab.com/acme/shop/-";
+    let mine = gitlab_item(
+        &format!("{on}/merge_requests/5"),
+        json!({ "notes": promise }),
+    );
+    let theirs = gitlab_item(&format!("{on}/issues/6"), json!({ "notes": question }));
+    fake.answers(json!({ "data": { "issues": { "nodes": [theirs] }, "currentUser": { "a": { "nodes": [mine] }, "r": { "nodes": [] } } } }));
+    let all = talks::gitlab(&url, "t", "sam").await.unwrap();
+    assert_eq!(kinds(all), found("acme/shop!5", "acme/shop#6"));
+
+    let when = |hours: i64| {
+        (chrono::Utc::now() - chrono::Duration::hours(hours))
+            .format("%Y-%m-%dT%H:%M:%S.000+0000")
+            .to_string()
+    };
+    let words = |text: &str| json!({ "type": "text", "text": text });
+    let says = |who: &str, parts: Value, hours: i64| {
+        json!({ "author": { "accountId": who, "accountType": "atlassian" }, "created": when(hours),
+            "body": { "type": "doc", "content": [{ "type": "paragraph", "content": parts }] } })
+    };
+    let issue = |key: &str, comments: Value| json!({ "key": key, "fields": { "summary": "Fix cart", "comment": { "comments": comments } } });
+    let to_sam = json!([{ "type": "mention", "attrs": { "id": "sam", "text": "@Sam" } }, words(" can you?")]);
+    let all = talks::jira(
+        &[
+            issue(
+                "SHOP-1",
+                json!([says("sam", json!([words("I'll look tomorrow")]), 70)]),
+            ),
+            issue("SHOP-2", json!([says("kim", to_sam, 30)])),
+        ],
+        "sam",
+    );
+    assert_eq!(kinds(all), found("SHOP-1", "SHOP-2"));
+}
+
+#[tokio::test]
+async fn conversations_are_read_once_an_hour() {
+    let mut all = settings(&[EventSource::Linear]);
+    all.nudges = true;
+    let (fake, _db, mut watcher) = watching_linear(all).await;
+    fake.answers(linear_answer(&[]));
+    watcher.tick().await.unwrap();
+    assert_eq!(fake.count(), 2);
+    watcher.pass(Duration::from_secs(16 * 60));
+    watcher.tick().await.unwrap();
+    assert_eq!(fake.count(), 3, "only the tickets");
+}
+
+#[tokio::test]
+async fn a_review_that_waits_for_a_day_is_brought_up_once_and_not_after_it_is_done() {
+    let db = database(&settings(&[EventSource::Github]));
+    let day_ago = chrono::Utc::now() - chrono::Duration::hours(25);
+    let mut asked = super::watch::event(
+        EventSource::Github,
+        EventKind::ReviewRequested,
+        "acme/shop#30",
+        "Fix cart",
+        day_ago,
+    );
+    asked.repo = Some("acme/shop".into());
+    {
+        let guard = db.lock().await;
+        for id in ["acme/shop#30", "acme/shop#31"] {
+            asked.external_id = id.into();
+            let event = guard.jake_insert_event(&asked).unwrap().unwrap();
+            guard
+                .jake_add_brief_item(event, BriefKind::ReviewRequested, None, day_ago)
+                .unwrap();
+        }
+    }
+    // The other one was reviewed meanwhile.
+    asked.external_id = "acme/shop#30".into();
+    let still = StateNow {
+        key: "review:acme/shop#30".into(),
+        state: Some("asked"),
+        event: asked,
+    };
+    for _ in 0..2 {
+        let still = still.clone();
+        let mut all = settings(&[EventSource::Github]);
+        all.nudges = true;
+        save(&db, EventSource::Github, all, move |seen| {
+            seen.states(vec![still], true);
+            Vec::new()
+        })
+        .await
+        .unwrap();
+    }
+    let guard = db.lock().await;
+    let waits = guard.jake_brief_items(true).unwrap();
+    let waits: Vec<_> = waits
+        .iter()
+        .filter(|it| it.kind == BriefKind::ReviewWaiting)
+        .map(|it| it.event.external_id.as_str())
+        .collect();
+    assert_eq!(waits, ["acme/shop#30"]);
 }
 
 #[tokio::test]

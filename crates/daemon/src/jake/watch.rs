@@ -1,5 +1,6 @@
 //! Asks each source for news when it is due, and turns what changed into events.
 
+use super::talks::{Talk, nudges};
 use super::{bitbucket, github, gitlab, intake, jira, linear, local};
 use crate::automation::store;
 use crate::connections::Endpoints;
@@ -18,6 +19,8 @@ use tokio::time::Instant;
 
 /// How often what this computer already knows is looked at.
 const LOCAL_EVERY: Duration = Duration::from_secs(60);
+/// How often the person's conversations are read. What is brought up waited for a day or more.
+const TALKS_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Default branches asked about at a time.
 const MOST_REPOS: usize = 50;
@@ -29,6 +32,8 @@ pub(super) struct Polled {
     pub(super) tickets: Option<(Vec<JakeEvent>, bool)>,
     /// Things that are news when their state changes.
     pub(super) states: Vec<StateNow>,
+    /// Conversations the person takes part in, when they were asked for.
+    pub(super) talks: Vec<Talk>,
     /// Some states may be missing from the answer.
     pub(super) partial: bool,
 }
@@ -150,6 +155,7 @@ pub(crate) struct Watcher {
     endpoints: Endpoints,
     asked: HashMap<EventSource, Instant>,
     backoff: HashMap<EventSource, Duration>,
+    talked: HashMap<EventSource, Instant>,
 }
 
 impl Watcher {
@@ -159,6 +165,7 @@ impl Watcher {
             endpoints,
             asked: HashMap::new(),
             backoff: HashMap::new(),
+            talked: HashMap::new(),
         }
     }
 
@@ -229,18 +236,25 @@ impl Watcher {
     }
 
     async fn ask(&mut self, source: EventSource, settings: &JakeSettings) -> Result<(), String> {
+        let talked = self.talked.get(&source).map(Instant::elapsed);
+        let talks = settings.nudges
+            && settings.sources.contains(&source)
+            && talked.is_none_or(|since| since >= TALKS_EVERY);
+        if talks {
+            self.talked.insert(source, Instant::now());
+        }
         let answer = match source {
             EventSource::Github | EventSource::Ci => {
-                github::poll(&self.db, &self.endpoints.github_api, settings).await
+                github::poll(&self.db, &self.endpoints.github_api, settings, talks).await
             }
             EventSource::Gitlab => {
-                gitlab::poll(&self.db, &self.endpoints.gitlab_api, settings).await
+                gitlab::poll(&self.db, &self.endpoints.gitlab_api, settings, talks).await
             }
             EventSource::Bitbucket => {
                 bitbucket::poll(&self.db, &self.endpoints.bitbucket_api, settings).await
             }
-            EventSource::Linear => linear::poll(&self.endpoints.linear_api).await,
-            EventSource::Jira => jira::poll(&self.db).await,
+            EventSource::Linear => linear::poll(&self.endpoints.linear_api, talks).await,
+            EventSource::Jira => jira::poll(&self.db, talks).await,
             EventSource::Quota => return local::quotas(&self.db, settings).await,
             EventSource::Local => local::poll(&self.db).await,
         };
@@ -284,6 +298,7 @@ impl Watcher {
 
 fn news(seen: &mut Seen, source: EventSource, polled: Polled) -> Vec<JakeEvent> {
     let mut news = seen.states(polled.states, !polled.partial);
+    news.extend(nudges(polled.talks));
     if let Some((tickets, complete)) = polled.tickets {
         news.extend(seen.tickets(source, tickets, complete, chrono::Utc::now()));
     }
@@ -305,8 +320,11 @@ pub(super) async fn save(
                 .as_ref()
                 .and_then(|it| serde_json::from_str(it.cursor.as_deref()?).ok())
                 .unwrap_or_default();
-            let news = news(&mut seen);
+            let mut news = news(&mut seen);
             let now = chrono::Utc::now();
+            if settings.nudges && source.has_repos() {
+                news.extend(intake::still_asked(db, &seen, source, now)?);
+            }
             let changed = intake::apply(db, &settings, news, now)?;
             let last = before.and_then(|it| it.last_change_at);
             db.jake_save_cursor(&JakeCursor {

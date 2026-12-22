@@ -2,6 +2,7 @@
 //! for their review, and pipelines of their merge requests and projects' default branches.
 
 use super::github::{default_branch, names, nodes};
+use super::talks::{self, Talk};
 use super::watch::{Polled, WatchError, event, graphql, projects_on, time};
 use crate::connections::split_oauth;
 use crate::forge::{self, DEFAULT_GITLAB_HOST};
@@ -23,6 +24,7 @@ pub(super) async fn poll(
     db: &Arc<Mutex<Database>>,
     api: &str,
     settings: &JakeSettings,
+    talks: bool,
 ) -> Result<Polled, WatchError> {
     let saved =
         tokio::task::spawn_blocking(|| forge::load_gitlab_config_for_profile(DEFAULT_PROFILE_ID));
@@ -35,7 +37,23 @@ pub(super) async fn poll(
     };
     let host = forge::host_from_api_base(&api);
     let repos = projects_on(db, &host, settings).await?;
-    ask(&api, &config.token, settings, &repos).await
+    let mut polled = ask(&api, &config.token, settings, &repos).await?;
+    if talks {
+        polled.talks = talk(&api, &config.token).await.unwrap_or_default();
+    }
+    Ok(polled)
+}
+
+fn address(api: &str) -> String {
+    let api = api.trim_end_matches('/').trim_end_matches("/v4");
+    format!("{api}/graphql")
+}
+
+async fn talk(api: &str, token: &str) -> Result<Vec<Talk>, WatchError> {
+    let (url, token) = (address(api), split_oauth(token).unwrap_or(token));
+    let (me, _) = graphql(&url, token, "query NoyceJake { currentUser { username } }").await?;
+    let me = me["currentUser"]["username"].as_str();
+    talks::gitlab(&url, token, me.ok_or(WatchError::Failed(None))?).await
 }
 
 /// `repos` are the projects' paths on this server.
@@ -46,10 +64,7 @@ pub(super) async fn ask(
     repos: &[String],
 ) -> Result<Polled, WatchError> {
     let token = split_oauth(token).unwrap_or(token);
-    let url = format!(
-        "{}/graphql",
-        api.trim_end_matches('/').trim_end_matches("/v4")
-    );
+    let url = address(api);
     let on = |source| settings.sources.contains(&source);
     let (tickets, checks) = (on(EventSource::Gitlab), on(EventSource::Ci));
     let word = |on| if on { "true" } else { "false" };
@@ -179,7 +194,12 @@ pub(super) fn place(url: &str) -> String {
 }
 
 /// `mark` is what GitLab writes before the number: `#` for an issue, `!` for a merge request.
-fn item(source: EventSource, kind: EventKind, mark: char, node: &Value) -> Option<JakeEvent> {
+pub(super) fn item(
+    source: EventSource,
+    kind: EventKind,
+    mark: char,
+    node: &Value,
+) -> Option<JakeEvent> {
     let url = node["webUrl"].as_str()?;
     let repo = place(url);
     let id = format!("{}{mark}{}", repo.split_once('/')?.1, node["iid"].as_str()?);

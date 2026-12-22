@@ -1,7 +1,7 @@
 //! Events, tasks and settings.
 
 use crate::ledger::word_enum;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
@@ -59,6 +59,12 @@ word_enum! {
         Commented => "commented",
         /// The person was asked for a review.
         ReviewRequested => "review_requested",
+        /// A review asked of the person still waits.
+        ReviewWaiting => "review_waiting",
+        /// Somebody spoke to the person and waits for an answer.
+        Unanswered => "unanswered",
+        /// The person said they would do something and did not come back to it.
+        Promised => "promised",
         /// Checks failed.
         ChecksFailed => "checks_failed",
         /// Checks passed.
@@ -207,6 +213,17 @@ pub struct AutoStartRule {
     pub label: Option<String>,
 }
 
+/// A conversation outside Noyce where Jake is reached, with the one person who is let through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TalkPlace {
+    /// `slack` or `discord`.
+    pub place: String,
+    /// The person's id there.
+    pub user: String,
+    /// Their direct conversation with the bot.
+    pub channel: String,
+}
+
 /// Says which project a team, a Jira project or a repository belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceMapping {
@@ -317,6 +334,12 @@ pub struct JakeSettings {
     pub paused: bool,
     /// Whether a paired phone sees him and what he works on. Chosen at the computer.
     pub on_phone: bool,
+    /// Where else he is reached. Linked with a code from the computer.
+    pub talks_in: Vec<TalkPlace>,
+    /// Brings up reviews and questions that wait for the person, and what they said they would do.
+    pub nudges: bool,
+    /// When he says good morning, in the person's own time. Without one he does not.
+    pub morning_at: Option<NaiveTime>,
     /// Sources to watch. Only what Noyce already knows, until the person adds one.
     pub sources: Vec<EventSource>,
     /// Tickets to start without asking.
@@ -383,6 +406,9 @@ impl Default for JakeSettings {
             enabled: false,
             paused: false,
             on_phone: false,
+            talks_in: Vec::new(),
+            nudges: true,
+            morning_at: None,
             sources: vec![EventSource::Quota, EventSource::Local],
             auto_start: Vec::new(),
             mappings: Vec::new(),

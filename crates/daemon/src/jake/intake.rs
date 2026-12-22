@@ -1,8 +1,8 @@
 //! Turns events into brief items and tasks, as the rules say.
 
 use noyce_core::jake::{
-    JakeAction, JakeEvent, JakeSettings, ProjectRepo, TaskStatus, Template, branch_for, decide,
-    map_project,
+    BriefKind, EventKind, EventSource, JakeAction, JakeEvent, JakeSettings, ProjectRepo, Seen,
+    TOO_OLD, TaskStatus, Template, WAITS, branch_for, decide, map_project,
 };
 use noyce_store::{Database, Error, JakeTask};
 
@@ -72,6 +72,32 @@ pub(super) fn apply(
         }
     }
     Ok(changed)
+}
+
+/// Reviews asked of the person a day ago or longer that still wait. Each is told once.
+pub(super) fn still_asked(
+    db: &Database,
+    seen: &Seen,
+    source: EventSource,
+    now: Time,
+) -> Result<Vec<JakeEvent>, Error> {
+    let asked = db.jake_brief_items(true)?.into_iter().filter(|it| {
+        it.kind == BriefKind::ReviewRequested
+            && it.event.source == source
+            && (WAITS..TOO_OLD).contains(&(now - it.created_at))
+            && seen
+                .state(&format!("review:{}", it.event.external_id))
+                .is_some()
+    });
+    Ok(asked
+        .map(|it| JakeEvent {
+            id: 0,
+            kind: EventKind::ReviewWaiting,
+            updated_at: it.created_at,
+            seen_at: now,
+            ..it.event
+        })
+        .collect())
 }
 
 /// The projects, with the repository each is of.

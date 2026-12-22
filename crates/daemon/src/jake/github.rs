@@ -1,6 +1,7 @@
 //! GitHub: the person's open issues, reviews asked of them, and the checks of their open pull
 //! requests, all in one request; and the checks of their projects' default branches in another.
 
+use super::talks;
 use super::watch::{Polled, WatchError, event, graphql, projects_on, time};
 use crate::connections::{Provider, current_token};
 use noyce_core::jake::{EventKind, EventSource, JakeEvent, JakeSettings, StateNow};
@@ -30,6 +31,7 @@ pub(super) async fn poll(
     db: &Arc<Mutex<Database>>,
     api: &str,
     settings: &JakeSettings,
+    talks: bool,
 ) -> Result<Polled, WatchError> {
     let token = match current_token(DEFAULT_PROFILE_ID, Provider::Github) {
         Some(token) => token,
@@ -38,6 +40,10 @@ pub(super) async fn poll(
             .ok_or(WatchError::NotSignedIn)?,
     };
     let mut polled = ask(api, &token, settings).await?;
+    if talks {
+        let url = format!("{}/graphql", api.trim_end_matches('/'));
+        polled.talks = talks::github(&url, &token).await.unwrap_or_default();
+    }
     if settings.sources.contains(&EventSource::Ci) {
         let repos = projects_on(db, "github.com", settings).await?;
         polled.states.extend(branches(api, &token, &repos).await?);
@@ -218,7 +224,7 @@ fn checks(node: &Value) -> Option<StateNow> {
     })
 }
 
-fn item(source: EventSource, kind: EventKind, node: &Value) -> Option<JakeEvent> {
+pub(super) fn item(source: EventSource, kind: EventKind, node: &Value) -> Option<JakeEvent> {
     let repo = node["repository"]["nameWithOwner"].as_str()?;
     let id = format!("{repo}#{}", node["number"].as_u64()?);
     let title = node["title"].as_str().unwrap_or_default();

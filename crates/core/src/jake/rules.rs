@@ -46,6 +46,12 @@ word_enum! {
         DayCapReached => "day_cap_reached",
         /// Somebody waits for the person's review.
         ReviewRequested => "review_requested",
+        /// The same, for a day or more.
+        ReviewWaiting => "review_waiting",
+        /// Somebody waits for the person's answer.
+        Unanswered => "unanswered",
+        /// The person said they would do it.
+        Promised => "promised",
         /// Checks fail.
         CiRed => "ci_red",
         /// A chat waits for an approval.
@@ -147,6 +153,9 @@ pub fn decide(
     let brief = |kind| JakeAction::BriefItem { kind };
     let needs_the_person = match event.kind {
         EventKind::ReviewRequested => Some(BriefKind::ReviewRequested),
+        EventKind::ReviewWaiting => Some(BriefKind::ReviewWaiting),
+        EventKind::Unanswered => Some(BriefKind::Unanswered),
+        EventKind::Promised => Some(BriefKind::Promised),
         EventKind::ChecksFailed => Some(BriefKind::CiRed),
         EventKind::ApprovalWaiting => Some(BriefKind::ApprovalWaiting),
         EventKind::QuotaReset => Some(BriefKind::QuotaReset),

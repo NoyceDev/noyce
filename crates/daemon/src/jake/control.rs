@@ -164,6 +164,9 @@ async fn answer(
             if change.contains_key("trusted") {
                 return Err("Trusting Jake with something is confirmed on its own.".to_owned());
             }
+            if change.contains_key("talks_in") {
+                return Err("Jake is linked to Slack and Discord with a code.".to_owned());
+            }
             if phone && change.contains_key("on_phone") {
                 return Err(ONLY_AT_COMPUTER.to_owned());
             }
@@ -175,6 +178,23 @@ async fn answer(
                         value.clone();
                 }
                 *settings = serde_json::from_value(all).map_err(|e| e.to_string())?;
+                Ok(())
+            })?;
+        }
+        "link" => {
+            if phone {
+                return Err(
+                    "Jake is linked to Slack and Discord in Noyce on your computer.".to_owned(),
+                );
+            }
+            let place = word("place").ok_or("Say where.")?;
+            let code = super::places::link(db, place).await?;
+            return Ok(json!({"type": "jake", "code": code}));
+        }
+        "unlink" => {
+            let place = word("place").ok_or("Say where.")?;
+            update(&*db.lock().await, |settings| {
+                settings.talks_in.retain(|it| it.place != place);
                 Ok(())
             })?;
         }
@@ -373,6 +393,7 @@ mod tests {
         for wrong in [
             json!({"pauzed": false}),
             json!({"paused": "no"}),
+            json!({"talks_in": [{"place": "slack", "user": "U2", "channel": "D2"}]}),
             json!({"trusted": {"merge": "2026-12-23T00:00:00Z"}}),
         ] {
             let reply = ask(&db, here, set(wrong.clone())).await;
