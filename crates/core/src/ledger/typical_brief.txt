@@ -2,7 +2,7 @@ You are taking over this chat from another agent. This is what happened so far, 
 
 ## Workspace
 shop, branch feat/tax
-Not committed: src/tax.rs +12 -3
+Not committed: src/tax.rs
 
 ## Asked for and not reported done
 - At the end, also update the README.

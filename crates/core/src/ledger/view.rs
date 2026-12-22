@@ -216,7 +216,7 @@ pub struct Request {
 /// A settled choice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Decision {
-    /// The mark's key, or a message's event id.
+    /// The mark's key, or an id of its own when a rule found it.
     pub id: String,
     /// Redacted text.
     pub text: String,
@@ -322,6 +322,31 @@ pub fn build_view(input: &LedgerInput<'_>) -> LedgerView {
     }
 }
 
+/// A person's message without what agents and Noyce wrap around it. Of pasted text only the tags
+/// go.
+fn own_words(content: &str) -> String {
+    const PASTE: &str = "pasted_content";
+    let cleaned = redact::clean_user_message(content);
+    let mut text = redact::strip_side_chat_context(&cleaned).to_owned();
+    text = text.replace(&format!("</{PASTE}>"), "");
+    let open = format!("<{PASTE}");
+    let mut from = 0;
+    while let Some(found) = text[from..].find(&open) {
+        let at = from + found;
+        let after = &text[at + open.len()..];
+        if !after.starts_with(['>', ' ', '\t', '\n', '\r']) {
+            from = at + open.len();
+            continue;
+        }
+        let end = after
+            .find('>')
+            .map_or(text.len(), |i| at + open.len() + i + 1);
+        text.replace_range(at..end, "");
+        from = at;
+    }
+    text
+}
+
 fn conversation(events: &[ChatEvent]) -> Vec<Message> {
     let mut out: Vec<Message> = events
         .iter()
@@ -329,7 +354,7 @@ fn conversation(events: &[ChatEvent]) -> Vec<Message> {
         .filter_map(|event| {
             let from_user = event.role == ChatRole::User;
             let text = if from_user {
-                redact::redact_chat_content(&redact::clean_user_message(&event.content))
+                redact::redact_chat_content(&own_words(&event.content))
             } else {
                 redact::redact_chat_content(&event.content)
             };
@@ -991,7 +1016,16 @@ fn requests(messages: &[Message], marks: &[Mark], tasks: &[TodoItem]) -> Vec<Req
 
 fn decisions(messages: &[Message], marks: &[Mark]) -> Vec<Decision> {
     let mut out: Vec<Decision> = Vec::new();
+    let marked: HashSet<&str> = marks
+        .iter()
+        .filter(|mark| mark.kind == MarkKind::Decision)
+        .map(|mark| mark.key.as_str())
+        .collect();
     for message in messages {
+        // The person's mark stands for whatever a rule finds in the same message.
+        if marked.contains(message.event_id.as_str()) {
+            continue;
+        }
         for line in message.text.lines() {
             let line = line.trim().trim_start_matches(['-', '*', '#', ' ']);
             let lower = line.to_ascii_lowercase();
@@ -1000,9 +1034,12 @@ fn decisions(messages: &[Message], marks: &[Mark]) -> Vec<Decision> {
                 continue;
             }
             let text: String = line.chars().take(300).collect();
-            if !out.iter().any(|d| d.text.eq_ignore_ascii_case(&text)) {
+            let id = short_id(&message.event_id, &text);
+            if !marked.contains(id.as_str())
+                && !out.iter().any(|d| d.text.eq_ignore_ascii_case(&text))
+            {
                 out.push(Decision {
-                    id: message.event_id.clone(),
+                    id,
                     text,
                     origin: Origin::Heuristic,
                     files: Vec::new(),
@@ -1536,6 +1573,53 @@ pub(crate) mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_decision_found_by_a_rule_can_be_taken_off_or_marked_over() {
+        let text = "We decided to store cents.\nWe decided to drop Redis.";
+        let messages = [user(1, "go"), agent(2, text)];
+        let found = view(&messages, &[], &[]).decisions;
+        assert_eq!(found.len(), 2);
+        assert_ne!(found[0].id, found[1].id);
+        let off = Mark {
+            kind: MarkKind::Decision,
+            key: found[0].id.clone(),
+            text: String::new(),
+            status: Some("superseded".into()),
+            origin: Origin::UserPinned,
+            files: Vec::new(),
+            at: messages[1].created_at,
+        };
+        let left = view(&messages, &[], std::slice::from_ref(&off)).decisions;
+        assert_eq!(left, found[1..]);
+        let over = Mark {
+            key: messages[1].event_id.clone(),
+            text: "Cents, no Redis".into(),
+            status: None,
+            ..off
+        };
+        let marked = view(&messages, &[], &[over]).decisions;
+        assert_eq!(marked.len(), 1);
+        assert_eq!(marked[0].text, "Cents, no Redis");
+    }
+
+    #[test]
+    fn a_message_is_the_persons_own_words() {
+        let tag = redact::SIDE_CHAT_TAG;
+        let messages = [
+            user(
+                1,
+                "look at <pasted_content id=\"a1\">the log</pasted_content> please",
+            ),
+            user(
+                2,
+                &format!("<{tag} main=\"x\">\nseed\n</{tag}>\n\nWhy is it slow?"),
+            ),
+        ];
+        let view = view(&messages, &[], &[]);
+        assert_eq!(view.messages[0].text, "look at the log please");
+        assert_eq!(view.messages[1].text, "Why is it slow?");
     }
 
     #[test]

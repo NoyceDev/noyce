@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { normalizeNativeQueue } from '../ui/queue';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
@@ -479,11 +479,11 @@ export class LocalSource implements Source {
     if (reply?.sent === false) throw nothingToStop(reply);
   }
 
-  async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult> {
+  async switchModel(chatId: string, agent: Agent, model: string, prepared?: PreparedHandoff): Promise<SwitchResult> {
     const res = await send<{ session_id?: string; new_session_id?: string; after_turn?: boolean }>(`/api/v1/sessions/${enc(chatId)}/switch`, 'POST', {
       target_model: model,
       agent,
-      ...(handoffSummary?.trim() ? { handoff_summary: handoffSummary } : {}),
+      ...prepared,
     });
     const sessionId = res?.new_session_id || res?.session_id;
     return sessionId ? { sessionId, ...(res?.after_turn ? { afterTurn: true } : {}) } : undefined;
@@ -496,8 +496,8 @@ export class LocalSource implements Source {
     });
   }
 
-  async generateAiHandoffSummary(chatId: string): Promise<HandoffSummaryResult> {
-    return send<HandoffSummaryResult>(`/api/v1/sessions/${enc(chatId)}/handoff/summarize`, 'POST', {}, 120000);
+  async generateAiHandoffSummary(chatId: string, inChat = false): Promise<HandoffSummaryResult> {
+    return send<HandoffSummaryResult>(`/api/v1/sessions/${enc(chatId)}/handoff/summarize`, 'POST', { in_chat: inChat }, 200000);
   }
 
   async models(origin?: string): Promise<Model[]> {

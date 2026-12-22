@@ -405,7 +405,8 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Question cards and plan mode.** Answer a Claude Code or Codex question on a card, on the desktop or your phone. A Plan mode toggle appears for agents that have one.
 - **Every slash command.** Type `/` to list the agent's own commands. Commands that need the agent's own screen open in its terminal, with an Open in terminal button.
 - **Thinking effort and compact.** Pick Claude Code's thinking effort per chat, and compact a long context with one button.
-- **Long-chat handoff.** Choose a free Noyce summary or an AI summary when a long chat moves to another agent, and edit it before it is sent.
+- **Long-chat handoff.** When a long chat moves to another agent, it goes as a brief: what is still open, what was decided, which files changed, which tests fail and the latest conversation. Read and edit it first, say what to do next, or have the outgoing agent add a summary.
+- **Chat state.** Overview shows the open requests, tasks, tests, decisions and changed files Noyce found in a chat. Tick them off, correct them, or mark a message yourself.
 - **Agents in the Browser pane.** Agents can click, type and scroll in their own chat's Browser pane while you watch, with a Stop button. They can fill a password field, but Noyce shows only its length and never returns the value, and they cannot type into card, bank or one-time-code fields.
 - **Running.** See the background tasks, processes and ports each chat's agent left running, plus Docker containers and Kubernetes pods on this computer and your SSH machines. Stop also ends the background terminals Codex started.
 - **Integration tools.** Sign in to GitHub, GitLab, Bitbucket, Jira and Linear. Agents use typed tools for them, and each write asks you first unless you allow it under Agent tools. On Linear, agents can list, read, create and comment on issues and change their state.
@@ -457,7 +458,7 @@ Approvals depend on what the provider exposes. Observing an agent does not prove
 
 - **Loopback only.** Local servers bind to `127.0.0.1` and need a bearer token plus `Host` and `Origin` checks.
 - **No telemetry.** No analytics and no phone-home. `noyce doctor --network` lists every outbound endpoint: the update check, optional vendor limit refreshes and the optional encrypted relay.
-- **Redacted history.** Activity summaries are redacted before they are saved. Redaction reduces exposure but is not a confidentiality guarantee. Agent-owned logs are read-only.
+- **Redacted history.** Activity summaries are redacted before they are saved. For each command or edit an agent makes, Noyce keeps a short record (the command, the files, whether it worked, test counts, the first error line) on your computer, never file contents or full output, and deletes it with the chat. Redaction reduces exposure but is not a confidentiality guarantee. Agent-owned logs are read-only.
 - **No escalation on its own.** Noyce passes `--dangerously-skip-permissions` (Claude Code, Antigravity) or `--dangerously-bypass-approvals-and-sandbox` (Codex) only for a project you set to Skip all permissions, never for auto-resume, scheduled tasks or bot runs.
 - **Trust labels.** Every token count, cost and limit says whether it is exact, estimated or unknown.
 - **Encrypted Remote.** Phone and browser access goes through an end-to-end encrypted relay. It has not had an independent security review.

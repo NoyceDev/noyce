@@ -922,10 +922,13 @@ async fn carry_out_handoff(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let _ = db
-            .lock()
-            .await
-            .save_pending_handoff_summary(&proposal.session_id, summary);
+        let _ = db.lock().await.save_pending_handoff(
+            &proposal.session_id,
+            &noyce_store::PendingHandoff {
+                handoff_summary: Some(summary.to_owned()),
+                ..Default::default()
+            },
+        );
     }
     let target = format!("{} ({})", proposal.target_agent, proposal.target_model);
     let deadline = tokio::time::Instant::now() + PROPOSAL_SWITCH_WINDOW;

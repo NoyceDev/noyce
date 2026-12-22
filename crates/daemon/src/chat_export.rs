@@ -60,10 +60,12 @@ pub(crate) struct Collected {
     pub(crate) root: String,
     pub(crate) title: String,
     pub(crate) folder: Option<String>,
-    branch: Option<String>,
+    pub(crate) branch: Option<String>,
     worktree: Option<String>,
-    files: Option<Vec<String>>,
-    agents: Vec<AgentUse>,
+    pub(crate) files: Option<Vec<String>>,
+    /// Tool calls and marks; empty unless read by [`collect`].
+    pub(crate) record: crate::handoff_brief::Record,
+    pub(crate) agents: Vec<AgentUse>,
     pub(crate) speakers: HashMap<String, AgentUse>,
     state: Option<String>,
     pub(crate) events: Vec<ChatEvent>,
@@ -118,7 +120,9 @@ pub(crate) fn collect(
 ) -> Result<Collected, noyce_store::Error> {
     let sessions = db.list_active_sessions(usize::MAX)?;
     crate::remote::sync_conversation_bindings(db, &sessions, hosted)?;
-    collect_from(db, requested, hosted, &sessions, MAX_READ_EVENTS)
+    let mut chat = collect_from(db, requested, hosted, &sessions, MAX_READ_EVENTS)?;
+    chat.record = crate::handoff_brief::Record::read(db, &chat.root)?;
+    Ok(chat)
 }
 
 /// [`collect`] with the session list already read and a cap on the events read (the newest
@@ -258,6 +262,7 @@ pub(crate) fn collect_from(
         branch: None,
         worktree: None,
         files: None,
+        record: crate::handoff_brief::Record::default(),
         agents,
         speakers,
         state,
@@ -433,180 +438,29 @@ fn state_sentence(state: &str) -> Option<&'static str> {
     }
 }
 
-/// Questions the agent asked in its last reply, as the brief's open questions.
-fn open_questions(reply: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut in_code = false;
-    for line in reply.lines() {
-        let line = line.trim().trim_start_matches(['-', '*', '>', ' ']).trim();
-        if line.starts_with("```") {
-            in_code = !in_code;
-            continue;
-        }
-        if in_code || line.is_empty() {
-            continue;
-        }
-        for sentence in line.split_inclusive(['.', '!', '?']) {
-            let sentence = sentence.trim();
-            if sentence.ends_with('?') && sentence.chars().count() > 3 {
-                found.push(one_line(sentence, 300));
-                if found.len() == 5 {
-                    return found;
-                }
-            }
-        }
-    }
-    found
-}
-
-/// How much of the agent's last reply the brief quotes.
-const LAST_REPLY_CHARS: usize = 8000;
-/// How many earlier messages the brief lists.
-const RECENT_MESSAGES: usize = 10;
-/// Wrappers an agent app puts around pasted text: the brief keeps the text, not the tags.
-const PASTE_TAG: &str = "pasted_content";
-
-/// A person's message as the brief shows it: agent and Noyce wrappers removed, redacted.
-fn brief_text(content: &str) -> String {
-    let cleaned = clean_user_message(content);
-    let mut text = strip_side_chat_context(&cleaned).to_owned();
-    let close = format!("</{PASTE_TAG}>");
-    text = text.replace(&close, "\n");
-    let open = format!("<{PASTE_TAG}");
-    let mut from = 0;
-    while let Some(found) = text[from..].find(&open) {
-        let at = from + found;
-        let after = &text[at + open.len()..];
-        if !after.starts_with(['>', ' ', '\t', '\n', '\r']) {
-            from = at + open.len();
-            continue;
-        }
-        let end = after
-            .find('>')
-            .map_or(text.len(), |i| at + open.len() + i + 1);
-        text.replace_range(at..end, "\n");
-        from = at + 1;
-    }
-    redact_chat_content(text.trim())
-}
-
-/// The handoff brief: built from the same summary Noyce compiles when it switches agents.
-fn brief(collected: &Collected) -> String {
-    let events = &collected.events;
-    let mut out = String::new();
-    let _ = writeln!(out, "## Handoff brief\n");
-    let _ = writeln!(
-        out,
-        "_Written by Noyce from this chat. It is a starting point: check it against the transcript._\n"
+/// The handoff brief, the same one a switch sends, as a part of the file.
+fn brief(collected: &Collected, budget_tokens: Option<u32>) -> String {
+    use noyce_core::ledger::{BriefOptions, BriefProfile, BriefTarget};
+    let brief = crate::handoff_brief::write(
+        collected,
+        &BriefOptions {
+            target: BriefTarget::Export,
+            profile: BriefProfile::SelfContained,
+            budget_tokens,
+            goal: None,
+            note: None,
+        },
     );
-    let user_texts: Vec<String> = events
-        .iter()
-        .filter(|event| event.role == ChatRole::User)
-        .map(|event| brief_text(&event.content))
-        .filter(|text| !text.is_empty())
-        .collect();
-    match user_texts.first() {
-        Some(goal) => {
-            let _ = writeln!(out, "**Goal (first request):** {}\n", one_line(goal, 1200));
-        }
-        None => {
-            let _ = writeln!(
-                out,
-                "**Goal:** No request from you is stored for this chat.\n"
-            );
-        }
-    }
-    if user_texts.len() > 1
-        && let Some(latest) = user_texts.last()
-    {
-        let _ = writeln!(out, "**Latest request:** {}\n", one_line(latest, 1200));
-    }
-    let last_reply_index = events
-        .iter()
-        .rposition(|event| event.role == ChatRole::Assistant && !event.content.trim().is_empty());
-    let last_reply = last_reply_index.map(|index| redact_chat_content(&events[index].content));
-    let _ = write!(out, "**Current state:**");
-    if let Some(sentence) = collected.state.as_deref().and_then(state_sentence) {
-        let _ = write!(out, " {sentence}");
-    }
-    match &last_reply {
-        Some(reply) => {
-            let _ = writeln!(out, " Its last reply:\n");
-            let (kept, cut) = cap(reply.trim(), LAST_REPLY_CHARS);
-            for line in kept.lines() {
-                let _ = writeln!(out, "> {line}");
-            }
-            if cut > 0 {
-                let _ = writeln!(out, ">\n> {}", cut_note(cut));
-            }
-            let _ = writeln!(out);
-        }
-        None => {
-            let _ = writeln!(out, " The agent has not replied yet.\n");
-        }
-    }
-    let questions = last_reply
+    let state = collected
+        .state
         .as_deref()
-        .map(open_questions)
+        .and_then(state_sentence)
+        .map(|sentence| format!("**Current state:** {sentence}\n\n"))
         .unwrap_or_default();
-    let _ = writeln!(out, "**Open questions:**");
-    if questions.is_empty() {
-        let _ = writeln!(out, "- None asked in the agent's last reply.");
-    } else {
-        for question in &questions {
-            let _ = writeln!(out, "- {question}");
-        }
-    }
-    let _ = writeln!(out);
-    match &collected.files {
-        Some(files) if !files.is_empty() => {
-            let _ = writeln!(
-                out,
-                "**Files touched (uncommitted changes in the folder now):**"
-            );
-            for file in files.iter().take(50) {
-                let _ = writeln!(out, "- `{}`", redact_chat_content(file));
-            }
-            if files.len() > 50 {
-                let _ = writeln!(out, "- and {} more", files.len() - 50);
-            }
-            let _ = writeln!(out);
-        }
-        Some(_) => {
-            let _ = writeln!(
-                out,
-                "**Files touched:** No uncommitted changes in the folder now.\n"
-            );
-        }
-        None => {}
-    }
-
-    // The last messages before the agent's last reply, one line each. The reply itself is
-    // quoted in full above.
-    let recent: Vec<String> = events
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| Some(*index) != last_reply_index)
-        .filter_map(|(_, event)| {
-            let (who, text) = match event.role {
-                ChatRole::User => ("You", brief_text(&event.content)),
-                ChatRole::Assistant => ("Agent", redact_chat_content(event.content.trim())),
-                _ => return None,
-            };
-            (!text.is_empty()).then(|| format!("- **{who}:** {}", one_line(&text, 300)))
-        })
-        .collect();
-    if !recent.is_empty() {
-        let _ = writeln!(out, "**Recent messages:**");
-        for line in recent
-            .iter()
-            .skip(recent.len().saturating_sub(RECENT_MESSAGES))
-        {
-            let _ = writeln!(out, "{line}");
-        }
-        let _ = writeln!(out);
-    }
-    out
+    format!(
+        "## Handoff brief\n\n_Written by Noyce from this chat. It is a starting point: check it against the transcript._\n\n{state}{}\n\n",
+        brief.text.replace("\n## ", "\n### ")
+    )
 }
 
 fn header(collected: &Collected, now: DateTime<Utc>, counts: (usize, usize)) -> String {
@@ -821,7 +675,11 @@ pub(crate) fn render(collected: &Collected, options: Options, now: DateTime<Utc>
         .filter(|event| event.role == ChatRole::Tool)
         .count();
     let head = header(collected, now, (all_messages, all_tools));
-    let brief = brief(collected);
+    let brief = brief(
+        collected,
+        // The transcript follows: no need for the conversation in both.
+        (!options.brief_only).then_some(*noyce_core::ledger::BRIEF_TOKENS.start()),
+    );
     let title = one_line(&collected.title, 200);
     let file_name = file_name(&collected.title, now);
 
@@ -1112,7 +970,7 @@ mod tests {
         db.insert_chat_event(&event(
             "second-1",
             "codex:second",
-            1,
+            90_001,
             ChatRole::User,
             "Keep going",
         ))
@@ -1120,7 +978,7 @@ mod tests {
         db.insert_chat_event(&event(
             "second-2",
             "codex:second",
-            2,
+            90_002,
             ChatRole::Assistant,
             "Done with leap days. Should February 29 also work in the week view?",
         ))
@@ -1159,9 +1017,9 @@ mod tests {
             "- **Agents, in order:** Claude Code (claude-opus-4-5), then Codex (gpt-5-codex)"
         ));
         assert!(md.contains("## Handoff brief"));
-        assert!(md.contains("**Goal (first request):** Add leap day support"));
-        assert!(md.contains("**Latest request:** Keep going"));
-        assert!(md.contains("- Should February 29 also work in the week view?"));
+        assert!(md.contains("### Conversation\nPerson: Add leap day support"));
+        assert!(md.contains("Person: Keep going"));
+        assert!(md.contains("Should February 29 also work in the week view?"));
         assert!(md.contains("_The chat moved to Codex (gpt-5-codex)."));
         assert!(md.contains("### You · "));
         assert!(md.contains("### Codex (gpt-5-codex) · "));
@@ -1191,6 +1049,7 @@ mod tests {
             branch: Some("main".into()),
             worktree: None,
             files: Some(vec!["src/main.rs".into()]),
+            record: crate::handoff_brief::Record::default(),
             agents: vec![AgentUse {
                 agent: "codex".into(),
                 model: None,
@@ -1249,7 +1108,7 @@ mod tests {
         );
         assert!(brief.brief_only);
         assert!(!brief.markdown.contains("## Transcript"));
-        assert!(brief.markdown.contains("- `src/main.rs`"));
+        assert!(brief.markdown.contains("Not committed: src/main.rs"));
         assert!(brief.markdown.contains("- **Branch:** `main`"));
     }
 
@@ -1266,6 +1125,7 @@ mod tests {
             branch: None,
             worktree: None,
             files: None,
+            record: crate::handoff_brief::Record::default(),
             agents: Vec::new(),
             speakers: HashMap::new(),
             state: Some("idle".into()),
@@ -1300,17 +1160,11 @@ mod tests {
         )
         .markdown;
         assert!(!md.contains("pasted_content"), "{md}");
-        assert!(md.contains("**Recent messages:**"));
-        assert!(md.contains("- **You:** Fix the build"));
-        assert!(md.contains("- **Agent:** > quoted > > more I looked at it."));
-        assert!(md.contains("- **You:** error[E0382]: borrow of moved value why this?"));
-        assert!(md.contains("**Latest request:** error[E0382]: borrow of moved value why this?"));
-        assert!(!md.lines().any(|line| line.trim() == "- >"), "{md}");
-        assert!(md.contains("> Line of the final reply. Line") && md.contains("THE END"));
-        assert!(
-            !md.contains("- **Agent:** Line of the final reply."),
-            "reply listed once"
-        );
+        assert!(md.contains("**Current state:** "), "{md}");
+        assert!(md.contains("Person: Fix the build"));
+        assert!(md.contains("Agent: > quoted\n>\n> more\nI looked at it."));
+        assert!(md.contains("Person: error[E0382]: borrow of moved value\n\nwhy this?"));
+        assert_eq!(md.matches("THE END").count(), 1, "the reply is there once");
     }
 
     #[test]
@@ -1324,6 +1178,7 @@ mod tests {
             branch: None,
             worktree: None,
             files: None,
+            record: crate::handoff_brief::Record::default(),
             agents: vec![AgentUse {
                 agent: "antigravity".into(),
                 model: None,
@@ -1345,10 +1200,7 @@ mod tests {
         let md = render(&collected, Options::default(), at(10)).markdown;
         assert!(!md.contains("MAIN BRIEF TEXT"), "{md}");
         assert!(!md.contains("noyce_side_chat"), "{md}");
-        assert!(
-            md.contains("**Goal (first request):** Why does the test fail?"),
-            "{md}"
-        );
+        assert!(md.contains("Person: Why does the test fail?"), "{md}");
         assert!(
             md.contains("_Noyce sent its brief of the main chat to the agent with this message._")
         );
@@ -1376,6 +1228,7 @@ mod tests {
             branch: None,
             worktree: None,
             files: None,
+            record: crate::handoff_brief::Record::default(),
             agents: Vec::new(),
             speakers: HashMap::new(),
             state: None,
@@ -1409,11 +1262,7 @@ mod tests {
         assert!(small.omitted > 0);
         assert!(small.markdown.contains("too long to export whole"));
         // The newest reply is kept; the brief still names the original request.
-        assert!(
-            small
-                .markdown
-                .contains("**Goal (first request):** Run the build")
-        );
+        assert!(small.markdown.contains("Person: Run the build"));
         assert!(
             small
                 .markdown
@@ -1422,16 +1271,10 @@ mod tests {
     }
 
     #[test]
-    fn file_names_and_questions() {
+    fn file_names_numbers_and_fences() {
         assert_eq!(
             file_name("  ", at(0)),
             format!("noyce-chat-{}.md", at(0).format("%Y-%m-%d"))
-        );
-        assert_eq!(
-            open_questions(
-                "Done.\n- Should I also update the docs? Or leave them.\n```\nwhy?\n```"
-            ),
-            ["Should I also update the docs?"]
         );
         assert_eq!(group_digits(1_234_567), "1,234,567");
         assert_eq!(fence_for("a ``` b"), "````");

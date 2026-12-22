@@ -18,7 +18,7 @@ import {
   type OfflineScope,
 } from './offline-history';
 import { attachmentPreviewKind } from '../shell/sources';
-import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type SwitchResult } from './source';
+import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { drafts } from '../ui/drafts';
 import { mergeSnapshotChats } from './snapshot-chats';
@@ -677,14 +677,14 @@ export class AccountSource implements Source {
     if (reply.sent === false) throw nothingToStop(reply);
   }
 
-  async switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult> {
+  async switchModel(chatId: string, agent: Agent, model: string, prepared?: PreparedHandoff): Promise<SwitchResult> {
     const res = await this.link.request(
       {
         type: 'switch',
         session_id: chatId,
         agent,
         model,
-        ...(handoffSummary?.trim() ? { handoff_summary: handoffSummary } : {}),
+        ...prepared,
       },
       'switch_ack',
       undefined,
@@ -701,12 +701,12 @@ export class AccountSource implements Source {
     ) as unknown as Promise<HandoffPrepare>;
   }
 
-  async generateAiHandoffSummary(chatId: string): Promise<HandoffSummaryResult> {
+  async generateAiHandoffSummary(chatId: string, inChat = false): Promise<HandoffSummaryResult> {
     return this.link.request(
-      { type: 'handoff_summarize', session_id: chatId },
+      { type: 'handoff_summarize', session_id: chatId, in_chat: inChat },
       'handoff_summarize',
       undefined,
-      120000,
+      200000,
     ) as unknown as Promise<HandoffSummaryResult>;
   }
 

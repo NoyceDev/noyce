@@ -1437,6 +1437,9 @@ async fn dispatch_request(
         Some("agent_graph" | "agent_graph_session") => {
             crate::agent_graph::remote_command(db, &request).await
         }
+        Some("chat_state" | "chat_handoff" | "chat_state_mark") => {
+            crate::chat_state::command(db, &request).await
+        }
         Some("agent_activity") => agent_activity(db, &request).await,
         Some("agent_exit") => agent_exit(db, &request).await,
         Some("switch_target") => {
@@ -2852,12 +2855,8 @@ async fn dispatch_request(
                 .for_conversation(db, session_id)
                 .await;
             let agent = request.get("agent").and_then(Value::as_str);
-            let handoff_summary = request
-                .get("handoff_summary")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
+            let pending: noyce_store::PendingHandoff =
+                serde_json::from_value(request.clone()).unwrap_or_default();
             let prepared = crate::prepare_model_change(db, session_id, model, agent).await;
             let Ok(prepared) = prepared else {
                 return json!({"type":"error","code":matches!(prepared, Err(crate::HandoffError::Busy)).then_some("busy"),"message":match prepared {Err(crate::HandoffError::Busy)=>"Wait for the current response or approval to finish before changing models.",Err(crate::HandoffError::NotReady)=>"The agent is starting or needs native approval. Finish setup on your laptop, then retry.",Err(crate::HandoffError::ImportedSession)=>"This imported session is view-only. Start a Noyce conversation to change models.",_=>"Could not prepare model switch. Check the selected agent and workspace on your desktop."}});
@@ -2868,11 +2867,11 @@ async fn dispatch_request(
                     if persist_model_change(db, session_id, &record).await.is_err() {
                         return json!({"type":"error","message":"Could not save the model change. Reload and try again."});
                     }
-                    if let Some(summary) = handoff_summary.as_deref()
+                    if !pending.is_empty()
                         && db
                             .lock()
                             .await
-                            .save_pending_handoff_summary(session_id, summary)
+                            .save_pending_handoff(session_id, &pending)
                             .is_err()
                     {
                         return json!({"type":"error","message":"Could not save the handoff summary. Reload and try again."});
@@ -2902,7 +2901,8 @@ async fn dispatch_request(
             let Some(session_id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({"type":"error","message":"Missing session"});
             };
-            match crate::api::summarize_handoff(db, session_id).await {
+            let in_chat = request["in_chat"] == true;
+            match crate::api::summarize_handoff(db, session_id, in_chat).await {
                 Ok(mut value) => {
                     value["type"] = json!("handoff_summarize");
                     value
@@ -3024,6 +3024,11 @@ pub(crate) fn record_model_change(
         }
     } else if !same_host {
         db.continue_conversation(source, &target.session_id)?;
+    }
+    let before = db.conversation_launch(source)?.map(|launch| launch.agent);
+    if before.is_some_and(|agent| agent != target.agent) {
+        // What the person prepared was for the agent this chat no longer goes to.
+        db.clear_pending_handoff(source)?;
     }
     db.save_conversation_launch(
         &target.session_id,
@@ -3465,31 +3470,6 @@ fn clean_and_serialize_chat_events(
         noyce_adapters::antigravity::clean_stored_conversation(raw_events),
     );
     (serialize_events_with_seq(&cleaned, &seq_by_id), last_seq)
-}
-
-/// Bounded recent history plus the first retained request, fetched independently of pagination.
-pub(crate) fn conversation_handoff_chat(
-    db: &Database,
-    requested: &str,
-    native: &str,
-    sessions: &[Session],
-) -> Result<(Vec<noyce_core::ChatEvent>, Option<String>), noyce_store::Error> {
-    let mut events = conversation_chat(db, requested, native, sessions, None, None)?;
-    let id = if db.conversation_target(requested)?.is_some() {
-        requested
-    } else {
-        native
-    };
-    if let Some(mut first) = db.conversation_first_user_event(id)?
-        && !events.iter().any(|event| event.event_id == first.event_id)
-    {
-        let shown = noyce_core::redact::clean_user_text(&first.content);
-        if shown.len() != first.content.len() {
-            first.content = shown.to_owned();
-        }
-        events.insert(0, first);
-    }
-    Ok((events, db.conversation_title(id)?))
 }
 
 fn legacy_tool_session(id: &str) -> bool {
@@ -6007,6 +5987,36 @@ mod tests {
                 .expect("reload after deletion")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_brief_prepared_for_one_agent_does_not_go_to_another() {
+        let db = Database::open_in_memory().expect("db");
+        db.save_conversation_launch("chat", "claude-code", "fixture", None)
+            .expect("launch");
+        let to = |agent: &str, model: &str| noyce_pty::SessionRecord {
+            session_id: "chat".into(),
+            agent: agent.into(),
+            repo_path: "fixture".into(),
+            model: Some(model.into()),
+            host_pid: 1,
+            child_pid: 2,
+            port: 1,
+            token: "test".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        };
+        record_model_change(&db, "chat", &to("codex", "gpt-5.4")).expect("switch");
+        let prepared = noyce_store::PendingHandoff {
+            handoff_brief: Some("For Codex only".into()),
+            ..Default::default()
+        };
+        db.save_pending_handoff("chat", &prepared).expect("prepare");
+        record_model_change(&db, "chat", &to("codex", "gpt-5.5")).expect("other model");
+        assert!(!db.pending_handoff("chat").expect("read").is_empty());
+        record_model_change(&db, "chat", &to("antigravity", "pro")).expect("other agent");
+        assert!(db.pending_handoff("chat").expect("read").is_empty());
     }
 
     #[test]

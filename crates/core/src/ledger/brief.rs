@@ -46,6 +46,8 @@ pub struct BriefOptions<'a> {
     pub budget_tokens: Option<u32>,
     /// What the person wants done next, when they said so.
     pub goal: Option<&'a str>,
+    /// A summary the person or an agent wrote for the reader.
+    pub note: Option<&'a str>,
 }
 
 /// The state of the chat's folder, read just before the brief is written.
@@ -55,8 +57,8 @@ pub struct WorkspaceState {
     pub repo: String,
     /// Checked-out branch.
     pub branch: Option<String>,
-    /// Uncommitted changes: file, lines added, lines removed.
-    pub changes: Vec<(String, u32, u32)>,
+    /// Files with uncommitted changes; `None` when Git could not tell.
+    pub changes: Option<Vec<String>>,
 }
 
 /// A rendered brief.
@@ -175,7 +177,8 @@ const WRAPPERS: &[&str] = &[
 ];
 
 /// `text` with those tags made plain text: `<\system>`. Other markup is code and stays.
-fn without_wrappers(text: &str) -> String {
+#[must_use]
+pub fn plain_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (index, piece) in text.split('<').enumerate() {
         if index > 0 {
@@ -194,6 +197,26 @@ fn without_wrappers(text: &str) -> String {
         out.push_str(piece);
     }
     out
+}
+
+/// A brief the person edited: their text, then what else goes with it.
+#[must_use]
+pub fn edited_brief(text: &str, note: Option<&str>, goal: Option<&str>) -> Brief {
+    let part = |heading: &str, text: Option<&str>| {
+        let text = text.map(str::trim).filter(|text| !text.is_empty());
+        text.map_or_else(String::new, |text| format!("\n\n## {heading}\n{text}"))
+    };
+    let text = plain_tags(&format!(
+        "{}{}{}",
+        text.trim(),
+        part("Summary written for you", note),
+        part("Next", goal)
+    ));
+    Brief {
+        approx_tokens: u32::try_from(chars(&text).div_ceil(4)).unwrap_or(u32::MAX),
+        text,
+        omitted_messages: 0,
+    }
 }
 
 /// Characters of the whole conversation.
@@ -225,11 +248,17 @@ pub fn render_brief(
 
     let opening = opening(view, workspace, options.target);
     let mut asked = requests(view, can_look_up, usize::MAX, usize::MAX);
-    let mut ending = ending(view, goal, usize::MAX);
+    // A side chat answers questions: it has nothing to finish.
+    let reminder = if options.target == BriefTarget::SideChat {
+        0
+    } else {
+        usize::MAX
+    };
+    let mut ending = ending(view, goal, reminder);
     // Never let requests alone fill the brief: shorten their words before leaving any out.
     if chars(&asked) + chars(&ending) > budget / 2 {
         asked = requests(view, can_look_up, 120, usize::MAX);
-        ending = self::ending(view, goal, 60);
+        ending = self::ending(view, goal, reminder.min(60));
     }
     // Then without the reminder at the end, and only then without the oldest, counted.
     if chars(&asked) + chars(&ending) > budget * 7 / 10 {
@@ -246,7 +275,16 @@ pub fn render_brief(
         files(view, focus),
         other_topics(view, focus),
     ];
-    let fixed = chars(&opening) + chars(&asked) + chars(&ending);
+    let note = options
+        .note
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+        .map(|note| {
+            let note = clip_message(note, 6_000.min(budget / 5));
+            format!("## Summary written for you\n{note}")
+        })
+        .unwrap_or_default();
+    let fixed = chars(&opening) + chars(&asked) + chars(&note) + chars(&ending);
     // Room the person's own words of this topic need at least.
     let words = 1_600.min(budget / 5);
     let used = |parts: &[String]| fixed + parts.iter().map(|part| chars(part)).sum::<usize>();
@@ -273,6 +311,7 @@ pub fn render_brief(
     let text = [
         opening,
         asked,
+        note,
         tasks,
         decisions,
         tests,
@@ -285,7 +324,7 @@ pub fn render_brief(
     .filter(|part| !part.is_empty())
     .collect::<Vec<_>>()
     .join("\n\n");
-    let text: String = without_wrappers(&redact::redact_chat_content(&text))
+    let text: String = plain_tags(&redact::redact_chat_content(&text))
         .chars()
         .take(budget)
         .collect();
@@ -320,15 +359,12 @@ fn opening(view: &LedgerView, workspace: &WorkspaceState, target: BriefTarget) -
         if let Some(branch) = &workspace.branch {
             let _ = write!(out, ", branch {branch}");
         }
-        if workspace.changes.is_empty() {
-            out.push_str(", no uncommitted changes");
-        } else {
-            let changes: Vec<String> = workspace
-                .changes
-                .iter()
-                .map(|(path, added, removed)| format!("{path} +{added} -{removed}"))
-                .collect();
-            let _ = write!(out, "\nNot committed: {}", list(&changes, 15));
+        match workspace.changes.as_deref() {
+            Some([]) => out.push_str(", no uncommitted changes"),
+            Some(changes) => {
+                let _ = write!(out, "\nNot committed: {}", list(changes, 15));
+            }
+            None => {}
         }
     }
     out
@@ -675,74 +711,88 @@ fn conversation(
     room: usize,
     can_look_up: bool,
 ) -> (String, usize) {
-    // Of a chat too long to carry over whole, only what belongs to the topic at hand.
     let fits = whole(view) + 60 <= room;
-    let mine: Vec<&Message> = view
-        .messages
-        .iter()
-        .filter(|m| fits || m.topic == focus)
-        .collect();
+    // Of a chat too long to carry over whole, the topic at hand comes first, then the latest of
+    // the other topics while there is room.
+    let (mine, others): (Vec<&Message>, Vec<&Message>) =
+        view.messages.iter().partition(|m| fits || m.topic == focus);
     let Some(first) = mine.iter().find(|m| m.from_user) else {
         return (String::new(), view.messages.len());
     };
-    let line = |message: &Message, max: usize| {
-        let who = if message.from_user { "Person" } else { "Agent" };
-        let text = if message.from_user {
-            clip_message(&message.text, max)
-        } else {
-            gist(&message.text, max)
-        };
-        format!("\n{who}: {text}")
-    };
-    let first_line = line(
-        first,
-        if fits {
-            usize::MAX
-        } else {
-            1_200.min(room / 3)
-        },
-    );
-    let mut left = room.saturating_sub(chars(&first_line) + 160);
-    let mut latest: Vec<String> = Vec::new();
-    let mut shown = 1;
-    let mut agent_seen = false;
-    for message in mine.iter().rev() {
-        if message.number == first.number {
-            continue;
+    let by_need: Vec<&Message> = std::iter::once(*first)
+        .chain(
+            mine.iter()
+                .rev()
+                .copied()
+                .filter(|m| m.number != first.number),
+        )
+        .chain(others.iter().rev().copied())
+        .collect();
+    // `scale` stretches how much of each message is kept, in percent.
+    let fill = |scale: usize| {
+        let mut left = room.saturating_sub(160);
+        let mut shown: Vec<(usize, String)> = Vec::new();
+        let mut agent_seen = false;
+        for message in &by_need {
+            let max = if fits {
+                usize::MAX
+            } else {
+                let most = if message.from_user {
+                    1_200
+                } else if agent_seen {
+                    500.max(room / 50)
+                } else {
+                    1_800
+                };
+                let share = if shown.is_empty() {
+                    room / 3
+                } else {
+                    left / 2 + 100
+                };
+                (most * scale / 100).min(share)
+            };
+            let text = if message.from_user {
+                format!("\nPerson: {}", clip_message(&message.text, max))
+            } else {
+                format!("\nAgent: {}", gist(&message.text, max))
+            };
+            if chars(&text) > left && !shown.is_empty() {
+                break;
+            }
+            agent_seen |= !message.from_user;
+            left = left.saturating_sub(chars(&text));
+            shown.push((message.number, text));
         }
-        let max = if fits {
-            usize::MAX
-        } else if message.from_user {
-            1_200
-        } else if agent_seen {
-            500.max(room / 50)
-        } else {
-            1_800
-        };
-        let text = line(
-            message,
-            max.min(if fits { usize::MAX } else { left / 2 + 100 }),
-        );
-        if chars(&text) > left {
+        (shown, left)
+    };
+    let mut scale = 100;
+    let (mut shown, mut left) = fill(scale);
+    // Few but long messages: every one is in with room to spare, so more of each is kept.
+    while !fits && shown.len() == by_need.len() && left > room / 10 && scale < 6_400 {
+        scale = scale * 3 / 2;
+        let wider = fill(scale);
+        if wider.0.len() < shown.len() {
             break;
         }
-        agent_seen |= !message.from_user;
-        left -= chars(&text);
-        shown += 1;
-        latest.push(text);
+        (shown, left) = wider;
     }
-    latest.reverse();
-    let omitted = view.messages.len() - shown;
+    shown.sort_unstable_by_key(|(number, _)| *number);
+    let omitted = view.messages.len() - shown.len();
     let mut out = String::from("## Conversation");
-    out.push_str(&first_line);
-    if omitted > 0 {
-        let _ = write!(out, "\n[{omitted} messages not shown");
-        if can_look_up {
-            out.push_str("; noyce_context can read them");
+    let mut next = view.messages.first().map_or(0, |m| m.number);
+    let mut told = omitted == 0;
+    for (number, text) in &shown {
+        if !told && *number != next {
+            let _ = write!(out, "\n[{omitted} messages not shown");
+            if can_look_up {
+                out.push_str("; noyce_context can read them");
+            }
+            out.push(']');
+            told = true;
         }
-        out.push(']');
+        out.push_str(text);
+        next = number + 1;
     }
-    out.push_str(&latest.concat());
     (out, omitted)
 }
 
@@ -759,6 +809,7 @@ mod tests {
             profile,
             budget_tokens: None,
             goal: None,
+            note: None,
         }
     }
 
@@ -766,7 +817,7 @@ mod tests {
         WorkspaceState {
             repo: "shop".into(),
             branch: Some("feat/tax".into()),
-            changes: vec![("src/tax.rs".into(), 12, 3)],
+            changes: Some(vec!["src/tax.rs".into()]),
         }
     }
 
@@ -977,6 +1028,46 @@ mod tests {
     }
 
     #[test]
+    fn a_topic_that_just_started_leaves_room_for_what_came_before() {
+        let mut messages: Vec<ChatEvent> = (0..60)
+            .flat_map(|n| {
+                [
+                    user(n * 2, &format!("login question{n}")),
+                    agent(n * 2 + 1, &format!("answer{n} {}", "word ".repeat(200))),
+                ]
+            })
+            .collect();
+        messages.push(user(500, "New task: write the invoice export."));
+        let view = view(&messages, &[], &[]);
+        assert_eq!(view.topics.len(), 2);
+        let brief = render_brief(&view, &workspace(), &options(BriefProfile::Lean));
+        let found = |text: &str| brief.text.find(text).expect(text);
+        assert!(found("login question58") < found("login question59"));
+        assert!(found("login question59") < found("Person: New task: write the invoice"));
+        assert!(brief.text.contains("messages not shown"));
+        assert!(chars(&brief.text) > 12_000);
+    }
+
+    #[test]
+    fn a_few_very_long_messages_use_the_room_there_is() {
+        let messages: Vec<ChatEvent> = (0..8)
+            .flat_map(|n| {
+                [
+                    user(n * 2, &format!("question{n}")),
+                    agent(n * 2 + 1, &format!("answer{n} {}", "word ".repeat(1_600))),
+                ]
+            })
+            .collect();
+        let text = render(&view(&messages, &[], &[]), &options(BriefProfile::Lean));
+        assert!(
+            (12_000..=20_000).contains(&chars(&text)),
+            "{}",
+            chars(&text)
+        );
+        assert!((0..8).all(|n| text.contains(&format!("answer{n} "))));
+    }
+
+    #[test]
     #[ignore = "timing, run in release"]
     fn many_tests_then_many_edits_stay_fast() {
         let steps: Vec<_> = (0..2_500)
@@ -1006,6 +1097,19 @@ mod tests {
         assert!(text.contains("4 more failed when they last ran"), "{text}");
         assert!(text.find("case13").unwrap() < text.find("fine27").unwrap());
         assert!(!text.contains("fine20"), "{text}");
+    }
+
+    #[test]
+    fn a_written_summary_is_carried_and_bounded() {
+        let note = format!("Locks are advisory. {}", "word ".repeat(9_000));
+        let options = BriefOptions {
+            note: Some(&note),
+            ..options(BriefProfile::Lean)
+        };
+        let text = render(&long(6), &options);
+        assert!(text.contains("## Summary written for you\nLocks are advisory."));
+        assert!(chars(&text) <= 20_000);
+        assert!(text.contains("## Conversation"));
     }
 
     #[test]

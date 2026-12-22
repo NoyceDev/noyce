@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { Agent, HandoffPrepare, HandoffSummaryMode, Source, SwitchResult } from '../data/source';
+import type { Agent, HandoffPrepare, Source, SwitchResult } from '../data/source';
 
 export type HandoffDialogProps = {
   source: Source;
@@ -13,315 +13,157 @@ export type HandoffDialogProps = {
   onSwitched: (result: SwitchResult) => void;
 };
 
-type Step = 'choose' | 'generating' | 'preview';
+/** How long the daemon waits for a summary: written from the brief, or in a copy of the chat. */
+const WAIT = { fresh: 45, chat: 90 } as const;
+type Way = keyof typeof WAIT;
+/** Sent for a brief the person emptied: an empty one would mean "not edited". */
+const EMPTIED = 'The person chose to send no brief of the chat so far.';
 
-export function HandoffSummaryDialog({
-  source,
-  chatId,
-  targetAgent,
-  targetAgentName,
-  targetModel,
-  prep,
-  onCancel,
-  onSwitched,
-}: HandoffDialogProps) {
-  const initialStep: Step =
-    prep.mode === 'ask'
-      ? 'choose'
-      : prep.mode === 'ai' && prep.ai_available
-        ? 'generating'
-        : 'preview';
-
-  const initialNotice =
-    prep.mode === 'ai' && !prep.ai_available && prep.ai_unavailable_reason
-      ? `${prep.ai_unavailable_reason} Using Noyce summary instead.`
-      : '';
-
-  const [step, setStep] = useState<Step>(initialStep);
-  const [remember, setRemember] = useState(false);
-  const [summary, setSummary] = useState(prep.noyce_summary);
-  const [notice, setNotice] = useState(initialNotice);
+/**
+ * Asked when a chat is too long to carry over whole: shows the brief the next agent gets, and
+ * takes a next step, an edit of the brief, or a summary written by the agent that is leaving.
+ */
+export function HandoffSummaryDialog({ source, chatId, targetAgent, targetAgentName, targetModel, prep, onCancel, onSwitched }: HandoffDialogProps) {
+  const [goal, setGoal] = useState('');
+  const [brief, setBrief] = useState(prep.brief ?? '');
+  const [summary, setSummary] = useState('');
+  const [writing, setWriting] = useState<Way | null>(null);
+  const [left, setLeft] = useState(0);
+  const [notice, setNotice] = useState(prep.mode === 'ai' && !prep.ai_available ? prep.ai_unavailable_reason ?? '' : '');
+  const [skip, setSkip] = useState(false);
   const [error, setError] = useState('');
   const [switching, setSwitching] = useState(false);
-  const [canRetry, setCanRetry] = useState(false);
-  const cancelledRef = useRef(false);
-  const requestRef = useRef(0);
-  const generatingRef = useRef(false);
-  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  // The summary request whose answer still counts; a stopped or replaced one is ignored.
+  const asked = useRef(0);
+  const goalInput = useRef<HTMLInputElement>(null);
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  const outgoing = prep.outgoing_agent_name || 'the outgoing agent';
 
-  // A ref, so a new onCancel from the parent does not move focus back to Cancel.
-  const cancelFn = useRef(onCancel);
-  cancelFn.current = onCancel;
   useEffect(() => {
-    cancelledRef.current = false;
-    cancelBtnRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        cancelledRef.current = true;
-        cancelFn.current();
-      }
+    goalInput.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      cancel.current();
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
-      cancelledRef.current = true;
-      requestRef.current++;
+      asked.current++;
       window.removeEventListener('keydown', onKey, true);
     };
   }, []);
 
-  const persistChoice = async (mode: HandoffSummaryMode) => {
-    if (!remember || !source.desktop) return;
-    try {
-      const current = await source.desktop.get<{ policy?: string }>('routing/policy');
-      await source.desktop.post('routing/policy', {
-        policy: current.policy || 'ask_first',
-        handoff_summary: mode,
-      });
-    } catch {
-      // Saving preference is best-effort and must not block the switch.
-    }
-  };
+  useEffect(() => {
+    if (!writing) return;
+    setLeft(WAIT[writing]);
+    const timer = window.setInterval(() => setLeft((seconds) => Math.max(0, seconds - 1)), 1000);
+    return () => window.clearInterval(timer);
+  }, [writing]);
 
-  const startAiSummary = async () => {
-    if (generatingRef.current) return;
-    generatingRef.current = true;
-    cancelledRef.current = false;
-    const request = ++requestRef.current;
-    setError('');
+  const write = async (way: Way) => {
+    if (!source.generateAiHandoffSummary) return;
+    const request = ++asked.current;
     setNotice('');
-    setCanRetry(false);
-    setStep('generating');
+    setWriting(way);
     try {
-      if (!source.generateAiHandoffSummary) {
-        setSummary(prep.noyce_summary);
-        setNotice('AI summary is not available here. Using Noyce summary instead.');
-        setStep('preview');
-        return;
-      }
-      const result = await source.generateAiHandoffSummary(chatId);
-      if (cancelledRef.current || request !== requestRef.current) return;
-      if (!result.fallback) setSummary(result.summary || prep.noyce_summary);
-      setNotice(
-        result.note ||
-          (result.fallback
-            ? 'Using Noyce summary instead.'
-            : `Written by ${result.agent_name || prep.outgoing_agent_name}.`),
-      );
-      setCanRetry(result.fallback);
-      setStep('preview');
+      const result = await source.generateAiHandoffSummary(chatId, way === 'chat');
+      if (request !== asked.current) return;
+      if (!result.fallback) setSummary(result.summary);
+      setNotice(result.note || (result.fallback ? `No summary from ${outgoing}. The brief goes without one.` : ''));
     } catch {
-      if (cancelledRef.current || request !== requestRef.current) return;
-      setNotice('Could not get an AI summary. Using Noyce summary instead.');
-      setCanRetry(true);
-      setStep('preview');
-    } finally {
-      if (request === requestRef.current) generatingRef.current = false;
+      if (request === asked.current) setNotice(`No summary from ${outgoing}. The brief goes without one.`);
     }
+    if (request === asked.current) setWriting(null);
   };
+  const stop = () => { asked.current++; setWriting(null); };
 
   useEffect(() => {
-    // Defer until after mount so StrictMode's effect replay cannot start two paid calls.
-    const timer = initialStep === 'generating' ? window.setTimeout(() => void startAiSummary(), 0) : undefined;
+    // After mount, so StrictMode's effect replay cannot start two paid runs.
+    const timer = prep.mode === 'ai' && prep.ai_available ? window.setTimeout(() => void write('fresh'), 0) : undefined;
     return () => window.clearTimeout(timer);
-    // Run once on mount when mode === 'ai' and ai_available is true.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const chooseNoyce = () => {
-    void persistChoice('noyce');
-    setSummary(prep.noyce_summary);
-    setNotice('');
-    setStep('preview');
-  };
-
-  const chooseAi = () => {
-    void persistChoice('ai');
-    void startAiSummary();
-  };
-
-  const editHandoff = (draft: string) => {
-    requestRef.current++;
-    generatingRef.current = false;
-    setSummary(draft);
-    setNotice('');
-    setCanRetry(false);
-    setStep('preview');
-  };
-
-  const confirmSwitch = async () => {
+  const confirm = async () => {
     if (switching) return;
+    stop();
     setSwitching(true);
     setError('');
     try {
-      const result = await source.switchModel(chatId, targetAgent, targetModel, summary);
-      onSwitched(result);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not switch agents.');
+      if (skip && source.desktop) {
+        // A preference: failing to save it must not block the switch.
+        await source.desktop.get<{ policy?: string }>('routing/policy')
+          .then((now) => source.desktop?.post('routing/policy', { policy: now.policy || 'ask_first', handoff_summary: 'noyce' }))
+          .catch(() => undefined);
+      }
+      // Desktops before 2.5 take a summary only, so the next step goes in it.
+      onSwitched(await source.switchModel(chatId, targetAgent, targetModel, prep.brief ? {
+        handoff_goal: goal.trim(),
+        handoff_summary: summary.trim(),
+        // Only an edit replaces the brief Noyce writes when the next message goes out.
+        ...(brief !== prep.brief ? { handoff_brief: brief.trim() || EMPTIED } : {}),
+      } : { handoff_summary: [summary.trim(), goal.trim() && `Next: ${goal.trim()}`].filter(Boolean).join('\n\n') }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not switch agents.');
       setSwitching(false);
     }
   };
 
-  const outgoingLabel = prep.outgoing_agent_name || 'the outgoing agent';
-
   return createPortal(
-    <div
-      className="modal-backdrop"
-      onPointerDown={(e) => {
-        if (e.target === e.currentTarget) {
-          cancelledRef.current = true;
-          onCancel();
-        }
-      }}
-    >
-      <div
-        className="modal confirm handoff-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="handoff-dialog-title"
-      >
-        <h2 id="handoff-dialog-title">Carry over long chat</h2>
-
-        {step === 'choose' && (
-          <>
-            <p className="set-desc">
-              This chat is longer than the handoff window, so the middle would be trimmed. Choose how to summarize earlier turns for {targetAgentName}.
-            </p>
-            <div className="handoff-choices">
-              <button
-                type="button"
-                className="btn outline lg handoff-choice"
-                onClick={chooseNoyce}
-              >
-                <span className="handoff-choice-title">Noyce summary (no tokens)</span>
-                <span className="handoff-choice-desc">
-                  Keeps your original goal, key decisions, latest plan, and recent turns.
-                </span>
-              </button>
-              <button
-                type="button"
-                className="btn outline lg handoff-choice"
-                disabled={!prep.ai_available}
-                onClick={chooseAi}
-              >
-                <span className="handoff-choice-title">AI summary</span>
-                <span className="handoff-choice-desc">
-                  {prep.ai_available
-                    ? `Uses tokens on ${outgoingLabel}'s plan to summarize the dropped middle.`
-                    : prep.ai_unavailable_reason || `${outgoingLabel} cannot write a summary right now.`}
-                </span>
-              </button>
-            </div>
-            <label className="handoff-remember">
-              <input
-                type="checkbox"
-                className="control-check"
-                checked={remember}
-                onChange={(e) => setRemember(e.target.checked)}
-              />
-              <span>Remember my choice</span>
-            </label>
-            <div className="confirm-actions">
-              <button type="button" className="btn outline lg" onClick={() => editHandoff('')}>Paste my own handoff</button>
-              <button type="button" ref={cancelBtnRef} className="btn outline lg" onClick={onCancel}>
-                Cancel
-              </button>
-            </div>
-          </>
+    <div className="modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
+      <form className="modal confirm handoff-modal" role="dialog" aria-modal="true" aria-labelledby="handoff-dialog-title"
+        onSubmit={(event) => { event.preventDefault(); void confirm(); }}>
+        <h2 id="handoff-dialog-title">Hand this chat to {targetAgentName}</h2>
+        <p className="set-desc">
+          This chat is too long to carry over whole. With your next message, {targetAgentName} gets a brief: what is still open, what changed, what failed, and the latest conversation.
+          {prep.shortened_messages ? ` ${prep.shortened_messages} older ${prep.shortened_messages === 1 ? 'message is' : 'messages are'} shortened or left out.` : ''}
+        </p>
+        <label className="ov-field">
+          <span className="ov-field-label">What should {targetAgentName} do next? <span className="faint">Optional</span></span>
+          <input ref={goalInput} className="input" type="text" maxLength={500} value={goal} onChange={(event) => setGoal(event.target.value)} />
+        </label>
+        {prep.brief && (
+          <details className="handoff-brief">
+            <summary>{brief === prep.brief ? `Read or edit the brief, about ${(prep.approx_tokens ?? 0).toLocaleString()} tokens` : 'Your edited brief'}</summary>
+            <textarea className="input handoff-summary-editor" aria-label={`Brief for ${targetAgentName}`} rows={12} value={brief} onChange={(event) => setBrief(event.target.value)} />
+            {brief !== prep.brief && <button type="button" className="btn sm" onClick={() => setBrief(prep.brief ?? '')}>Undo my edits</button>}
+          </details>
         )}
-
-        {step === 'generating' && (
-          <>
-            <progress className="handoff-progress" aria-label="Generating summary" />
-            <p className="set-desc" role="status">
-              Generating summary with {outgoingLabel}. This uses tokens on {outgoingLabel}&apos;s plan. You can use the Noyce summary while you wait.
-            </p>
-            <div className="confirm-actions">
-              <button
-                type="button"
-                ref={cancelBtnRef}
-                className="btn outline lg"
-                onClick={() => {
-                  cancelledRef.current = true;
-                  onCancel();
-                }}
-              >
-                Cancel
-              </button>
-              <button type="button" className="btn primary lg" onClick={() => editHandoff(prep.noyce_summary)}>
-                Use Noyce summary
-              </button>
+        {summary ? (
+          <label className="ov-field">
+            <span className="ov-field-label">Summary by {outgoing}, sent with the brief</span>
+            <textarea className="input handoff-summary-editor" rows={7} value={summary} onChange={(event) => setSummary(event.target.value)} />
+          </label>
+        ) : writing ? (
+          <div className="handoff-writing">
+            <progress className="handoff-progress" aria-label={`${outgoing} is writing a summary`} />
+            <span className="grow" role="status">{outgoing} is writing a summary.</span>
+            <span className="faint" aria-hidden="true">{left > 0 ? `up to ${left} s` : 'finishing'}</span>
+            <button type="button" className="btn sm" onClick={stop}>Stop</button>
+          </div>
+        ) : prep.ai_available ? (
+          <div className="handoff-ask">
+            <p className="set-desc small">{outgoing} can add why things were decided and what was tried. This uses {outgoing} tokens.</p>
+            <div className="ov-actions">
+              <button type="button" className="btn sm" onClick={() => void write('fresh')}>Add a summary</button>
+              {prep.ai_in_chat && <button type="button" className="btn sm" title="It rereads the whole chat first, in a copy that is thrown away" onClick={() => void write('chat')}>Ask in this chat (more tokens)</button>}
             </div>
-          </>
+          </div>
+        ) : null}
+        {notice && <p className="set-desc small" role="status">{notice}</p>}
+        {source.desktop && (
+          <label className="handoff-remember">
+            <input type="checkbox" className="control-check" checked={skip} onChange={(event) => setSkip(event.target.checked)} />
+            <span>Switch right away next time</span>
+          </label>
         )}
-
-        {step === 'preview' && (
-          <>
-            {notice && (
-              <p className="set-desc" role="status">
-                {notice}
-              </p>
-            )}
-            <label className="handoff-preview-label" htmlFor="handoff-summary-editor">
-              Summary for {targetAgentName}
-            </label>
-            <textarea
-              id="handoff-summary-editor"
-              className="input handoff-summary-editor"
-              rows={7}
-              value={summary}
-              placeholder="Optional summary of earlier turns. Noyce will also carry over your original goal and recent turns."
-              onChange={(e) => setSummary(e.target.value)}
-            />
-            <p className="set-desc small">
-              Edit this summary or replace it with your own handoff. Secrets are redacted automatically.
-            </p>
-            {!!prep.recent_messages?.length && (
-              <details className="handoff-recent">
-                <summary>Recent messages carried over ({prep.recent_messages.length})</summary>
-                <p className="set-desc small">These travel with your summary in conversation order. Long messages show where they were clipped.</p>
-                <div className="handoff-recent-messages" role="region" aria-label="Recent messages carried over" tabIndex={0}>
-                  {prep.recent_messages.map((message, index) => (
-                    <div className="handoff-recent-message" key={index}>
-                      <b>{message.role === 'user' ? 'You' : 'Assistant'}</b>
-                      <p>{message.content}</p>
-                    </div>
-                  ))}
-                </div>
-              </details>
-            )}
-            {error && (
-              <p className="error small" role="alert">
-                {error}
-              </p>
-            )}
-            <div className="confirm-actions">
-              {canRetry && prep.ai_available && (
-                <button type="button" className="btn outline lg" disabled={switching} onClick={() => void startAiSummary()}>
-                  Retry AI summary
-                </button>
-              )}
-              <button
-                type="button"
-                ref={cancelBtnRef}
-                className="btn outline lg"
-                disabled={switching}
-                onClick={onCancel}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn primary lg"
-                disabled={switching}
-                onClick={() => void confirmSwitch()}
-              >
-                {switching ? 'Switching...' : `Switch to ${targetAgentName}`}
-              </button>
-            </div>
-          </>
-        )}
-      </div>
+        {error && <p className="error small" role="alert">{error}</p>}
+        <div className="confirm-actions">
+          <button type="button" className="btn outline lg" disabled={switching} onClick={onCancel}>Cancel</button>
+          <button type="submit" className="btn primary lg" disabled={switching}>{switching ? 'Switching...' : `Switch to ${targetAgentName}`}</button>
+        </div>
+      </form>
     </div>,
     document.body,
   );

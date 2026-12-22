@@ -765,6 +765,9 @@ impl Database {
         tx.execute(
             "DELETE FROM desktop_preferences WHERE key = 'review_drafts:' || ?1
              OR key = 'handoff_summary:' || ?1
+             OR key = 'handoff_goal:' || ?1
+             OR key = 'handoff_brief:' || ?1
+             OR key = 'handoff_delivered:' || ?1
              OR key IN (SELECT 'review_drafts:' || native_id FROM conversation_member WHERE conversation_id=?1)
              OR key IN (SELECT 'review_drafts:' || host_id FROM conversation_member WHERE conversation_id=?1)
              OR key IN (SELECT 'review_drafts:' || native_id FROM conversation_native_alias WHERE conversation_id=?1)",

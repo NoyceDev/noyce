@@ -142,6 +142,35 @@ impl Writer {
     }
 }
 
+/// A chat an agent answers from: a throwaway copy, so the chat itself never sees the question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChatCopy {
+    /// The agent's own id of the chat.
+    pub(crate) native: String,
+    /// Where the chat runs.
+    pub(crate) folder: std::path::PathBuf,
+}
+
+impl Writer {
+    /// [`Writer::args`] for a run that starts as a copy of `chat`. `None` for agents that can
+    /// only continue the chat itself.
+    pub(crate) fn copy_args(self, answer_file: &Path, chat: &ChatCopy) -> Option<Vec<String>> {
+        let mut args = self.args(answer_file, "");
+        match self {
+            Self::Claude => {
+                args.extend(["--resume", &chat.native, "--fork-session"].map(str::to_owned));
+            }
+            // The prompt stays last, on stdin.
+            Self::Codex => {
+                let at = args.len() - 1;
+                args.splice(at..at, ["fork".to_owned(), chat.native.clone()]);
+            }
+            Self::Antigravity | Self::OpenCode => return None,
+        }
+        Some(args)
+    }
+}
+
 /// Runs `command` with `prompt` on stdin and returns its answer, or why there is none.
 pub(crate) async fn run_agent(
     mut command: std::process::Command,
@@ -625,8 +654,13 @@ fn stamp_run(prompt: &str, run_line: &str) -> String {
     }
 }
 
-/// Runs one writer in Noyce's writer folder.
-pub(crate) async fn run_writer(writer: Writer, prompt: &str, limit: Duration) -> Attempt {
+/// Runs one writer in Noyce's writer folder, or as a copy of `chat` in that chat's folder.
+pub(crate) async fn run_writer(
+    writer: Writer,
+    prompt: &str,
+    limit: Duration,
+    chat: Option<&ChatCopy>,
+) -> Attempt {
     // The prompt's first line names this run, recorded where ingest looks, so ingest drops the
     // run's log even when it names no folder, and never drops a chat that only quotes the marker.
     let run_line = noyce_ingest::register_writer_run()
@@ -644,11 +678,16 @@ pub(crate) async fn run_writer(writer: Writer, prompt: &str, limit: Duration) ->
         })
         .map_err(|error| format!("Noyce could not prepare its scratch folder ({error})"))?;
     let answer_file = answer.path().to_path_buf();
+    let args = match chat {
+        Some(chat) => writer
+            .copy_args(&answer_file, chat)
+            .ok_or_else(|| "it cannot answer from a copy of a chat".to_owned())?,
+        None => writer.args(&answer_file, prompt),
+    };
+    let work_in = chat.map_or(folder.as_path(), |chat| chat.folder.as_path());
     let build = || {
         let mut command = noyce_platform::executables::background_agent_command(writer.program());
-        command
-            .args(writer.args(&answer_file, prompt))
-            .current_dir(&folder);
+        command.args(&args).current_dir(work_in);
         command
     };
     let mut command = build();
@@ -715,7 +754,9 @@ async fn ask(
         &order,
         TOTAL_BUDGET,
         |writer| unavailable(db, writer),
-        |writer, limit| async move { run_writer(writer, &prompt_for(diff_limit(writer)), limit).await },
+        |writer, limit| async move {
+            run_writer(writer, &prompt_for(diff_limit(writer)), limit, None).await
+        },
         accept,
     )
     .await
@@ -1002,6 +1043,25 @@ mod tests {
         }
         assert!(!codex.iter().any(|a| a == "PROMPT"));
         // Antigravity and OpenCode take the prompt last, after every flag.
+        let chat = ChatCopy {
+            native: "abc".into(),
+            folder: "/w".into(),
+        };
+        let copy = |writer: Writer| writer.copy_args(Path::new("answer.txt"), &chat);
+        let claude_copy = copy(Writer::Claude).expect("Claude Code can copy a chat");
+        assert_eq!(claude_copy[..claude.len()], claude);
+        assert_eq!(
+            claude_copy[claude.len()..],
+            ["--resume", "abc", "--fork-session"]
+        );
+        let codex_copy = copy(Writer::Codex).expect("Codex can copy a chat");
+        assert_eq!(codex_copy[..codex.len() - 1], codex[..codex.len() - 1]);
+        assert_eq!(codex_copy[codex.len() - 1..], ["fork", "abc", "-"]);
+        assert!(copy(Writer::Antigravity).is_none() && copy(Writer::OpenCode).is_none());
+        for args in [claude_copy, codex_copy] {
+            assert!(!args.iter().any(|arg| arg.contains("dangerously")));
+        }
+
         let agy = Writer::Antigravity.args(Path::new("answer.txt"), "PROMPT");
         assert_eq!(
             agy,

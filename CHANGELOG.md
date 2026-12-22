@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- A chat now keeps a record of the work: commands and whether they succeeded, changed files, test results, tasks, requests and decisions, for Claude Code, Codex, Antigravity and OpenCode. It stays on this computer, holds no file contents or full output, and is deleted with the chat.
+- Switching agents sends a new brief built from that record. A chat of up to about 32,000 characters goes over whole; a longer one keeps what is open, decided, changed and failing, plus the latest conversation. Read or edit it first, say what to do next, or add a summary from the outgoing agent.
+- Overview > State shows that record. Tick requests off, remove what is wrong, rename the topic, or mark any message as a decision, a request or a rule.
+- A chat that was handed over says what was carried over and shows the brief it was given.
+- New MCP tools: `noyce_context` looks things up in the calling chat's record, and `noyce_record_decision` adds a decision to it.
+- Settings > General has a brief size, and long chats can switch right away without asking.
+
 ## 2.4.3 - 2026-12-22
 
 A much lighter daemon while idle or with a chat open, no more false "Limit reached." warnings, and project trust that holds for WSL projects.

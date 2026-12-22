@@ -9,22 +9,23 @@
 //! main transcript, with its old times, into a new session file, so the side chat would show the
 //! main chat's history again; Codex's `fork` writes `forked_from_id` into the new rollout, which
 //! Noyce reads as a subagent of the main chat; Antigravity and OpenCode have no fork command
-//! Noyce can drive, and custom CLIs have none at all. Instead every side chat gets the chat
-//! export's handoff brief (the one "Copy handoff brief" makes), sent once in front of the
+//! Noyce can drive, and custom CLIs have none at all. Instead every side chat gets the
+//! main chat's handoff brief (handoff_brief.rs), sent once in front of the
 //! person's first message there, with a note that it is a side conversation that must not change
 //! files unless the person asks.
 
 use std::sync::Arc;
 
+use noyce_core::ledger::BriefTarget;
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use crate::handoff_brief::Handoff;
+
 /// Preference key prefix; the rest is the side chat's conversation id.
 const KEY: &str = "side_chat:";
-/// Longest brief carried into a side chat, in characters.
-const MAX_BRIEF_CHARS: usize = 12_000;
 /// Longest main chat title kept in the side chat's name.
 const MAX_TITLE_CHARS: usize = 120;
 
@@ -93,25 +94,6 @@ fn folder_missing(folder: &str) -> bool {
     noyce_pty::wsl::target(path).is_none() && !path.is_dir()
 }
 
-/// The export's brief without its file heading (`# Title`) and "Exported from Noyce" line: the
-/// side chat names the main chat already, and those lines mean nothing to the agent.
-fn export_body(brief: &str) -> &str {
-    let mut rest = brief.trim_start();
-    if rest.starts_with("# ") {
-        rest = rest
-            .split_once('\n')
-            .map_or("", |(_, after)| after)
-            .trim_start();
-    }
-    if rest.starts_with("_Exported from Noyce") {
-        rest = rest
-            .split_once("\n\n")
-            .map_or("", |(_, after)| after)
-            .trim_start();
-    }
-    rest
-}
-
 /// The note and brief that go in front of the first message of a side chat, inside one
 /// `<noyce_side_chat main="…">` block (`noyce_core::redact::SIDE_CHAT_TAG`). The app finds the
 /// block by that tag in every agent's transcript and shows it as a chip, not as the person's
@@ -120,11 +102,7 @@ fn seed(main_title: &str, brief: &str) -> String {
     let tag = noyce_core::redact::SIDE_CHAT_TAG;
     // Nothing inside may close the block early.
     let inner = |text: &str| text.replace(&format!("</{tag}"), &format!("<\\/{tag}"));
-    let brief = inner(export_body(brief).trim());
-    let mut kept: String = brief.chars().take(MAX_BRIEF_CHARS).collect();
-    if kept.len() < brief.len() {
-        kept.push_str("\n\n_The brief was cut here to keep this message short._");
-    }
+    let kept = inner(brief.trim());
     let shown = inner(main_title);
     let attribute = main_title
         .replace('&', "&amp;")
@@ -158,6 +136,21 @@ fn read_link(db: &Database, id: &str) -> Result<Option<Link>, noyce_store::Error
     Ok(db
         .conn_query_pref(&format!("{KEY}{root}"))?
         .and_then(|raw| serde_json::from_str(&raw).ok()))
+}
+
+/// The main chat of a side chat, or `None` for any other chat.
+pub(crate) fn main_of(db: &Database, id: &str) -> Result<Option<String>, noyce_store::Error> {
+    Ok(read_link(db, id)?.map(|link| link.main_id))
+}
+
+#[cfg(test)]
+pub(crate) fn link_for_test(db: &Database, side: &str, main: &str) {
+    let link = Link {
+        main_id: main.to_owned(),
+        main_title: String::new(),
+        seed: None,
+    };
+    write_link(db, side, &link).expect("link");
 }
 
 fn write_link(db: &Database, id: &str, link: &Link) -> Result<(), noyce_store::Error> {
@@ -237,26 +230,37 @@ async fn link_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     ) else {
         return json!({"type":"error","message":"The side chat or its main chat is missing from the request. Close the pane and try again."});
     };
-    let options = crate::chat_export::Options {
-        brief_only: true,
-        ..crate::chat_export::Options::default()
-    };
-    let brief = match crate::chat_export::export(db, main.to_owned(), options).await {
-        Ok(brief) => brief,
-        Err(message) => return json!({"type":"error","message":message}),
+    let (database, id, host) = (Arc::clone(db), main.to_owned(), side.to_owned());
+    let read = tokio::task::spawn_blocking(move || {
+        let hosted = noyce_pty::list_active_sessions();
+        let (handoff, title) = {
+            let guard = database.blocking_lock();
+            let launch = guard.conversation_launch(&host)?;
+            let agent = launch.map(|launch| launch.agent).unwrap_or_default();
+            let mut handoff = Handoff::read(&guard, &id, &hosted, &agent)?;
+            // Those wait for the agent the main chat goes to.
+            handoff.pending = noyce_store::PendingHandoff::default();
+            let title = handoff.title().to_owned();
+            (handoff, title)
+        };
+        let (brief, _) = handoff.write(BriefTarget::SideChat);
+        Ok::<_, noyce_store::Error>((brief.text, title))
+    });
+    let Ok(Ok((brief, title))) = read.await else {
+        return json!({"type":"error","message":STORE});
     };
     let main_title = one_line(
-        if brief.title.trim().is_empty() {
+        if title.trim().is_empty() {
             "Untitled chat"
         } else {
-            &brief.title
+            &title
         },
         MAX_TITLE_CHARS,
     );
     let link = Link {
         main_id: main.to_owned(),
         main_title: main_title.clone(),
-        seed: Some(seed(&main_title, &brief.markdown)),
+        seed: Some(seed(&main_title, &brief)),
     };
     let title = format!("Side chat: {main_title}");
     let guard = db.lock().await;
@@ -372,24 +376,5 @@ mod tests {
         assert!(text.starts_with("<noyce_side_chat main=\"Say &quot;hi&quot; &amp; &lt;b&gt;\">"));
         assert_eq!(text.matches("</noyce_side_chat>").count(), 1);
         assert_eq!(noyce_core::redact::strip_side_chat_context(&text), "Ask");
-    }
-
-    #[test]
-    fn the_exports_heading_lines_are_left_out_of_the_brief() {
-        let text = seed(
-            "Fix the cart",
-            "# Fix the cart\n\n_Exported from Noyce on 2026-12-04. Anything that looked like a key was replaced._\n\n- **Project folder:** `/w`\n\n## Handoff brief\n\n**Goal:** fix it",
-        );
-        assert!(!text.contains("# Fix the cart\n"));
-        assert!(!text.contains("Exported from Noyce"));
-        assert!(text.contains("<main-chat-brief>\n- **Project folder:** `/w`\n\n## Handoff brief"));
-    }
-
-    #[test]
-    fn a_long_brief_is_cut_with_a_note() {
-        let long = "x".repeat(MAX_BRIEF_CHARS + 50);
-        let text = seed("T", &long);
-        assert!(text.contains("The brief was cut here"));
-        assert!(text.chars().count() < MAX_BRIEF_CHARS + 1200);
     }
 }

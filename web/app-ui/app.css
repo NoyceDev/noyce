@@ -1461,7 +1461,8 @@ span.diff-ln { cursor: default; }
 @keyframes gc-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes gc-slide-in { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
 @keyframes gc-pop { from { opacity: 0; transform: translateY(4px) scale(0.98); } to { opacity: 1; transform: none; } }
-.bubble, .reply, .tool-line, .inline-ask, .notice, .working { animation: gc-fade-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+/* Not "both": a kept end state holds a transform, and a menu inside could not be fixed to the window. */
+.bubble, .reply, .tool-line, .inline-ask, .notice, .working { animation: gc-fade-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
 .page-inner, .home .hero, .chat-column { animation: gc-fade 220ms ease-out both; }
 .overview, .diff-pane, .term-pane { animation: gc-slide-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .menu, .modal, .search { animation: gc-pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
@@ -1582,7 +1583,7 @@ span.diff-ln { cursor: default; }
   .panel.chat .composer { padding-left: var(--s3); }
 }
 .file-md { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s4) var(--s5); }
-.bubble-wrap { align-self: flex-end; max-width: 80%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; animation: gc-fade-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.bubble-wrap { align-self: flex-end; max-width: 80%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; animation: gc-fade-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
 .bubble-wrap .bubble { max-width: 100%; align-self: auto; animation: none; }
 .attachments { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .attach-thumb { width: 120px; height: 90px; padding: 0; border: 1px solid var(--line-strong); border-radius: var(--r-md); overflow: hidden; background: var(--raised); cursor: zoom-in; }
@@ -3972,18 +3973,43 @@ html[data-resizing='true'] body { user-select: none; }
 /* Long-chat handoff summary dialog */
 .handoff-modal { width: min(520px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: var(--s3); }
 .handoff-progress { width: 100%; max-width: 160px; height: 6px; accent-color: var(--accent); }
-.handoff-recent summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
-.handoff-recent-messages { max-height: 180px; overflow: auto; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r-sm); }
-.handoff-recent-message { font-size: 13px; }
-.handoff-recent-message + .handoff-recent-message { margin-top: var(--s3); }
-.handoff-recent-message p { margin: var(--s1) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.handoff-choices { display: flex; flex-direction: column; gap: var(--s2); }
-.handoff-choice { height: auto; min-height: 54px; padding: var(--s2) var(--s3); display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; white-space: normal; }
-.handoff-choice-title { font-weight: 600; color: var(--text); }
-.handoff-choice-desc { font-size: 12.5px; color: var(--muted); line-height: 1.35; }
-.handoff-choice:disabled { opacity: 0.55; cursor: not-allowed; }
+.handoff-brief summary, .state-body summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
+.handoff-brief[open] { display: grid; gap: var(--s2); }
+.handoff-brief .btn { justify-self: start; }
+.handoff-brief textarea { margin-top: var(--s2); }
+.handoff-writing { display: flex; align-items: center; gap: var(--s3); font-size: 13px; }
+.handoff-writing .handoff-progress { max-width: 72px; }
+.handoff-ask { display: grid; gap: var(--s2); }
+.handoff-ask p { margin: 0; }
+.handoff-notice { align-self: stretch; color: var(--muted); font-size: var(--t-small); }
+.handoff-notice summary { cursor: pointer; list-style: none; text-align: center; }
+.handoff-notice summary::-webkit-details-marker { display: none; }
+.handoff-notice-view { color: var(--text-2); text-decoration: underline; text-underline-offset: 2px; }
+.handoff-notice pre { max-height: 320px; overflow: auto; margin: var(--s2) 0 0; padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--raised); color: var(--text-2); font: 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
+.message-marks { position: relative; }
+.message-marks > summary { list-style: none; cursor: pointer; }
+.message-marks > summary::-webkit-details-marker { display: none; }
+.message-marks > .menu { top: calc(100% + 4px); width: max-content; min-width: 200px; }
+/* Beside the bubble, which leaves that side free, so the message list keeps its rhythm. */
+.bubble-wrap { position: relative; }
+.bubble-wrap > .message-marks { position: absolute; top: 2px; right: calc(100% + 4px); }
+@media (hover: hover) {
+  .bubble-wrap > .message-marks { opacity: 0; transition: opacity 120ms ease-out; }
+  .bubble-wrap:hover > .message-marks, .bubble-wrap > .message-marks:focus-within, .bubble-wrap > .message-marks[open] { opacity: 1; }
+}
+.state-body { padding-inline: 10px; font-size: 13px; }
+.state-body p { margin: 0; }
+.state-part { display: grid; gap: 4px; }
+.state-part details { display: grid; gap: 4px; }
+.state-row { display: flex; align-items: flex-start; gap: var(--s2); min-height: 28px; overflow-wrap: anywhere; }
+.state-row > .grow { min-width: 0; padding-top: 4px; }
+.state-row label { display: flex; align-items: flex-start; gap: var(--s2); cursor: pointer; }
+.state-row > .btn, .state-row > .icon-btn { flex: none; }
+.state-line { padding: 3px 0; overflow-wrap: anywhere; }
+.state-line code { font: 12.5px/1.5 var(--mono); }
+.state-origin { display: block; font-size: 12px; }
+.state-bad { color: var(--danger); }
 .handoff-remember { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); cursor: pointer; min-height: 36px; }
-.handoff-preview-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
 .handoff-summary-editor { width: 100%; min-height: 140px; resize: vertical; font-family: inherit; line-height: 1.45; }
 /* Quiet confirmation after an auto-saved setting */
 .saved-note { min-height: 1.2em; margin: var(--s2) 0 0; font-size: var(--t-micro); color: var(--muted); }

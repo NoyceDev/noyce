@@ -38,6 +38,27 @@ impl Default for UserProfile {
     }
 }
 
+/// What a person prepared for the agent a chat goes to next. The fields are named as the console
+/// sends them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct PendingHandoff {
+    /// A summary they wrote or an agent wrote for them.
+    pub handoff_summary: Option<String>,
+    /// What they want done next.
+    pub handoff_goal: Option<String>,
+    /// The brief as they edited it, sent instead of Noyce's own.
+    pub handoff_brief: Option<String>,
+}
+
+impl PendingHandoff {
+    /// Whether there is nothing to save.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 impl Database {
     /// Loads locally stored, unsent review comments for a session.
     ///
@@ -409,53 +430,97 @@ impl Database {
         Ok(())
     }
 
-    /// Reads an optional user-reviewed or AI-written handoff summary waiting for delivery.
+    /// The handoff brief's size in tokens, when the person chose one.
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite query failure.
-    pub fn get_pending_handoff_summary(&self, id: &str) -> Result<Option<String>, Error> {
-        let root = self.conversation_id(id)?;
-        let key = format!("handoff_summary:{root}");
-        self.conn
-            .query_row(
-                "SELECT value FROM desktop_preferences WHERE key = ?1",
-                [key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(Error::from)
+    pub fn handoff_brief_budget(&self) -> Result<Option<u32>, Error> {
+        Ok(self
+            .conn_query_pref("handoff_brief_budget_tokens")?
+            .and_then(|raw| raw.parse().ok()))
     }
 
-    /// Saves a redacted handoff summary to be delivered with the next prompt after a switch.
+    /// Saves the handoff brief's size in tokens, within the range a brief can have. `None` goes
+    /// back to the default.
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite write failure.
-    pub fn save_pending_handoff_summary(&self, id: &str, summary: &str) -> Result<(), Error> {
+    pub fn save_handoff_brief_budget(&self, tokens: Option<u32>) -> Result<(), Error> {
+        let range = noyce_core::ledger::BRIEF_TOKENS;
+        let raw = tokens.map(|t| t.clamp(*range.start(), *range.end()).to_string());
+        self.conn_execute_pref(
+            "handoff_brief_budget_tokens",
+            raw.as_deref().unwrap_or_default(),
+        )
+    }
+
+    /// What the person prepared for the agent this chat goes to next, until it is delivered.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn pending_handoff(&self, id: &str) -> Result<PendingHandoff, Error> {
         let root = self.conversation_id(id)?;
-        let key = format!("handoff_summary:{root}");
-        let trimmed = summary.trim();
-        if trimmed.is_empty() {
-            self.conn
-                .execute("DELETE FROM desktop_preferences WHERE key = ?1", [key])?;
-            return Ok(());
+        let read = |part: &str| {
+            Ok::<_, Error>(
+                self.conn_query_pref(&format!("{part}:{root}"))?
+                    .filter(|text| !text.is_empty()),
+            )
+        };
+        Ok(PendingHandoff {
+            handoff_summary: read("handoff_summary")?,
+            handoff_goal: read("handoff_goal")?,
+            handoff_brief: read("handoff_brief")?,
+        })
+    }
+
+    /// Saves what the person prepared, redacted and bounded, in place of what waited before.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write failure.
+    pub fn save_pending_handoff(&self, id: &str, pending: &PendingHandoff) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        for (part, text, max) in [
+            ("handoff_summary", &pending.handoff_summary, 20_000),
+            ("handoff_goal", &pending.handoff_goal, 500),
+            ("handoff_brief", &pending.handoff_brief, 64_000),
+        ] {
+            let text =
+                noyce_core::redact::redact_chat_content(text.as_deref().unwrap_or("").trim());
+            let text: String = text.chars().take(max).collect();
+            self.conn_execute_pref(&format!("{part}:{root}"), &text)?;
         }
-        let redacted = noyce_core::redact::redact_chat_content(trimmed);
-        self.conn.execute(
-            "INSERT INTO desktop_preferences(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [key, redacted],
-        )?;
         Ok(())
     }
 
-    /// Clears any pending handoff summary once context has been delivered.
+    /// The last handoff of this chat as it was delivered, as JSON.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn delivered_handoff(&self, id: &str) -> Result<Option<String>, Error> {
+        let root = self.conversation_id(id)?;
+        self.conn_query_pref(&format!("handoff_delivered:{root}"))
+    }
+
+    /// Saves the last handoff of this chat, in place of the one before.
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite write failure.
-    pub fn clear_pending_handoff_summary(&self, id: &str) -> Result<(), Error> {
+    pub fn save_delivered_handoff(&self, id: &str, json: &str) -> Result<(), Error> {
         let root = self.conversation_id(id)?;
-        let key = format!("handoff_summary:{root}");
-        self.conn
-            .execute("DELETE FROM desktop_preferences WHERE key = ?1", [key])?;
+        self.conn_execute_pref(&format!("handoff_delivered:{root}"), json)
+    }
+
+    /// Forgets what the person prepared, once it is delivered.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write failure.
+    pub fn clear_pending_handoff(&self, id: &str) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        self.conn.execute(
+            "DELETE FROM desktop_preferences
+             WHERE key IN ('handoff_summary:' || ?1, 'handoff_goal:' || ?1, 'handoff_brief:' || ?1)",
+            [root],
+        )?;
         Ok(())
     }
 

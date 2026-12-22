@@ -23,9 +23,17 @@ export type HandoffPrepare = {
   outgoing_agent_name: string;
   ai_available: boolean;
   ai_unavailable_reason: string | null;
-  noyce_summary: string;
-  recent_messages?: { role: 'user' | 'assistant'; content: string }[];
+  /** The outgoing agent can also answer from a throwaway copy of this chat. */
+  ai_in_chat?: boolean;
+  /** What the next agent gets; missing on desktops before 2.5. */
+  brief?: string;
+  approx_tokens?: number;
+  /** Messages the brief shortens or leaves out. */
+  shortened_messages?: number;
 };
+
+/** What the person prepared for the next agent. Empty fields clear what waited before. */
+export type PreparedHandoff = { handoff_goal?: string; handoff_summary?: string; handoff_brief?: string };
 
 export type HandoffSummaryResult = {
   ok: boolean;
@@ -614,9 +622,9 @@ export interface Source {
   sendWithReceipt?(chatId: string, text: string, id?: string, shell?: boolean): Promise<Reply>;
   interrupt(chatId: string): Promise<void>;
   /** Moves the conversation to another model, carrying it over. */
-  switchModel(chatId: string, agent: Agent, model: string, handoffSummary?: string): Promise<SwitchResult>;
+  switchModel(chatId: string, agent: Agent, model: string, prepared?: PreparedHandoff): Promise<SwitchResult>;
   prepareHandoffSummary?(chatId: string, agent: Agent, model: string): Promise<HandoffPrepare>;
-  generateAiHandoffSummary?(chatId: string): Promise<HandoffSummaryResult>;
+  generateAiHandoffSummary?(chatId: string, inChat?: boolean): Promise<HandoffSummaryResult>;
   /** Models the CLIs report where a chat runs: `wsl:<distro>` for a WSL distro, this computer otherwise. */
   models(origin?: string): Promise<Model[]>;
   /** The same, with each empty provider's explanation. */

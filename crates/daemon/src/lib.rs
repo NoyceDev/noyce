@@ -51,6 +51,8 @@ pub async fn shutdown_device_streams() {
 pub async fn shutdown_headless_browser() {
     browser_headless::shutdown().await;
 }
+mod chat_state;
+mod context_tool;
 mod dictation;
 mod discord;
 mod discord_catchup;
@@ -65,6 +67,7 @@ pub(crate) mod forge;
 mod git_actions;
 mod git_exclude;
 mod github_bot;
+mod handoff_brief;
 pub mod handoff_eval;
 pub mod hibernation;
 mod host_watch;
@@ -1115,7 +1118,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     let database = Arc::clone(db);
     let conversation = id.to_owned();
     let message = text.to_owned();
-    let (record, prompt, needs_context, side_seeded, tools_enabled) =
+    let (record, prompt, delivered, side_seeded, tools_enabled) =
         tokio::task::spawn_blocking(move || -> Result<_, HandoffError> {
             let id = conversation.as_str();
             let text = message.as_str();
@@ -1125,7 +1128,6 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             let record = remote::conversation_host(&guard, id, &sessions, &hosted)?
                 .ok_or(HandoffError::MissingSession)?
                 .clone();
-            let native = remote::active_conversation_id(&guard, id, &sessions, &hosted)?;
             let needs_context = guard
                 .conversation_target(id)?
                 .is_some_and(|(_, _, pending)| pending);
@@ -1137,19 +1139,15 @@ pub(crate) async fn deliver_conversation_prompt_locked(
                 .get_feature_toggles()
                 .map(|t| t.agent_tools_enabled)
                 .unwrap_or(true);
+            let mut delivered = None;
             let prompt = if needs_context {
-                let (events, title) =
-                    remote::conversation_handoff_chat(&guard, id, &native, &sessions)?;
-                let events = noyce_adapters::codex::clean_stored_conversation(
-                    noyce_adapters::antigravity::clean_stored_conversation(events),
-                );
-                let custom_summary = guard.get_pending_handoff_summary(id)?;
-                continuation_prompt_with_title_and_summary(
-                    &events,
-                    text,
-                    title.as_deref(),
-                    custom_summary.as_deref(),
-                )
+                let handoff = handoff_brief::Handoff::read(&guard, id, &hosted, &record.agent)?;
+                // Git may be slow: other work must not wait for it.
+                drop(guard);
+                let from = handoff.agent_before(&record.agent);
+                let (brief, view) = handoff.write(noyce_core::ledger::BriefTarget::Switch);
+                delivered = Some(handoff_brief::delivered(&brief, &view, from, &record.agent));
+                handoff_brief::in_front_of(&brief, text)
             } else if let Some(seed) = &side_seed {
                 side_chat::seeded(seed, text)
             } else {
@@ -1158,7 +1156,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             Ok((
                 record,
                 prompt,
-                needs_context,
+                delivered,
                 side_seed.is_some(),
                 tools_enabled,
             ))
@@ -1204,10 +1202,11 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         }
     }
     spawn_enter_follow_up(record.clone(), prompt.clone());
-    if needs_context {
+    if let Some(delivered) = delivered {
         let guard = db.lock().await;
+        let _ = guard.save_delivered_handoff(id, &delivered.to_string());
         guard.conversation_context_delivered(&record.session_id)?;
-        let _ = guard.clear_pending_handoff_summary(id);
+        let _ = guard.clear_pending_handoff(id);
     }
     if side_seeded {
         side_chat::seed_delivered(&*db.lock().await, &record.session_id);
