@@ -116,6 +116,7 @@ pub mod spotify;
 mod ssh;
 mod ssh_always_on;
 mod ssh_host;
+mod ssh_limits;
 mod ssh_remote;
 mod support;
 pub mod sync;
@@ -1636,12 +1637,30 @@ pub fn prepare_handoff(
         .ok_or(HandoffError::MissingSession)
 }
 
+/// Names Antigravity chats as Antigravity does, on this computer and in each running WSL distro.
+fn import_antigravity_titles(db: &Database) {
+    let mut homes = vec![vendor_limits::gemini_home()];
+    for distro in noyce_platform::wsl::running_distros() {
+        let share = noyce_platform::wsl::distro_share(&distro);
+        homes.extend(
+            noyce_platform::wsl::distro_homes(&share)
+                .into_iter()
+                .map(|home| home.join(".gemini")),
+        );
+    }
+    for gemini in homes {
+        if let Err(error) = db.import_antigravity_titles(&gemini) {
+            tracing::warn!("Antigravity chat names could not be saved: {error}");
+        }
+    }
+}
+
 /// Derives a bounded display-only label without adding chat text to sync metadata.
 pub(crate) fn conversation_title(db: &Database, session_id: &str) -> Option<String> {
     if let Ok((Some(title), _)) = db.chat_presentation(session_id) {
         return Some(title);
     }
-    if let Ok(Some(title)) = db.conversation_title(session_id) {
+    if let Ok(Some(title)) = db.first_agent_title(session_id) {
         return Some(title);
     }
     let source = db.conversation_source(session_id).ok()?;
@@ -1893,6 +1912,7 @@ impl DaemonOrchestrator {
                     records
                 });
                 let _ = ingest_db.reconcile_antigravity_projects();
+                import_antigravity_titles(&ingest_db);
                 let _ = noyce_ingest::reproject_all(&mut ingest_db);
                 if let Err(error) = pro::run_guardrails(&ingest_db) {
                     tracing::warn!("guardrail evaluation failed: {error}");
@@ -2000,6 +2020,7 @@ impl DaemonOrchestrator {
             let mut db = Database::open(&db_path).map_err(Error::Store)?;
             let report = noyce_ingest::ingest_all_report(&mut db, &|_| false)?;
             db.reconcile_antigravity_projects().map_err(Error::Store)?;
+            import_antigravity_titles(&db);
             noyce_ingest::reproject_all(&mut db)?;
             if let Err(error) = pro::run_guardrails(&db) {
                 tracing::warn!("guardrail evaluation failed: {error}");
@@ -2117,6 +2138,62 @@ mod tests {
         assert!(prompt.contains("Preserve the tail constraint"));
         assert!(prompt.contains("Newest result: export still needs work"));
         assert!(prompt.chars().count() <= 34000);
+    }
+
+    #[test]
+    fn a_provider_switch_never_renames_a_chat() {
+        use noyce_adapters::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        let bytes = b"{\"type\":\"session_meta\",\"timestamp\":\"2026-10-26T12:00:00Z\",\"payload\":{\"id\":\"first\",\"cwd\":\"/workspace\"}}\n{\"type\":\"event_msg\",\"timestamp\":\"2026-10-26T12:00:01Z\",\"payload\":{\"type\":\"user_message\",\"message\":\"Fix reconnect\"}}\n";
+        let batch = CodexAdapter::new().parse(&FileCtx::default(), bytes);
+        let mut second = batch.sessions[0].clone();
+        second.id = "claude-code:second".into();
+        second.agent = noyce_core::AgentId::ClaudeCode;
+        let mut db = noyce_store::Database::open_in_memory().expect("database");
+        db.commit_batch_with_chat(
+            &batch.projects,
+            &[batch.sessions[0].clone(), second],
+            &[],
+            &[],
+            &[],
+            &noyce_store::SourceCheckpoint {
+                file_path: "fixture".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "fixture".into(),
+                last_ingested_at: chrono::Utc::now(),
+            },
+            &batch.chat_events,
+        )
+        .expect("fixture");
+        db.insert_chat_event(&noyce_core::ChatEvent {
+            event_id: "opening".into(),
+            session_id: "codex:first".into(),
+            turn_index: 0,
+            role: noyce_core::ChatRole::User,
+            content: "Fix reconnect".into(),
+            tool_name: None,
+            status: None,
+            created_at: chrono::Utc::now(),
+        })
+        .expect("opening message");
+        db.bind_conversation_host("first-host", "codex:first")
+            .expect("bind");
+        db.continue_conversation("first-host", "second-host")
+            .expect("switch");
+        db.bind_conversation_host("second-host", "claude-code:second")
+            .expect("bind second");
+        db.name_untitled_session("claude-code:second", "Continue handed over work")
+            .expect("second agent's name");
+        let title = || super::conversation_title(&db, "second-host");
+        assert_eq!(title().as_deref(), Some("Fix reconnect"));
+        db.name_untitled_session("codex:first", "Reconnect after sleep")
+            .expect("first agent's name");
+        assert_eq!(title().as_deref(), Some("Reconnect after sleep"));
+        db.name_untitled_session("codex:first", "Another name")
+            .expect("repeat");
+        assert_eq!(title().as_deref(), Some("Reconnect after sleep"));
+        db.rename_chat("second-host", "My name").expect("rename");
+        assert_eq!(title().as_deref(), Some("My name"));
     }
 
     #[test]

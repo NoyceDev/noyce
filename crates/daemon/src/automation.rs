@@ -1449,8 +1449,8 @@ pub fn arm_resume_on_reset(
     };
     // The session's own account: a WSL distro can be signed in to another one.
     let quotas = noyce_core::quota::prefer_origin(
-        &db.get_latest_quota_snapshots()?,
-        &noyce_core::wsl::origin_of(&cwd),
+        &db.get_quota_snapshots_everywhere()?,
+        &noyce_core::quota::workspace_origin(&cwd),
     );
     let now = chrono::Utc::now();
     let limited: Vec<_> = quotas
@@ -1503,15 +1503,17 @@ async fn resume_due(db: &Arc<Mutex<Database>>) {
     if entries.is_empty() {
         return;
     }
-    let Ok(quotas) = store(db, Database::get_latest_quota_snapshots).await else {
+    let Ok(quotas) = store(db, Database::get_quota_snapshots_everywhere).await else {
         return;
     };
     let quotas = noyce_core::quota::current_pools(&quotas);
     let now = chrono::Utc::now();
     for entry in entries {
         // Judge the reset by the account the session runs on (Windows or its WSL distro).
-        let own =
-            noyce_core::quota::prefer_origin(&quotas, &noyce_core::wsl::origin_of(&entry.cwd));
+        let own = noyce_core::quota::prefer_origin(
+            &quotas,
+            &noyce_core::quota::workspace_origin(&entry.cwd),
+        );
         let matching: Vec<_> = own
             .iter()
             .filter(|q| provider(&q.provider) == provider(entry.agent.as_str()))
@@ -1825,7 +1827,7 @@ fn early_handoff_events(
             .map(|model| db.quota_pool_for_model(agent, model))
             .transpose()?
             .flatten();
-        let origin = noyce_core::wsl::origin_of(&record.repo_path);
+        let origin = noyce_core::quota::workspace_origin(&record.repo_path);
         if let Some(quota) = quotas.iter().find(|quota| {
             provider(&quota.provider) == agent
                 && quota.origin == origin
@@ -2003,7 +2005,7 @@ async fn route_limited_with(db: &Arc<Mutex<Database>>, hosted: &[noyce_pty::Sess
                 session.model.clone().unwrap_or_default(),
                 db.conversation_launch(&source_id)?
                     .and_then(|launch| launch.model),
-                noyce_core::wsl::origin_of(&record.repo_path),
+                noyce_core::quota::workspace_origin(&record.repo_path),
             )))
         })
         .await

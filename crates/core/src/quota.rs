@@ -335,6 +335,30 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_on_an_ssh_machine_uses_that_machines_readings_only_there() {
+        assert_eq!(
+            workspace_origin("ssh://dev@box:2222/srv/app"),
+            "ssh:dev@box:2222"
+        );
+        assert_eq!(workspace_origin("/srv/app"), "");
+        let here: QuotaSnapshot = serde_json::from_value(serde_json::json!({
+            "provider": "codex", "limit_id": "codex", "window": "weekly", "used_pct": 1.0,
+            "resets_at": null, "plan": null, "basis": "api", "observed_at": "2026-12-22T00:00:00Z"
+        }))
+        .expect("reading");
+        let mut there = here.clone();
+        there.origin = "ssh:dev@box".into();
+        let all = [here.clone(), there.clone()];
+        assert_eq!(prefer_origin(&all, "ssh:dev@box"), [there.clone()]);
+        assert_eq!(
+            prefer_origin(&all, "ssh:dev@other"),
+            std::slice::from_ref(&here)
+        );
+        assert_eq!(prefer_origin(&all, "wsl:Ubuntu"), [here]);
+        assert!(prefer_origin(&[there], "").is_empty());
+    }
+
+    #[test]
     fn prefer_origin_keeps_the_matching_account_and_falls_back_per_provider() {
         let host = snap(
             QuotaWindow::FiveHour,
@@ -754,7 +778,7 @@ mod terminal_limit_tests {
     }
 }
 /// Narrows `snapshots` to the readings of the account a session runs under. For each provider,
-/// readings whose origin equals `origin` win when any exist; otherwise every reading of that
+/// readings whose origin equals `origin` win when any exist; otherwise every local reading of that
 /// provider is kept, so a session never ends up with no limits at all.
 #[must_use]
 pub fn prefer_origin(snapshots: &[QuotaSnapshot], origin: &str) -> Vec<QuotaSnapshot> {
@@ -762,12 +786,23 @@ pub fn prefer_origin(snapshots: &[QuotaSnapshot], origin: &str) -> Vec<QuotaSnap
         .iter()
         .filter(|s| {
             s.origin == origin
-                || !snapshots
-                    .iter()
-                    .any(|o| o.provider == s.provider && o.origin == origin)
+                || !s.origin.starts_with("ssh:")
+                    && !snapshots
+                        .iter()
+                        .any(|o| o.provider == s.provider && o.origin == origin)
         })
         .cloned()
         .collect()
+}
+
+/// The origin of the limits a chat in `workspace` uses: `ssh:<address>` for a folder on an SSH
+/// machine (`ssh://<address>/...`), `wsl:<distro>` inside a distro share, else empty.
+#[must_use]
+pub fn workspace_origin(workspace: &str) -> String {
+    workspace.strip_prefix("ssh://").map_or_else(
+        || crate::wsl::origin_of(workspace),
+        |rest| format!("ssh:{}", rest.split('/').next().unwrap_or(rest)),
+    )
 }
 
 /// How one place (this computer, a WSL distro) reads a provider's exact limits.

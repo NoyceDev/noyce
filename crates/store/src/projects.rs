@@ -41,6 +41,35 @@ pub struct ProjectUsage {
     pub place: Option<noyce_core::place::Place>,
 }
 
+/// `(conversation id, name)` from one Antigravity summaries file. A WSL share cannot be locked
+/// from Windows, so files there are opened as immutable.
+fn antigravity_names(path: &std::path::Path) -> Result<Vec<(String, String)>, rusqlite::Error> {
+    use rusqlite::OpenFlags;
+    let text = path.to_string_lossy();
+    let conn = if text.starts_with(r"\\") {
+        let uri = text
+            .replace('\\', "/")
+            .replace('%', "%25")
+            .replace('?', "%3f")
+            .replace('#', "%23");
+        rusqlite::Connection::open_with_flags(
+            format!("file://{uri}?immutable=1"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )?
+    } else {
+        rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+    };
+    let mut statement = conn.prepare(
+        "SELECT conversation_id, CASE WHEN trim(title)<>'' THEN title ELSE preview END
+         FROM conversation_summaries
+         WHERE trim(title)<>''
+            OR (trim(preview)<>'' AND length(preview)<=80 AND parent_conversation_id='')",
+    )?;
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+}
+
 pub(crate) fn antigravity_workspace(root: &std::path::Path, conv_id: &str) -> Option<String> {
     ["antigravity-cli", "antigravity"]
         .iter()
@@ -166,6 +195,29 @@ impl Database {
         Ok(())
     }
 
+    /// Names stored Antigravity sessions as Antigravity does, from the `conversation_summaries.db`
+    /// of each of its apps under `gemini` (`~/.gemini`). It keeps the name in `title` or, mostly
+    /// for the CLI, only in `preview`, where a long text is the prompt and not a name. A missing
+    /// or unreadable file is skipped.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the local SQLite store cannot be updated.
+    pub fn import_antigravity_titles(&self, gemini: &std::path::Path) -> Result<(), Error> {
+        let mut names = std::collections::BTreeMap::new();
+        for product in ["antigravity", "antigravity-cli", "antigravity-ide"] {
+            let path = gemini.join(product).join("conversation_summaries.db");
+            if path.is_file() {
+                for (id, name) in antigravity_names(&path).unwrap_or_default() {
+                    names.entry(id).or_insert(name);
+                }
+            }
+        }
+        for (id, name) in names {
+            self.update_native_session_title(&format!("antigravity:{id}"), &name)?;
+        }
+        Ok(())
+    }
+
     /// Reconciles Antigravity session projects by querying the local Antigravity
     /// metadata SQLite database (`~/.gemini/antigravity/conversation_summaries.db`).
     ///
@@ -223,9 +275,9 @@ impl Database {
             .collect();
 
         let mut updated = 0;
-        let mut agy_stmt = match agy_conn.prepare(
-            "SELECT title, workspace_uris FROM conversation_summaries WHERE conversation_id = ?1",
-        ) {
+        let mut agy_stmt = match agy_conn
+            .prepare("SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?1")
+        {
             Ok(s) => s,
             Err(_) => return Ok(0),
         };
@@ -235,9 +287,7 @@ impl Database {
             if let Ok(mut rows) = agy_stmt.query(params![conv_id])
                 && let Ok(Some(row)) = rows.next()
             {
-                let title: Option<String> =
-                    row.get(0).ok().filter(|s: &String| !s.trim().is_empty());
-                let uris_json: Option<String> = row.get(1).ok();
+                let uris_json: Option<String> = row.get(0).ok();
                 let mut detected_ws = None;
                 if let Some(raw_uris) = uris_json
                     && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_uris)
@@ -286,14 +336,8 @@ impl Database {
                         .unwrap_or(project.id);
 
                     let _ = self.conn.execute(
-                            "UPDATE session SET project_id = ?1, title = COALESCE(?2, title) WHERE id = ?3",
-                            params![proj_id, title, sid],
-                        );
-                    updated += 1;
-                } else if title.is_some() {
-                    let _ = self.conn.execute(
-                        "UPDATE session SET title = ?1 WHERE id = ?2 AND title IS NOT ?1",
-                        params![title, sid],
+                        "UPDATE session SET project_id = ?1 WHERE id = ?2",
+                        params![proj_id, sid],
                     );
                     updated += 1;
                 }
@@ -471,6 +515,51 @@ mod tests {
 
     use super::*;
     use noyce_core::Project;
+
+    #[test]
+    fn antigravity_chats_take_the_name_antigravity_shows() {
+        let dir = tempfile::tempdir().expect("dir");
+        let summaries = |product: &str, rows: &str| {
+            std::fs::create_dir_all(dir.path().join(product)).expect("product");
+            rusqlite::Connection::open(dir.path().join(product).join("conversation_summaries.db"))
+                .and_then(|conn| {
+                    conn.execute_batch(&format!(
+                        "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT NOT NULL DEFAULT '', preview TEXT NOT NULL DEFAULT '', parent_conversation_id TEXT NOT NULL DEFAULT '');
+                         INSERT INTO conversation_summaries VALUES {rows};"
+                    ))
+                })
+                .expect("summaries");
+        };
+        let long = "do this ".repeat(20);
+        summaries("antigravity", "('both','App name','x','')");
+        summaries(
+            "antigravity-cli",
+            &format!(
+                "('both','','CLI name',''),('cli','','Sync The Repository',''),('long','','{long}',''),('child','','Child preview','both')"
+            ),
+        );
+        let db = crate::Database::open_in_memory().expect("db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p','k','/w/a','a');
+                 INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at,title)
+                 SELECT 'antigravity:'||column1,'antigravity','cli','p','idle','2026-12-22T00:00:00Z','2026-12-22T00:00:00Z','the prompt'
+                 FROM (VALUES ('both'),('cli'),('long'),('child'));",
+            )
+            .expect("sessions");
+        db.import_antigravity_titles(dir.path()).expect("import");
+        db.import_antigravity_titles(&dir.path().join("none"))
+            .expect("nothing there");
+        let title = |id: &str| {
+            db.conversation_title(&format!("antigravity:{id}"))
+                .expect("title")
+                .expect("named")
+        };
+        assert_eq!(title("both"), "App name");
+        assert_eq!(title("cli"), "Sync The Repository");
+        assert_eq!(title("long"), "the prompt");
+        assert_eq!(title("child"), "the prompt");
+    }
 
     #[test]
     fn known_workspace_folders_cover_projects_sessions_and_launches_once() {

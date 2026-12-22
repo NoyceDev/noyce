@@ -1049,6 +1049,9 @@ fn import_native_titles(db: &Database, agent: AgentId, bytes: &[u8]) -> Result<(
     for (id, title) in noyce_adapters::titles::native_session_titles(agent, bytes) {
         db.update_native_session_title(&id, &title)?;
     }
+    for (id, title) in noyce_adapters::titles::generated_session_titles(agent, bytes) {
+        db.name_untitled_session(&id, &title)?;
+    }
     Ok(())
 }
 

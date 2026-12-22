@@ -541,24 +541,34 @@ mod tests {
         assert!(wsl_command("-x", MACHINE_SNAPSHOT_SCRIPT, &[]).is_none());
     }
 
+    /// Writes an executable script from a child process. Written by this process, a program another
+    /// test thread starts meanwhile inherits the open file, and running it fails: "Text file busy".
+    #[cfg(unix)]
+    fn write_program(path: &std::path::Path, script: &str) {
+        let status = Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(path)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     /// With no `docker` on this computer, Podman is read and stopped, as on SSH machines.
     #[cfg(unix)]
     #[test]
     fn this_computer_falls_back_to_podman() {
-        use std::os::unix::fs::PermissionsExt as _;
         const CHILD: &str = "NOYCE_PODMAN_FALLBACK_TEST";
         let Some(bin) = std::env::var_os(CHILD) else {
             let dir = tempfile::tempdir().unwrap();
             let podman = dir.path().join("podman");
-            std::fs::write(
+            write_program(
                 &podman,
                 r#"#!/bin/sh
 if [ "$1" = stop ]; then echo "$@" > "$0.stopped"; exit 0; fi
 echo '[{"Id":"5e6f7a8b9c0d1e2f","Names":["site_web_1"],"Image":"node:22","State":"running","Status":"Up 2 minutes"}]'
 "#,
-            )
-            .unwrap();
-            std::fs::set_permissions(&podman, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -592,7 +602,6 @@ echo '[{"Id":"5e6f7a8b9c0d1e2f","Names":["site_web_1"],"Image":"node:22","State"
     /// and any other call with an empty pod list, saving that call's arguments beside itself.
     #[cfg(unix)]
     fn fake_kubectl(dir: &std::path::Path, context: &str) -> String {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("kubectl");
         let script = r#"#!/bin/sh
 if [ "$1" = config ]; then
@@ -603,8 +612,7 @@ echo "$*" > "$0.args"
 echo '{"kind":"List","items":[]}'
 "#
         .replace("CONTEXT", context);
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&path, &script);
         path.to_string_lossy().into_owned()
     }
 

@@ -649,24 +649,56 @@ impl Database {
         Ok(())
     }
 
-    /// Reads the native label before bounded opening-message fallback candidates.
+    /// Possible names for a chat its first agent gave none ([`Self::first_agent_title`]), best
+    /// first: the opening messages, else a label from an agent the chat was switched to later, so
+    /// a switch never renames it.
     ///
     /// # Errors
     /// Returns [`Error`] if the query fails.
     pub fn conversation_title_candidates(&self, session_id: &str) -> Result<Vec<String>, Error> {
-        let mut titles: Vec<String> = self.conversation_title(session_id)?.into_iter().collect();
-        let mut statement = self.conn.prepare("SELECT substr(content, 1, 8192) FROM chat_event WHERE session_id = ?1 AND role = 'user' ORDER BY turn_index, created_at, event_id LIMIT 16")?;
+        let mut titles: Vec<String> = Vec::new();
+        let mut statement = self.conn.prepare_cached("SELECT substr(content, 1, 8192) FROM chat_event WHERE session_id = ?1 AND role = 'user' ORDER BY turn_index, created_at, event_id LIMIT 16")?;
         let rows = statement.query_map(params![session_id], |row| row.get(0))?;
         for row in rows {
             let prompt: String = row?;
             if let Some(title) = noyce_core::chat_title::title_from_prompt(&prompt) {
+                // The list of chats asks this for every unnamed chat: stop at the first usable one.
+                let usable = !matches!(
+                    title.to_ascii_lowercase().as_str(),
+                    "unknown" | "untitled session"
+                );
                 titles.push(title);
+                if usable {
+                    break;
+                }
             }
+        }
+        if titles.is_empty() {
+            titles.extend(self.conversation_title(session_id)?);
         }
         Ok(titles
             .into_iter()
             .map(|title| noyce_core::redact::redact_chat_content(&title))
             .collect())
+    }
+
+    /// Gives a session the redacted name its agent made up, unless it already has one.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite cannot update existing session metadata.
+    pub fn name_untitled_session(&self, session_id: &str, title: &str) -> Result<(), Error> {
+        let untitled = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM session WHERE id=?1 AND trim(coalesce(title,''))=''",
+                [session_id],
+                |_| Ok(()),
+            )
+            .optional()?;
+        match untitled {
+            Some(()) => self.update_native_session_title(session_id, title),
+            None => Ok(()),
+        }
     }
 
     /// Updates a native app's redacted label without changing activity timestamps.

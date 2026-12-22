@@ -802,7 +802,7 @@ fn keep_record(written: &mut BTreeMap<String, String>, record: String, named: Op
 /// the account) in its `auth.json`; Claude Code names its account and the organization that pays
 /// for it (`oauthAccount.accountUuid`, `organizationUuid`; none for a personal plan) in `profile`,
 /// its `.claude.json`. OpenCode's `auth.json` holds bare tokens for each provider and names none.
-fn account_of(item: &str, bytes: &[u8], profile: Option<&[u8]>) -> Option<String> {
+pub(crate) fn account_of(item: &str, bytes: &[u8], profile: Option<&[u8]>) -> Option<String> {
     if item == "claude-code" {
         let file: Value = serde_json::from_slice(profile?).ok()?;
         let account = &file["oauthAccount"];
@@ -820,20 +820,25 @@ fn account_of(item: &str, bytes: &[u8], profile: Option<&[u8]>) -> Option<String
         .pointer("/tokens/account_id")?
         .as_str()
         .filter(|id| !id.is_empty())?;
+    let claims = codex_claims(&file)?;
+    let user = claims["sub"].as_str().filter(|sub| !sub.is_empty())?;
+    Some(format!("{account} {user}"))
+}
+
+/// What the `id_token` in Codex's `auth.json` says about the person signed in.
+pub(crate) fn codex_claims(file: &Value) -> Option<Value> {
     let payload = file
         .pointer("/tokens/id_token")?
         .as_str()?
         .split('.')
         .nth(1)?;
     let payload = crate::plugins::decode_base64(&payload.replace('-', "+").replace('_', "/"))?;
-    let claims: Value = serde_json::from_slice(&payload).ok()?;
-    let user = claims["sub"].as_str().filter(|sub| !sub.is_empty())?;
-    Some(format!("{account} {user}"))
+    serde_json::from_slice(&payload).ok()
 }
 
 /// The sign-in file of `item` on a POSIX machine, as `$f`. Exit 4: not kept in a file there; 5:
 /// Codex's config.toml, which says where, could not be read.
-fn remote_file(item: &str) -> &'static str {
+pub(crate) fn remote_file(item: &str) -> &'static str {
     match item {
         "claude-code" => {
             r#"[ "$(uname -s)" = Darwin ] && exit 4; f=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"#
@@ -855,7 +860,7 @@ fn remote_file(item: &str) -> &'static str {
 /// inside [`SSH_TIMEOUT`]): escapes go line by line, before the lines are joined (an escape never
 /// spans one), and each string is its own awk record, as editing fields of one long record is not. Exit 3: no such
 /// file; 4: `item` names its account in its sign-in file, or names none; 5: not readable.
-fn profile_script(item: &str) -> String {
+pub(crate) fn profile_script(item: &str) -> String {
     if item != "claude-code" {
         return "exit 4".to_owned();
     }
@@ -881,7 +886,7 @@ fn read_script(item: &str) -> String {
 }
 
 /// The file between the read script's marks, `None` when they are missing.
-fn between_marks(output: &[u8]) -> Option<&[u8]> {
+pub(crate) fn between_marks(output: &[u8]) -> Option<&[u8]> {
     let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let rest = &output[find(output, READ_START)? + READ_START.len()..];
     Some(&rest[..find(rest, READ_END)?])

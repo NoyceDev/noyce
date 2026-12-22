@@ -55,11 +55,23 @@ fn quota_snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuotaSna
 }
 
 impl Database {
-    /// Queries the latest quota pool snapshot for each distinct `(provider, limit_id, window)`.
+    /// The latest reading of each pool and window on this computer and its WSL distros. SSH
+    /// machines are left out: their accounts must not steer work that runs here.
     ///
     /// # Errors
     /// Returns [`Error`] if query execution fails.
     pub fn get_latest_quota_snapshots(&self) -> Result<Vec<QuotaSnapshot>, Error> {
+        let mut out = self.get_quota_snapshots_everywhere()?;
+        out.retain(|q| !q.origin.starts_with("ssh:"));
+        Ok(out)
+    }
+
+    /// [`Self::get_latest_quota_snapshots`] with the readings of SSH machines
+    /// (`ssh:<address>`), to show every place or to pick the one a chat runs in.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if query execution fails.
+    pub fn get_quota_snapshots_everywhere(&self) -> Result<Vec<QuotaSnapshot>, Error> {
         let mut stmt = self.conn.prepare(LATEST_QUOTA_SQL)?;
 
         let rows = stmt.query_map([], quota_snapshot_from_row)?;
@@ -70,7 +82,11 @@ impl Database {
         }
 
         out.retain(|q| !q.limit_id.to_lowercase().contains("placeholder"));
+        // The rate-limit errors it checks against come from this computer's sessions.
+        let (ssh, mut out): (Vec<_>, Vec<_>) =
+            out.into_iter().partition(|q| q.origin.starts_with("ssh:"));
         self.apply_antigravity_resource_exhausted_crosscheck(&mut out)?;
+        out.extend(ssh);
         Ok(out)
     }
 

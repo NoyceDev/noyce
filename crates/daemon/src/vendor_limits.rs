@@ -734,20 +734,8 @@ fn claude_access_token() -> Result<String, String> {
     claude_access_token_in(&claude_config_dir(), chrono::Utc::now().timestamp_millis())
 }
 
-fn claude_oauth_in(dir: &Path) -> Result<serde_json::Value, String> {
-    let file = noyce_platform::read_from_offset(&dir.join(".credentials.json"), 0)
-        .map_err(|_| signed_out("claude"))?
-        .bytes;
-    serde_json::from_slice::<serde_json::Value>(&file)
-        .ok()
-        .and_then(|value| value.get("claudeAiOauth").cloned())
-        .ok_or_else(|| {
-            "Claude sign-in has no OAuth login (API-key logins have no plan limits)".to_owned()
-        })
-}
-
-fn claude_access_token_in(dir: &Path, now_ms: i64) -> Result<String, String> {
-    let oauth = claude_oauth_in(dir)?;
+/// The usable access token in Claude Code's `claudeAiOauth`, or why there is none.
+pub(crate) fn claude_token_of(oauth: &serde_json::Value, now_ms: i64) -> Result<String, String> {
     let expires_ms = oauth
         .get("expiresAt")
         .and_then(serde_json::Value::as_i64)
@@ -771,6 +759,22 @@ fn claude_access_token_in(dir: &Path, now_ms: i64) -> Result<String, String> {
         // Claude Code blanks the token when it signs out; sending an empty bearer would only
         // come back as a vague HTTP error.
         .ok_or_else(|| signed_out("claude"))
+}
+
+fn claude_oauth_in(dir: &Path) -> Result<serde_json::Value, String> {
+    let file = noyce_platform::read_from_offset(&dir.join(".credentials.json"), 0)
+        .map_err(|_| signed_out("claude"))?
+        .bytes;
+    serde_json::from_slice::<serde_json::Value>(&file)
+        .ok()
+        .and_then(|value| value.get("claudeAiOauth").cloned())
+        .ok_or_else(|| {
+            "Claude sign-in has no OAuth login (API-key logins have no plan limits)".to_owned()
+        })
+}
+
+fn claude_access_token_in(dir: &Path, now_ms: i64) -> Result<String, String> {
+    claude_token_of(&claude_oauth_in(dir)?, now_ms)
 }
 
 /// Host reading plus one per signed-in account in each running WSL distro. A distro is its own
@@ -862,7 +866,7 @@ fn signed_in_claude_dir(homes: Vec<PathBuf>) -> Option<PathBuf> {
         .find(|dir| dir.join(".credentials.json").is_file())
 }
 
-async fn fetch_claude_with(
+pub(crate) async fn fetch_claude_with(
     client: &reqwest::Client,
     token: Result<String, String>,
 ) -> Result<Vec<QuotaSnapshot>, String> {
@@ -924,7 +928,7 @@ async fn fetch_claude_with(
     ))
 }
 
-fn codex_home() -> PathBuf {
+pub(crate) fn codex_home() -> PathBuf {
     noyce_core::env::user_dir("CODEX_HOME")
         .unwrap_or_else(|| noyce_platform::user_home_dir().join(".codex"))
 }
@@ -937,6 +941,11 @@ fn codex_credentials_in(dir: &Path) -> Result<(String, String), String> {
         .bytes;
     let auth =
         serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|_| signed_out("codex"))?;
+    codex_credentials_of(&auth)
+}
+
+/// `(access token, account id)` in the contents of Codex's `auth.json`.
+pub(crate) fn codex_credentials_of(auth: &serde_json::Value) -> Result<(String, String), String> {
     let tokens = auth.get("tokens").filter(|tokens| tokens.is_object());
     if tokens.is_none()
         && auth
@@ -961,7 +970,13 @@ fn codex_credentials_in(dir: &Path) -> Result<(String, String), String> {
 
 /// Reads Codex's 5-hour and weekly windows from its usage endpoint (a GET, never a model request).
 async fn fetch_codex(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, String> {
-    let (token, account) = codex_credentials_in(&codex_home())?;
+    fetch_codex_with(client, codex_credentials_in(&codex_home())?).await
+}
+
+pub(crate) async fn fetch_codex_with(
+    client: &reqwest::Client,
+    (token, account): (String, String),
+) -> Result<Vec<QuotaSnapshot>, String> {
     let response = client
         .get("https://chatgpt.com/backend-api/wham/usage")
         .bearer_auth(token)
@@ -1020,7 +1035,7 @@ async fn fetch_codex(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, Str
     Ok(rows)
 }
 
-fn gemini_home() -> PathBuf {
+pub(crate) fn gemini_home() -> PathBuf {
     noyce_core::env::user_dir("GEMINI_HOME")
         .unwrap_or_else(|| noyce_platform::user_home_dir().join(".gemini"))
 }
@@ -1057,9 +1072,8 @@ async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
         ) else {
             continue;
         };
-        // Prefer the pooled summary (5-hour and weekly per group); older servers only report per model.
-        for method in ["RetrieveUserQuotaSummary", "GetUserStatus"] {
-            let request = client
+        let call = async |method: &str| {
+            client
                 .post(format!(
                     "http://127.0.0.1:{port}{}{method}",
                     "/exa.language_server_pb.LanguageServerService/"
@@ -1068,11 +1082,15 @@ async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
                 .header("X-Codeium-Csrf-Token", csrf)
                 .json(&serde_json::json!({
                     "metadata": {"ideName": "antigravity", "extensionName": "antigravity", "locale": "en"}
-                }));
-            let Ok(reply) = request.send().await else {
-                continue;
-            };
-            let Ok(body) = reply.json::<serde_json::Value>().await else {
+                }))
+                .send()
+                .await?
+                .json::<serde_json::Value>()
+                .await
+        };
+        // Prefer the pooled summary (5-hour and weekly per group); older servers only report per model.
+        for method in ["RetrieveUserQuotaSummary", "GetUserStatus"] {
+            let Ok(body) = call(method).await else {
                 continue;
             };
             let now = chrono::Utc::now();
@@ -1087,14 +1105,24 @@ async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
                 {
                     *members = noyce_adapters::antigravity::parse_quota_pool_members(&body);
                 }
+                // The app keeps its own sign-in, which can differ from the CLI's.
+                let status = if method == "GetUserStatus" {
+                    Some(body)
+                } else {
+                    call("GetUserStatus").await.ok()
+                };
+                crate::agy_usage::note_app_reading(Some(status.and_then(|status| {
+                    Some(status.pointer("/userStatus/email")?.as_str()?.to_owned())
+                })));
                 return Ok(quota);
             }
         }
     }
+    crate::agy_usage::note_app_reading(None);
     Err("No running Antigravity agent; limits appear while one is running".into())
 }
 
-fn https_client() -> Result<reqwest::Client, String> {
+pub(crate) fn https_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .https_only(true)
         .timeout(Duration::from_secs(15))
@@ -1180,6 +1208,8 @@ pub async fn check(provider: &str) -> Result<Vec<QuotaSnapshot>, String> {
 /// Polls opted-in providers every minute and stores their quota rows. Each pass first
 /// keeps the Claude sign-in fresh when Noyce depends on it (see [`keepalive_due`]).
 pub fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
+    // Its own task, so a slow machine never delays this computer's readings.
+    tokio::spawn(crate::ssh_limits::run(db.clone()));
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(POLL);
         let mut refreshers: std::collections::BTreeMap<String, Refresher> =
