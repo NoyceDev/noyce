@@ -80,6 +80,66 @@ pub(crate) fn activity(gemini: &std::path::Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// Set while this computer's reading comes from the Antigravity app: the email the app named, if
+/// any. `None` when the reading comes from the CLI.
+static APP_READING: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+
+pub(crate) fn note_app_reading(app: Option<Option<String>>) {
+    if let Ok(mut reading) = APP_READING.lock() {
+        *reading = app;
+    }
+}
+
+/// The account behind this computer's reading.
+pub(crate) fn host_email(gemini: &std::path::Path) -> Option<String> {
+    match APP_READING.lock().ok()?.clone() {
+        Some(app) => app,
+        None => cli_email(gemini),
+    }
+}
+
+/// The account the Antigravity CLI at `gemini` (`~/.gemini`) runs as: the one its newest logs
+/// say it signed in with (the sign-in itself may be in the system keyring), else the email in its
+/// token file. `cli.log` is not used: in WSL it is a link Windows cannot follow.
+pub(crate) fn cli_email(gemini: &std::path::Path) -> Option<String> {
+    use std::io::Read as _;
+    let cli = gemini.join("antigravity-cli");
+    // Names carry the start time, so they sort by age.
+    let mut logs: Vec<_> = std::fs::read_dir(cli.join("log"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .filter(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with("cli-") && name.ends_with(".log")
+        })
+        .collect();
+    logs.sort_unstable_by(|a, b| b.cmp(a));
+    logs.iter()
+        .take(5)
+        .find_map(|name| {
+            let mut head = Vec::new();
+            std::fs::File::open(cli.join("log").join(name))
+                .ok()?
+                .take(256 * 1024)
+                .read_to_end(&mut head)
+                .ok()?;
+            logged_email(&String::from_utf8_lossy(&head))
+        })
+        .or_else(|| {
+            let file = std::fs::read(cli.join("antigravity-oauth-token-unified")).ok()?;
+            let file: serde_json::Value = serde_json::from_slice(&file).ok()?;
+            Some(file.get("id_token_email")?.as_str()?.to_owned())
+        })
+}
+
+fn logged_email(log: &str) -> Option<String> {
+    let (_, rest) = log.rsplit_once("applyAuthResult: email=")?;
+    let email = rest.split([',', ' ', '\r', '\n']).next()?;
+    email.contains('@').then(|| email.to_owned())
+}
+
 /// Each running WSL distro's Antigravity usage through its own `agy`, tagged `wsl:<distro>`.
 /// A distro without a working agy is skipped quietly; each probe is bounded like the host's.
 /// `(origin, used lately, reading)` per distro.
@@ -389,6 +449,41 @@ mod merge_tests {
             ),
             Err("not running".to_owned())
         );
+    }
+}
+
+#[cfg(test)]
+mod email_tests {
+    use super::cli_email;
+
+    #[test]
+    fn the_cli_account_is_the_newest_logged_sign_in_else_the_token_files() {
+        let dir = tempfile::tempdir().expect("dir");
+        let cli = dir.path().join("antigravity-cli");
+        std::fs::create_dir_all(cli.join("log")).expect("log dir");
+        assert_eq!(cli_email(dir.path()), None);
+        std::fs::write(
+            cli.join("antigravity-oauth-token-unified"),
+            r#"{"token":{"access_token":"SECRET"},"id_token_email":"file@x.com"}"#,
+        )
+        .expect("token file");
+        assert_eq!(cli_email(dir.path()).as_deref(), Some("file@x.com"));
+        let log = |name: &str, body: &str| {
+            std::fs::write(cli.join("log").join(name), body).expect("log");
+        };
+        let line = |email: &str| {
+            format!(
+                "I1222 08:09:31.049518 1 server_oauth.go:385] applyAuthResult: email={email}, authMethod=consumer, quotaProject=\r\n"
+            )
+        };
+        log("cli-20261221_080000.log", &line("old@x.com"));
+        log(
+            "cli-20261222_080000.log",
+            &(line("before@x.com") + &line("now@x.com")),
+        );
+        // Just started: not signed in yet, so the run before it decides.
+        log("cli-20261222_090000.log", "starting\n");
+        assert_eq!(cli_email(dir.path()).as_deref(), Some("now@x.com"));
     }
 }
 

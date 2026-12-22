@@ -802,7 +802,7 @@ fn keep_record(written: &mut BTreeMap<String, String>, record: String, named: Op
 /// the account) in its `auth.json`; Claude Code names its account and the organization that pays
 /// for it (`oauthAccount.accountUuid`, `organizationUuid`; none for a personal plan) in `profile`,
 /// its `.claude.json`. OpenCode's `auth.json` holds bare tokens for each provider and names none.
-fn account_of(item: &str, bytes: &[u8], profile: Option<&[u8]>) -> Option<String> {
+pub(crate) fn account_of(item: &str, bytes: &[u8], profile: Option<&[u8]>) -> Option<String> {
     if item == "claude-code" {
         let file: Value = serde_json::from_slice(profile?).ok()?;
         let account = &file["oauthAccount"];
@@ -820,15 +820,20 @@ fn account_of(item: &str, bytes: &[u8], profile: Option<&[u8]>) -> Option<String
         .pointer("/tokens/account_id")?
         .as_str()
         .filter(|id| !id.is_empty())?;
+    let claims = codex_claims(&file)?;
+    let user = claims["sub"].as_str().filter(|sub| !sub.is_empty())?;
+    Some(format!("{account} {user}"))
+}
+
+/// What the `id_token` in Codex's `auth.json` says about the person signed in.
+pub(crate) fn codex_claims(file: &Value) -> Option<Value> {
     let payload = file
         .pointer("/tokens/id_token")?
         .as_str()?
         .split('.')
         .nth(1)?;
     let payload = crate::plugins::decode_base64(&payload.replace('-', "+").replace('_', "/"))?;
-    let claims: Value = serde_json::from_slice(&payload).ok()?;
-    let user = claims["sub"].as_str().filter(|sub| !sub.is_empty())?;
-    Some(format!("{account} {user}"))
+    serde_json::from_slice(&payload).ok()
 }
 
 /// The sign-in file of `item` on a POSIX machine, as `$f`. Exit 4: not kept in a file there; 5:

@@ -924,7 +924,7 @@ async fn fetch_claude_with(
     ))
 }
 
-fn codex_home() -> PathBuf {
+pub(crate) fn codex_home() -> PathBuf {
     noyce_core::env::user_dir("CODEX_HOME")
         .unwrap_or_else(|| noyce_platform::user_home_dir().join(".codex"))
 }
@@ -1020,7 +1020,7 @@ async fn fetch_codex(client: &reqwest::Client) -> Result<Vec<QuotaSnapshot>, Str
     Ok(rows)
 }
 
-fn gemini_home() -> PathBuf {
+pub(crate) fn gemini_home() -> PathBuf {
     noyce_core::env::user_dir("GEMINI_HOME")
         .unwrap_or_else(|| noyce_platform::user_home_dir().join(".gemini"))
 }
@@ -1057,9 +1057,8 @@ async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
         ) else {
             continue;
         };
-        // Prefer the pooled summary (5-hour and weekly per group); older servers only report per model.
-        for method in ["RetrieveUserQuotaSummary", "GetUserStatus"] {
-            let request = client
+        let call = async |method: &str| {
+            client
                 .post(format!(
                     "http://127.0.0.1:{port}{}{method}",
                     "/exa.language_server_pb.LanguageServerService/"
@@ -1068,11 +1067,15 @@ async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
                 .header("X-Codeium-Csrf-Token", csrf)
                 .json(&serde_json::json!({
                     "metadata": {"ideName": "antigravity", "extensionName": "antigravity", "locale": "en"}
-                }));
-            let Ok(reply) = request.send().await else {
-                continue;
-            };
-            let Ok(body) = reply.json::<serde_json::Value>().await else {
+                }))
+                .send()
+                .await?
+                .json::<serde_json::Value>()
+                .await
+        };
+        // Prefer the pooled summary (5-hour and weekly per group); older servers only report per model.
+        for method in ["RetrieveUserQuotaSummary", "GetUserStatus"] {
+            let Ok(body) = call(method).await else {
                 continue;
             };
             let now = chrono::Utc::now();
@@ -1087,10 +1090,20 @@ async fn fetch_antigravity() -> Result<Vec<QuotaSnapshot>, String> {
                 {
                     *members = noyce_adapters::antigravity::parse_quota_pool_members(&body);
                 }
+                // The app keeps its own sign-in, which can differ from the CLI's.
+                let status = if method == "GetUserStatus" {
+                    Some(body)
+                } else {
+                    call("GetUserStatus").await.ok()
+                };
+                crate::agy_usage::note_app_reading(Some(status.and_then(|status| {
+                    Some(status.pointer("/userStatus/email")?.as_str()?.to_owned())
+                })));
                 return Ok(quota);
             }
         }
     }
+    crate::agy_usage::note_app_reading(None);
     Err("No running Antigravity agent; limits appear while one is running".into())
 }
 

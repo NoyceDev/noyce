@@ -286,6 +286,14 @@ fn account_groups(
         );
     }
     let several = groups.len() > 1;
+    // One email can hold two accounts (personal and team): say where each is signed in.
+    let labels: Vec<String> = groups.iter().map(|group| group.1.clone()).collect();
+    for group in &mut groups {
+        if labels.iter().filter(|label| **label == group.1).count() > 1 {
+            let place = crate::accounts::account_from(None, &group.2[0]).label;
+            group.1 = format!("{} ({place})", group.1);
+        }
+    }
     groups
         .into_iter()
         .map(|(_, label, origins, mut group)| {
@@ -828,6 +836,21 @@ mod tests {
         assert_eq!(cards[1].origins, ["wsl:Ubuntu"]);
         assert_eq!(cards[0].windows.len(), 1);
         assert_eq!(cards[1].windows[0].snapshot.used_pct, 60.0);
+    }
+
+    #[test]
+    fn two_accounts_with_one_email_are_told_apart_by_place() {
+        let now = chrono::Utc::now();
+        let views = vec![
+            origin_pool("", 10.0, now),
+            origin_pool("wsl:Ubuntu", 60.0, now),
+        ];
+        let cards = codex_cards(views, &|_, origin| crate::accounts::Account {
+            key: format!("id-{origin}"),
+            label: "a@x.com".into(),
+        });
+        let labels: Vec<_> = cards.iter().filter_map(|c| c.account.as_deref()).collect();
+        assert_eq!(labels, ["a@x.com (This computer)", "a@x.com (WSL: Ubuntu)"]);
     }
 
     #[test]
