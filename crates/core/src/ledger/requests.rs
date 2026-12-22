@@ -186,8 +186,7 @@ const VERBS: &[&str] = &[
 /// Words a rule with "always" or "never" can follow. After others it describes something ("the
 /// app never sends it").
 const BEFORE_RULE: &[&str] = &[
-    "and", "or", "please", "you", "u", "should", "must", "to", "then", "so", "also", "but",
-    "pls",
+    "and", "or", "please", "you", "u", "should", "must", "to", "then", "so", "also", "but", "pls",
 ];
 
 const STOP: &[&str] = &[

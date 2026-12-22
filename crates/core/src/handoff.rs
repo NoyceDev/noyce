@@ -2,6 +2,7 @@
 //!
 //! No I/O, no async. Used by both `continuation_prompt` and `handoff_eval`.
 
+use crate::ledger::{MAX_TODO, TodoItem, TodoStatus};
 use crate::{ChatEvent, ChatRole, redact};
 use serde::{Deserialize, Serialize};
 
@@ -455,6 +456,28 @@ fn is_plan_header(line: &str) -> bool {
     })
 }
 
+/// The tasks of the plan a message states, or `None` when it states none.
+pub(crate) fn plan_items(text: &str) -> Option<Vec<TodoItem>> {
+    let block = find_plan_block(text)?;
+    let items: Vec<TodoItem> = block
+        .lines()
+        .filter(|line| is_list_item(line))
+        .map(|line| {
+            let text = line.trim_start_matches(|c: char| c.is_ascii_digit() || "-*. ".contains(c));
+            let (text, status) = match text.split_once("] ") {
+                Some(("[x" | "[X", rest)) => (rest, TodoStatus::Done),
+                Some(("[ ", rest)) => (rest, TodoStatus::Open),
+                _ => (text, TodoStatus::Open),
+            };
+            TodoItem {
+                text: take_chars(text.trim(), MAX_TODO),
+                status,
+            }
+        })
+        .collect();
+    (!items.is_empty()).then_some(items)
+}
+
 fn find_plan_block(text: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
 
@@ -503,7 +526,7 @@ fn find_plan_block(text: &str) -> Option<String> {
     None
 }
 
-const DECISION_MARKERS: [&str; 19] = [
+pub(crate) const DECISION_MARKERS: [&str; 19] = [
     "we'll use ",
     "we will use ",
     "let's use ",

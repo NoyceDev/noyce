@@ -3,9 +3,11 @@
 
 mod requests;
 mod types;
+mod view;
 
 pub use requests::*;
 pub use types::{
     MAX_COMMAND, MAX_ERROR_LINE, MAX_FAILING, MAX_QUERY, MAX_TODO, StepClass, StepOutcome,
     TestOutcome, TodoItem, TodoStatus, ToolStep, bounded_redacted, classify_tool,
 };
+pub use view::*;
