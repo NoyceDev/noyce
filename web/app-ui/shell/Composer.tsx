@@ -1305,7 +1305,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             onClick={() => setCompactConfirm(true)}><Icon name="compact" size={17} /></button>}
           {levels.length > 0 && <button type="button" className="model-btn effort-btn bar-extra" ref={effortTrigger}
             aria-label={`Thinking effort: ${effortShown}`}
-            title={effort || !effortDefault ? `Thinking effort: ${effort ? effortShown : "the model's default"}` : `Thinking effort: ${effortShown}, the model's default`}
+            title={effort || !effortDefault ? `Thinking effort: ${effort ? effortShown : "the model's default"}` : `Thinking effort: ${effortShown}, the model's default, unless the agent's own settings choose another`}
             aria-haspopup="dialog" aria-expanded={menu === 'effort'} onClick={() => setMenu(menu === 'effort' ? null : 'effort')}>
             <Icon name="effort" size={17} /><span className="ellipsis effort-label">{effortShown}</span>
           </button>}
