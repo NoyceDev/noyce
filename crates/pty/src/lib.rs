@@ -2266,13 +2266,18 @@ async fn host_health_handler(
         .ok()
         .map(|output| native_turn_state(&state.agent, state.protocol, &output.screen_rows()))
         .unwrap_or_default();
-    let (limit_message, auth_failed) = state
-        .scrollback
-        .lock()
-        .ok()
-        .map_or((None, false), |output| {
-            (output.limit_message.clone(), output.auth_failed)
-        });
+    let (limit_message, auth_failed) =
+        state
+            .scrollback
+            .lock()
+            .ok()
+            .map_or((None, false), |output| {
+                let flagged = output.limit_message.is_some();
+                (
+                    live_limit_message(&state.agent, &output.screen_rows(), flagged),
+                    output.auth_failed,
+                )
+            });
     Json(serde_json::json!({
         "ok": true,
         "session_id": state.session_id,
@@ -2558,6 +2563,19 @@ fn startup_needs_setup(agent: &str, bytes: &[u8]) -> bool {
     startup_needs_setup_from_rows(agent, &render_screen_rows(bytes), bytes.len())
 }
 
+/// The limit message to report: only while a limit line is the latest thing on the rendered
+/// screen and the agent is not shown working. The raw output scan (`flagged`) also fires on the
+/// same words printed in a command, a diff or a reply, which are no limit.
+fn live_limit_message(agent: &str, rows: &[String], flagged: bool) -> Option<String> {
+    if !flagged
+        || native_turn_state(agent, false, rows).busy == Some(true)
+        || !limit_blocks_prompt(agent, rows, true)
+    {
+        return None;
+    }
+    noyce_core::quota::terminal_limit_message(&rows.join("\n"))
+}
+
 fn limit_blocks_prompt(agent: &str, rows: &[String], has_limit_message: bool) -> bool {
     if !has_limit_message {
         return false;
@@ -2642,7 +2660,7 @@ async fn host_input_handler(
             let rows = output.screen_rows();
             output.total_bytes == output.live_start
                 || startup_needs_setup_from_rows(&state.agent, &rows, output.len())
-                || limit_blocks_prompt(&state.agent, &rows, output.limit_message.is_some())
+                || live_limit_message(&state.agent, &rows, output.limit_message.is_some()).is_some()
                 || (state.agent == "codex" && !codex_prompt_ready_with(&output.live_bytes(), &rows))
         })
     {
@@ -6882,6 +6900,45 @@ mod tests {
             &ready_rows,
             sb.len()
         ));
+    }
+
+    #[test]
+    fn printed_limit_words_are_not_a_limit_but_a_limit_screen_is() {
+        for agent in ["claude", "codex"] {
+            // The words in a command or reply while the agent works: not a limit.
+            let mut sb = Scrollback::new(SCROLLBACK_BYTES);
+            sb.append(
+                "\x1b[2J\x1b[1;1H\x1b[38;5;216mRunning grep -rn \"resource_exhausted\" crates\x1b[m\x1b[3;1H* Working (12s \u{2022} esc to interrupt)"
+                    .as_bytes(),
+            );
+            assert!(
+                sb.limit_message.is_some(),
+                "{agent}: the raw scan still notices"
+            );
+            assert_eq!(
+                live_limit_message(agent, &sb.screen_rows(), true),
+                None,
+                "{agent}"
+            );
+        }
+        // Idle again with the prompt drawn after the words: not a limit either.
+        let mut sb = Scrollback::new(SCROLLBACK_BYTES);
+        sb.append(
+            b"\x1b[2J\x1b[1;1Hfound rate limit exceeded in docs\x1b[3;1H> \x1b[4;1H? for shortcuts",
+        );
+        assert_eq!(live_limit_message("claude", &sb.screen_rows(), true), None);
+        // A real limit screen: reported, as plain screen text.
+        let mut sb = Scrollback::new(SCROLLBACK_BYTES);
+        sb.append(
+            "\x1b[2J\x1b[1;1H? for shortcuts\x1b[10;1H\x1b[1mYou've hit your limit \u{b7} resets 11pm\x1b[m"
+                .as_bytes(),
+        );
+        let message = live_limit_message("claude", &sb.screen_rows(), true).expect("limit");
+        assert_eq!(
+            message,
+            "Limit reached. You've hit your limit \u{b7} resets 11pm"
+        );
+        assert_eq!(live_limit_message("claude", &sb.screen_rows(), false), None);
     }
 
     #[test]
