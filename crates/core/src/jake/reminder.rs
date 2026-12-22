@@ -23,9 +23,12 @@ word_enum! {
 /// was closed are not made up for.
 #[must_use]
 pub fn next_due(first: NaiveDateTime, repeat: Repeat, now: NaiveDateTime) -> Option<NaiveDateTime> {
-    if first > now {
+    let weekend = |at: NaiveDateTime| matches!(at.weekday(), Weekday::Sat | Weekday::Sun);
+    if first > now && !(repeat == Repeat::Weekdays && weekend(first)) {
         return Some(first);
     }
+    // The first one can still be ahead: on a weekend, for weekdays.
+    let now = now.max(first);
     let days = u64::try_from((now.date() - first.date()).num_days()).unwrap_or(0);
     let every = |step: u64| {
         let at = first.checked_add_days(Days::new(days - days % step))?;
@@ -41,7 +44,7 @@ pub fn next_due(first: NaiveDateTime, repeat: Repeat, now: NaiveDateTime) -> Opt
         Repeat::Weekly => every(7),
         Repeat::Weekdays => {
             let mut at = every(1)?;
-            while matches!(at.weekday(), Weekday::Sat | Weekday::Sun) {
+            while weekend(at) {
                 at = at.checked_add_days(Days::new(1))?;
             }
             Some(at)
@@ -97,6 +100,12 @@ mod tests {
                 Repeat::Weekdays,
                 "2026-12-25 17:00",
                 Some("2026-12-28 17:00"),
+            ),
+            (
+                "2026-12-26 09:00",
+                Repeat::Weekdays,
+                "2026-12-23 10:00",
+                Some("2026-12-28 09:00"),
             ),
             (
                 "2026-12-04 17:00",

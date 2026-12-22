@@ -79,6 +79,17 @@ async fn only_jake_works_for_the_person() {
     }
     let me = json!({"op":"search","about":"person"});
     ask(&db, "other", "noyce_memory", me).await.unwrap_err();
+    // A chat he spoke in before is an ordinary one.
+    db.lock()
+        .await
+        .jake_add_session("his-next", None, "chat", "codex")
+        .unwrap();
+    assert!(
+        ask(&db, "his-next", "noyce_jake", status.clone())
+            .await
+            .is_ok()
+    );
+    assert!(ask(&db, "his", "noyce_jake", status).await.is_err());
 }
 
 #[tokio::test]

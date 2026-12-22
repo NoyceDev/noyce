@@ -228,9 +228,11 @@ impl ToolServer {
 /// person already sets that variable. A WSL agent also gets it in `WSLENV`.
 pub(crate) fn extend_opencode_env(env: &mut Vec<(String, String)>, session_id: &str, repo: &Path) {
     let only = only_noyce(env);
-    if env.iter().any(|(key, _)| key == OPENCODE_CONFIG_ENV)
-        || std::env::var_os(OPENCODE_CONFIG_ENV).is_some()
-    {
+    let given = env.iter().find(|(key, _)| key == OPENCODE_CONFIG_ENV);
+    let given = given
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var(OPENCODE_CONFIG_ENV).ok());
+    if given.is_some() && !only {
         tracing::warn!(
             "Noyce tools not attached to OpenCode: OPENCODE_CONFIG_CONTENT is already set"
         );
@@ -241,15 +243,29 @@ pub(crate) fn extend_opencode_env(env: &mut Vec<(String, String)>, session_id: &
     };
     let mut config = server.opencode_config();
     if only {
-        for name in own_names("opencode", repo) {
-            config["mcp"][name] = json!({"enabled": false});
-        }
+        let given = given.and_then(|it| serde_json::from_str::<Value>(&it).ok());
+        config = only_noyce_opencode(given, config, own_names("opencode", repo));
+        env.retain(|(key, _)| key != OPENCODE_CONFIG_ENV);
     }
     add_opencode_env(env, &server, &config);
     crate::mcp_servers::write_record(
         session_id,
         &crate::mcp_servers::record_for("opencode", &Default::default(), true),
     );
+}
+
+/// The person's inline config (`given`) with Noyce's tools (`ours`) and every other server off.
+fn only_noyce_opencode(given: Option<Value>, ours: Value, own: Vec<String>) -> Value {
+    let mut config = given.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let inline = config["mcp"]
+        .as_object()
+        .map(|it| it.keys().cloned().collect());
+    let inline: Vec<String> = inline.unwrap_or_default();
+    config["mcp"] = ours["mcp"].clone();
+    for name in own.into_iter().chain(inline).filter(|it| it != MCP_KEY) {
+        config["mcp"][name] = json!({"enabled": false});
+    }
+    config
 }
 
 fn add_opencode_env(env: &mut Vec<(String, String)>, server: &ToolServer, config: &Value) {
@@ -837,7 +853,10 @@ pub(crate) fn attach(
     if matches!(agent, "agy" | "antigravity") {
         sync_antigravity(session_id, repo);
         if let Some(plan) = &managed {
-            sync_antigravity_managed(repo, &plan.agy_file);
+            // It cannot leave servers out, so for Jake its list stays as it is.
+            if !only {
+                sync_antigravity_managed(repo, &plan.agy_file);
+            }
             crate::mcp_servers::write_record(
                 session_id,
                 &crate::mcp_servers::record_for(agent, plan, enabled()),
@@ -1163,6 +1182,15 @@ mod tests {
         ] {
             assert!(codex.iter().any(|arg| arg == off), "{off}: {codex:?}");
         }
+        let given = json!({"provider": {"x": {}}, "mcp": {"mail": {"type": "local"}}});
+        let ours = json!({"mcp": {"noyce": {"type": "local"}}});
+        let opencode = only_noyce_opencode(Some(given), ours, vec!["files".into()]);
+        assert_eq!(
+            opencode,
+            json!({"provider": {"x": {}}, "mcp": {
+                "noyce": {"type": "local"}, "mail": {"enabled": false}, "files": {"enabled": false}
+            }})
+        );
         assert!(!only_noyce(&[]));
         assert!(only_noyce(&[(ONLY_NOYCE_TOOLS_ENV.into(), "1".into())]));
     }

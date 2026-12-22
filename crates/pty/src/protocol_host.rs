@@ -285,7 +285,7 @@ pub async fn run_protocol_host(
             // with this process's environment (`NOYCE_HOME`, the chat ID), so it reaches this
             // daemon. Either way the chat sees exactly one `noyce` server.
             crate::agent_tools::sync_antigravity(session_id, repo);
-            if managed.is_some() {
+            if managed.is_some() && !only {
                 crate::agent_tools::sync_antigravity_managed(repo, &serde_json::Map::new());
             }
             let mut acp = Vec::new();

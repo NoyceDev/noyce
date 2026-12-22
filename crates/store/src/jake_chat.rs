@@ -197,7 +197,7 @@ impl Database {
         Ok(chat.optional()?)
     }
 
-    /// Whether this session speaks as Jake.
+    /// Whether this session speaks as Jake now. One he spoke in before does not.
     ///
     /// # Errors
     /// Returns [`Error`] if the query fails.
@@ -205,7 +205,8 @@ impl Database {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM jake_session j
                 LEFT JOIN conversation_member m ON m.conversation_id = j.run_id
-             WHERE j.kind = 'chat' AND ?1 IN (j.run_id, m.host_id))",
+             WHERE ?1 IN (j.run_id, m.host_id) AND j.run_id = (SELECT run_id FROM jake_session
+                WHERE kind = 'chat' ORDER BY julianday(started_at) DESC, rowid DESC LIMIT 1))",
             [session_id],
             |row| row.get(0),
         )?)

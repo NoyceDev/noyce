@@ -3,7 +3,7 @@
 
 use super::tools::{one, text, word};
 use crate::automation::store;
-use chrono::{DateTime, Local, NaiveDateTime, Utc};
+use chrono::{DateTime, Local, LocalResult, NaiveDateTime, Utc};
 use noyce_core::jake::{DUE, REMINDER, Repeat, next_due};
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, Error, Reminder};
@@ -66,7 +66,7 @@ fn ring<Z: chrono::TimeZone>(
             db.jake_add_own(&id, REMINDER, &said, now)?;
             db.automation_notice(&id, "", &said)?;
         }
-        match next_due(it.first_local, it.repeat, local).and_then(|at| utc(&zone, at)) {
+        match next(&zone, it.first_local, it.repeat, local, now) {
             Some(at) => {
                 it.due_at = at;
                 db.jake_save_reminder(&it, now)?;
@@ -80,12 +80,27 @@ fn ring<Z: chrono::TimeZone>(
     Ok((rang, None))
 }
 
-/// A time on the person's clock. One the clock skips in spring is an hour later.
-fn utc<Z: chrono::TimeZone>(zone: &Z, at: NaiveDateTime) -> Option<DateTime<Utc>> {
-    let on = |at| zone.from_local_datetime(&at).earliest();
-    on(at)
-        .or_else(|| on(at + chrono::Duration::hours(1)))
-        .map(|at| at.with_timezone(&Utc))
+/// The next time after `now`, which the person's clock shows as `local`. A time the clock skips
+/// in spring is an hour later; one it shows twice in autumn is the first that is still ahead.
+fn next<Z: chrono::TimeZone>(
+    zone: &Z,
+    first: NaiveDateTime,
+    repeat: Repeat,
+    local: NaiveDateTime,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let on = |at: NaiveDateTime| {
+        let found = match zone.from_local_datetime(&at) {
+            LocalResult::None => zone.from_local_datetime(&(at + chrono::Duration::hours(1))),
+            found => found,
+        };
+        let ahead = |at: &DateTime<Utc>| *at > now;
+        let [a, b] = [found.clone().earliest(), found.latest()];
+        let mut both = [a, b].into_iter().flatten().map(|at| at.to_utc());
+        both.find(ahead)
+    };
+    let due = next_due(first, repeat, local)?;
+    on(due).or_else(|| on(next_due(first, repeat, due)?))
 }
 
 fn spoken(at: NaiveDateTime) -> String {
@@ -116,24 +131,28 @@ pub(super) fn add(db: &Database, args: &Value) -> Result<String, String> {
         Some(it) => Repeat::parse(it).ok_or("repeat is daily, weekdays, weekly or monthly.")?,
         None => Repeat::Never,
     };
+    let after = |minutes: u64| {
+        let minutes = chrono::Duration::try_minutes(i64::try_from(minutes).ok()?)?;
+        now.checked_add_signed(minutes)
+    };
     let first = match (args["in_minutes"].as_u64(), word(args, "at")) {
-        (Some(minutes), _) => i64::try_from(minutes)
-            .ok()
-            .and_then(chrono::Duration::try_minutes)
-            .and_then(|it| local.checked_add_signed(it))
-            .ok_or("That is too far away.")?,
+        (Some(minutes), _) => after(minutes).ok_or("That is too far away.")?.naive_local(),
         (None, Some(at)) => NaiveDateTime::parse_from_str(&at.replace('T', " "), "%Y-%m-%d %H:%M")
             .map_err(|_| "Pass at as their local time: YYYY-MM-DD HH:MM.")?,
         (None, None) => return Err("Pass at, or in_minutes. Ask them when.".to_owned()),
     };
-    let due = next_due(first, repeat, local).ok_or("That time has passed. Ask them when.")?;
+    // Counted in real minutes, also over a change of the clock.
+    let due = match args["in_minutes"].as_u64().and_then(after) {
+        Some(at) => Some(at.to_utc()),
+        None => next(&Local, first, repeat, local, now.to_utc()),
+    };
     let mut it = Reminder {
         id: 0,
         text: redact_chat_content(what),
         first_local: first,
         repeat,
         act: args["act"] == true,
-        due_at: utc(&Local, due).ok_or("There is no such time.")?,
+        due_at: due.ok_or("That time has passed. Ask them when.")?,
     };
     if db.jake_reminders().map_err(text)?.len() >= MOST {
         return Err("There are too many reminders. Cancel some first.".to_owned());
@@ -237,6 +256,68 @@ mod tests {
             db.jake_unanswered().unwrap().is_empty(),
             "no agent is needed"
         );
+    }
+
+    /// UTC+1, and UTC+2 between 28 March and 31 October 2027, each time at 01:00 UTC.
+    #[derive(Clone)]
+    struct Summer;
+
+    impl chrono::TimeZone for Summer {
+        type Offset = FixedOffset;
+        fn from_offset(_: &FixedOffset) -> Self {
+            Self
+        }
+        fn offset_from_local_date(&self, _: &chrono::NaiveDate) -> LocalResult<FixedOffset> {
+            LocalResult::None
+        }
+        fn offset_from_local_datetime(&self, at: &NaiveDateTime) -> LocalResult<FixedOffset> {
+            let hours = [2, 1].map(|it| FixedOffset::east_opt(it * 3600).unwrap());
+            let fits = |it: &&FixedOffset| self.offset_from_utc_datetime(&(*at - **it)) == **it;
+            match hours.iter().filter(fits).collect::<Vec<_>>()[..] {
+                [one] => LocalResult::Single(*one),
+                [one, two] => LocalResult::Ambiguous(*one, *two),
+                _ => LocalResult::None,
+            }
+        }
+        fn offset_from_utc_date(&self, at: &chrono::NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&at.and_hms_opt(12, 0, 0).unwrap())
+        }
+        fn offset_from_utc_datetime(&self, at: &NaiveDateTime) -> FixedOffset {
+            let change = |month, day| {
+                let day = chrono::NaiveDate::from_ymd_opt(2027, month, day).unwrap();
+                day.and_hms_opt(1, 0, 0).unwrap()
+            };
+            let summer = (change(3, 28)..change(10, 31)).contains(at);
+            FixedOffset::east_opt(if summer { 7200 } else { 3600 }).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_clock_neither_loses_nor_repeats_it() {
+        let due = |first: &str, now: &str| {
+            let first = NaiveDateTime::parse_from_str(first, "%Y-%m-%d %H:%M").unwrap();
+            let now = at(now).to_utc();
+            let local = now.with_timezone(&Summer).naive_local();
+            next(&Summer, first, Repeat::Daily, local, now).unwrap()
+        };
+        let is = |time: &str| at(time).to_utc();
+        // The night has 02:45 twice: the first, the second when that is over, then the next day.
+        let first = "2027-10-01 02:45";
+        assert_eq!(
+            due(first, "2027-10-31T02:30:00+02:00"),
+            is("2027-10-31T02:45:00+02:00")
+        );
+        assert_eq!(
+            due(first, "2027-10-31T02:30:00+01:00"),
+            is("2027-10-31T02:45:00+01:00")
+        );
+        assert_eq!(
+            due(first, "2027-10-31T02:45:00+02:00"),
+            is("2027-11-01T02:45:00+01:00")
+        );
+        // In spring there is no 02:45 that night.
+        let spring = due("2027-03-01 02:45", "2027-03-27T12:00:00+01:00");
+        assert_eq!(spring, is("2027-03-28T03:45:00+02:00"));
     }
 
     #[test]
