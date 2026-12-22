@@ -75,11 +75,8 @@ impl Database {
         let root = self.conversation_id(id)?;
         Ok(self
             .conn
-            .query_row(
-                "SELECT title, archived FROM conversation_presentation WHERE id = ?1",
-                [root],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .prepare_cached("SELECT title, archived FROM conversation_presentation WHERE id = ?1")?
+            .query_row([root], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?
             .unwrap_or_default())
     }
@@ -360,7 +357,7 @@ impl Database {
     /// Returns an error if conversation metadata cannot be read.
     pub fn conversation_source(&self, id: &str) -> Result<String, Error> {
         let root = self.conversation_id(id)?;
-        Ok(self.conn.query_row("SELECT native_id FROM conversation_member WHERE conversation_id=?1 AND native_id IS NOT NULL ORDER BY position LIMIT 1",[root],|row| row.get(0)).optional()?.unwrap_or_else(|| id.to_owned()))
+        Ok(self.conn.prepare_cached("SELECT native_id FROM conversation_member WHERE conversation_id=?1 AND native_id IS NOT NULL ORDER BY position LIMIT 1")?.query_row([root],|row| row.get(0)).optional()?.unwrap_or_else(|| id.to_owned()))
     }
 
     /// Returns the durable conversation identity for a native session or host.
@@ -368,17 +365,16 @@ impl Database {
     /// # Errors
     /// Returns an error if the local mapping cannot be read.
     pub fn conversation_id(&self, id: &str) -> Result<String, Error> {
-        let member: Option<String> = self.conn.query_row("SELECT conversation_id FROM conversation_member WHERE host_id=?1 OR native_id=?1 OR conversation_id=?1 LIMIT 1", [id], |row| row.get(0)).optional()?;
+        let member: Option<String> = self.conn.prepare_cached("SELECT conversation_id FROM conversation_member WHERE host_id=?1 OR native_id=?1 OR conversation_id=?1 LIMIT 1")?.query_row([id], |row| row.get(0)).optional()?;
         if let Some(root) = member {
             return Ok(root);
         }
         Ok(self
             .conn
-            .query_row(
+            .prepare_cached(
                 "SELECT conversation_id FROM conversation_native_alias WHERE native_id=?1",
-                [id],
-                |row| row.get(0),
-            )
+            )?
+            .query_row([id], |row| row.get(0))
             .optional()?
             .unwrap_or_else(|| id.to_owned()))
     }
@@ -690,7 +686,7 @@ impl Database {
 
     fn member_title(&self, id: &str, first_only: bool) -> Result<Option<String>, Error> {
         let root = self.conversation_id(id)?;
-        let mut statement = self.conn.prepare(r#"
+        let mut statement = self.conn.prepare_cached(r#"
             WITH members AS (
                 SELECT native_id,host_id,position FROM conversation_member WHERE conversation_id=?1
                 UNION ALL SELECT ?1,?1,0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)

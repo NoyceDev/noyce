@@ -649,22 +649,33 @@ impl Database {
         Ok(())
     }
 
-    /// Possible names for a chat, best first: the first agent's own label, the opening messages,
-    /// then a label from an agent the chat was switched to later, so a switch never renames it.
+    /// Possible names for a chat its first agent gave none ([`Self::first_agent_title`]), best
+    /// first: the opening messages, else a label from an agent the chat was switched to later, so
+    /// a switch never renames it.
     ///
     /// # Errors
     /// Returns [`Error`] if the query fails.
     pub fn conversation_title_candidates(&self, session_id: &str) -> Result<Vec<String>, Error> {
-        let mut titles: Vec<String> = self.first_agent_title(session_id)?.into_iter().collect();
-        let mut statement = self.conn.prepare("SELECT substr(content, 1, 8192) FROM chat_event WHERE session_id = ?1 AND role = 'user' ORDER BY turn_index, created_at, event_id LIMIT 16")?;
+        let mut titles: Vec<String> = Vec::new();
+        let mut statement = self.conn.prepare_cached("SELECT substr(content, 1, 8192) FROM chat_event WHERE session_id = ?1 AND role = 'user' ORDER BY turn_index, created_at, event_id LIMIT 16")?;
         let rows = statement.query_map(params![session_id], |row| row.get(0))?;
         for row in rows {
             let prompt: String = row?;
             if let Some(title) = noyce_core::chat_title::title_from_prompt(&prompt) {
+                // The list of chats asks this for every unnamed chat: stop at the first usable one.
+                let usable = !matches!(
+                    title.to_ascii_lowercase().as_str(),
+                    "unknown" | "untitled session"
+                );
                 titles.push(title);
+                if usable {
+                    break;
+                }
             }
         }
-        titles.extend(self.conversation_title(session_id)?);
+        if titles.is_empty() {
+            titles.extend(self.conversation_title(session_id)?);
+        }
         Ok(titles
             .into_iter()
             .map(|title| noyce_core::redact::redact_chat_content(&title))
