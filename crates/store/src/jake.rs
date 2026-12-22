@@ -54,6 +54,8 @@ pub struct JakeTask {
     pub branch: Option<String>,
     /// When a rule started it without asking.
     pub auto_started_at: Option<DateTime<Utc>>,
+    /// When a rule or the person last said go.
+    pub started_at: Option<DateTime<Utc>>,
     /// When it was made.
     pub created_at: DateTime<Utc>,
     /// When it last changed.
@@ -184,6 +186,7 @@ pub(crate) fn migrate_v25(conn: &mut Connection) -> Result<(), Error> {
             wait_json TEXT,
             branch TEXT,
             auto_started_at TEXT,
+            started_at TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             UNIQUE(source, external_id)
@@ -268,7 +271,8 @@ fn json<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite
 }
 
 const TASK_COLUMNS: &str = "id, source, external_id, project_id, repo, ticket_key, title, \
-    body_redacted, url, template, status, wait_json, branch, auto_started_at, created_at, updated_at";
+    body_redacted, url, template, status, wait_json, branch, auto_started_at, started_at, \
+    created_at, updated_at";
 
 fn task_row(row: &Row<'_>) -> rusqlite::Result<JakeTask> {
     let waits = row.get_ref(11)?.data_type() != rusqlite::types::Type::Null;
@@ -287,8 +291,9 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<JakeTask> {
         wait: if waits { Some(json(row, 11)?) } else { None },
         branch: row.get(12)?,
         auto_started_at: row.get(13)?,
-        created_at: row.get(14)?,
-        updated_at: row.get(15)?,
+        started_at: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
     })
 }
 
@@ -473,14 +478,14 @@ impl Database {
         self.conn.execute(
             "INSERT INTO jake_task(id, source, external_id, project_id, repo, ticket_key, title,
                 body_redacted, url, template, status, wait_json, branch, auto_started_at,
-                created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+                started_at, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
              ON CONFLICT(id) DO UPDATE SET source=excluded.source,
                 external_id=excluded.external_id, project_id=excluded.project_id,
                 repo=excluded.repo, ticket_key=excluded.ticket_key, title=excluded.title,
                 body_redacted=excluded.body_redacted, url=excluded.url, template=excluded.template, status=excluded.status, wait_json=excluded.wait_json,
                 branch=excluded.branch, auto_started_at=excluded.auto_started_at,
-                updated_at=excluded.updated_at",
+                started_at=excluded.started_at, updated_at=excluded.updated_at",
             params![
                 task.id,
                 task.source.as_str(),
@@ -496,6 +501,7 @@ impl Database {
                 wait,
                 task.branch,
                 task.auto_started_at,
+                task.started_at,
                 task.created_at,
                 task.updated_at,
             ],
@@ -564,6 +570,16 @@ impl Database {
                 step.verdict,
             ],
         )?;
+        Ok(())
+    }
+
+    /// Forgets a task's steps, so that it starts over.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_clear_steps(&self, task_id: &str) -> Result<(), Error> {
+        self.conn
+            .execute("DELETE FROM jake_step WHERE task_id = ?1", [task_id])?;
         Ok(())
     }
 
@@ -747,6 +763,7 @@ mod tests {
             wait: None,
             branch: Some("jake/noy-42".into()),
             auto_started_at: None,
+            started_at: None,
             created_at: at(5),
             updated_at: at(5),
         }
@@ -935,6 +952,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let auto = |id: &str, day: i64| JakeTask {
             auto_started_at: Some(at(5) - chrono::Duration::days(day)),
+            started_at: Some(at(6)),
             ..task(id, id)
         };
         for it in [

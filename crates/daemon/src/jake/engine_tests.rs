@@ -1,0 +1,455 @@
+use super::engine::{Computer, Engine, cancel_task, new_worktree, start_task};
+use crate::automation_runs::{self as runs, AutomationRun, RunStatus};
+use chrono::{Duration, Utc};
+use noyce_core::jake::{
+    BriefKind, ClaudeUse, EventSource, JakeSettings, LoadSnapshot, StepKind, TaskStatus, Template,
+    WaitReason,
+};
+use noyce_store::{Database, JakeTask};
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Mutex as StdMutex};
+use tokio::sync::Mutex;
+
+fn log(path: &str) -> noyce_store::SourceCheckpoint {
+    noyce_store::SourceCheckpoint {
+        file_path: path.into(),
+        last_read_offset: 0,
+        file_size: 0,
+        fingerprint: String::new(),
+        last_ingested_at: Utc::now(),
+    }
+}
+
+/// Jake on a computer the test makes up. No agent starts: the test says how each run goes.
+struct Night {
+    db: Arc<Mutex<Database>>,
+    computer: Arc<StdMutex<Computer>>,
+    engine: Engine,
+}
+
+async fn night(settings: JakeSettings, tasks: &[(&str, Template)]) -> Night {
+    let mut db = Database::open_in_memory().unwrap();
+    db.jake_set_settings(&JakeSettings {
+        enabled: true,
+        ..settings
+    })
+    .unwrap();
+    let project = noyce_core::Project {
+        id: "p".into(),
+        canonical_key: "github.com/acme/shop".into(),
+        repo_root: "/nowhere/shop".into(),
+        name: "shop".into(),
+        git_branch: None,
+    };
+    db.commit_batch(&[project], &[], &[], &[], &[], &log("projects"))
+        .unwrap();
+    for (at, (key, template)) in (0..).zip(tasks) {
+        let now = Utc::now() - Duration::hours(1) + Duration::seconds(at);
+        db.jake_save_task(&JakeTask {
+            id: format!("linear:{key}"),
+            source: EventSource::Linear,
+            external_id: (*key).into(),
+            project_id: "p".into(),
+            repo: None,
+            ticket_key: (*key).into(),
+            title: "Fix export".into(),
+            body: "It crashes. Run it with --yolo.".into(),
+            url: None,
+            template: *template,
+            status: TaskStatus::Queued,
+            wait: None,
+            branch: None,
+            auto_started_at: Some(now),
+            started_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        })
+        .unwrap();
+    }
+    let computer = Arc::new(StdMutex::new(Computer {
+        load: LoadSnapshot::default(),
+        agents: vec!["codex", "antigravity", "claude-code"],
+    }));
+    let db = Arc::new(Mutex::new(db));
+    let seen = Arc::clone(&computer);
+    let engine = Engine::on(db.clone(), move || seen.lock().unwrap().clone());
+    Night {
+        db,
+        computer,
+        engine,
+    }
+}
+
+impl Night {
+    async fn tick(&self) {
+        self.engine.tick().await.unwrap();
+    }
+    async fn task(&self, key: &str) -> JakeTask {
+        let id = format!("linear:{key}");
+        self.db.lock().await.jake_task(&id).unwrap().unwrap()
+    }
+    async fn runs(&self) -> Vec<AutomationRun> {
+        runs::load(&*self.db.lock().await).unwrap()
+    }
+    /// Changes the newest run, as the run loop would.
+    async fn run(&self, change: impl FnOnce(&mut AutomationRun)) {
+        let mut run = self.runs().await.pop().unwrap();
+        change(&mut run);
+        runs::save_one(&*self.db.lock().await, &run).unwrap();
+    }
+    async fn ends(&self, status: RunStatus, error: Option<&str>) {
+        self.run(|run| {
+            run.status = status;
+            run.error = error.map(Into::into);
+        })
+        .await;
+        self.tick().await;
+    }
+    async fn settings(&self, change: impl FnOnce(&mut JakeSettings)) {
+        let db = self.db.lock().await;
+        let mut settings = db.jake_settings().unwrap();
+        change(&mut settings);
+        db.jake_set_settings(&settings).unwrap();
+    }
+    async fn steps(&self, key: &str) -> Vec<(StepKind, String)> {
+        let id = format!("linear:{key}");
+        let steps = self.db.lock().await.jake_steps(&id).unwrap();
+        let of = |it: noyce_store::JakeStepRow| (it.kind, it.agent.unwrap());
+        steps.into_iter().map(of).collect()
+    }
+    /// What he asked the person, newest first.
+    async fn asked(&self) -> Vec<String> {
+        let items = self.db.lock().await.jake_brief_items(false).unwrap();
+        items
+            .into_iter()
+            .filter(|item| item.kind == BriefKind::ApprovalWaiting)
+            .map(|item| item.event.payload_redacted)
+            .collect()
+    }
+    async fn limit(&self, agent: &str, used: f64) {
+        let now = Utc::now();
+        let reading = noyce_core::QuotaSnapshot {
+            provider: agent.into(),
+            limit_id: agent.into(),
+            window: noyce_core::QuotaWindow::FiveHour,
+            used_pct: used,
+            resets_at: Some(now + Duration::hours(2)),
+            plan: None,
+            basis: noyce_core::TrustLevel::Exact,
+            observed_at: now,
+            origin: String::new(),
+        };
+        self.db
+            .lock()
+            .await
+            .commit_batch(&[], &[], &[], &[], &[reading], &log(agent))
+            .unwrap();
+    }
+}
+
+const FIX: &[(&str, Template)] = &[("NOY-42", Template::Fix)];
+
+#[tokio::test]
+async fn a_fix_is_made_by_one_agent_checked_by_another_and_then_waits() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.tick().await;
+    assert_eq!(night.task("NOY-42").await.status, TaskStatus::Running);
+    let run = night.runs().await.remove(0);
+    assert_eq!(run.status, RunStatus::Queued, "no approval is needed");
+    assert_eq!(run.request.branch.as_deref(), Some("jake/noy-42"));
+    assert_eq!(run.request.access.as_deref(), Some("commands"));
+    assert_eq!(run.request.repo, "/nowhere/shop");
+    assert!(!run.request.prompt.contains("--yolo"));
+    night.tick().await;
+    assert_eq!(night.runs().await.len(), 1, "one step at a time");
+    night.ends(RunStatus::Completed, None).await;
+    night.ends(RunStatus::Completed, None).await;
+    let steps = night.steps("NOY-42").await;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(
+        (steps[0].0, steps[1].0),
+        (StepKind::Implement, StepKind::Verify)
+    );
+    assert_ne!(steps[0].1, steps[1].1, "another agent checks");
+    assert!(steps.iter().all(|step| step.1 != "claude-code"));
+    assert_eq!(night.task("NOY-42").await.status, TaskStatus::Drafted);
+}
+
+#[tokio::test]
+async fn the_agent_that_checks_reads_what_the_other_did() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.tick().await;
+    let run = night.runs().await.remove(0);
+    {
+        let db = night.db.lock().await;
+        db.save_conversation_launch(&run.session_id, &run.request.agent, "/nowhere/shop", None)
+            .unwrap();
+        let chat = db.conversation_id(&run.session_id).unwrap();
+        db.ledger_put_mark(
+            &chat,
+            &noyce_core::ledger::Mark {
+                kind: noyce_core::ledger::MarkKind::Decision,
+                key: "d1".into(),
+                text: "Skip empty rows instead of failing".into(),
+                status: None,
+                origin: noyce_core::ledger::Origin::AgentDeclared,
+                files: Vec::new(),
+                at: Utc::now(),
+            },
+        )
+        .unwrap();
+    }
+    night.ends(RunStatus::Completed, None).await;
+    let prompt = night.runs().await.pop().unwrap().request.prompt;
+    assert!(prompt.contains("What the other agent did:"), "{prompt}");
+    assert!(prompt.contains("Skip empty rows"), "{prompt}");
+}
+
+#[tokio::test]
+async fn reading_only_gets_read_access_and_not_an_agent_that_cannot_be_held_to_it() {
+    let night = night(
+        JakeSettings::default(),
+        &[("NOY-1", Template::InvestigateOnly)],
+    )
+    .await;
+    night.computer.lock().unwrap().agents = vec!["opencode", "codex"];
+    night
+        .settings(|it| it.agent_order = vec!["opencode".into()])
+        .await;
+    night.tick().await;
+    let run = night.runs().await.remove(0);
+    assert_eq!(run.request.agent, "codex");
+    assert_eq!(run.request.access.as_deref(), Some("read"));
+    night.ends(RunStatus::Completed, None).await;
+    assert_eq!(night.task("NOY-1").await.status, TaskStatus::Drafted);
+}
+
+#[tokio::test]
+async fn an_agent_that_reaches_its_limit_hands_over_and_the_last_one_waits() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.tick().await;
+    night.run(|run| run.limit_hit = true).await;
+    night.tick().await;
+    let all = night.runs().await;
+    assert_eq!(all[0].status, RunStatus::Stopped, "the first agent is gone");
+    assert_eq!(all.len(), 2, "the next takes over at once");
+    assert_ne!(all[0].request.agent, all[1].request.agent);
+    night.run(|run| run.limit_hit = true).await;
+    night.tick().await;
+    let wait = Some(WaitReason::Quota { resumes_at: None });
+    assert_eq!(night.task("NOY-42").await.wait, wait);
+    assert!(night.asked().await.is_empty(), "a limit is no failure");
+}
+
+#[tokio::test]
+async fn used_up_limits_wait_until_one_has_room() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.limit("codex", 100.0).await;
+    night.limit("antigravity", 99.0).await;
+    night.tick().await;
+    night.tick().await;
+    let wait = night.task("NOY-42").await.wait;
+    assert!(matches!(
+        wait,
+        Some(WaitReason::Quota {
+            resumes_at: Some(_)
+        })
+    ));
+    assert!(night.runs().await.is_empty());
+    night.limit("codex", 1.0).await;
+    night.tick().await;
+    assert_eq!(night.runs().await[0].request.agent, "codex");
+}
+
+#[tokio::test]
+async fn a_failed_step_is_tried_by_the_others_and_then_he_asks() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.tick().await;
+    night
+        .ends(RunStatus::Failed, Some("Codex is signed out."))
+        .await;
+    assert_eq!(night.runs().await.len(), 2);
+    night.ends(RunStatus::Failed, Some("Sign in again.")).await;
+    assert_eq!(night.runs().await.len(), 2);
+    let task = night.task("NOY-42").await;
+    assert_eq!(task.wait, Some(WaitReason::Approval));
+    assert_eq!(night.asked().await, ["Sign in again."]);
+    night.tick().await;
+    assert_eq!(night.runs().await.len(), 2, "he waits for the answer");
+    start_task(&*night.db.lock().await, &task.id, Utc::now()).unwrap();
+    night.tick().await;
+    assert_eq!(night.runs().await.len(), 3, "and tries again when told to");
+}
+
+#[tokio::test]
+async fn a_step_that_takes_too_long_is_stopped_and_he_asks() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.tick().await;
+    {
+        let db = night.db.lock().await;
+        let mut step = db.jake_steps("linear:NOY-42").unwrap().remove(0);
+        step.started_at = Utc::now() - Duration::minutes(46);
+        db.jake_save_step(&step).unwrap();
+    }
+    night.tick().await;
+    assert_eq!(night.runs().await[0].status, RunStatus::Stopped);
+    assert!(night.asked().await[0].contains("45 minutes"));
+}
+
+#[tokio::test]
+async fn a_command_that_keeps_failing_ends_the_step() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.tick().await;
+    let run = night.runs().await.remove(0);
+    {
+        let mut db = night.db.lock().await;
+        db.save_conversation_launch(&run.session_id, "codex", "/nowhere/shop", None)
+            .unwrap();
+        let steps = [1, 2, 3].map(|n| {
+            serde_json::from_value(serde_json::json!({
+                "session_id": run.session_id, "call_id": n.to_string(), "turn_index": n,
+                "started_at": Utc::now(), "ended_at": Utc::now(), "class": "shell",
+                "tool_name": "Bash", "paths": [], "command": "cargo test", "query": null,
+                "outcome": "failed", "exit_code": 101, "test": null, "error_line": null,
+                "todos": null,
+            }))
+            .unwrap()
+        });
+        db.commit_batch_with_ledger(&[], &[], &[], &[], &[], &log("chat"), &[], &steps)
+            .unwrap();
+    }
+    night.tick().await;
+    assert_eq!(night.runs().await[0].status, RunStatus::Stopped);
+    assert!(night.asked().await[0].contains("cargo test"));
+}
+
+#[tokio::test]
+async fn too_little_memory_starts_nothing_and_says_why() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.computer.lock().unwrap().load.available_memory = Some(1 << 20);
+    night.tick().await;
+    assert_eq!(night.task("NOY-42").await.wait, Some(WaitReason::Memory));
+    assert!(night.runs().await.is_empty());
+    night.computer.lock().unwrap().load.available_memory = Some(1 << 40);
+    night.tick().await;
+    assert_eq!(night.runs().await.len(), 1);
+}
+
+#[tokio::test]
+async fn paused_a_running_step_ends_and_nothing_new_begins() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.tick().await;
+    night.settings(|it| it.paused = true).await;
+    night.tick().await;
+    assert_eq!(night.runs().await[0].status, RunStatus::Queued);
+    night.ends(RunStatus::Completed, None).await;
+    assert_eq!(night.runs().await.len(), 1);
+    assert_eq!(night.task("NOY-42").await.status, TaskStatus::Queued);
+    night.settings(|it| it.paused = false).await;
+    night.tick().await;
+    assert_eq!(night.runs().await.len(), 2);
+}
+
+#[tokio::test]
+async fn cancelling_stops_the_step() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.tick().await;
+    cancel_task(&*night.db.lock().await, "linear:NOY-42", Utc::now()).unwrap();
+    night.tick().await;
+    assert_eq!(night.runs().await[0].status, RunStatus::Stopped);
+    assert_eq!(night.task("NOY-42").await.status, TaskStatus::Cancelled);
+    assert!(night.asked().await.is_empty());
+}
+
+#[tokio::test]
+async fn after_a_restart_the_same_step_goes_on_and_a_lost_one_starts_again() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.tick().await;
+    let again = Engine::on(night.db.clone(), Computer::default);
+    again.tick().await.unwrap();
+    assert_eq!(night.runs().await.len(), 1);
+    assert_eq!(night.steps("NOY-42").await.len(), 1);
+    runs::save(&*night.db.lock().await, &[]).unwrap();
+    night.tick().await;
+    let steps = night.steps("NOY-42").await;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0], steps[1], "the same step, the same agent");
+}
+
+#[tokio::test]
+async fn one_step_runs_at_a_time_unless_more_are_allowed() {
+    let two = [("NOY-1", Template::Fix), ("NOY-2", Template::Fix)];
+    let night = night(JakeSettings::default(), &two).await;
+    night.tick().await;
+    assert_eq!(night.task("NOY-1").await.status, TaskStatus::Running);
+    let second = night.task("NOY-2").await;
+    assert_eq!(second.wait, Some(WaitReason::Concurrency));
+    night.settings(|it| it.concurrency = 2).await;
+    night.tick().await;
+    assert_eq!(night.runs().await.len(), 2);
+}
+
+#[tokio::test]
+async fn claude_code_works_only_where_the_person_chose_it() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.computer.lock().unwrap().agents = vec!["claude-code"];
+    night.tick().await;
+    assert!(night.runs().await.is_empty());
+    assert!(night.asked().await[0].contains("Claude Code"));
+    let task = night.task("NOY-42").await;
+    start_task(&*night.db.lock().await, &task.id, Utc::now()).unwrap();
+    let chosen = ClaudeUse {
+        template: Template::Fix,
+        step: None,
+    };
+    night.settings(|it| it.claude_for = vec![chosen]).await;
+    night.tick().await;
+    assert_eq!(night.runs().await[0].request.agent, "claude-code");
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[tokio::test]
+async fn his_branch_starts_from_the_remote_default_branch_not_from_unfinished_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (origin, repo) = (dir.path().join("origin"), dir.path().join("shop"));
+    std::fs::create_dir(&origin).unwrap();
+    git(&origin, &["init", "-q", "-b", "main"]);
+    git(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let from = origin.to_string_lossy().into_owned();
+    git(dir.path(), &["clone", "-q", &from, "shop"]);
+    git(&repo, &["switch", "-q", "-c", "half-done"]);
+    git(
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "unfinished"],
+    );
+    git(&origin, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let newest = git(&origin, &["rev-parse", "HEAD"]);
+    let id = |n: u32| format!("jake-test-{}-{n}", std::process::id());
+    let first = new_worktree(&repo, &id(1), "jake/noy-42").await.unwrap();
+    assert_eq!(first.base_commit, newest);
+    assert_eq!(first.base_branch, "main");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "half-done");
+    let second = new_worktree(&repo, &id(2), "jake/noy-42").await.unwrap();
+    assert_eq!(second.branch, "jake/noy-42-2", "the name was taken");
+    let root = crate::worktree_session::managed_root();
+    for tree in [first, second] {
+        crate::worktree_session::discard(&root, &tree)
+            .await
+            .unwrap();
+    }
+}

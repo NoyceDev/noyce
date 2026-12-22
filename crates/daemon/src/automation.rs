@@ -1213,6 +1213,7 @@ pub(crate) async fn sync_keep_awake(
                         && chrono::Utc::now() - s.last_event_at <= limit
                 });
             Ok(busy
+                || crate::jake::working(db)?
                 || db.get_feature_toggles()?.keep_awake_for_remote
                 || !db.due_messages(i64::MAX)?.is_empty()
                 || !db.list_resume_queue()?.is_empty())

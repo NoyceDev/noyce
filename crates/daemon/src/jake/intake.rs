@@ -52,6 +52,7 @@ pub(super) fn apply(
                     let mut task = offer(db, &event, project_id, template, now)?;
                     task.status = TaskStatus::Queued;
                     task.auto_started_at = Some(now);
+                    task.started_at = Some(now);
                     db.jake_save_task(&task)?;
                 }
                 JakeAction::UpdateTask { task_id } => {
@@ -105,10 +106,13 @@ fn offer(
         wait: None,
         branch: Some(branch_for(&event.external_id)),
         auto_started_at: None,
+        started_at: None,
         created_at: before.map_or(now, |it| it.created_at),
         updated_at: now,
     };
     refresh(&mut task, event, now);
+    // Offered again, it is new work.
+    db.jake_clear_steps(&task.id)?;
     db.jake_save_task(&task)?;
     Ok(task)
 }

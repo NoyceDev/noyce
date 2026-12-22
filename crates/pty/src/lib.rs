@@ -283,7 +283,7 @@ pub fn attachment_access_args(agent: &str, repo: &Path, dir: &Path) -> Vec<Strin
 }
 
 /// Environment key a launch sets to start an agent for a run nobody is watching (a scheduled
-/// task). The value is `edits` or `commands`; see [`unattended_args`].
+/// task). The value is `read`, `edits` or `commands`; see [`unattended_args`].
 pub const UNATTENDED_ENV: &str = "NOYCE_UNATTENDED_ACCESS";
 
 /// Agent arguments for a run nobody is watching, so it rarely stops at a permission prompt.
@@ -297,12 +297,28 @@ pub const UNATTENDED_ENV: &str = "NOYCE_UNATTENDED_ACCESS";
 ///   (`AGY_SANDBOXED_COMMANDS`). Antigravity has no refuse-instead-of-ask option, so a
 ///   command that needs to leave its sandbox still asks.
 ///
+/// - `read`: Claude Code may only read and search, Codex works in its `read-only` sandbox, and
+///   Antigravity asks before each edit and command.
+///
 /// Never an agent's bypass flag (`--dangerously-skip-permissions` and the like): only an
 /// attended `skip_all` project passes one ([`project_trust_args`]).
 /// Any other value, or another agent, adds nothing.
 #[must_use]
 pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
     let commands = match access {
+        "read" => {
+            let args: &[&str] = match agent {
+                "claude" | "claude-code" => &[
+                    "--permission-mode",
+                    "dontAsk",
+                    "--allowedTools",
+                    "Read,Grep,Glob",
+                ],
+                "codex" => &["--sandbox", "read-only", "--ask-for-approval", "never"],
+                _ => &[],
+            };
+            return args.iter().map(|arg| (*arg).to_owned()).collect();
+        }
         "edits" => false,
         "commands" => true,
         _ => return Vec::new(),
@@ -6165,6 +6181,10 @@ mod tests {
         assert!(!commands("codex").iter().any(|arg| arg.contains("danger")));
         assert_eq!(edits("antigravity"), ["--mode", "accept-edits"]);
         assert_eq!(commands("agy"), AGY_SANDBOXED_COMMANDS);
+        let read = |agent| unattended_args(agent, "read");
+        assert_eq!(read("claude").last().unwrap(), "Read,Grep,Glob");
+        assert_eq!(read("codex")[..2], ["--sandbox", "read-only"]);
+        assert!(read("antigravity").is_empty(), "it asks before each edit");
         assert!(unattended_args("claude", "anything").is_empty());
         assert!(unattended_args("opencode", "edits").is_empty());
         // Only a run that asks for it gets them; an ordinary chat launch is unchanged.
@@ -6285,7 +6305,7 @@ mod tests {
         for agent in ["claude", "codex", "agy", "antigravity"] {
             assert!(unattended_args(agent, "skip_all").is_empty());
             assert!(unattended_args(agent, "yolo").is_empty());
-            for level in ["edits", "commands", "full"] {
+            for level in ["read", "edits", "commands", "full"] {
                 for args in [
                     unattended_args(agent, level),
                     project_trust_args(agent, level),

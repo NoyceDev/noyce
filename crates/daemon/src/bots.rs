@@ -1321,6 +1321,7 @@ pub(crate) fn stage_worker_with(
             budget_usd: Some(config.budget_usd),
             continues: task.continues.clone(),
             channel_only: task.channel_only,
+            ..crate::automation_runs::RunRequest::default()
         },
         approval_id,
     )

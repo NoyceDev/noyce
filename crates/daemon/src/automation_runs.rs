@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 const KEY: &str = "automation_runs";
 static CONTROL: Mutex<()> = Mutex::const_new(());
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct RunRequest {
     pub source: String,
     pub source_id: String,
@@ -35,6 +35,27 @@ pub(crate) struct RunRequest {
     /// on the bot's list: its agent gets no web access.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub channel_only: bool,
+    /// The branch of its new worktree; `None` names one after the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// What Jake lets this step do without asking (see `noyce_pty::unattended_args`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
+    /// The earlier run whose worktree this one works in, with an agent of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_of: Option<String>,
+}
+
+impl RunRequest {
+    /// Nobody watches it: a scheduled task, a bot's or Jake's.
+    fn unattended(&self) -> bool {
+        matches!(self.source.as_str(), "job" | "bot" | "jake")
+    }
+
+    /// Its agent ends with it. A bot's stays for the next request in the thread.
+    fn ends_agent(&self) -> bool {
+        matches!(self.source.as_str(), "job" | "jake")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,14 +164,15 @@ pub(crate) fn unattended_session(
     };
     let mut runs = runs
         .into_iter()
-        .filter(|run| run.status.active() && matches!(run.request.source.as_str(), "job" | "bot"));
+        .filter(|run| run.status.active() && run.request.unattended());
     let Some(workspace) = workspace else {
         return runs.any(|run| run.session_id == id || run.native_id.as_deref() == Some(id));
     };
     let worktrees = crate::worktree_api::index();
     runs.any(|run| {
         let launched = !matches!(run.status, RunStatus::AwaitingApproval | RunStatus::Queued);
-        let folder = worktrees.get(&run.session_id).map_or_else(
+        let tree = run.request.worktree_of.as_ref().unwrap_or(&run.session_id);
+        let folder = worktrees.get(tree).map_or_else(
             || std::path::PathBuf::from(&run.request.repo),
             |tree| std::path::PathBuf::from(&tree.cwd),
         );
@@ -277,7 +299,7 @@ pub(crate) fn env_for_host(db: &Database, host: &str) -> Option<Vec<(String, Str
         .into_iter()
         .rev()
         .find(|run| {
-            matches!(run.request.source.as_str(), "job" | "bot")
+            run.request.unattended()
                 && (run.session_id == host
                     || chat.is_some() && db.conversation_id(&run.session_id).ok() == chat)
         })
@@ -298,6 +320,14 @@ fn unattended_env(run: &AutomationRun) -> Vec<(String, String)> {
         env.extend(noyce_pty::web_access_env(!run.request.channel_only));
         return env;
     }
+    if let Some(access) = run
+        .request
+        .access
+        .as_ref()
+        .filter(|_| run.request.source == "jake")
+    {
+        return vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.clone())];
+    }
     if run.request.source != "job" {
         return Vec::new();
     }
@@ -311,7 +341,8 @@ fn unattended_env(run: &AutomationRun) -> Vec<(String, String)> {
 
 /// Tells the owner about a scheduled task's run once per `key`, as a desktop notification.
 async fn tell(db: &Arc<Mutex<Database>>, run: &AutomationRun, key: &str, message: String) {
-    if !matches!(run.request.source.as_str(), "job" | "bot") {
+    // Jake tells about his tasks himself; one of their steps ending is no news.
+    if !run.request.unattended() || run.request.source == "jake" && key == "ended" {
         return;
     }
     let conversation = if run.launched {
@@ -411,10 +442,20 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Result<()
         &profile_env,
     )
     .await?;
-    let branch = format!("automation/{}", run.id);
-    let isolated = crate::worktree_api::prepare_launch(repo, &run.session_id, true, Some(&branch))
-        .await
-        .map_err(|e| e.to_string())?;
+    if let Some(earlier) = &run.request.worktree_of {
+        let root = crate::worktree_session::managed_root();
+        let tree = crate::worktree_session::load_record(&root, earlier)
+            .ok_or("The folder with the earlier work is gone.")?;
+        return start_agent(db, run, Path::new(&tree.cwd)).await;
+    }
+    let isolated = if let Some(branch) = &run.request.branch {
+        Some(crate::jake::new_worktree(repo, &run.session_id, branch).await?)
+    } else {
+        let branch = format!("automation/{}", run.id);
+        crate::worktree_api::prepare_launch(repo, &run.session_id, true, Some(&branch))
+            .await
+            .map_err(|e| e.to_string())?
+    };
     let cwd = isolated
         .as_ref()
         .map_or_else(|| repo.to_path_buf(), |record| record.cwd.clone().into());
@@ -529,6 +570,11 @@ async fn start_agent(
         )
         .await
         .map_err(|error| error.to_string())?;
+        if run.request.source == "jake"
+            && let Err(error) = noyce_platform::priority::lower_priority(record.child_pid)
+        {
+            tracing::debug!(%error, "could not lower the priority of Jake's agent");
+        }
         let agent = record.agent.clone();
         (record, agent, bound_profile_id)
     };
@@ -833,7 +879,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
         {
             run.status = RunStatus::Completed;
             run.output = Some(report);
-            if run.request.source == "job"
+            if run.request.ends_agent()
                 && let Err(error) = end_agent(db, &run).await
             {
                 tracing::warn!(%error, run = %run.id, "could not end a finished run's agent");
@@ -1098,7 +1144,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                                 // merged or discarded. The chat stays readable and can be resumed.
                                 // A bot's agent stays open for follow-ups in the same thread until
                                 // its worktree is merged or discarded.
-                                if run.request.source == "job"
+                                if run.request.ends_agent()
                                     && let Err(error) = end_agent(db, &run).await
                                 {
                                     tracing::warn!(%error, run = %run.id, "could not end a finished run's agent");
@@ -1496,7 +1542,7 @@ fn waiting_message(screen: Option<noyce_pty::SetupBlocker>) -> String {
 /// trust question is answered here: the owner chose this project for the task, and the run
 /// works in a copy of it. Anything else (a sign-in, a choice) waits for the owner, who is told.
 async fn hold_for_screen(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> bool {
-    if !matches!(run.request.source.as_str(), "job" | "bot") {
+    if !run.request.unattended() {
         return false;
     }
     let Ok(record) = noyce_pty::load_session_record(&run.session_id) else {
@@ -1570,6 +1616,9 @@ fn continue_if_fresh(run: &mut AutomationRun) {
 fn source_enabled(db: &Database, run: &AutomationRun) -> bool {
     match run.request.source.as_str() {
         "job" => crate::repo_triggers::run_enabled(db, &run.request.source_id),
+        "jake" => db.jake_task(&run.request.source_id).is_ok_and(|task| {
+            task.is_some_and(|it| it.status == noyce_core::jake::TaskStatus::Running)
+        }),
         "bot" => crate::bots::run_enabled_for_profile(
             db,
             run.request
@@ -1701,6 +1750,7 @@ mod tests {
             budget_usd: None,
             continues: None,
             channel_only: false,
+            ..RunRequest::default()
         }
     }
 
@@ -1746,6 +1796,31 @@ mod tests {
                 .iter()
                 .any(|run| run.id == open.id && run.request.channel_only)
         );
+    }
+
+    #[test]
+    fn a_step_of_jakes_gets_the_access_he_gave_it_and_never_the_projects() {
+        let db = Database::open_in_memory().expect("db");
+        let step = |id: &str, access: &str| RunRequest {
+            source: "jake".into(),
+            source_id: id.into(),
+            access: Some(access.into()),
+            ..request()
+        };
+        for access in ["read", "commands"] {
+            let mut run = enqueue(&db, step(access, access), None).expect("enqueue");
+            let env = vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())];
+            assert_eq!(unattended_env(&run), env);
+            assert_eq!(env_for_host(&db, &run.session_id), Some(env));
+            run.status = RunStatus::Running;
+            save_one(&db, &run).expect("save");
+            assert!(unattended_session(&db, "codex", &run.session_id, None));
+        }
+        // A bot or a scheduled task cannot choose its own.
+        let mut job = step("job", "commands");
+        job.source = "job".into();
+        let job = enqueue(&db, job, None).expect("enqueue");
+        assert!(unattended_env(&job).is_empty());
     }
 
     #[test]
