@@ -164,8 +164,8 @@ async fn agent_queue_items(db: &Arc<Mutex<Database>>, conversation: &str) -> Vec
     let host = store(db, {
         let conversation = conversation.to_owned();
         move |db| {
-            let sessions = db.list_active_sessions(usize::MAX)?;
             let hosted = noyce_pty::list_active_sessions();
+            let sessions = crate::remote::binding_sessions(db, &[&conversation], &hosted)?;
             Ok(crate::remote::conversation_host(db, &conversation, &sessions, &hosted)?.cloned())
         }
     })
@@ -221,8 +221,8 @@ async fn send_now(
     let host = store(db, {
         let conversation = conversation.clone();
         move |db| {
-            let sessions = db.list_active_sessions(usize::MAX)?;
             let hosted = noyce_pty::list_active_sessions();
+            let sessions = crate::remote::binding_sessions(db, &[&conversation], &hosted)?;
             Ok(crate::remote::conversation_host(db, &conversation, &sessions, &hosted)?.cloned())
         }
     })

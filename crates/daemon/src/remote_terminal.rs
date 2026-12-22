@@ -246,7 +246,7 @@ pub(crate) async fn resolve_terminal_host(
                 json!({"type": "error", "message": "The desktop is busy. Try again in a moment."}),
             );
         };
-        let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
+        let sessions = crate::remote::binding_sessions(&guard, &[id], &hosted).unwrap_or_default();
         crate::remote::conversation_host(&guard, id, &sessions, &hosted)
             .ok()
             .flatten()

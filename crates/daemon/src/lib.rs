@@ -1882,7 +1882,7 @@ impl DaemonOrchestrator {
                     followed.contains(path)
                 });
                 let hosted = noyce_pty::list_active_sessions();
-                if let Ok(sessions) = ingest_db.list_active_sessions(usize::MAX)
+                if let Ok(sessions) = remote::binding_sessions(&ingest_db, &[], &hosted)
                     && remote::sync_conversation_bindings(&ingest_db, &sessions, &hosted).is_err()
                 {
                     tracing::warn!("conversation binding could not be saved");

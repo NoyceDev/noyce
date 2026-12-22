@@ -207,8 +207,9 @@ pub(super) async fn chat_get_handler(
     let requested_for_read = id.clone();
     let before_for_read = query.before.clone();
     let fast = crate::reads::read(&state.db, move |db| {
-        let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
         let hosted = noyce_pty::list_active_sessions();
+        let sessions = crate::remote::binding_sessions(db, &[&requested_for_read], &hosted)
+            .unwrap_or_default();
         let resolved =
             crate::remote::conversation_session_id(&requested_for_read, &sessions, &hosted);
         if crate::remote::conversation_chat_needs_sync(
@@ -236,9 +237,9 @@ pub(super) async fn chat_get_handler(
         return Ok(Json(cleaned));
     }
     let db = state.db.lock().await;
-    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
-    let resolved =
-        crate::remote::conversation_session_id(&id, &sessions, &noyce_pty::list_active_sessions());
+    let hosted = noyce_pty::list_active_sessions();
+    let sessions = crate::remote::binding_sessions(&db, &[&id], &hosted).unwrap_or_default();
+    let resolved = crate::remote::conversation_session_id(&id, &sessions, &hosted);
     let events = crate::remote::conversation_chat(
         &db,
         &id,
