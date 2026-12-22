@@ -16,7 +16,7 @@ export default function Page() {
   return (
     <DocPage
       path="/privacy"
-      updated="2026-12-19"
+      updated="2026-12-22"
       title="Privacy"
       answer="Noyce runs on your computer and keeps your chats, code and history there. Nothing leaves it unless you sign in, use Remote from a phone or browser, turn on notifications, connect an integration or send a problem report. Each of those is described below, with what is sent and where."
     >
@@ -196,6 +196,15 @@ export default function Page() {
       </section>
 
       <section>
+        <h2>The Jake waitlist</h2>
+        <p>
+          If you join the waitlist on noyce.dev, your email address goes to Resend, which keeps our contact list.
+          It is used for one email when Jake is out and a confirmation now, and for nothing else. Every email has an
+          unsubscribe link. Nothing else about you is stored with it.
+        </p>
+      </section>
+
+      <section>
         <h2>The website and Android app</h2>
         <p>
           noyce.dev is hosted on Vercel. It has no analytics, advertising or tracking, and sets no cookies. In the
@@ -217,7 +226,7 @@ export default function Page() {
           <li>Supabase: accounts, devices, desktop summaries, usage backup, sign-in sync keys and encrypted sign-ins, and push addresses.</li>
           <li>Fly.io: the Remote relay.</li>
           <li>Vercel: the website, the sign-in service, the notification service and the report endpoint.</li>
-          <li>Resend: email delivery of problem reports and their confirmation copies.</li>
+          <li>Resend: email delivery of problem reports and their confirmation copies, and the Jake waitlist.</li>
           <li>Google Firebase Cloud Messaging and browser push services: notification delivery.</li>
           <li>GitHub: downloads and source code.</li>
         </ul>
@@ -229,6 +238,7 @@ export default function Page() {
         <ul>
           <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy and its attachments; the agent&apos;s own log stays where the agent wrote it. Noyce deletes its record of agent activity (which tools ran and when) after 30 days. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
           <li><strong>Problem reports:</strong> kept in the Noyce team&apos;s inbox for up to 12 months, then deleted. Ask for earlier deletion at <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.</li>
+          <li><strong>The Jake waitlist:</strong> kept until Jake&apos;s launch email is sent, then deleted, or earlier if you unsubscribe or ask at <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.</li>
           <li><strong>On your phone or browser:</strong> you can turn off offline chat saving or press &quot;Clear saved chats&quot; in Settings &gt; Security at any time. Signing out or removing the device also clears the encrypted local copy.</li>
           <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates and removes that device&apos;s push address, but does not delete what is already stored.</li>
           <li><strong>Deleting your account:</strong> in the web app or the Android app, open Settings &gt; Account and choose Delete my account. Your account, devices, desktop summaries, usage backup, sign-in sync keys and encrypted sign-ins, and push addresses are deleted straight away. You can also email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from the address you signed up with, and it is done within 30 days.</li>

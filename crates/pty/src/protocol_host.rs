@@ -383,7 +383,7 @@ pub async fn run_protocol_host(
         } else {
             "antigravity"
         },
-        cwd: repo.display().to_string(),
+        cwd: protocol_cwd(repo),
         model: model.map(ToOwned::to_owned),
         daemon,
         tools_note: crate::agent_tools::first_prompt_note(agent, tools.is_some()),
@@ -606,6 +606,12 @@ where
         Err(error) if needs_sign_in(&error) => Err(not_signed_in()),
         Err(error) => Err(rejected(error)),
     }
+}
+
+/// The folder to name in `thread/start` and `session/new`: for a WSL workspace, its Linux path,
+/// since the agent runs inside the distro and would read a `\\wsl.localhost` path as relative.
+fn protocol_cwd(repo: &Path) -> String {
+    crate::wsl::target(repo).map_or_else(|| repo.display().to_string(), |(_, cwd)| cwd)
 }
 
 fn codex_thread_start_params(cwd: &str, model: Option<&str>, skip_all_permissions: bool) -> Value {
@@ -1201,6 +1207,18 @@ mod tests {
         assert_eq!(params["threadId"], "thread-1");
         assert_eq!(params["expectedTurnId"], "turn-2");
         assert_eq!(params["input"][0]["text"], "Keep <instructions> intact");
+    }
+    #[test]
+    fn a_wsl_protocol_host_names_its_folder_as_the_agent_inside_wsl_sees_it() {
+        assert_eq!(
+            super::protocol_cwd(Path::new(r"\\wsl.localhost\Ubuntu-22.04\home\a\p")),
+            "/home/a/p"
+        );
+        assert_eq!(
+            super::protocol_cwd(Path::new(r"\\?\UNC\wsl$\Ubuntu\home\a")),
+            "/home/a"
+        );
+        assert_eq!(super::protocol_cwd(Path::new("C:/work")), "C:/work");
     }
     #[test]
     fn wsl_protocol_hosts_use_the_wsl_wrapper() {
