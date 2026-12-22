@@ -615,7 +615,9 @@ impl Database {
         let mut stmt = self.conn.prepare_cached(
             "WITH RECURSIVE his(id, agent) AS (
                 SELECT m.native_id, j.agent FROM jake_session j
-                    JOIN conversation_member m ON m.host_id = j.run_id
+                    -- Reopened, a chat has another host.
+                    JOIN conversation_member m
+                        ON j.run_id IN (m.conversation_id, m.host_id)
                     WHERE m.native_id IS NOT NULL AND (?1 IS NULL OR j.task_id = ?1)
                 UNION SELECT s.id, his.agent FROM session s
                     JOIN his ON s.parent_session_id = his.id)
@@ -1089,7 +1091,7 @@ mod tests {
                     ('claude-code:b','claude-code','cli','p',NULL,'idle','2026-12-22T03:00:00Z','2026-12-22T03:00:00Z'),
                     ('codex:mine','codex','cli','p',NULL,'idle','2026-12-22T03:00:00Z','2026-12-22T03:00:00Z');
                  INSERT INTO conversation_member(host_id,conversation_id,native_id,position) VALUES
-                    ('run-1','run-1','codex:a',0),('run-2','run-2','claude-code:b',0),('run-9','run-9','codex:mine',0);",
+                    ('resume-1','run-1','codex:a',0),('run-2','run-2','claude-code:b',0),('run-9','run-9','codex:mine',0);",
             )
             .unwrap();
         let used = |key: &str, session: &str, minute: u32, basis: &str| {
