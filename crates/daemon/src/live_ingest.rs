@@ -178,9 +178,14 @@ fn pinned_logs(db: &Database, roots: &[AgentRoot]) -> Vec<DiscoveredFile> {
 /// root lacks change notifications, it sleeps until notified, so an idle machine does no work.
 pub(crate) fn spawn(db_path: PathBuf, live: Arc<Live>) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let Ok(Ok(db)) = tokio::task::spawn_blocking(move || Database::open(&db_path)).await else {
-            tracing::error!("live chat follower could not open the database");
-            return;
+        let db = match tokio::task::spawn_blocking(move || Database::open_migrated(&db_path)).await
+        {
+            Ok(Ok(db)) => db,
+            Ok(Err(error)) => {
+                tracing::error!("live chat follower could not open the database: {error}");
+                return;
+            }
+            Err(_) => return,
         };
         let mut db = Some(db);
         loop {

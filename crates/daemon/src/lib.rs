@@ -1878,11 +1878,14 @@ impl DaemonOrchestrator {
         let interval = self.poll_interval;
 
         tokio::spawn(async move {
-            let Ok(Ok(mut ingest_db)) =
-                tokio::task::spawn_blocking(move || Database::open(&db_path)).await
-            else {
-                tracing::error!("ingestion database could not start");
-                return;
+            let opened = tokio::task::spawn_blocking(move || Database::open_migrated(&db_path));
+            let mut ingest_db = match opened.await {
+                Ok(Ok(db)) => db,
+                Ok(Err(error)) => {
+                    tracing::error!("ingestion database could not start: {error}");
+                    return;
+                }
+                Err(_) => return,
             };
             let mut watcher = noyce_ingest::watcher::IngestWatcher::new(
                 interval,
@@ -2018,7 +2021,7 @@ impl DaemonOrchestrator {
         };
         let db_path = self.db_path.clone();
         tokio::task::spawn_blocking(move || {
-            let mut db = Database::open(&db_path).map_err(Error::Store)?;
+            let mut db = Database::open_migrated(&db_path).map_err(Error::Store)?;
             let report = noyce_ingest::ingest_all_report(&mut db, &|_| false)?;
             db.reconcile_antigravity_projects().map_err(Error::Store)?;
             import_antigravity_titles(&db);

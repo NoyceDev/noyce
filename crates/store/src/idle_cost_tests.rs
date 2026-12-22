@@ -350,3 +350,15 @@ fn every_table_says_how_it_stops_growing() {
         "TABLE_GROWTH lists tables that no longer exist: {gone:?}"
     );
 }
+
+#[test]
+fn one_more_connection_opens_while_another_one_writes() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("state.db");
+    let first = Database::open(&path).expect("first");
+    first.conn.execute_batch("BEGIN IMMEDIATE;").expect("write");
+    let started = std::time::Instant::now();
+    let second = Database::open_migrated(&path).expect("second");
+    assert!(second.data_version().is_ok());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
