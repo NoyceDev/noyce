@@ -24,6 +24,7 @@ pub mod handoff;
 pub mod handoff_eval;
 pub mod hibernation;
 pub mod integration;
+pub mod ledger;
 pub mod model_display;
 pub mod notifications;
 pub mod place;
