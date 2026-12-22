@@ -5,7 +5,7 @@
 // the daemon or the session host is measured too.
 import { spawnSync } from 'node:child_process';
 import { appendFile, readFile } from 'node:fs/promises';
-import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { binaryPath, seed, startDaemon } from './daemon';
@@ -53,48 +53,56 @@ function seedHistory(home: string) {
 }
 
 /**
- * Milliseconds of CPU time used so far by every process of the Noyce binary under test (the
- * daemon and its session host), on each desktop system.
+ * CPU milliseconds used so far by each process of the Noyce binary under test (the daemon and
+ * its session hosts), by process id, on each desktop system.
  */
-function noyceCpuMs(): number {
-  const binary = path.resolve(binaryPath());
+function noyceCpu(): Map<string, number> {
+  const binary = realpathSync(binaryPath());
+  const used = new Map<string, number>();
   if (process.platform === 'linux') {
-    let total = 0;
     for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
       try {
         if (readlinkSync(`/proc/${pid}/exe`) !== binary) continue;
         const fields = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ');
-        total += (Number(fields[11]) + Number(fields[12])) * 10;
+        used.set(pid, (Number(fields[11]) + Number(fields[12])) * 10);
       } catch {
         // The process ended while being read.
       }
     }
-    return total;
-  }
-  if (process.platform === 'win32') {
-    const script = `Get-Process | Where-Object { $_.Path -eq '${binary.replace(/'/g, "''")}' } | ForEach-Object { $_.TotalProcessorTime.TotalMilliseconds }`;
+  } else if (process.platform === 'win32') {
+    const script = `Get-Process | Where-Object { $_.Path -eq '${binary.replace(/'/g, "''")}' } | ForEach-Object { "$($_.Id) $($_.TotalProcessorTime.TotalMilliseconds)" }`;
     const out = spawnSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8', windowsHide: true }).stdout;
-    return out.split(/\s+/).filter(Boolean).reduce((sum, ms) => sum + Number(ms), 0);
+    for (const [pid, ms] of out.split(/\r?\n/).filter(Boolean).map((line) => line.trim().split(' '))) used.set(pid, Number(ms));
+  } else {
+    // macOS `ps` prints minutes:seconds.hundredths.
+    const out = spawnSync('ps', ['-axo', 'pid=,time=,comm='], { encoding: 'utf8' }).stdout;
+    for (const line of out.split('\n')) {
+      const [, pid, minutes, seconds, comm] = line.trim().match(/^(\d+)\s+(\d+):([\d.]+)\s+(.*)$/) ?? [];
+      if (comm === binary) used.set(pid, (Number(minutes) * 60 + Number(seconds)) * 1000);
+    }
   }
-  // macOS `ps` prints minutes:seconds.hundredths.
-  const out = spawnSync('ps', ['-axo', 'time=,comm='], { encoding: 'utf8' }).stdout;
-  return out.split('\n').map((line) => line.trim().split(/\s+(.*)/s)).filter(([, comm]) => comm === binary).reduce((sum, [time]) => {
-    const [minutes, seconds] = time.split(':');
-    return sum + (Number(minutes) * 60 + Number(seconds)) * 1000;
-  }, 0);
+  return used;
 }
 
-/** CPU milliseconds Noyce uses over the next `MEASURE_MS`. */
+/** Noyce processes already running before this test (session hosts other specs left). */
+let earlier = new Set<string>();
+
+/** CPU milliseconds this test's Noyce processes use over the next `MEASURE_MS`. */
 async function cpuOver(): Promise<number> {
-  const before = noyceCpuMs();
+  const before = noyceCpu();
+  for (const pid of earlier) before.delete(pid);
+  expect(before.size, 'the Noyce processes under test are found').toBeGreaterThan(0);
   await new Promise((resolve) => setTimeout(resolve, MEASURE_MS));
-  return Math.round(noyceCpuMs() - before);
+  let total = 0;
+  for (const [pid, ms] of noyceCpu()) if (!earlier.has(pid)) total += ms - (before.get(pid) ?? 0);
+  return Math.round(total);
 }
 
 test('the desktop stays nearly idle with the console open on a heavy history, and light while agents work', async ({ browser }) => {
   test.setTimeout(300_000);
   // Its own page: the shared `page` fixture starts a second daemon, which would be measured too.
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  earlier = new Set(noyceCpu().keys());
   const daemon = await startDaemon({
     seedWith: async (home) => {
       await seed(home, false);
