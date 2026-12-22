@@ -323,6 +323,113 @@ async fn an_agent_that_was_never_set_up_hands_over_soon() {
     assert_eq!(all.len(), 2, "another agent has it");
 }
 
+impl Night {
+    /// The newest run's agent has used this many input tokens.
+    async fn uses(&self, tokens: u64) {
+        let run = self.runs().await.pop().unwrap();
+        let native = format!("codex:{}", run.session_id);
+        let now = Utc::now();
+        let session = noyce_core::Session {
+            id: native.clone(),
+            agent: noyce_core::AgentId::parse("codex").unwrap(),
+            surface: noyce_core::Surface::Cli,
+            project_id: "p".into(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let used = noyce_core::UsageRecord {
+            dedup_key: native.clone(),
+            session_id: native.clone(),
+            timestamp: now,
+            model: "gpt".into(),
+            input_tokens: tokens,
+            output_tokens: 0,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            context_tokens: tokens,
+            context_window: None,
+            cost_usd: 0.0,
+            cache_savings_usd: 0.0,
+            cost_basis: noyce_core::TrustLevel::Unknown,
+            pricing_version: String::new(),
+        };
+        let mut db = self.db.lock().await;
+        db.commit_batch(&[], &[session], &[used], &[], &[], &log("usage"))
+            .unwrap();
+        db.bind_conversation_host(&run.session_id, &native).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn without_a_cap_usage_stops_nothing_and_an_alert_is_told_once() {
+    let night = night(JakeSettings::default(), FIX).await;
+    let alert = |scope| noyce_core::jake::UsageAlert {
+        scope,
+        input_tokens: Some(1_000_000),
+        cost_usd: None,
+    };
+    let scopes = [
+        noyce_core::jake::AlertScope::Task,
+        noyce_core::jake::AlertScope::Day,
+    ];
+    night
+        .settings(|it| it.alerts = scopes.map(alert).to_vec())
+        .await;
+    night.tick().await;
+    night.uses(2_000_000).await;
+    night.tick().await;
+    night.tick().await;
+    assert_eq!(night.task("NOY-42").await.status, TaskStatus::Running);
+    let mut told = night.db.lock().await.claim_automation_notices().unwrap();
+    told.sort();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(
+        told[0].contains("2000000 input tokens on NOY-42"),
+        "{told:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_task_cap_stops_the_step_and_starting_again_gives_new_room() {
+    let settings = JakeSettings {
+        task_cap_input_tokens: Some(1000),
+        ..JakeSettings::default()
+    };
+    let night = night(settings, FIX).await;
+    night.tick().await;
+    night.uses(1000).await;
+    night.tick().await;
+    assert_eq!(night.runs().await[0].status, RunStatus::Stopped);
+    assert!(night.asked().await[0].contains("token cap"));
+    let later = Utc::now() + Duration::seconds(5);
+    start_task(&*night.db.lock().await, "linear:NOY-42", later).unwrap();
+    night.tick().await;
+    assert_eq!(night.runs().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_day_cap_holds_new_steps_back() {
+    let settings = JakeSettings {
+        day_cap_input_tokens: Some(1000),
+        ..JakeSettings::default()
+    };
+    let two = [("NOY-1", Template::Fix), ("NOY-2", Template::Fix)];
+    let night = night(settings, &two).await;
+    night.tick().await;
+    night.uses(1000).await;
+    night.tick().await;
+    assert_eq!(night.task("NOY-1").await.wait, Some(WaitReason::Approval));
+    assert_eq!(night.task("NOY-2").await.wait, Some(WaitReason::Budget));
+    assert_eq!(night.runs().await.len(), 1);
+}
+
 #[tokio::test]
 async fn a_command_that_keeps_failing_ends_the_step() {
     let night = night(JakeSettings::default(), FIX).await;

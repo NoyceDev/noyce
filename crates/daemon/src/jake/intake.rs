@@ -40,7 +40,8 @@ pub(super) fn apply(
         };
         event.id = id;
         changed = true;
-        let state = db.jake_state(today(now), 0)?;
+        let used = db.jake_usage(None, today(now))?.input_tokens;
+        let state = db.jake_state(today(now), used)?;
         let project = map_project(&event, settings, &repos);
         let mut task_id = None;
         for action in decide(&event, project.as_deref(), settings, &state) {
@@ -129,7 +130,7 @@ fn refresh(task: &mut JakeTask, event: &JakeEvent, now: Time) {
 }
 
 /// When the person's day began.
-fn today(now: Time) -> Time {
+pub(super) fn today(now: Time) -> Time {
     now.with_timezone(&chrono::Local)
         .date_naive()
         .and_hms_opt(0, 0, 0)

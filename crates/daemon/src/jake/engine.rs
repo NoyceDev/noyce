@@ -1,15 +1,16 @@
 //! Works on tasks: one step after another, each a run of one of the person's own agents.
 
+use super::intake::today;
 use super::outbox::Outbox;
 use crate::automation::store;
 use crate::automation_runs::{self as runs, AutomationRun, RunRequest, RunStatus};
 use crate::integration_tools::Apis;
 use crate::worktree_session::{self as worktrees, WorktreeError, WorktreeRecord};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Utc};
 use noyce_core::jake::{
-    BriefKind, BudgetVerdict, EventKind, EventSource, JakeSettings, LoadSnapshot, Pick, PickPolicy,
-    StepKind, StepVerdict, TaskStatus, Ticket, WaitReason, branch_for, may_start_step, next_step,
-    pick_agent, step_prompt, step_verdict,
+    AlertScope, BriefKind, BudgetVerdict, EventKind, EventSource, JakeSettings, LoadSnapshot, Pick,
+    PickPolicy, StepKind, StepVerdict, TaskStatus, Ticket, WaitReason, alerts_crossed, branch_for,
+    budget_verdict, may_start_step, next_step, pick_agent, step_prompt, step_verdict,
 };
 use noyce_store::{Database, Error, JakeStepRow, JakeTask};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ const AGENTS: [(&str, &str); 4] = [
 pub(super) const DONE: &str = "Finished.";
 const LIMIT: &str = "The agent reached its usage limit.";
 const LOST: &str = "Noyce lost track of this step.";
+const CAP: &str = "Stopped at the token cap you set.";
 const NOT_SET_UP: &str =
     "The agent has a question only you can answer, such as a sign-in. Open it once yourself.";
 
@@ -111,6 +113,7 @@ impl Engine {
                 self.stop(&run.id).await;
             }
         }
+        self.alert(&tasks, &settings).await?;
         self.outbox.tick(&tasks);
         if settings.enabled && !settings.paused {
             self.start_due(&settings).await?;
@@ -169,7 +172,7 @@ impl Engine {
                 Ok(None)
             }
             _ => {
-                let Some(why) = self.trouble(step, run, settings).await? else {
+                let Some(why) = self.trouble(task, step, run, settings).await? else {
                     return Ok(Some(run.id.clone()));
                 };
                 self.end(step, &why).await?;
@@ -179,9 +182,72 @@ impl Engine {
         }
     }
 
+    /// Compares what was used with the caps the person set. Started again, a task counts anew.
+    async fn budget(
+        &self,
+        task: &JakeTask,
+        settings: &JakeSettings,
+    ) -> Result<BudgetVerdict, String> {
+        let (id, from) = (task.id.clone(), task.started_at.unwrap_or(task.created_at));
+        let (task, day) = store(&self.db, move |db| {
+            Ok((
+                db.jake_usage(Some(&id), from)?,
+                db.jake_usage(None, today(Utc::now()))?,
+            ))
+        })
+        .await?;
+        Ok(budget_verdict(
+            task.input_tokens,
+            day.input_tokens,
+            settings,
+        ))
+    }
+
+    /// Tells the person once about each figure they asked to hear about. Stops nothing.
+    async fn alert(&self, tasks: &[JakeTask], settings: &JakeSettings) -> Result<(), String> {
+        if settings.alerts.is_empty() {
+            return Ok(());
+        }
+        let day = today(Utc::now());
+        let weekday = day.with_timezone(&chrono::Local).weekday();
+        let week = day - chrono::Duration::days(weekday.num_days_from_monday().into());
+        let mut scopes = vec![
+            (AlertScope::Day, None, day, "today".to_owned()),
+            (AlertScope::Week, None, week, "this week".to_owned()),
+        ];
+        for task in tasks.iter().filter(|it| it.status == TaskStatus::Running) {
+            let from = task.started_at.unwrap_or(task.created_at);
+            let what = format!("on {}", task.ticket_key);
+            scopes.push((AlertScope::Task, Some(task.id.clone()), from, what));
+        }
+        for (scope, id, from, what) in scopes {
+            let of = id.clone();
+            let used = store(&self.db, move |db| db.jake_usage(of.as_deref(), from)).await?;
+            let now = (used.input_tokens, used.cost_usd);
+            for alert in alerts_crossed((0, None), now, scope, settings) {
+                let cost = used.cost_usd.map_or_else(String::new, |cost| {
+                    format!(", about ${cost:.2} at API prices")
+                });
+                let tokens = used.input_tokens;
+                let message = format!("Jake has used {tokens} input tokens {what}{cost}.");
+                let key = format!(
+                    "jake-usage:{}:{}:{}:{:?}:{:?}",
+                    scope.as_str(),
+                    id.as_deref().unwrap_or_default(),
+                    from.timestamp(),
+                    alert.input_tokens,
+                    alert.cost_usd
+                );
+                crate::automation::notice(&self.db, &key, "", &message).await;
+            }
+        }
+        Ok(())
+    }
+
     /// Why a running step has to stop, in words for the person.
     async fn trouble(
         &self,
+        task: &JakeTask,
         step: &JakeStepRow,
         run: &AutomationRun,
         settings: &JakeSettings,
@@ -191,8 +257,7 @@ impl Engine {
             db.ledger_steps(&db.ledger_conversation_for_session(&session)?)
         })
         .await?;
-        // Caps are compared once Jake's tokens are counted.
-        let budget = BudgetVerdict::Ok;
+        let budget = self.budget(task, settings).await?;
         let verdict = step_verdict(step.started_at, Utc::now(), false, &did, budget, settings);
         Ok(match verdict {
             StepVerdict::Running | StepVerdict::Done => None,
@@ -204,7 +269,7 @@ impl Engine {
                 "Stopped: this command failed {} times: {command}",
                 settings.repeat_failure_limit
             )),
-            StepVerdict::OverBudget => Some("Stopped at the token cap you set.".to_owned()),
+            StepVerdict::OverBudget => Some(CAP.to_owned()),
         })
     }
 
@@ -315,6 +380,17 @@ impl Engine {
         if let Err(reason) = may_start_step(&load, settings, asked_for) {
             wait(reason).await?;
             return Ok(false);
+        }
+        match self.budget(task, settings).await? {
+            BudgetVerdict::Ok => {}
+            BudgetVerdict::TaskExceeded => {
+                self.ask(task, CAP).await?;
+                return Ok(false);
+            }
+            BudgetVerdict::DayExceeded => {
+                wait(WaitReason::Budget).await?;
+                return Ok(false);
+            }
         }
         let now = Utc::now();
         let tried: Vec<&JakeStepRow> = steps
@@ -444,6 +520,8 @@ impl Engine {
         // If Noyce stops before the task is saved, the run belongs to nothing and is stopped.
         let run = runs::enqueue(&db, request, None)?;
         runs::start_without_approval(&db, &run.id)?;
+        db.jake_add_session(&run.session_id, Some(&task.id), "step", &agent)
+            .map_err(text)?;
         db.jake_save_step(&JakeStepRow {
             id,
             task_id: task.id.clone(),
