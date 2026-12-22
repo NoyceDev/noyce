@@ -6,9 +6,6 @@ use chrono::{DateTime, Utc};
 
 const CLAUDE: &str = "claude-code";
 
-/// Agents whose limit Noyce can read. Without a reading their limit is unknown, not absent.
-const REPORTS_LIMITS: &[&str] = &[CLAUDE, "codex", "antigravity"];
-
 /// The person's choices for one step.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PickPolicy {
@@ -31,7 +28,7 @@ pub enum Pick {
         agent: String,
         /// Its model as given in the candidates.
         model: String,
-        /// Percent of its limit left; `None` when the agent does not report one.
+        /// Percent of its limit left; `None` when that is not known.
         left_pct: Option<f64>,
     },
     /// None can work now.
@@ -42,8 +39,9 @@ pub enum Pick {
 }
 
 /// Picks the agent for a step from `(agent, model)` candidates that are installed and signed in.
-/// `quotas` are the latest readings of the account each agent would run on. Only a fresh reading
-/// the provider itself gave counts, never an estimate.
+/// `quotas` are the latest readings of the account each agent would run on. An agent whose limit is
+/// unknown, old or only estimated can work too, after those with a known one; only a limit the
+/// provider itself said is used up holds an agent back.
 #[must_use]
 pub fn pick_agent(
     candidates: &[(&str, &str)],
@@ -58,32 +56,28 @@ pub fn pick_agent(
             continue;
         }
         let readings = readings_for(agent, model, quotas);
-        if readings.is_empty() {
-            if !REPORTS_LIMITS.contains(agent) {
-                ready.push((agent, model, None));
-            }
-            continue;
-        }
-        // A window that was full stays full until it resets, however old the reading is.
         let left = |q: &QuotaSnapshot| 100.0 - q.used_pct;
-        let full = |q: &QuotaSnapshot| left(q) <= 0.0 || left(q) < policy.min_left_pct;
         let told = |q: &QuotaSnapshot| matches!(q.basis, TrustLevel::Exact | TrustLevel::Api);
+        // A window that was full stays full until it resets, however old the reading is.
+        let full = |q: &QuotaSnapshot| {
+            told(q)
+                && (left(q) <= 0.0 || left(q) < policy.min_left_pct)
+                && q.resets_at
+                    .map_or_else(|| fresh_reading(q, now), |at| at > now)
+        };
         if readings.iter().any(|q| full(q)) {
             // Back when the last of its full windows resets, if the provider says when for each.
             let resets = readings
                 .iter()
                 .filter(|q| full(q))
-                .map(|q| q.resets_at.filter(|_| told(q)))
+                .map(|q| q.resets_at)
                 .try_fold(now, |last, at| at.map(|at| last.max(at)));
-            back = [back, resets.filter(|at| *at > now)]
-                .into_iter()
-                .flatten()
-                .min();
-        } else if readings.iter().all(|q| told(q) && fresh_reading(q, now)) {
-            let left = readings
-                .iter()
-                .fold(100.0_f64, |least, q| least.min(left(q)));
-            ready.push((agent, model, Some(left)));
+            back = [back, resets].into_iter().flatten().min();
+        } else {
+            let known =
+                !readings.is_empty() && readings.iter().all(|q| told(q) && fresh_reading(q, now));
+            let least = readings.iter().map(|q| left(q)).fold(100.0, f64::min);
+            ready.push((agent, model, known.then_some(least)));
         }
     }
     if let Some(avoid) = &policy.prefer_not
@@ -198,43 +192,53 @@ mod tests {
     }
 
     #[test]
-    fn only_a_fresh_reading_from_the_provider_counts() {
-        let base = quota("codex", 10.0);
+    fn an_unknown_limit_does_not_stop_the_work() {
+        let start = |quotas: &[QuotaSnapshot]| pick_agent(&ALL[1..2], quotas, &policy(), now());
+        let codex = |left_pct| Pick::Agent {
+            agent: "codex".into(),
+            model: "@default".into(),
+            left_pct,
+        };
+        assert_eq!(start(&[]), codex(None));
+        assert_eq!(start(&[quota("codex", 10.0)]), codex(Some(90.0)));
         let old = QuotaSnapshot {
             observed_at: now() - Duration::minutes(6),
-            ..base.clone()
+            ..quota("codex", 10.0)
         };
-        let later = QuotaSnapshot {
-            observed_at: now() + Duration::minutes(1),
-            ..base.clone()
-        };
-        let guess = QuotaSnapshot {
+        let guess = |used| QuotaSnapshot {
             basis: TrustLevel::Estimated,
-            ..base.clone()
+            ..quota("codex", used)
         };
-        let unknown = QuotaSnapshot {
-            basis: TrustLevel::Unknown,
-            ..base.clone()
-        };
-        for reading in [old, later, guess, unknown] {
-            assert_eq!(picked(ALL, &[reading], &policy()), "wait");
+        // An estimate is not proof that nothing is left.
+        for reading in [old, guess(10.0), guess(100.0)] {
+            assert_eq!(start(&[reading]), codex(None));
         }
-        let api = QuotaSnapshot {
-            basis: TrustLevel::Api,
-            ..base
+        let chosen = PickPolicy {
+            claude_chosen: true,
+            ..policy()
         };
-        assert_eq!(picked(ALL, &[api], &policy()), "codex");
+        assert_eq!(picked(&ALL[..1], &[], &chosen), "claude-code");
+        assert_eq!(picked(&ALL[..1], &[], &policy()), "wait", "not chosen");
     }
 
     #[test]
     fn an_agent_needs_enough_left_in_its_fullest_window() {
-        assert_eq!(picked(ALL, &[quota("codex", 85.0)], &policy()), "codex");
-        assert_eq!(picked(ALL, &[quota("codex", 86.0)], &policy()), "wait");
+        assert_eq!(
+            picked(&ALL[1..2], &[quota("codex", 85.0)], &policy()),
+            "codex"
+        );
+        assert_eq!(
+            picked(&ALL[1..2], &[quota("codex", 86.0)], &policy()),
+            "wait"
+        );
         let week = QuotaSnapshot {
             window: QuotaWindow::Weekly,
             ..quota("codex", 95.0)
         };
-        assert_eq!(picked(ALL, &[quota("codex", 5.0), week], &policy()), "wait");
+        assert_eq!(
+            picked(&ALL[1..2], &[quota("codex", 5.0), week], &policy()),
+            "wait"
+        );
     }
 
     #[test]
@@ -280,33 +284,19 @@ mod tests {
         };
         let both = [quota("codex", 10.0), quota("antigravity", 80.0)];
         assert_eq!(picked(ALL, &both, &policy), "antigravity");
-        assert_eq!(picked(ALL, &both[..1], &policy), "codex");
+        assert_eq!(picked(ALL, &both[..1], &policy), "antigravity");
+        assert_eq!(picked(&ALL[1..2], &both[..1], &policy), "codex");
     }
 
     #[test]
-    fn an_agent_that_reports_no_limit_is_the_last_resort() {
-        let candidates = [("opencode", "@default"), ("codex", "@default")];
+    fn a_known_limit_comes_before_an_unknown_one() {
         let order = PickPolicy {
-            order: vec!["opencode".into()],
+            order: vec!["antigravity".into()],
             ..policy()
         };
-        assert_eq!(
-            picked(&candidates, &[quota("codex", 80.0)], &order),
-            "codex"
-        );
-        assert_eq!(
-            pick_agent(&candidates, &[quota("codex", 99.0)], &order, now()),
-            Pick::Agent {
-                agent: "opencode".into(),
-                model: "@default".into(),
-                left_pct: None
-            }
-        );
-    }
-
-    #[test]
-    fn an_agent_whose_reading_is_missing_is_not_one_without_a_limit() {
-        assert_eq!(picked(ALL, &[], &policy()), "wait");
+        assert_eq!(picked(ALL, &[quota("codex", 80.0)], &order), "codex");
+        assert_eq!(picked(ALL, &[quota("codex", 99.0)], &order), "antigravity");
+        assert_eq!(picked(ALL, &[], &order), "antigravity");
     }
 
     #[test]
@@ -335,7 +325,7 @@ mod tests {
             ..quota("codex", 100.0)
         };
         assert_eq!(
-            pick_agent(ALL, &[unknown], &policy(), now()),
+            pick_agent(&ALL[1..2], &[unknown], &policy(), now()),
             Pick::Wait { resumes_at: None }
         );
         assert_eq!(
@@ -373,30 +363,23 @@ mod tests {
             min_left_pct: 0.0,
             ..policy()
         };
-        assert_eq!(picked(ALL, &[quota("codex", 100.0)], &any), "wait");
-        assert_eq!(picked(ALL, &[quota("codex", 99.0)], &any), "codex");
+        assert_eq!(picked(&ALL[1..2], &[quota("codex", 100.0)], &any), "wait");
+        assert_eq!(picked(&ALL[1..2], &[quota("codex", 99.0)], &any), "codex");
     }
 
     #[test]
-    fn an_estimate_does_not_say_when_to_go_on() {
-        let guess = QuotaSnapshot {
-            basis: TrustLevel::Estimated,
+    fn what_was_full_is_full_until_it_resets() {
+        let old = |hours| QuotaSnapshot {
+            observed_at: now() - Duration::hours(9),
+            resets_at: Some(now() + Duration::hours(hours)),
             ..quota("codex", 100.0)
         };
         assert_eq!(
-            pick_agent(ALL, &[guess], &policy(), now()),
-            Pick::Wait { resumes_at: None }
-        );
-        // What was full an hour ago is full until it resets.
-        let old = QuotaSnapshot {
-            observed_at: now() - Duration::hours(1),
-            ..quota("codex", 100.0)
-        };
-        assert_eq!(
-            pick_agent(ALL, &[old], &policy(), now()),
+            pick_agent(&ALL[1..2], &[old(2)], &policy(), now()),
             Pick::Wait {
                 resumes_at: Some(now() + Duration::hours(2))
             }
         );
+        assert_eq!(picked(&ALL[1..2], &[old(-1)], &policy()), "codex");
     }
 }
