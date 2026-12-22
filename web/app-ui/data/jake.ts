@@ -3,13 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { announceChange, useDataChanged } from './changes';
 import type { Source } from './source';
+import { withAttachments } from '../ui/attachment-upload';
 
 export type JakeMood = 'watching' | 'working' | 'waiting' | 'done';
 
 export type JakeMessage = {
   id: string; mine: boolean; text: string; at: string;
   about: string | null; task_id: string | null; error: string | null;
+  reply_to: JakeQuote | null; reactions: { mine: boolean; emoji: string }[]; starred: boolean;
+  /** Files on their way: only in a message this window is sending. */
+  files?: File[];
 };
+export type JakeQuote = { id: string; mine: boolean; text: string };
+/** The chat his files belong to. */
+export const JAKE_CHAT = 'jake';
 export type JakeDraft = {
   id: string; kind: string; target: string; body: string; external_ref: string | null; error: string | null;
   state: 'draft' | 'approved' | 'publishing' | 'published' | 'failed' | 'discarded';
@@ -29,7 +36,7 @@ export type JakeState = {
   reminders: JakeReminder[]; lists: JakeListItem[];
   usage_today: { input_tokens: number; output_tokens: number; cost_usd: number | null };
 };
-export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: string | null };
+export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: string | null; earlier: boolean };
 
 /** Asks Jake for something. Throws what the desktop said when it could not. */
 export async function askJake<T = JakeState>(source: Source, op: string, more: Record<string, unknown> = {}): Promise<T> {
@@ -129,6 +136,8 @@ export function useJakeThread(source: Source) {
   const [error, setError] = useState('');
   // Shown at once; dropped when the desktop has it too.
   const [sent, setSent] = useState<JakeMessage[]>([]);
+  const files = useRef(new Map<string, File[]>());
+  const since = useRef<string | undefined>(undefined);
   const turn = useRef(0);
   const take = useCallback((mine: number, next: JakeThread) => {
     if (mine < turn.current) return;
@@ -139,7 +148,7 @@ export function useJakeThread(source: Source) {
   const asked = useRef(0);
   const load = useCallback(async () => {
     const mine = ++asked.current;
-    try { take(mine, await askJake<JakeThread>(source, 'thread')); } catch (e) { setError((e as Error).message); }
+    try { take(mine, await askJake<JakeThread>(source, 'thread', { since: since.current })); } catch (e) { setError((e as Error).message); }
   }, [source, take]);
   useEffect(() => { void load(); }, [load]);
   useDataChanged(source, ['jake', 'messages'], () => void load(), 120);
@@ -150,18 +159,39 @@ export function useJakeThread(source: Source) {
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 1200);
     return () => window.clearInterval(timer);
   }, [typing, load]);
-  const say = useCallback(async (text: string, id: string = crypto.randomUUID()) => {
-    const message: JakeMessage = { id, mine: true, text, at: new Date().toISOString(), about: null, task_id: null, error: null };
+  const say = useCallback(async (text: string, more: { id?: string; files?: File[]; replyTo?: JakeQuote | null } = {}) => {
+    const id = more.id ?? crypto.randomUUID();
+    if (more.files?.length) files.current.set(id, more.files);
+    const own = files.current.get(id) ?? [];
+    const message: JakeMessage = { id, mine: true, text, at: new Date().toISOString(), about: null, task_id: null, error: null, reply_to: more.replyTo ?? null, reactions: [], starred: false, files: own };
     setSent((all) => [...all.filter((it) => it.id !== id), message]);
-    const mine = ++asked.current;
     try {
-      take(mine, await askJake<JakeThread>(source, 'say', { id, text }));
+      const whole = await withAttachments(source, JAKE_CHAT, text, own);
+      const mine = ++asked.current;
+      take(mine, await askJake<JakeThread>(source, 'say', { id, text: whole, since: since.current, ...(more.replyTo ? { reply_to: more.replyTo.id } : {}) }));
+      files.current.delete(id);
       announceChange(source, ['jake']);
     } catch (e) {
       setSent((all) => all.map((it) => (it.id === id ? { ...it, error: (e as Error).message } : it)));
     }
   }, [source, take]);
+  const react = useCallback(async (id: string, emoji: string | null) => {
+    setThread((all) => all && { ...all, messages: all.messages.map((it) => (it.id === id ? { ...it, reactions: [...(emoji ? [{ mine: true, emoji }] : []), ...it.reactions.filter((r) => !r.mine)] } : it)) });
+    const mine = ++asked.current;
+    try { take(mine, await askJake<JakeThread>(source, 'react', { id, emoji, since: since.current })); } catch { void load(); }
+  }, [source, take, load]);
+  const star = useCallback(async (id: string, on: boolean) => {
+    setThread((all) => all && { ...all, messages: all.messages.map((it) => (it.id === id ? { ...it, starred: on } : it)) });
+    const mine = ++asked.current;
+    try { take(mine, await askJake<JakeThread>(source, 'star', { id, on, since: since.current })); } catch { void load(); }
+  }, [source, take, load]);
+  /** Shows the thread from an earlier moment on; without one, four more weeks. */
+  const back = useCallback((to?: string) => {
+    const from = Date.parse(since.current ?? '') || Date.now() - 14 * DAY;
+    since.current = new Date(to ? Math.min(Date.parse(to) - DAY, from) : from - 28 * DAY).toISOString();
+    return load();
+  }, [load]);
   const known = thread?.messages ?? [];
   const messages = [...known.filter((m) => !sent.some((it) => it.id === m.id)), ...sent];
-  return { messages, typing: typing || sent.some((it) => !it.error), doing: thread?.doing ?? null, loaded: thread !== null, error, say, load };
+  return { messages, typing: typing || sent.some((it) => !it.error), doing: thread?.doing ?? null, loaded: thread !== null, error, say, react, star, back, earlier: Boolean(thread?.earlier), load };
 }

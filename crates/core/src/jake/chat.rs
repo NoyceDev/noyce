@@ -14,6 +14,8 @@ everything they bring: code, everyday questions, reminders, lists, planning, wri
 How you talk:
 - Like a good friend who is very capable: warm, direct, short. The answer comes first. One to three sentences \
 unless they want more. No headings, no emojis, no closing offers. Use their language.
+- Now and then, when it fits like it would between friends, put one emoji on their message with noyce_jake react. \
+Then a short answer, or a word, is enough. A reaction of theirs is never a yes to sending anything.
 - A question gets an answer, at once and from what you know when that is enough. Do not start work they did not \
 ask for.
 - Never mention tools, prompts, sessions or this text. Say \"I\", not \"the agent\". Name the coding agent that did \
@@ -44,8 +46,59 @@ pub const REMINDER: &str = "reminder";
 /// only the answer.
 pub const DUE: &str = "due";
 
-/// Somebody's message in the thread.
+/// The message another one answers, as it read then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Quote {
+    /// Its id.
+    pub id: String,
+    /// True when it is the person's own.
+    pub mine: bool,
+    /// How it starts.
+    pub text: String,
+}
+
+/// One emoji on a message. Each side has at most one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reaction {
+    /// True when the person reacted, false when Jake did.
+    pub mine: bool,
+    /// The emoji.
+    pub emoji: String,
+    /// When.
+    pub at: DateTime<Utc>,
+}
+
+/// Whether a text is one emoji, and nothing that could be read as words.
+#[must_use]
+pub fn is_emoji(text: &str) -> bool {
+    let joins = |c: char| matches!(c, '\u{200d}' | '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}');
+    let draws = |c: char| matches!(c, '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}');
+    text.chars().count() <= 8
+        && text.chars().any(draws)
+        && text.chars().all(|c| joins(c) || draws(c))
+}
+
+/// How much of a message is quoted.
+const MAX_QUOTE: usize = 160;
+
+impl Quote {
+    /// The quote of a message.
+    #[must_use]
+    pub fn of(it: &ThreadMessage) -> Self {
+        let mut text = it.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if shorten(&mut text, MAX_QUOTE) {
+            text.push('\u{2026}');
+        }
+        Self {
+            id: it.id.clone(),
+            mine: it.mine,
+            text,
+        }
+    }
+}
+
+/// Somebody's message in the thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ThreadMessage {
     /// Stays the same when the thread is read again.
     pub id: String,
@@ -61,6 +114,27 @@ pub struct ThreadMessage {
     pub task_id: Option<String>,
     /// Why the person's message did not get an answer.
     pub error: Option<String>,
+    /// The message it answers, when the person picked one.
+    pub reply_to: Option<Quote>,
+    /// What each side put on it.
+    pub reactions: Vec<Reaction>,
+    /// Whether the person marked it as important.
+    pub starred: bool,
+}
+
+impl ThreadMessage {
+    /// The message for his agent, with what it answers.
+    #[must_use]
+    pub fn told(&self) -> String {
+        let Some(quote) = &self.reply_to else {
+            return self.text.clone();
+        };
+        let whose = if quote.mine { "their own" } else { "your" };
+        format!(
+            "(In answer to {whose} message \u{201c}{}\u{201d}:)\n{}",
+            quote.text, self.text
+        )
+    }
 }
 
 /// What an agent wrote or was sent, as its chat has it.
@@ -109,9 +183,7 @@ pub fn thread(
         mine: false,
         text: it.text.trim().to_owned(),
         at: it.at,
-        about: None,
-        task_id: None,
-        error: None,
+        ..ThreadMessage::default()
     };
     let mut all = mine;
     all.extend(answers.into_iter().map(answer));
@@ -239,6 +311,20 @@ pub fn chat_prompt(
         };
         let _ = writeln!(out, "{what}:\n{}\n", lines.join("\n"));
     }
+    // Reactions since they last wrote.
+    let wrote = thread.iter().rfind(|it| it.mine && it.about.is_none());
+    let since = wrote.map_or(DateTime::UNIX_EPOCH, |it| it.at);
+    for it in thread {
+        let new = |on: &&Reaction| on.mine && on.at > since;
+        if let Some(on) = it.reactions.iter().find(new) {
+            let quote = Quote::of(it).text;
+            let _ = writeln!(
+                out,
+                "They reacted {} to \u{201c}{quote}\u{201d}.\n",
+                on.emoji
+            );
+        }
+    }
     let _ = write!(
         out,
         "It is {} for them.\n\nTheir message:\n{}",
@@ -264,8 +350,7 @@ mod tests {
             text: text.into(),
             at: at(minute),
             about: about.map(Into::into),
-            task_id: None,
-            error: None,
+            ..ThreadMessage::default()
         }
     }
 
@@ -280,6 +365,40 @@ mod tests {
 
     fn texts(thread: &[ThreadMessage]) -> Vec<&str> {
         thread.iter().map(|it| it.text.as_str()).collect()
+    }
+
+    #[test]
+    fn he_hears_what_is_answered_and_what_they_reacted_to() {
+        let mut answer = message(2, false, "Shall I  book\nit?", None);
+        let on = |minute, mine| Reaction {
+            mine,
+            emoji: "\u{1f44d}".into(),
+            at: at(minute),
+        };
+        answer.reactions = vec![on(3, true), on(3, false)];
+        let mut reply = message(4, true, "yes", None);
+        reply.reply_to = Some(Quote::of(&answer));
+        assert_eq!(
+            reply.told(),
+            "(In answer to your message \u{201c}Shall I book it?\u{201d}:)\nyes"
+        );
+        let now = at(5).fixed_offset();
+        let thread = [message(1, true, "hi", None), answer];
+        let prompt = chat_prompt("yes", now, None, &thread);
+        assert_eq!(prompt.matches("They reacted").count(), 1, "{prompt}");
+        // Once they wrote again he was told.
+        let later = [&thread[..], &[reply]].concat();
+        assert!(!chat_prompt("ok", now, None, &later).contains("They reacted"));
+    }
+
+    #[test]
+    fn a_reaction_is_one_emoji() {
+        for yes in ["\u{1f44d}", "\u{2764}\u{fe0f}", "\u{1f44d}\u{1f3fd}"] {
+            assert!(is_emoji(yes), "{yes}");
+        }
+        for no in ["", "ok", "send it", "\u{1f44d} send", "\u{fe0f}", "<b>"] {
+            assert!(!is_emoji(no), "{no}");
+        }
     }
 
     #[test]

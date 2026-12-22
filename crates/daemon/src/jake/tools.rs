@@ -47,12 +47,12 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_jake",
             "annotations": own,
-            "description": "Jake's work, lists and reminders. status: everything going on. task: one task with its drafts. start: work on a ticket (key or address), or on what the person asked for (project and what). cancel. edit: new wording of a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, reminders and anything for later.",
+            "description": "Jake's work, lists and reminders. status: everything going on. task: one task with its drafts. start: work on a ticket (key or address), or on what the person asked for (project and what). cancel. edit: new wording of a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, reminders and anything for later. react (text: one emoji): on their last message.",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],
                 "properties": {
-                    "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind"] },
+                    "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "react"] },
                     "task": { "type": "string", "description": "Ticket key or task name." },
                     "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or its address." },
                     "project": { "type": "string", "description": "Name of the project." },
@@ -299,6 +299,9 @@ pub(super) async fn work(
         "remind" => super::remind::add(&*db.lock().await, args),
         "reminders" => super::remind::list(&*db.lock().await),
         "unremind" => super::remind::cancel(&*db.lock().await, args),
+        "react" => {
+            super::chat::react_back(&*db.lock().await, word(args, "text").unwrap_or_default())
+        }
         _ => Err("Pass op: one of those listed.".to_owned()),
     }
 }

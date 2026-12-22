@@ -7,7 +7,8 @@ import { mountJake } from './motion.mjs';
 export function JakeMark({ size = 18 }: { size?: number }) {
   return (
     <svg className="jake-mark" viewBox="46 40 208 208" width={size} height={size} aria-hidden="true">
-      <path fill="#DD9064" d="M60 132 82 50l52 52ZM240 132 218 50l-52 52ZM56 138q0-42 44-42h100q44 0 44 42v52a44 44 0 0 1-44 44H100a44 44 0 0 1-44-44Z" />
+      <path fill="#DD9064" d="M60 132 82 50l52 52ZM240 132 218 50l-52 52Z" />
+      <path fill="#DD9064" d="M56 138q0-42 44-42h100q44 0 44 42v52a44 44 0 0 1-44 44H100a44 44 0 0 1-44-44Z" />
       <path fill="#1B1512" d="M116 137a15 15 0 0 1 15 15v20a15 15 0 0 1-30 0v-20a15 15 0 0 1 15-15ZM184 137a15 15 0 0 1 15 15v20a15 15 0 0 1-30 0v-20a15 15 0 0 1 15-15Z" />
     </svg>
   );

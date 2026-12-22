@@ -2,7 +2,7 @@
 
 use crate::{Database, Error};
 use chrono::{DateTime, NaiveDateTime, Utc};
-use noyce_core::jake::{Repeat, Said, ThreadMessage};
+use noyce_core::jake::{Quote, Reaction, Repeat, Said, ThreadMessage};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 /// Applies schema v26: the person's messages to Jake, and their lists.
@@ -40,6 +40,33 @@ pub(crate) fn migrate_v26(conn: &mut Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Applies schema v27: what a message answers, and reactions.
+pub(crate) fn migrate_v27(conn: &mut Connection) -> Result<(), Error> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS jake_reply (
+            message_id TEXT PRIMARY KEY,
+            to_id TEXT NOT NULL,
+            to_mine INTEGER NOT NULL,
+            quote TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS jake_reaction (
+            message_id TEXT NOT NULL,
+            mine INTEGER NOT NULL,
+            emoji TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(message_id, mine)
+        );
+        CREATE TABLE IF NOT EXISTS jake_star (
+            message_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (27, datetime('now'));",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn mine(row: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadMessage> {
     Ok(ThreadMessage {
         id: row.get(0)?,
@@ -47,8 +74,8 @@ fn mine(row: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadMessage> {
         text: row.get(1)?,
         at: row.get(2)?,
         about: row.get(4)?,
-        task_id: None,
         error: row.get(3)?,
+        ..ThreadMessage::default()
     })
 }
 
@@ -111,6 +138,98 @@ impl Database {
         Ok(added == 1)
     }
 
+    /// Notes which message another one answers.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_replies_to(&self, id: &str, to: &Quote) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO jake_reply(message_id, to_id, to_mine, quote)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, to.id, to.mine, to.text],
+        )?;
+        Ok(())
+    }
+
+    /// Puts an emoji on a message for one side, or takes it off.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_react(
+        &self,
+        id: &str,
+        mine: bool,
+        emoji: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Result<(), Error> {
+        match emoji {
+            Some(emoji) => self.conn.execute(
+                "INSERT OR REPLACE INTO jake_reaction(message_id, mine, emoji, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![id, mine, emoji, at],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM jake_reaction WHERE message_id = ?1 AND mine = ?2",
+                params![id, mine],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// Marks a message as important, or not any more.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_star(&self, id: &str, on: bool, at: DateTime<Utc>) -> Result<(), Error> {
+        if on {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO jake_star(message_id, created_at) VALUES (?1, ?2)",
+                params![id, at],
+            )?;
+        } else {
+            self.conn
+                .execute("DELETE FROM jake_star WHERE message_id = ?1", [id])?;
+        }
+        Ok(())
+    }
+
+    /// Adds to messages what they answer, the reactions on them and whether they are important.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if a query fails.
+    pub fn jake_marks(&self, messages: &mut [ThreadMessage]) -> Result<(), Error> {
+        let mut reply = self
+            .conn
+            .prepare_cached("SELECT to_id, to_mine, quote FROM jake_reply WHERE message_id = ?1")?;
+        let mut reactions = self.conn.prepare_cached(
+            "SELECT mine, emoji, created_at FROM jake_reaction WHERE message_id = ?1
+             ORDER BY mine DESC",
+        )?;
+        let mut star = self
+            .conn
+            .prepare_cached("SELECT 1 FROM jake_star WHERE message_id = ?1")?;
+        for it in messages {
+            it.starred = star.exists([&it.id])?;
+            let quote = reply.query_row([&it.id], |row| {
+                Ok(Quote {
+                    id: row.get(0)?,
+                    mine: row.get(1)?,
+                    text: row.get(2)?,
+                })
+            });
+            it.reply_to = quote.optional()?;
+            let on = reactions.query_map([&it.id], |row| {
+                Ok(Reaction {
+                    mine: row.get(0)?,
+                    emoji: row.get(1)?,
+                    at: row.get(2)?,
+                })
+            })?;
+            it.reactions = on.collect::<Result<_, _>>()?;
+        }
+        Ok(())
+    }
+
     /// The person's messages no agent has yet, oldest first, without those that failed.
     ///
     /// # Errors
@@ -160,6 +279,17 @@ impl Database {
             "SELECT count(*), max(created_at) FROM jake_message WHERE session_id = ?1",
         )?;
         Ok(query.query_row([session_id], |row| Ok((row.get(0)?, row.get(1)?)))?)
+    }
+
+    /// When the conversation began.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_first_message(&self) -> Result<Option<DateTime<Utc>>, Error> {
+        let mut query = self
+            .conn
+            .prepare_cached("SELECT min(created_at) FROM jake_message")?;
+        Ok(query.query_row([], |row| row.get(0))?)
     }
 
     /// The person's messages since `from`, oldest first.
@@ -419,6 +549,37 @@ mod tests {
         drop(db);
         let mine = Database::open(&path).unwrap().jake_messages(at(0)).unwrap();
         assert_eq!((mine.len(), mine[0].at), (1, at(1)));
+    }
+
+    #[test]
+    fn a_message_keeps_what_it_answers_and_one_reaction_of_each_side() {
+        let db = Database::open_in_memory().unwrap();
+        db.jake_add_message("m1", "hi", at(1)).unwrap();
+        db.jake_add_message("m2", "this one", at(2)).unwrap();
+        let read = || {
+            let mut all = db.jake_messages(at(0)).unwrap();
+            db.jake_marks(&mut all).unwrap();
+            all
+        };
+        let quote = Quote::of(&read()[0]);
+        db.jake_replies_to("m2", &quote).unwrap();
+        for (mine, emoji) in [(true, "a"), (true, "b"), (false, "c")] {
+            db.jake_react("m1", mine, Some(emoji), at(3)).unwrap();
+        }
+        let all = read();
+        assert_eq!(all[1].reply_to.as_ref(), Some(&quote));
+        let on: Vec<_> = all[0]
+            .reactions
+            .iter()
+            .map(|it| it.emoji.as_str())
+            .collect();
+        assert_eq!(on, ["b", "c"]);
+        db.jake_react("m1", true, None, at(4)).unwrap();
+        assert_eq!(read()[0].reactions.len(), 1);
+        db.jake_star("m1", true, at(5)).unwrap();
+        assert!(read()[0].starred && !read()[1].starred);
+        db.jake_star("m1", false, at(6)).unwrap();
+        assert!(!read()[0].starred);
     }
 
     #[test]

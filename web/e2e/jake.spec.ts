@@ -24,15 +24,20 @@ function seedDay(home: string): void {
   db.prepare("INSERT INTO session(id, agent, surface, project_id, title, state, started_at, last_event_at) VALUES (?, 'codex', 'cli', 'demo', 'What Jake was told', 'idle', ?, ?)").run(SESSION, ago(1500), ago(41));
   db.prepare("INSERT INTO jake_session(run_id, kind, agent, started_at) VALUES ('his', 'chat', 'codex', ?)").run(ago(1500));
   db.prepare("INSERT INTO conversation_member(host_id, conversation_id, native_id, position, agent) VALUES ('his', 'his', ?, 0, 'codex')").run(SESSION);
-  const says = db.prepare("INSERT INTO chat_event(event_id, session_id, turn_index, role, content, created_at) VALUES (?, ?, ?, 'assistant', ?, ?)");
+  const chatEvent = db.prepare('INSERT INTO chat_event(event_id, session_id, turn_index, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+  // An answer, after what his agent was sent for it.
+  const says = (id: string, turn: number, text: string, at: string) => {
+    chatEvent.run(`${id}-asked`, SESSION, turn, 'user', 'Their message', at);
+    chatEvent.run(id, SESSION, turn + 1, 'assistant', text, at);
+  };
   const mine = db.prepare("INSERT INTO jake_message(id, text, created_at, session_id, about) VALUES (?, ?, ?, 'his', ?)");
   mine.run('m1', 'can you put milk, stamps and the plumber on a list for today', ago(1450), null);
-  says.run('j1', SESSION, 900, 'Done. Milk, stamps and calling the plumber are on your **today** list.', ago(1449));
+  says('j1', 900, 'Done. Milk, stamps and calling the plumber are on your **today** list.', ago(1449));
   mine.run('m2', 'remind me at five to call the plumber', ago(1448), null);
-  says.run('j2', SESSION, 901, 'Will do, at 17:00.', ago(1447));
+  says('j2', 902, 'Will do, at 17:00.', ago(1447));
   mine.run('r1', 'Call the plumber', ago(1300), 'reminder');
   mine.run('m3', 'morning! anything new?', ago(42), null);
-  says.run('j3', SESSION, 902, 'Morning. Two things:\n\n1. The cart fix is finished and waits for you.\n2. The nightly tests passed.', ago(41));
+  says('j3', 904, 'Morning. Two things:\n\n1. The cart fix is finished and waits for you.\n2. The nightly tests passed.', ago(41));
   const task = db.prepare("INSERT INTO jake_task(id, source, external_id, project_id, ticket_key, title, body_redacted, template, status, created_at, updated_at) VALUES (?, 'linear', ?, 'demo', ?, ?, '', 'fix', ?, ?, ?)");
   task.run('t1', 'x1', 'SHOP-41', 'Cart loses items on reload', 'drafted', ago(200), ago(40));
   task.run('t2', 'x2', 'SHOP-52', 'Prices show the wrong currency for visitors from Switzerland', 'proposed', ago(12), ago(12));
@@ -52,7 +57,7 @@ function seedDay(home: string): void {
 }
 
 let daemon: Daemon;
-test.beforeAll(async () => { daemon = await startDaemon(); });
+test.beforeAll(async () => { daemon = await startDaemon({ noAgents: true }); });
 test.afterAll(async () => { await daemon.stop(); });
 
 const open = async (page: Page) => {
@@ -120,6 +125,48 @@ test.describe('after a day with him', () => {
     await expect(about).toHaveCount(0);
   });
 
+  test('a message is answered, reacted to, starred and found again', async ({ page }) => {
+    await open(page);
+    const old = page.locator('.jake-row').filter({ hasText: 'calling the plumber are on' });
+    await old.hover();
+    await old.getByRole('button', { name: 'More for this message' }).click();
+    await page.getByRole('menuitemradio', { name: 'Heart' }).click();
+    await expect(old.getByRole('button', { name: 'You reacted heart. Take it off' })).toBeVisible();
+    await old.hover();
+    await old.getByRole('button', { name: 'More for this message' }).click();
+    await page.getByRole('menuitem', { name: 'Important' }).click();
+    await expect(old.locator('.jake-star')).toBeVisible();
+    // Both are kept.
+    await page.reload();
+    await expect(old.locator('.jake-star')).toBeVisible();
+    await page.getByRole('button', { name: 'Search messages' }).click();
+    await page.getByRole('button', { name: 'Important only' }).click();
+    const found = page.getByRole('list', { name: 'Found messages' });
+    await expect(found.getByRole('listitem')).toHaveCount(1);
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/search.png` });
+    await found.getByRole('button').click();
+    await expect(old).toBeInViewport();
+    await old.hover();
+    await old.getByRole('button', { name: 'More for this message' }).click();
+    await expect(page.getByRole('menu', { name: 'Message' })).toBeInViewport({ ratio: 1 });
+    await setTheme(page, 'dark');
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/menu.png` });
+    await page.keyboard.press('Escape');
+    // An answer to it, with a picture. No agent is installed, which is said under the message.
+    await old.hover();
+    await old.getByRole('button', { name: 'Reply' }).click();
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAICAIAAABPmPnhAAAAFElEQVR4nGOYseM+HsQwKj1jIIIFABbPKHBKZEM5AAAAAElFTkSuQmCC', 'base64');
+    await page.locator('.jake-write input[type=file]').setInputFiles({ name: 'stamps.png', mimeType: 'image/png', buffer: png });
+    await page.getByRole('textbox', { name: 'Message Jake' }).fill('add these stamps');
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/replying.png` });
+    await page.keyboard.press('Enter');
+    const mine = page.locator('.jake-row[data-mine]').filter({ hasText: 'add these stamps' });
+    await expect(mine.locator('.jake-quote')).toContainText('Milk, stamps');
+    await expect(mine.getByRole('img', { name: 'stamps.png' })).toBeVisible();
+    await expect(mine.getByRole('alert')).toContainText('no agent');
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/replied.png` });
+  });
+
   for (const theme of ['dark', 'light']) {
     test(`it fits every width and passes the accessibility checks (${theme})`, async ({ page }) => {
       await open(page);
@@ -130,6 +177,8 @@ test.describe('after a day with him', () => {
           if ((await name.getAttribute('aria-expanded')) !== String(about)) await (about ? name : page.locator('.jake-about').getByRole('button', { name: 'Close' })).click();
           expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${width} px`).toBeLessThanOrEqual(0);
           await setTheme(page, theme);
+          // Whatever the width does to the lines, the newest message stays above the box.
+          if (!about) await expect.poll(() => page.locator('.jake-thread').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight), `${width} px`).toBeLessThan(2);
           if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/${theme}-${width}${about ? '-about' : ''}.png` });
           if (width === 390 || width === 1440) {
             const found = await new AxeBuilder({ page }).include('.jake').analyze();

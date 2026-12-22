@@ -1,23 +1,30 @@
 // Jake: one lasting conversation, like texting a person. What he found, finished or needs comes
 // as a message of his and is answered under it; everything else about him is behind his name.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  askJake, dueWords, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
-  type JakeDraft, type JakeListItem, type JakeReply, type JakeState, type JakeTask,
+  askJake, dayName, dueWords, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
+  type JakeDraft, type JakeListItem, type JakeMessage, type JakeQuote, type JakeReply, type JakeState, type JakeTask,
 } from '../data/jake';
 import { announceChange } from '../data/changes';
 import type { Source } from '../data/source';
 import { compact, money } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { Bubble, Quoted, plain, quoteOf } from '../ui/jake/Bubble';
 import { JakeFace, JakeMark } from '../ui/jake/JakeFace';
+import { Lightbox, type LightboxImage } from '../ui/Lightbox';
+import { saveToDevice } from '../ui/save';
+import { AttachmentThumb, uniqueNames } from '../shell/Composer';
+import { ALLOWED_ATTACHMENT_EXTENSIONS, validateAttachmentFiles } from '../shell/sources';
+import type { Preview } from './ChatTools';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { Switch } from './Settings';
 
 const TRY = ['What can you do for me?', 'Remind me in 20 minutes to stretch', 'What is running right now?', 'Start a list for today'];
 
-const REPLY: Record<JakeReply, string> = {
-  start: 'Start on it', later: 'Not now', send: 'Send it', discard: 'Throw it away', 'open-chat': 'Open its chat',
-  'open-link': 'Open', settings: 'Choose the project', again: 'Try again',
+// The first is said and shown; the ones with no word are clear from their picture.
+const REPLY: Record<JakeReply, [name: string, icon: string, word?: string]> = {
+  start: ['Start on it', 'forward', 'Start'], later: ['Not now', 'close'], send: ['Send it', 'send', 'Send'], discard: ['Throw it away', 'trash'],
+  'open-chat': ['Open its chat', 'chats', 'Open'], 'open-link': ['Open', 'external', 'Open'], settings: ['Choose the project', 'folder', 'Project'], again: ['Try again', 'reload'],
 };
 const DRAFT: Record<string, string> = {
   draft_pr_early: 'Draft pull request', pr_ready: 'Pull request', pr_comment: 'Comment on the pull request', issue_comment: 'Comment on the ticket',
@@ -29,10 +36,16 @@ const SENT: Record<JakeDraft['state'], string> = {
 
 export function Jake({ source, onOpenChat, onOpenSettings }: { source: Source; onOpenChat: (id: string) => void; onOpenSettings: () => void }) {
   const { state, error: stateError, setState, load } = useJakeState(source);
-  const { messages, typing, doing, loaded, error, say, load: reload } = useJakeThread(source);
+  const { messages, typing, doing, loaded, error, say, react, star, back, earlier, load: reload } = useJakeThread(source);
   const [about, setAbout] = useState(false);
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState('');
+  const [answering, setAnswering] = useState<JakeQuote | null>(null);
+  const [finding, setFinding] = useState(false);
+  const [target, setTarget] = useState<string | null>(null);
+  const [picture, setPicture] = useState<LightboxImage | null>(null);
+  // What came after the screen opened moves in; what was there already does not.
+  const seen = useRef<Set<string> | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
 
@@ -64,9 +77,49 @@ export function Jake({ source, onOpenChat, onOpenSettings }: { source: Source; o
     return () => keep.disconnect();
   }, []);
 
-  const send = (text: string) => { atEnd.current = true; void say(text); };
+  useEffect(() => { if (loaded && !seen.current) seen.current = new Set(messages.map((it) => it.id)); }, [loaded, messages]);
+  useEffect(() => {
+    if (!notice) return undefined;
+    const timer = window.setTimeout(() => setNotice(''), 5000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  const send = (text: string, files: File[] = []) => { atEnd.current = true; void say(text, { files, replyTo: answering }); setAnswering(null); };
+  const answer = useCallback((quote: JakeQuote) => { setAnswering(quote); document.getElementById('jake-text')?.focus(); }, []);
+  const jump = (id: string) => {
+    const el = document.getElementById(`jake-${id}`);
+    if (!el) return false;
+    atEnd.current = false;
+    el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    el.dataset.found = '';
+    window.setTimeout(() => { delete el.dataset.found; }, 1400);
+    return true;
+  };
+  // A message from longer ago is loaded first.
+  useEffect(() => { if (target && jump(target)) setTarget(null); }, [target, messages]);
+  const show = (it: { id: string; at?: string }) => { setFinding(false); setTarget(it.id); if (!messages.some((m) => m.id === it.id)) void back(it.at); };
+  // More of the past comes when the top is near; what is read stays where it is.
+  const past = useRef<number | null>(null);
+  const height = useRef(0);
+  const scrolled = (el: HTMLDivElement) => {
+    // Text that wraps differently or a picture that loads moves the end; the person did not.
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    atEnd.current = near || (atEnd.current && el.scrollHeight !== height.current);
+    height.current = el.scrollHeight;
+    if (el.scrollTop < 200 && earlier && past.current === null) { past.current = el.scrollHeight - el.scrollTop; void back(); }
+  };
+  const oldest = messages[0]?.id;
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (el && past.current !== null && !atEnd.current) el.scrollTop = el.scrollHeight - past.current;
+    past.current = null;
+  }, [oldest, earlier]);
+  const view = (p: Preview) => {
+    if (p.kind === 'image' && p.dataUrl) setPicture({ name: p.name, dataUrl: p.dataUrl });
+    else void saveToDevice(p.name, { dataUrl: p.dataUrl, text: p.content });
+  };
   const reply = (kind: JakeReply, id: string, task: JakeTask | undefined) => {
-    if (kind === 'again') { const it = messages.find((m) => m.id === id); if (it) void say(it.text, id); return; }
+    if (kind === 'again') { const it = messages.find((m) => m.id === id); if (it) void say(it.text, { id, files: it.files, replyTo: it.reply_to }); return; }
     if (kind === 'settings') { onOpenSettings(); return; }
     const item = state?.brief.find((it) => `news-${it.id}` === id);
     if (kind === 'open-link') { if (item?.event.url) window.open(item.event.url, '_blank', 'noopener'); return; }
@@ -77,7 +130,8 @@ export function Jake({ source, onOpenChat, onOpenSettings }: { source: Source; o
   };
 
   const mood = state?.mood ?? 'watching';
-  const line = typing ? 'Typing' : state?.line ?? '';
+  const here = !source.connection || source.connection.state === 'ready';
+  const line = !here ? 'offline' : typing ? 'typing' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : 'online';
   const empty = loaded && messages.length === 0;
   const failed = !loaded && (error || stateError);
   return (
@@ -85,55 +139,53 @@ export function Jake({ source, onOpenChat, onOpenSettings }: { source: Source; o
       <section className="jake-talk" aria-label="Conversation with Jake">
         <header className="jake-head">
           <button type="button" className="jake-who" aria-expanded={about} aria-controls={about ? 'jake-about' : undefined} onClick={() => setAbout(!about)}>
-            {empty ? <JakeMark size={32} /> : <JakeFace mood={mood} size={40} follow />}
-            <span className="jake-name"><strong>Jake</strong><span className="ellipsis" role="status">{line}</span></span>
+            {empty ? <JakeMark size={40} /> : <JakeFace mood={typing ? 'working' : mood} size={48} follow />}
+            <span className="jake-name"><strong>Jake</strong><span className="jake-online" data-off={!here || undefined}><i aria-hidden="true" /><span className="ellipsis" role="status">{line}</span></span></span>
             <Icon name="chevronRight" size={14} />
           </button>
+          <button type="button" className="icon-btn" aria-label="Search messages" title="Search" aria-expanded={finding} onClick={() => setFinding(!finding)}><Icon name="search" size={17} /></button>
+          {finding && <Find source={source} onPick={show} onClose={() => setFinding(false)} />}
         </header>
-        <div className="jake-thread" ref={list} tabIndex={0} role="log" aria-label="Messages" onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
+        <div className="jake-thread" ref={list} tabIndex={0} role="log" aria-label="Messages" onScroll={(e) => scrolled(e.currentTarget)}>
           <div className="jake-column">
             {failed && <div className="jake-hello"><p>{failed}</p><button type="button" className="btn outline" onClick={() => { void load(); void reload(); }}>Try again</button></div>}
+            {!loaded && !failed && <div className="jake-ghosts" role="status" aria-label="Loading the conversation"><i /><i data-mine /><i /><i /></div>}
             {empty && (
               <div className="jake-hello">
                 <JakeFace mood={mood} size={112} follow />
                 <h1>Hi, I&rsquo;m Jake.</h1>
-                <p>Text me like you would a colleague. I keep your lists and reminders, answer questions about your projects, and can take tickets off your hands.</p>
+                <p>Text me like a friend who can code.</p>
                 <div className="jake-replies">{TRY.map((it) => <button key={it} type="button" className="jake-reply" onClick={() => send(it)}>{it}</button>)}</div>
               </div>
             )}
-            {rowsOf(messages).map(({ message: it, day, first, last }) => {
+            {rowsOf(messages).map((row) => {
+              const it = row.message;
               const task = state?.tasks.find((t) => t.task.id === it.task_id);
               const replies = repliesTo(it, messages, state);
               const drafts = replies.includes('send') || it.about === 'draft_ready' || it.about === 'sent' ? task?.outbox.filter((d) => d.state !== 'discarded') ?? [] : [];
               return (
-                <div key={it.id} className="jake-row" data-mine={it.mine || undefined} data-first={first || undefined} data-last={last || undefined}>
-                  {day && <div className="jake-day"><span>{day}</span></div>}
-                  <div className="jake-bubble" title={new Date(it.at).toLocaleString()}>
-                    <span className="sr-only">{it.mine ? 'You: ' : 'Jake: '}</span>
-                    {it.about === 'reminder' && <span className="jake-tag"><Icon name="clock" size={13} />Reminder</span>}
-                    {it.mine ? it.text : <ReplyMarkdown text={it.text} />}
-                    {last && <time dateTime={it.at}>{new Date(it.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</time>}
-                  </div>
+                <Bubble key={it.id} source={source} row={row} isNew={Boolean(seen.current && !seen.current.has(it.id))} onReply={(m) => answer(quoteOf(m))} onReact={(id, emoji) => void react(id, emoji)} onStar={(id, on) => void star(id, on)} onJump={(id) => show({ id })} onView={view} onNotice={setNotice}>
                   {drafts.map((d) => <Draft key={d.id} draft={d} />)}
                   {it.error && <p className="jake-error" role="alert">Not answered. {it.error}</p>}
                   {replies.length > 0 && (
                     <div className="jake-replies">
-                      {replies.map((r) => <button key={r} type="button" className="jake-reply" data-main={r === 'send' || r === 'start' || undefined} disabled={busy === it.id} onClick={() => reply(r, it.id, task)}>{busy === it.id && r === 'send' ? 'Sending' : REPLY[r]}</button>)}
+                      {replies.map((r) => <button key={r} type="button" className="jake-reply" data-main={r === 'send' || r === 'start' || undefined} disabled={busy === it.id} aria-label={REPLY[r][0]} title={REPLY[r][0]} onClick={() => reply(r, it.id, task)}><Icon name={REPLY[r][1]} size={16} />{busy === it.id && r === 'send' ? 'Sending' : REPLY[r][2]}</button>)}
                     </div>
                   )}
-                </div>
+                </Bubble>
               );
             })}
             {typing && (
-              <div className="jake-row" data-first data-last>
+              <div className="jake-row" data-first data-last data-new>
                 <div className="jake-bubble jake-typing"><span className="jake-dots" role="img" aria-label="Jake is typing"><i /><i /><i /></span>{doing && <span className="jake-doing">{doing}</span>}</div>
               </div>
             )}
           </div>
         </div>
         {(notice || (loaded && stateError)) && <p className="jake-notice" role="alert">{notice || stateError}</p>}
-        <Write onSend={send} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />
+        <Write onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />
       </section>
+      {picture && <Lightbox image={picture} onClose={() => setPicture(null)} />}
       {about && <About source={source} state={state} run={run} onTick={tick} busy={busy} onClose={() => setAbout(false)} onOpenSettings={onOpenSettings} />}
     </main>
   );
@@ -159,22 +211,95 @@ function Draft({ draft }: { draft: JakeDraft }) {
   );
 }
 
-function Write({ onSend, onWake }: { onSend: (text: string) => void; onWake: () => void }) {
+const PICKS = [...ALLOWED_ATTACHMENT_EXTENSIONS].map((it) => `.${it}`).join(',');
+
+/** Finds messages in all of the conversation, or lists the important ones. */
+function Find({ source, onPick, onClose }: { source: Source; onPick: (it: JakeMessage) => void; onClose: () => void }) {
+  const [text, setText] = useState('');
+  const [starred, setStarred] = useState(false);
+  const [found, setFound] = useState<JakeMessage[] | null>(null);
+  const asks = text.trim() !== '' || starred;
+  useEffect(() => {
+    if (!asks) { setFound(null); return undefined; }
+    let live = true;
+    const timer = window.setTimeout(() => {
+      askJake<{ messages: JakeMessage[] }>(source, 'search', { text, starred }).then((it) => { if (live) setFound(it.messages); }, () => { if (live) setFound([]); });
+    }, 160);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [source, text, starred, asks]);
+  return (
+    <div className="jake-find" onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); } }}>
+      <div className="jake-find-bar">
+        <Icon name="search" size={16} />
+        <input type="search" autoFocus aria-label="Search messages" placeholder="Search" value={text} onChange={(e) => setText(e.target.value)} />
+        <button type="button" className="icon-btn" aria-label="Important only" title="Important" aria-pressed={starred} onClick={() => setStarred(!starred)}><Icon name="star" size={17} /></button>
+        <button type="button" className="icon-btn" aria-label="Close search" title="Close" onClick={onClose}><Icon name="close" size={16} /></button>
+      </div>
+      {found && (
+        <ul aria-label="Found messages">
+          {found.length === 0 && <li className="jake-none">Nothing found.</li>}
+          {found.map((it) => (
+            <li key={it.id}><button type="button" onClick={() => onPick(it)}>
+              <span><strong>{it.mine ? 'You' : 'Jake'}</strong><time dateTime={it.at}>{dayName(new Date(it.at))}</time>{it.starred && <span className="jake-star"><Icon name="star" size={12} /><span className="sr-only">Important</span></span>}</span>
+              <span className="ellipsis">{plain(quoteOf(it).text)}</span>
+            </button></li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Write({ onSend, onWake, answering, onAnswerNot }: { onSend: (text: string, files: File[]) => void; onWake: () => void; answering: JakeQuote | null; onAnswerNot: () => void }) {
   const [text, setText] = useState(() => { try { return sessionStorage.getItem('jake-draft') ?? ''; } catch { return ''; } });
+  const [files, setFiles] = useState<File[]>([]);
+  const [problem, setProblem] = useState('');
+  const [over, setOver] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  const pick = useRef<HTMLInputElement>(null);
+  // The thread ends above the box and fades out behind it.
+  const form = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    const el = form.current;
+    const talk = el?.parentElement;
+    if (!el || !talk || typeof ResizeObserver !== 'function') return undefined;
+    const watch = new ResizeObserver(() => talk.style.setProperty('--write', `${el.offsetHeight}px`));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
   useEffect(() => { try { sessionStorage.setItem('jake-draft', text); } catch { /* private window */ } }, [text]);
   useLayoutEffect(() => {
     const el = box.current;
-    if (!el) return;
+    if (!el || CSS.supports('field-sizing', 'content')) return;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   }, [text]);
-  const send = () => { if (!text.trim()) return; onSend(text.trim()); setText(''); box.current?.focus(); };
+  const add = (incoming: File[]) => {
+    if (!incoming.length) return;
+    const { accepted, errors } = validateAttachmentFiles(files, incoming);
+    setProblem(errors.join(' '));
+    setFiles([...files, ...uniqueNames(files, accepted)]);
+  };
+  const ready = Boolean(text.trim() || files.length);
+  const send = () => { if (!ready) return; onSend(text.trim(), files); setText(''); setFiles([]); setProblem(''); box.current?.focus(); };
   return (
-    <form className="jake-write" onSubmit={(e) => { e.preventDefault(); send(); }}>
-      <textarea ref={box} rows={1} value={text} placeholder="Message Jake" aria-label="Message Jake" enterKeyHint="send" onFocus={onWake} onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
-      <button type="submit" className="jake-send" aria-label="Send" disabled={!text.trim()}><Icon name="send" size={18} /></button>
+    <form ref={form} className="jake-write" data-over={over || undefined} onSubmit={(e) => { e.preventDefault(); send(); }}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }} onDragLeave={() => setOver(false)}
+      onDrop={(e) => { e.preventDefault(); setOver(false); add(Array.from(e.dataTransfer.files)); }}>
+      {answering && <div className="jake-answering"><Quoted quote={answering} /><button type="button" className="icon-btn" aria-label="Do not reply to this message" onClick={onAnswerNot}><Icon name="close" size={14} /></button></div>}
+      {files.length > 0 && <ul className="attachments" aria-label="Attached files">{files.map((f) => <li key={f.name} className="attachment"><AttachmentThumb file={f} /><span className="ellipsis">{f.name}</span><button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((it) => it !== f))}><Icon name="close" size={13} /></button></li>)}</ul>}
+      {problem && <p className="jake-error" role="alert">{problem}</p>}
+      <div className="jake-write-line">
+        <input ref={pick} type="file" multiple hidden accept={PICKS} onChange={(e) => { add(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+        <button type="button" className="jake-attach" aria-label="Attach files" title="Attach files" onClick={() => pick.current?.click()}><Icon name="attach" size={18} /></button>
+        <textarea id="jake-text" ref={box} rows={1} value={text} placeholder="Message Jake" aria-label="Message Jake" enterKeyHint="send" onFocus={onWake} onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); add(pasted); } }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && answering) { e.preventDefault(); onAnswerNot(); }
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
+          }} />
+        <button type="submit" className="jake-send" aria-label="Send" disabled={!ready}><Icon name="send" size={18} /></button>
+      </div>
     </form>
   );
 }
@@ -207,7 +332,7 @@ function About({ source, state, run, onTick, busy, onClose, onOpenSettings }: { 
         {tasks.map((it) => (
           <li key={it.task.id}>
             <span className="jake-item"><strong>{taskName(it)}</strong><span>{taskWords(it)}</span></span>
-            {['queued', 'running', 'waiting'].includes(it.task.status) && <button type="button" className="btn sm ghost" disabled={busy === it.task.id} aria-label={`Stop ${taskName(it)}`} onClick={() => void run(it.task.id, 'cancel', { task: it.task.id })}>Stop</button>}
+            {['queued', 'running', 'waiting'].includes(it.task.status) && <button type="button" className="icon-btn" disabled={busy === it.task.id} aria-label={`Stop ${taskName(it)}`} title="Stop" onClick={() => void run(it.task.id, 'cancel', { task: it.task.id })}><Icon name="stop" size={14} /></button>}
           </li>
         ))}
       </Part>

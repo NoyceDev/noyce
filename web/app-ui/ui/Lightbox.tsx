@@ -20,7 +20,7 @@ export function Lightbox({ image, onClose, onOpenInPane }: {
   image: LightboxImage;
   onClose: () => void;
   /** Moves the shown picture to a pane, with the scope and gallery that were open. */
-  onOpenInPane: (shown: { name: string; dataUrl: string; scope: 'reply' | 'chat'; gallery?: ImageGallery }) => void;
+  onOpenInPane?: (shown: { name: string; dataUrl: string; scope: 'reply' | 'chat'; gallery?: ImageGallery }) => void;
 }) {
   const [scope, setScope] = useState<'reply' | 'chat'>('reply');
   const gallery = scope === 'chat' ? image.chatGallery : image.gallery;
@@ -77,9 +77,9 @@ export function Lightbox({ image, onClose, onOpenInPane }: {
               {scope === 'chat' ? 'This reply' : 'Whole chat'}
             </button>
           )}
-          <button type="button" className="btn ghost sm" onClick={() => { onOpenInPane({ name: shown.name, dataUrl: shown.dataUrl, scope, gallery: gallery ? { items, index } : undefined }); onClose(); }}>
+          {onOpenInPane && <button type="button" className="btn ghost sm" onClick={() => { onOpenInPane({ name: shown.name, dataUrl: shown.dataUrl, scope, gallery: gallery ? { items, index } : undefined }); onClose(); }}>
             Open in pane
-          </button>
+          </button>}
           <button type="button" className="btn ghost sm lightbox-close" aria-label="Close image" onClick={close}>
             <Icon name="close" size={16} />
           </button>

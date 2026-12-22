@@ -41,6 +41,7 @@ async fn answer(
     let word = |key: &str| request.get(key).and_then(Value::as_str);
     let flag = |key: &str| request.get(key).and_then(Value::as_bool);
     let op = word("op").unwrap_or("state").to_owned();
+    let since = word("since").and_then(|it| it.parse().ok());
     // A VM has no screen to choose this at.
     let phone = origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode();
     if phone {
@@ -51,7 +52,7 @@ async fn answer(
     }
     match op.as_str() {
         "state" => return crate::automation::store(db, state).await,
-        "thread" => return super::chat::show(db).await,
+        "thread" => return super::chat::show(db, since).await,
         "wake" => {
             super::chat::wake(db);
             return Ok(json!({"type": "jake"}));
@@ -59,8 +60,24 @@ async fn answer(
         "say" => {
             let (id, text) = (word("id"), word("text"));
             let (id, text) = id.zip(text).ok_or("Say something.")?;
-            super::chat::say(db, id, text).await?;
-            return super::chat::show(db).await;
+            super::chat::say(db, id, text, word("reply_to")).await?;
+            return super::chat::show(db, since).await;
+        }
+        "react" => {
+            let id = word("id").ok_or("Say which message.")?;
+            super::chat::react(&*db.lock().await, id, word("emoji"))?;
+            crate::changes::notify(&["jake"], Vec::new());
+            return super::chat::show(db, since).await;
+        }
+        "star" => {
+            let id = word("id").ok_or("Say which message.")?;
+            super::chat::star(&*db.lock().await, id, flag("on") == Some(true))?;
+            crate::changes::notify(&["jake"], Vec::new());
+            return super::chat::show(db, since).await;
+        }
+        "search" => {
+            let text = word("text").unwrap_or_default();
+            return super::chat::search(db, text, flag("starred") == Some(true)).await;
         }
         "start" | "cancel" | "approve" | "discard" => {
             let name = word("task").ok_or("Say which task.")?.to_owned();
