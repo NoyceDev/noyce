@@ -11,6 +11,8 @@
 //! databases of tests) has no pool, and its reads take the shared lock as before.
 
 use noyce_store::Database;
+use std::any::Any;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError, Weak};
 use tokio::sync::Mutex;
@@ -28,6 +30,14 @@ static READ_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MA
 struct Pool {
     path: PathBuf,
     idle: StdMutex<Vec<Database>>,
+    kept: StdMutex<Option<Kept>>,
+}
+
+/// Results of [`kept`] reads, with the connection that read them and its `data_version` then.
+struct Kept {
+    db: Database,
+    version: i64,
+    values: HashMap<String, Arc<dyn Any + Send + Sync>>,
 }
 
 impl Pool {
@@ -61,6 +71,7 @@ pub(crate) fn register(shared: &Arc<Mutex<Database>>, path: PathBuf) {
         Arc::new(Pool {
             path,
             idle: StdMutex::new(Vec::new()),
+            kept: StdMutex::new(None),
         }),
     ));
 }
@@ -109,6 +120,68 @@ pub(crate) fn read_blocking<T>(
         return result;
     }
     read(&shared.blocking_lock())
+}
+
+/// Like [`read`], for totals over the whole history (all-time project totals, 30-day spend)
+/// that the console asks for on every refresh: a result is kept until anything is committed
+/// to the database or the local hour changes (`today` and `30d` move with the clock).
+/// Recomputing them walked every usage row, about a third of a second on three months of
+/// history, every 15 seconds while a window was open. `key` names the read and its arguments.
+pub(crate) async fn kept<T, F>(
+    shared: &Arc<Mutex<Database>>,
+    key: String,
+    read: F,
+) -> Option<Result<T, noyce_store::Error>>
+where
+    T: Clone + Send + Sync + 'static,
+    F: FnOnce(&Database) -> Result<T, noyce_store::Error> + Send + 'static,
+{
+    let Some(pool) = pool_for(shared) else {
+        return self::read(shared, read).await;
+    };
+    let slot = READ_SLOTS.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let result = kept_blocking(&pool, &key, read);
+        drop(slot);
+        result
+    })
+    .await
+    .ok()
+}
+
+fn kept_blocking<T: Clone + Send + Sync + 'static>(
+    pool: &Pool,
+    key: &str,
+    read: impl FnOnce(&Database) -> Result<T, noyce_store::Error>,
+) -> Result<T, noyce_store::Error> {
+    let mut held = pool.kept.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut kept = match held.take() {
+        Some(kept) => kept,
+        None => Kept {
+            db: Database::open_read_only(&pool.path)?,
+            version: 0,
+            values: HashMap::new(),
+        },
+    };
+    let key = format!("{key}@{}", chrono::Local::now().format("%Y-%m-%d %H"));
+    let result = kept.db.data_version().and_then(|version| {
+        if version != kept.version {
+            kept.values.clear();
+            kept.version = version;
+        }
+        if let Some(value) = kept
+            .values
+            .get(&key)
+            .and_then(|value| value.downcast_ref::<T>())
+        {
+            return Ok(value.clone());
+        }
+        let value = read(&kept.db)?;
+        kept.values.insert(key, Arc::new(value.clone()));
+        Ok(value)
+    });
+    *held = Some(kept);
+    result
 }
 
 #[cfg(test)]
@@ -174,6 +247,35 @@ mod tests {
             .expect("worker")
             .expect("query");
         assert!(archived.contains("p1"));
+    }
+
+    #[tokio::test]
+    async fn kept_totals_are_read_again_once_anything_is_committed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (_dir, path, shared) = file_database();
+        register(&shared, path);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let archived = || {
+            let reads = Arc::clone(&reads);
+            kept(&shared, "archived".to_owned(), move |db| {
+                reads.fetch_add(1, Ordering::SeqCst);
+                db.archived_projects().map(|projects| projects.len())
+            })
+        };
+        assert_eq!(archived().await.expect("worker").expect("query"), 0);
+        assert_eq!(archived().await.expect("worker").expect("query"), 0);
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            1,
+            "kept until something changes"
+        );
+        shared
+            .lock()
+            .await
+            .set_project_archived("p1", true)
+            .expect("write");
+        assert_eq!(archived().await.expect("worker").expect("query"), 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

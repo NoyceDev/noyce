@@ -157,6 +157,17 @@ impl Database {
         Ok(Self { conn })
     }
 
+    /// SQLite's `data_version`: it changes when another connection commits to the database,
+    /// so a connection that keeps results can tell when they may be out of date.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the pragma cannot be read.
+    pub fn data_version(&self) -> Result<i64, Error> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?)
+    }
+
     /// Creates an in-memory SQLite database for unit tests.
     ///
     /// # Errors
