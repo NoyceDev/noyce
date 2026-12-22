@@ -69,3 +69,14 @@ test('Insights contains no double-encoded UTF-8 mojibake', () => {
   const insights = readFileSync(new URL('../app-ui/screens/Insights.tsx', import.meta.url), 'utf8');
   assert.ok(!insights.includes('Â·'), 'Insights.tsx must not contain Â· mojibake');
 });
+
+test('a nearly used limit has its own orange, never the accent, which can be grey', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../app-ui/app.css', import.meta.url), 'utf8');
+  for (const rule of ['.meter > span.high', '.limit-line .left.high', '.status-agent.high .status-meter > span']) {
+    const body = css.split(`${rule} {`)[1]?.split('}')[0];
+    assert.match(body || '', /var\(--high\)/, rule);
+  }
+  assert.equal(css.match(/--high:/g).length, css.match(/--danger:/g).length, 'every theme that sets --danger sets --high');
+  assert.equal(css.split('.meter > span.warn {').length, 2, 'one colour for the yellow band');
+});

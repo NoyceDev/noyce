@@ -2349,7 +2349,7 @@ function OfflineHistorySettings() {
           <span className="faint small">{bytes(breakdown.totalBytes)} of {capMb >= 1024 ? '1 GB' : `${capMb} MB`} ({pctUsed}%)</span>
         </div>
         <div className="meter" role="img" aria-label={`Offline cache usage ${pctUsed}%`}>
-          <span className={pctUsed >= 90 ? 'warn' : undefined} style={{ width: `${pctUsed}%` }} />
+          <span className={pctUsed >= 90 ? 'danger' : undefined} style={{ width: `${pctUsed}%` }} />
         </div>
         <div className="set-desc" style={{ marginTop: 0, fontVariantNumeric: 'tabular-nums' }}>
           {breakdown.chatCount} {breakdown.chatCount === 1 ? 'chat' : 'chats'} ({bytes(breakdown.totalBytes)} used) · {breakdown.attachmentCount} {breakdown.attachmentCount === 1 ? 'artifact' : 'artifacts'} ({bytes(breakdown.attachmentBytes)})
