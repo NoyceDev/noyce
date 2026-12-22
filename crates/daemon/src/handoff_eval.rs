@@ -312,6 +312,7 @@ fn compare_case(case: &FixtureCase, for_brief: bool) -> Result<Comparison, EvalE
             profile: BriefProfile::Lean,
             budget_tokens: None,
             goal: case.goal.as_deref(),
+            note: None,
         },
     );
     // What the brief itself lists as open, not what its conversation happens to quote.

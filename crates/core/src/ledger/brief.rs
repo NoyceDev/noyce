@@ -46,6 +46,8 @@ pub struct BriefOptions<'a> {
     pub budget_tokens: Option<u32>,
     /// What the person wants done next, when they said so.
     pub goal: Option<&'a str>,
+    /// A summary the person or an agent wrote for the reader.
+    pub note: Option<&'a str>,
 }
 
 /// The state of the chat's folder, read just before the brief is written.
@@ -55,8 +57,8 @@ pub struct WorkspaceState {
     pub repo: String,
     /// Checked-out branch.
     pub branch: Option<String>,
-    /// Uncommitted changes: file, lines added, lines removed.
-    pub changes: Vec<(String, u32, u32)>,
+    /// Files with uncommitted changes; `None` when Git could not tell.
+    pub changes: Option<Vec<String>>,
 }
 
 /// A rendered brief.
@@ -225,11 +227,17 @@ pub fn render_brief(
 
     let opening = opening(view, workspace, options.target);
     let mut asked = requests(view, can_look_up, usize::MAX, usize::MAX);
-    let mut ending = ending(view, goal, usize::MAX);
+    // A side chat answers questions: it has nothing to finish.
+    let reminder = if options.target == BriefTarget::SideChat {
+        0
+    } else {
+        usize::MAX
+    };
+    let mut ending = ending(view, goal, reminder);
     // Never let requests alone fill the brief: shorten their words before leaving any out.
     if chars(&asked) + chars(&ending) > budget / 2 {
         asked = requests(view, can_look_up, 120, usize::MAX);
-        ending = self::ending(view, goal, 60);
+        ending = self::ending(view, goal, reminder.min(60));
     }
     // Then without the reminder at the end, and only then without the oldest, counted.
     if chars(&asked) + chars(&ending) > budget * 7 / 10 {
@@ -246,7 +254,16 @@ pub fn render_brief(
         files(view, focus),
         other_topics(view, focus),
     ];
-    let fixed = chars(&opening) + chars(&asked) + chars(&ending);
+    let note = options
+        .note
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+        .map(|note| {
+            let note = clip_message(note, 6_000.min(budget / 5));
+            format!("## Summary written for you\n{note}")
+        })
+        .unwrap_or_default();
+    let fixed = chars(&opening) + chars(&asked) + chars(&note) + chars(&ending);
     // Room the person's own words of this topic need at least.
     let words = 1_600.min(budget / 5);
     let used = |parts: &[String]| fixed + parts.iter().map(|part| chars(part)).sum::<usize>();
@@ -273,6 +290,7 @@ pub fn render_brief(
     let text = [
         opening,
         asked,
+        note,
         tasks,
         decisions,
         tests,
@@ -320,15 +338,12 @@ fn opening(view: &LedgerView, workspace: &WorkspaceState, target: BriefTarget) -
         if let Some(branch) = &workspace.branch {
             let _ = write!(out, ", branch {branch}");
         }
-        if workspace.changes.is_empty() {
-            out.push_str(", no uncommitted changes");
-        } else {
-            let changes: Vec<String> = workspace
-                .changes
-                .iter()
-                .map(|(path, added, removed)| format!("{path} +{added} -{removed}"))
-                .collect();
-            let _ = write!(out, "\nNot committed: {}", list(&changes, 15));
+        match workspace.changes.as_deref() {
+            Some([]) => out.push_str(", no uncommitted changes"),
+            Some(changes) => {
+                let _ = write!(out, "\nNot committed: {}", list(changes, 15));
+            }
+            None => {}
         }
     }
     out
@@ -759,6 +774,7 @@ mod tests {
             profile,
             budget_tokens: None,
             goal: None,
+            note: None,
         }
     }
 
@@ -766,7 +782,7 @@ mod tests {
         WorkspaceState {
             repo: "shop".into(),
             branch: Some("feat/tax".into()),
-            changes: vec![("src/tax.rs".into(), 12, 3)],
+            changes: Some(vec!["src/tax.rs".into()]),
         }
     }
 
@@ -1006,6 +1022,19 @@ mod tests {
         assert!(text.contains("4 more failed when they last ran"), "{text}");
         assert!(text.find("case13").unwrap() < text.find("fine27").unwrap());
         assert!(!text.contains("fine20"), "{text}");
+    }
+
+    #[test]
+    fn a_written_summary_is_carried_and_bounded() {
+        let note = format!("Locks are advisory. {}", "word ".repeat(9_000));
+        let options = BriefOptions {
+            note: Some(&note),
+            ..options(BriefProfile::Lean)
+        };
+        let text = render(&long(6), &options);
+        assert!(text.contains("## Summary written for you\nLocks are advisory."));
+        assert!(chars(&text) <= 20_000);
+        assert!(text.contains("## Conversation"));
     }
 
     #[test]

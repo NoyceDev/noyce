@@ -322,6 +322,31 @@ pub fn build_view(input: &LedgerInput<'_>) -> LedgerView {
     }
 }
 
+/// A person's message without what agents and Noyce wrap around it. Of pasted text only the tags
+/// go.
+fn own_words(content: &str) -> String {
+    const PASTE: &str = "pasted_content";
+    let cleaned = redact::clean_user_message(content);
+    let mut text = redact::strip_side_chat_context(&cleaned).to_owned();
+    text = text.replace(&format!("</{PASTE}>"), "");
+    let open = format!("<{PASTE}");
+    let mut from = 0;
+    while let Some(found) = text[from..].find(&open) {
+        let at = from + found;
+        let after = &text[at + open.len()..];
+        if !after.starts_with(['>', ' ', '\t', '\n', '\r']) {
+            from = at + open.len();
+            continue;
+        }
+        let end = after
+            .find('>')
+            .map_or(text.len(), |i| at + open.len() + i + 1);
+        text.replace_range(at..end, "");
+        from = at;
+    }
+    text
+}
+
 fn conversation(events: &[ChatEvent]) -> Vec<Message> {
     let mut out: Vec<Message> = events
         .iter()
@@ -329,7 +354,7 @@ fn conversation(events: &[ChatEvent]) -> Vec<Message> {
         .filter_map(|event| {
             let from_user = event.role == ChatRole::User;
             let text = if from_user {
-                redact::redact_chat_content(&redact::clean_user_message(&event.content))
+                redact::redact_chat_content(&own_words(&event.content))
             } else {
                 redact::redact_chat_content(&event.content)
             };
@@ -1536,6 +1561,24 @@ pub(crate) mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_message_is_the_persons_own_words() {
+        let tag = redact::SIDE_CHAT_TAG;
+        let messages = [
+            user(
+                1,
+                "look at <pasted_content id=\"a1\">the log</pasted_content> please",
+            ),
+            user(
+                2,
+                &format!("<{tag} main=\"x\">\nseed\n</{tag}>\n\nWhy is it slow?"),
+            ),
+        ];
+        let view = view(&messages, &[], &[]);
+        assert_eq!(view.messages[0].text, "look at the log please");
+        assert_eq!(view.messages[1].text, "Why is it slow?");
     }
 
     #[test]

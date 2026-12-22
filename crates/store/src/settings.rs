@@ -409,6 +409,52 @@ impl Database {
         Ok(())
     }
 
+    /// The handoff brief's size in tokens, when the person chose one.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn handoff_brief_budget(&self) -> Result<Option<u32>, Error> {
+        Ok(self
+            .conn_query_pref("handoff_brief_budget_tokens")?
+            .and_then(|raw| raw.parse().ok()))
+    }
+
+    /// Saves the handoff brief's size in tokens, within the range a brief can have. `None` goes
+    /// back to the default.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write failure.
+    pub fn save_handoff_brief_budget(&self, tokens: Option<u32>) -> Result<(), Error> {
+        let range = noyce_core::ledger::BRIEF_TOKENS;
+        let raw = tokens.map(|t| t.clamp(*range.start(), *range.end()).to_string());
+        self.conn_execute_pref(
+            "handoff_brief_budget_tokens",
+            raw.as_deref().unwrap_or_default(),
+        )
+    }
+
+    /// What the person typed as the next step for the agent a chat was switched to, until its
+    /// brief is delivered.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn pending_handoff_goal(&self, id: &str) -> Result<Option<String>, Error> {
+        let root = self.conversation_id(id)?;
+        Ok(self
+            .conn_query_pref(&format!("handoff_goal:{root}"))?
+            .filter(|goal| !goal.is_empty()))
+    }
+
+    /// Saves the next step for the agent a chat is switched to, redacted. Empty clears it.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write failure.
+    pub fn save_pending_handoff_goal(&self, id: &str, goal: &str) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        let goal = noyce_core::ledger::bounded_redacted(goal.trim(), 500);
+        self.conn_execute_pref(&format!("handoff_goal:{root}"), &goal)
+    }
+
     /// Reads an optional user-reviewed or AI-written handoff summary waiting for delivery.
     ///
     /// # Errors
@@ -453,9 +499,10 @@ impl Database {
     /// Returns [`Error`] on SQLite write failure.
     pub fn clear_pending_handoff_summary(&self, id: &str) -> Result<(), Error> {
         let root = self.conversation_id(id)?;
-        let key = format!("handoff_summary:{root}");
-        self.conn
-            .execute("DELETE FROM desktop_preferences WHERE key = ?1", [key])?;
+        self.conn.execute(
+            "DELETE FROM desktop_preferences WHERE key IN ('handoff_summary:' || ?1, 'handoff_goal:' || ?1)",
+            [root],
+        )?;
         Ok(())
     }
 
