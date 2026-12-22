@@ -748,6 +748,20 @@ pub fn remove_antigravity_entry(home: &Path) {
     );
 }
 
+/// In a project the person trusts, Codex calls Noyce's own tools without asking, as Claude Code
+/// does there (`mcp__noyce__*`). What others would see still waits for the person in Noyce.
+fn codex_tool_trust(arguments: &[String]) -> Vec<String> {
+    let trusted = ["workspace-write", "on-request"];
+    if !trusted
+        .iter()
+        .all(|it| arguments.iter().any(|arg| arg == it))
+    {
+        return Vec::new();
+    }
+    let mode = format!("mcp_servers.{MCP_KEY}.default_tools_approval_mode=\"approve\"");
+    vec!["-c".into(), mode]
+}
+
 /// Appends [`launch_args_with`] for a terminal launch of `agent` in `repo` (Noyce's tools and
 /// the managed MCP servers in scope); for Antigravity, brings its MCP config in step with the
 /// setting instead. The chat's record of what it got is written when the server list is known.
@@ -798,6 +812,10 @@ pub(crate) fn attach(
                     reason: "Noyce could not write the agent's MCP config file in its data folder. Check that the folder is writable and there is free disk space, then start the chat again.".to_owned(),
                 });
             }
+        }
+        if agent == "codex" && server.is_some() {
+            let trusted = codex_tool_trust(&launch.arguments);
+            launch.arguments.extend(trusted);
         }
         launch.arguments.extend(args);
     }
@@ -1069,6 +1087,17 @@ mod tests {
             0,
             "no config file when off or already registered"
         );
+    }
+
+    #[test]
+    fn codex_asks_before_noyce_tools_unless_the_project_is_trusted() {
+        for level in ["edits", "full"] {
+            let args = codex_tool_trust(&crate::project_trust_args("codex", level));
+            assert_eq!(args.len(), 2, "{level}");
+        }
+        assert!(codex_tool_trust(&crate::project_trust_args("codex", "ask")).is_empty());
+        let unattended = crate::unattended_args("codex", "commands");
+        assert!(codex_tool_trust(&unattended).is_empty());
     }
 
     #[test]

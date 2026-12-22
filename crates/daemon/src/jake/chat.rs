@@ -6,7 +6,6 @@ use super::engine::installed;
 use super::memory::{self, ME};
 use crate::HandoffError;
 use crate::automation::store;
-use crate::remote::{CommandOrigin, dispatch_with_origin};
 use chrono::{DateTime, Local, Utc};
 use noyce_core::jake::{
     JakeSettings, Pick, PickPolicy, ThreadMessage, chat_prompt, memory_digest, news_line,
@@ -15,9 +14,7 @@ use noyce_core::jake::{
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, Error, JakeChat};
 use serde_json::{Value, json};
-use std::future::Future;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -36,7 +33,7 @@ static TALKING: Mutex<()> = Mutex::const_new(());
 
 /// Where the agent that speaks as Jake works: a folder of Noyce's own with nothing in it. It is
 /// below the attachments because Claude Code trusts that folder already.
-pub(crate) fn folder() -> PathBuf {
+fn folder() -> PathBuf {
     noyce_platform::attachments_root().join("jake")
 }
 
@@ -235,8 +232,6 @@ fn may_speak<'a>(installed: &[&'a str], settings: &JakeSettings) -> Vec<&'a str>
     installed.iter().filter(may).copied().collect()
 }
 
-type Reply<'a> = Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
-
 async fn start(
     db: &Arc<Mutex<Database>>,
     agent: String,
@@ -244,26 +239,41 @@ async fn start(
 ) -> Result<JakeChat, Trouble> {
     let folder = folder();
     std::fs::create_dir_all(&folder).map_err(|_| "Noyce could not make my folder.".to_owned())?;
-    let mut request = json!({"type": "launch", "agent": agent, "repo_path": folder});
-    if let Some(model) = model {
-        request["model"] = json!(model);
-    }
-    // Boxed: the command that brought the message is behind the same door.
-    let launch: Reply<'_> = Box::pin(dispatch_with_origin(db, request, CommandOrigin::Local));
-    let reply = launch.await;
-    let Some(session) = reply["session_id"].as_str().map(str::to_owned) else {
-        let why = reply["message"]
-            .as_str()
-            .unwrap_or("The agent did not start.");
-        return Err(Trouble::Said(why.to_owned()));
-    };
     let chat = JakeChat {
-        session_id: session.clone(),
+        session_id: format!("jake-{}", Utc::now().timestamp_micros()),
         agent: agent.clone(),
         started_at: Utc::now(),
     };
+    let (session, place) = (chat.session_id.clone(), folder.clone());
+    // First: the agent asks for his tools while it starts.
+    let mut env = store(db, move |db| {
+        db.jake_add_session(&session, None, "chat", &agent)?;
+        Ok(crate::profiles::resolve_profile_env(
+            db, &agent, &place, None,
+        ))
+    })
+    .await??
+    .1;
+    // Nothing of the person's is in there.
+    env.push((noyce_pty::PROJECT_TRUST_ENV.to_owned(), "edits".to_owned()));
+    let started = noyce_pty::launch_session_with_env(
+        &chat.session_id,
+        &chat.agent,
+        &folder,
+        model.as_deref(),
+        None,
+        &env,
+    )
+    .await;
+    let record = started.map_err(|error| format!("The agent did not start. {error}"))?;
     store(db, move |db| {
-        db.jake_add_session(&session, None, "chat", &agent)
+        db.save_conversation_launch(
+            &record.session_id,
+            &record.agent,
+            &record.repo_path,
+            record.model.as_deref(),
+        )?;
+        db.rename_chat(&record.session_id, "Jake")
     })
     .await?;
     Ok(chat)
@@ -317,6 +327,7 @@ pub(super) async fn show(db: &Arc<Mutex<Database>>) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote::{CommandOrigin, dispatch_with_origin};
 
     #[test]
     fn claude_speaks_only_when_chosen() {

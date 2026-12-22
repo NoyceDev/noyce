@@ -24,9 +24,12 @@ const ONLY_JAKE: &str = "Only Jake's own chat can do this.";
 
 pub(crate) fn definitions() -> Vec<Value> {
     let word = json!({ "type": "string" });
+    // They change only what Noyce keeps for the person; sending is a yes of its own.
+    let own = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false });
     vec![
         json!({
             "name": "noyce_memory",
+            "annotations": own,
             "description": "What is remembered about this project (or, in Jake's chat, about the person). search (query); add one lasting fact in a sentence: a convention, a decision, work in progress or a gotcha; forget (text). No secrets, nothing that only matters now.",
             "inputSchema": {
                 "type": "object",
@@ -43,6 +46,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "noyce_jake",
+            "annotations": own,
             "description": "Jake's work and lists. status: everything going on. task: one task with its drafts. start: work on a ticket (key or address), or on what the person asked for (project and what). cancel. edit: new wording of a draft (part, text). list, add, done, undo, remove: the person's lists.",
             "inputSchema": {
                 "type": "object",

@@ -247,11 +247,7 @@ fn launch_level(host: &str, agent: &str, repo: &Path) -> Option<String> {
     if !has_permission_flags(agent) {
         return None;
     }
-    let level = match level_for(repo) {
-        // Nothing of the person's is in there.
-        Level::Ask if repo == crate::jake::folder() => Level::Edits,
-        level => level,
-    };
+    let level = level_for(repo);
     if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
         tracing::debug!(%error, "could not note the trust a host started with");
     }

@@ -30,7 +30,7 @@ fn home(dir: &tempfile::TempDir) -> Db {
                 name.into()
             },
             canonical_key: format!("github.com/acme/{name}"),
-            repo_root: folder.to_string().into(),
+            repo_root: folder.to_string(),
             name: name.into(),
             git_branch: None,
         };
