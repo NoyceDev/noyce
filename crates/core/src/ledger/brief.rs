@@ -1041,7 +1041,7 @@ mod tests {
         let view = view(&messages, &[], &[]);
         assert_eq!(view.topics.len(), 2);
         let brief = render_brief(&view, &workspace(), &options(BriefProfile::Lean));
-        let found = |text: &str| brief.text.find(text).unwrap_or_else(|| panic!("{text}"));
+        let found = |text: &str| brief.text.find(text).expect(text);
         assert!(found("login question58") < found("login question59"));
         assert!(found("login question59") < found("Person: New task: write the invoice"));
         assert!(brief.text.contains("messages not shown"));
