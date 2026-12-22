@@ -50,7 +50,6 @@ pub(super) async fn ask(client: &JiraClient) -> Result<Polled, WatchError> {
         .collect();
     Ok(Polled {
         tickets: Some((tickets, all)),
-        states: Vec::new(),
-        partial: false,
+        ..Polled::default()
     })
 }

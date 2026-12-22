@@ -1,7 +1,9 @@
 //! Works on tasks: one step after another, each a run of one of the person's own agents.
 
+use super::outbox::Outbox;
 use crate::automation::store;
 use crate::automation_runs::{self as runs, AutomationRun, RunRequest, RunStatus};
+use crate::integration_tools::Apis;
 use crate::worktree_session::{self as worktrees, WorktreeError, WorktreeRecord};
 use chrono::{DateTime, Utc};
 use noyce_core::jake::{
@@ -24,7 +26,7 @@ const AGENTS: [(&str, &str); 4] = [
 ];
 
 // How a step ended, as the person reads it.
-const DONE: &str = "Finished.";
+pub(super) const DONE: &str = "Finished.";
 const LIMIT: &str = "The agent reached its usage limit.";
 const LOST: &str = "Noyce lost track of this step.";
 const NOT_SET_UP: &str =
@@ -70,20 +72,24 @@ pub(crate) fn working(db: &Database) -> Result<bool, Error> {
 pub(super) struct Engine {
     db: Arc<Mutex<Database>>,
     look: Arc<dyn Fn() -> Computer + Send + Sync>,
+    outbox: Outbox,
 }
 
 impl Engine {
     pub(super) fn new(db: Arc<Mutex<Database>>) -> Self {
-        Self::on(db, look)
+        let outbox = Outbox::new(db.clone(), "gh", Apis::live());
+        Self::on(db, look, outbox)
     }
 
     pub(super) fn on(
         db: Arc<Mutex<Database>>,
         look: impl Fn() -> Computer + Send + Sync + 'static,
+        outbox: Outbox,
     ) -> Self {
         Self {
             db,
             look: Arc::new(look),
+            outbox,
         }
     }
 
@@ -105,6 +111,7 @@ impl Engine {
                 self.stop(&run.id).await;
             }
         }
+        self.outbox.tick(&tasks);
         if settings.enabled && !settings.paused {
             self.start_due(&settings).await?;
         }
@@ -493,55 +500,82 @@ impl Engine {
         store(&self.db, move |db| db.jake_save_step(&step)).await
     }
 
-    /// Moves a task on, unless it was cancelled meanwhile. True when it moved.
     async fn set(
         &self,
         task: &JakeTask,
         status: TaskStatus,
         wait: Option<WaitReason>,
     ) -> Result<bool, String> {
-        if (task.status, &task.wait) == (status, &wait) {
-            return Ok(false);
-        }
-        let (id, before) = (task.id.clone(), task.status);
-        let moved = store(&self.db, move |db| {
-            let Some(mut task) = db.jake_task(&id)?.filter(|it| it.status == before) else {
-                return Ok(false);
-            };
-            task.status = status;
-            task.wait = wait;
-            task.updated_at = Utc::now();
-            db.jake_save_task(&task)?;
-            Ok(true)
-        })
-        .await?;
-        crate::changes::notify(&["jake"], Vec::new());
-        Ok(moved)
+        set(&self.db, task, status, wait).await
     }
 
-    /// Holds a task until the person says how to go on, and tells them why.
     async fn ask(&self, task: &JakeTask, why: &str) -> Result<(), String> {
-        let wait = Some(WaitReason::Approval);
-        if !self.set(task, TaskStatus::Waiting, wait).await? {
-            return Ok(());
-        }
-        let mut event = super::watch::event(
-            EventSource::Local,
-            EventKind::ApprovalWaiting,
-            &task.id,
-            &format!("{}: {}", task.ticket_key, task.title),
-            Utc::now(),
-        );
-        event.payload_redacted = noyce_core::redact::redact_chat_content(why);
-        let id = task.id.clone();
-        store(&self.db, move |db| {
-            if let Some(event) = db.jake_insert_event(&event)? {
-                db.jake_add_brief_item(event, BriefKind::ApprovalWaiting, Some(&id), Utc::now())?;
-            }
-            Ok(())
-        })
-        .await
+        ask(&self.db, task, why).await
     }
+}
+
+/// Moves a task on, unless it was cancelled meanwhile. True when it moved.
+pub(super) async fn set(
+    db: &Arc<Mutex<Database>>,
+    task: &JakeTask,
+    status: TaskStatus,
+    wait: Option<WaitReason>,
+) -> Result<bool, String> {
+    if (task.status, &task.wait) == (status, &wait) {
+        return Ok(false);
+    }
+    let (id, before) = (task.id.clone(), task.status);
+    let moved = store(db, move |db| {
+        let Some(mut task) = db.jake_task(&id)?.filter(|it| it.status == before) else {
+            return Ok(false);
+        };
+        task.status = status;
+        task.wait = wait;
+        task.updated_at = Utc::now();
+        db.jake_save_task(&task)?;
+        Ok(true)
+    })
+    .await?;
+    crate::changes::notify(&["jake"], Vec::new());
+    Ok(moved)
+}
+
+/// Holds a task until the person says how to go on, and tells them why.
+pub(super) async fn ask(
+    db: &Arc<Mutex<Database>>,
+    task: &JakeTask,
+    why: &str,
+) -> Result<(), String> {
+    let wait = Some(WaitReason::Approval);
+    if !set(db, task, TaskStatus::Waiting, wait).await? {
+        return Ok(());
+    }
+    tell(db, task, BriefKind::ApprovalWaiting, why).await
+}
+
+/// Puts something about a task in the brief.
+pub(super) async fn tell(
+    db: &Arc<Mutex<Database>>,
+    task: &JakeTask,
+    kind: BriefKind,
+    text: &str,
+) -> Result<(), String> {
+    let mut event = super::watch::event(
+        EventSource::Local,
+        EventKind::ApprovalWaiting,
+        &task.id,
+        &format!("{}: {}", task.ticket_key, task.title),
+        Utc::now(),
+    );
+    event.payload_redacted = noyce_core::redact::redact_chat_content(text);
+    let id = task.id.clone();
+    store(db, move |db| {
+        if let Some(event) = db.jake_insert_event(&event)? {
+            db.jake_add_brief_item(event, kind, Some(&id), Utc::now())?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// The steps that are done.
@@ -551,7 +585,7 @@ fn finished(steps: &[JakeStepRow]) -> Vec<StepKind> {
 }
 
 /// The folder the task's work is in: the first of its runs made it.
-fn worktree(steps: &[JakeStepRow]) -> Option<WorktreeRecord> {
+pub(super) fn worktree(steps: &[JakeStepRow]) -> Option<WorktreeRecord> {
     let root = worktrees::managed_root();
     let of = |step: &JakeStepRow| worktrees::load_record(&root, step.run_id.as_deref()?);
     steps

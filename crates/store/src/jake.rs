@@ -573,13 +573,15 @@ impl Database {
         Ok(())
     }
 
-    /// Forgets a task's steps, so that it starts over.
+    /// Forgets a task's steps and what it held for approval, so that it starts over.
     ///
     /// # Errors
     /// Returns [`Error`] if persistence fails.
     pub fn jake_clear_steps(&self, task_id: &str) -> Result<(), Error> {
         self.conn
             .execute("DELETE FROM jake_step WHERE task_id = ?1", [task_id])?;
+        self.conn
+            .execute("DELETE FROM jake_outbox WHERE task_id = ?1", [task_id])?;
         Ok(())
     }
 
@@ -688,6 +690,25 @@ impl Database {
             params![id, from.as_str(), to.as_str(), at],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Notes what became of a held action: what the service calls the result, or why it could
+    /// not be sent. A result that is known stays.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_note_outbox(
+        &self,
+        id: &str,
+        external_ref: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE jake_outbox SET external_ref = COALESCE(?2, external_ref), error = ?3
+             WHERE id = ?1",
+            params![id, external_ref, error],
+        )?;
+        Ok(())
     }
 
     /// What the rules need to know, with today's input tokens as the caller counted them.

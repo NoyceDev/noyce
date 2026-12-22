@@ -7,10 +7,13 @@ mod intake;
 mod jira;
 mod linear;
 mod local;
+mod outbox;
 mod watch;
 
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod outbox_tests;
 #[cfg(test)]
 mod tests;
 

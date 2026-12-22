@@ -1,5 +1,7 @@
 use super::engine::{Computer, Engine, cancel_task, new_worktree, start_task};
+use super::outbox::Outbox;
 use crate::automation_runs::{self as runs, AutomationRun, RunStatus};
+use crate::integration_tools::Apis;
 use chrono::{Duration, Utc};
 use noyce_core::jake::{
     BriefKind, ClaudeUse, EventSource, JakeSettings, LoadSnapshot, StepKind, TaskStatus, Template,
@@ -73,7 +75,8 @@ async fn night(settings: JakeSettings, tasks: &[(&str, Template)]) -> Night {
     }));
     let db = Arc::new(Mutex::new(db));
     let seen = Arc::clone(&computer);
-    let engine = Engine::on(db.clone(), move || seen.lock().unwrap().clone());
+    let outbox = Outbox::new(db.clone(), "no-gh", Apis::live());
+    let engine = Engine::on(db.clone(), move || seen.lock().unwrap().clone(), outbox);
     Night {
         db,
         computer,
@@ -389,7 +392,11 @@ async fn cancelling_stops_the_step() {
 async fn after_a_restart_the_same_step_goes_on_and_a_lost_one_starts_again() {
     let night = night(JakeSettings::default(), FIX).await;
     night.tick().await;
-    let again = Engine::on(night.db.clone(), Computer::default);
+    let again = Engine::on(
+        night.db.clone(),
+        Computer::default,
+        Outbox::new(night.db.clone(), "no-gh", Apis::live()),
+    );
     again.tick().await.unwrap();
     assert_eq!(night.runs().await.len(), 1);
     assert_eq!(night.steps("NOY-42").await.len(), 1);

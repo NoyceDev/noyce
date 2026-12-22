@@ -103,7 +103,7 @@ fn units(text: &str) -> usize {
 }
 
 /// Cuts `text` to `most` UTF-16 units. True when something was cut.
-fn shorten(text: &mut String, most: usize) -> bool {
+pub(super) fn shorten(text: &mut String, most: usize) -> bool {
     let mut used = 0;
     let end = text.char_indices().find_map(|(at, c)| {
         used += c.len_utf16();

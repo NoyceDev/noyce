@@ -45,7 +45,6 @@ pub(super) async fn ask(api: &str, token: &str) -> Result<Polled, WatchError> {
     let all = whole && issues["pageInfo"]["hasNextPage"] == false;
     Ok(Polled {
         tickets: Some((tickets, all)),
-        states: Vec::new(),
-        partial: false,
+        ..Polled::default()
     })
 }
