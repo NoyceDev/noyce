@@ -279,6 +279,28 @@ impl Database {
         Ok(())
     }
 
+    /// Deletes quota readings older than `days` days, except each limit's newest reading (a
+    /// limit read long ago still shows). Only the newest reading and the last minutes before it
+    /// are ever read, and the latest-reading query walks every kept row several times a second.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the delete fails.
+    pub fn purge_quota_snapshots_older_than(&self, days: u32) -> Result<usize, Error> {
+        Ok(self.conn.execute(
+            "DELETE FROM quota_snapshot
+             WHERE julianday(observed_at) < julianday('now', '-' || ?1 || ' days')
+               AND EXISTS (
+                   SELECT 1 FROM quota_snapshot newer
+                   WHERE newer.provider = quota_snapshot.provider
+                     AND newer.limit_id = quota_snapshot.limit_id
+                     AND newer.window = quota_snapshot.window
+                     AND newer.origin = quota_snapshot.origin
+                     AND newer.observed_at > quota_snapshot.observed_at
+               )",
+            [days],
+        )?)
+    }
+
     /// Removes stored quota snapshots for `provider` (and optionally a specific `origin`, such as
     /// `""` for this computer or `"wsl:<distro>"`). When `origin` is `None`, clears all origins
     /// as well as cached pool-member mappings for `provider`.
@@ -340,6 +362,111 @@ mod tests {
     }
     use chrono::Utc;
     use noyce_core::TrustLevel;
+
+    /// Activity reads by kind run every second (automation events, the Antigravity limit
+    /// cross-check): they must seek an index, not walk every activity row.
+    #[test]
+    fn activity_reads_by_kind_use_an_index() {
+        let db = Database::open_in_memory().expect("db");
+        for sql in [
+            "SELECT a.tool_name, MAX(a.timestamp) FROM activity_event a JOIN session s ON s.id = a.session_id WHERE s.agent = 'antigravity' AND a.kind = 'rate_limited' GROUP BY a.tool_name",
+            "SELECT id FROM activity_event WHERE kind IN ('rate_limited','approval_wait','error') AND julianday(timestamp)>=julianday('now','-30 minutes') ORDER BY id DESC LIMIT 100",
+        ] {
+            let plan: Vec<String> = db
+                .conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .expect("plan")
+                .query_map([], |row| row.get::<_, String>(3))
+                .expect("rows")
+                .collect::<Result<_, _>>()
+                .expect("plan rows");
+            let plan = plan.join("\n");
+            assert!(plan.contains("idx_activity_kind"), "{plan}");
+        }
+    }
+
+    #[test]
+    fn an_unchanged_reading_moves_the_newest_forward_instead_of_adding_a_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = Database::open(&dir.path().join("store.db")).expect("open");
+        let start = Utc::now() - chrono::Duration::minutes(10);
+        let reading = |minute: i64, used: f64| noyce_core::QuotaSnapshot {
+            observed_at: start + chrono::Duration::minutes(minute),
+            ..pool("codex", FIVE, used, start)
+        };
+        let cp = SourceCheckpoint {
+            file_path: "q.jsonl".to_owned(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp".to_owned(),
+            last_ingested_at: start,
+        };
+        for minute in 0..5 {
+            db.commit_batch(&[], &[], &[], &[], &[reading(minute, 10.0)], &cp)
+                .expect("commit");
+        }
+        db.commit_batch(&[], &[], &[], &[], &[reading(5, 12.0)], &cp)
+            .expect("commit");
+        let rows: Vec<(f64, String)> = db
+            .conn
+            .prepare("SELECT used_pct, observed_at FROM quota_snapshot ORDER BY observed_at")
+            .expect("prepare")
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("collect");
+        // The unchanged stretch keeps its first and last reading, so the pace still sees when
+        // usage really started to move.
+        let at = |minute: i64| (start + chrono::Duration::minutes(minute)).to_rfc3339();
+        assert_eq!(rows, [(10.0, at(0)), (10.0, at(4)), (12.0, at(5))]);
+    }
+
+    #[test]
+    fn old_quota_readings_are_dropped_but_each_limits_newest_stays() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = Database::open(&dir.path().join("store.db")).expect("open");
+        let now = Utc::now();
+        // Each reading differs, so none folds into the one before.
+        let reading = |id: &str, days: i64| noyce_core::QuotaSnapshot {
+            observed_at: now - chrono::Duration::days(days),
+            ..pool(
+                id,
+                FIVE,
+                10.0 + f64::from(u8::try_from(days).unwrap_or(0)),
+                now,
+            )
+        };
+        let readings = [
+            reading("busy", 9),
+            reading("busy", 5),
+            reading("busy", 0),
+            reading("quiet", 30),
+            reading("quiet", 20),
+        ];
+        let cp = SourceCheckpoint {
+            file_path: "q.jsonl".to_owned(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp".to_owned(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(&[], &[], &[], &[], &readings, &cp)
+            .expect("commit");
+        assert_eq!(db.purge_quota_snapshots_older_than(2).expect("purge"), 3);
+        let left: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM quota_snapshot", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(left, 2);
+        let mut latest: Vec<_> = db
+            .get_latest_quota_snapshots()
+            .expect("latest")
+            .into_iter()
+            .map(|q| (q.limit_id, (now - q.observed_at).num_days()))
+            .collect();
+        latest.sort();
+        assert_eq!(latest, [("busy".to_owned(), 0), ("quiet".to_owned(), 20)]);
+    }
 
     fn pool(
         id: &str,

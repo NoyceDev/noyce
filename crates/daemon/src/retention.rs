@@ -10,16 +10,22 @@ use tokio::sync::Mutex;
 
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// Deletes activity rows past the saved retention window. Returns the rows deleted.
+/// Days of quota readings kept: only each limit's newest one and the minutes before it are read.
+const QUOTA_READING_DAYS: u32 = 2;
+
+/// Deletes activity rows past the saved retention window and quota readings no screen reads.
+/// Returns the rows deleted.
 fn apply(db: &Database) -> Result<usize, noyce_store::Error> {
-    match db
+    let quota = db.purge_quota_snapshots_older_than(QUOTA_READING_DAYS)?;
+    let activity = match db
         .get_user_settings()?
         .activity_retention_days
         .filter(|days| *days > 0)
     {
-        Some(days) => db.purge_activity_events_older_than(days),
-        None => Ok(0),
-    }
+        Some(days) => db.purge_activity_events_older_than(days)?,
+        None => 0,
+    };
+    Ok(quota + activity)
 }
 
 /// Applies retention when the daemon starts and then at most once an hour; called from the
@@ -36,7 +42,7 @@ pub(crate) async fn prune_if_due(db: &Arc<Mutex<Database>>) {
     let db = Arc::clone(db);
     match tokio::task::spawn_blocking(move || apply(&db.blocking_lock())).await {
         Ok(Ok(0)) => {}
-        Ok(Ok(removed)) => tracing::info!("history retention removed {removed} old activity rows"),
+        Ok(Ok(removed)) => tracing::info!("history retention removed {removed} old rows"),
         _ => tracing::warn!("history retention could not run; it retries in an hour"),
     }
 }
