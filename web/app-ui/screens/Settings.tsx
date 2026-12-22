@@ -303,7 +303,7 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   return { value, setValue, error, loadReason, saved, save, reload: load };
 }
 
-export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onOpenInsights }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void; onOpenInsights?: () => void }) {
+export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onOpenInsights, onOpenJake }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void; onOpenInsights?: () => void; onOpenJake?: () => void }) {
   const sections = source.kind === 'account' ? ACCOUNT_SECTIONS : SECTIONS.filter((s) => s !== 'Security');
   const first = initial && sections.includes(initial) ? initial : sections[0];
   // On a phone the list is its own screen; a section opens from it with Back.
@@ -417,7 +417,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
             </>
           ) : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
           {section === 'Devices and phone' && source.kind === 'account' && <AccountDevices source={source} />}
-          {section === 'Jake' && <JakeSettings source={source} connected={integrations} onOpen={setSection} />}
+          {section === 'Jake' && <JakeSettings source={source} onMeet={() => onOpenJake?.()} connected={integrations} onOpen={setSection} />}
           {section === 'Quick actions' && <QuickActions source={source} />}
           {section === 'Machines' && <MachinesSettings source={source} />}
           {section === 'Plugins' && <PluginsPanel source={source} />}

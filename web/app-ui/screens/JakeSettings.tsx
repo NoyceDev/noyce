@@ -14,16 +14,16 @@ import { AdvancedArea, Group, Row, Switch } from './Settings';
 type Mapping = { source: string; key: string; project_id: string };
 type Rule = { source: string | null; project_id: string | null; label: string | null };
 type Use = { template: string; step: string | null };
-type JakeSettings = {
+export type JakeSettings = {
   enabled: boolean; on_phone: boolean; sources: string[]; mappings: Mapping[]; auto_start: Rule[]; templates: Record<string, string>;
-  chat_agent: string | null; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
+  chat_agent: string | null; agent_order: string[]; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
   task_cap_input_tokens: number | null; day_cap_input_tokens: number | null; alerts: { scope: string; input_tokens: number | null; cost_usd: number | null }[];
   trusted: Record<string, string>;
 };
 type Place = { id: string; name: string };
 
 const TICKETS: [id: string, name: string, key: string][] = [['linear', 'Linear', 'Team, such as NOY'], ['github', 'GitHub', 'owner/repo'], ['jira', 'Jira', 'Project, such as SHOP']];
-const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
+export const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
 const HOW: [string, string][] = [['fix', 'Do it, then check'], ['implement_only', 'Do it'], ['investigate_only', 'Look into it']];
 const SENDS: [id: string, name: string, warning?: string][] = [
   ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['message', 'Send messages'],
@@ -33,7 +33,7 @@ const SENDS: [id: string, name: string, warning?: string][] = [
 const AGENTS = ['codex', 'antigravity', 'opencode', 'claude-code'];
 const nameOf = (id: string) => TICKETS.find(([it]) => it === id)?.[1] ?? id;
 
-export function JakeSettings({ source, connected, onOpen }: { source: Source; /** Whether each service is signed in, by its page here. */ connected: Record<string, string | undefined>; onOpen: (section: 'Linear' | 'GitHub' | 'Jira') => void }) {
+export function JakeSettings({ source, connected, onOpen, onMeet }: { source: Source; /** Shows his introduction again. */ onMeet: () => void; /** Whether each service is signed in, by its page here. */ connected: Record<string, string | undefined>; onOpen: (section: 'Linear' | 'GitHub' | 'Jira') => void }) {
   const [value, setValue] = useState<JakeSettings | null>(null);
   const [places, setPlaces] = useState<Place[]>([]);
   const [error, setError] = useState('');
@@ -109,6 +109,8 @@ export function JakeSettings({ source, connected, onOpen }: { source: Source; /*
         {SENDS.map(([id, name, warning]) => <Row key={id} title={name}><Switch label={name} on={Boolean(value.trusted[id])} disabled={phone && !value.trusted[id]} onChange={(on) => { if (on) setAsking({ action: id, name, warning }); else void trust(id, false); }} /></Row>)}
         <Row title="Everything" desc={phone ? 'Turned on at your computer.' : undefined}><Switch label="Everything" on={all} disabled={phone && !all} onChange={(on) => { if (on) setAsking({ action: 'everything', name: 'Everything', warning: 'That includes merging, deploying and steps that cannot be taken back.' }); else void trust('everything', false); }} /></Row>
       </Group>
+
+      <Group><Row title="Meet Jake again" desc="His introduction, with what you chose."><button type="button" className="btn sm outline" onClick={() => void ask('settings', { settings: { met: false } }).then(onMeet)}>Show</button></Row></Group>
 
       <AdvancedArea open={claude}>
         <Group>

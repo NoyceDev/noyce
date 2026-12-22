@@ -4829,3 +4829,88 @@ html[data-resizing='true'] body { user-select: none; }
   .jake-row, .jake-row .jake-bubble, .jake-reactions > *, .jake-menu, .jake-ghosts i, .jake-about { animation: none !important; }
   .jake-dots i { animation: none; opacity: .8; }
 }
+
+/* Jake introduces himself: an example night that follows each choice, and the choices beside it.
+   The layout follows the room it has, not the window. */
+@property --night { syntax: '<number>'; inherits: true; initial-value: 0; }
+.jake-meet { flex: 1; min-height: 0; overflow: hidden; container: meet / size; }
+.meet { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+/* Night in both themes, as a picture would be. */
+.meet-night { --dawn: clamp(0, (var(--night) - .7) * 3.4, 1); position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-rows: minmax(0, 1fr) auto auto; gap: var(--s2); min-height: 268px; padding: var(--s3) var(--s5) var(--s3); background: linear-gradient(#050d1a, #12283a 62%, #2a3d4a); color: #f5eee5; }
+.meet-dawn { position: absolute; inset: 0; z-index: -2; background: linear-gradient(#1f4257, #8c5b55 58%, #e39a6e); opacity: var(--dawn); }
+.meet-stars { position: absolute; inset: 0 0 34%; z-index: -1; opacity: calc(.85 - var(--dawn) * .85); background-image: radial-gradient(circle at 24px 36px, #fff 1px, transparent 1.6px), radial-gradient(circle at 118px 92px, #cfe0ea 1px, transparent 1.6px), radial-gradient(circle at 76px 140px, #fff .8px, transparent 1.4px), radial-gradient(circle at 178px 24px, #ffd9bf 1.2px, transparent 1.8px); background-size: 211px 173px; }
+.meet-moon { position: absolute; z-index: -1; top: 12%; left: 8%; width: clamp(26px, 7cqi, 52px); aspect-ratio: 1; border-radius: 50%; background: #f3e6cf; box-shadow: 0 0 44px 6px rgb(243 230 207 / .28); translate: calc(var(--night) * min(78cqi, 700px)) calc((var(--night) - .5) * (var(--night) - .5) * 150px); opacity: calc(1 - var(--dawn) * .8); }
+.meet-tag { position: absolute; top: var(--s3); right: var(--s3); padding: 2px 9px; border-radius: 99px; background: rgb(5 13 26 / .55); font-size: 12px; }
+.meet-jake { place-self: end center; line-height: 0; }
+.meet-jake .jake-face { width: clamp(84px, 22cqmin, 230px) !important; height: clamp(78px, 20.5cqmin, 214px) !important; }
+.meet-now { display: grid; gap: 2px; justify-items: center; margin: 0; min-height: 4.4em; font-size: 14px; line-height: 1.42; text-align: center; text-wrap: balance; }
+.meet-now strong { font-size: 15px; font-weight: 600; }
+.meet-now span { max-width: 44ch; }
+.meet-line { position: relative; width: min(100%, 560px); justify-self: center; }
+.meet-line ol { position: absolute; inset: 21px 11px auto; height: 2px; margin: 0; padding: 0; list-style: none; border-radius: 2px; background: linear-gradient(90deg, #ffb38a calc(var(--night) * 100%), rgb(245 238 229 / .34) 0); }
+.meet-line li { position: absolute; left: calc(var(--at) * 100%); top: 50%; width: 9px; height: 9px; border-radius: 50%; background: #b9c3c6; translate: -50% -50%; }
+.meet-line li[data-past] { background: #ffb38a; }
+.meet-line li[data-now] { scale: 1.5; }
+.meet-line input { position: relative; display: block; width: 100%; height: 44px; margin: 0; background: transparent; appearance: none; cursor: grab; touch-action: pan-y; }
+.meet-line input:active { cursor: grabbing; }
+.meet-line input::-webkit-slider-thumb { appearance: none; width: 22px; height: 22px; border: 3px solid #fff; border-radius: 50%; background: #dd9064; box-shadow: 0 2px 10px rgb(0 0 0 / .5); }
+.meet-line input::-moz-range-thumb { width: 16px; height: 16px; border: 3px solid #fff; border-radius: 50%; background: #dd9064; }
+.meet-line input:focus-visible { outline: 2px solid #ffb38a; outline-offset: -4px; border-radius: 99px; }
+.meet-hours { display: flex; justify-content: space-between; margin-top: -6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.meet-hours time { font-weight: 600; }
+.meet-talk { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; min-width: 0; }
+.meet-step { overflow-y: auto; padding: var(--s5) var(--s4) var(--s3); }
+.meet-step > * { max-width: 480px; margin-inline: auto; }
+.meet-step h1 { margin-block: 0 var(--s1); font-size: clamp(22px, 5cqi, 32px); font-weight: 650; letter-spacing: -.022em; line-height: 1.15; text-wrap: balance; }
+.meet-step h1:focus { outline: none; }
+.meet-step > p { margin-block: 0 var(--s4); color: var(--text-2); font-size: var(--t-read); line-height: 1.5; text-wrap: pretty; }
+.meet-step > .error { color: var(--danger); }
+.meet-picks, .meet-agents { display: grid; gap: var(--s2); padding: 0; list-style: none; }
+.meet-agents { margin-block: 0 var(--s2); }
+.meet-pick, .meet-agents li { display: flex; align-items: center; gap: var(--s3); min-height: 60px; padding: 10px 14px; border: 1px solid var(--line-strong); border-radius: var(--r-lg); background: transparent; color: var(--text); text-align: left; font: inherit; }
+.meet-pick strong, .meet-agents strong { display: block; font-size: 15px; font-weight: 600; }
+.meet-pick .grow > span, .meet-agents .grow > span { display: block; color: var(--muted); font-size: var(--t-small); line-height: 1.4; }
+.meet-pick:hover:not(:disabled) { background: var(--hover); }
+.meet-pick[aria-checked='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.meet-pick:disabled { opacity: .65; }
+.meet-tick { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border: 1.5px solid var(--faint); border-radius: 50%; color: transparent; }
+.meet-pick[aria-checked='true'] .meet-tick { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.meet-rank { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 18%, transparent); font-size: 13px; font-weight: 600; }
+.meet-sum { display: grid; gap: var(--s3); padding: 0; list-style: none; font-size: var(--t-read); line-height: 1.45; }
+.meet-sum li { display: flex; align-items: flex-start; gap: var(--s3); }
+.meet-sum svg { flex: none; margin-top: 2px; color: var(--muted); }
+.meet-foot { display: flex; align-items: center; gap: var(--s2); width: 100%; max-width: 512px; margin-inline: auto; padding: var(--s3) var(--s4) var(--s4); }
+.meet-foot .btn { min-height: 44px; }
+.meet-foot .primary { padding-inline: var(--s5); }
+.meet-foot .icon-btn { width: 44px; height: 44px; }
+.meet-dots { display: flex; gap: 6px; margin-right: auto; }
+.meet-dots i { width: 7px; height: 7px; border-radius: 99px; background: var(--line-strong); }
+.meet-dots i[data-on] { width: 20px; background: var(--accent); }
+.jake-try { margin-top: var(--s3); }
+/* Room for both side by side. */
+@container meet (min-width: 760px) {
+  .meet { grid-template: minmax(0, 1fr) / minmax(0, 1.15fr) minmax(340px, 1fr); }
+  .meet-night { padding: var(--s6) var(--s5) var(--s5); gap: var(--s4); }
+  .meet-now { font-size: 16px; }
+  .meet-now strong { font-size: 19px; }
+  .meet-step { display: flex; flex-direction: column; padding-inline: var(--s5); }
+  .meet-step > * { width: 100%; }
+  .meet-step > :first-child { margin-top: auto; }
+  .meet-step > :last-child { margin-bottom: auto; }
+}
+/* A phone on its side: side by side too, with a small night. */
+@container meet (max-height: 520px) and (min-width: 520px) {
+  .meet { grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(280px, 1.1fr); }
+  .meet-night { min-height: 0; padding: var(--s2) var(--s3); }
+  .meet-step { padding-top: var(--s3); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .meet-night { transition: --night .9s var(--ease-out); }
+  .meet-night:has(input:active) { transition: none; }
+  .meet-line li, .meet-dots i, .meet-tick, .meet-pick { transition: scale var(--dur-2) var(--ease-out), width var(--dur-3) var(--ease-out), background-color var(--dur-2), border-color var(--dur-2); }
+  .meet-pick:active { scale: .985; }
+  .meet-step { animation: meet-next .42s var(--ease-out); }
+  .meet-step[data-back] { animation-name: meet-back; }
+}
+@keyframes meet-next { from { opacity: 0; transform: translateX(28px); } }
+@keyframes meet-back { from { opacity: 0; transform: translateX(-28px); } }

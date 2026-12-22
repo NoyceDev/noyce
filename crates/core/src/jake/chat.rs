@@ -45,6 +45,35 @@ const MAX_EARLIER: usize = 6_000;
 /// Longest single message of it.
 const MAX_LINE: usize = 800;
 
+/// Jake says hello.
+pub const HELLO: &str = "hello";
+/// The first thing he says, after the person met him.
+#[must_use]
+pub fn hello(settings: &super::JakeSettings) -> String {
+    let watched: Vec<&str> = settings
+        .sources
+        .iter()
+        .filter_map(|source| match source {
+            super::EventSource::Linear => Some("Linear"),
+            super::EventSource::Github => Some("GitHub"),
+            super::EventSource::Jira => Some("Jira"),
+            super::EventSource::Ci => Some("your checks"),
+            _ => None,
+        })
+        .collect();
+    let watched = match &watched[..] {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => watched.concat(),
+    };
+    if settings.enabled && !watched.is_empty() {
+        format!(
+            "Hey, I\u{2019}m Jake. I\u{2019}m watching {watched} from now on. When something is yours, I\u{2019}ll ask you here before I start."
+        )
+    } else {
+        "Hey, I\u{2019}m Jake. Text me anything: a reminder, a list, a bug you want gone.".to_owned()
+    }
+}
+
 /// Jake says what he was asked to remind the person of.
 pub const REMINDER: &str = "reminder";
 /// What the person asked for earlier and that is due now. Jake's agent gets it; the thread shows

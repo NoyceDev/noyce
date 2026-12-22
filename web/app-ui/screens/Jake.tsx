@@ -11,7 +11,8 @@ import type { Approval, Source } from '../data/source';
 import { compact, money } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { Bubble, Quoted, plain, quoteOf } from '../ui/jake/Bubble';
-import { JakeFace, JakeMark } from '../ui/jake/JakeFace';
+import { JakeFace } from '../ui/jake/JakeFace';
+import { JakeOnboarding } from '../ui/jake/JakeOnboarding';
 import { Lightbox, type LightboxImage } from '../ui/Lightbox';
 import { saveToDevice } from '../ui/save';
 import { AttachmentThumb, uniqueNames } from '../shell/Composer';
@@ -134,17 +135,18 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
     void run(id, { start: 'start', later: 'cancel', send: 'approve', discard: 'discard' }[kind], { task: task.task.id, ...(kind === 'send' ? { seen } : {}) });
   };
 
+  if (state && !state.settings.met) return <JakeOnboarding source={source} state={state} onState={setState} />;
   const mood = state?.mood ?? 'watching';
   const here = !source.connection || source.connection.state === 'ready';
   const line = !here ? 'offline' : typing ? 'typing' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : 'online';
-  const empty = loaded && messages.length === 0;
+  const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
   const failed = !loaded && (error || stateError);
   return (
     <main className="panel jake" data-about={about || undefined}>
       <section className="jake-talk" aria-label="Conversation with Jake">
         {bar && createPortal(<>
           <button type="button" className="jake-who" aria-expanded={about} aria-controls={about ? 'jake-about' : undefined} onClick={() => setAbout(!about)}>
-            {empty ? <JakeMark size={34} /> : <JakeFace mood={typing ? 'working' : mood} size={40} follow />}
+            <JakeFace mood={typing ? 'working' : mood} size={40} follow />
             <span className="jake-name"><strong>Jake</strong><span className="jake-online" data-off={!here || undefined}><i aria-hidden="true" /><span className="ellipsis" role="status">{line}</span></span></span>
           </button>
           <button type="button" className="icon-btn" aria-label="Search messages" title="Search" aria-expanded={finding} onClick={() => setFinding(!finding)}><Icon name="search" size={18} /></button>
@@ -154,14 +156,6 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
           <div className="jake-column">
             {failed && <div className="jake-hello"><p>{failed}</p><button type="button" className="btn outline" onClick={() => { void load(); void reload(); }}>Try again</button></div>}
             {!loaded && !failed && <div className="jake-ghosts" role="status" aria-label="Loading the conversation"><i /><i data-mine /><i /><i /></div>}
-            {empty && (
-              <div className="jake-hello">
-                <JakeFace mood={mood} size={112} follow />
-                <h1>Hi, I&rsquo;m Jake.</h1>
-                <p>Text me like a friend who can code.</p>
-                <div className="jake-replies">{TRY.map((it) => <button key={it} type="button" className="jake-reply" onClick={() => send(it)}>{it}</button>)}</div>
-              </div>
-            )}
             {rowsOf(messages).map((row) => {
               const it = row.message;
               const task = state?.tasks.find((t) => t.task.id === it.task_id);
@@ -184,6 +178,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
                 </Bubble>
               );
             })}
+            {quiet && <div className="jake-replies jake-try">{TRY.map((it) => <button key={it} type="button" className="jake-reply" onClick={() => send(it)}>{it}</button>)}</div>}
             {asks.map((it) => <Ask key={it.id} ask={it} onAnswer={(yes) => source.decide(it.id, yes, false).then(() => announceChange(source, ['approvals']), (e: Error) => setNotice(e.message))} />)}
             {typing && asks.length === 0 && (
               <div className="jake-row" data-first data-last data-new>

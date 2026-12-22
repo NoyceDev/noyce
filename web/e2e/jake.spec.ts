@@ -58,8 +58,13 @@ function seedDay(home: string): void {
 }
 
 let daemon: Daemon;
-test.beforeAll(async () => { daemon = await startDaemon({ noAgents: true }); });
+test.beforeAll(async () => {
+  daemon = await startDaemon({ noAgents: true });
+  await askJake('meet', { on: false });
+});
 test.afterAll(async () => { await daemon.stop(); });
+
+const askJake = (op: string, more: Record<string, unknown>) => fetch(`${daemon.base}/api/v1/command`, { method: 'POST', headers: { Authorization: `Bearer ${daemon.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'jake', op, ...more }) });
 
 const open = async (page: Page) => {
   await page.goto(`${daemon.consoleUrl}#jake`);
@@ -68,7 +73,7 @@ const open = async (page: Page) => {
 
 test('an empty conversation says hello and offers a start', async ({ page }) => {
   await open(page);
-  await expect(page.getByRole('heading', { name: /I.m Jake/ })).toBeVisible();
+  await expect(page.getByRole('log', { name: 'Messages' }).getByText(/Hey, I.m Jake/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remind me in 20 minutes to stretch' })).toBeVisible();
   if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/empty.png` });
 });
