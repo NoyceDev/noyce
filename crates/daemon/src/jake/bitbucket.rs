@@ -61,7 +61,11 @@ pub(super) async fn ask(
             encode_uri_component(slug)
         );
         let mine = format!(r#"state="OPEN" AND (reviewers.uuid="{me}" OR author.uuid="{me}")"#);
-        let query = [("q", mine.as_str()), ("pagelen", "50")];
+        let query = [
+            ("q", mine.as_str()),
+            ("pagelen", "50"),
+            ("fields", "+values.participants"),
+        ];
         let pulls = match get(format!("{path}/pullrequests"), &query).await {
             Ok(pulls) => pulls,
             // A project that was moved, or that this account cannot see, must not hide the others.
@@ -74,7 +78,15 @@ pub(super) async fn ask(
         let (yours, asked): (Vec<&Value>, Vec<&Value>) =
             values(&pulls).partition(|it| it["author"]["uuid"] == me);
         if on(EventSource::Bitbucket) {
-            for node in asked {
+            // Who reviewed it stays one of its reviewers.
+            let waits = |node: &&&Value| {
+                let people = node["participants"].as_array();
+                !people.is_some_and(|all| {
+                    let mut all = all.iter();
+                    all.any(|it| it["user"]["uuid"] == me && !it["state"].is_null())
+                })
+            };
+            for node in asked.iter().filter(waits) {
                 polled
                     .states
                     .extend(pull(repo, node, "review", Some("asked")));

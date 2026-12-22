@@ -48,6 +48,7 @@ pub(super) async fn say(
     id: &str,
     text: &str,
     answers: Option<&str>,
+    from: Option<&str>,
 ) -> Result<(), String> {
     let text = crate::api::validate_prompt_text(text)?;
     let id = crate::api::valid_message_id(id).ok_or("That message has no id.")?;
@@ -64,6 +65,16 @@ pub(super) async fn say(
         }
         let about = answers.and_then(|it| it.task_id);
         let task = if new { meant(&db, text, about)? } else { None };
+        // Written somewhere else, a yes is for what was shown there.
+        let task = match (task, from) {
+            (Some(task), Some(place)) => {
+                let named = says_send(text).flatten().is_some();
+                super::places::shown(&db, place, &task, named)
+                    .map_err(|it| it.to_string())?
+                    .then_some(task)
+            }
+            (task, _) => task,
+        };
         match task {
             Some(task) => {
                 // No agent has to read it. What they saw is what goes out.

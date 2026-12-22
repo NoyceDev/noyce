@@ -471,11 +471,20 @@ fn gitlab_item(url: &str, more: Value) -> Value {
 async fn gitlab_answers_issues_reviews_and_pipelines() {
     let (fake, url) = serve().await;
     let on = "https://git.acme.dev/shop/web/cart/-";
+    let reviewer = |id: &str, state: &str| {
+        gitlab_item(
+            &format!("{on}/merge_requests/{id}"),
+            json!({ "reviewers": { "nodes": [
+            { "username": "kim", "mergeRequestInteraction": { "reviewState": "APPROVED" } },
+            { "username": "sam", "mergeRequestInteraction": { "reviewState": state } },
+        ] } }),
+        )
+    };
     let answer = |status: &str, push: bool| {
         json!({ "data": {
             "currentUser": {
                 "username": "sam",
-                "reviewRequestedMergeRequests": { "nodes": [gitlab_item(&format!("{on}/merge_requests/30"), json!({}))] },
+                "reviewRequestedMergeRequests": { "nodes": [reviewer("30", "UNREVIEWED"), reviewer("31", "APPROVED")] },
                 "authoredMergeRequests": { "nodes": [gitlab_item(&format!("{on}/merge_requests/88"), json!({ "headPipeline": { "status": status } }))] },
             },
             "issues": { "count": 1, "nodes": [gitlab_item(&format!("{on}/work_items/12"), json!({
@@ -694,6 +703,32 @@ async fn a_review_that_waits_for_a_day_is_brought_up_once_and_not_after_it_is_do
         .map(|it| it.event.external_id.as_str())
         .collect();
     assert_eq!(waits, ["acme/shop#30"]);
+    // Asked again an hour ago: it waits from then, and not when only an old answer says so.
+    let now = chrono::Utc::now();
+    let event = guard.jake_brief_items(true).unwrap();
+    let mut event = event[0].event.clone();
+    (event.kind, event.updated_at) = (EventKind::ReviewRequested, now);
+    let mut seen = noyce_core::jake::Seen::default();
+    let state = StateNow {
+        key: format!("review:{}", event.external_id),
+        state: Some("asked"),
+        event: event.clone(),
+    };
+    seen.states(vec![state], true);
+    let still = |seen: &noyce_core::jake::Seen| {
+        super::intake::still_asked(&guard, seen, EventSource::Github, now)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(still(&seen), 1);
+    let kept: noyce_core::jake::Seen =
+        serde_json::from_value(serde_json::to_value(&seen).unwrap()).unwrap();
+    assert_eq!(still(&kept), 0);
+    let id = guard.jake_insert_event(&event).unwrap().unwrap();
+    guard
+        .jake_add_brief_item(id, BriefKind::ReviewRequested, None, now)
+        .unwrap();
+    assert_eq!(still(&seen), 0);
 }
 
 #[tokio::test]
@@ -708,8 +743,11 @@ async fn bitbucket_answers_reviews_and_pipelines_and_one_closed_project_hides_no
         json!({ "build_number": number, "state": { "result": result.map(|it| json!({ "name": it })) },
             "target": { "ref_name": branch, "commit": { "hash": "abc123" } } })
     };
-    let pulls =
-        json!({ "values": [pull(5, "{sam}", "fix/cart"), pull(6, "{kim}", "fix/checkout")] });
+    let mut approved = pull(7, "{kim}", "fix/menu");
+    approved["participants"] = json!([{ "user": { "uuid": "{sam}" }, "state": "approved" }]);
+    let pulls = json!({ "values": [
+        pull(5, "{sam}", "fix/cart"), pull(6, "{kim}", "fix/checkout"), approved,
+    ] });
     let runs = json!({ "values": [
         run("fix/cart", None, 9), run("main", Some("FAILED"), 8), run("fix/cart", Some("FAILED"), 7), run("main", Some("SUCCESSFUL"), 6),
     ] });

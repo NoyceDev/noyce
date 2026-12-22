@@ -5,6 +5,7 @@ use noyce_core::jake::{
     TOO_OLD, TaskStatus, Template, WAITS, branch_for, decide, map_project,
 };
 use noyce_store::{Database, Error, JakeTask};
+use std::collections::HashSet;
 
 type Time = chrono::DateTime<chrono::Utc>;
 
@@ -81,13 +82,14 @@ pub(super) fn still_asked(
     source: EventSource,
     now: Time,
 ) -> Result<Vec<JakeEvent>, Error> {
+    let mut known = HashSet::new();
     let asked = db.jake_brief_items(true)?.into_iter().filter(|it| {
         it.kind == BriefKind::ReviewRequested
             && it.event.source == source
+            // The newest comes first: asked again, it waits from then.
+            && known.insert(it.event.external_id.clone())
             && (WAITS..TOO_OLD).contains(&(now - it.created_at))
-            && seen
-                .state(&format!("review:{}", it.event.external_id))
-                .is_some()
+            && seen.names(&format!("review:{}", it.event.external_id))
     });
     Ok(asked
         .map(|it| JakeEvent {

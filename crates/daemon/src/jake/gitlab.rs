@@ -16,7 +16,8 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 const MINE: &str = "query NoyceJake { currentUser { username
-  reviewRequestedMergeRequests(state: opened, first: 50, sort: UPDATED_DESC) @include(if: TICKETS) { nodes { iid title webUrl updatedAt } }
+  reviewRequestedMergeRequests(state: opened, first: 50, sort: UPDATED_DESC) @include(if: TICKETS) { nodes { iid title webUrl updatedAt
+    reviewers { nodes { username mergeRequestInteraction { reviewState } } } } }
   authoredMergeRequests(state: opened, first: 50, sort: UPDATED_DESC) @include(if: CHECKS) { nodes { iid title webUrl updatedAt headPipeline { status } } }
 } }";
 
@@ -78,7 +79,16 @@ pub(super) async fn ask(
         partial: !whole,
         ..Polled::default()
     };
-    let reviews = nodes(&me["reviewRequestedMergeRequests"]).filter_map(|node| {
+    // Who reviewed it stays one of its reviewers.
+    let done = ["REVIEWED", "REQUESTED_CHANGES", "APPROVED"];
+    let waits = |node: &&Value| {
+        !nodes(&node["reviewers"]).any(|it| {
+            let state = it["mergeRequestInteraction"]["reviewState"].as_str();
+            it["username"] == me["username"] && state.is_some_and(|it| done.contains(&it))
+        })
+    };
+    let reviews = nodes(&me["reviewRequestedMergeRequests"]).filter(waits);
+    let reviews = reviews.filter_map(|node| {
         let event = item(EventSource::Gitlab, EventKind::ReviewRequested, '!', node)?;
         Some(StateNow {
             key: format!("review:{}", event.external_id),

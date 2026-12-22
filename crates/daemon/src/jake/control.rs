@@ -60,7 +60,7 @@ async fn answer(
         "say" => {
             let (id, text) = (word("id"), word("text"));
             let (id, text) = id.zip(text).ok_or("Say something.")?;
-            super::chat::say(db, id, text, word("reply_to")).await?;
+            super::chat::say(db, id, text, word("reply_to"), None).await?;
             return super::chat::show(db, since).await;
         }
         "react" => {

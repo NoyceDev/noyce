@@ -8,9 +8,11 @@ use crate::bot_inbound::{
     Creds, DISCORD_TOKEN_KEY, Endpoints, Inbound, SLACK_APP_TOKEN_KEY, reply_for_profile,
 };
 use crate::bots::{BotOrigin, ConnectorKind};
+use chrono::{DateTime, Utc};
 use noyce_core::jake::{BriefKind, OutboxState, TalkPlace, ThreadMessage};
 use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::{Database, Error};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -18,11 +20,26 @@ use tokio::sync::Mutex;
 
 /// How a bot names the place of a message only the two of them see.
 pub(crate) const DIRECT: &str = "a direct message";
-/// What was sent there already, newest last.
+/// What was sent there already.
 const SENT_KEY: &str = "jake_sent_to_places";
-const KEEP_SENT: usize = 400;
 const CODE_LASTS: Duration = Duration::from_secs(10 * 60);
 const TRIES: u8 = 5;
+/// Drafts remembered as shown in a place.
+const MOST_DRAFTS: usize = 20;
+
+/// What a place has of the conversation.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Sent {
+    /// When it was linked; what he said before stays in Noyce.
+    since: DateTime<Utc>,
+    /// The message with the code. It can arrive again.
+    link: String,
+    /// Messages of the last day that are there.
+    ids: Vec<String>,
+    /// Drafts as they were shown there, by task, newest last.
+    drafts: Vec<(String, String)>,
+}
 
 struct Code {
     code: String,
@@ -106,7 +123,9 @@ pub(crate) async fn receive(
     let Some(place) = name(it.kind) else {
         return Ok(false);
     };
-    if profile != DEFAULT_PROFILE_ID || it.origin.place_label != DIRECT {
+    // `/noyce run` names the bots on purpose.
+    let command = it.event_id.starts_with("discord:interaction:");
+    if profile != DEFAULT_PROFILE_ID || command || it.origin.place_label != DIRECT {
         return Ok(false);
     }
     let here = TalkPlace {
@@ -118,15 +137,18 @@ pub(crate) async fn receive(
         && let Some(right) = try_code(place, code)
     {
         let said = if right {
-            let linked = here.clone();
+            let (linked, link) = (here.clone(), it.event_id.clone());
             store(db, move |db| {
                 let mut settings = db.jake_settings()?;
                 settings.talks_in.retain(|it| it.place != linked.place);
                 settings.talks_in.push(linked);
                 db.jake_set_settings(&settings)?;
-                // Only what he says from now on.
-                let old = lately(db, false)?.into_iter().map(|it| it.id).collect();
-                save_sent(db, &here.place, old)
+                let sent = Sent {
+                    since: Utc::now(),
+                    link,
+                    ..Sent::default()
+                };
+                save_sent(db, &here.place, &sent)
             })
             .await?;
             crate::changes::notify(&["jake"], Vec::new());
@@ -137,8 +159,15 @@ pub(crate) async fn receive(
         say(endpoints, creds, it.kind, &it.origin.place, said).await?;
         return Ok(true);
     }
-    let settings = store(db, Database::jake_settings).await?;
-    if !settings.talks_in.contains(&here) {
+    let (link, linked) = store(db, move |db| {
+        let sent = sent(db, &here.place)?;
+        Ok((sent.link, db.jake_settings()?.talks_in.contains(&here)))
+    })
+    .await?;
+    if link == it.event_id {
+        return Ok(true);
+    }
+    if !linked {
         return Ok(false);
     }
     let id: String = it
@@ -146,7 +175,7 @@ pub(crate) async fn receive(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    chat::say(db, &id, &it.text, None).await?;
+    chat::say(db, &id, &it.text, None, Some(place)).await?;
     Ok(true)
 }
 
@@ -232,10 +261,11 @@ async fn bring(
     let chat = store(db, Database::jake_chat).await?;
     let busy = chat::is_busy(db, chat.as_ref()).await;
     let place = to.place.clone();
-    let (mut sent, new) = store(db, move |db| {
-        let sent = sent(db, &place)?;
+    let new = store(db, move |db| {
+        let mut sent = sent(db, &place)?;
         let mut new = lately(db, busy)?;
-        new.retain(|it| !sent.contains(&it.id));
+        sent.ids.retain(|id| new.iter().any(|it| it.id == *id));
+        new.retain(|it| it.at >= sent.since && !sent.ids.contains(&it.id));
         new.retain_mut(|it| match (it.mine, it.error.take()) {
             (false, _) => true,
             // Why there is no answer to what they wrote there.
@@ -245,10 +275,10 @@ async fn bring(
             }
             _ => false,
         });
-        for it in &mut new {
-            add_drafts(db, it)?;
+        if !new.is_empty() {
+            save_sent(db, &place, &sent)?;
         }
-        Ok((sent, new))
+        Ok(new)
     })
     .await?;
     if new.is_empty() {
@@ -259,12 +289,62 @@ async fn bring(
         None => saved(db, kind).await,
     };
     for it in new {
-        say(endpoints, &creds, kind, &to.channel, &it.text).await?;
-        sent.push(it.id);
-        let (place, sent) = (to.place.clone(), sent.clone());
-        store(db, move |db| save_sent(db, &place, sent)).await?;
+        let still = to.clone();
+        let (linked, draft) = store(db, move |db| {
+            let linked = db.jake_settings()?.talks_in.contains(&still);
+            let draft = match (&it.task_id, it.about.as_deref().and_then(BriefKind::parse)) {
+                (Some(task), Some(BriefKind::DraftReady)) => {
+                    drafts(db, task)?.map(|text| (task.clone(), text))
+                }
+                _ => None,
+            };
+            Ok((linked.then_some(it), draft))
+        })
+        .await?;
+        // Taken away in the meantime.
+        let Some(it) = linked else { return Ok(()) };
+        let mut text = it.text;
+        if let Some((_, draft)) = &draft {
+            // There are no cards there, so what waits for a yes is written out in full.
+            text = format!(
+                "{text}\n\n---\n{draft}\n\n---\nWrite \u{201c}send it\u{201d} and this goes out as it is."
+            );
+        }
+        say(endpoints, &creds, kind, &to.channel, &text).await?;
+        let place = to.place.clone();
+        store(db, move |db| {
+            let mut sent = sent(db, &place)?;
+            sent.ids.push(it.id);
+            if let Some((task, text)) = draft {
+                sent.drafts.retain(|it| it.0 != task);
+                sent.drafts.push((task, text));
+                let old = sent.drafts.len().saturating_sub(MOST_DRAFTS);
+                sent.drafts.drain(..old);
+            }
+            save_sent(db, &place, &sent)
+        })
+        .await?;
     }
     Ok(())
+}
+
+/// Whether what waits for a yes in `task` is what was shown in `place`: the last thing shown
+/// there, or any that is `named`.
+pub(super) fn shown(db: &Database, place: &str, task: &str, named: bool) -> Result<bool, Error> {
+    let sent = sent(db, place)?;
+    let there = match named {
+        true => sent.drafts.iter().find(|it| it.0 == task),
+        false => sent.drafts.last().filter(|it| it.0 == task),
+    };
+    Ok(there.is_some_and(|it| matches!(drafts(db, task), Ok(Some(now)) if now == it.1)))
+}
+
+/// What waits for a yes in a task, as it goes out.
+fn drafts(db: &Database, task: &str) -> Result<Option<String>, Error> {
+    let all = db.jake_outbox(task)?;
+    let waiting = all.iter().filter(|it| it.state == OutboxState::Draft);
+    let texts: Vec<&str> = waiting.map(|it| it.body.trim()).collect();
+    Ok((!texts.is_empty()).then(|| texts.join("\n\n---\n")))
 }
 
 /// The bot's sign-in, and nothing else of the person's.
@@ -288,47 +368,22 @@ async fn saved(db: &Arc<Mutex<Database>>, kind: ConnectorKind) -> Creds {
 
 /// The last day of the conversation. Older news is no news there.
 fn lately(db: &Database, busy: bool) -> Result<Vec<ThreadMessage>, Error> {
-    let from = chrono::Utc::now() - chrono::Duration::days(1);
+    let from = Utc::now() - chrono::Duration::days(1);
     Ok(chat::read_from(db, busy, from)?.0)
 }
 
-fn sent(db: &Database, place: &str) -> Result<Vec<String>, Error> {
+fn sent(db: &Database, place: &str) -> Result<Sent, Error> {
     let kept = db.conn_query_pref(&format!("{SENT_KEY}_{place}"))?;
     Ok(kept
         .and_then(|it| serde_json::from_str(&it).ok())
         .unwrap_or_default())
 }
 
-fn save_sent(db: &Database, place: &str, mut ids: Vec<String>) -> Result<(), Error> {
-    ids.drain(..ids.len().saturating_sub(KEEP_SENT));
+fn save_sent(db: &Database, place: &str, sent: &Sent) -> Result<(), Error> {
     db.conn_execute_pref(
         &format!("{SENT_KEY}_{place}"),
-        &serde_json::to_string(&ids)?,
+        &serde_json::to_string(sent)?,
     )
-}
-
-/// There are no cards there, so what waits for a yes is written out in full.
-fn add_drafts(db: &Database, it: &mut ThreadMessage) -> Result<(), Error> {
-    use std::fmt::Write as _;
-    let (Some(task), Some(BriefKind::DraftReady)) =
-        (&it.task_id, it.about.as_deref().and_then(BriefKind::parse))
-    else {
-        return Ok(());
-    };
-    let drafts = db.jake_outbox(task)?;
-    let mut drafts = drafts
-        .iter()
-        .filter(|it| it.state == OutboxState::Draft)
-        .peekable();
-    if drafts.peek().is_none() {
-        return Ok(());
-    }
-    for draft in drafts {
-        let _ = write!(it.text, "\n\n---\n{}", draft.body.trim());
-    }
-    it.text
-        .push_str("\n\n---\nWrite \u{201c}send it\u{201d} and this goes out as it is.");
-    Ok(())
 }
 
 #[cfg(test)]
@@ -396,7 +451,7 @@ mod tests {
 
         async fn mine(&self) -> Vec<String> {
             let db = self.db.lock().await;
-            let all = db.jake_messages(chrono::DateTime::UNIX_EPOCH).unwrap();
+            let all = db.jake_messages(DateTime::UNIX_EPOCH).unwrap();
             all.into_iter()
                 .filter(|it| it.mine)
                 .map(|it| it.text)
@@ -426,6 +481,13 @@ mod tests {
         assert!(at.gets(dm("U1", "3", &format!("jake {right}"))).await);
         assert!(at.said()[0].contains("it\u{2019}s you"));
         assert!(!at.gets(dm("U2", "4", &right)).await, "a code works once");
+        assert!(
+            at.gets(dm("U1", "3", &format!("jake {right}"))).await,
+            "again"
+        );
+        let mut command = dm("U1", "8", "fix the cart");
+        command.event_id = "discord:interaction:8".to_owned();
+        assert!(!at.gets(command).await, "for the bots");
 
         assert!(at.gets(dm("U1", "5", "What is on today?")).await);
         assert!(!at.gets(dm("U2", "6", "What is on today?")).await);
@@ -466,10 +528,10 @@ mod tests {
     async fn what_he_says_arrives_once_with_what_waits_for_a_yes_in_full() {
         let _one = SERIAL.lock().await;
         let at = There::new();
-        let now = chrono::Utc::now();
+        let now = Utc::now();
         let remind = async |id: &str, text: &str| {
             let db = at.db.lock().await;
-            db.jake_add_own(id, noyce_core::jake::REMINDER, text, now)
+            db.jake_add_own(id, noyce_core::jake::REMINDER, text, Utc::now())
                 .unwrap();
         };
         remind("r1", "Before the link").await;
@@ -483,13 +545,12 @@ mod tests {
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("Call the bank"));
 
-        let body = {
+        let draft = async |key: &str, body: &str| {
             let db = at.db.lock().await;
-            super::super::tools_tests::drafted(&db, "NOY-1");
-            let body = "Fixes the cart total.\n\nChecked with the tests.";
+            super::super::tools_tests::drafted(&db, key);
             db.jake_add_outbox(&noyce_store::OutboxRow {
-                id: "o1".into(),
-                task_id: "NOY-1".into(),
+                id: format!("o-{key}"),
+                task_id: key.into(),
                 seq: 0,
                 kind: noyce_core::jake::TrustedAction::PrReady,
                 target: "acme/shop".into(),
@@ -503,19 +564,41 @@ mod tests {
                 published_at: None,
             })
             .unwrap();
-            body
+            let mut event = super::super::watch::event(
+                noyce_core::jake::EventSource::Linear,
+                noyce_core::jake::EventKind::Assigned,
+                key,
+                "Fix cart",
+                now,
+            );
+            event.payload_redacted = "All done.".into();
+            let event = db.jake_insert_event(&event).unwrap().unwrap();
+            db.jake_add_brief_item(event, BriefKind::DraftReady, Some(key), Utc::now())
+                .unwrap();
         };
-        let mut it = ThreadMessage {
-            text: "Done.".to_owned(),
-            about: Some(BriefKind::DraftReady.as_str().to_owned()),
-            task_id: Some("NOY-1".to_owned()),
-            ..ThreadMessage::default()
+        let may = async |key: &str, named| {
+            let db = at.db.lock().await;
+            shown(&db, "slack", key, named).unwrap()
         };
-        add_drafts(&*at.db.lock().await, &mut it).unwrap();
+        draft("NOY-1", "Fixes the total.\n\nChecked with the tests.").await;
+        assert!(!may("NOY-1", true).await, "nobody read it there yet");
+        at.brings().await;
+        let said = at.said().concat();
         assert!(
-            it.text.contains(body) && it.text.contains("send it"),
-            "{}",
-            it.text
+            said.contains("Checked with the tests.") && said.contains("send it"),
+            "{said}"
         );
+        assert!(may("NOY-1", false).await);
+        draft("NOY-2", "Another one.").await;
+        assert!(!may("NOY-2", false).await && may("NOY-1", false).await);
+        at.brings().await;
+        assert!(may("NOY-2", false).await && may("NOY-1", true).await);
+        assert!(
+            !may("NOY-1", false).await,
+            "a plain yes is for the last one"
+        );
+        let db = at.db.lock().await;
+        db.jake_clear_outbox("NOY-2").unwrap();
+        assert!(!shown(&db, "slack", "NOY-2", true).unwrap(), "it changed");
     }
 }

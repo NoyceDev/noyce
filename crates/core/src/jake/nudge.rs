@@ -39,35 +39,36 @@ const PROMISES: [&str; 11] = [
     "update",
 ];
 
-/// Whether these words, the person's own, promise something.
+/// The part of these words, the person's own, that promises something.
 #[must_use]
-pub fn promises(text: &str) -> bool {
-    let text = text.to_lowercase().replace('\u{2019}', "'");
+pub fn promise(text: &str) -> Option<&str> {
     // Words of others, quoted.
     let own = text
         .lines()
         .filter(|line| !line.trim_start().starts_with('>'));
     own.flat_map(|line| line.split(['.', '!', '?', ',', ';', ':']))
-        .any(|said| {
-            let words: Vec<&str> = said.split_whitespace().collect();
-            let said = words.join(" ");
-            let rest = ["i'll ", "i will ", "will "].iter().find_map(|will| {
-                let at = said.find(will)?;
-                // "This will fix it" is no promise.
-                let theirs = will.starts_with('i') && (at == 0 || said[..at].ends_with(' '));
-                (theirs || at == 0).then(|| &said[at + will.len()..])
-            });
-            let does = |rest: &str| {
-                PROMISES.iter().any(|it| {
-                    rest.strip_prefix(it)
-                        .is_some_and(|after| after.is_empty() || after.starts_with(' '))
-                })
-            };
-            said == "on it"
-                || said.starts_with("i'm on it")
-                || said.starts_with("i am on it")
-                || rest.is_some_and(does)
+        .map(str::trim)
+        .find(|said| promises(&said.to_lowercase().replace('\u{2019}', "'")))
+}
+
+fn promises(said: &str) -> bool {
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let rest = ["i'll ", "i will ", "will "].iter().find_map(|will| {
+        let at = said.find(will)?;
+        // "This will fix it" is no promise.
+        let theirs = will.starts_with('i') && said[..at].ends_with(' ');
+        (theirs || at == 0).then(|| &said[at + will.len()..])
+    });
+    let does = |rest: &str| {
+        PROMISES.iter().any(|it| {
+            rest.strip_prefix(it)
+                .is_some_and(|after| after.is_empty() || after.starts_with(' '))
         })
+    };
+    said == "on it"
+        || said.starts_with("i'm on it")
+        || said.starts_with("i am on it")
+        || rest.is_some_and(does)
 }
 
 /// What to bring up about a conversation, and the comment it is about.
@@ -75,7 +76,7 @@ pub fn promises(text: &str) -> bool {
 pub fn nudge(comments: &[Comment], now: DateTime<Utc>) -> Option<(EventKind, &Comment)> {
     let ripe = |it: &&Comment, after| (after..TOO_OLD).contains(&(now - it.at));
     let mine = comments.iter().filter(|it| it.mine).max_by_key(|it| it.at);
-    if let Some(mine) = mine.filter(|it| promises(&it.text)) {
+    if let Some(mine) = mine.filter(|it| promise(&it.text).is_some()) {
         return ripe(&mine, PROMISE).then_some((EventKind::Promised, mine));
     }
     let asked = comments
@@ -108,7 +109,7 @@ mod tests {
             "I will review this today",
             "Yes, I'm on it",
         ] {
-            assert!(promises(said), "{said}");
+            assert!(promise(said).is_some(), "{said}");
         }
         for said in [
             "This will fix the crash.",
@@ -120,8 +121,14 @@ mod tests {
             "I'll looksmaxx",
             "",
         ] {
-            assert!(!promises(said), "{said}");
+            assert_eq!(promise(said), None, "{said}");
         }
+    }
+
+    #[test]
+    fn only_the_promise_itself_is_taken() {
+        let said = "> The client is leaving us.\nUnderstood. I\u{2019}ll fix the export tomorrow.";
+        assert_eq!(promise(said), Some("I\u{2019}ll fix the export tomorrow"));
     }
 
     #[test]
