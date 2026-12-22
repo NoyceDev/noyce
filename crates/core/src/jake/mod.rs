@@ -4,6 +4,7 @@
 
 mod draft;
 mod load;
+mod memory;
 mod picker;
 mod pipeline;
 mod poll;
@@ -14,6 +15,7 @@ mod types;
 
 pub use draft::*;
 pub use load::*;
+pub use memory::*;
 pub use picker::*;
 pub use pipeline::*;
 pub use poll::*;
