@@ -1,12 +1,13 @@
 // Jake: one lasting conversation, like texting a person. What he found, finished or needs comes
 // as a message of his and is answered under it; everything else about him is behind his name.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   askJake, dayName, dueWords, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
   type JakeDraft, type JakeListItem, type JakeMessage, type JakeQuote, type JakeReply, type JakeState, type JakeTask,
 } from '../data/jake';
-import { announceChange } from '../data/changes';
-import type { Source } from '../data/source';
+import { announceChange, useDataChanged } from '../data/changes';
+import type { Approval, Source } from '../data/source';
 import { compact, money } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { Bubble, Quoted, plain, quoteOf } from '../ui/jake/Bubble';
@@ -34,9 +35,10 @@ const SENT: Record<JakeDraft['state'], string> = {
   draft: 'Not sent', approved: 'Sending', publishing: 'Sending', published: 'Sent', failed: 'Could not be sent', discarded: 'Thrown away',
 };
 
-export function Jake({ source, onOpenChat, onOpenSettings }: { source: Source; onOpenChat: (id: string) => void; onOpenSettings: () => void }) {
+export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Source; /** Where his name goes. */ bar: HTMLElement | null; onOpenChat: (id: string) => void; onOpenSettings: () => void }) {
   const { state, error: stateError, setState, load } = useJakeState(source);
   const { messages, typing, doing, loaded, error, say, react, star, back, earlier, load: reload } = useJakeThread(source);
+  const asks = useAsks(source, state?.chats);
   const [about, setAbout] = useState(false);
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState('');
@@ -67,7 +69,7 @@ export function Jake({ source, onOpenChat, onOpenSettings }: { source: Source; o
   useLayoutEffect(() => {
     const el = list.current;
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
-  }, [newest, typing, doing, loaded, state]);
+  }, [newest, typing, doing, loaded, state, asks.length]);
   useEffect(() => {
     const el = list.current;
     if (!el || typeof ResizeObserver !== 'function') return undefined;
@@ -137,15 +139,14 @@ export function Jake({ source, onOpenChat, onOpenSettings }: { source: Source; o
   return (
     <main className="panel jake" data-about={about || undefined}>
       <section className="jake-talk" aria-label="Conversation with Jake">
-        <header className="jake-head">
+        {bar && createPortal(<>
           <button type="button" className="jake-who" aria-expanded={about} aria-controls={about ? 'jake-about' : undefined} onClick={() => setAbout(!about)}>
-            {empty ? <JakeMark size={40} /> : <JakeFace mood={typing ? 'working' : mood} size={48} follow />}
+            {empty ? <JakeMark size={34} /> : <JakeFace mood={typing ? 'working' : mood} size={40} follow />}
             <span className="jake-name"><strong>Jake</strong><span className="jake-online" data-off={!here || undefined}><i aria-hidden="true" /><span className="ellipsis" role="status">{line}</span></span></span>
-            <Icon name="chevronRight" size={14} />
           </button>
-          <button type="button" className="icon-btn" aria-label="Search messages" title="Search" aria-expanded={finding} onClick={() => setFinding(!finding)}><Icon name="search" size={17} /></button>
-          {finding && <Find source={source} onPick={show} onClose={() => setFinding(false)} />}
-        </header>
+          <button type="button" className="icon-btn" aria-label="Search messages" title="Search" aria-expanded={finding} onClick={() => setFinding(!finding)}><Icon name="search" size={18} /></button>
+        </>, bar)}
+        {finding && <Find source={source} onPick={show} onClose={() => setFinding(false)} />}
         <div className="jake-thread" ref={list} tabIndex={0} role="log" aria-label="Messages" onScroll={(e) => scrolled(e.currentTarget)}>
           <div className="jake-column">
             {failed && <div className="jake-hello"><p>{failed}</p><button type="button" className="btn outline" onClick={() => { void load(); void reload(); }}>Try again</button></div>}
@@ -166,8 +167,13 @@ export function Jake({ source, onOpenChat, onOpenSettings }: { source: Source; o
               return (
                 <Bubble key={it.id} source={source} row={row} isNew={Boolean(seen.current && !seen.current.has(it.id))} onReply={(m) => answer(quoteOf(m))} onReact={(id, emoji) => void react(id, emoji)} onStar={(id, on) => void star(id, on)} onJump={(id) => show({ id })} onView={view} onNotice={setNotice}>
                   {drafts.map((d) => <Draft key={d.id} draft={d} />)}
-                  {it.error && <p className="jake-error" role="alert">Not answered. {it.error}</p>}
-                  {replies.length > 0 && (
+                  {it.error && (
+                    <div className="jake-failed">
+                      <p role="alert">{it.error}</p>
+                      <button type="button" className="icon-btn" aria-label="Try again" title="Try again" onClick={() => reply('again', it.id, task)}><Icon name="reload" size={16} /></button>
+                    </div>
+                  )}
+                  {replies.length > 0 && !it.error && (
                     <div className="jake-replies">
                       {replies.map((r) => <button key={r} type="button" className="jake-reply" data-main={r === 'send' || r === 'start' || undefined} disabled={busy === it.id} aria-label={REPLY[r][0]} title={REPLY[r][0]} onClick={() => reply(r, it.id, task)}><Icon name={REPLY[r][1]} size={16} />{busy === it.id && r === 'send' ? 'Sending' : REPLY[r][2]}</button>)}
                     </div>
@@ -175,7 +181,8 @@ export function Jake({ source, onOpenChat, onOpenSettings }: { source: Source; o
                 </Bubble>
               );
             })}
-            {typing && (
+            {asks.map((it) => <Ask key={it.id} ask={it} onAnswer={(yes) => source.decide(it.id, yes, false).then(() => announceChange(source, ['approvals']), (e: Error) => setNotice(e.message))} />)}
+            {typing && asks.length === 0 && (
               <div className="jake-row" data-first data-last data-new>
                 <div className="jake-bubble jake-typing"><span className="jake-dots" role="img" aria-label="Jake is typing"><i /><i /><i /></span>{doing && <span className="jake-doing">{doing}</span>}</div>
               </div>
@@ -188,6 +195,30 @@ export function Jake({ source, onOpenChat, onOpenSettings }: { source: Source; o
       {picture && <Lightbox image={picture} onClose={() => setPicture(null)} />}
       {about && <About source={source} state={state} run={run} onTick={tick} busy={busy} onClose={() => setAbout(false)} onOpenSettings={onOpenSettings} />}
     </main>
+  );
+}
+
+/** What he wants to do for others to see, and waits for: a comment, a message, a merge. */
+function useAsks(source: Source, chats: string[] | undefined): Approval[] {
+  const [all, setAll] = useState<Approval[]>([]);
+  const load = useCallback(() => { source.approvals().then(setAll, () => undefined); }, [source]);
+  useEffect(() => { load(); const timer = window.setInterval(load, 4000); return () => window.clearInterval(timer); }, [load]);
+  useDataChanged(source, ['approvals'], load);
+  return all.filter((it) => !it.jake && chats?.includes(it.chatId));
+}
+
+function Ask({ ask, onAnswer }: { ask: Approval; onAnswer: (yes: boolean) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const say = (yes: boolean) => { setBusy(true); void onAnswer(yes).finally(() => setBusy(false)); };
+  return (
+    <div className="jake-row" data-first data-last data-new role="group" aria-label="Jake asks">
+      <div className="jake-bubble">{ask.summary}</div>
+      {ask.detail && <details className="jake-card" open><summary><Icon name="quote" size={16} /><span className="jake-card-text"><strong>What goes out</strong></span><Icon name="chevronRight" size={14} /></summary><p className="jake-card-body jake-words">{ask.detail}</p></details>}
+      <div className="jake-replies">
+        <button type="button" className="jake-reply" data-main disabled={busy} onClick={() => say(true)}><Icon name="check" size={16} />Yes</button>
+        <button type="button" className="jake-reply" disabled={busy} aria-label="No" title="No" onClick={() => say(false)}><Icon name="close" size={16} /></button>
+      </div>
+    </div>
   );
 }
 

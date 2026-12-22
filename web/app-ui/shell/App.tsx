@@ -245,7 +245,7 @@ function BrowserUseChip({ source, chats, activeChat, onOpen }: { source: Source;
 }
 
 /** Approvals waiting in any chat, answerable from any screen. Never approves anything by itself. */
-function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; activeChat: string | null; onOpen: (id: string) => void }) {
+function ApprovalBar({ source, chats, his, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; /** Jake's sessions; what he asks is in the conversation with him. */ his: string[] | undefined; /** `jake` on his screen. */ activeChat: string | null; onOpen: (id: string) => void }) {
   const [pending, setPending] = useState<Approval[]>([]);
   const [failed, setFailed] = useState('');
   const [pollError, setPollError] = useState('');
@@ -269,7 +269,8 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
     return () => { live = false; window.clearInterval(timer); };
   }, [source, heard]);
   // The chat you are looking at already shows its own approvals.
-  const visible = pending.filter((a) => a.chatId !== activeChat && !chats?.some((chat) => chat.id === activeChat && chat.hostedId === a.chatId));
+  const jakes = (a: Approval) => Boolean(a.jake || his?.includes(a.chatId));
+  const visible = pending.filter((a) => !(activeChat === 'jake' && jakes(a)) && a.chatId !== activeChat && !chats?.some((chat) => chat.id === activeChat && chat.hostedId === a.chatId));
   const shown = visible.slice(0, 3);
   const hidden = visible.slice(3);
   if (!shown.length && !pollError) return null;
@@ -285,13 +286,13 @@ function ApprovalBar({ source, chats, activeChat, onOpen }: { source: Source; ch
         return (
           <div key={a.id} className="approval-row" role="group" aria-label={a.bot ? 'Approval for a bot request' : `Approval for ${chat?.title || 'a chat'}`}>
             <div className="grow">
-              <b>{a.bot ? 'A bot request needs you' : `${chat?.title || 'A chat'} needs you`}</b>
+              <b>{jakes(a) ? 'Jake needs you' : a.bot ? 'A bot request needs you' : `${chat?.title || 'A chat'} needs you`}</b>
               <div className="set-desc ellipsis" title={a.summary}>{a.summary}</div>
             </div>
-            <button type="button" className="btn" onClick={() => (a.bot ? hashGo('automations') : onOpen(a.chatId))}>Open</button>
+            <button type="button" className="btn" onClick={() => (a.bot ? hashGo('automations') : onOpen(jakes(a) ? 'jake' : a.chatId))}>Open</button>
             {/* A question is answered on its card in the chat, and a write is read in full there:
                 never a blind allow from this bar. */}
-            {!a.questions?.length && !a.detail && <>
+            {!a.questions?.length && !a.detail && !jakes(a) && <>
               <button type="button" className="btn" disabled={deciding.busy(a.id)} onClick={() => decide(a, false)}>{a.bot ? 'Decline' : 'Deny'}</button>
               <button type="button" className="btn primary" disabled={deciding.busy(a.id)} onClick={() => decide(a, true)}>{deciding.busy(a.id) ? 'Sending...' : a.bot ? 'Approve' : 'Allow once'}</button>
             </>}
@@ -516,6 +517,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   // Which source the Tasks page opens on when something asks for one (Settings > Jira).
   const [tasksProvider, setTasksProvider] = useState<'github' | 'linear' | 'jira' | ''>('');
   const [settingsInitial, setSettingsInitial] = useState<SettingsSection | undefined>(undefined);
+  // Jake's name and search are in the bar, as a chat's title is.
+  const [jakeBar, setJakeBar] = useState<HTMLElement | null>(null);
   const openSettings = useCallback((section?: SettingsSection) => {
     setSettingsInitial(section);
     setSettingsOpen(true);
@@ -848,13 +851,14 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     <div className="app">
       {/* On a phone with a chat open the bar keeps the sidebar, the title, the overview and one
           overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
-      <header className="titlebar" data-chat={Boolean(current && route.view === 'chat')} data-settings={settingsOpen ? 'true' : undefined}>
+      <header className="titlebar" data-jake={route.view === 'jake' && !settingsOpen ? 'true' : undefined} data-chat={Boolean(current && route.view === 'chat')} data-settings={settingsOpen ? 'true' : undefined}>
         <Mark />
         {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarLabel} title={isPhone ? sidebarLabel : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /><span className="sr-only">{sidebarLabel}</span></button>}
         <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && !settingsOpen && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
+        {route.view === 'jake' && !settingsOpen && <div className="titlebar-jake" ref={setJakeBar} />}
         {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} phoneItems={(close) => <>
           <button type="button" className="menu-item" onClick={() => { close(); setSearchMode('search'); }}><Icon name="search" size={16} /><span className="grow">Search</span></button>
           {source.connection && (switchRows.length && source.connection.selectHost ? <div role="group" aria-label="Computer">
@@ -1044,7 +1048,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           <button type="button" className="btn primary" onClick={refreshDesktopAccount}>Retry</button>
         </section>
       )}
-      {link === 'ready' && <ApprovalBar source={source} chats={chats} activeChat={route.chatId} onOpen={(id) => go('chat', id)} />}
+      {link === 'ready' && <ApprovalBar source={source} chats={chats} his={jake.state?.chats} activeChat={route.view === 'jake' ? 'jake' : route.chatId} onOpen={(id) => (id === 'jake' ? go('jake') : go('chat', id))} />}
       {(() => {
         const banner = link !== 'ready' ? linkBannerText(link, hostSnap.name, hostSnap.step, source.connection?.reason) : '';
         if (!banner) return null;
@@ -1124,7 +1128,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         )}
         {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} onOpenLimitsSettings={source.kind === 'local' ? () => openSettings('Agents') : undefined} />}
         {route.view === 'automations' && <Automations source={source} />}
-        {route.view === 'jake' && <Jake source={source} onOpenChat={(id) => go('chat', id)} onOpenSettings={() => openSettings()} />}
+        {route.view === 'jake' && <Jake source={source} bar={jakeBar} onOpenChat={(id) => go('chat', id)} onOpenSettings={() => openSettings('Jake')} />}
         {route.view === 'running' && <Running source={source} onOpenChat={(id) => go('chat', id)} />}
         {route.view === 'browser' && (
           <main className="browser-standalone-wrap">

@@ -1,5 +1,6 @@
 // Jake's screen: one conversation with everything he found, finished or needs in it. The database
 // holds a day with him, so nothing here starts an agent or sends anything.
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import AxeBuilder from '@axe-core/playwright';
@@ -155,16 +156,72 @@ test.describe('after a day with him', () => {
     // An answer to it, with a picture. No agent is installed, which is said under the message.
     await old.hover();
     await old.getByRole('button', { name: 'Reply' }).click();
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAICAIAAABPmPnhAAAAFElEQVR4nGOYseM+HsQwKj1jIIIFABbPKHBKZEM5AAAAAElFTkSuQmCC', 'base64');
-    await page.locator('.jake-write input[type=file]').setInputFiles({ name: 'stamps.png', mimeType: 'image/png', buffer: png });
-    await page.getByRole('textbox', { name: 'Message Jake' }).fill('add these stamps');
+    const picture = readFileSync(path.join(__dirname, '../public/screens/insights-light.webp'));
+    await page.locator('.jake-write input[type=file]').setInputFiles({ name: 'chart.webp', mimeType: 'image/webp', buffer: picture });
+    await page.getByRole('textbox', { name: 'Message Jake' }).fill('why is this week so high?');
     if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/replying.png` });
     await page.keyboard.press('Enter');
-    const mine = page.locator('.jake-row[data-mine]').filter({ hasText: 'add these stamps' });
+    const mine = page.locator('.jake-row[data-mine]').filter({ hasText: 'why is this week so high?' });
     await expect(mine.locator('.jake-quote')).toContainText('Milk, stamps');
-    await expect(mine.getByRole('img', { name: 'stamps.png' })).toBeVisible();
+    await expect(mine.getByRole('img', { name: 'chart.webp' })).toBeVisible();
     await expect(mine.getByRole('alert')).toContainText('no agent');
     if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/replied.png` });
+  });
+
+  test('his settings: nothing is trusted before the person confirms it', async ({ page }) => {
+    await open(page);
+    await page.locator('.jake-who').click();
+    await page.getByRole('button', { name: /Jake.s settings/ }).click();
+    const settings = page.getByRole('dialog', { name: 'Jake' });
+    const merge = settings.getByRole('switch', { name: 'Merge', exact: true });
+    await merge.click();
+    const sure = page.getByRole('alertdialog', { name: 'Merge: without asking?' });
+    await expect(sure).toContainText('before you have seen it');
+    await sure.getByRole('button', { name: 'Cancel' }).click();
+    await expect(merge).toHaveAttribute('aria-checked', 'false');
+    await merge.click();
+    await sure.getByRole('button', { name: 'Trust Jake' }).click();
+    await expect(merge).toHaveAttribute('aria-checked', 'true');
+    // A team goes to a project, and what is his to start.
+    await settings.getByRole('textbox', { name: 'Team, such as NOY' }).fill('SHOP');
+    await settings.getByRole('button', { name: 'Add' }).last().click();
+    await expect(settings.getByText('Every tickets')).toHaveCount(0);
+    await expect(settings.getByText('All tickets')).toBeVisible();
+    await settings.getByText('Advanced', { exact: true }).last().click();
+    const cap = settings.getByRole('spinbutton', { name: 'Stop the day at' });
+    await expect(cap).toHaveValue('');
+    await cap.fill('500000');
+    await cap.press('Enter');
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/settings.png` });
+    // It is all still there after a reload.
+    await page.reload();
+    await page.locator('.jake-who').click();
+    await page.getByRole('button', { name: /Jake.s settings/ }).click();
+    await expect(merge).toHaveAttribute('aria-checked', 'true');
+    await expect(settings.getByText('All tickets')).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/settings-390.png` });
+    const found = await new AxeBuilder({ page }).include('.settings').analyze();
+    expect(found.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`)).toEqual([]);
+  });
+
+  test('what he wants to post is asked in the conversation, not in a session of his', async ({ page }) => {
+    await open(page);
+    const asks = { items: [{ id: 'a1', session_id: SESSION, agent: 'codex', tool: 'slack', summary: 'Post in #shop on Slack', detail: 'The cart fix is ready.' }] };
+    let answered = '';
+    await page.route('**/api/v1/approvals', (route) => route.fulfill({ json: answered ? { items: [] } : asks }));
+    await page.route('**/api/v1/approvals/a1/decision', (route) => { answered = String((route.request().postDataJSON() as { decision: string }).decision); return route.fulfill({ json: { ok: true } }); });
+    const card = page.getByRole('group', { name: 'Jake asks' });
+    await expect(card).toContainText('The cart fix is ready.');
+    await expect(page.locator('.approval-bar')).toHaveCount(0);
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/asks.png` });
+    // Elsewhere the bar leads here.
+    await page.getByRole('button', { name: 'Insights', exact: true }).click();
+    await expect(page.locator('.approval-bar')).toContainText('Jake needs you');
+    await page.locator('.approval-bar').getByRole('button', { name: 'Open' }).click();
+    await card.getByRole('button', { name: 'Yes' }).click();
+    await expect(card).toHaveCount(0);
+    expect(answered).toBe('allow');
   });
 
   for (const theme of ['dark', 'light']) {
@@ -177,11 +234,14 @@ test.describe('after a day with him', () => {
           if ((await name.getAttribute('aria-expanded')) !== String(about)) await (about ? name : page.locator('.jake-about').getByRole('button', { name: 'Close' })).click();
           expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${width} px`).toBeLessThanOrEqual(0);
           await setTheme(page, theme);
+          // Nothing in the one header covers another thing.
+          const boxes = await page.locator('.titlebar button:visible').evaluateAll((all) => all.map((el) => { const { left, right } = el.getBoundingClientRect(); return [left, right]; }).sort((a, b) => a[0] - b[0]));
+          for (let i = 1; i < boxes.length; i += 1) expect(boxes[i][0], `header at ${width} px`).toBeGreaterThanOrEqual(boxes[i - 1][1] - 1);
           // Whatever the width does to the lines, the newest message stays above the box.
           if (!about) await expect.poll(() => page.locator('.jake-thread').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight), `${width} px`).toBeLessThan(2);
           if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/${theme}-${width}${about ? '-about' : ''}.png` });
           if (width === 390 || width === 1440) {
-            const found = await new AxeBuilder({ page }).include('.jake').analyze();
+            const found = await new AxeBuilder({ page }).include('.jake').include('.titlebar-jake').analyze();
             expect(found.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`)).toEqual([]);
           }
         }

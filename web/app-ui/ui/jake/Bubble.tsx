@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { JAKE_CHAT, type JakeMessage, type JakeQuote, type JakeRow } from '../../data/jake';
 import type { Chat, Source } from '../../data/source';
-import { Attachments, openWorkspaceFile, splitAttachments, type Preview } from '../../screens/ChatTools';
+import { Attachments, IMAGE, openWorkspaceFile, splitAttachments, type Preview } from '../../screens/ChatTools';
 import { AttachmentThumb } from '../../shell/Composer';
 import { copyText } from '../Copy';
 import { Icon } from '../Icon';
@@ -45,6 +45,7 @@ export function Bubble({ source, row, isNew, onReply, onReact, onStar, onJump, o
   const [pull, setPull] = useState(0);
   const touch = useRef<{ x: number; y: number; timer: number; swiping: boolean } | null>(null);
   const bubble = useRef<HTMLDivElement>(null);
+  const media = files.length > 0 && files.every((f) => IMAGE.test(f));
   const sending = it.mine && it.files !== undefined && !it.error;
   const mine = it.reactions.find((r) => r.mine)?.emoji ?? null;
 
@@ -77,7 +78,7 @@ export function Bubble({ source, row, isNew, onReply, onReact, onStar, onJump, o
       {day && <div className="jake-day"><span>{day}</span></div>}
       <div className="jake-line">
         <span className="jake-pull" style={{ opacity: pull / SWIPE }} aria-hidden="true"><Icon name="reply" size={16} /></span>
-        <div ref={bubble} className="jake-bubble" data-pulled={pull > 0 || undefined} style={pull ? { transform: `translateX(${pull}px)` } : undefined} title={new Date(it.at).toLocaleString()}
+        <div ref={bubble} className="jake-bubble" data-media={media || undefined} data-many={files.length > 1 || undefined} data-bare={!body || undefined} data-pulled={pull > 0 || undefined} style={pull ? { transform: `translateX(${pull}px)` } : undefined} title={new Date(it.at).toLocaleString()}
           onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={stop} onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest('a, button')) onReply(it); }}
           onContextMenu={(e) => { if (matchMedia('(pointer: coarse)').matches) e.preventDefault(); }}>
           <span className="sr-only">{it.mine ? 'You: ' : 'Jake: '}</span>
@@ -85,8 +86,10 @@ export function Bubble({ source, row, isNew, onReply, onReact, onStar, onJump, o
           {it.reply_to && <Quoted quote={it.reply_to} onOpen={() => onJump(it.reply_to!.id)} />}
           {files.length > 0 && <Attachments source={source} chat={HERE} files={files} onOpen={onView} />}
           {it.files && it.files.length > 0 && files.length === 0 && <ul className="attachments">{it.files.map((f) => <li key={f.name} className="attachment"><AttachmentThumb file={f} /><span className="ellipsis">{f.name}</span></li>)}</ul>}
+          <div className="jake-text">
           {body && (it.mine ? <span className="jake-words">{body}</span> : <ReplyMarkdown text={body} />)}
           {(last || sending || it.starred) && <time dateTime={it.at}>{it.starred && <span className="jake-star"><Icon name="star" size={11} /><span className="sr-only">Important </span></span>}{sending ? 'Sending' : new Date(it.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</time>}
+          </div>
         </div>
         {!sending && !it.error && (
           <div className="jake-acts">
