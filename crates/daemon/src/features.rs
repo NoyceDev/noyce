@@ -38,7 +38,16 @@ pub(crate) async fn post_handler(
     Json(toggles): Json<FeatureToggles>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let db = Arc::clone(&state.db);
+    save(&state.db, toggles)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(toggles))
+}
+
+/// Saves the toggles and undoes what a setting that is off now had put on this computer. The one
+/// way to save them, so the desktop and a phone do the same.
+async fn save(db: &Arc<Mutex<Database>>, toggles: FeatureToggles) -> Result<(), String> {
+    let db = Arc::clone(db);
     tokio::task::spawn_blocking(move || {
         db.blocking_lock().set_feature_toggles(&toggles)?;
         // Turning agent tools off also takes Noyce's entry out of Antigravity's own MCP config
@@ -49,9 +58,8 @@ pub(crate) async fn post_handler(
         Ok::<_, noyce_store::Error>(())
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(toggles))
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
 }
 
 /// Handles E2EE Remote `features.get` and `features.set` requests.
@@ -70,7 +78,7 @@ pub(crate) async fn handle_remote(db: &Arc<Mutex<Database>>, request: &Value) ->
             let Ok(toggles) = serde_json::from_value::<FeatureToggles>(raw.clone()) else {
                 return json!({ "type": "error", "message": "Invalid features payload" });
             };
-            match db.lock().await.set_feature_toggles(&toggles) {
+            match save(db, toggles).await {
                 Ok(()) => json!({ "type": "features", "features": toggles }),
                 Err(err) => {
                     json!({ "type": "error", "message": format!("Failed to save feature toggles: {err}") })
