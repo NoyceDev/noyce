@@ -3,7 +3,6 @@
 
 use std::fmt::Write as _;
 
-use chrono::Utc;
 use noyce_core::ledger::{Mark, MarkKind, Origin, RequestState, bounded_redacted};
 use noyce_store::Database;
 use serde_json::{Value, json};
@@ -180,11 +179,10 @@ pub(crate) fn context(
             put(
                 &guard,
                 &id,
-                MarkKind::RequestStatus,
-                &request.id,
-                &request.text,
-                Some(RequestState::Done),
-                Vec::new(),
+                Mark {
+                    status: Some(RequestState::Done.as_str().to_owned()),
+                    ..mark(MarkKind::RequestStatus, &request.id, &request.text)
+                },
             )
             .map_err(store)?;
             return Ok(format!("Marked as done: {}", request.text));
@@ -207,28 +205,21 @@ fn line(message: &noyce_core::ledger::Message, max: usize) -> String {
     format!("[{}] {who}: {text}", message.number)
 }
 
-fn put(
-    db: &Database,
-    id: &str,
-    kind: MarkKind,
-    key: &str,
-    text: &str,
-    status: Option<RequestState>,
-    files: Vec<String>,
-) -> Result<(), noyce_store::Error> {
-    let conversation = db.ledger_conversation_for_session(id)?;
-    db.ledger_put_mark(
-        &conversation,
-        &Mark {
-            kind,
-            key: key.to_owned(),
-            text: text.to_owned(),
-            status: status.map(|state| state.as_str().to_owned()),
-            origin: Origin::AgentDeclared,
-            files,
-            at: Utc::now(),
-        },
-    )
+/// Something the agent puts on record now.
+fn mark(kind: MarkKind, key: &str, text: &str) -> Mark {
+    Mark {
+        kind,
+        key: key.to_owned(),
+        text: text.to_owned(),
+        status: None,
+        origin: Origin::AgentDeclared,
+        files: Vec::new(),
+        at: chrono::Utc::now(),
+    }
+}
+
+fn put(db: &Database, id: &str, mark: Mark) -> Result<(), noyce_store::Error> {
+    db.ledger_put_mark(&db.ledger_conversation_for_session(id)?, &mark)
 }
 
 /// Answers `noyce_record_decision`.
@@ -260,7 +251,11 @@ pub(crate) fn record_decision(
     }
     // The same decision told twice is one decision.
     let key = text.to_lowercase();
-    put(db, &id, MarkKind::Decision, &key, &text, None, files).map_err(store)?;
+    let decision = Mark {
+        files,
+        ..mark(MarkKind::Decision, &key, &text)
+    };
+    put(db, &id, decision).map_err(store)?;
     Ok(format!("Recorded: {text}"))
 }
 

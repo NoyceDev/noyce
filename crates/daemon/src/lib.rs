@@ -51,6 +51,7 @@ pub async fn shutdown_device_streams() {
 pub async fn shutdown_headless_browser() {
     browser_headless::shutdown().await;
 }
+mod chat_state;
 mod context_tool;
 mod dictation;
 mod discord;
@@ -1117,7 +1118,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     let database = Arc::clone(db);
     let conversation = id.to_owned();
     let message = text.to_owned();
-    let (record, prompt, needs_context, side_seeded, tools_enabled) =
+    let (record, prompt, delivered, side_seeded, tools_enabled) =
         tokio::task::spawn_blocking(move || -> Result<_, HandoffError> {
             let id = conversation.as_str();
             let text = message.as_str();
@@ -1138,11 +1139,14 @@ pub(crate) async fn deliver_conversation_prompt_locked(
                 .get_feature_toggles()
                 .map(|t| t.agent_tools_enabled)
                 .unwrap_or(true);
+            let mut delivered = None;
             let prompt = if needs_context {
                 let handoff = handoff_brief::Handoff::read(&guard, id, &hosted, &record.agent)?;
                 // Git may be slow: other work must not wait for it.
                 drop(guard);
-                let (brief, _) = handoff.write(noyce_core::ledger::BriefTarget::Switch);
+                let from = handoff.agent_before(&record.agent);
+                let (brief, view) = handoff.write(noyce_core::ledger::BriefTarget::Switch);
+                delivered = Some(handoff_brief::delivered(&brief, &view, from, &record.agent));
                 handoff_brief::in_front_of(&brief, text)
             } else if let Some(seed) = &side_seed {
                 side_chat::seeded(seed, text)
@@ -1152,7 +1156,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
             Ok((
                 record,
                 prompt,
-                needs_context,
+                delivered,
                 side_seed.is_some(),
                 tools_enabled,
             ))
@@ -1198,8 +1202,9 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         }
     }
     spawn_enter_follow_up(record.clone(), prompt.clone());
-    if needs_context {
+    if let Some(delivered) = delivered {
         let guard = db.lock().await;
+        let _ = guard.save_delivered_handoff(id, &delivered.to_string());
         guard.conversation_context_delivered(&record.session_id)?;
         let _ = guard.clear_pending_handoff(id);
     }

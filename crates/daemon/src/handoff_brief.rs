@@ -113,6 +113,18 @@ impl Handoff {
         })
     }
 
+    /// The agent that had the chat before `agent`, by its name.
+    pub(crate) fn agent_before(&self, agent: &str) -> Option<String> {
+        let now = noyce_core::canonical_agent(agent);
+        self.chat
+            .agents
+            .iter()
+            .rev()
+            .map(|used| used.agent.as_str())
+            .find(|used| noyce_core::canonical_agent(used) != now)
+            .map(crate::chat_export::agent_label)
+    }
+
     /// Uses this size instead of the person's.
     pub(crate) fn set_budget(&mut self, tokens: u32) {
         self.budget_tokens = Some(tokens);
@@ -170,6 +182,28 @@ impl Handoff {
         };
         (write(&chat, &options), view(&chat))
     }
+}
+
+/// What the console says about a handoff once it went out, and the brief itself.
+pub(crate) fn delivered(
+    brief: &Brief,
+    view: &LedgerView,
+    from: Option<String>,
+    to: &str,
+) -> serde_json::Value {
+    use noyce_core::ledger::{RequestState, TodoStatus};
+    let open =
+        |state: RequestState| matches!(state, RequestState::Open | RequestState::PossiblyDone);
+    serde_json::json!({
+        "from": from,
+        "to": crate::chat_export::agent_label(to),
+        "at": Utc::now(),
+        "tasks": view.tasks.iter().filter(|task| task.status != TodoStatus::Done).count(),
+        "requests": view.requests.iter().filter(|request| open(request.state)).count(),
+        "files": view.files.iter().filter(|file| file.changes > 0).count(),
+        "approx_tokens": brief.approx_tokens,
+        "brief": brief.text,
+    })
 }
 
 /// The person's message with the brief in front of it, in the block every reader of a

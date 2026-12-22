@@ -492,6 +492,24 @@ impl Database {
         Ok(())
     }
 
+    /// The last handoff of this chat as it was delivered, as JSON.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite query failure.
+    pub fn delivered_handoff(&self, id: &str) -> Result<Option<String>, Error> {
+        let root = self.conversation_id(id)?;
+        self.conn_query_pref(&format!("handoff_delivered:{root}"))
+    }
+
+    /// Saves the last handoff of this chat, in place of the one before.
+    ///
+    /// # Errors
+    /// Returns [`Error`] on SQLite write failure.
+    pub fn save_delivered_handoff(&self, id: &str, json: &str) -> Result<(), Error> {
+        let root = self.conversation_id(id)?;
+        self.conn_execute_pref(&format!("handoff_delivered:{root}"), json)
+    }
+
     /// Forgets what the person prepared, once it is delivered.
     ///
     /// # Errors

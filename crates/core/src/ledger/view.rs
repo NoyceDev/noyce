@@ -216,7 +216,7 @@ pub struct Request {
 /// A settled choice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Decision {
-    /// The mark's key, or a message's event id.
+    /// The mark's key, or an id of its own when a rule found it.
     pub id: String,
     /// Redacted text.
     pub text: String,
@@ -1016,7 +1016,16 @@ fn requests(messages: &[Message], marks: &[Mark], tasks: &[TodoItem]) -> Vec<Req
 
 fn decisions(messages: &[Message], marks: &[Mark]) -> Vec<Decision> {
     let mut out: Vec<Decision> = Vec::new();
+    let marked: HashSet<&str> = marks
+        .iter()
+        .filter(|mark| mark.kind == MarkKind::Decision)
+        .map(|mark| mark.key.as_str())
+        .collect();
     for message in messages {
+        // The person's mark stands for whatever a rule finds in the same message.
+        if marked.contains(message.event_id.as_str()) {
+            continue;
+        }
         for line in message.text.lines() {
             let line = line.trim().trim_start_matches(['-', '*', '#', ' ']);
             let lower = line.to_ascii_lowercase();
@@ -1025,9 +1034,12 @@ fn decisions(messages: &[Message], marks: &[Mark]) -> Vec<Decision> {
                 continue;
             }
             let text: String = line.chars().take(300).collect();
-            if !out.iter().any(|d| d.text.eq_ignore_ascii_case(&text)) {
+            let id = short_id(&message.event_id, &text);
+            if !marked.contains(id.as_str())
+                && !out.iter().any(|d| d.text.eq_ignore_ascii_case(&text))
+            {
                 out.push(Decision {
-                    id: message.event_id.clone(),
+                    id,
                     text,
                     origin: Origin::Heuristic,
                     files: Vec::new(),
@@ -1561,6 +1573,35 @@ pub(crate) mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_decision_found_by_a_rule_can_be_taken_off_or_marked_over() {
+        let text = "We decided to store cents.\nWe decided to drop Redis.";
+        let messages = [user(1, "go"), agent(2, text)];
+        let found = view(&messages, &[], &[]).decisions;
+        assert_eq!(found.len(), 2);
+        assert_ne!(found[0].id, found[1].id);
+        let off = Mark {
+            kind: MarkKind::Decision,
+            key: found[0].id.clone(),
+            text: String::new(),
+            status: Some("superseded".into()),
+            origin: Origin::UserPinned,
+            files: Vec::new(),
+            at: messages[1].created_at,
+        };
+        let left = view(&messages, &[], std::slice::from_ref(&off)).decisions;
+        assert_eq!(left, found[1..]);
+        let over = Mark {
+            key: messages[1].event_id.clone(),
+            text: "Cents, no Redis".into(),
+            status: None,
+            ..off
+        };
+        let marked = view(&messages, &[], &[over]).decisions;
+        assert_eq!(marked.len(), 1);
+        assert_eq!(marked[0].text, "Cents, no Redis");
     }
 
     #[test]

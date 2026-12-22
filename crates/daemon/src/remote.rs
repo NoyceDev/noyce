@@ -1437,6 +1437,9 @@ async fn dispatch_request(
         Some("agent_graph" | "agent_graph_session") => {
             crate::agent_graph::remote_command(db, &request).await
         }
+        Some("chat_state" | "chat_handoff" | "chat_state_mark") => {
+            crate::chat_state::command(db, &request).await
+        }
         Some("agent_activity") => agent_activity(db, &request).await,
         Some("agent_exit") => agent_exit(db, &request).await,
         Some("switch_target") => {

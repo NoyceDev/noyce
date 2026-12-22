@@ -204,12 +204,13 @@ pub(crate) async fn prepare_handoff_summary(
     };
     let (brief, view) = written(handoff, noyce_core::ledger::BriefTarget::Switch).await?;
     let shortened = not_whole(&view, &brief.text).count();
-    let trimmed = shortened > 0;
+    // "Switch right away" in Settings: the brief needs no choice.
+    let ask = shortened > 0 && mode != noyce_core::handoff::HandoffSummaryMode::Noyce;
     let (agent_name, _writer, unavailable_reason) =
         outgoing_ai_availability(db, &outgoing_agent).await;
     Ok(json!({
-        "needs_question": trimmed,
-        "trimmed": trimmed,
+        "needs_question": ask,
+        "trimmed": shortened > 0,
         "mode": mode.as_str(),
         "outgoing_agent": outgoing_agent,
         "outgoing_agent_name": agent_name,

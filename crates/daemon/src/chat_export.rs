@@ -65,7 +65,7 @@ pub(crate) struct Collected {
     pub(crate) files: Option<Vec<String>>,
     /// Tool calls and marks; empty unless read by [`collect`].
     pub(crate) record: crate::handoff_brief::Record,
-    agents: Vec<AgentUse>,
+    pub(crate) agents: Vec<AgentUse>,
     pub(crate) speakers: HashMap<String, AgentUse>,
     state: Option<String>,
     pub(crate) events: Vec<ChatEvent>,
