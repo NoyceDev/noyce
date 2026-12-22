@@ -266,10 +266,11 @@ pub(crate) fn note_unattended(host: &str, agent: &str, env: &[(String, String)])
     else {
         return;
     };
-    let level = if access == "commands" {
-        Level::Full
-    } else {
-        Level::Edits
+    let level = match access.as_str() {
+        "commands" => Level::Full,
+        "edits" => Level::Edits,
+        // Read only: nothing it asks for is answered for the person.
+        _ => Level::Ask,
     };
     if let Err(error) = std::fs::write(launch_record(host), level.as_str()) {
         tracing::debug!(%error, "could not note the trust a host started with");
@@ -2022,6 +2023,7 @@ mod tests {
                 budget_usd: None,
                 continues: None,
                 channel_only: false,
+                ..crate::automation_runs::RunRequest::default()
             },
             None,
         )

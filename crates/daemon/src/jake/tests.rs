@@ -1,0 +1,583 @@
+use super::watch::{Polled, WatchError, Watcher, save};
+use super::{github, jira, linear, local};
+use crate::connections::{Endpoints, Provider, connect_for_test};
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::{Json, Router, routing::post};
+use noyce_core::jake::{
+    AutoStartRule, BriefKind, EventKind, EventSource, JakeEvent, JakeSettings, SourceMapping,
+    TaskStatus,
+};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
+use noyce_store::Database;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+use tokio::sync::Mutex;
+
+/// A service that answers every request with the same thing and counts them.
+#[derive(Default)]
+struct Fake {
+    answer: StdMutex<Value>,
+    refuse: StdMutex<Option<(u16, Option<u64>)>>,
+    asked: StdMutex<Vec<(HeaderMap, Value)>>,
+}
+
+impl Fake {
+    fn answers(&self, answer: Value) {
+        *self.answer.lock().unwrap() = answer;
+    }
+    fn count(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+async fn reply(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    fake.asked.lock().unwrap().push((headers, body));
+    if let Some((status, retry)) = *fake.refuse.lock().unwrap() {
+        let mut headers = HeaderMap::new();
+        if let Some(retry) = retry {
+            headers.insert("retry-after", retry.into());
+        }
+        return (StatusCode::from_u16(status).unwrap(), headers).into_response();
+    }
+    Json(fake.answer.lock().unwrap().clone()).into_response()
+}
+
+async fn serve() -> (Arc<Fake>, String) {
+    let fake = Arc::new(Fake::default());
+    let app = Router::new()
+        .route("/graphql", post(reply))
+        .route("/rest/api/3/search/jql", post(reply))
+        .with_state(fake.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (fake, url)
+}
+
+fn settings(sources: &[EventSource]) -> JakeSettings {
+    JakeSettings {
+        enabled: true,
+        sources: sources.to_vec(),
+        mappings: vec![
+            SourceMapping {
+                source: EventSource::Linear,
+                key: "NOY".into(),
+                project_id: "p".into(),
+            },
+            SourceMapping {
+                source: EventSource::Github,
+                key: "acme/shop".into(),
+                project_id: "p".into(),
+            },
+        ],
+        ..JakeSettings::default()
+    }
+}
+
+fn database(settings: &JakeSettings) -> Arc<Mutex<Database>> {
+    let db = Database::open_in_memory().unwrap();
+    db.jake_set_settings(settings).unwrap();
+    Arc::new(Mutex::new(db))
+}
+
+fn linear_issue(id: &str, updated: &str, labels: &[&str]) -> Value {
+    let labels: Vec<Value> = labels.iter().map(|name| json!({ "name": name })).collect();
+    json!({
+        "identifier": id, "title": "Fix export crash",
+        "description": "Key ghp_abcdefghijklmnopqrstuvwxyz0123456789 leaks",
+        "url": format!("https://linear.app/x/{id}"), "updatedAt": updated,
+        "team": { "key": "NOY" }, "labels": { "nodes": labels },
+    })
+}
+
+fn linear_answer(issues: &[Value]) -> Value {
+    json!({ "data": { "issues": { "nodes": issues, "pageInfo": { "hasNextPage": false } } } })
+}
+
+fn github_answer(issues: &[Value], reviews: &[Value], pulls: &[Value]) -> Value {
+    json!({ "data": {
+        "issues": { "issueCount": issues.len(), "nodes": issues },
+        "reviews": { "nodes": reviews },
+        "viewer": { "pullRequests": { "nodes": pulls } },
+    } })
+}
+
+fn github_item(number: u64) -> Value {
+    json!({
+        "number": number, "title": "Crash", "body": "Steps", "url": "https://github.com/acme/shop",
+        "updatedAt": "2026-12-22T03:00:00Z", "repository": { "nameWithOwner": "acme/shop" },
+        "labels": { "nodes": [{ "name": "bug" }] },
+    })
+}
+
+fn pull(state: &str) -> Value {
+    let mut pull = github_item(88);
+    pull["commits"] =
+        json!({ "nodes": [{ "commit": { "statusCheckRollup": { "state": state } } }] });
+    pull
+}
+
+fn tickets(polled: &Polled) -> (Vec<&str>, bool) {
+    let (tickets, all) = polled.tickets.as_ref().unwrap();
+    let ids = tickets.iter().map(|it| it.external_id.as_str()).collect();
+    (ids, *all)
+}
+
+async fn briefs(db: &Mutex<Database>) -> Vec<BriefKind> {
+    let mut items = db.lock().await.jake_brief_items(true).unwrap();
+    items.sort_by_key(|item| item.id);
+    items.into_iter().map(|item| item.kind).collect()
+}
+
+/// Watches Linear in a fake that the test controls.
+async fn watching_linear(settings: JakeSettings) -> (Arc<Fake>, Arc<Mutex<Database>>, Watcher) {
+    let (fake, url) = serve().await;
+    let db = database(&settings);
+    connect_for_test(
+        &*db.lock().await,
+        DEFAULT_PROFILE_ID,
+        Provider::Linear,
+        "lin-token",
+        "me",
+        None,
+    );
+    let endpoints = Endpoints {
+        linear_api: url,
+        ..Endpoints::live()
+    };
+    let watcher = Watcher::new(db.clone(), endpoints);
+    (fake, db, watcher)
+}
+
+#[tokio::test]
+async fn an_assigned_linear_issue_is_offered_once() {
+    let _one = crate::bot_inbound::tests::SERIAL.lock().await;
+    let (fake, db, mut watcher) = watching_linear(settings(&[EventSource::Linear])).await;
+    fake.answers(linear_answer(&[linear_issue(
+        "NOY-42",
+        "2026-12-22T03:00:00Z",
+        &[],
+    )]));
+    watcher.tick().await.unwrap();
+    let (headers, _) = fake.asked.lock().unwrap()[0].clone();
+    assert_eq!(headers["authorization"], "Bearer lin-token");
+    {
+        let db = db.lock().await;
+        let task = db
+            .jake_task_for_source(EventSource::Linear, "NOY-42")
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.status, TaskStatus::Proposed);
+        assert_eq!(task.branch.as_deref(), Some("jake/noy-42"));
+        assert!(!task.body.contains("ghp_"), "{}", task.body);
+    }
+    // A new start of Noyce asks again and finds nothing new.
+    let endpoints = Endpoints {
+        linear_api: format!("http://{}", headers["host"].to_str().unwrap()),
+        ..Endpoints::live()
+    };
+    Watcher::new(db.clone(), endpoints).tick().await.unwrap();
+    assert_eq!(fake.count(), 2);
+    assert_eq!(briefs(&db).await, [BriefKind::TaskProposed]);
+}
+
+#[tokio::test]
+async fn watching_makes_no_model_calls() {
+    let _one = crate::bot_inbound::tests::SERIAL.lock().await;
+    let (fake, db, mut watcher) = watching_linear(settings(&[EventSource::Linear])).await;
+    fake.answers(linear_answer(&[linear_issue(
+        "NOY-42",
+        "2026-12-22T03:00:00Z",
+        &[],
+    )]));
+    watcher.tick().await.unwrap();
+    super::engine::Engine::new(db.clone()).tick().await.unwrap();
+    assert_eq!(briefs(&db).await, [BriefKind::TaskProposed]);
+    let runs = crate::automation_runs::load(&*db.lock().await).unwrap();
+    assert!(runs.is_empty(), "no agent starts for what is only offered");
+}
+
+#[tokio::test]
+async fn a_start_label_added_later_queues_the_task_and_a_closed_ticket_cancels_it() {
+    let rule = AutoStartRule {
+        label: Some("jake".into()),
+        ..AutoStartRule::default()
+    };
+    let settings = JakeSettings {
+        auto_start: vec![rule],
+        ..settings(&[EventSource::Linear])
+    };
+    let db = database(&settings);
+    let (fake, url) = serve().await;
+    let poll = async |issues: &[Value]| {
+        fake.answers(linear_answer(issues));
+        let polled = linear::ask(&url, "t").await.unwrap();
+        save(&db, EventSource::Linear, settings.clone(), move |seen| {
+            let (tickets, all) = polled.tickets.unwrap();
+            seen.tickets(EventSource::Linear, tickets, all, chrono::Utc::now())
+        })
+        .await
+        .unwrap();
+        let guard = db.lock().await;
+        let mut tasks = guard.jake_tasks(false).unwrap();
+        assert_eq!(tasks.len(), 1, "one ticket, one task");
+        tasks.remove(0)
+    };
+    let task = poll(&[linear_issue("NOY-1", "2026-12-22T03:00:00Z", &[])]).await;
+    assert_eq!(task.status, TaskStatus::Proposed);
+    let task = poll(&[linear_issue(
+        "NOY-1",
+        "2026-12-22T03:05:00Z",
+        &["Jake", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"],
+    )])
+    .await;
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert!(task.auto_started_at.is_some());
+    poll(&[]).await;
+    assert_eq!(poll(&[]).await.status, TaskStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn nothing_is_asked_while_he_is_off_paused_or_not_signed_in() {
+    let _one = crate::bot_inbound::tests::SERIAL.lock().await;
+    let on = settings(&[EventSource::Linear]);
+    for settings in [
+        JakeSettings {
+            enabled: false,
+            ..on.clone()
+        },
+        JakeSettings {
+            paused: true,
+            ..on.clone()
+        },
+        JakeSettings {
+            sources: vec![EventSource::Quota, EventSource::Local],
+            ..on
+        },
+    ] {
+        let (fake, _db, mut watcher) = watching_linear(settings).await;
+        watcher.tick().await.unwrap();
+        assert_eq!(fake.count(), 0);
+    }
+    // Not signed in to Jira: no request, and no error either.
+    let db = database(&settings(&[EventSource::Jira]));
+    assert!(matches!(
+        jira::poll(&db).await,
+        Err(WatchError::NotSignedIn)
+    ));
+}
+
+#[tokio::test]
+async fn a_source_is_asked_every_five_minutes_and_every_minute_after_news() {
+    let _one = crate::bot_inbound::tests::SERIAL.lock().await;
+    let (fake, _db, mut watcher) = watching_linear(settings(&[EventSource::Linear])).await;
+    fake.answers(linear_answer(&[]));
+    let mut after = async |fake: &Fake, seconds: u64| {
+        watcher.pass(Duration::from_secs(seconds));
+        watcher.tick().await.unwrap();
+        fake.count()
+    };
+    assert_eq!(after(&fake, 0).await, 1);
+    assert_eq!(after(&fake, 59).await, 1);
+    assert_eq!(after(&fake, 200).await, 1);
+    fake.answers(linear_answer(&[linear_issue(
+        "NOY-1",
+        "2026-12-22T03:00:00Z",
+        &[],
+    )]));
+    assert_eq!(after(&fake, 45).await, 2, "304 seconds since the first");
+    assert_eq!(after(&fake, 50).await, 2);
+    assert_eq!(after(&fake, 15).await, 3, "65 seconds after news");
+}
+
+#[tokio::test]
+async fn a_source_that_refuses_is_left_alone_as_long_as_it_says() {
+    let _one = crate::bot_inbound::tests::SERIAL.lock().await;
+    let (fake, db, mut watcher) = watching_linear(settings(&[EventSource::Linear])).await;
+    *fake.refuse.lock().unwrap() = Some((429, Some(1200)));
+    watcher.tick().await.unwrap();
+    let until = db.lock().await.jake_cursor(EventSource::Linear).unwrap();
+    let wait = until.unwrap().backoff_until.unwrap() - chrono::Utc::now();
+    assert!((1190..=1200).contains(&wait.num_seconds()), "{wait}");
+    watcher.pass(Duration::from_secs(600));
+    watcher.tick().await.unwrap();
+    assert_eq!(fake.count(), 1);
+}
+
+#[tokio::test]
+async fn github_answers_issues_reviews_and_checks_in_one_request() {
+    let (fake, url) = serve().await;
+    let all = settings(&[EventSource::Github, EventSource::Ci]);
+    fake.answers(github_answer(
+        &[github_item(12)],
+        &[github_item(30)],
+        &[pull("FAILURE")],
+    ));
+    let polled = github::ask(&url, "t", &all).await.unwrap();
+    assert_eq!(fake.count(), 1);
+    assert_eq!(tickets(&polled), (vec!["acme/shop#12"], true));
+    assert_eq!(polled.tickets.as_ref().unwrap().0[0].labels, ["bug"]);
+    let states: Vec<_> = polled
+        .states
+        .iter()
+        .map(|it| (it.key.as_str(), it.state, it.event.kind))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (
+                "review:acme/shop#30",
+                Some("asked"),
+                EventKind::ReviewRequested
+            ),
+            (
+                "checks:acme/shop#88",
+                Some("failed"),
+                EventKind::ChecksFailed
+            ),
+        ]
+    );
+    fake.answers(github_answer(&[], &[], &[pull("PENDING")]));
+    let polled = github::ask(&url, "t", &all).await.unwrap();
+    assert_eq!(polled.states[0].state, None, "still running");
+
+    // Only checks are wanted, so only they are asked for.
+    let polled = github::ask(&url, "t", &settings(&[EventSource::Ci]))
+        .await
+        .unwrap();
+    assert!(polled.tickets.is_none());
+    let query = fake.asked.lock().unwrap().last().unwrap().1["query"].to_string();
+    assert_eq!(query.matches("@include(if: false)").count(), 2, "{query}");
+    // More issues than one answer holds, or an organization that did not answer.
+    let mut answer = github_answer(&[github_item(12)], &[], &[]);
+    answer["data"]["issues"]["issueCount"] = json!(80);
+    fake.answers(answer);
+    assert!(!tickets(&github::ask(&url, "t", &all).await.unwrap()).1);
+    let mut answer = github_answer(&[github_item(12)], &[], &[]);
+    answer["errors"] = json!([{ "message": "Resource protected by organization SAML" }]);
+    fake.answers(answer);
+    assert!(!tickets(&github::ask(&url, "t", &all).await.unwrap()).1);
+    // A refusal without data is a failure, never an empty list.
+    fake.answers(json!({ "errors": [{ "type": "RATE_LIMITED" }] }));
+    assert!(github::ask(&url, "t", &all).await.is_err());
+}
+
+#[tokio::test]
+async fn ci_failure_on_default_branch_creates_task() {
+    let (fake, url) = serve().await;
+    let settings = settings(&[EventSource::Ci]);
+    let db = database(&settings);
+    let repos = ["acme/shop".to_owned(), "someone/library".to_owned()];
+    let answer = |state: &str| {
+        let repo = |permission: &str| {
+            json!({ "isArchived": false, "viewerPermission": permission,
+                "url": "https://github.com/acme/shop", "defaultBranchRef": { "name": "main",
+                "target": { "messageHeadline": "Add export", "statusCheckRollup": { "state": state,
+                "contexts": { "nodes": [
+                    { "name": "test", "conclusion": "FAILURE" },
+                    { "name": "lint", "conclusion": "SUCCESS" },
+                    { "context": "deploy", "state": "ERROR" },
+                ] } } } } })
+        };
+        json!({ "data": { "r0": repo("WRITE"), "r1": repo("READ") } })
+    };
+    let poll = async |state: &str| {
+        fake.answers(answer(state));
+        let now = super::github::branches(&url, "t", &repos).await.unwrap();
+        save(&db, EventSource::Github, settings.clone(), move |seen| {
+            seen.states(now, true)
+        })
+        .await
+        .unwrap();
+        let mut tasks = db.lock().await.jake_tasks(false).unwrap();
+        assert!(tasks.len() <= 1, "only the one they can push to");
+        tasks.pop()
+    };
+    assert!(poll("PENDING").await.is_none());
+    let task = poll("FAILURE").await.unwrap();
+    assert_eq!(task.status, TaskStatus::Proposed);
+    assert_eq!(task.title, "Checks fail on main");
+    assert!(
+        task.body.contains("Failed: test, deploy\n"),
+        "{}",
+        task.body
+    );
+    let task = poll("PENDING").await.unwrap();
+    assert_eq!(
+        task.status,
+        TaskStatus::Proposed,
+        "a new run decides nothing yet"
+    );
+    assert_eq!(poll("SUCCESS").await.unwrap().status, TaskStatus::Cancelled);
+    assert_eq!(poll("FAILURE").await.unwrap().status, TaskStatus::Proposed);
+    let query = fake.asked.lock().unwrap()[0].1["query"].to_string();
+    assert!(query.contains("someone"), "{query}");
+    // GitHub calls a commit failed when a job was only cancelled. There is nothing to fix.
+    assert_eq!(poll("SUCCESS").await.unwrap().status, TaskStatus::Cancelled);
+    let mut cancelled = answer("FAILURE");
+    let target = &mut cancelled["data"]["r0"]["defaultBranchRef"]["target"];
+    target["statusCheckRollup"]["contexts"]["nodes"] =
+        json!([{ "name": "macos", "conclusion": "CANCELLED" }]);
+    fake.answers(cancelled);
+    let now = super::github::branches(&url, "t", &repos).await.unwrap();
+    assert_eq!(now[0].state, None);
+}
+
+#[tokio::test]
+async fn checks_that_fail_again_on_the_same_commit_are_told_again() {
+    let (fake, url) = serve().await;
+    let settings = settings(&[EventSource::Ci]);
+    let db = database(&settings);
+    for (state, told) in [
+        ("FAILURE", 1),
+        ("FAILURE", 1),
+        ("SUCCESS", 1),
+        ("FAILURE", 2),
+    ] {
+        fake.answers(github_answer(&[], &[], &[pull(state)]));
+        let polled = github::ask(&url, "t", &settings).await.unwrap();
+        save(&db, EventSource::Github, settings.clone(), move |seen| {
+            seen.states(polled.states, true)
+        })
+        .await
+        .unwrap();
+        assert_eq!(briefs(&db).await.len(), told, "{state}");
+    }
+}
+
+#[tokio::test]
+async fn jira_issues_keep_their_labels_text_and_time() {
+    let (fake, url) = serve().await;
+    fake.answers(json!({ "issues": [{ "key": "ENG-7", "fields": {
+        "summary": "Export fails", "status": { "name": "To Do" }, "project": { "key": "ENG" },
+        "updated": "2026-12-22T05:00:00.000+0200", "labels": ["jake"],
+        "description": { "type": "doc", "content": [
+            { "type": "paragraph", "content": [{ "type": "text", "text": "On Windows." }] }
+        ] },
+    } }] }));
+    let client = crate::jira::JiraClient::new(&url, "me@example.com", "token").unwrap();
+    let polled = jira::ask(&client).await.unwrap();
+    assert_eq!(tickets(&polled), (vec!["ENG-7"], true));
+    let ticket = &polled.tickets.unwrap().0[0];
+    assert_eq!(ticket.project_key.as_deref(), Some("ENG"));
+    assert_eq!(ticket.labels, ["jake"]);
+    assert_eq!(ticket.payload_redacted.trim(), "On Windows.");
+    assert_eq!(ticket.updated_at.to_rfc3339(), "2026-12-22T03:00:00+00:00");
+    let jql = fake.asked.lock().unwrap()[0].1["jql"].to_string();
+    assert!(jql.contains("currentUser()"), "{jql}");
+}
+
+#[tokio::test]
+async fn a_limit_that_was_nearly_used_tells_when_it_has_room() {
+    let settings = settings(&[EventSource::Quota]);
+    let db = database(&settings);
+    let read = async |used: f64, minute: i64| {
+        let reading = noyce_core::QuotaSnapshot {
+            provider: "codex".into(),
+            limit_id: "codex".into(),
+            window: noyce_core::QuotaWindow::FiveHour,
+            used_pct: used,
+            resets_at: None,
+            plan: None,
+            basis: noyce_core::TrustLevel::Exact,
+            observed_at: chrono::Utc::now() + chrono::Duration::minutes(minute),
+            origin: String::new(),
+        };
+        let file = noyce_store::SourceCheckpoint {
+            file_path: "test".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: String::new(),
+            last_ingested_at: chrono::Utc::now(),
+        };
+        db.lock()
+            .await
+            .commit_batch(&[], &[], &[], &[], &[reading], &file)
+            .unwrap();
+        local::quotas(&db, &settings).await.unwrap();
+        briefs(&db).await.len()
+    };
+    assert_eq!(read(40.0, 0).await, 0);
+    assert_eq!(read(10.0, 1).await, 0, "a reset nobody was waiting for");
+    assert_eq!(read(97.0, 2).await, 0);
+    assert_eq!(read(98.0, 3).await, 0);
+    assert_eq!(read(2.0, 4).await, 1);
+    let item = db.lock().await.jake_brief_items(false).unwrap().remove(0);
+    assert_eq!(item.event.title, "Codex has room again");
+}
+
+#[tokio::test]
+#[allow(clippy::panic)]
+async fn news_that_was_not_saved_comes_again() {
+    let settings = settings(&[EventSource::Linear]);
+    let db = database(&settings);
+    let ticket = |id: &str| -> JakeEvent {
+        let mut event = super::watch::event(
+            EventSource::Linear,
+            EventKind::Assigned,
+            id,
+            "Title",
+            chrono::DateTime::UNIX_EPOCH,
+        );
+        event.project_key = Some("NOY".into());
+        event
+    };
+    // Noyce stops while the second ticket is handled.
+    let stopped = save(&db, EventSource::Linear, settings.clone(), move |seen| {
+        seen.tickets(
+            EventSource::Linear,
+            vec![ticket("NOY-1")],
+            true,
+            chrono::Utc::now(),
+        );
+        panic!("stopped")
+    })
+    .await;
+    assert!(stopped.is_err());
+    save(&db, EventSource::Linear, settings, move |seen| {
+        let now = vec![ticket("NOY-1"), ticket("NOY-2")];
+        seen.tickets(EventSource::Linear, now, true, chrono::Utc::now())
+    })
+    .await
+    .unwrap();
+    assert_eq!(db.lock().await.jake_tasks(true).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_run_is_told_unless_it_is_his_own_or_old() {
+    let db = database(&settings(&[EventSource::Local]));
+    let hours = |ago| (chrono::Utc::now() - chrono::Duration::hours(ago)).to_rfc3339();
+    let run = |id: &str, source: &str, status: &str, ago| {
+        json!({
+            "id": id, "source": source, "source_id": "s", "event_key": id, "name": id,
+            "repo": "/r", "agent": "codex", "prompt": "p", "budget_usd": null, "session_id": id,
+            "approval_id": null, "status": status, "created_at": hours(ago),
+            "updated_at": hours(ago), "error": null, "saw_busy": false, "finished_at": hours(ago),
+        })
+    };
+    let runs = json!([
+        run("nightly", "job", "failed", 1),
+        run("done", "job", "completed", 1),
+        run("his", "jake", "failed", 1),
+        run("last-week", "job", "failed", 170),
+    ]);
+    db.lock()
+        .await
+        .conn_execute_pref("automation_runs", &runs.to_string())
+        .unwrap();
+    let polled = local::poll(&db).await.unwrap();
+    let failed: Vec<_> = polled
+        .states
+        .iter()
+        .filter(|it| it.event.kind == EventKind::RunFailed)
+        .map(|it| it.event.title.as_str())
+        .collect();
+    assert_eq!(failed, ["nightly"]);
+}

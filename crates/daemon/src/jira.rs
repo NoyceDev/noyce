@@ -104,6 +104,9 @@ pub struct JiraIssue {
     /// Last update time as Jira reports it (ISO 8601), if present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<String>,
+    /// Labels on the issue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
 }
 
 /// Available workflow transition for a Jira issue.
@@ -705,7 +708,7 @@ impl JiraClient {
         Some((client, cfg))
     }
 
-    fn from_saved_for_profile(
+    pub(crate) fn from_saved_for_profile(
         db: &Database,
         profile_id: &str,
         profile_name: &str,
@@ -782,7 +785,7 @@ impl JiraClient {
     pub async fn get_issue(&self, issue_key: &str) -> Result<JiraIssue, JiraError> {
         let key = sanitize_issue_key(issue_key)?;
         let url = format!(
-            "{}/rest/api/3/issue/{key}?fields=summary,description,status,project,issuetype,assignee,priority,updated",
+            "{}/rest/api/3/issue/{key}?fields=summary,description,status,project,issuetype,assignee,priority,updated,labels",
             self.site_url
         );
         let resp = self
@@ -865,8 +868,8 @@ impl JiraClient {
         let url = format!("{}/rest/api/3/search/jql", self.site_url);
         let payload = json!({
             "jql": jql,
-            "maxResults": max_results.clamp(1, 50),
-            "fields": ["summary", "description", "status", "project", "issuetype", "assignee", "priority", "updated"]
+            "maxResults": max_results.clamp(1, 100),
+            "fields": ["summary", "description", "status", "project", "issuetype", "assignee", "priority", "updated", "labels"]
         });
         let resp = self
             .http
@@ -1181,6 +1184,12 @@ fn parse_issue(item: &Value, site_url: &str) -> Option<JiraIssue> {
         assignee,
         priority,
         updated,
+        labels: fields["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|label| label.as_str().map(str::to_owned))
+            .collect(),
     })
 }
 

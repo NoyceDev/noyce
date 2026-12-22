@@ -1,0 +1,42 @@
+//! Jake: watches what the person asked for, turns tickets into tasks and works on them with the
+//! person's own agents. The rules are in `noyce_core::jake`; this is what touches the outside.
+
+mod engine;
+mod github;
+mod intake;
+mod jira;
+mod linear;
+mod local;
+mod watch;
+
+#[cfg(test)]
+mod engine_tests;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use engine::{new_worktree, working};
+
+use noyce_store::Database;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+
+/// How often Jake looks at what is due. Off, this reads one setting.
+const TICK: Duration = Duration::from_secs(15);
+
+/// Runs Jake for as long as Noyce runs. He does nothing until the person turns him on.
+pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
+    let engine = engine::Engine::new(db.clone());
+    let mut watcher = watch::Watcher::new(db, crate::connections::Endpoints::live());
+    let mut ticker = tokio::time::interval(TICK);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticker.tick().await;
+        if let Err(error) = watcher.tick().await {
+            tracing::warn!("Jake could not look for news: {error}");
+        }
+        if let Err(error) = engine.tick().await {
+            tracing::warn!("Jake could not go on with his tasks: {error}");
+        }
+    }
+}

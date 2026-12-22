@@ -601,6 +601,7 @@ fn stage(
             budget_usd: None,
             continues: None,
             channel_only: false,
+            ..crate::automation_runs::RunRequest::default()
         },
         approval.as_ref().map(|item| item.id.clone()),
     )?;

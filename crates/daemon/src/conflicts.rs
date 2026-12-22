@@ -450,6 +450,16 @@ pub(crate) async fn refresh(root: &Path) -> Report {
     report
 }
 
+/// Branches that no longer merge into their base, by the latest report.
+pub(crate) async fn unmergeable_branches() -> Vec<String> {
+    let latest = LATEST.lock().await;
+    let items = latest.iter().flat_map(|report| &report.items);
+    items
+        .filter(|entry| entry.collisions.iter().any(|it| it.with == "base"))
+        .map(|entry| entry.branch.clone())
+        .collect()
+}
+
 async fn latest_or_refresh(root: &Path, force: bool) -> Report {
     if !force && let Some(report) = LATEST.lock().await.clone() {
         return report;

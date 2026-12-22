@@ -7,6 +7,8 @@ use std::fmt::Write;
 
 /// Longest ticket text sent, in characters.
 const MAX_TICKET: usize = 12_000;
+/// The longest prompt an unattended run takes. Both count UTF-16 units, as the run does.
+const MAX_PROMPT: usize = 16_000;
 /// Longest branch name after `jake/`.
 const MAX_BRANCH: usize = 60;
 
@@ -51,8 +53,8 @@ pub fn step_prompt(
     };
     let clean = |text: &str| plain_tags(&strip_bypass_flags(&redact_chat_content(text.trim())));
     let mut body = clean(&ticket.body);
-    if let Some((end, _)) = body.char_indices().nth(MAX_TICKET) {
-        body.truncate(end);
+    let checks = step == StepKind::Verify && brief.is_some();
+    if shorten(&mut body, if checks { MAX_TICKET / 2 } else { MAX_TICKET }) {
         body.push_str("\n[Ticket shortened. The rest is in the issue tracker.]");
     }
     let mut out = format!(
@@ -74,15 +76,43 @@ pub fn step_prompt(
         let digest = memory_digest.trim();
         let _ = writeln!(out, "\nWhat this project's memory says:\n{digest}");
     }
-    if let (StepKind::Verify, Some(brief)) = (step, brief) {
-        let _ = writeln!(out, "\nWhat the other agent did:\n{}", brief.trim());
-    }
-    let _ = write!(
-        out,
-        "\nDo not push, open a pull request, comment or send messages. When you are done, write \
-         {report_path}: what you changed or found, what you checked and how it ended, and any open question."
+    let report = if step == StepKind::Investigate {
+        "end with your report as your last message: what you found, what a fix would take"
+            .to_owned()
+    } else {
+        format!("write {report_path}: what you changed, what you checked and how it ended")
+    };
+    let end = format!(
+        "\nDo not push, open a pull request, comment or send messages. When you are done, {report}, \
+         and any open question."
     );
+    if let Some(brief) = brief.filter(|_| checks) {
+        let mut brief = brief.trim().to_owned();
+        let used = units(&out) + units(&end) + 100;
+        if shorten(&mut brief, MAX_PROMPT.saturating_sub(used)) {
+            brief.push_str("\n[Shortened.]");
+        }
+        let _ = writeln!(out, "\nWhat the other agent did:\n{brief}");
+    }
+    out.push_str(&end);
     out
+}
+
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// Cuts `text` to `most` UTF-16 units. True when something was cut.
+fn shorten(text: &mut String, most: usize) -> bool {
+    let mut used = 0;
+    let end = text.char_indices().find_map(|(at, c)| {
+        used += c.len_utf16();
+        (used > most).then_some(at)
+    });
+    if let Some(end) = end {
+        text.truncate(end);
+    }
+    end.is_some()
 }
 
 /// The branch a ticket's work goes on: `jake/noy-42`.
@@ -163,6 +193,16 @@ mod tests {
         let prompt = implement(&"é".repeat(50_000));
         assert!(prompt.chars().count() < 14_000);
         assert!(prompt.contains("[Ticket shortened"));
+    }
+
+    #[test]
+    fn a_prompt_always_fits_a_run() {
+        let long = "\u{1f408}".repeat(20_000);
+        for step in [StepKind::Implement, StepKind::Verify] {
+            let prompt = step_prompt(step, &ticket(&long), "", Some(&long), REPORT);
+            assert!(units(&prompt) <= MAX_PROMPT, "{}", units(&prompt));
+            assert!(prompt.ends_with("any open question."));
+        }
     }
 
     #[test]

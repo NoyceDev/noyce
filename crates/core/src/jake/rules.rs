@@ -76,7 +76,7 @@ pub enum JakeAction {
         /// What to do.
         template: Template,
     },
-    /// Start a task without asking.
+    /// Start a task without asking, the one the ticket already has if it was only offered.
     StartTask {
         /// Project it is for.
         project_id: String,
@@ -110,8 +110,10 @@ pub fn map_project(
             .is_some_and(|key| key.eq_ignore_ascii_case(other))
     };
     let mapped = settings.mappings.iter().find(|it| {
-        it.source == event.source
-            && (named(&event.project_key, &it.key) || named(&event.repo, &it.key))
+        // A repository's checks belong where the repository does.
+        let same = it.source == event.source
+            || (it.source, event.source) == (EventSource::Github, EventSource::Ci);
+        same && (named(&event.project_key, &it.key) || named(&event.repo, &it.key))
     });
     if let Some(mapped) = mapped {
         return Some(mapped.project_id.clone());
@@ -156,20 +158,32 @@ pub fn decide(
     // What is left is about a ticket.
     let gone = matches!(event.kind, EventKind::Closed | EventKind::Unassigned);
     let key = (event.source, event.external_id.clone());
-    if let Some(task) = state.tasks_by_source.get(&key) {
+    let task = state.tasks_by_source.get(&key);
+    let mut update = None;
+    if let Some(task) = task {
         let task_id = task.id.clone();
         let moved = project_id != Some(task.project_id.as_str());
-        return vec![match (gone || moved, task.status.is_active()) {
-            (true, true) => JakeAction::CancelTask { task_id },
-            (true, false) => JakeAction::Ignore,
-            (false, _) => JakeAction::UpdateTask { task_id },
-        }];
-    }
-    if event.kind != EventKind::Assigned {
+        if task.status.is_active() {
+            if gone || moved {
+                return vec![JakeAction::CancelTask { task_id }];
+            }
+            update = Some(JakeAction::UpdateTask { task_id });
+            // One he offered can still start by a rule, such as a label added since.
+            if task.status != TaskStatus::Proposed {
+                return update.into_iter().collect();
+            }
+        } else if event.kind != EventKind::Assigned {
+            return vec![JakeAction::Ignore];
+        }
+    } else if gone || event.kind == EventKind::Commented {
         return vec![JakeAction::Ignore];
     }
     let Some(project_id) = project_id.map(str::to_owned) else {
-        return vec![brief(BriefKind::Unmapped)];
+        return vec![if event.kind == EventKind::Assigned {
+            brief(BriefKind::Unmapped)
+        } else {
+            JakeAction::Ignore
+        }];
     };
     let template = settings.template_for(&project_id);
     let starts = settings
@@ -191,6 +205,9 @@ pub fn decide(
             template,
         }];
     };
+    if let Some(update) = update {
+        return vec![update];
+    }
     vec![
         JakeAction::ProposeTask {
             project_id,
@@ -411,15 +428,47 @@ mod tests {
                 }]
             );
         }
+    }
+
+    #[test]
+    fn a_change_can_make_a_ticket_ready_for_him() {
+        let change = event(EventKind::Updated);
+        let start = [JakeAction::StartTask {
+            project_id: "p".into(),
+            template: Template::Fix,
+        }];
+        let offered = with_task(TaskStatus::Proposed);
+        let update = [JakeAction::UpdateTask {
+            task_id: "t1".into(),
+        }];
+        assert_eq!(decide(&change, Some("p"), &on(), &offered), update);
+        // The start label was added to a ticket he had offered.
+        assert_eq!(decide(&change, Some("p"), &auto(), &offered), start);
+        let used = JakeState {
+            auto_starts_today: 5,
+            ..offered
+        };
+        assert_eq!(decide(&change, Some("p"), &auto(), &used), update);
+        // Its team got a project since.
+        let none = JakeState::default();
         assert_eq!(
-            decide(
-                &event(EventKind::Updated),
-                Some("p"),
-                &on(),
-                &JakeState::default()
-            ),
+            decide(&change, Some("p"), &on(), &none),
+            proposed(BriefKind::TaskProposed)
+        );
+        assert_eq!(decide(&change, None, &on(), &none), [JakeAction::Ignore]);
+    }
+
+    #[test]
+    fn a_ticket_assigned_again_after_its_task_ended_is_offered_again() {
+        let ended = with_task(TaskStatus::Cancelled);
+        assert_eq!(
+            decide(&event(EventKind::Assigned), Some("p"), &on(), &ended),
+            proposed(BriefKind::TaskProposed)
+        );
+        assert_eq!(
+            decide(&event(EventKind::Updated), Some("p"), &auto(), &ended),
             [JakeAction::Ignore],
-            "a change to a ticket without a task is not a new task"
+            "a change to finished work starts nothing"
         );
     }
 

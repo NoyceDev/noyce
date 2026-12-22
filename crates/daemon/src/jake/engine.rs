@@ -1,0 +1,632 @@
+//! Works on tasks: one step after another, each a run of one of the person's own agents.
+
+use crate::automation::store;
+use crate::automation_runs::{self as runs, AutomationRun, RunRequest, RunStatus};
+use crate::worktree_session::{self as worktrees, WorktreeError, WorktreeRecord};
+use chrono::{DateTime, Utc};
+use noyce_core::jake::{
+    BriefKind, BudgetVerdict, EventKind, EventSource, JakeSettings, LoadSnapshot, Pick, PickPolicy,
+    StepKind, StepVerdict, TaskStatus, Ticket, WaitReason, branch_for, may_start_step, next_step,
+    pick_agent, step_prompt, step_verdict,
+};
+use noyce_store::{Database, Error, JakeStepRow, JakeTask};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+const CLAUDE: &str = "claude-code";
+/// Agents he may use, by Noyce's name and their program's.
+const AGENTS: [(&str, &str); 4] = [
+    ("codex", "codex"),
+    ("antigravity", "agy"),
+    ("opencode", "opencode"),
+    (CLAUDE, "claude"),
+];
+
+// How a step ended, as the person reads it.
+const DONE: &str = "Finished.";
+const LIMIT: &str = "The agent reached its usage limit.";
+const LOST: &str = "Noyce lost track of this step.";
+const NOT_SET_UP: &str =
+    "The agent has a question only you can answer, such as a sign-in. Open it once yourself.";
+
+/// How long an agent that needs setting up is waited for before another one is asked.
+const SETUP_WAIT: chrono::Duration = chrono::Duration::minutes(2);
+
+/// An agent that reached a limit nobody saw coming is left alone this long.
+const AFTER_LIMIT: chrono::Duration = chrono::Duration::hours(1);
+
+/// The computer before a step: its state, and the agents installed on it.
+#[derive(Clone, Default)]
+pub(super) struct Computer {
+    pub(super) load: LoadSnapshot,
+    pub(super) agents: Vec<&'static str>,
+}
+
+fn look() -> Computer {
+    let power = noyce_platform::power::power();
+    let installed =
+        |it: &&(_, _)| noyce_platform::executables::resolve_agent_executable(it.1).is_some();
+    Computer {
+        load: LoadSnapshot {
+            available_memory: noyce_platform::power::available_memory_bytes(),
+            free_disk: noyce_platform::disk_free_bytes(&worktrees::managed_root()),
+            on_battery: power.on_battery,
+            idle_secs: noyce_platform::power::idle_secs(),
+            is_laptop: power.has_battery,
+            running_steps: 0,
+            jake_worktrees: 0,
+        },
+        agents: AGENTS.iter().filter(installed).map(|it| it.0).collect(),
+    }
+}
+
+/// Whether one of his steps is running, so the computer must not sleep.
+pub(crate) fn working(db: &Database) -> Result<bool, Error> {
+    let tasks = db.jake_tasks(true)?;
+    Ok(tasks.iter().any(|task| task.status == TaskStatus::Running))
+}
+
+pub(super) struct Engine {
+    db: Arc<Mutex<Database>>,
+    look: Arc<dyn Fn() -> Computer + Send + Sync>,
+}
+
+impl Engine {
+    pub(super) fn new(db: Arc<Mutex<Database>>) -> Self {
+        Self::on(db, look)
+    }
+
+    pub(super) fn on(
+        db: Arc<Mutex<Database>>,
+        look: impl Fn() -> Computer + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            db,
+            look: Arc::new(look),
+        }
+    }
+
+    /// Looks after the running steps, then starts what can start. Paused or off, a running step
+    /// finishes and nothing new begins.
+    pub(super) async fn tick(&self) -> Result<(), String> {
+        let (settings, tasks) = store(&self.db, |db| {
+            Ok((db.jake_settings()?, db.jake_tasks(true)?))
+        })
+        .await?;
+        let all = runs::load(&*self.db.lock().await)?;
+        let mut kept = Vec::new();
+        for task in tasks.iter().filter(|it| it.status == TaskStatus::Running) {
+            kept.extend(self.look_after(task, &all, &settings).await?);
+        }
+        // A step of a task that was cancelled, or whose start was cut short.
+        for run in all.iter().filter(|run| run.request.source == "jake") {
+            if run.status.active() && !kept.contains(&run.id) {
+                self.stop(&run.id).await;
+            }
+        }
+        if settings.enabled && !settings.paused {
+            self.start_due(&settings).await?;
+        }
+        Ok(())
+    }
+
+    /// Follows a task's running step. Gives the run when it goes on.
+    async fn look_after(
+        &self,
+        task: &JakeTask,
+        all: &[AutomationRun],
+        settings: &JakeSettings,
+    ) -> Result<Option<String>, String> {
+        let id = task.id.clone();
+        let steps = store(&self.db, move |db| db.jake_steps(&id)).await?;
+        let Some(step) = steps.last().filter(|step| step.finished_at.is_none()) else {
+            self.set(task, TaskStatus::Queued, None).await?;
+            return Ok(None);
+        };
+        let Some(run) = all.iter().find(|run| Some(&run.id) == step.run_id.as_ref()) else {
+            self.end(step, LOST).await?;
+            self.set(task, TaskStatus::Queued, None).await?;
+            return Ok(None);
+        };
+        match run.status {
+            RunStatus::Completed => {
+                self.end(step, DONE).await?;
+                self.move_on(task, &steps).await?;
+                Ok(None)
+            }
+            // The next agent tries; when none is left the person is asked.
+            RunStatus::Failed => {
+                self.end(step, run.error.as_deref().unwrap_or("The agent failed."))
+                    .await?;
+                self.set(task, TaskStatus::Queued, None).await?;
+                Ok(None)
+            }
+            RunStatus::Stopping => Ok(Some(run.id.clone())),
+            RunStatus::Stopped => {
+                self.end(step, "Stopped.").await?;
+                let why = run.error.as_deref().unwrap_or("The step was stopped.");
+                self.ask(task, why).await?;
+                Ok(None)
+            }
+            _ if run.limit_hit => {
+                self.end(step, LIMIT).await?;
+                self.set(task, TaskStatus::Queued, None).await?;
+                Ok(None)
+            }
+            RunStatus::WaitingForAgent
+                if run.needs_you.is_some() && Utc::now() - step.started_at > SETUP_WAIT =>
+            {
+                self.end(step, NOT_SET_UP).await?;
+                self.set(task, TaskStatus::Queued, None).await?;
+                Ok(None)
+            }
+            _ => {
+                let Some(why) = self.trouble(step, run, settings).await? else {
+                    return Ok(Some(run.id.clone()));
+                };
+                self.end(step, &why).await?;
+                self.ask(task, &why).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Why a running step has to stop, in words for the person.
+    async fn trouble(
+        &self,
+        step: &JakeStepRow,
+        run: &AutomationRun,
+        settings: &JakeSettings,
+    ) -> Result<Option<String>, String> {
+        let session = run.session_id.clone();
+        let did = store(&self.db, move |db| {
+            db.ledger_steps(&db.ledger_conversation_for_session(&session)?)
+        })
+        .await?;
+        // Caps are compared once Jake's tokens are counted.
+        let budget = BudgetVerdict::Ok;
+        let verdict = step_verdict(step.started_at, Utc::now(), false, &did, budget, settings);
+        Ok(match verdict {
+            StepVerdict::Running | StepVerdict::Done => None,
+            StepVerdict::TimedOut => Some(format!(
+                "Stopped after {} minutes, the time limit for a step.",
+                settings.step_timeout_minutes
+            )),
+            StepVerdict::RepeatedFailure { command } => Some(format!(
+                "Stopped: this command failed {} times: {command}",
+                settings.repeat_failure_limit
+            )),
+            StepVerdict::OverBudget => Some("Stopped at the token cap you set.".to_owned()),
+        })
+    }
+
+    /// After a finished step: the next one, or the result waits for the person.
+    async fn move_on(&self, task: &JakeTask, steps: &[JakeStepRow]) -> Result<(), String> {
+        let last = steps.last().map(|step| step.kind);
+        let mut done = finished(steps);
+        done.extend(last);
+        if last == Some(StepKind::Investigate)
+            && let Some(tree) = worktree(steps)
+        {
+            // Nothing he only read about is kept, whatever the agent did to its copy.
+            if let Err(error) = worktrees::discard(&worktrees::managed_root(), &tree).await {
+                tracing::warn!("could not remove the worktree of a finished task: {error}");
+            }
+        }
+        let status = match next_step(task.template, &done) {
+            Some(StepKind::Draft) | None => TaskStatus::Drafted,
+            Some(_) => TaskStatus::Queued,
+        };
+        self.set(task, status, None).await?;
+        Ok(())
+    }
+
+    async fn start_due(&self, settings: &JakeSettings) -> Result<(), String> {
+        let tasks = store(&self.db, |db| db.jake_tasks(true)).await?;
+        let due = |task: &&JakeTask| {
+            task.status == TaskStatus::Queued
+                || task.status == TaskStatus::Waiting && task.wait != Some(WaitReason::Approval)
+        };
+        if !tasks.iter().any(|task| due(&task)) {
+            return Ok(());
+        }
+        let look = Arc::clone(&self.look);
+        let mut computer = tokio::task::spawn_blocking(move || {
+            let mut computer = look();
+            let trees = worktrees::record_index(&worktrees::managed_root());
+            let his = trees.values().filter(|it| it.branch.starts_with("jake/"));
+            computer.load.jake_worktrees = u32::try_from(his.count()).unwrap_or(u32::MAX);
+            computer
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        let running = tasks.iter().filter(|it| it.status == TaskStatus::Running);
+        computer.load.running_steps = u8::try_from(running.count()).unwrap_or(u8::MAX);
+        // Oldest first.
+        for task in tasks.iter().rev().filter(due) {
+            if self.start_next(task, &computer, settings).await? {
+                computer.load.running_steps = computer.load.running_steps.saturating_add(1);
+                computer.load.jake_worktrees = computer.load.jake_worktrees.saturating_add(1);
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts a task's next step, or notes what it waits for. True when it started.
+    async fn start_next(
+        &self,
+        task: &JakeTask,
+        computer: &Computer,
+        settings: &JakeSettings,
+    ) -> Result<bool, String> {
+        let wait = |reason| self.set(task, TaskStatus::Waiting, Some(reason));
+        let id = task.id.clone();
+        let (steps, quotas, projects, all) = store(&self.db, move |db| {
+            Ok((
+                db.jake_steps(&id)?,
+                db.get_latest_quota_snapshots()?,
+                db.list_projects()?,
+                runs::load(db).unwrap_or_default(),
+            ))
+        })
+        .await?;
+        // Two agents never work in one folder: the last one has to be gone first, whatever its
+        // run says. It can outlive a restart of Noyce, or a stop that failed.
+        let his =
+            |run: &&AutomationRun| run.request.source == "jake" && run.request.source_id == task.id;
+        for run in all.iter().filter(his) {
+            if run.status.active() {
+                return Ok(false);
+            }
+            if !matches!(noyce_pty::host_is_running(&run.session_id), Ok(false)) {
+                if let Err(error) = noyce_pty::stop_session(&run.session_id).await {
+                    tracing::warn!("an agent of Jake's could not be stopped: {error}");
+                }
+                return Ok(false);
+            }
+        }
+        let kind = match next_step(task.template, &finished(&steps)) {
+            Some(StepKind::Draft) | None => {
+                self.set(task, TaskStatus::Drafted, None).await?;
+                return Ok(false);
+            }
+            Some(kind) => kind,
+        };
+        let tree = worktree(&steps);
+        let load = LoadSnapshot {
+            // A step in a folder he already has needs no other.
+            jake_worktrees: if tree.is_some() {
+                0
+            } else {
+                computer.load.jake_worktrees
+            },
+            ..computer.load
+        };
+        // Somebody pressed Start and waits for it.
+        let asked_for = task.started_at != task.auto_started_at;
+        if let Err(reason) = may_start_step(&load, settings, asked_for) {
+            wait(reason).await?;
+            return Ok(false);
+        }
+        let now = Utc::now();
+        let tried: Vec<&JakeStepRow> = steps
+            .iter()
+            .filter(|it| it.kind == kind && Some(it.started_at) >= task.started_at)
+            .filter(|it| !matches!(it.verdict.as_deref(), None | Some(DONE | LOST)))
+            .collect();
+        let limited = |agent: &str| {
+            tried.iter().any(|it| {
+                it.agent.as_deref() == Some(agent)
+                    && it.verdict.as_deref() == Some(LIMIT)
+                    && it.finished_at.is_some_and(|at| now - at < AFTER_LIMIT)
+            })
+        };
+        let failed = |agent: &str| {
+            tried.iter().any(|it| {
+                it.agent.as_deref() == Some(agent) && it.verdict.as_deref() != Some(LIMIT)
+            })
+        };
+        let claude = settings.claude_allowed(task.template, kind);
+        let usable: Vec<&str> = computer
+            .agents
+            .iter()
+            .copied()
+            .filter(|agent| *agent != CLAUDE || claude)
+            // The others have no way to be held to reading.
+            .filter(|agent| kind != StepKind::Investigate || ["codex", CLAUDE].contains(agent))
+            .filter(|agent| !failed(agent))
+            .collect();
+        if usable.is_empty() {
+            let why = tried.last().and_then(|it| it.verdict.as_deref()).unwrap_or(
+                "No agent Jake may use is installed on this computer. Install one, or let him use Claude Code in his settings.",
+            );
+            self.ask(task, why).await?;
+            return Ok(false);
+        }
+        let candidates: Vec<(&str, &str)> = usable
+            .into_iter()
+            .filter(|agent| !limited(agent))
+            .map(|agent| (agent, "@default"))
+            .collect();
+        let wrote = steps
+            .iter()
+            .rfind(|it| it.kind == StepKind::Implement && it.verdict.as_deref() == Some(DONE));
+        let policy = PickPolicy {
+            order: settings.agent_order.clone(),
+            min_left_pct: settings.min_left_pct,
+            claude_chosen: claude,
+            prefer_not: wrote.and_then(|it| it.agent.clone()),
+        };
+        let agent = match pick_agent(&candidates, &quotas, &policy, now) {
+            Pick::Agent { agent, .. } => agent,
+            Pick::Wait { resumes_at } => {
+                wait(WaitReason::Quota { resumes_at }).await?;
+                return Ok(false);
+            }
+        };
+        // Once there is work, its folder says where it belongs, also when the project is gone.
+        let known = tree.as_ref().map(|tree| tree.repo.clone());
+        let of_task = |it: noyce_core::Project| (it.id == task.project_id).then_some(it.repo_root);
+        let Some(folder) = known.or_else(|| projects.into_iter().find_map(of_task)) else {
+            self.ask(task, "The project of this task is no longer in Noyce.")
+                .await?;
+            return Ok(false);
+        };
+        let folder = PathBuf::from(folder);
+        // The folder last seen can be another chat's worktree.
+        let folder = noyce_pty::mcp_servers::main_checkout(&folder).unwrap_or(folder);
+        let brief = match wrote.and_then(|it| it.run_id.clone()) {
+            Some(run) if kind == StepKind::Verify => self.brief(run, &agent).await,
+            _ => None,
+        };
+        let ticket = Ticket {
+            key: task.ticket_key.clone(),
+            title: task.title.clone(),
+            body: task.body.clone(),
+            url: task.url.clone(),
+        };
+        let seq = steps.last().map_or(1, |step| step.seq + 1);
+        let access = if kind == StepKind::Investigate {
+            "read"
+        } else {
+            "commands"
+        };
+        let request = RunRequest {
+            source: "jake".into(),
+            source_id: task.id.clone(),
+            // Started over, a task's steps count from one again.
+            event_key: format!(
+                "{}/{}/{seq}",
+                task.id,
+                task.started_at.map_or(0, |at| at.timestamp_millis())
+            ),
+            name: format!("{}: {}", task.ticket_key, task.title),
+            repo: folder.to_string_lossy().into_owned(),
+            agent: agent.clone(),
+            prompt: step_prompt(kind, &ticket, "", brief.as_deref(), runs::MACHINE_REPORT),
+            branch: Some(
+                task.branch
+                    .clone()
+                    .unwrap_or_else(|| branch_for(&task.ticket_key)),
+            ),
+            access: Some(access.into()),
+            worktree_of: tree.map(|tree| tree.session_id),
+            ..RunRequest::default()
+        };
+        self.launch(task, kind, seq, request).await
+    }
+
+    /// Hands the step to the runs, unless the task changed while it was prepared.
+    async fn launch(
+        &self,
+        task: &JakeTask,
+        kind: StepKind,
+        seq: u32,
+        request: RunRequest,
+    ) -> Result<bool, String> {
+        let db = self.db.lock().await;
+        let text = |error: Error| error.to_string();
+        let Some(mut now) = db.jake_task(&task.id).map_err(text)? else {
+            return Ok(false);
+        };
+        if now.status != task.status {
+            return Ok(false);
+        }
+        let (id, agent) = (request.event_key.clone(), request.agent.clone());
+        // If Noyce stops before the task is saved, the run belongs to nothing and is stopped.
+        let run = runs::enqueue(&db, request, None)?;
+        runs::start_without_approval(&db, &run.id)?;
+        db.jake_save_step(&JakeStepRow {
+            id,
+            task_id: task.id.clone(),
+            kind,
+            seq,
+            agent: Some(agent),
+            model: None,
+            run_id: Some(run.id.clone()),
+            machine_id: None,
+            started_at: Utc::now(),
+            finished_at: None,
+            verdict: None,
+        })
+        .map_err(text)?;
+        now.status = TaskStatus::Running;
+        now.wait = None;
+        now.updated_at = Utc::now();
+        db.jake_save_task(&now).map_err(text)?;
+        crate::changes::notify(&["jake"], Vec::new());
+        Ok(true)
+    }
+
+    /// What the agent of `run` did, for the one that checks it. Without it the check still works.
+    async fn brief(&self, run: String, agent: &str) -> Option<String> {
+        let (db, agent) = (Arc::clone(&self.db), agent.to_owned());
+        let read = tokio::task::spawn_blocking(move || {
+            let handoff = {
+                let db = db.blocking_lock();
+                let chat = db.conversation_id(&run)?;
+                crate::handoff_brief::Handoff::read(&db, &chat, &[], &agent)?
+            };
+            let (brief, _) = handoff.write(noyce_core::ledger::BriefTarget::Switch);
+            Ok::<_, Error>(brief.text)
+        });
+        match read.await {
+            Ok(Ok(brief)) => Some(brief),
+            _ => None,
+        }
+    }
+
+    async fn stop(&self, run: &str) {
+        let request =
+            serde_json::json!({"type":"automation_run_action", "id":run, "action":"stop"});
+        let reply = runs::command(&self.db, &request).await;
+        if reply["type"] == "error" {
+            tracing::warn!("could not stop a step of Jake's: {}", reply["message"]);
+        }
+    }
+
+    async fn end(&self, step: &JakeStepRow, verdict: &str) -> Result<(), String> {
+        let mut step = step.clone();
+        step.finished_at = Some(Utc::now());
+        step.verdict = Some(noyce_core::redact::redact_chat_content(verdict));
+        store(&self.db, move |db| db.jake_save_step(&step)).await
+    }
+
+    /// Moves a task on, unless it was cancelled meanwhile. True when it moved.
+    async fn set(
+        &self,
+        task: &JakeTask,
+        status: TaskStatus,
+        wait: Option<WaitReason>,
+    ) -> Result<bool, String> {
+        if (task.status, &task.wait) == (status, &wait) {
+            return Ok(false);
+        }
+        let (id, before) = (task.id.clone(), task.status);
+        let moved = store(&self.db, move |db| {
+            let Some(mut task) = db.jake_task(&id)?.filter(|it| it.status == before) else {
+                return Ok(false);
+            };
+            task.status = status;
+            task.wait = wait;
+            task.updated_at = Utc::now();
+            db.jake_save_task(&task)?;
+            Ok(true)
+        })
+        .await?;
+        crate::changes::notify(&["jake"], Vec::new());
+        Ok(moved)
+    }
+
+    /// Holds a task until the person says how to go on, and tells them why.
+    async fn ask(&self, task: &JakeTask, why: &str) -> Result<(), String> {
+        let wait = Some(WaitReason::Approval);
+        if !self.set(task, TaskStatus::Waiting, wait).await? {
+            return Ok(());
+        }
+        let mut event = super::watch::event(
+            EventSource::Local,
+            EventKind::ApprovalWaiting,
+            &task.id,
+            &format!("{}: {}", task.ticket_key, task.title),
+            Utc::now(),
+        );
+        event.payload_redacted = noyce_core::redact::redact_chat_content(why);
+        let id = task.id.clone();
+        store(&self.db, move |db| {
+            if let Some(event) = db.jake_insert_event(&event)? {
+                db.jake_add_brief_item(event, BriefKind::ApprovalWaiting, Some(&id), Utc::now())?;
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+/// The steps that are done.
+fn finished(steps: &[JakeStepRow]) -> Vec<StepKind> {
+    let done = |it: &&JakeStepRow| it.verdict.as_deref() == Some(DONE);
+    steps.iter().filter(done).map(|step| step.kind).collect()
+}
+
+/// The folder the task's work is in: the first of its runs made it.
+fn worktree(steps: &[JakeStepRow]) -> Option<WorktreeRecord> {
+    let root = worktrees::managed_root();
+    let of = |step: &JakeStepRow| worktrees::load_record(&root, step.run_id.as_deref()?);
+    steps
+        .iter()
+        .filter_map(of)
+        .find(|tree| !tree.archived && Path::new(&tree.path).is_dir())
+}
+
+/// Makes the folder for a task, on `branch` or the next free name after it. It starts from the
+/// project's default branch as its remote has it now, not from what the person has checked out.
+pub(crate) async fn new_worktree(
+    repo: &Path,
+    session: &str,
+    branch: &str,
+) -> Result<WorktreeRecord, String> {
+    let git = async |args: &[&str]| {
+        // Nobody is there to sign in.
+        let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never")];
+        let limit = std::time::Duration::from_secs(60);
+        tokio::time::timeout(limit, worktrees::run_env("git", repo, args, &quiet))
+            .await
+            .ok()?
+            .ok()
+            .filter(|out| out.ok)
+            .map(|out| out.stdout)
+    };
+    let main = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).await;
+    if let Some(main) = main.as_deref().and_then(|it| it.strip_prefix("origin/")) {
+        // Offline, what was fetched last has to do.
+        let _ = git(&["fetch", "--quiet", "origin", main]).await;
+    }
+    let base = main.as_deref().and_then(|commit| {
+        let branch = commit.strip_prefix("origin/")?;
+        Some((branch, commit))
+    });
+    let root = worktrees::managed_root();
+    let mut name = branch.to_owned();
+    for next in 2..100 {
+        let base = base.map(|(branch, commit)| worktrees::BaseRef { branch, commit });
+        match worktrees::create_from(&root, repo, session, Some(&name), base).await {
+            Err(WorktreeError::BranchExists(_)) => name = format!("{branch}-{next}"),
+            made => return made.map_err(|error| error.to_string()),
+        }
+    }
+    Err(format!("There are too many branches called {branch}."))
+}
+
+/// Puts a task to work: one that was offered, or one that waits for the person.
+#[cfg_attr(not(test), expect(dead_code, reason = "the app's controls come next"))]
+pub(crate) fn start_task(db: &Database, id: &str, now: DateTime<Utc>) -> Result<(), String> {
+    let mut task = db
+        .jake_task(id)
+        .map_err(|error| error.to_string())?
+        .ok_or("That task is gone.")?;
+    let asked = task.status == TaskStatus::Waiting && task.wait == Some(WaitReason::Approval);
+    if !asked && task.status != TaskStatus::Proposed {
+        return Err("That task has already started or ended.".into());
+    }
+    task.status = TaskStatus::Queued;
+    task.wait = None;
+    task.started_at = Some(now);
+    task.updated_at = now;
+    db.jake_save_task(&task).map_err(|error| error.to_string())
+}
+
+/// Ends a task. The next look stops its step.
+#[cfg_attr(not(test), expect(dead_code, reason = "the app's controls come next"))]
+pub(crate) fn cancel_task(db: &Database, id: &str, now: DateTime<Utc>) -> Result<(), String> {
+    let mut task = db
+        .jake_task(id)
+        .map_err(|error| error.to_string())?
+        .filter(|task| task.status.is_active())
+        .ok_or("That task has already ended.")?;
+    task.status = TaskStatus::Cancelled;
+    task.wait = None;
+    task.updated_at = now;
+    db.jake_save_task(&task).map_err(|error| error.to_string())
+}

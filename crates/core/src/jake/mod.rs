@@ -8,6 +8,7 @@ mod pipeline;
 mod poll;
 mod prompt;
 mod rules;
+mod seen;
 mod types;
 
 pub use load::*;
@@ -16,4 +17,5 @@ pub use pipeline::*;
 pub use poll::*;
 pub use prompt::*;
 pub use rules::*;
+pub use seen::*;
 pub use types::*;
