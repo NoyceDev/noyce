@@ -563,7 +563,7 @@ impl Database {
             "DELETE FROM automation_notice WHERE created_at<?1",
             [cutoff],
         )?;
-        Ok(())
+        crate::jake::expire(&self.conn, Utc::now() - chrono::Duration::days(30))
     }
 
     /// Whether a confirmed reset permits retry after this exact observed error.

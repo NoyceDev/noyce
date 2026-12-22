@@ -1,6 +1,7 @@
 //! What an event leads to.
 
 use super::{AutoStartRule, EventKind, EventSource, JakeEvent, JakeSettings, TaskStatus, Template};
+use crate::ledger::word_enum;
 use std::collections::HashMap;
 
 /// A task, as far as the rules need it.
@@ -34,29 +35,30 @@ pub struct ProjectRepo {
     pub slug: Option<String>,
 }
 
-/// Why something is in the brief.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BriefKind {
-    /// A ticket Jake can take.
-    TaskProposed,
-    /// The same, not started because today's number of starts is used up.
-    DailyStartsUsed,
-    /// The same, not started because the day's token cap is reached.
-    DayCapReached,
-    /// Somebody waits for the person's review.
-    ReviewRequested,
-    /// Checks fail.
-    CiRed,
-    /// A chat waits for an approval.
-    ApprovalWaiting,
-    /// An agent can be used again.
-    QuotaReset,
-    /// An unattended run failed.
-    RunFailed,
-    /// One of Jake's branches no longer merges.
-    MergeConflict,
-    /// A ticket that belongs to no project.
-    Unmapped,
+word_enum! {
+    /// Why something is in the brief.
+    BriefKind {
+        /// A ticket Jake can take.
+        TaskProposed => "task_proposed",
+        /// The same, not started because today's number of starts is used up.
+        DailyStartsUsed => "daily_starts_used",
+        /// The same, not started because the day's token cap is reached.
+        DayCapReached => "day_cap_reached",
+        /// Somebody waits for the person's review.
+        ReviewRequested => "review_requested",
+        /// Checks fail.
+        CiRed => "ci_red",
+        /// A chat waits for an approval.
+        ApprovalWaiting => "approval_waiting",
+        /// An agent can be used again.
+        QuotaReset => "quota_reset",
+        /// An unattended run failed.
+        RunFailed => "run_failed",
+        /// One of Jake's branches no longer merges.
+        MergeConflict => "merge_conflict",
+        /// A ticket that belongs to no project.
+        Unmapped => "unmapped",
+    }
 }
 
 /// What to do about an event.

@@ -1,0 +1,982 @@
+//! What Jake saw, what he works on and what waits for approval.
+
+use super::*;
+use noyce_core::jake::{
+    BriefKind, EventKind, EventSource, JakeEvent, JakeSettings, JakeState, OutboxState, StepKind,
+    TaskRef, TaskStatus, Template, TrustedAction, WaitReason,
+};
+use rusqlite::Row;
+
+/// Preference that holds [`JakeSettings`].
+const SETTINGS_KEY: &str = "jake_settings";
+
+/// Where watching a source left off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JakeCursor {
+    /// The source.
+    pub source: EventSource,
+    /// The source's own position, usually a time.
+    pub cursor: Option<String>,
+    /// `ETag` per request, as JSON.
+    pub etags_json: Option<String>,
+    /// When it last had news.
+    pub last_change_at: Option<DateTime<Utc>>,
+    /// Not to be asked before this.
+    pub backoff_until: Option<DateTime<Utc>>,
+}
+
+/// A task made from one ticket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JakeTask {
+    /// Task id.
+    pub id: String,
+    /// Where the ticket is.
+    pub source: EventSource,
+    /// The source's id for the ticket.
+    pub external_id: String,
+    /// Noyce project.
+    pub project_id: String,
+    /// `owner/repo`, when known.
+    pub repo: Option<String>,
+    /// Key people use, such as `NOY-42`.
+    pub ticket_key: String,
+    /// Redacted title.
+    pub title: String,
+    /// What is done with it.
+    pub template: Template,
+    /// Where it stands.
+    pub status: TaskStatus,
+    /// Why it waits, while it does.
+    pub wait: Option<WaitReason>,
+    /// Branch the work is on.
+    pub branch: Option<String>,
+    /// Started by a rule, without asking.
+    pub auto_started: bool,
+    /// When it was made.
+    pub created_at: DateTime<Utc>,
+    /// When it last changed.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One step of a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JakeStepRow {
+    /// Step id.
+    pub id: String,
+    /// Its task.
+    pub task_id: String,
+    /// What it does.
+    pub kind: StepKind,
+    /// Order within the task, retries included.
+    pub seq: u32,
+    /// Agent that does it.
+    pub agent: Option<String>,
+    /// Its model.
+    pub model: Option<String>,
+    /// The unattended run it is.
+    pub run_id: Option<String>,
+    /// Computer it runs on.
+    pub machine_id: Option<String>,
+    /// When it started.
+    pub started_at: DateTime<Utc>,
+    /// When it ended.
+    pub finished_at: Option<DateTime<Utc>>,
+    /// How it ended, in words for the person.
+    pub verdict: Option<String>,
+}
+
+/// Something others will see, held until it is approved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxRow {
+    /// Item id.
+    pub id: String,
+    /// Its task.
+    pub task_id: String,
+    /// Order in which the task's items are sent.
+    pub seq: u32,
+    /// What it does.
+    pub kind: TrustedAction,
+    /// Issue, pull request or channel it goes to.
+    pub target: String,
+    /// Redacted text.
+    pub body: String,
+    /// Where it stands.
+    pub state: OutboxState,
+    /// The approval card for it.
+    pub approval_id: Option<String>,
+    /// What the service calls the result, once sent.
+    pub external_ref: Option<String>,
+    /// Why it could not be sent.
+    pub error: Option<String>,
+    /// When it was written.
+    pub created_at: DateTime<Utc>,
+    /// When it was approved.
+    pub approved_at: Option<DateTime<Utc>>,
+    /// When it was sent.
+    pub published_at: Option<DateTime<Utc>>,
+}
+
+/// Something in the brief.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefItemRow {
+    /// Item id.
+    pub id: i64,
+    /// Why it is there.
+    pub kind: BriefKind,
+    /// The event behind it.
+    pub event: JakeEvent,
+    /// The task it is about.
+    pub task_id: Option<String>,
+    /// When it was added.
+    pub created_at: DateTime<Utc>,
+    /// When the person put it away.
+    pub dismissed_at: Option<DateTime<Utc>>,
+}
+
+/// Applies schema v25: Jake's events, tasks, steps and outbox.
+pub(crate) fn migrate_v25(conn: &mut Connection) -> Result<(), Error> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS jake_event (
+            id INTEGER PRIMARY KEY,
+            source TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            repo TEXT,
+            project_key TEXT,
+            title TEXT NOT NULL,
+            url TEXT,
+            labels_json TEXT NOT NULL,
+            payload_redacted TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            seen_at TEXT NOT NULL,
+            UNIQUE(source, external_id, kind, updated_at)
+        );
+        CREATE INDEX IF NOT EXISTS idx_jake_event_seen ON jake_event(seen_at);
+        CREATE TABLE IF NOT EXISTS jake_cursor (
+            source TEXT PRIMARY KEY,
+            cursor TEXT,
+            etags_json TEXT,
+            last_change_at TEXT,
+            backoff_until TEXT
+        );
+        CREATE TABLE IF NOT EXISTS jake_brief_item (
+            id INTEGER PRIMARY KEY,
+            event_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            task_id TEXT,
+            created_at TEXT NOT NULL,
+            dismissed_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS jake_task (
+            id TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            repo TEXT,
+            ticket_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            template TEXT NOT NULL,
+            status TEXT NOT NULL,
+            wait_json TEXT,
+            branch TEXT,
+            auto_started INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(source, external_id)
+        );
+        CREATE TABLE IF NOT EXISTS jake_step (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            agent TEXT,
+            model TEXT,
+            run_id TEXT,
+            machine_id TEXT,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            verdict TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_jake_step_task ON jake_step(task_id, seq);
+        CREATE TABLE IF NOT EXISTS jake_session (
+            run_id TEXT PRIMARY KEY,
+            task_id TEXT,
+            step_id TEXT,
+            kind TEXT NOT NULL,
+            native_session_id TEXT,
+            agent TEXT NOT NULL,
+            machine_id TEXT,
+            started_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS jake_outbox (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            target TEXT NOT NULL,
+            body_redacted TEXT NOT NULL,
+            state TEXT NOT NULL,
+            approval_id TEXT,
+            external_ref TEXT,
+            error TEXT,
+            created_at TEXT NOT NULL,
+            approved_at TEXT,
+            published_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_jake_outbox_task ON jake_outbox(task_id, seq);
+        INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (25, datetime('now'));",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Forgets events seen before `cutoff`, and their place in the brief. Tasks stay.
+pub(crate) fn expire(conn: &Connection, cutoff: DateTime<Utc>) -> Result<(), Error> {
+    conn.execute(
+        "DELETE FROM jake_brief_item WHERE event_id IN
+            (SELECT id FROM jake_event WHERE seen_at < ?1)",
+        [cutoff],
+    )?;
+    conn.execute("DELETE FROM jake_event WHERE seen_at < ?1", [cutoff])?;
+    Ok(())
+}
+
+/// Reads a stored word in column `index`.
+fn word<T>(row: &Row<'_>, index: usize, parse: fn(&str) -> Option<T>) -> rusqlite::Result<T> {
+    let raw: String = row.get(index)?;
+    parse(&raw).ok_or(rusqlite::Error::InvalidColumnType(
+        index,
+        raw,
+        rusqlite::types::Type::Text,
+    ))
+}
+
+/// Reads JSON in column `index`.
+fn json<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
+    let raw: String = row.get(index)?;
+    serde_json::from_str(&raw).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
+const TASK_COLUMNS: &str = "id, source, external_id, project_id, repo, ticket_key, title, \
+    template, status, wait_json, branch, auto_started, created_at, updated_at";
+
+fn task_row(row: &Row<'_>) -> rusqlite::Result<JakeTask> {
+    let waits = row.get_ref(9)?.data_type() != rusqlite::types::Type::Null;
+    Ok(JakeTask {
+        id: row.get(0)?,
+        source: word(row, 1, EventSource::parse)?,
+        external_id: row.get(2)?,
+        project_id: row.get(3)?,
+        repo: row.get(4)?,
+        ticket_key: row.get(5)?,
+        title: row.get(6)?,
+        template: word(row, 7, Template::parse)?,
+        status: word(row, 8, TaskStatus::parse)?,
+        wait: if waits { Some(json(row, 9)?) } else { None },
+        branch: row.get(10)?,
+        auto_started: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+    })
+}
+
+impl Database {
+    /// Jake's settings; the defaults, with him off, when none are saved or they cannot be read.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_settings(&self) -> Result<JakeSettings, Error> {
+        let saved = self.conn_query_pref(SETTINGS_KEY)?;
+        Ok(saved
+            .and_then(|raw| serde_json::from_str::<JakeSettings>(&raw).ok())
+            .unwrap_or_default()
+            .clamped())
+    }
+
+    /// Saves Jake's settings.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_set_settings(&self, settings: &JakeSettings) -> Result<(), Error> {
+        let raw = serde_json::to_string(&settings.clone().clamped())?;
+        self.conn_execute_pref(SETTINGS_KEY, &raw)
+    }
+
+    /// Stores an event and returns its id, or `None` when it is already known.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_insert_event(&self, event: &JakeEvent) -> Result<Option<i64>, Error> {
+        let added = self.conn.execute(
+            "INSERT OR IGNORE INTO jake_event(source, kind, external_id, repo, project_key, title,
+                url, labels_json, payload_redacted, updated_at, seen_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                event.source.as_str(),
+                event.kind.as_str(),
+                event.external_id,
+                event.repo,
+                event.project_key,
+                event.title,
+                event.url,
+                serde_json::to_string(&event.labels)?,
+                event.payload_redacted,
+                event.updated_at,
+                event.seen_at,
+            ],
+        )?;
+        Ok((added > 0).then(|| self.conn.last_insert_rowid()))
+    }
+
+    /// Where watching `source` left off.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_cursor(&self, source: EventSource) -> Result<Option<JakeCursor>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT cursor, etags_json, last_change_at, backoff_until
+                 FROM jake_cursor WHERE source = ?1",
+                [source.as_str()],
+                |row| {
+                    Ok(JakeCursor {
+                        source,
+                        cursor: row.get(0)?,
+                        etags_json: row.get(1)?,
+                        last_change_at: row.get(2)?,
+                        backoff_until: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Keeps where watching a source left off.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_save_cursor(&self, cursor: &JakeCursor) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO jake_cursor(source, cursor, etags_json, last_change_at,
+                backoff_until) VALUES (?1,?2,?3,?4,?5)",
+            params![
+                cursor.source.as_str(),
+                cursor.cursor,
+                cursor.etags_json,
+                cursor.last_change_at,
+                cursor.backoff_until,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Adds an event to the brief.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_add_brief_item(
+        &self,
+        event_id: i64,
+        kind: BriefKind,
+        task_id: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Result<i64, Error> {
+        self.conn.execute(
+            "INSERT INTO jake_brief_item(event_id, kind, task_id, created_at) VALUES (?1,?2,?3,?4)",
+            params![event_id, kind.as_str(), task_id, at],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Puts a brief item away.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_dismiss_brief_item(&self, id: i64, at: DateTime<Utc>) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE jake_brief_item SET dismissed_at = ?2 WHERE id = ?1 AND dismissed_at IS NULL",
+            params![id, at],
+        )?;
+        Ok(())
+    }
+
+    /// The brief's items, newest first.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_brief_items(&self, include_dismissed: bool) -> Result<Vec<BriefItemRow>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT b.id, b.kind, b.task_id, b.created_at, b.dismissed_at,
+                    e.id, e.source, e.kind, e.external_id, e.repo, e.project_key, e.title, e.url,
+                    e.labels_json, e.payload_redacted, e.updated_at, e.seen_at
+             FROM jake_brief_item b JOIN jake_event e ON e.id = b.event_id
+             WHERE ?1 OR b.dismissed_at IS NULL
+             ORDER BY b.created_at DESC, b.id DESC",
+        )?;
+        let rows = stmt.query_map([include_dismissed], |row| {
+            Ok(BriefItemRow {
+                id: row.get(0)?,
+                kind: word(row, 1, BriefKind::parse)?,
+                task_id: row.get(2)?,
+                created_at: row.get(3)?,
+                dismissed_at: row.get(4)?,
+                event: JakeEvent {
+                    id: row.get(5)?,
+                    source: word(row, 6, EventSource::parse)?,
+                    kind: word(row, 7, EventKind::parse)?,
+                    external_id: row.get(8)?,
+                    repo: row.get(9)?,
+                    project_key: row.get(10)?,
+                    title: row.get(11)?,
+                    url: row.get(12)?,
+                    labels: json(row, 13)?,
+                    payload_redacted: row.get(14)?,
+                    updated_at: row.get(15)?,
+                    seen_at: row.get(16)?,
+                },
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Adds a task or replaces it by id.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails, also when its ticket already has another task.
+    pub fn jake_save_task(&self, task: &JakeTask) -> Result<(), Error> {
+        let wait = task.wait.as_ref().map(serde_json::to_string).transpose()?;
+        self.conn.execute(
+            "INSERT INTO jake_task(id, source, external_id, project_id, repo, ticket_key, title,
+                template, status, wait_json, branch, auto_started, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+             ON CONFLICT(id) DO UPDATE SET source=excluded.source,
+                external_id=excluded.external_id, project_id=excluded.project_id,
+                repo=excluded.repo, ticket_key=excluded.ticket_key, title=excluded.title,
+                template=excluded.template, status=excluded.status, wait_json=excluded.wait_json,
+                branch=excluded.branch, auto_started=excluded.auto_started,
+                updated_at=excluded.updated_at",
+            params![
+                task.id,
+                task.source.as_str(),
+                task.external_id,
+                task.project_id,
+                task.repo,
+                task.ticket_key,
+                task.title,
+                task.template.as_str(),
+                task.status.as_str(),
+                wait,
+                task.branch,
+                task.auto_started,
+                task.created_at,
+                task.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// One task.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_task(&self, id: &str) -> Result<Option<JakeTask>, Error> {
+        let sql = format!("SELECT {TASK_COLUMNS} FROM jake_task WHERE id = ?1");
+        Ok(self.conn.query_row(&sql, [id], task_row).optional()?)
+    }
+
+    /// The task made from a ticket.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_task_for_source(
+        &self,
+        source: EventSource,
+        external_id: &str,
+    ) -> Result<Option<JakeTask>, Error> {
+        let sql =
+            format!("SELECT {TASK_COLUMNS} FROM jake_task WHERE source = ?1 AND external_id = ?2");
+        let found = self
+            .conn
+            .query_row(&sql, [source.as_str(), external_id], task_row);
+        Ok(found.optional()?)
+    }
+
+    /// Every task, or those something can still happen to, newest first.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_tasks(&self, active_only: bool) -> Result<Vec<JakeTask>, Error> {
+        let sql = format!("SELECT {TASK_COLUMNS} FROM jake_task ORDER BY created_at DESC, id");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut tasks: Vec<JakeTask> = stmt.query_map([], task_row)?.collect::<Result<_, _>>()?;
+        tasks.retain(|task| !active_only || task.status.is_active());
+        Ok(tasks)
+    }
+
+    /// Adds a step or replaces it by id.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_save_step(&self, step: &JakeStepRow) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO jake_step(id, task_id, kind, seq, agent, model, run_id,
+                machine_id, started_at, finished_at, verdict)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                step.id,
+                step.task_id,
+                step.kind.as_str(),
+                step.seq,
+                step.agent,
+                step.model,
+                step.run_id,
+                step.machine_id,
+                step.started_at,
+                step.finished_at,
+                step.verdict,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A task's steps, in order.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_steps(&self, task_id: &str) -> Result<Vec<JakeStepRow>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, task_id, kind, seq, agent, model, run_id, machine_id, started_at,
+                finished_at, verdict FROM jake_step WHERE task_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([task_id], |row| {
+            Ok(JakeStepRow {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                kind: word(row, 2, StepKind::parse)?,
+                seq: row.get(3)?,
+                agent: row.get(4)?,
+                model: row.get(5)?,
+                run_id: row.get(6)?,
+                machine_id: row.get(7)?,
+                started_at: row.get(8)?,
+                finished_at: row.get(9)?,
+                verdict: row.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Holds an action for approval.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_add_outbox(&self, item: &OutboxRow) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO jake_outbox(id, task_id, seq, kind, target, body_redacted, state,
+                approval_id, external_ref, error, created_at, approved_at, published_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![
+                item.id,
+                item.task_id,
+                item.seq,
+                item.kind.as_str(),
+                item.target,
+                item.body,
+                item.state.as_str(),
+                item.approval_id,
+                item.external_ref,
+                item.error,
+                item.created_at,
+                item.approved_at,
+                item.published_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A task's held actions, in the order they are sent.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_outbox(&self, task_id: &str) -> Result<Vec<OutboxRow>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, task_id, seq, kind, target, body_redacted, state, approval_id,
+                external_ref, error, created_at, approved_at, published_at
+             FROM jake_outbox WHERE task_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([task_id], |row| {
+            Ok(OutboxRow {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                seq: row.get(2)?,
+                kind: word(row, 3, TrustedAction::parse)?,
+                target: row.get(4)?,
+                body: row.get(5)?,
+                state: word(row, 6, OutboxState::parse)?,
+                approval_id: row.get(7)?,
+                external_ref: row.get(8)?,
+                error: row.get(9)?,
+                created_at: row.get(10)?,
+                approved_at: row.get(11)?,
+                published_at: row.get(12)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Moves a held action on, only if it still is where the caller thinks. `false` means
+    /// somebody else moved it first, so the caller must not act on it.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_transition_outbox(
+        &self,
+        id: &str,
+        from: OutboxState,
+        to: OutboxState,
+        at: DateTime<Utc>,
+    ) -> Result<bool, Error> {
+        let changed = self.conn.execute(
+            "UPDATE jake_outbox SET state = ?3,
+                approved_at = CASE WHEN ?3 = 'approved' THEN ?4 ELSE approved_at END,
+                published_at = CASE WHEN ?3 = 'published' THEN ?4 ELSE published_at END
+             WHERE id = ?1 AND state = ?2",
+            params![id, from.as_str(), to.as_str(), at],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// What the rules need to know, with today's input tokens as the caller counted them.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_state(
+        &self,
+        today_start: DateTime<Utc>,
+        day_input_tokens: u64,
+    ) -> Result<JakeState, Error> {
+        let mut state = JakeState {
+            day_input_tokens,
+            ..JakeState::default()
+        };
+        for task in self.jake_tasks(false)? {
+            if task.auto_started && task.created_at >= today_start {
+                state.auto_starts_today += 1;
+            }
+            state.tasks_by_source.insert(
+                (task.source, task.external_id),
+                TaskRef {
+                    id: task.id,
+                    status: task.status,
+                    project_id: task.project_id,
+                },
+            );
+        }
+        Ok(state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(minute: u32) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(&format!("2026-12-22T03:{minute:02}:00Z"))
+            .unwrap()
+            .to_utc()
+    }
+
+    fn event(external_id: &str, minute: u32) -> JakeEvent {
+        JakeEvent {
+            id: 0,
+            source: EventSource::Linear,
+            kind: EventKind::Updated,
+            external_id: external_id.into(),
+            repo: None,
+            project_key: Some("NOY".into()),
+            title: "Fix export crash".into(),
+            url: Some("https://linear.app/x".into()),
+            labels: vec!["jake".into(), "bug".into()],
+            payload_redacted: "It crashes.".into(),
+            updated_at: at(minute),
+            seen_at: at(minute + 1),
+        }
+    }
+
+    fn task(id: &str, external_id: &str) -> JakeTask {
+        JakeTask {
+            id: id.into(),
+            source: EventSource::Linear,
+            external_id: external_id.into(),
+            project_id: "p".into(),
+            repo: Some("acme/shop".into()),
+            ticket_key: "NOY-42".into(),
+            title: "Fix export crash".into(),
+            template: Template::Fix,
+            status: TaskStatus::Queued,
+            wait: None,
+            branch: Some("jake/noy-42".into()),
+            auto_started: false,
+            created_at: at(5),
+            updated_at: at(5),
+        }
+    }
+
+    fn draft(id: &str, seq: u32) -> OutboxRow {
+        OutboxRow {
+            id: id.into(),
+            task_id: "t1".into(),
+            seq,
+            kind: TrustedAction::PrReady,
+            target: "acme/shop#88".into(),
+            body: "Ready.".into(),
+            state: OutboxState::Draft,
+            approval_id: None,
+            external_ref: None,
+            error: None,
+            created_at: at(6),
+            approved_at: None,
+            published_at: None,
+        }
+    }
+
+    #[test]
+    fn v25_upgrades_a_v24_database() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("v24.sqlite");
+        drop(Database::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE jake_event; DROP TABLE jake_cursor; DROP TABLE jake_brief_item;
+                 DROP TABLE jake_task; DROP TABLE jake_step; DROP TABLE jake_session;
+                 DROP TABLE jake_outbox; DELETE FROM schema_migrations WHERE version=25;",
+            )
+            .unwrap();
+        let db = Database::open(&path).unwrap();
+        db.jake_save_task(&task("t1", "lin-1")).unwrap();
+        let version: i64 = db
+            .conn
+            .query_row("SELECT max(version) FROM schema_migrations", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 25);
+        drop(db);
+        // What he works on is still there after a restart.
+        let again = Database::open(&path).unwrap();
+        assert_eq!(again.jake_task("t1").unwrap(), Some(task("t1", "lin-1")));
+    }
+
+    #[test]
+    fn asking_a_source_again_adds_nothing_twice() {
+        let db = Database::open_in_memory().unwrap();
+        let id = db.jake_insert_event(&event("lin-1", 1)).unwrap().unwrap();
+        assert_eq!(db.jake_insert_event(&event("lin-1", 1)).unwrap(), None);
+        assert!(db.jake_insert_event(&event("lin-1", 2)).unwrap().is_some());
+
+        let item = db
+            .jake_add_brief_item(id, BriefKind::TaskProposed, Some("t1"), at(3))
+            .unwrap();
+        let items = db.jake_brief_items(false).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].event,
+            JakeEvent {
+                id,
+                ..event("lin-1", 1)
+            }
+        );
+        assert_eq!(items[0].task_id.as_deref(), Some("t1"));
+        db.jake_dismiss_brief_item(item, at(4)).unwrap();
+        assert!(db.jake_brief_items(false).unwrap().is_empty());
+        assert_eq!(
+            db.jake_brief_items(true).unwrap()[0].dismissed_at,
+            Some(at(4))
+        );
+    }
+
+    #[test]
+    fn a_ticket_has_one_task_that_can_be_changed() {
+        let db = Database::open_in_memory().unwrap();
+        db.jake_save_task(&task("t1", "lin-1")).unwrap();
+        assert!(db.jake_save_task(&task("t2", "lin-1")).is_err());
+        let waiting = JakeTask {
+            status: TaskStatus::Waiting,
+            wait: Some(WaitReason::Quota {
+                resumes_at: Some(at(30)),
+            }),
+            updated_at: at(9),
+            ..task("t1", "lin-1")
+        };
+        db.jake_save_task(&waiting).unwrap();
+        let found = db
+            .jake_task_for_source(EventSource::Linear, "lin-1")
+            .unwrap();
+        assert_eq!(found, Some(waiting));
+        assert_eq!(
+            db.jake_task_for_source(EventSource::Jira, "lin-1").unwrap(),
+            None
+        );
+
+        db.jake_save_task(&JakeTask {
+            status: TaskStatus::Published,
+            ..task("t3", "lin-3")
+        })
+        .unwrap();
+        let ids = |active| -> Vec<String> {
+            db.jake_tasks(active)
+                .unwrap()
+                .into_iter()
+                .map(|it| it.id)
+                .collect()
+        };
+        assert_eq!(ids(true), ["t1"]);
+        assert_eq!(ids(false).len(), 2);
+    }
+
+    #[test]
+    fn steps_come_back_in_order() {
+        let db = Database::open_in_memory().unwrap();
+        let step = |id: &str, seq, kind| JakeStepRow {
+            id: id.into(),
+            task_id: "t1".into(),
+            kind,
+            seq,
+            agent: Some("codex".into()),
+            model: None,
+            run_id: Some(format!("run-{id}")),
+            machine_id: None,
+            started_at: at(seq),
+            finished_at: None,
+            verdict: None,
+        };
+        db.jake_save_step(&step("b", 2, StepKind::Verify)).unwrap();
+        db.jake_save_step(&step("a", 1, StepKind::Implement))
+            .unwrap();
+        let done = JakeStepRow {
+            finished_at: Some(at(8)),
+            verdict: Some("done".into()),
+            ..step("a", 1, StepKind::Implement)
+        };
+        db.jake_save_step(&done).unwrap();
+        assert_eq!(
+            db.jake_steps("t1").unwrap(),
+            [done, step("b", 2, StepKind::Verify)]
+        );
+        assert!(db.jake_steps("other").unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_one_of_two_approvals_goes_through() {
+        let db = Database::open_in_memory().unwrap();
+        db.jake_add_outbox(&draft("two", 2)).unwrap();
+        db.jake_add_outbox(&draft("one", 1)).unwrap();
+        let step = |from, to| db.jake_transition_outbox("one", from, to, at(7)).unwrap();
+        assert!(step(OutboxState::Draft, OutboxState::Approved));
+        assert!(!step(OutboxState::Draft, OutboxState::Approved));
+        assert!(step(OutboxState::Approved, OutboxState::Publishing));
+        assert!(step(OutboxState::Publishing, OutboxState::Published));
+        let sent = OutboxRow {
+            state: OutboxState::Published,
+            approved_at: Some(at(7)),
+            published_at: Some(at(7)),
+            ..draft("one", 1)
+        };
+        assert_eq!(db.jake_outbox("t1").unwrap(), [sent, draft("two", 2)]);
+    }
+
+    #[test]
+    fn the_rules_see_every_task_and_todays_own_starts() {
+        let db = Database::open_in_memory().unwrap();
+        let auto = |id: &str, day: i64| JakeTask {
+            auto_started: true,
+            created_at: at(5) - chrono::Duration::days(day),
+            ..task(id, id)
+        };
+        for it in [
+            task("asked", "asked"),
+            auto("today", 0),
+            auto("yesterday", 1),
+        ] {
+            db.jake_save_task(&it).unwrap();
+        }
+        let state = db.jake_state(at(0), 77).unwrap();
+        assert_eq!(state.auto_starts_today, 1);
+        assert_eq!(state.day_input_tokens, 77);
+        let key = (EventSource::Linear, "yesterday".to_owned());
+        assert_eq!(state.tasks_by_source.len(), 3);
+        assert_eq!(state.tasks_by_source[&key].status, TaskStatus::Queued);
+    }
+
+    #[test]
+    fn cursors_and_settings_are_kept() {
+        let db = Database::open_in_memory().unwrap();
+        assert_eq!(db.jake_cursor(EventSource::Github).unwrap(), None);
+        let mut cursor = JakeCursor {
+            source: EventSource::Github,
+            cursor: Some("2026-12-22T03:00:00Z".into()),
+            etags_json: None,
+            last_change_at: Some(at(1)),
+            backoff_until: None,
+        };
+        db.jake_save_cursor(&cursor).unwrap();
+        cursor.backoff_until = Some(at(9));
+        db.jake_save_cursor(&cursor).unwrap();
+        assert_eq!(db.jake_cursor(EventSource::Github).unwrap(), Some(cursor));
+
+        assert_eq!(db.jake_settings().unwrap(), JakeSettings::default());
+        let on = JakeSettings {
+            enabled: true,
+            concurrency: 9,
+            ..JakeSettings::default()
+        };
+        db.jake_set_settings(&on).unwrap();
+        assert_eq!(db.jake_settings().unwrap(), on.clamped());
+        db.conn_execute_pref(SETTINGS_KEY, "not json").unwrap();
+        assert_eq!(
+            db.jake_settings().unwrap(),
+            JakeSettings::default(),
+            "unreadable means off"
+        );
+    }
+
+    #[test]
+    fn old_events_leave_with_their_brief_items_and_tasks_stay() {
+        let db = Database::open_in_memory().unwrap();
+        db.jake_save_task(&task("t1", "lin-1")).unwrap();
+        for (ticket, days) in [("old", 31), ("new", 29)] {
+            let seen_at = Utc::now() - chrono::Duration::days(days);
+            let event = JakeEvent {
+                seen_at,
+                ..event(ticket, 1)
+            };
+            let id = db.jake_insert_event(&event).unwrap().unwrap();
+            db.jake_add_brief_item(id, BriefKind::TaskProposed, None, seen_at)
+                .unwrap();
+        }
+        db.expire_automation_records().unwrap();
+        let left: Vec<String> = db
+            .jake_brief_items(true)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.event.external_id)
+            .collect();
+        assert_eq!(left, ["new"]);
+        let count = |table: &str| -> i64 {
+            db.conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!((count("jake_event"), count("jake_brief_item")), (1, 1));
+        assert!(db.jake_task("t1").unwrap().is_some());
+    }
+}

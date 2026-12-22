@@ -238,6 +238,24 @@ impl TrustedAction {
 }
 
 word_enum! {
+    /// Where an action held for approval stands.
+    OutboxState {
+        /// Waits for approval.
+        Draft => "draft",
+        /// Approved, not sent yet.
+        Approved => "approved",
+        /// Being sent.
+        Publishing => "publishing",
+        /// Sent.
+        Published => "published",
+        /// Could not be sent.
+        Failed => "failed",
+        /// Turned down.
+        Discarded => "discarded",
+    }
+}
+
+word_enum! {
     /// What a usage alert adds up.
     AlertScope {
         /// One task.
@@ -514,7 +532,10 @@ mod tests {
                 }
             )+};
         }
+        use super::super::BriefKind;
         same!(
+            BriefKind,
+            OutboxState,
             EventSource,
             EventKind,
             Template,
