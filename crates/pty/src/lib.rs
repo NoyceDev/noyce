@@ -2491,7 +2491,13 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
             true,
         ),
         "agy" | "antigravity" => (
-            &["do you trust the contents of this project?"],
+            &[
+                "do you trust the contents of this project?",
+                // First-run screens (seen live 2026-12-23): the look, then the data-use consent.
+                "choose your color scheme",
+                "terms of service & data use",
+                "yes, i agree to help improve antigravity",
+            ],
             &["? for shortcuts"],
             false,
         ),
@@ -5286,6 +5292,24 @@ mod tests {
             !busy.startup_still_drawing(),
             "a screen that never settles is not waited on forever"
         );
+    }
+
+    /// Seen live 2026-12-23: a prompt typed into these went on to the second and ticked it.
+    #[test]
+    fn nothing_is_typed_into_antigravitys_first_run_screens() {
+        let look = b"Welcome to Antigravity CLI!\r\n\nChoose your color scheme:\r\n  > terminal\r\n    light\r\n\n    [Next]\r\n".as_slice();
+        let terms = b"\x1b[H\x1b[2JTerms of Service & Data Use\r\n\n  > [ ] Yes, I agree to help improve Antigravity CLI by allowing\r\n      Google to collect and use my Interactions data,\r\n\n    [Previous]      [Done]\r\n".as_slice();
+        for agent in ["antigravity", "agy"] {
+            for screen in [look, terms, &[look, terms].concat()] {
+                let rows = render_screen_rows(screen);
+                assert_eq!(
+                    setup_blocker_from_rows(agent, &rows, screen.len()),
+                    Some(SetupBlocker::Setup)
+                );
+            }
+        }
+        let after = [terms, b"\x1b[H\x1b[2J> \r\n? for shortcuts"].concat();
+        assert!(!startup_needs_setup("antigravity", &after));
     }
 
     #[test]

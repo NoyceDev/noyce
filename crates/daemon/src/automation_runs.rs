@@ -995,6 +995,14 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                 Ok(record) if noyce_pty::host_is_running(&run.session_id).unwrap_or(false) => {
                     let busy = noyce_pty::turn_busy(&record).await;
                     let screen = noyce_pty::setup_blocker(&record).await;
+                    // Some agents ask about the folder only once they have the prompt.
+                    if screen == Some(noyce_pty::SetupBlocker::TrustFolder)
+                        && hold_for_screen(db, &mut run).await
+                    {
+                        run.needs_you = None;
+                        save_one(&*db.lock().await, &run)?;
+                        continue;
+                    }
                     run.limit_hit = noyce_pty::limit_message(&record).await.is_some();
                     let used_token = noyce_pty::claude_token::launched_with(&run.session_id);
                     let auth_failed = noyce_pty::auth_failed(&record).await;
@@ -2072,6 +2080,14 @@ mod tests {
                     }
                 }),
             );
+        let asked = health.clone();
+        let app = app.route(
+            "/confirm-trust",
+            axum::routing::post(move || async move {
+                *asked.lock().expect("health") = json!({"busy": true, "setup": null});
+                axum::http::StatusCode::OK
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener");
@@ -2112,6 +2128,19 @@ mod tests {
         let current = |db: Arc<Mutex<Database>>| async move {
             load(&*db.lock().await).expect("runs").pop().expect("run")
         };
+
+        // Codex 0.179 asks about the folder only after it took the prompt.
+        *health.lock().expect("health") = json!({"busy": null, "setup": "trust_folder"});
+        tick(&db).await.expect("trust");
+        assert!(current(db.clone()).await.needs_you.is_none());
+        assert_eq!(health.lock().expect("health")["setup"], Value::Null);
+        assert!(
+            db.lock()
+                .await
+                .claim_automation_notices()
+                .expect("notices")
+                .is_empty()
+        );
 
         // The agent shows a permission prompt nobody is there to answer.
         *health.lock().expect("health") = json!({"busy": null, "setup": "permission"});

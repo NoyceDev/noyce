@@ -27,6 +27,11 @@ const AGENTS: [(&str, &str); 4] = [
 const DONE: &str = "Finished.";
 const LIMIT: &str = "The agent reached its usage limit.";
 const LOST: &str = "Noyce lost track of this step.";
+const NOT_SET_UP: &str =
+    "The agent has a question only you can answer, such as a sign-in. Open it once yourself.";
+
+/// How long an agent that needs setting up is waited for before another one is asked.
+const SETUP_WAIT: chrono::Duration = chrono::Duration::minutes(2);
 
 /// An agent that reached a limit nobody saw coming is left alone this long.
 const AFTER_LIMIT: chrono::Duration = chrono::Duration::hours(1);
@@ -146,6 +151,13 @@ impl Engine {
             }
             _ if run.limit_hit => {
                 self.end(step, LIMIT).await?;
+                self.set(task, TaskStatus::Queued, None).await?;
+                Ok(None)
+            }
+            RunStatus::WaitingForAgent
+                if run.needs_you.is_some() && Utc::now() - step.started_at > SETUP_WAIT =>
+            {
+                self.end(step, NOT_SET_UP).await?;
                 self.set(task, TaskStatus::Queued, None).await?;
                 Ok(None)
             }
@@ -353,12 +365,15 @@ impl Engine {
                 return Ok(false);
             }
         };
-        let Some(project) = projects.into_iter().find(|it| it.id == task.project_id) else {
+        // Once there is work, its folder says where it belongs, also when the project is gone.
+        let known = tree.as_ref().map(|tree| tree.repo.clone());
+        let of_task = |it: noyce_core::Project| (it.id == task.project_id).then_some(it.repo_root);
+        let Some(folder) = known.or_else(|| projects.into_iter().find_map(of_task)) else {
             self.ask(task, "The project of this task is no longer in Noyce.")
                 .await?;
             return Ok(false);
         };
-        let folder = PathBuf::from(project.repo_root);
+        let folder = PathBuf::from(folder);
         // The folder last seen can be another chat's worktree.
         let folder = noyce_pty::mcp_servers::main_checkout(&folder).unwrap_or(folder);
         let brief = match wrote.and_then(|it| it.run_id.clone()) {

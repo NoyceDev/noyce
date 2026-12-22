@@ -298,6 +298,29 @@ async fn a_step_that_takes_too_long_is_stopped_and_he_asks() {
 }
 
 #[tokio::test]
+async fn an_agent_that_was_never_set_up_hands_over_soon() {
+    let night = night(JakeSettings::default(), FIX).await;
+    night.tick().await;
+    let waits = |run: &mut AutomationRun| {
+        run.status = RunStatus::WaitingForAgent;
+        run.needs_you = Some("The agent is showing a question in its terminal.".into());
+    };
+    night.run(waits).await;
+    night.tick().await;
+    assert_eq!(night.runs().await.len(), 1, "the person has a moment");
+    {
+        let db = night.db.lock().await;
+        let mut step = db.jake_steps("linear:NOY-42").unwrap().remove(0);
+        step.started_at = Utc::now() - Duration::minutes(3);
+        db.jake_save_step(&step).unwrap();
+    }
+    night.tick().await;
+    let all = night.runs().await;
+    assert_eq!(all[0].status, RunStatus::Stopped);
+    assert_eq!(all.len(), 2, "another agent has it");
+}
+
+#[tokio::test]
 async fn a_command_that_keeps_failing_ends_the_step() {
     let night = night(JakeSettings::default(), FIX).await;
     night.tick().await;
@@ -416,6 +439,20 @@ async fn a_ticket_given_again_is_worked_on_again() {
     night.tick().await;
     assert_eq!(night.runs().await.len(), 2, "a run of its own");
     assert_eq!(night.task("NOY-1").await.status, TaskStatus::Running);
+}
+
+#[tokio::test]
+async fn a_task_of_a_project_that_is_gone_is_a_question() {
+    let night = night(JakeSettings::default(), FIX).await;
+    {
+        let db = night.db.lock().await;
+        let mut task = db.jake_task("linear:NOY-42").unwrap().unwrap();
+        task.project_id = "gone".into();
+        db.jake_save_task(&task).unwrap();
+    }
+    night.tick().await;
+    assert!(night.runs().await.is_empty());
+    assert!(night.asked().await[0].contains("no longer in Noyce"));
 }
 
 #[tokio::test]
