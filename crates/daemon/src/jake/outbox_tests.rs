@@ -55,6 +55,7 @@ cd '{}'
 case "$1 $2" in
 "pr view") if [ -f pr ]; then cat pr; else echo "no pull requests found" >&2; exit 1; fi ;;
 "pr create")
+  [ -f slow ] && sleep 0.4
   if [ -f refuse ]; then echo "GitHub is down" >&2; exit 1; fi
   draft=false; for a in "$@"; do [ "$a" = --draft ] && draft=true; done
   echo "create draft=$draft" >> asked
@@ -555,4 +556,155 @@ async fn a_night_from_the_ticket_to_the_pull_request() {
     night.until(TaskStatus::Published).await;
     assert_eq!(night.asked(), "create draft=false\n");
     assert_eq!(night.comments().len(), 1);
+}
+
+/// The person's own yes, as the app and the phone send it.
+fn yes(card: &Approval) {
+    crate::approvals::global()
+        .decide(&card.id, Decision::Allow, Decider::Phone)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn work_that_changed_after_it_was_shown_is_shown_again() {
+    let done = done("changed", JakeSettings::default(), Template::Fix).await;
+    let card = done.card().await;
+    let tree = done.tree().await.unwrap();
+    std::fs::write(tree.join("more.rs"), "more").unwrap();
+    let refused = done.outbox.publish(ID, None).await.unwrap_err();
+    assert!(refused.contains("changed"), "{refused}");
+    assert_eq!((done.asked(), done.pushed()), Default::default());
+    let shown = || crate::approvals::global().pending();
+    for _ in 0..100 {
+        if shown().iter().all(|it| it.id != card.id) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let again = done.card().await;
+    assert_ne!(again.id, card.id);
+    assert_eq!(
+        git(&tree, &["status", "--porcelain"]),
+        "",
+        "it is in the draft now"
+    );
+    yes(&again);
+    done.until(TaskStatus::Published).await;
+}
+
+#[tokio::test]
+async fn another_branch_in_the_folder_is_a_question() {
+    let done = done("branch", JakeSettings::default(), Template::Fix).await;
+    done.card().await;
+    let tree = done.tree().await.unwrap();
+    git(&tree, &["switch", "-q", "-c", "mine"]);
+    assert!(done.outbox.publish(ID, None).await.is_err());
+    done.outbox.settle(ID).await.unwrap();
+    assert_eq!(done.task().await.wait, Some(WaitReason::Approval));
+    assert_eq!((done.asked(), done.pushed()), Default::default());
+}
+
+#[tokio::test]
+async fn a_comment_that_failed_is_never_sent_again_on_its_own() {
+    let settings = trusting(&[TrustedAction::PrReady, TrustedAction::IssueComment]);
+    let done = done("failed", settings, Template::InvestigateOnly).await;
+    done.linear
+        .answers(json!({ "errors": [{ "message": "down" }] }));
+    done.outbox.settle(ID).await.ok();
+    assert_eq!(done.states().await, [OutboxState::Failed]);
+    let sent = done.linear.asked.lock().unwrap().len();
+    // Noyce stopped before it could hold the task.
+    let mut task = done.task().await;
+    task.status = TaskStatus::Drafted;
+    task.wait = None;
+    done.db.lock().await.jake_save_task(&task).unwrap();
+    done.card().await;
+    assert_eq!(done.linear.asked.lock().unwrap().len(), sent);
+}
+
+#[tokio::test]
+async fn a_task_that_did_not_work_out_cannot_be_sent_and_keeps_its_work() {
+    let done = done("empty", JakeSettings::default(), Template::Fix).await;
+    let mut task = done.task().await;
+    task.status = TaskStatus::Waiting;
+    task.wait = Some(WaitReason::Approval);
+    done.db.lock().await.jake_save_task(&task).unwrap();
+    assert!(done.outbox.publish(ID, None).await.is_err());
+    assert_eq!(done.task().await.status, TaskStatus::Waiting);
+    let tree = done.tree().await.unwrap();
+    done.outbox.discard(ID).await.unwrap();
+    assert!(tree.join("export.rs").exists(), "unsaved work stays");
+}
+
+#[tokio::test]
+async fn a_task_being_sent_is_not_taken_for_one_that_was_interrupted() {
+    let done = done("live", JakeSettings::default(), Template::InvestigateOnly).await;
+    let card = done.card().await;
+    done.linear
+        .delay
+        .store(400, std::sync::atomic::Ordering::Relaxed);
+    let sender = done.outbox.clone();
+    let sending = tokio::spawn(async move { sender.publish(ID, None).await });
+    done.until(TaskStatus::Publishing).await;
+    for _ in 0..5 {
+        done.outbox.settle(ID).await.unwrap();
+    }
+    sending.await.unwrap().unwrap();
+    assert_eq!(done.task().await.status, TaskStatus::Published);
+    assert_eq!(done.comments().len(), 1);
+    crate::approvals::global().cancel(&card.id);
+}
+
+#[tokio::test]
+async fn cancelling_between_two_sends_stops_the_second() {
+    let done = done("stop", JakeSettings::default(), Template::Fix).await;
+    done.card().await;
+    let slow = done.dir.path().join("slow");
+    std::fs::write(&slow, "").unwrap();
+    let sender = done.outbox.clone();
+    let sending = tokio::spawn(async move { sender.publish(ID, None).await });
+    done.until(TaskStatus::Publishing).await;
+    cancel_task(&*done.db.lock().await, ID, Utc::now()).unwrap();
+    assert!(sending.await.unwrap().is_err());
+    assert_eq!(
+        done.states().await,
+        [OutboxState::Published, OutboxState::Approved]
+    );
+    assert!(done.comments().is_empty());
+    assert_eq!(done.task().await.status, TaskStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn a_phone_sees_his_card_and_notices_only_after_the_switch() {
+    use crate::remote::{CommandOrigin, dispatch_with_origin};
+    let done = done("phone", JakeSettings::default(), Template::Fix).await;
+    let card = done.card().await;
+    done.db
+        .lock()
+        .await
+        .set_conversation_remote_exposed(&card.session_id, true)
+        .unwrap();
+    let ask = async |body: serde_json::Value| {
+        dispatch_with_origin(&done.db, body, CommandOrigin::Remote).await
+    };
+    let seen = async || {
+        let cards = ask(json!({"type":"approvals"})).await.to_string();
+        let notices = ask(json!({"type":"notices"})).await.to_string();
+        (cards.contains(&card.id), notices.contains("Fix export"))
+    };
+    crate::automation::notice(&done.db, "jake-sent:x", "", "Jake sent Fix export").await;
+    assert_eq!(seen().await, (false, false));
+    let approve = json!({"type":"approval","id":card.id,"decision":"approve"});
+    assert_eq!(
+        ask(approve.clone()).await["message"],
+        crate::jake::NOT_ON_PHONE
+    );
+    let on = JakeSettings {
+        on_phone: true,
+        ..JakeSettings::default()
+    };
+    done.db.lock().await.jake_set_settings(&on).unwrap();
+    assert_eq!(seen().await, (true, true));
+    assert_ne!(ask(approve).await["type"], "error");
+    done.until(TaskStatus::Published).await;
 }

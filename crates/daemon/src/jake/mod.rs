@@ -18,8 +18,9 @@ mod outbox_tests;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use control::command;
+pub(crate) use control::{NOT_ON_PHONE, command};
 pub(crate) use engine::{new_worktree, working};
+pub(crate) use outbox::CARD;
 
 use noyce_store::Database;
 use std::sync::Arc;

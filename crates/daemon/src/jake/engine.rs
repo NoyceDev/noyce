@@ -4,7 +4,6 @@ use super::intake::today;
 use super::outbox::Outbox;
 use crate::automation::store;
 use crate::automation_runs::{self as runs, AutomationRun, RunRequest, RunStatus};
-use crate::integration_tools::Apis;
 use crate::worktree_session::{self as worktrees, WorktreeError, WorktreeRecord};
 use chrono::{DateTime, Datelike as _, Utc};
 use noyce_core::jake::{
@@ -79,7 +78,7 @@ pub(super) struct Engine {
 
 impl Engine {
     pub(super) fn new(db: Arc<Mutex<Database>>) -> Self {
-        let outbox = Outbox::new(db.clone(), "gh", Apis::live());
+        let outbox = Outbox::shared(&db);
         Self::on(db, look, outbox)
     }
 
@@ -281,8 +280,8 @@ impl Engine {
         if last == Some(StepKind::Investigate)
             && let Some(tree) = worktree(steps)
         {
-            // Nothing he only read about is kept, whatever the agent did to its copy.
-            if let Err(error) = worktrees::discard(&worktrees::managed_root(), &tree).await {
+            // An agent that saved something all the same keeps its branch.
+            if let Err(error) = worktrees::put_away(&worktrees::managed_root(), &tree).await {
                 tracing::warn!("could not remove the worktree of a finished task: {error}");
             }
         }

@@ -16,13 +16,15 @@ use noyce_core::ledger::{LedgerInput, build_view};
 use noyce_core::profiles::{DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME};
 use noyce_store::{Database, JakeStepRow, JakeTask, OutboxRow};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use tokio::sync::Mutex;
 
 /// Stands in the comment for the pull request that is not there yet.
 const PR_LINK: &str = "(link to the pull request)";
+/// The tool name of his card.
+pub(crate) const CARD: &str = "jake_publish";
 /// How long one card waits. After that there is a new one.
 const CARD_SECS: u64 = 86_400;
 
@@ -35,6 +37,15 @@ pub(crate) struct Outbox {
     gh: String,
     apis: Apis,
     cards: Cards,
+    sending: Arc<StdMutex<HashSet<String>>>,
+}
+
+/// The one the engine uses, so everybody sees the same cards.
+static SHARED: OnceLock<Outbox> = OnceLock::new();
+
+/// What went wrong, without what a command or a service might have repeated.
+fn said(error: impl std::fmt::Display) -> String {
+    noyce_core::redact::redact_chat_content(&error.to_string())
 }
 
 impl Outbox {
@@ -44,6 +55,26 @@ impl Outbox {
             gh: gh.to_owned(),
             apis,
             cards: Cards::default(),
+            sending: Arc::default(),
+        }
+    }
+
+    pub(super) fn shared(db: &Arc<Mutex<Database>>) -> Self {
+        SHARED
+            .get_or_init(|| Self::new(db.clone(), "gh", Apis::live()))
+            .clone()
+    }
+
+    fn is_sending(&self, id: &str) -> bool {
+        let sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
+        sending.contains(id)
+    }
+
+    /// Takes back the card of a task.
+    fn withdraw(&self, id: &str) {
+        let cards = self.cards.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Some(card)) = cards.get(id) {
+            crate::approvals::global().cancel(card);
         }
     }
 
@@ -68,7 +99,7 @@ impl Outbox {
             let (it, id) = (self.clone(), task.id.clone());
             tokio::spawn(async move {
                 if let Err(error) = it.settle(&id).await {
-                    tracing::warn!("Jake could not finish a task: {error}");
+                    tracing::warn!("Jake could not finish a task: {}", said(error));
                 }
                 it.card(&id, None);
                 let mut cards = it.cards.lock().unwrap_or_else(PoisonError::into_inner);
@@ -100,17 +131,24 @@ impl Outbox {
         let task = self.task(id).await?;
         match task.status {
             TaskStatus::Drafted => {}
-            TaskStatus::Publishing => return self.interrupted(&task).await,
+            TaskStatus::Publishing => {
+                if self.is_sending(id) {
+                    return Ok(());
+                }
+                return self.interrupted(&task).await;
+            }
             _ => return Ok(()),
         }
-        if self.items(id).await?.is_empty()
-            && let Err(why) = self.draft(&task).await
-        {
-            return ask(&self.db, &task, &why).await;
+        let mut items = self.items(id).await?;
+        if items.is_empty() || !self.unchanged(id, &items).await {
+            let pr = items.into_iter().find_map(|it| it.external_ref);
+            if let Err(why) = self.draft(&task, pr).await {
+                return ask(&self.db, &task, &why).await;
+            }
+            items = self.items(id).await?;
         }
         let settings = store(&self.db, Database::jake_settings).await?;
-        let mut items = self.items(id).await?;
-        let free = |it: &OutboxRow| it.state != OutboxState::Draft || settings.trusts(it.kind);
+        let free = |it: &OutboxRow| may_go(it, &settings);
         let first = items.iter().find(|it| it.state != OutboxState::Published);
         if first.is_none_or(free) {
             return self.publish(id, Some(&settings)).await;
@@ -149,7 +187,7 @@ impl Outbox {
             .create_detailed(
                 "Jake",
                 &session,
-                "jake_publish",
+                CARD,
                 &format!("Send the result of {name}"),
                 &shown(items),
                 CARD_SECS,
@@ -158,8 +196,12 @@ impl Outbox {
         self.card(&task.id, Some(card.id.clone()));
         let _withdraw = crate::approvals::CancelOnDrop(card.id.clone());
         let key = format!(
-            "jake-draft:{}",
-            items.first().map_or("", |it| it.id.as_str())
+            "jake-draft:{}:{}",
+            items.first().map_or("", |it| it.id.as_str()),
+            items
+                .iter()
+                .find_map(|it| it.commit.as_deref())
+                .unwrap_or_default()
         );
         let message =
             format!("Jake finished \u{201c}{name}\u{201d}. Read it and say whether to send it.");
@@ -175,7 +217,8 @@ impl Outbox {
     }
 
     /// Saves the work on its branch and writes down what would be sent.
-    async fn draft(&self, task: &JakeTask) -> Result<(), String> {
+    /// `pr` is a draft pull request that is open for it already.
+    async fn draft(&self, task: &JakeTask, pr: Option<String>) -> Result<(), String> {
         let id = task.id.clone();
         let (steps, all) = store(&self.db, move |db| {
             Ok((db.jake_steps(&id)?, runs::load(db).unwrap_or_default()))
@@ -204,37 +247,50 @@ impl Outbox {
                     .to_owned());
             }
             let body = format!("{title}\n\n{}", pr_body(task.source, &ticket, &facts));
-            items.push((TrustedAction::PrReady, tree.branch, body));
+            let head = head(&tree).await?;
+            items.push((TrustedAction::PrReady, tree.branch, body, Some(head), pr));
         }
         if task.source.has_tickets() {
             let text = issue_update(&facts, changes.then_some(PR_LINK));
-            items.push((TrustedAction::IssueComment, task.ticket_key.clone(), text));
+            items.push((
+                TrustedAction::IssueComment,
+                task.ticket_key.clone(),
+                text,
+                None,
+                None,
+            ));
         }
         let (task, now) = (task.clone(), Utc::now());
+        let task_id = task.id.clone();
         let start = task
             .started_at
             .unwrap_or(task.created_at)
             .timestamp_millis();
         let rows: Vec<OutboxRow> = (1..)
             .zip(items)
-            .map(|(seq, (kind, target, body))| OutboxRow {
-                id: format!("{}/{start}/{seq}", task.id),
-                task_id: task.id.clone(),
-                seq,
-                kind,
-                target,
-                body,
-                state: OutboxState::Draft,
-                approval_id: None,
-                external_ref: None,
-                error: None,
-                created_at: now,
-                approved_at: None,
-                published_at: None,
-            })
+            .map(
+                |(seq, (kind, target, body, commit, external_ref))| OutboxRow {
+                    id: format!("{}/{start}/{seq}", task.id),
+                    task_id: task.id.clone(),
+                    seq,
+                    kind,
+                    target,
+                    body,
+                    state: OutboxState::Draft,
+                    commit,
+                    external_ref,
+                    error: None,
+                    created_at: now,
+                    approved_at: None,
+                    published_at: None,
+                },
+            )
             .collect();
         store(&self.db, move |db| {
-            db.atomically(|db| rows.iter().try_for_each(|row| db.jake_add_outbox(row)))
+            db.atomically(|db| {
+                db.jake_clear_outbox(&task_id)?;
+                rows.iter().try_for_each(|row| db.jake_add_outbox(row))
+            })
         })
         .await?;
         tell(&self.db, &task, BriefKind::DraftReady, &facts.report).await
@@ -303,10 +359,20 @@ impl Outbox {
         let mut items = self.items(id).await?;
         items.retain(|it| !matches!(it.state, OutboxState::Published | OutboxState::Discarded));
         if let Some(settings) = trusted {
-            let sent = |it: &&OutboxRow| it.state != OutboxState::Draft || settings.trusts(it.kind);
-            let free = items.iter().take_while(sent).count();
+            let free = items.iter().take_while(|it| may_go(it, settings)).count();
             items.truncate(free);
+        } else if items.is_empty() {
+            return Err("Nothing of that task waits to be sent.".to_owned());
         }
+        if waits && !self.unchanged(id, &items).await {
+            // The next look writes it down again and asks again.
+            set(&self.db, &task, TaskStatus::Drafted, None).await?;
+            self.withdraw(id);
+            return Err(
+                "The work changed after it was written up. Read the new version first.".to_owned(),
+            );
+        }
+        let _sending = Sending::start(self, id)?;
         if !waits || !set(&self.db, &task, TaskStatus::Publishing, None).await? {
             return Err("Nothing of that task waits to be sent.".to_owned());
         }
@@ -347,6 +413,9 @@ impl Outbox {
             self.go(item, item.state, OutboxState::Approved).await?;
         }
         for item in items {
+            if self.task(&task.id).await?.status != TaskStatus::Publishing {
+                return Err("The task was cancelled. What was not sent yet stays here.".to_owned());
+            }
             self.go(item, OutboxState::Approved, OutboxState::Publishing)
                 .await?;
             let sent = match item.kind {
@@ -369,6 +438,18 @@ impl Outbox {
             }
         }
         Ok(())
+    }
+
+    /// Whether the work is still what was written down. Only what is not sent yet matters.
+    async fn unchanged(&self, id: &str, items: &[OutboxRow]) -> bool {
+        let left = |it: &&OutboxRow| it.state != OutboxState::Published;
+        let Some(commit) = items.iter().filter(left).find_map(|it| it.commit.as_ref()) else {
+            return true;
+        };
+        let Some(tree) = self.tree(id).await else {
+            return false;
+        };
+        clean(&tree).await == Ok(true) && head(&tree).await.as_ref() == Ok(commit)
     }
 
     async fn go(&self, item: &OutboxRow, from: OutboxState, to: OutboxState) -> Result<(), String> {
@@ -426,7 +507,7 @@ impl Outbox {
             DEFAULT_PROFILE_NAME,
         )
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(said)?;
         if !early && item.external_ref.is_some() {
             worktrees::git_ready_pr_for_profile(
                 folder,
@@ -437,7 +518,7 @@ impl Outbox {
                 DEFAULT_PROFILE_NAME,
             )
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(said)?;
         }
         Ok(url)
     }
@@ -473,20 +554,20 @@ impl Outbox {
     /// Noyce stopped while it was sending. A pull request can be asked for again; whether a
     /// comment got through nobody knows, so the person looks.
     async fn interrupted(&self, task: &JakeTask) -> Result<(), String> {
-        let mut unsure = false;
         for item in self.items(&task.id).await? {
             if item.state != OutboxState::Publishing {
                 continue;
             }
-            let again = item.kind == TrustedAction::PrReady;
-            unsure |= !again;
-            let to = if again {
-                OutboxState::Approved
-            } else {
-                OutboxState::Failed
+            let to = match item.kind {
+                TrustedAction::PrReady => OutboxState::Approved,
+                // It got through; only the last mark is missing.
+                _ if item.external_ref.is_some() => OutboxState::Published,
+                _ => OutboxState::Failed,
             };
             self.go(&item, OutboxState::Publishing, to).await?;
         }
+        let unsure = self.items(&task.id).await?;
+        let unsure = unsure.iter().any(|it| it.state == OutboxState::Failed);
         if unsure {
             let why = "Noyce stopped while it sent the comment. Look whether it is on the ticket before you send it again.";
             return ask(&self.db, task, why).await;
@@ -509,7 +590,7 @@ impl Outbox {
             if let Some(url) = &item.external_ref
                 && let Err(error) = self.close(id, url).await
             {
-                tracing::warn!("could not close a draft pull request: {error}");
+                tracing::warn!("could not close a draft pull request: {}", said(error));
             }
             self.go(&item, item.state, OutboxState::Discarded).await?;
         }
@@ -528,36 +609,97 @@ impl Outbox {
             DEFAULT_PROFILE_ID,
             DEFAULT_PROFILE_NAME,
         );
-        let forge = forge.await.map_err(|error| error.to_string())?;
+        let forge = forge.await.map_err(said)?;
         let action = crate::pr_review::PrAction::Close;
         crate::pr_review::action(&forge, number, action, "")
             .await
             .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(said)
     }
 
     /// Frees the disk. The branch stays.
     async fn put_away(&self, id: &str) {
-        if let Some(tree) = self.tree(id).await
-            && let Err(error) = worktrees::put_away(&worktrees::managed_root(), &tree).await
-        {
-            tracing::warn!("could not remove the worktree of a finished task: {error}");
+        let Some(tree) = self.tree(id).await else {
+            return;
+        };
+        if !clean(&tree).await.unwrap_or(false) {
+            tracing::info!("kept the folder of a finished task: it has work nobody saved");
+            return;
+        }
+        if let Err(error) = worktrees::put_away(&worktrees::managed_root(), &tree).await {
+            tracing::warn!(
+                "could not remove the worktree of a finished task: {}",
+                said(error)
+            );
         }
     }
 }
 
+/// Marks a task as being sent, for as long as it lives.
+struct Sending(Arc<StdMutex<HashSet<String>>>, String);
+
+impl Sending {
+    fn start(outbox: &Outbox, id: &str) -> Result<Self, String> {
+        let mut sending = outbox
+            .sending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !sending.insert(id.to_owned()) {
+            return Err("It is being sent already.".to_owned());
+        }
+        Ok(Self(Arc::clone(&outbox.sending), id.to_owned()))
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        let mut sending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sending.remove(&self.1);
+    }
+}
+
+/// Whether it may be sent without a card: approved before, or trusted. One that failed is the
+/// person's to try again.
+fn may_go(item: &OutboxRow, settings: &JakeSettings) -> bool {
+    match item.state {
+        OutboxState::Draft => settings.trusts(item.kind),
+        state => state == OutboxState::Approved,
+    }
+}
+
+async fn clean(tree: &WorktreeRecord) -> Result<bool, String> {
+    let status = worktrees::run("git", Path::new(&tree.path), &["status", "--porcelain"]).await;
+    let status = status.map_err(said)?;
+    Ok(status.ok && status.stdout.trim().is_empty())
+}
+
+/// The commit the task's branch is at. Another branch in the folder is an error.
+async fn head(tree: &WorktreeRecord) -> Result<String, String> {
+    let git = async |args: &[&str]| {
+        let out = worktrees::run("git", Path::new(&tree.path), args).await;
+        out.map(|it| it.stdout.trim().to_owned()).map_err(said)
+    };
+    let branch = git(&["branch", "--show-current"]).await?;
+    if branch != tree.branch {
+        return Err(format!(
+            "The folder is on another branch than {}.",
+            tree.branch
+        ));
+    }
+    git(&["rev-parse", "HEAD"]).await
+}
+
 /// Saves everything in the folder on its branch. False when there is no work at all.
 async fn commit(tree: &WorktreeRecord, message: &str) -> Result<bool, String> {
+    head(tree).await?;
     let folder = Path::new(&tree.path);
-    let status = worktrees::run("git", folder, &["status", "--porcelain"]).await;
-    let status = status.map_err(|error| error.to_string())?;
-    if !status.stdout.trim().is_empty() {
+    if !clean(tree).await? {
         worktrees::git_commit_options(folder, message, false, false)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(said)?;
     }
     let commits = worktrees::commits_ahead(tree).await;
-    Ok(commits.map_err(|error| error.to_string())? > 0)
+    Ok(commits.map_err(said)? > 0)
 }
 
 /// What would be sent, as the card shows it.

@@ -106,8 +106,8 @@ pub struct OutboxRow {
     pub body: String,
     /// Where it stands.
     pub state: OutboxState,
-    /// The approval card for it.
-    pub approval_id: Option<String>,
+    /// The commit that was written up: what is sent has to be the same.
+    pub commit: Option<String>,
     /// What the service calls the result, once sent.
     pub external_ref: Option<String>,
     /// Why it could not be sent.
@@ -234,7 +234,7 @@ pub(crate) fn migrate_v25(conn: &mut Connection) -> Result<(), Error> {
             target TEXT NOT NULL,
             body_redacted TEXT NOT NULL,
             state TEXT NOT NULL,
-            approval_id TEXT,
+            commit_sha TEXT,
             external_ref TEXT,
             error TEXT,
             created_at TEXT NOT NULL,
@@ -658,6 +658,14 @@ impl Database {
     pub fn jake_clear_steps(&self, task_id: &str) -> Result<(), Error> {
         self.conn
             .execute("DELETE FROM jake_step WHERE task_id = ?1", [task_id])?;
+        self.jake_clear_outbox(task_id)
+    }
+
+    /// Forgets what a task held for approval.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_clear_outbox(&self, task_id: &str) -> Result<(), Error> {
         self.conn
             .execute("DELETE FROM jake_outbox WHERE task_id = ?1", [task_id])?;
         Ok(())
@@ -697,7 +705,7 @@ impl Database {
     pub fn jake_add_outbox(&self, item: &OutboxRow) -> Result<(), Error> {
         self.conn.execute(
             "INSERT INTO jake_outbox(id, task_id, seq, kind, target, body_redacted, state,
-                approval_id, external_ref, error, created_at, approved_at, published_at)
+                commit_sha, external_ref, error, created_at, approved_at, published_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![
                 item.id,
@@ -707,7 +715,7 @@ impl Database {
                 item.target,
                 item.body,
                 item.state.as_str(),
-                item.approval_id,
+                item.commit,
                 item.external_ref,
                 item.error,
                 item.created_at,
@@ -724,7 +732,7 @@ impl Database {
     /// Returns [`Error`] if the query fails.
     pub fn jake_outbox(&self, task_id: &str) -> Result<Vec<OutboxRow>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, task_id, seq, kind, target, body_redacted, state, approval_id,
+            "SELECT id, task_id, seq, kind, target, body_redacted, state, commit_sha,
                 external_ref, error, created_at, approved_at, published_at
              FROM jake_outbox WHERE task_id = ?1 ORDER BY seq",
         )?;
@@ -737,7 +745,7 @@ impl Database {
                 target: row.get(4)?,
                 body: row.get(5)?,
                 state: word(row, 6, OutboxState::parse)?,
-                approval_id: row.get(7)?,
+                commit: row.get(7)?,
                 external_ref: row.get(8)?,
                 error: row.get(9)?,
                 created_at: row.get(10)?,
@@ -877,7 +885,7 @@ mod tests {
             target: "acme/shop#88".into(),
             body: "Ready.".into(),
             state: OutboxState::Draft,
-            approval_id: None,
+            commit: None,
             external_ref: None,
             error: None,
             created_at: at(6),

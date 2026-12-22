@@ -22,6 +22,8 @@ pub(super) struct Fake {
     answer: StdMutex<Value>,
     pub(super) refuse: StdMutex<Option<(u16, Option<u64>)>>,
     pub(super) asked: StdMutex<Vec<(HeaderMap, Value)>>,
+    /// How long each answer takes, in milliseconds.
+    pub(super) delay: std::sync::atomic::AtomicU64,
 }
 
 impl Fake {
@@ -39,6 +41,8 @@ async fn reply(
     Json(body): Json<Value>,
 ) -> axum::response::Response {
     fake.asked.lock().unwrap().push((headers, body));
+    let delay = fake.delay.load(std::sync::atomic::Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(delay)).await;
     if let Some((status, retry)) = *fake.refuse.lock().unwrap() {
         let mut headers = HeaderMap::new();
         if let Some(retry) = retry {
