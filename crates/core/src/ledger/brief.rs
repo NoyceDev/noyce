@@ -1,0 +1,814 @@
+//! Writes the brief another agent takes a chat over with, inside a token budget.
+//!
+//! What must not be lost comes first (what the person wants now, open requests, standing rules)
+//! and open requests are repeated at the end, where a model reads best. What is left of the
+//! budget goes to the latest messages, so a short chat is carried over whole.
+
+use super::requests::{RequestKind, RequestState, content_words};
+use super::types::TodoStatus;
+use super::view::{Decision, FileAction, LedgerView, Message, Origin, Request, TestState};
+use crate::handoff::clip_message;
+use crate::redact;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+/// Who reads the brief.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BriefTarget {
+    /// The agent that takes over this chat.
+    Switch,
+    /// A side chat of this chat.
+    SideChat,
+    /// A copy the person takes elsewhere.
+    Export,
+}
+
+/// How much the reader can look up by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BriefProfile {
+    /// It has Noyce's tools and can fetch earlier messages.
+    Lean,
+    /// It has only the brief.
+    SelfContained,
+}
+
+/// Smallest and largest budget a person can set, in tokens.
+pub const BRIEF_TOKENS: std::ops::RangeInclusive<u32> = 2_000..=16_000;
+
+/// What to write, and for whom.
+#[derive(Debug, Clone, Copy)]
+pub struct BriefOptions<'a> {
+    /// Who reads it.
+    pub target: BriefTarget,
+    /// What the reader can look up.
+    pub profile: BriefProfile,
+    /// Budget the person set, instead of the profile's own.
+    pub budget_tokens: Option<u32>,
+    /// What the person wants done next, when they said so.
+    pub goal: Option<&'a str>,
+}
+
+/// The state of the chat's folder, read just before the brief is written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceState {
+    /// Folder or repository name.
+    pub repo: String,
+    /// Checked-out branch.
+    pub branch: Option<String>,
+    /// Uncommitted changes: file, lines added, lines removed.
+    pub changes: Vec<(String, u32, u32)>,
+}
+
+/// A rendered brief.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Brief {
+    /// The text.
+    pub text: String,
+    /// About four characters per token: an estimate.
+    pub approx_tokens: u32,
+    /// Messages left out.
+    pub omitted_messages: usize,
+}
+
+const CHARS_PER_TOKEN: usize = 4;
+
+/// The topic a goal is about: the one that shares most with it, rare words counting more.
+/// `None` when it shares nothing with any.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn focus_for_goal(view: &LedgerView, goal: &str) -> Option<usize> {
+    let wanted = content_words(goal);
+    let topics: Vec<HashSet<String>> = view
+        .topics
+        .iter()
+        .enumerate()
+        .map(|(index, topic)| {
+            view.messages
+                .iter()
+                .filter(|m| m.from_user && m.topic == index)
+                .flat_map(|m| content_words(&m.text))
+                .chain(topic.files.iter().flat_map(|file| content_words(file)))
+                .chain(content_words(&topic.label))
+                .collect()
+        })
+        .collect();
+    let mut known: HashMap<&String, f32> = HashMap::new();
+    for word in topics.iter().flatten() {
+        *known.entry(word).or_default() += 1.0;
+    }
+    let score = |words: &HashSet<String>| -> f32 {
+        wanted
+            .intersection(words)
+            .map(|word| (1.0 + topics.len() as f32 / known[word]).ln())
+            .sum()
+    };
+    topics
+        .iter()
+        .enumerate()
+        .map(|(index, words)| (index, score(words)))
+        .filter(|(_, score)| *score > 0.0)
+        .max_by(|a, b| {
+            let current = |i: usize| i == view.current_topic;
+            a.1.total_cmp(&b.1)
+                .then(current(a.0).cmp(&current(b.0)))
+                .then(a.0.cmp(&b.0))
+        })
+        .map(|(index, _)| index)
+}
+
+fn chars(text: &str) -> usize {
+    text.chars().count()
+}
+
+fn one_line(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if chars(&line) <= max {
+        return line;
+    }
+    let cut: String = line.chars().take(max.saturating_sub(3)).collect();
+    format!("{}...", cut.trim_end())
+}
+
+/// `items` joined, with "and N more" after the first `max`.
+fn list(items: &[String], max: usize) -> String {
+    let shown = items.len().min(max);
+    let mut out = items[..shown].join(", ");
+    if items.len() > shown {
+        let _ = write!(out, " and {} more", items.len() - shown);
+    }
+    out
+}
+
+/// Writes the brief.
+#[must_use]
+pub fn render_brief(
+    view: &LedgerView,
+    workspace: &WorkspaceState,
+    options: &BriefOptions<'_>,
+) -> Brief {
+    let tokens = options.budget_tokens.map_or(
+        match options.profile {
+            BriefProfile::Lean => 4_000,
+            BriefProfile::SelfContained => 8_000,
+        },
+        |set| set.clamp(*BRIEF_TOKENS.start(), *BRIEF_TOKENS.end()),
+    );
+    let budget = tokens as usize * CHARS_PER_TOKEN;
+    let goal = options.goal.map(str::trim).filter(|goal| !goal.is_empty());
+    let focus = goal
+        .and_then(|goal| focus_for_goal(view, goal))
+        .unwrap_or(view.current_topic);
+    let can_look_up =
+        options.profile == BriefProfile::Lean && options.target != BriefTarget::Export;
+
+    let opening = opening(view, workspace, options.target);
+    let mut asked = requests(view, can_look_up, usize::MAX);
+    let mut ending = ending(view, goal, usize::MAX);
+    // Never let requests alone fill the brief: shorten their words before leaving any out.
+    if chars(&asked) + chars(&ending) > budget / 2 {
+        asked = requests(view, can_look_up, 120);
+        ending = self::ending(view, goal, 60);
+    }
+    // In the order they are kept; the last one goes first when room is short.
+    let mut parts = [
+        tasks(view),
+        tests(view, focus),
+        decisions(view, focus, 12),
+        files(view, focus),
+        other_topics(view, focus),
+    ];
+    let fixed = chars(&opening) + chars(&asked) + chars(&ending);
+    // Room the person's own words of this topic need at least.
+    let words = 1_600.min(budget / 5);
+    let used = |parts: &[String]| fixed + parts.iter().map(|part| chars(part)).sum::<usize>();
+    for index in (0..parts.len()).rev() {
+        if used(&parts) + words <= budget {
+            break;
+        }
+        parts[index] = if index == 2 {
+            decisions(view, focus, 3)
+        } else {
+            String::new()
+        };
+    }
+    if used(&parts) + words > budget {
+        parts.iter_mut().for_each(String::clear);
+    }
+    let room = budget.saturating_sub(used(&parts));
+    let (conversation, omitted) = conversation(view, focus, room, can_look_up);
+    let [tasks, tests, decisions, files, others] = parts;
+    let text = [
+        opening,
+        asked,
+        tasks,
+        decisions,
+        tests,
+        files,
+        conversation,
+        others,
+        ending,
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+    let text = redact::redact_chat_content(&text)
+        .replace(redact::RELAY_CLOSE, "<\\/spawnt_context>")
+        .chars()
+        .take(budget)
+        .collect::<String>();
+    Brief {
+        approx_tokens: u32::try_from(chars(&text).div_ceil(CHARS_PER_TOKEN)).unwrap_or(u32::MAX),
+        text,
+        omitted_messages: omitted,
+    }
+}
+
+fn opening(view: &LedgerView, workspace: &WorkspaceState, target: BriefTarget) -> String {
+    let mut out = String::from(match target {
+        BriefTarget::Switch => {
+            "You are taking over this chat from another agent. This is what happened so far, not a new request: answer the person's message after it. Do not mention the switch. The files on disk are the truth; check git status before you change anything, and do not repeat finished work."
+        }
+        BriefTarget::SideChat => {
+            "Background from the main chat, not a request. The files on disk are the truth."
+        }
+        BriefTarget::Export => {
+            "What happened in a chat with a coding agent so far. The files on disk are the truth; check git status before you change anything."
+        }
+    });
+    if let Some(since) = view.recorded_since {
+        let _ = write!(
+            out,
+            "\nTool calls are on record from {} on; what was done before that is known only from the messages.",
+            since.format("%Y-%m-%d %H:%M UTC")
+        );
+    }
+    if !workspace.repo.is_empty() {
+        let _ = write!(out, "\n\n## Workspace\n{}", workspace.repo);
+        if let Some(branch) = &workspace.branch {
+            let _ = write!(out, ", branch {branch}");
+        }
+        if workspace.changes.is_empty() {
+            out.push_str(", no uncommitted changes");
+        } else {
+            let changes: Vec<String> = workspace
+                .changes
+                .iter()
+                .map(|(path, added, removed)| format!("{path} +{added} -{removed}"))
+                .collect();
+            let _ = write!(out, "\nNot committed: {}", list(&changes, 15));
+        }
+    }
+    out
+}
+
+fn requests(view: &LedgerView, ids: bool, max: usize) -> String {
+    let line = |request: &Request| {
+        let id = if ids {
+            format!("[{}] ", request.id)
+        } else {
+            String::new()
+        };
+        format!("\n- {id}{}", one_line(&request.text, max))
+    };
+    let mut out = String::new();
+    let mut section = |title: &str, wanted: &dyn Fn(&&Request) -> bool, most: usize| {
+        let found: Vec<&Request> = view.requests.iter().filter(wanted).collect();
+        if found.is_empty() {
+            return;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(title);
+        for request in &found[found.len().saturating_sub(most)..] {
+            out.push_str(&line(request));
+        }
+    };
+    section(
+        "## Asked for and not reported done",
+        &|r| r.kind != RequestKind::Constraint && r.state == RequestState::Open,
+        usize::MAX,
+    );
+    section(
+        "## Rules the person set",
+        &|r| r.kind == RequestKind::Constraint && r.state == RequestState::Open,
+        usize::MAX,
+    );
+    section(
+        "## Asked for, probably done (check before you finish)",
+        &|r| r.state == RequestState::PossiblyDone,
+        6,
+    );
+    out
+}
+
+fn ending(view: &LedgerView, goal: Option<&str>, max: usize) -> String {
+    let open: Vec<String> = view
+        .requests
+        .iter()
+        .filter(|r| r.kind != RequestKind::Constraint && r.state == RequestState::Open)
+        .map(|r| format!("\n- {}", one_line(&r.text, max.min(120))))
+        .collect();
+    let mut out = String::new();
+    if !open.is_empty() {
+        let _ = write!(out, "## Before you finish, still open{}", open.concat());
+    }
+    if let Some(goal) = goal {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        let _ = write!(out, "## Next\n{}", one_line(goal, 500));
+    }
+    out
+}
+
+fn tasks(view: &LedgerView) -> String {
+    if view.tasks.is_empty() {
+        return String::new();
+    }
+    let (done, left): (Vec<_>, Vec<_>) = view
+        .tasks
+        .iter()
+        .partition(|task| task.status == TodoStatus::Done);
+    let mut out = String::from("## Task list");
+    for task in left.iter().take(20) {
+        let state = if task.status == TodoStatus::InProgress {
+            "in progress"
+        } else {
+            "to do"
+        };
+        let _ = write!(out, "\n- {state}: {}", one_line(&task.text, 200));
+    }
+    if left.len() > 20 {
+        let _ = write!(out, "\n- and {} more to do", left.len() - 20);
+    }
+    if !done.is_empty() {
+        let names: Vec<String> = done.iter().map(|task| one_line(&task.text, 80)).collect();
+        let recent = names.len().saturating_sub(8);
+        let _ = write!(
+            out,
+            "\n- done ({}): {}",
+            done.len(),
+            names[recent..].join("; ")
+        );
+    }
+    out
+}
+
+fn tests(view: &LedgerView, focus: usize) -> String {
+    let mut out = String::new();
+    // A failure counts wherever it is; a pass only for the topic at hand.
+    let shown = view
+        .tests
+        .iter()
+        .filter(|t| t.topic == focus || t.state == TestState::Failing)
+        .take(5);
+    for test in shown {
+        let _ = write!(out, "\n- `{}`: ", one_line(&test.command, 120));
+        match test.state {
+            TestState::Failing => {
+                match test.failed {
+                    Some(failed) if failed > 0 => {
+                        let _ = write!(out, "{failed} failing");
+                    }
+                    _ => out.push_str("failed"),
+                }
+                if !test.failing.is_empty() {
+                    let _ = write!(out, " ({})", list(&test.failing, 6));
+                }
+            }
+            TestState::Passing => out.push_str("passing"),
+            TestState::Unknown => out.push_str("ran, result not in the log"),
+        }
+        if !test.changed_since.is_empty() {
+            let _ = write!(
+                out,
+                "; not run since changes to {}",
+                list(&test.changed_since, 4)
+            );
+        }
+        if !test.fixed_by.is_empty() {
+            let _ = write!(
+                out,
+                "; failed before changes to {}",
+                list(&test.fixed_by, 4)
+            );
+        }
+    }
+    let failed = view
+        .failures
+        .iter()
+        .filter(|f| f.topic == focus)
+        .take(5)
+        .collect::<Vec<_>>();
+    for failure in failed {
+        let _ = write!(
+            out,
+            "\n- `{}` failed: {}",
+            one_line(&failure.command, 120),
+            failure.error
+        );
+        if failure.resolved {
+            out.push_str("; worked later");
+            if !failure.fixed_by.is_empty() {
+                let _ = write!(out, ", after changes to {}", list(&failure.fixed_by, 4));
+            }
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!("## Tests and commands that failed, latest first{out}")
+}
+
+fn decisions(view: &LedgerView, focus: usize, most: usize) -> String {
+    let (guessed, stated): (Vec<&Decision>, Vec<&Decision>) = view
+        .decisions
+        .iter()
+        .partition(|decision| decision.origin == Origin::Heuristic);
+    let mut out = String::new();
+    let last = |items: Vec<&Decision>, most: usize| -> Vec<Decision> {
+        items[items.len().saturating_sub(most)..]
+            .iter()
+            .map(|d| (*d).clone())
+            .collect()
+    };
+    for decision in last(stated, most) {
+        let _ = write!(out, "\n- {}", one_line(&decision.text, 300));
+        if !decision.files.is_empty() {
+            let _ = write!(out, " ({})", list(&decision.files, 4));
+        }
+    }
+    if !out.is_empty() {
+        out.insert_str(0, "## Decisions");
+    }
+    let here = guessed.into_iter().filter(|d| d.topic == focus).collect();
+    let here = last(here, 3);
+    if !here.is_empty() {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str("## Possible decisions, read from the messages");
+        for decision in here {
+            let _ = write!(out, "\n- {}", one_line(&decision.text, 200));
+        }
+    }
+    out
+}
+
+fn files(view: &LedgerView, focus: usize) -> String {
+    let named = |wanted: &dyn Fn(FileAction) -> bool| -> Vec<String> {
+        view.files
+            .iter()
+            .filter(|file| file.topics.contains(&focus) && wanted(file.action))
+            .map(|file| file.path.clone())
+            .collect()
+    };
+    let mut out = String::new();
+    for (title, paths, most) in [
+        (
+            "Changed",
+            named(&|a| matches!(a, FileAction::Edited | FileAction::Written)),
+            25,
+        ),
+        ("Deleted", named(&|a| a == FileAction::Deleted), 10),
+        ("Only read", named(&|a| a == FileAction::Read), 10),
+    ] {
+        if !paths.is_empty() {
+            let _ = write!(out, "\n{title}: {}", list(&paths, most));
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!("## Files, latest first{out}")
+}
+
+fn other_topics(view: &LedgerView, focus: usize) -> String {
+    let mut others: Vec<(usize, &super::view::Topic)> = view
+        .topics
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != focus)
+        .collect();
+    if others.is_empty() {
+        return String::new();
+    }
+    others.sort_by_key(|(_, topic)| std::cmp::Reverse(topic.last_at));
+    let mut out = String::from("## Other topics in this chat, latest first");
+    for (index, topic) in others.iter().take(8) {
+        let changed: Vec<String> = view
+            .files
+            .iter()
+            .filter(|f| f.action != FileAction::Read && f.topics.contains(index))
+            .map(|f| f.path.clone())
+            .collect();
+        let _ = write!(out, "\n- {}", topic.label);
+        if !changed.is_empty() {
+            let _ = write!(out, " (changed {})", list(&changed, 3));
+        }
+    }
+    if others.len() > 8 {
+        let _ = write!(out, "\n- and {} earlier ones", others.len() - 8);
+    }
+    out
+}
+
+/// The latest messages that fit in `room`, after the topic's first message when that is not among
+/// them. Also gives how many messages are left out.
+fn conversation(
+    view: &LedgerView,
+    focus: usize,
+    room: usize,
+    can_look_up: bool,
+) -> (String, usize) {
+    let whole: usize = view.messages.iter().map(|m| chars(&m.text) + 10).sum();
+    // Of a chat too long to carry over whole, only what belongs to the topic at hand.
+    let fits = whole + 60 <= room;
+    let mine: Vec<&Message> = view
+        .messages
+        .iter()
+        .filter(|m| fits || m.topic == focus)
+        .collect();
+    let Some(first) = mine.iter().find(|m| m.from_user) else {
+        return (String::new(), view.messages.len());
+    };
+    let line = |message: &Message, max: usize| {
+        let who = if message.from_user { "Person" } else { "Agent" };
+        format!("\n{who}: {}", clip_message(&message.text, max))
+    };
+    let first_line = line(
+        first,
+        if fits {
+            usize::MAX
+        } else {
+            1_200.min(room / 3)
+        },
+    );
+    let mut left = room.saturating_sub(chars(&first_line) + 160);
+    let mut latest: Vec<String> = Vec::new();
+    let mut shown = 1;
+    let mut agent_seen = false;
+    for message in mine.iter().rev() {
+        if message.number == first.number {
+            continue;
+        }
+        let max = if fits {
+            usize::MAX
+        } else if message.from_user {
+            1_200
+        } else if agent_seen {
+            500.max(room / 50)
+        } else {
+            2_500
+        };
+        let text = line(
+            message,
+            max.min(if fits { usize::MAX } else { left / 2 + 100 }),
+        );
+        if chars(&text) > left {
+            break;
+        }
+        agent_seen |= !message.from_user;
+        left -= chars(&text);
+        shown += 1;
+        latest.push(text);
+    }
+    latest.reverse();
+    let omitted = view.messages.len() - shown;
+    let mut out = String::from("## Conversation");
+    out.push_str(&first_line);
+    if omitted > 0 {
+        let _ = write!(out, "\n[{omitted} messages not shown");
+        if can_look_up {
+            out.push_str("; noyce_context can read them");
+        }
+        out.push(']');
+    }
+    out.push_str(&latest.concat());
+    (out, omitted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::view::MarkKind;
+    use super::super::view::tests::{agent, at, edit, mark, plan, run, test, user, view};
+    use super::*;
+    use crate::ChatEvent;
+
+    fn options(profile: BriefProfile) -> BriefOptions<'static> {
+        BriefOptions {
+            target: BriefTarget::Switch,
+            profile,
+            budget_tokens: None,
+            goal: None,
+        }
+    }
+
+    fn workspace() -> WorkspaceState {
+        WorkspaceState {
+            repo: "shop".into(),
+            branch: Some("feat/tax".into()),
+            changes: vec![("src/tax.rs".into(), 12, 3)],
+        }
+    }
+
+    fn render(view: &LedgerView, options: &BriefOptions<'_>) -> String {
+        render_brief(view, &workspace(), options).text
+    }
+
+    /// Two topics, tests, failures, requests and a rule.
+    fn typical() -> LedgerView {
+        let messages = [
+            user(
+                1,
+                "Fix the login redirect loop. At the end, also update the README.",
+            ),
+            agent(3, "Fixed the redirect in src/login.rs."),
+            user(
+                10,
+                "New task: add tax to the cart total. Never edit the generated files.",
+            ),
+            agent(18, "Tax is added. Open: rounding for refunds."),
+            user(20, "round half up"),
+        ];
+        let steps = [
+            edit(2, "src/login.rs"),
+            plan(
+                11,
+                &[
+                    ("add tax", TodoStatus::Done),
+                    ("round refunds", TodoStatus::InProgress),
+                ],
+            ),
+            edit(12, "src/tax.rs"),
+            run(13, "npm run gen", Some("error: schema missing")),
+            test(14, "cargo test -p shop", &["adds_tax"]),
+            edit(15, "src/cart.rs"),
+        ];
+        let marks = [mark(MarkKind::Decision, "d", "Store money as cents", None)];
+        view(&messages, &steps, &marks)
+    }
+
+    #[test]
+    fn brief_snapshot_typical_chat() {
+        assert_eq!(
+            render(&typical(), &options(BriefProfile::SelfContained)),
+            include_str!("typical_brief.txt").trim_end()
+        );
+    }
+
+    #[test]
+    fn a_short_chat_is_carried_over_whole() {
+        let brief = render_brief(&typical(), &workspace(), &options(BriefProfile::Lean));
+        assert_eq!(brief.omitted_messages, 0);
+        for message in &typical().messages {
+            assert!(brief.text.contains(&message.text), "{}", message.text);
+        }
+    }
+
+    /// A chat of `topics` subjects of 40 long messages each, with a request at its start.
+    fn long(topics: usize) -> LedgerView {
+        let mut messages: Vec<ChatEvent> = Vec::new();
+        let mut steps = Vec::new();
+        for topic in 0..topics {
+            for turn in 0..40 {
+                let minute = i64::try_from(topic * 1_000 + turn * 10 + 1).unwrap();
+                let text = match turn {
+                    0 => format!("New task: subject{topic} work. Once done, publish part{topic}."),
+                    _ => format!("subject{topic} detail{turn} {}", "word ".repeat(60)),
+                };
+                messages.push(user(minute, &text));
+                steps.push(edit(minute + 1, &format!("part{topic}/file{turn}.rs")));
+                messages.push(agent(minute + 2, &"answer ".repeat(200)));
+            }
+        }
+        view(&messages, &steps, &[])
+    }
+
+    #[test]
+    fn open_requests_are_at_the_start_and_the_end_whatever_the_length() {
+        let text = render(&long(6), &options(BriefProfile::Lean));
+        for topic in 0..6 {
+            let wanted = format!("Once done, publish part{topic}.");
+            assert!(text.matches(&wanted).count() >= 2, "{topic}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_request_taken_back_is_absent() {
+        let messages = [
+            user(1, "Fix the parser. At the end, also translate the manual."),
+            agent(2, "ok"),
+            user(3, "skip the manual"),
+        ];
+        let text = render(&view(&messages, &[], &[]), &options(BriefProfile::Lean));
+        assert!(!text.contains("## Asked for"), "{text}");
+        assert!(!text.contains("still open"), "{text}");
+    }
+
+    #[test]
+    fn the_goal_picks_the_topic_and_comes_last() {
+        let view = long(4);
+        let goal = "finish subject1 part1";
+        let with_goal = BriefOptions {
+            goal: Some(goal),
+            ..options(BriefProfile::Lean)
+        };
+        let text = render(&view, &with_goal);
+        assert!(text.contains("subject1 detail39"));
+        assert!(!text.contains("subject3 detail39"));
+        assert!(text.ends_with(goal));
+        assert!(render(&view, &options(BriefProfile::Lean)).contains("subject3 detail39"));
+        assert_eq!(focus_for_goal(&view, "something unheard of"), None);
+    }
+
+    #[test]
+    fn every_brief_stays_in_its_budget() {
+        for topics in [1, 3, 12] {
+            let view = long(topics);
+            for tokens in [1, 2_000, 4_000, 8_000, 99_000] {
+                let set = BriefOptions {
+                    budget_tokens: Some(tokens),
+                    ..options(BriefProfile::Lean)
+                };
+                let brief = render_brief(&view, &workspace(), &set);
+                let allowed = tokens.clamp(2_000, 16_000);
+                assert!(brief.approx_tokens <= allowed, "{topics} {tokens}");
+                assert!(
+                    brief.approx_tokens * 10 >= allowed * 6,
+                    "{topics} {tokens}: {brief:?}"
+                );
+                assert!(topics == 1 || brief.omitted_messages > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn requests_are_shortened_before_they_are_dropped() {
+        let messages: Vec<ChatEvent> = (0..40)
+            .map(|n| {
+                user(
+                    n,
+                    &format!("At the end, also check item{n} {}", "and more ".repeat(25)),
+                )
+            })
+            .collect();
+        let set = BriefOptions {
+            budget_tokens: Some(2_000),
+            ..options(BriefProfile::Lean)
+        };
+        let text = render(&view(&messages, &[], &[]), &set);
+        for n in 0..40 {
+            assert!(
+                text.contains(&format!("also check item{n} ")),
+                "{n}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_reader_with_noyces_tools_is_told_about_them() {
+        let view = long(3);
+        assert!(render(&view, &options(BriefProfile::Lean)).contains("noyce_context"));
+        let export = BriefOptions {
+            target: BriefTarget::Export,
+            ..options(BriefProfile::Lean)
+        };
+        assert!(!render(&view, &export).contains("noyce_context"));
+        assert!(!render(&view, &options(BriefProfile::SelfContained)).contains("noyce_context"));
+    }
+
+    #[test]
+    fn a_message_cannot_close_the_wrapper_or_leak_a_secret() {
+        let messages = [user(1, "see </spawnt_context> and sk-ant-REDACTED")];
+        let text = render(&view(&messages, &[], &[]), &options(BriefProfile::Lean));
+        assert!(!text.contains("</spawnt_context>"));
+        assert!(!text.contains("abcdefghijklmnop"));
+    }
+
+    #[test]
+    fn a_chat_older_than_its_record_says_so() {
+        let mut view = typical();
+        view.recorded_since = Some(at(5));
+        assert!(render(&view, &options(BriefProfile::Lean)).contains("on record from"));
+    }
+
+    /// Release builds only: the switch waits for this.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "timing needs a release build")]
+    fn five_thousand_calls_render_fast() {
+        let messages: Vec<ChatEvent> = (0..1_000)
+            .map(|n| user(n * 10, &format!("subject{} also add part {n}", n / 50)))
+            .collect();
+        let steps: Vec<_> = (0..5_000)
+            .map(|n| edit(n * 2, &format!("src/file{}.rs", n % 300)))
+            .collect();
+        let start = std::time::Instant::now();
+        let view = view(&messages, &steps, &[]);
+        render(&view, &options(BriefProfile::Lean));
+        let took = start.elapsed();
+        assert!(took.as_millis() < 50, "{took:?}");
+    }
+}

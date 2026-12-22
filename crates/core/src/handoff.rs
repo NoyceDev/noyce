@@ -85,7 +85,7 @@ fn take_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-fn clip_message(text: &str, max_chars: usize) -> String {
+pub(crate) fn clip_message(text: &str, max_chars: usize) -> String {
     const MARKER: &str = "\n[Message clipped]";
     if text.chars().count() <= max_chars {
         return text.to_owned();
