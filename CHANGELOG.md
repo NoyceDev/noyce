@@ -10,6 +10,7 @@
 - A chat that was handed over says what was carried over and shows the brief it was given.
 - New MCP tools: `noyce_context` looks things up in the calling chat's record, and `noyce_record_decision` adds a decision to it.
 - Settings > General has a brief size, and long chats can switch right away without asking.
+- Jake can take tickets off your hands. Tell him which Linear, GitHub, Jira or CI sources to watch; he has one agent do the work in its own worktree and another check it, then shows you the pull request and the ticket comment before anything is sent. He is off until you turn him on (`noyce jake on`), and `noyce jake status` says what he is doing.
 
 ## 2.4.3 - 2026-12-22
 
