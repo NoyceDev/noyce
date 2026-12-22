@@ -4,12 +4,13 @@
 
 use super::engine::installed;
 use super::memory::{self, ME};
+use super::outbox::Outbox;
 use crate::HandoffError;
 use crate::automation::store;
 use chrono::{DateTime, Local, Utc};
 use noyce_core::jake::{
-    JakeSettings, Pick, PickPolicy, ThreadMessage, chat_prompt, memory_digest, news_line,
-    pick_agent, thread,
+    JakeSettings, Pick, PickPolicy, TaskStatus, ThreadMessage, chat_prompt, memory_digest,
+    news_line, pick_agent, says_send, thread,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, Error, JakeChat};
@@ -19,8 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
-/// After this long without a word a fresh agent goes on: it reads less than the old one.
-const FRESH_AFTER: chrono::Duration = chrono::Duration::hours(6);
+/// After this long without a word his agent is stopped. A fresh one goes on from the thread.
+const REST_AFTER: chrono::Duration = chrono::Duration::hours(1);
 /// Messages one agent answers before a fresh one goes on.
 const MOST_MESSAGES: u32 = 40;
 /// How far back the thread goes at first.
@@ -41,13 +42,86 @@ fn folder() -> PathBuf {
 pub(super) async fn say(db: &Arc<Mutex<Database>>, id: &str, text: &str) -> Result<(), String> {
     let text = crate::api::validate_prompt_text(text)?;
     let id = crate::api::valid_message_id(id).ok_or("That message has no id.")?;
-    db.lock()
-        .await
-        .jake_add_message(id, &redact_chat_content(text), Utc::now())
-        .map_err(|error| error.to_string())?;
+    let sends = {
+        let db = db.lock().await;
+        let new = db.jake_add_message(id, &redact_chat_content(text), Utc::now());
+        let new = new.map_err(|error| error.to_string())?;
+        let task = if new { meant(&db, text)? } else { None };
+        if task.is_some() {
+            // No agent has to read it.
+            db.jake_message_given(id, "")
+                .map_err(|error| error.to_string())?;
+        }
+        task
+    };
+    if let Some(task) = sends {
+        let outbox = Outbox::shared(db);
+        tokio::spawn(async move {
+            if let Err(error) = outbox.publish(&task, None, None).await {
+                tracing::warn!(
+                    "Jake could not send a result: {}",
+                    redact_chat_content(&error)
+                );
+            }
+        });
+    }
     crate::changes::notify(&["jake"], Vec::new());
     spawn(db);
     Ok(())
+}
+
+/// The task a plain "send it" is about: the one it names, or the only one that waits.
+fn meant(db: &Database, text: &str) -> Result<Option<String>, String> {
+    let Some(named) = says_send(text) else {
+        return Ok(None);
+    };
+    let tasks = db.jake_tasks(true).map_err(|error| error.to_string())?;
+    let mut waiting = tasks.into_iter().filter(|it| {
+        let is = |name: &String| it.ticket_key.eq_ignore_ascii_case(name);
+        it.status == TaskStatus::Drafted && named.as_ref().is_none_or(is)
+    });
+    Ok(match (waiting.next(), waiting.next()) {
+        (Some(only), None) => Some(only.id),
+        _ => None,
+    })
+}
+
+/// Starts his agent before the first word, when the person is about to write. It is told
+/// nothing yet, so this uses no tokens.
+pub(super) fn wake(db: &Arc<Mutex<Database>>) {
+    let db = Arc::clone(db);
+    tokio::spawn(async move {
+        if let Ok(_one) = TALKING.try_lock() {
+            let _ = agent(&db).await;
+        }
+    });
+}
+
+/// Stops his agent when nobody has written for a while.
+pub(super) async fn rest(db: &Arc<Mutex<Database>>) {
+    let Ok(_one) = TALKING.try_lock() else { return };
+    let last = store(db, |db| {
+        let Some(chat) = db.jake_chat()? else {
+            return Ok(None);
+        };
+        let last = db.jake_messages_given(&chat.session_id)?.1;
+        Ok(Some((
+            chat.session_id,
+            last.unwrap_or(chat.started_at).max(chat.started_at),
+        )))
+    })
+    .await;
+    if let Ok(Some((session, last))) = last
+        && Utc::now() - last > REST_AFTER
+        && matches!(noyce_pty::host_is_running(&session), Ok(true))
+        && matches!(
+            crate::conversation_accepts_prompt(db, &session).await,
+            Ok(true)
+        )
+        && let Err(error) = noyce_pty::stop_session(&session).await
+    {
+        tracing::warn!("Jake's agent could not be stopped: {error}");
+    }
 }
 
 /// Hands over what was not handed over yet.
@@ -182,11 +256,10 @@ async fn agent(db: &Arc<Mutex<Database>>) -> Result<JakeChat, Trouble> {
         let from: Vec<(&str, &str)> = from.iter().map(|it| (*it, "@default")).collect();
         pick_agent(&from, &quotas, &policy, now)
     };
-    if let Some((chat, (count, last))) = chat {
+    if let Some((chat, (count, _))) = chat {
         let running = !matches!(noyce_pty::host_is_running(&chat.session_id), Ok(false));
         let goes_on = running
             && count < MOST_MESSAGES
-            && now - last.unwrap_or(chat.started_at) < FRESH_AFTER
             && agents.contains(&chat.agent.as_str())
             && matches!(pick(&[chat.agent.as_str()]), Pick::Agent { .. });
         if goes_on {
@@ -338,6 +411,20 @@ mod tests {
         settings.chat_agent = Some("claude-code".into());
         assert_eq!(may_speak(&all, &settings), ["claude-code"]);
         assert!(may_speak(&["codex"], &settings).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_typed_yes_is_for_the_only_draft_or_the_one_it_names() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let db = db.lock().await;
+        let mean = |text: &str| meant(&db, text).unwrap();
+        assert_eq!(mean("send it"), None, "nothing waits");
+        super::super::tools_tests::drafted(&db, "NOY-1");
+        assert_eq!(mean("send it").as_deref(), Some("NOY-1"));
+        super::super::tools_tests::drafted(&db, "NOY-2");
+        assert_eq!(mean("send it"), None, "which one?");
+        assert_eq!(mean("send noy-2").as_deref(), Some("NOY-2"));
+        assert_eq!(mean("send noy-3"), None);
     }
 
     #[tokio::test]

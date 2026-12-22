@@ -24,7 +24,7 @@ How you work:
 - Before you say anything about their tickets, tasks, drafts, limits or what happened while they were away, look \
 with noyce_jake status. Never guess, and say it plainly when something is not known.
 - Changes to code are tasks: start one with noyce_jake start. It runs in its own copy of the project and is checked. \
-Do not edit their projects from here. You may read them to answer a question.
+Do not edit their projects from here. To answer a question about one, read its files; status says where they are.
 - Nothing that others can see goes out before the person says yes with the button under the draft. A draft is not \
 sent: never say it is. Change its wording with noyce_jake edit when they ask.
 - When they ask you to remember or forget something, use noyce_memory and say back what you noted. Lists are in \
@@ -112,6 +112,36 @@ pub fn thread(
     (all, doing)
 }
 
+/// Whether a message is a yes to a draft, and for which ticket if it names one: `send it`,
+/// `yes, send NOY-42`. Only these words; anything more is for Jake to read. No model decides
+/// what goes out.
+#[must_use]
+pub fn says_send(text: &str) -> Option<Option<String>> {
+    let text = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let mut words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|it| !it.is_empty())
+        .collect();
+    if matches!(
+        words.first(),
+        Some(&("yes" | "ok" | "okay" | "yep" | "yeah"))
+    ) {
+        words.remove(0);
+    }
+    if words.last() == Some(&"please") {
+        words.pop();
+    }
+    match words[..] {
+        ["send" | "approve" | "publish"] | ["send" | "approve" | "publish" | "ship", "it"] => {
+            Some(None)
+        }
+        ["send" | "approve" | "publish" | "ship", ticket] if ticket.contains(['-', '#']) => {
+            Some(Some(ticket.to_owned()))
+        }
+        _ => None,
+    }
+}
+
 /// Longest part of a report in a message he sends on his own.
 const MAX_NEWS: usize = 400;
 
@@ -127,6 +157,7 @@ pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
         BriefKind::TaskProposed => format!("{title} is yours now. Shall I start on it?"),
         BriefKind::DraftReady => format!("{title} is finished. Have a look before I send it."),
         BriefKind::ApprovalWaiting => format!("I need you for {title}."),
+        BriefKind::Sent => format!("Sent: {title}."),
         BriefKind::ReviewRequested => format!("Your review is wanted on {title}."),
         BriefKind::CiRed => format!("Checks failed: {title}."),
         BriefKind::QuotaReset => format!("{title}."),
@@ -143,7 +174,10 @@ pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
         }
     };
     // A ticket's own text stays with the ticket.
-    let own = matches!(kind, BriefKind::DraftReady | BriefKind::ApprovalWaiting);
+    let own = matches!(
+        kind,
+        BriefKind::DraftReady | BriefKind::ApprovalWaiting | BriefKind::Sent
+    );
     if own && !detail.is_empty() {
         said.push_str("\n\n");
         said.push_str(&detail);
@@ -308,6 +342,31 @@ mod tests {
         );
         assert!(prompt.contains("Since then you told them:\nYou: NOY-42 is done."));
         assert!(!chat_prompt("hi", now, None, &before[..2]).contains("Since then"));
+    }
+
+    #[test]
+    fn only_a_plain_yes_sends() {
+        for yes in [
+            "send it",
+            "Yes, send it!",
+            "ok ship it",
+            "approve",
+            "send it please.",
+        ] {
+            assert_eq!(says_send(yes), Some(None), "{yes}");
+        }
+        assert_eq!(says_send("yes send NOY-42"), Some(Some("noy-42".into())));
+        for other in [
+            "yes",
+            "ok",
+            "don't send it",
+            "send it to Sam",
+            "send it tomorrow",
+            "send me the list",
+            "should I send it?",
+        ] {
+            assert_eq!(says_send(other), None, "{other}");
+        }
     }
 
     #[test]

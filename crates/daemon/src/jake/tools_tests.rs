@@ -69,7 +69,7 @@ async fn only_jake_works_for_the_person() {
     let status = json!({"op":"status"});
     let seen = ask(&db, "his", "noyce_jake", status.clone()).await.unwrap();
     assert!(
-        seen.contains("off; the person turns it on") && seen.contains("shop, shop-docs"),
+        seen.contains("off; the person turns it on") && seen.contains("- shop-docs: "),
         "{seen}"
     );
     for chat in ["other", "", "nobody"] {
@@ -233,4 +233,29 @@ async fn a_draft_gets_other_words_but_an_old_yes_does_not_send_them() {
     assert!(old.unwrap_err().contains("Read the new version"));
     let state = db.lock().await.jake_outbox(&task.id).unwrap()[0].state;
     assert_eq!(state, OutboxState::Draft);
+}
+
+/// A finished task that waits for the person.
+pub(super) fn drafted(db: &Database, key: &str) {
+    let now = Utc::now();
+    db.jake_save_task(&noyce_store::JakeTask {
+        id: key.into(),
+        source: noyce_core::jake::EventSource::Linear,
+        external_id: key.into(),
+        project_id: "p".into(),
+        repo: None,
+        ticket_key: key.into(),
+        title: "Fix it".into(),
+        body: String::new(),
+        url: None,
+        template: noyce_core::jake::Template::Fix,
+        status: TaskStatus::Drafted,
+        wait: None,
+        branch: None,
+        auto_started_at: None,
+        started_at: None,
+        created_at: now,
+        updated_at: now,
+    })
+    .unwrap();
 }

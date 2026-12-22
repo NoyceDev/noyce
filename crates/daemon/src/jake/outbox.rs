@@ -398,12 +398,14 @@ impl Outbox {
                 }
                 set(&self.db, &task, TaskStatus::Published, None).await?;
                 self.put_away(id).await;
-                let link = left.iter().find_map(|it| it.external_ref.clone());
+                let link = link_of(&left);
                 let name = format!("{}: {}", task.ticket_key, task.title);
                 let message = match link {
                     Some(link) => format!("Jake sent the result of \u{201c}{name}\u{201d}: {link}"),
                     None => format!("Jake finished \u{201c}{name}\u{201d}."),
                 };
+                let detail = link_of(&left).unwrap_or_default();
+                tell(&self.db, &task, BriefKind::Sent, &detail).await?;
                 let key = format!("jake-sent:{}/{}", task.id, Utc::now().timestamp());
                 crate::automation::notice(&self.db, &key, "", &message).await;
                 Ok(())
@@ -710,6 +712,11 @@ async fn commit(tree: &WorktreeRecord, message: &str) -> Result<bool, String> {
 }
 
 /// What would be sent, as the card shows it.
+/// The first result that has an address.
+fn link_of(items: &[OutboxRow]) -> Option<String> {
+    items.iter().find_map(|it| it.external_ref.clone())
+}
+
 fn shown(items: &[OutboxRow]) -> String {
     let one = |it: &OutboxRow| match it.kind {
         TrustedAction::PrReady => format!("Pull request from {}\n\n{}", it.target, it.body),

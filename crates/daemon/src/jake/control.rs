@@ -49,6 +49,10 @@ async fn answer(
     match op.as_str() {
         "state" => {}
         "thread" => return super::chat::show(db).await,
+        "wake" => {
+            super::chat::wake(db);
+            return Ok(json!({"type": "jake"}));
+        }
         "say" => {
             let (id, text) = (word("id"), word("text"));
             let (id, text) = id.zip(text).ok_or("Say something.")?;

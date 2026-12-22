@@ -382,8 +382,10 @@ fn overview(db: &Database) -> Result<String, noyce_store::Error> {
     }
     let used = db.jake_usage(None, today(now))?.input_tokens;
     let _ = writeln!(out, "Used today: {used} input tokens");
-    let projects: Vec<String> = projects(db)?.into_iter().map(|it| it.name).collect();
-    let _ = write!(out, "Projects: {}", projects.join(", "));
+    out.push_str("Projects and where they are:\n");
+    for project in projects(db)?.iter().take(40) {
+        let _ = writeln!(out, "- {}: {}", project.name, project.repo_root);
+    }
     Ok(out)
 }
 

@@ -41,11 +41,12 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     let engine = engine::Engine::new(db.clone());
     // What was written just before Noyce closed.
     chat::spawn(&db);
-    let mut watcher = watch::Watcher::new(db, crate::connections::Endpoints::live());
+    let mut watcher = watch::Watcher::new(db.clone(), crate::connections::Endpoints::live());
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
+        chat::rest(&db).await;
         if let Err(error) = watcher.tick().await {
             tracing::warn!("Jake could not look for news: {error}");
         }
