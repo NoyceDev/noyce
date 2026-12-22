@@ -45,7 +45,7 @@ pub(crate) struct ProviderOverview {
     /// account, so single-account output is unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<String>,
-    /// Quota origins (`""` for this computer, `wsl:<distro>`) this card covers; so a
+    /// Quota origins (`""` for this computer, `wsl:<distro>`, `ssh:<address>`) this card covers; so a
     /// client can pick the card matching a conversation's origin.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     origins: Vec<String>,
@@ -573,7 +573,9 @@ pub(crate) fn provider_usage_overviews_for_profile(
 ) -> Result<Vec<ProviderOverview>, String> {
     let effective_pid = crate::profiles::effective_profile_id(db, profile_id)?;
     let profile = db.get_profile(&effective_pid).map_err(|e| e.to_string())?;
-    let quota = db.get_latest_quota_snapshots().map_err(|e| e.to_string())?;
+    let quota = db
+        .get_quota_snapshots_everywhere()
+        .map_err(|e| e.to_string())?;
     let today = db
         .usage_report_providers("today", None, None)
         .map_err(|e| e.to_string())?;
@@ -638,7 +640,7 @@ pub(super) async fn providers_overview_handler(
         Ok::<_, noyce_store::Error>((
             super::quota::quota_views_from_db(
                 db,
-                db.get_latest_quota_snapshots()?,
+                db.get_quota_snapshots_everywhere()?,
                 chrono::Utc::now(),
             )?,
             profile,

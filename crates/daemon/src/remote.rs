@@ -3887,7 +3887,9 @@ fn conversation_sessions_inner(
     }
     // Bindings run Git for each host; work them out once for the whole list.
     let bindings = session_bindings(sessions, hosted);
-    let quota = db.get_latest_quota_snapshots()?;
+    let quota = db.get_quota_snapshots_everywhere()?;
+    let mut local_quota = quota.clone();
+    local_quota.retain(|q| !q.origin.starts_with("ssh:"));
     let project_names: std::collections::HashMap<String, String> = db
         .list_projects()?
         .into_iter()
@@ -4052,11 +4054,14 @@ fn conversation_sessions_inner(
             })
         });
         let now = chrono::Utc::now();
-        // Limits follow the account this conversation runs under (host or WSL distro).
+        // Limits follow the account this conversation runs under (host, WSL distro or machine).
         let scoped_quota = launch.as_ref().map_or_else(
-            || quota.clone(),
+            || local_quota.clone(),
             |launch| {
-                noyce_core::quota::prefer_origin(&quota, &noyce_core::wsl::origin_of(&launch.repo))
+                noyce_core::quota::prefer_origin(
+                    &quota,
+                    &noyce_core::quota::workspace_origin(&launch.repo),
+                )
             },
         );
         let limits = crate::api::conversation_quota(&scoped_quota, agent, now);

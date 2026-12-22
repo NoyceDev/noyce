@@ -13,7 +13,7 @@ import { chatMatches, conversationKey } from '../data/snapshot-chats';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { limitsForOrigin, originOfWorkspace } from '../data/limits-origin';
+import { limitsForOrigin, limitsOriginOfWorkspace, originOfWorkspace } from '../data/limits-origin';
 import { CHAT_PAGE, isBusyRefusal, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
 import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
 import { ago, agentName, stamp, when, reason } from '../ui/format';
@@ -752,7 +752,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
   const watchOnly = isWatchOnly(chat, KNOWN_MANAGED.get(chat.id));
   useEffect(() => { if (chat.managed !== undefined) KNOWN_MANAGED.set(chat.id, chat.managed); }, [chat.id, chat.managed]);
-  const chatOrigin = originOfWorkspace(chat.workspace);
+  const chatOrigin = limitsOriginOfWorkspace(chat.workspace);
   const agentLimits = limitsForOrigin(limits, chat.agent, chatOrigin);
   const runsOut = agentLimits?.headline?.runsOutAt ? Date.parse(agentLimits.headline.runsOutAt) : NaN;
   const soon = Number.isFinite(runsOut) && runsOut - Date.now() < 30 * 60000 && runsOut > Date.now();

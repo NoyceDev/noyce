@@ -679,7 +679,7 @@ async fn call_tool(
             let provider = args.get("provider").and_then(Value::as_str);
             let snapshots = {
                 let guard = db.lock().await;
-                guard.get_latest_quota_snapshots().unwrap_or_default()
+                guard.get_quota_snapshots_everywhere().unwrap_or_default()
             };
             let views = crate::api::quota::quota_views_with_issues(snapshots);
             let filtered: Vec<Value> = views

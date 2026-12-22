@@ -6,6 +6,7 @@
 //! logged or sent. An account that cannot be read stays separate: two are never merged on a guess.
 
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -25,12 +26,27 @@ type CacheEntry = (String, String, Instant, Account);
 
 static CACHE: Mutex<Vec<CacheEntry>> = Mutex::new(Vec::new());
 
+/// `(provider, ssh:<address>)` to the account its last reading there was for.
+static SSH: Mutex<BTreeMap<(String, String), Account>> = Mutex::new(BTreeMap::new());
+
+pub(crate) fn note_ssh(provider: &str, origin: &str, who: &Identity) {
+    SSH.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            (provider.to_owned(), origin.to_owned()),
+            account_of(who, origin),
+        );
+}
+
 /// Builds an [`Account`] from an optional email and the origin it was read at.
 pub(crate) fn account_from(email: Option<&str>, origin: &str) -> Account {
     let email = email.map(str::trim).filter(|e| !e.is_empty());
     let place = || match origin.strip_prefix("wsl:") {
         Some(distro) => noyce_core::wsl::distro_label(distro),
-        None => "This computer".to_owned(),
+        None => origin.strip_prefix("ssh:").map_or_else(
+            || "This computer".to_owned(),
+            |address| format!("SSH: {address}"),
+        ),
     };
     Account {
         key: email.map_or_else(
@@ -61,6 +77,16 @@ fn account_of(who: &Identity, origin: &str) -> Account {
 /// are read; a stopped WSL distro keeps its last known account, and one never seen falls back to
 /// its origin. Does blocking file IO: call from a blocking thread.
 pub(crate) fn account_for(provider: &str, origin: &str) -> Account {
+    if origin.starts_with("ssh:") {
+        // Known from the last reading there; a machine is never asked from here.
+        let accounts = SSH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return accounts
+            .get(&(provider.to_owned(), origin.to_owned()))
+            .cloned()
+            .unwrap_or_else(|| account_from(None, origin));
+    }
     if let Ok(cache) = CACHE.lock()
         && let Some((_, _, at, account)) = cache
             .iter()
@@ -97,9 +123,9 @@ pub(crate) fn account_for(provider: &str, origin: &str) -> Account {
 /// Who is signed in: an id no other account shares (account plus organization or user) and the
 /// email. Either is `None` when the agent does not record it.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Identity {
-    id: Option<String>,
-    email: Option<String>,
+pub(crate) struct Identity {
+    pub(crate) id: Option<String>,
+    pub(crate) email: Option<String>,
 }
 
 fn read_identity(provider: &str, origin: &str) -> Identity {
@@ -129,9 +155,12 @@ fn read_identity(provider: &str, origin: &str) -> Identity {
                 &home,
             ))
         }
-        "codex" => codex_identity(
-            &home.map_or_else(crate::vendor_limits::codex_home, |home| home.join(".codex")),
-        ),
+        "codex" => {
+            let dir =
+                home.map_or_else(crate::vendor_limits::codex_home, |home| home.join(".codex"));
+            std::fs::read(dir.join("auth.json"))
+                .map_or_else(|_| Identity::default(), |auth| codex_identity(&auth))
+        }
         "antigravity" => Identity {
             id: None,
             email: match home {
@@ -156,13 +185,10 @@ fn claude_identity(profile: &Path) -> Identity {
 }
 
 /// Codex names its account only in `auth.json`; the ids and email are taken, the tokens dropped.
-fn codex_identity(dir: &Path) -> Identity {
-    let Ok(bytes) = std::fs::read(dir.join("auth.json")) else {
-        return Identity::default();
-    };
+pub(crate) fn codex_identity(auth: &[u8]) -> Identity {
     Identity {
-        id: crate::credential_sync::account_of("codex", &bytes, None),
-        email: serde_json::from_slice::<Value>(&bytes)
+        id: crate::credential_sync::account_of("codex", auth, None),
+        email: serde_json::from_slice::<Value>(auth)
             .ok()
             .and_then(|file| crate::credential_sync::codex_claims(&file))
             .and_then(|claims| text(claims.get("email"))),
@@ -180,36 +206,25 @@ mod tests {
     #[test]
     fn codex_homes_signed_in_to_one_account_share_a_key_and_others_do_not() {
         // Header and signature are junk; the claims are {"sub":"u1"|"u2","email":"Dev@x.com"}.
-        let dir = tempfile::tempdir().expect("dir");
-        let home = |name: &str, account: &str, claims: &str| {
-            let home = dir.path().join(name);
-            std::fs::create_dir_all(&home).expect("home");
-            std::fs::write(
-                home.join("auth.json"),
-                serde_json::json!({"tokens": {"account_id": account, "access_token": "SECRET",
-                    "id_token": format!("e30.{claims}.sig")}})
-                .to_string(),
-            )
-            .expect("auth");
-            codex_identity(&home)
+        let home = |account: &str, claims: &str| {
+            let auth = serde_json::json!({"tokens": {"account_id": account,
+                "access_token": "SECRET", "id_token": format!("e30.{claims}.sig")}});
+            codex_identity(auth.to_string().as_bytes())
         };
         let u1 = "eyJzdWIiOiJ1MSIsImVtYWlsIjoiRGV2QHguY29tIn0";
         let u2 = "eyJzdWIiOiJ1MiIsImVtYWlsIjoiRGV2QHguY29tIn0";
-        let host = account_of(&home("host", "acct", u1), "");
-        let distro = account_of(&home("distro", "acct", u1), "wsl:Ubuntu");
+        let host = account_of(&home("acct", u1), "");
+        let distro = account_of(&home("acct", u1), "wsl:Ubuntu");
         assert_eq!(host, distro);
         assert_eq!(host.label, "Dev@x.com");
         assert!(!format!("{host:?}").contains("SECRET"));
-        for (name, account, claims) in [("team", "other", u1), ("member", "acct", u2)] {
+        for (account, claims) in [("other", u1), ("acct", u2)] {
             assert_ne!(
                 host.key,
-                account_of(&home(name, account, claims), "wsl:Ubuntu").key
+                account_of(&home(account, claims), "wsl:Ubuntu").key
             );
         }
-        assert_eq!(
-            codex_identity(&dir.path().join("none")),
-            Identity::default()
-        );
+        assert_eq!(codex_identity(b""), Identity::default());
     }
 
     #[test]

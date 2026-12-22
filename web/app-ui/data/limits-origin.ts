@@ -13,6 +13,12 @@ export function originOfWorkspace(path: string | null | undefined): string {
   return m ? originOfDistro(m[1]) : '';
 }
 
+/** Where a chat's limits come from: an SSH chat's `ssh://address/folder` is that machine's (`ssh:address`), else as {@link originOfWorkspace}. */
+export function limitsOriginOfWorkspace(path: string | null | undefined): string {
+  const address = /^ssh:\/\/([^/]+)/.exec(path || '')?.[1];
+  return address ? `ssh:${address}` : originOfWorkspace(path);
+}
+
 /** A person-readable name for an origin when the caller has no better label. */
 export function originName(origin: string): string {
   if (!origin) return 'this computer';

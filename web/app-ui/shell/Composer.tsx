@@ -299,7 +299,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const box = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const runOrigin = origin ?? (target?.ssh ? `ssh:${target.ssh.id}` : originOfDistro(target?.distro));
+  const runOrigin = origin ?? (target?.ssh ? `ssh:${target.ssh.address || target.ssh.id}` : originOfDistro(target?.distro));
   const runWhere = target?.label || originName(runOrigin);
   const agentCard = limits?.find((p) => p.provider === agent) || null;
   const current = limitsForOrigin(limits, agent, runOrigin);
@@ -307,7 +307,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const currentLeftPct = currentWindow?.leftPct ?? null;
   const limitTone = leftTone(currentLeftPct);
   const limitLow = currentLeftPct != null && currentLeftPct < 30;
-  // A machine over SSH reports no limits: say nothing in the chip rather than the same note every time.
+  // A machine over SSH without a reading (limits off, or never reached): say nothing in the chip.
   const currentLeft = current ? leftText(current, model) : agentCard && !target?.ssh ? noLimitsText(agentCard.name, runWhere) : null;
   // One agent row per provider; extra accounts show only in the limits popover.
   const agentCards = agentRows(limits, target?.ssh ? null : catalogAgents);
@@ -1036,7 +1036,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               // A saved machine that cannot take a chat now stays listed with its status and the reason.
               <button key={m.id} type="button" role="menuitemradio" aria-checked={target?.ssh?.id === m.id} aria-disabled={m.blocked ? true : undefined} className="menu-item machine-item" data-active={target?.ssh?.id === m.id} title={`${m.address}:${m.folder}`}
                 aria-describedby={m.blocked ? `${machineIds}-why-${m.id}` : undefined}
-                onClick={() => { if (m.blocked) return; onTarget?.({ distro: null, label: m.name, ssh: { id: m.id, folder: m.folder || '', agents: m.agents, signedOut: m.signedOut } }); setMenu(null); }}>
+                onClick={() => { if (m.blocked) return; onTarget?.({ distro: null, label: m.name, ssh: { id: m.id, address: m.address, folder: m.folder || '', agents: m.agents, signedOut: m.signedOut } }); setMenu(null); }}>
                 <Icon name={m.status === 'offline' ? 'wifi-off' : 'server'} />
                 <span className="grow">
                   <span className="ellipsis">{m.name}</span>

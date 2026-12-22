@@ -134,7 +134,7 @@ pub(crate) fn cli_email(gemini: &std::path::Path) -> Option<String> {
         })
 }
 
-fn logged_email(log: &str) -> Option<String> {
+pub(crate) fn logged_email(log: &str) -> Option<String> {
     let (_, rest) = log.rsplit_once("applyAuthResult: email=")?;
     let email = rest.split([',', ' ', '\r', '\n']).next()?;
     email.contains('@').then(|| email.to_owned())

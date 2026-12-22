@@ -838,7 +838,7 @@ pub(crate) fn codex_claims(file: &Value) -> Option<Value> {
 
 /// The sign-in file of `item` on a POSIX machine, as `$f`. Exit 4: not kept in a file there; 5:
 /// Codex's config.toml, which says where, could not be read.
-fn remote_file(item: &str) -> &'static str {
+pub(crate) fn remote_file(item: &str) -> &'static str {
     match item {
         "claude-code" => {
             r#"[ "$(uname -s)" = Darwin ] && exit 4; f=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"#
@@ -860,7 +860,7 @@ fn remote_file(item: &str) -> &'static str {
 /// inside [`SSH_TIMEOUT`]): escapes go line by line, before the lines are joined (an escape never
 /// spans one), and each string is its own awk record, as editing fields of one long record is not. Exit 3: no such
 /// file; 4: `item` names its account in its sign-in file, or names none; 5: not readable.
-fn profile_script(item: &str) -> String {
+pub(crate) fn profile_script(item: &str) -> String {
     if item != "claude-code" {
         return "exit 4".to_owned();
     }
@@ -886,7 +886,7 @@ fn read_script(item: &str) -> String {
 }
 
 /// The file between the read script's marks, `None` when they are missing.
-fn between_marks(output: &[u8]) -> Option<&[u8]> {
+pub(crate) fn between_marks(output: &[u8]) -> Option<&[u8]> {
     let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let rest = &output[find(output, READ_START)? + READ_START.len()..];
     Some(&rest[..find(rest, READ_END)?])

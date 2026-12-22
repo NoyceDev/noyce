@@ -116,6 +116,7 @@ pub mod spotify;
 mod ssh;
 mod ssh_always_on;
 mod ssh_host;
+mod ssh_limits;
 mod ssh_remote;
 mod support;
 pub mod sync;
