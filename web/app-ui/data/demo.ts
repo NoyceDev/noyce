@@ -6,7 +6,7 @@ import { DemoSpotify } from './demoSpotify';
 import { DEMO_DEVICE_MESSAGES, DemoDevice } from './demo-device';
 import { DemoPlugins } from './demo-plugins';
 import { demoAgentGraph, demoAgentGraphSession } from './demo-graph';
-import type { ActivityDismissRequest, ActivityFeedPage, ActivityFeedQuery, ActivityItem, Agent, Approval, Change, Chat, DeleteChatOptions, Insights, Message, Model, Project, ProviderLimits, Range, Reply, Source, SwitchResult, Today } from './source';
+import type { ActivityDismissRequest, ActivityFeedPage, ActivityFeedQuery, ActivityItem, Agent, Approval, Change, Chat, DeleteChatOptions, Insights, Message, Model, Project, ProviderLimits, Range, Reply, Source, PreparedHandoff, SwitchResult, Today } from './source';
 
 const NOW = Date.now();
 const ago = (min: number) => new Date(NOW - min * 60000).toISOString();
@@ -394,7 +394,7 @@ export class DemoSource implements Source {
     if (c) c.state = 'idle';
   }
 
-  async switchModel(chatId: string, agent: Agent, _model?: string, _handoffSummary?: string): Promise<SwitchResult> {
+  async switchModel(chatId: string, agent: Agent, _model?: string, _prepared?: PreparedHandoff): Promise<SwitchResult> {
     const c = this.list.find((x) => x.id === chatId);
     if (!c) return;
     const from = c.agent;

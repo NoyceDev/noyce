@@ -11,11 +11,12 @@ import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from 
 import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { chatMatches, conversationKey } from '../data/snapshot-chats';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { limitsForOrigin, limitsOriginOfWorkspace, originOfWorkspace } from '../data/limits-origin';
 import { CHAT_PAGE, isBusyRefusal, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
 import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
+import { HandoffNotice, MessageMarks, StateSection, useHandoff } from '../ui/ChatState';
 import { ago, agentName, stamp, when, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
 import { Icon } from '../ui/Icon';
@@ -235,7 +236,7 @@ function ClampedBubble({ text }: { text: string }) {
 }
 
 /** Your message, with files attached in Noyce shown under it. */
-function UserMessage({ source, chat, m, onOpen, onImageLoaded, buildGallery }: { source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
+function UserMessage({ source, chat, m, onOpen, onImageLoaded, buildGallery, onToast }: { onToast: (text: string) => void; source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
   const { body, files, images, names, side } = useMemo(() => {
     // A side chat's first message: the brief the desktop sent with it folds into a chip.
     const side = splitSideContext(m.text);
@@ -260,6 +261,7 @@ function UserMessage({ source, chat, m, onOpen, onImageLoaded, buildGallery }: {
       {images > 0 && <HistoryImages source={source} chatId={chat.id} eventId={m.id} count={images} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} names={names} label={`Pasted image, ${clock(m.at)}`} />}
       {body.trim() && <ClampedBubble text={body} />}
       {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
+      <MessageMarks source={source} chatId={chat.id} eventId={m.id} onToast={onToast} />
     </div>
   );
 }
@@ -877,6 +879,13 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   // A problem and a routine note share the place over the box: the newer one shows, and a problem
   // comes back when a later note fades.
   const [noteNewer, setNoteNewer] = useState(false);
+  const handoff = useHandoff(source, chat);
+  // The message the brief went out with: the first one after it, give or take the agent's clock.
+  const continuedAt = useMemo(() => {
+    if (!handoff) return null;
+    const from = Date.parse(handoff.at) - 5000;
+    return messages?.find((m) => m.role === 'user' && Date.parse(m.at) >= from)?.id ?? null;
+  }, [handoff, messages]);
   useLayoutEffect(() => { if (toast) setNoteNewer(true); }, [toast]);
   useLayoutEffect(() => { if (error) setNoteNewer(false); }, [error]);
   const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
@@ -933,20 +942,24 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           ) : b.kind === 'thought' ? (
             <ReplyMarkdown key={b.m.id} text={b.m.text} thought />
           ) : b.m.role === 'user' ? (
+            <Fragment key={b.m.id}>
+            {b.m.id === continuedAt && handoff && <HandoffNotice handoff={handoff} />}
             <UserMessage
-              key={b.m.id}
               source={source}
               chat={chat}
               m={b.m}
               onOpen={openPreview}
               onImageLoaded={onImageLoaded}
               buildGallery={buildGallery}
+              onToast={setToast}
             />
+            </Fragment>
           ) : (
             <div key={b.m.id} className="reply" data-event-id={b.m.id}>
               <ReplyMarkdown text={b.m.text} />
               <div className="reply-meta">
                 <CopyButton text={b.m.text} label="Copy reply" />
+                <MessageMarks source={source} chatId={chat.id} eventId={b.m.id} onToast={setToast} />
                 <span title={new Date(b.m.at).toLocaleString()}>{stamp(b.m.at)}</span>
               </div>
             </div>
@@ -2452,6 +2465,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
           </button>
         );
       })}
+      <StateSection source={source} chat={chat} />
       {/* Conflicts are predicted between worktrees of a project, so a chat without a folder has no row. */}
       {!noFolder && <ConflictsSection source={source} chat={chat} changes={changes} onOpenFile={onOpenFile} onOpenChat={onOpenChat} onToast={onToast} />}
       <FilesSection source={source} chat={chat} onOpen={onPreview} />

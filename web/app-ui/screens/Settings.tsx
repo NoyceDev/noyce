@@ -77,7 +77,7 @@ const ACCOUNT_SECTIONS: Section[] = ['Account', 'Profiles', 'Devices and phone',
 const PHONE_INTEGRATIONS: Partial<Record<Section, AgentToolProvider>> = { GitHub: 'github', GitLab: 'gitlab', Bitbucket: 'bitbucket', Jira: 'jira', Linear: 'linear', Slack: 'slack' };
 /** Words each page answers to in the settings search, besides its own and its group's name. */
 const SECTION_TERMS: Record<Section, string> = {
-  General: 'phone model models limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary long chat switching agents ai summary tokens',
+  General: 'phone model models limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary brief size long chats switching agents ai summary tokens',
   Profiles: 'profile workspace identity color rules repo folder isolate shared copy wizard unlink credentials browser partition',
   Appearance: 'theme mode light dark system high contrast accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
   Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce',
@@ -562,7 +562,7 @@ const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', code
 type CliStatus = { supported: boolean; installed: boolean; linkPath: string; other: string | null };
 
 function General({ api }: { api: DesktopApi }) {
-  const routing = useSetting<{ policy: string; fallback_order: string[]; fallback_models?: Record<string, string>; handoff_summary?: string }>(api, 'routing/policy');
+  const routing = useSetting<{ policy: string; fallback_order: string[]; fallback_models?: Record<string, string>; handoff_summary?: string; handoff_brief_tokens?: number | null }>(api, 'routing/policy');
   const catalog = useSetting<{ providers?: { agent: string; models?: { model: string; display_name: string }[] }[] }>(api, 'model-catalog');
   const notify = useSetting<Record<string, boolean | number>>(api, 'settings/notifications');
   const hibernation = useSetting<{ enabled: boolean; idle_minutes: number }>(api, 'settings/hibernation');
@@ -628,13 +628,21 @@ function General({ api }: { api: DesktopApi }) {
           ) : <SkInline w={44} />}
         </Row>
       </Group>
-      <Group title="Handoff summary">
-        <Row title="Long-chat summary" desc="How context from long chats is carried when switching agents. AI summary uses tokens from the outgoing agent's plan.">
+      <Group title="Switching agents">
+        <Row title="Long chats" desc="A chat too long to carry over whole goes to the next agent as a brief: what is open, what changed, what failed and the latest conversation. An added summary uses tokens from the outgoing agent's plan.">
           <Segmented
-            label="Handoff summary"
+            label="Long chats"
             value={routing.value?.handoff_summary || 'ask'}
-            options={[['ask', 'Ask each time'], ['ai', 'AI summary'], ['noyce', 'Noyce summary (no tokens)']]}
+            options={[['ask', 'Show the brief first'], ['ai', 'Add a summary'], ['noyce', 'Switch right away']]}
             onChange={(handoff_summary) => routing.save(() => api.post('routing/policy', { policy: routing.value?.policy || 'ask_first', handoff_summary }))}
+          />
+        </Row>
+        <Row title="Brief size" desc="The most a brief may take of the next agent's context. A larger one keeps more of the conversation.">
+          <Segmented
+            label="Brief size"
+            value={String(routing.value?.handoff_brief_tokens ?? 0)}
+            options={[['3000', 'Small'], ['0', 'Standard'], ['12000', 'Large']]}
+            onChange={(tokens) => routing.save(() => api.post('routing/policy', { policy: routing.value?.policy || 'ask_first', handoff_brief_tokens: Number(tokens) }))}
           />
         </Row>
       </Group>
