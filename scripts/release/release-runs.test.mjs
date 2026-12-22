@@ -18,7 +18,7 @@ const packaged = [
   job('clippy + test (ubuntu-latest)'),
   job('device e2e (android emulator)'),
   job('desktop smoke (macOS arm64)'),
-  job('console e2e (Windows release binary)'),
+  job('console e2e (Windows release binary, 1/4)'),
 ];
 
 test('releaseRunState waits for the whole run and every package job', () => {
