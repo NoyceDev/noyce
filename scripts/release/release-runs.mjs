@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 
 // Every ci.yml job gates a release except those with continue-on-error, which cannot fail the run.
 const NON_GATING_JOB = /^handoff evals/;
+// Jobs ci.yml skips by design in a package=true run (`if: ... && !inputs.package`): GitHub still lists them, as skipped.
+const SKIPPED_IN_RELEASE_JOB = /^device e2e \(ios simulator\)$/;
 // The jobs each run (by RUN_WORKFLOWS flag) must list before it counts as passed, by name prefix. A package=true ci.yml
 // run has all of its own; the jobs that test the packages are listed only once they are built.
 const REQUIRED_JOBS = {
@@ -183,9 +185,10 @@ export function prepareFailureHint(error, { runs, started, passed }) {
   return [`${named} may still be running; reuse them with ${reuse}.`];
 }
 
-/** The run's gating jobs that finished without passing (a skipped job counts: it did not run). */
+/** The run's gating jobs that finished without passing (a skipped job counts: it did not run, unless ci.yml skips it in every release run). */
 export function failedJobs(jobs) {
-  return jobs.filter((job) => !NON_GATING_JOB.test(job.name) && job.status === 'completed' && job.conclusion !== 'success');
+  return jobs.filter((job) => !NON_GATING_JOB.test(job.name) && job.status === 'completed' && job.conclusion !== 'success'
+    && !(job.conclusion === 'skipped' && SKIPPED_IN_RELEASE_JOB.test(job.name)));
 }
 
 /**
