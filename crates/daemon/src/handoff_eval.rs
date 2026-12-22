@@ -16,9 +16,9 @@ use noyce_core::handoff_eval::{
     score_handoff,
 };
 use noyce_core::ledger::{
-    BriefOptions, BriefProfile, BriefTarget, LedgerInput, MAX_COMMAND, MAX_ERROR_LINE,
-    RequestState, StepClass, StepOutcome, TestOutcome, TodoItem, TodoStatus, ToolStep,
-    WorkspaceState, bounded_redacted, build_view, render_brief,
+    BriefOptions, BriefProfile, BriefTarget, LedgerInput, MAX_COMMAND, MAX_ERROR_LINE, StepClass,
+    StepOutcome, TestOutcome, TodoItem, TodoStatus, ToolStep, WorkspaceState, bounded_redacted,
+    build_view, render_brief,
 };
 use noyce_core::{ChatEvent, ChatRole, TrustLevel, handoff_summary};
 use serde::Deserialize;
@@ -314,11 +314,11 @@ fn compare_case(case: &FixtureCase, for_brief: bool) -> Result<Comparison, EvalE
             goal: case.goal.as_deref(),
         },
     );
-    let open: Vec<&str> = view
-        .requests
-        .iter()
-        .filter(|r| r.state == RequestState::Open && brief.text.contains(&r.text))
-        .map(|r| r.text.as_str())
+    // What the brief itself lists as open, not what its conversation happens to quote.
+    let open: String = brief
+        .text
+        .split("\n\n## ")
+        .filter(|part| part.starts_with("Asked for and not") || part.starts_with("Rules the"))
         .collect();
     // The same pre-cleaning a switch does before it builds the transcript.
     let events = noyce_adapters::codex::clean_stored_conversation(
@@ -330,7 +330,7 @@ fn compare_case(case: &FixtureCase, for_brief: bool) -> Result<Comparison, EvalE
         for_brief,
         &transcript,
         &brief.text,
-        &open.join("\n"),
+        &open,
         &case.expect,
     ))
 }

@@ -8,8 +8,8 @@ use std::collections::HashSet;
 
 /// Longest request kept.
 pub const MAX_REQUEST: usize = 300;
-/// Most requests taken from one message.
-const MAX_PER_MESSAGE: usize = 8;
+/// Most requests taken from one message: a bound for pasted specifications.
+const MAX_PER_MESSAGE: usize = 50;
 
 word_enum! {
     /// What a request asks for.
@@ -394,6 +394,32 @@ const FINISHED: &[&str] = &[
     "i've done",
 ];
 
+/// Whether the words before a cue turn it around: "don't skip".
+fn negated(before: &str) -> bool {
+    words(before).last().is_some_and(|word| {
+        matches!(
+            word.as_str(),
+            "don't" | "dont" | "not" | "never" | "cannot" | "can't" | "cant" | "without"
+        )
+    })
+}
+
+/// Whether a sentence only asks or supposes that work is finished or dropped.
+fn supposes(lower: &str, before: &str) -> bool {
+    let first = words(lower);
+    first.first().is_some_and(|word| {
+        matches!(
+            word.as_str(),
+            "should" | "did" | "do" | "why" | "are" | "is"
+        ) && lower.ends_with('?')
+    }) || words(before).iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "when" | "once" | "after" | "before" | "if" | "until"
+        )
+    })
+}
+
 /// Ids of the open requests a message takes back (`Withdrawn`) or calls finished (`Done`).
 /// Only a request that shares its subject with the message is touched.
 #[must_use]
@@ -403,7 +429,9 @@ pub fn detect_withdrawal(text: &str, open: &[(String, String)]) -> Vec<(String, 
         let lower = sentence.to_ascii_lowercase().replace('\u{2019}', "'");
         let cue = |list: &[&str]| {
             list.iter()
-                .find_map(|cue| has(&lower, cue).map(|at| at + cue.len()))
+                .filter_map(|cue| Some((has(&lower, cue)?, cue.len())))
+                .find(|(at, _)| !negated(&lower[..*at]) && !supposes(&lower, &lower[..*at]))
+                .map(|(at, length)| at + length)
         };
         let (state, end) = match (cue(TAKE_BACK), cue(FINISHED)) {
             (Some(end), _) => (RequestState::Withdrawn, end),
@@ -559,5 +587,32 @@ mod tests {
         assert!(ids("never mind").is_empty());
         assert!(ids("skip the header").is_empty());
         assert!(ids("The docs look good").is_empty());
+    }
+
+    #[test]
+    fn a_negated_or_conditional_cue_takes_nothing_back() {
+        let open = [("r1".to_owned(), "At the end, update the README.".to_owned())];
+        for text in [
+            "Don't skip the README.",
+            "never skip the README",
+            "please do not cancel the README",
+            "I'm not done with the README",
+            "are you done with the README?",
+            "when you're done with the README tell me",
+        ] {
+            assert_eq!(detect_withdrawal(text, &open), [], "{text}");
+        }
+        for text in ["Skip the README.", "don't stop, but skip the README"] {
+            assert_eq!(detect_withdrawal(text, &open).len(), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_rule_after_many_requests_is_still_found() {
+        let mut text: String = (0..12).map(|n| format!("Also fix page{n}. ")).collect();
+        text.push_str("Never modify production migrations.");
+        let found = detect_requests(&text);
+        assert_eq!(found.len(), 13);
+        assert_eq!(found[12].0, Constraint);
     }
 }

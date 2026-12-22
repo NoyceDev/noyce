@@ -282,10 +282,12 @@ pub fn build_view(input: &LedgerInput<'_>) -> LedgerView {
     };
     let turns: Vec<usize> = input.steps.iter().map(|s| turn_of(s.started_at)).collect();
     let (topics, topic_of_turn) = topics(&messages, &asked, input, &turns);
-    let topic_at = |at| topic_of_turn.get(turn_of(at)).copied().unwrap_or(0);
-    let message_topics: Vec<usize> = messages.iter().map(|m| topic_at(m.at)).collect();
-    for (message, topic) in messages.iter_mut().zip(message_topics) {
-        message.topic = topic;
+    // By position: two messages may share a time.
+    let mut seen = 0_usize;
+    for message in &mut messages {
+        seen += usize::from(message.from_user);
+        let turn = seen.saturating_sub(1);
+        message.topic = topic_of_turn.get(turn).copied().unwrap_or(0);
     }
     let step_topics: Vec<usize> = turns
         .iter()
@@ -542,19 +544,68 @@ fn touches(step: &ToolStep) -> bool {
         )
 }
 
-/// A command without what does not change its meaning, so that reruns are recognised.
-fn same_command(command: &str) -> String {
-    let main = command
+/// Whether a part of a command only prepares what follows it.
+fn prepares(part: &str) -> bool {
+    let part = part.trim();
+    part.is_empty()
+        || ["cd ", "export ", "set ", "$env:"]
+            .iter()
+            .any(|s| part.starts_with(s))
+}
+
+/// Where the first pipe outside quotes is, and whether the exit code is the main command's: not
+/// behind a pipe, `|| true`, a later command or `&`.
+fn shell_shape(command: &str) -> (Option<usize>, bool) {
+    let (mut pipe, mut tells) = (None, true);
+    let mut quote = None;
+    let mut part = 0;
+    let mut chars = command.char_indices().peekable();
+    let mut last = ' ';
+    while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map(|(_, c)| *c);
+        match (quote, c) {
+            (Some(open), _) if open == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '|') => {
+                pipe.get_or_insert(at);
+                tells = false;
+            }
+            (None, ';' | '\n') => {
+                let more = !command[at + 1..].trim().is_empty();
+                tells &= !more || prepares(&command[part..at]);
+                part = at + 1;
+            }
+            (None, '&') if next == Some('&') => {
+                chars.next();
+                part = at + 2;
+            }
+            (None, '&') if last != '>' && next != Some('>') => tells = false,
+            _ => {}
+        }
+        last = c;
+    }
+    (pipe, tells)
+}
+
+/// The folder a command changes to, and the command without what does not change its meaning, so
+/// that reruns are recognised.
+fn same_command(command: &str) -> (String, String) {
+    let command = &command[..shell_shape(command).0.unwrap_or(command.len())];
+    let mut folder = "";
+    let main: Vec<&str> = command
         .split("&&")
         .map(str::trim)
-        .filter(|part| !part.starts_with("cd ") && !part.starts_with("export "))
-        .collect::<Vec<_>>()
-        .join(" && ");
-    let main = main.split(" | ").next().unwrap_or(&main).to_owned();
-    main.replace("2>&1", "")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+        .filter(|part| {
+            if let Some(to) = part.strip_prefix("cd ") {
+                folder = to.trim();
+            }
+            !prepares(part)
+        })
+        .collect();
+    let main = main.join(" && ").replace("2>&1", "");
+    let main = main.split_whitespace().collect::<Vec<_>>().join(" ");
+    (folder.to_owned(), main)
 }
 
 /// Commands that look around; one that finds nothing is not a failed attempt.
@@ -573,6 +624,9 @@ fn only_looks(command: &str) -> bool {
     }
 }
 
+/// Most files named as changed between two runs of a command.
+const MAX_CHANGED: usize = 50;
+
 type Work = (Vec<FileEntry>, Vec<TestEntry>, Vec<Failure>);
 
 fn work(steps: &[ToolStep], topics: &[usize]) -> Work {
@@ -582,15 +636,20 @@ fn work(steps: &[ToolStep], topics: &[usize]) -> Work {
     // Changes in order, to say what lies between a failure and the success after it.
     let mut changes: Vec<(DateTime<Utc>, &String)> = Vec::new();
     let between = |changes: &[(DateTime<Utc>, &String)], from: DateTime<Utc>| {
-        let mut out: Vec<String> = Vec::new();
-        for (_, path) in changes.iter().rev().take_while(|(at, _)| *at > from) {
-            if !out.contains(path) {
-                out.push((*path).clone());
-            }
-        }
+        let mut seen: HashSet<&String> = HashSet::new();
+        let mut out: Vec<String> = changes
+            .iter()
+            .rev()
+            .take_while(|(at, _)| *at > from)
+            .filter(|(_, path)| seen.insert(path))
+            .take(MAX_CHANGED)
+            .map(|(_, path)| (*path).clone())
+            .collect();
         out.reverse();
         out
     };
+    // Folders each command ran in. One without a folder belongs to the only one known.
+    let mut folders: HashMap<String, Vec<String>> = HashMap::new();
     for (step, topic) in steps.iter().zip(topics) {
         let at = step.ended_at.unwrap_or(step.started_at);
         if touches(step) {
@@ -622,14 +681,25 @@ fn work(steps: &[ToolStep], topics: &[usize]) -> Work {
         let Some(command) = &step.command else {
             continue;
         };
-        let key = same_command(command);
+        let (_, exit_tells) = shell_shape(command);
+        let (mut folder, main) = same_command(command);
+        let known = folders.entry(main.clone()).or_default();
+        if folder.is_empty() && known.len() == 1 {
+            folder.clone_from(&known[0]);
+        } else if !known.contains(&folder) {
+            known.push(folder.clone());
+        }
+        let looks = only_looks(&main);
+        let key = if folder.is_empty() {
+            main
+        } else {
+            format!("cd {folder} && {main}")
+        };
         if let Some(run) = &step.test {
             let state = match step.outcome {
+                _ if run.failed.is_some_and(|failed| failed > 0) => TestState::Failing,
                 StepOutcome::Failed => TestState::Failing,
-                // Behind a pipe the exit code is the last command's, so only counts tell.
-                StepOutcome::Ok if run.failed == Some(0) || !command.contains(" | ") => {
-                    TestState::Passing
-                }
+                StepOutcome::Ok if run.failed == Some(0) || exit_tells => TestState::Passing,
                 _ => TestState::Unknown,
             };
             let before = tests.remove(&key);
@@ -655,7 +725,7 @@ fn work(steps: &[ToolStep], topics: &[usize]) -> Work {
                 },
             );
         } else if step.outcome == StepOutcome::Failed {
-            if let Some(error) = step.error_line.clone().filter(|_| !only_looks(&key)) {
+            if let Some(error) = step.error_line.clone().filter(|_| !looks) {
                 failures.insert(
                     key.clone(),
                     Failure {
@@ -669,6 +739,7 @@ fn work(steps: &[ToolStep], topics: &[usize]) -> Work {
                 );
             }
         } else if step.outcome == StepOutcome::Ok
+            && exit_tells
             && let Some(failure) = failures.get_mut(&key).filter(|f| !f.resolved)
         {
             failure.resolved = true;
@@ -676,12 +747,19 @@ fn work(steps: &[ToolStep], topics: &[usize]) -> Work {
         }
     }
     let mut tests: Vec<TestEntry> = tests.into_values().collect();
-    for test in &mut tests {
-        test.changed_since = between(&changes, test.at);
-    }
     let mut files: Vec<FileEntry> = files.into_values().collect();
     let mut failures: Vec<Failure> = failures.into_values().collect();
     files.sort_by(|a, b| b.at.cmp(&a.at).then(a.path.cmp(&b.path)));
+    for test in &mut tests {
+        test.changed_since = files
+            .iter()
+            .take_while(|file| file.at > test.at)
+            .filter(|file| file.action != FileAction::Read)
+            .take(MAX_CHANGED)
+            .map(|file| file.path.clone())
+            .collect();
+        test.changed_since.reverse();
+    }
     tests.sort_by(|a, b| b.at.cmp(&a.at).then(a.command.cmp(&b.command)));
     failures.sort_by(|a, b| b.at.cmp(&a.at).then(a.command.cmp(&b.command)));
     (files, tests, failures)
@@ -769,9 +847,69 @@ const REPORTS_DONE: &[&str] = &[
     "passed",
 ];
 
+/// Words that say something was not done.
+const REPORTS_TROUBLE: &[&str] = &[
+    "cannot",
+    "can't",
+    "can not",
+    "could not",
+    "couldn't",
+    "unable",
+    "not able",
+    "wasn't able",
+    "failed to",
+];
+
+/// Applies what somebody put on record about requests. Gives false when it is about a request
+/// that is not there (yet).
+fn apply_mark(out: &mut Vec<Request>, mark: &Mark, messages: &[Message]) -> bool {
+    let kind = match mark.kind {
+        MarkKind::Request => RequestKind::Deferred,
+        MarkKind::Constraint => RequestKind::Constraint,
+        MarkKind::RequestStatus => {
+            let state = mark.status.as_deref().and_then(RequestState::parse);
+            let request = out.iter_mut().find(|r| r.id == mark.key);
+            let (Some(state), Some(request)) = (state, request) else {
+                return false;
+            };
+            request.state = state;
+            return true;
+        }
+        _ => return true,
+    };
+    let message = messages.iter().find(|m| m.event_id == mark.key);
+    // The person's mark stands for whatever a rule found in the same message.
+    out.retain(|r| Some(r.message) != message.map(|m| m.number) || r.kind != kind);
+    out.push(Request {
+        id: short_id(&mark.key, mark.kind.as_str()),
+        kind,
+        state: RequestState::Open,
+        text: mark.text.clone(),
+        message: message.map_or(0, |m| m.number),
+        topic: message.map_or(0, |m| m.topic),
+        origin: mark.origin,
+    });
+    true
+}
+
 fn requests(messages: &[Message], marks: &[Mark], tasks: &[TodoItem]) -> Vec<Request> {
     let mut out: Vec<Request> = Vec::new();
+    // Marks take their place among the messages, so that the last word counts.
+    let mut marks: Vec<&Mark> = marks.iter().collect();
+    marks.sort_by_key(|mark| std::cmp::Reverse(mark.at));
+    // Requests somebody set the state of: guesses leave them alone.
+    let set: HashSet<&str> = marks
+        .iter()
+        .filter(|mark| mark.kind == MarkKind::RequestStatus)
+        .map(|mark| mark.key.as_str())
+        .collect();
+    let mut early: Vec<&Mark> = Vec::new();
     for (index, message) in messages.iter().enumerate() {
+        while let Some(mark) = marks.pop_if(|mark| mark.at < message.at) {
+            if !apply_mark(&mut out, mark, messages) {
+                early.push(mark);
+            }
+        }
         if !message.from_user {
             let last_of_turn = messages.get(index + 1).is_none_or(|next| next.from_user);
             if last_of_turn {
@@ -785,11 +923,16 @@ fn requests(messages: &[Message], marks: &[Mark], tasks: &[TodoItem]) -> Vec<Req
                     })
                     .map(content_words)
                     .collect();
+                let lower = message.text.to_lowercase().replace('\u{2019}', "'");
+                let trouble = REPORTS_TROUBLE.iter().any(|word| lower.contains(word));
                 for request in &mut out {
                     let wanted = content_words(&request.text);
                     let reported = report.iter().any(|line| share_of(&wanted, line) >= 0.6);
                     // Extra work asked for in a message is part of the turn it starts.
-                    let its_turn = request.kind == RequestKind::Added;
+                    let its_turn = request.kind == RequestKind::Added
+                        && !report.is_empty()
+                        && !trouble
+                        && !set.contains(request.id.as_str());
                     if request.state == RequestState::Open
                         && request.kind != RequestKind::Constraint
                         && (reported || its_turn)
@@ -824,24 +967,9 @@ fn requests(messages: &[Message], marks: &[Mark], tasks: &[TodoItem]) -> Vec<Req
             });
         }
     }
-    for mark in marks {
-        let kind = match mark.kind {
-            MarkKind::Request => RequestKind::Deferred,
-            MarkKind::Constraint => RequestKind::Constraint,
-            _ => continue,
-        };
-        let message = messages.iter().find(|m| m.event_id == mark.key);
-        // The person's mark stands for whatever a rule found in the same message.
-        out.retain(|r| Some(r.message) != message.map(|m| m.number) || r.kind != kind);
-        out.push(Request {
-            id: short_id(&mark.key, mark.kind.as_str()),
-            kind,
-            state: RequestState::Open,
-            text: mark.text.clone(),
-            message: message.map_or(0, |m| m.number),
-            topic: message.map_or(0, |m| m.topic),
-            origin: mark.origin,
-        });
+    early.extend(marks.into_iter().rev());
+    for mark in early {
+        apply_mark(&mut out, mark, messages);
     }
     for request in &mut out {
         let wanted = content_words(&request.text);
@@ -850,17 +978,10 @@ fn requests(messages: &[Message], marks: &[Mark], tasks: &[TodoItem]) -> Vec<Req
         });
         if request.state == RequestState::Open
             && request.kind != RequestKind::Constraint
+            && !set.contains(request.id.as_str())
             && task_done
         {
             request.state = RequestState::PossiblyDone;
-        }
-        let set = marks
-            .iter()
-            .rev()
-            .find(|m| m.kind == MarkKind::RequestStatus && m.key == request.id)
-            .and_then(|mark| RequestState::parse(mark.status.as_deref()?));
-        if let Some(state) = set {
-            request.state = state;
         }
     }
     out.sort_by_key(|request| request.message);
@@ -1084,7 +1205,7 @@ pub(crate) mod tests {
         let failing = view(&[user(1, "go")], &steps, &[]);
         assert_eq!(failing.tests.len(), 1);
         assert_eq!(failing.tests[0].state, TestState::Failing);
-        assert_eq!(failing.tests[0].command, "cargo test -p shop");
+        assert_eq!(failing.tests[0].command, "cd x && cargo test -p shop");
         assert_eq!(failing.tests[0].failing, ["adds_tax"]);
         assert_eq!(failing.tests[0].changed_since, ["tax.rs"]);
         let mut steps = steps.to_vec();
@@ -1101,6 +1222,117 @@ pub(crate) mod tests {
         step.test.as_mut().unwrap().failed = None;
         let view = view(&[user(1, "go")], &[step], &[]);
         assert_eq!(view.tests[0].state, TestState::Unknown);
+    }
+
+    #[test]
+    fn a_test_passes_only_when_the_log_says_so() {
+        let state = |command: &str, failed: Option<u32>| {
+            let mut step = test(2, command, &[]);
+            step.test.as_mut().unwrap().failed = failed;
+            view(&[user(1, "go")], &[step], &[]).tests[0].state
+        };
+        assert_eq!(state("cargo test", None), TestState::Passing);
+        assert_eq!(state("cargo test -- 'a|b'", None), TestState::Passing);
+        assert_eq!(state("cargo test 2>&1", None), TestState::Passing);
+        for hides_the_result in [
+            "cargo test|tail -20",
+            "cargo test || true",
+            "cargo test; echo end",
+            "cargo test &",
+        ] {
+            assert_eq!(
+                state(hides_the_result, None),
+                TestState::Unknown,
+                "{hides_the_result}"
+            );
+            assert_eq!(
+                state(hides_the_result, Some(3)),
+                TestState::Failing,
+                "{hides_the_result}"
+            );
+            assert_eq!(state(hides_the_result, Some(0)), TestState::Passing);
+        }
+    }
+
+    #[test]
+    fn the_same_command_in_another_folder_is_another_command() {
+        let steps = [
+            run(2, "cd backend && npm run build", Some("error TS1")),
+            run(3, "cd frontend && npm run build", None),
+            test(4, "cd backend && npm test", &["a"]),
+            test(5, "cd frontend && npm test", &[]),
+            run(6, "cd api && make", Some("no rule")),
+            run(7, "make | tail -3", None),
+            run(8, "cd api && make all", Some("no rule")),
+            run(9, "make all", None),
+        ];
+        let view = view(&[user(1, "go")], &steps, &[]);
+        let resolved: Vec<_> = view
+            .failures
+            .iter()
+            .map(|f| (f.command.as_str(), f.resolved))
+            .collect();
+        assert_eq!(
+            resolved,
+            [
+                ("cd api && make all", true),
+                ("cd api && make", false),
+                ("cd backend && npm run build", false)
+            ]
+        );
+        assert_eq!(view.tests.len(), 2);
+        assert_eq!(view.tests[1].state, TestState::Failing);
+    }
+
+    #[test]
+    fn a_request_marked_before_it_is_taken_back_stays_taken_back() {
+        let messages = [
+            user(0, "At the end, update the README."),
+            user(2, "Skip the README."),
+        ];
+        let text = "At the end, update the README.";
+        let mut marks = [mark(MarkKind::Request, "e0", text, None)];
+        let states = |marks: &[Mark]| -> Vec<RequestState> {
+            let view = view(&messages, &[], marks);
+            view.requests.iter().map(|r| r.state).collect()
+        };
+        assert_eq!(states(&marks), [RequestState::Withdrawn]);
+        // Marked after that, the person wants it again.
+        marks[0].at = at(3);
+        assert_eq!(states(&marks), [RequestState::Open]);
+        // The same goes for a request that was opened again.
+        let id = view(&messages, &[], &[]).requests[0].id.clone();
+        let mut again = [mark(MarkKind::RequestStatus, &id, "", Some("open"))];
+        assert_eq!(states(&again), [RequestState::Withdrawn]);
+        again[0].at = at(3);
+        assert_eq!(states(&again), [RequestState::Open]);
+    }
+
+    #[test]
+    fn added_work_the_agent_could_not_do_stays_open() {
+        for (reply, state) in [
+            ("I cannot access the repository.", RequestState::Open),
+            ("Which header do you mean?", RequestState::Open),
+            (
+                "I added logging but could not reach it.",
+                RequestState::Open,
+            ),
+            ("Done.", RequestState::PossiblyDone),
+        ] {
+            let messages = [user(1, "Also fix the header."), agent(2, reply)];
+            let view = view(&messages, &[], &[]);
+            assert_eq!(view.requests[0].state, state, "{reply}");
+        }
+    }
+
+    #[test]
+    fn messages_of_the_same_moment_keep_their_own_topics() {
+        let mut second = user(1, "New task: also fix the header");
+        second.event_id = "second".into();
+        let messages = [user(1, "Also fix the footer"), second];
+        let view = view(&messages, &[], &[]);
+        let topics: Vec<_> = view.requests.iter().map(|r| r.topic).collect();
+        assert_eq!(topics, [0, 1]);
     }
 
     #[test]
@@ -1223,7 +1455,7 @@ pub(crate) mod tests {
             user(1, "Fix the parser. At the end, also update the README."),
             agent(2, "Fixed the parser."),
             user(3, "also add a benchmark"),
-            agent(4, "Working on it."),
+            agent(4, "Done, it runs with the others."),
             user(
                 5,
                 "never edit the generated files. once done, publish the crate",

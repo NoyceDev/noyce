@@ -72,6 +72,10 @@ pub struct Brief {
 
 const CHARS_PER_TOKEN: usize = 4;
 
+/// A chat whose brief stays under this many characters with every message in it is carried whole,
+/// unless the person set a budget.
+const WHOLE_CHAT: usize = 32_000;
+
 /// The topic a goal is about: the one that shares most with it, rare words counting more.
 /// `None` when it shares nothing with any.
 #[must_use]
@@ -139,6 +143,21 @@ fn list(items: &[String], max: usize) -> String {
     out
 }
 
+/// The first of `items`; more of them may exist than were kept.
+fn some(items: &[String], max: usize) -> String {
+    let out = items[..items.len().min(max)].join(", ");
+    if items.len() > max {
+        out + " and others"
+    } else {
+        out
+    }
+}
+
+/// Characters of the whole conversation.
+fn whole(view: &LedgerView) -> usize {
+    view.messages.iter().map(|m| chars(&m.text) + 10).sum()
+}
+
 /// Writes the brief.
 #[must_use]
 pub fn render_brief(
@@ -153,7 +172,7 @@ pub fn render_brief(
         },
         |set| set.clamp(*BRIEF_TOKENS.start(), *BRIEF_TOKENS.end()),
     );
-    let budget = tokens as usize * CHARS_PER_TOKEN;
+    let mut budget = tokens as usize * CHARS_PER_TOKEN;
     let goal = options.goal.map(str::trim).filter(|goal| !goal.is_empty());
     let focus = goal
         .and_then(|goal| focus_for_goal(view, goal))
@@ -162,12 +181,19 @@ pub fn render_brief(
         options.profile == BriefProfile::Lean && options.target != BriefTarget::Export;
 
     let opening = opening(view, workspace, options.target);
-    let mut asked = requests(view, can_look_up, usize::MAX);
+    let mut asked = requests(view, can_look_up, usize::MAX, usize::MAX);
     let mut ending = ending(view, goal, usize::MAX);
     // Never let requests alone fill the brief: shorten their words before leaving any out.
     if chars(&asked) + chars(&ending) > budget / 2 {
-        asked = requests(view, can_look_up, 120);
+        asked = requests(view, can_look_up, 120, usize::MAX);
         ending = self::ending(view, goal, 60);
+    }
+    // Then without the reminder at the end, and only then without the oldest, counted.
+    if chars(&asked) + chars(&ending) > budget * 7 / 10 {
+        ending = self::ending(view, goal, 0);
+    }
+    if chars(&asked) + chars(&ending) > budget * 7 / 10 {
+        asked = requests(view, can_look_up, 120, budget * 3 / 10);
     }
     // In the order they are kept; the last one goes first when room is short.
     let mut parts = [
@@ -181,6 +207,10 @@ pub fn render_brief(
     // Room the person's own words of this topic need at least.
     let words = 1_600.min(budget / 5);
     let used = |parts: &[String]| fixed + parts.iter().map(|part| chars(part)).sum::<usize>();
+    let all = used(&parts) + whole(view) + 100;
+    if options.budget_tokens.is_none() && all <= WHOLE_CHAT {
+        budget = budget.max(all);
+    }
     for index in (0..parts.len()).rev() {
         if used(&parts) + words <= budget {
             break;
@@ -262,7 +292,9 @@ fn opening(view: &LedgerView, workspace: &WorkspaceState, target: BriefTarget) -
     out
 }
 
-fn requests(view: &LedgerView, ids: bool, max: usize) -> String {
+/// Requests and rules, each cut to `max` characters, the latest ones that fit in `room` per
+/// section. What is left out is counted.
+fn requests(view: &LedgerView, ids: bool, max: usize, room: usize) -> String {
     let line = |request: &Request| {
         let id = if ids {
             format!("[{}] ", request.id)
@@ -281,9 +313,30 @@ fn requests(view: &LedgerView, ids: bool, max: usize) -> String {
             out.push_str("\n\n");
         }
         out.push_str(title);
-        for request in &found[found.len().saturating_sub(most)..] {
-            out.push_str(&line(request));
+        let mut left = room;
+        let mut lines: Vec<String> = found
+            .iter()
+            .rev()
+            .take(most)
+            .map(|request| line(request))
+            .take_while(|line| {
+                let fits = chars(line) <= left;
+                left = left.saturating_sub(chars(line));
+                fits
+            })
+            .collect();
+        lines.reverse();
+        if found.len() > lines.len() {
+            let _ = write!(
+                out,
+                "\n- {} earlier ones not listed",
+                found.len() - lines.len()
+            );
+            if ids {
+                out.push_str("; noyce_context lists them");
+            }
         }
+        out.push_str(&lines.concat());
     };
     section(
         "## Asked for and not reported done",
@@ -311,7 +364,7 @@ fn ending(view: &LedgerView, goal: Option<&str>, max: usize) -> String {
         .map(|r| format!("\n- {}", one_line(&r.text, max.min(120))))
         .collect();
     let mut out = String::new();
-    if !open.is_empty() {
+    if !open.is_empty() && max > 0 {
         let _ = write!(out, "## Before you finish, still open{}", open.concat());
     }
     if let Some(goal) = goal {
@@ -359,12 +412,12 @@ fn tasks(view: &LedgerView) -> String {
 fn tests(view: &LedgerView, focus: usize) -> String {
     let mut out = String::new();
     // A failure counts wherever it is; a pass only for the topic at hand.
-    let shown = view
+    let (failing, rest): (Vec<_>, Vec<_>) = view
         .tests
         .iter()
-        .filter(|t| t.topic == focus || t.state == TestState::Failing)
-        .take(5);
-    for test in shown {
+        .partition(|test| test.state == TestState::Failing);
+    let here = rest.into_iter().filter(|test| test.topic == focus).take(5);
+    for test in failing.iter().copied().take(10).chain(here) {
         let _ = write!(out, "\n- `{}`: ", one_line(&test.command, 120));
         match test.state {
             TestState::Failing => {
@@ -385,16 +438,23 @@ fn tests(view: &LedgerView, focus: usize) -> String {
             let _ = write!(
                 out,
                 "; not run since changes to {}",
-                list(&test.changed_since, 4)
+                some(&test.changed_since, 4)
             );
         }
         if !test.fixed_by.is_empty() {
             let _ = write!(
                 out,
                 "; failed before changes to {}",
-                list(&test.fixed_by, 4)
+                some(&test.fixed_by, 4)
             );
         }
+    }
+    if failing.len() > 10 {
+        let _ = write!(
+            out,
+            "\n- {} more failed when they last ran, earlier in the chat",
+            failing.len() - 10
+        );
     }
     let failed = view
         .failures
@@ -412,7 +472,7 @@ fn tests(view: &LedgerView, focus: usize) -> String {
         if failure.resolved {
             out.push_str("; worked later");
             if !failure.fixed_by.is_empty() {
-                let _ = write!(out, ", after changes to {}", list(&failure.fixed_by, 4));
+                let _ = write!(out, ", after changes to {}", some(&failure.fixed_by, 4));
             }
         }
     }
@@ -573,9 +633,8 @@ fn conversation(
     room: usize,
     can_look_up: bool,
 ) -> (String, usize) {
-    let whole: usize = view.messages.iter().map(|m| chars(&m.text) + 10).sum();
     // Of a chat too long to carry over whole, only what belongs to the topic at hand.
-    let fits = whole + 60 <= room;
+    let fits = whole(view) + 60 <= room;
     let mine: Vec<&Message> = view
         .messages
         .iter()
@@ -821,6 +880,90 @@ mod tests {
                 "{n}: {text}"
             );
         }
+    }
+
+    #[test]
+    fn what_does_not_fit_is_counted_and_rules_and_goal_survive() {
+        let mut messages: Vec<ChatEvent> = (0..100)
+            .map(|n| {
+                let text = format!("At the end, update page{n} {}", "with words ".repeat(12));
+                user(n, &text)
+            })
+            .collect();
+        messages.push(user(200, "Never modify production migrations."));
+        let view = view(&messages, &[], &[]);
+        for profile in [BriefProfile::Lean, BriefProfile::SelfContained] {
+            let text = render(
+                &view,
+                &BriefOptions {
+                    budget_tokens: Some(2_000),
+                    goal: Some("ship it"),
+                    ..options(profile)
+                },
+            );
+            assert!(chars(&text) <= 8_000);
+            assert!(
+                text.contains("Never modify production migrations."),
+                "{text}"
+            );
+            assert!(text.contains("page99"), "{text}");
+            assert!(text.contains("earlier ones not listed"), "{text}");
+            assert!(text.ends_with("## Next\nship it"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_chat_that_fits_a_larger_brief_is_carried_whole() {
+        let messages: Vec<ChatEvent> = (0..60)
+            .map(|n| agent(n, &format!("note{n} {}", "word ".repeat(80))))
+            .chain([user(99, "go on")])
+            .collect();
+        let view = view(&messages, &[], &[]);
+        let text = render(&view, &options(BriefProfile::Lean));
+        assert!(
+            (0..60).all(|n| text.contains(&format!("note{n} "))),
+            "{}",
+            chars(&text)
+        );
+        assert!(chars(&text) <= 32_000);
+        // A budget the person set is kept.
+        let set = BriefOptions {
+            budget_tokens: Some(5_000),
+            ..options(BriefProfile::Lean)
+        };
+        assert!(chars(&render(&view, &set)) <= 20_000);
+    }
+
+    #[test]
+    #[ignore = "timing, run in release"]
+    fn many_tests_then_many_edits_stay_fast() {
+        let steps: Vec<_> = (0..2_500)
+            .map(|n| test(n, &format!("cargo test case{n}"), &["a"]))
+            .chain((2_500..5_000).map(|n| edit(n, &format!("src/f{n}.rs"))))
+            .collect();
+        let started = std::time::Instant::now();
+        let view = view(&[user(0, "go")], &steps, &[]);
+        let _ = render(&view, &options(BriefProfile::Lean));
+        let took = started.elapsed();
+        assert!(took.as_millis() < 100, "{took:?}");
+    }
+
+    #[test]
+    fn failing_tests_come_before_passing_ones_and_the_rest_are_counted() {
+        let mut steps: Vec<_> = (0..14)
+            .map(|n| test(n, &format!("cargo test case{n}"), &["a"]))
+            .collect();
+        steps.extend((20..28).map(|n| test(n, &format!("cargo test fine{n}"), &[])));
+        let text = render(
+            &view(&[user(0, "go")], &steps, &[]),
+            &options(BriefProfile::Lean),
+        );
+        for n in 4..14 {
+            assert!(text.contains(&format!("case{n}`")), "{text}");
+        }
+        assert!(text.contains("4 more failed when they last ran"), "{text}");
+        assert!(text.find("case13").unwrap() < text.find("fine27").unwrap());
+        assert!(!text.contains("fine20"), "{text}");
     }
 
     #[test]
