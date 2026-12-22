@@ -34,10 +34,13 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
     return !was;
   });
 
+  // Only the newest read counts: an older one can answer after it.
+  const reads = useRef(0);
   const load = useCallback(() => {
+    const read = ++reads.current;
     source.command({ type: 'chat_state', session_id: chat.id }, 'chat_state', 30000)
-      .then((reply) => { setError(''); setState(reply.state as ChatState); })
-      .catch((cause: unknown) => setError(`Could not read this chat's state: ${reason(cause, 'the desktop did not answer')}.`));
+      .then((reply) => { if (read === reads.current) { setError(''); setState(reply.state as ChatState); } })
+      .catch((cause: unknown) => read === reads.current && setError(`Could not read this chat's state: ${reason(cause, 'the desktop did not answer')}.`));
   }, [source, chat.id]);
   // Read again when a turn starts or ends, not on every step.
   useEffect(() => { load(); }, [load, chat.state]);
