@@ -82,6 +82,9 @@ pub struct AgentCliStatus {
     /// Error summary if execution failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Found, but it cannot work: what is wrong and what to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// Headless/BYOVM tool and system probes collected for `noyce doctor --headless`.
@@ -207,6 +210,26 @@ fn check_agent_clis(clis: &[AgentCliStatus]) -> DoctorCheck {
         .filter(|c| c.error.is_some())
         .collect();
     let details = serde_json::json!({ "clis": clis });
+    let problems: Vec<&str> = detected
+        .iter()
+        .filter_map(|c| c.problem.as_deref())
+        .collect();
+    if !problems.is_empty() {
+        let os = noyce_platform::executables::current_os();
+        let fixes: Vec<&str> = detected
+            .iter()
+            .filter(|c| c.problem.is_some())
+            .filter_map(|c| Some(noyce_core::agent_cli::find(&c.agent)?.repair_command(os)))
+            .collect();
+        return DoctorCheck {
+            id: "agent_clis".into(),
+            label: "Agent CLIs".into(),
+            status: CheckStatus::Warn,
+            summary: problems.join(" "),
+            fix: Some(format!("Run: {}", fixes.join("  then: "))),
+            details: Some(details),
+        };
+    }
     if !failed.is_empty() {
         let names = failed
             .iter()
@@ -1010,6 +1033,12 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// What is wrong with the agent program `cli` at `path`, in words.
+pub(crate) fn problem_text(broken: noyce_core::agent_cli::Broken, cli: &str, path: &str) -> String {
+    let name = noyce_core::agent_cli::find(cli).map_or(cli, |agent| agent.name);
+    broken.message(name, cli, path)
+}
+
 pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
     let Some((program, args)) = noyce_platform::executables::resolve_agent_executable(agent) else {
         return AgentCliStatus {
@@ -1018,6 +1047,7 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
             binary: None,
             version: None,
             error: None,
+            problem: None,
         };
     };
     let binary = if args.is_empty() {
@@ -1041,6 +1071,7 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
             binary: Some(binary),
             version: None,
             error: Some("found, but it could not be started".to_owned()),
+            problem: None,
         };
     };
     let mut out = Vec::new();
@@ -1066,18 +1097,32 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
                 .map(str::trim)
                 .find(|l| !l.is_empty())
                 .map(|l| l.chars().take(120).collect::<String>());
+            let path = std::path::PathBuf::from(&binary);
+            let missing = tokio::task::spawn_blocking(move || {
+                noyce_platform::executables::helper_missing(agent, &path)
+            });
+            let problem = missing
+                .await
+                .unwrap_or(false)
+                .then(|| problem_text(noyce_core::agent_cli::Broken::Helper, agent, &binary));
             AgentCliStatus {
                 agent: agent.to_owned(),
                 detected: true,
                 binary: Some(binary),
                 version: line,
                 error: None,
+                problem,
             }
         }
         Ok(Ok(status)) => AgentCliStatus {
             agent: agent.to_owned(),
             // 126 and 127: the shell could not run it (its interpreter, such as node, is missing).
             detected: !matches!(status.code(), Some(126 | 127)),
+            problem: Some(problem_text(
+                noyce_core::agent_cli::Broken::Start,
+                agent,
+                &binary,
+            )),
             binary: Some(binary),
             version: None,
             error: Some(format!("exited with status {status}")),
@@ -1088,6 +1133,7 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
             binary: Some(binary),
             version: None,
             error: Some("version probe I/O error".to_owned()),
+            problem: None,
         },
         Err(_) => {
             let _ = child.kill().await;
@@ -1097,6 +1143,7 @@ pub(crate) async fn probe_one_cli(agent: &'static str) -> AgentCliStatus {
                 binary: Some(binary),
                 version: None,
                 error: Some("version probe timed out".to_owned()),
+                problem: None,
             }
         }
     }
@@ -1455,6 +1502,7 @@ mod tests {
                 binary: Some("/usr/local/bin/claude".into()),
                 version: Some("1.0.0".into()),
                 error: None,
+                problem: None,
             }],
             provider_issues: Vec::new(),
             headless: false,

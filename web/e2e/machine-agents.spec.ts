@@ -9,6 +9,7 @@ const setup = [
   { cli: 'codex', name: 'Codex', state: 'sign_in_required', install: 'npm install -g @openai/codex', sign_in: 'codex login --device-auth', status_check: 'codex login status' },
   { cli: 'agy', name: 'Antigravity', state: 'error', install: 'Install the Antigravity CLI for Linux from https://antigravity.google/download', sign_in: 'agy login --no-browser', status_check: 'agy login --status' },
   { cli: 'opencode', name: 'OpenCode', state: 'not_checked', install: 'curl -fsSL https://opencode.ai/install | bash', sign_in: 'opencode auth login', status_check: null },
+  { cli: 'goose', name: 'Goose', state: 'broken', problem: 'Goose at /home/dev/.local/bin/goose does not start. Reinstall it.', install: 'curl goose | bash', sign_in: 'goose configure', status_check: null },
   { cli: 'aider', name: 'Aider', state: 'not_installed', install: 'python -m pip install aider-install && aider-install', sign_in: 'x', status_check: null },
 ];
 
@@ -44,6 +45,9 @@ test('a machine lists its agents with the state their own checks reported', asyn
   await expect(item('Antigravity').locator('code')).toHaveText('agy login --no-browser');
   await expect(item('OpenCode')).toContainText('Installed, sign-in not checked');
   await expect(item('OpenCode')).not.toContainText('Ready');
+  await expect(item('Goose')).toContainText('Needs reinstalling');
+  await expect(item('Goose')).toContainText('/home/dev/.local/bin/goose does not start');
+  await expect(item('Goose').locator('code')).toHaveText('curl goose | bash');
   // Agents that are not there stay folded away until asked for.
   await expect(item('Aider')).toHaveCount(0);
   await list.getByRole('button', { name: 'Install another agent (1)' }).click();
@@ -54,14 +58,14 @@ test('a machine lists its agents with the state their own checks reported', asyn
 
 test('a fresh machine offers the main agents first and folds the rest', async ({ page, openApp }) => {
   const fresh = [...setup.map((row) => ({ ...row, state: 'not_installed' })),
-    { cli: 'goose', name: 'Goose', state: 'not_installed', install: 'g', sign_in: 'g', status_check: null }];
+    { cli: 'cline', name: 'Cline', state: 'not_installed', install: 'g', sign_in: 'g', status_check: null }];
   await machines(page, openApp, fresh);
   const list = page.getByRole('list', { name: 'Agents on devbox' });
   await expect(list).toContainText('No agents found there yet.');
   await expect(list.getByRole('listitem')).toHaveCount(4);
   await expect(list.getByRole('listitem').filter({ hasText: 'Claude Code' }).locator('code')).toHaveText('curl -fsSL https://claude.ai/install.sh | bash');
-  await list.getByRole('button', { name: 'Other agents (2)' }).click();
-  await expect(list.getByRole('listitem')).toHaveCount(6);
+  await list.getByRole('button', { name: 'Other agents (3)' }).click();
+  await expect(list.getByRole('listitem')).toHaveCount(7);
 });
 
 test('a machine opens a full shell, and Run in terminal types a command into it', async ({ page, openApp }) => {

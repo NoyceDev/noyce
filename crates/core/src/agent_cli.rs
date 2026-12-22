@@ -52,6 +52,8 @@ pub struct AgentCli {
     pub name: &'static str,
     /// npm package whose `bin` entry is the CLI, for Windows npm shims (`<name>.cmd`).
     pub npm_package: Option<&'static str>,
+    /// A program its full install has beside the CLI, without which it runs no command.
+    pub helper: Option<&'static str>,
     unix_install: &'static str,
     windows_install: &'static str,
 }
@@ -63,6 +65,17 @@ impl AgentCli {
         match os {
             TargetOs::Windows => self.windows_install,
             TargetOs::MacOs | TargetOs::Linux => self.unix_install,
+        }
+    }
+
+    /// The command that replaces a broken install on `os`.
+    #[must_use]
+    pub fn repair_command(&self, os: TargetOs) -> &'static str {
+        match (self.binary, os) {
+            // npm leaves a copied `codex` in ~/.local/bin, where it can stay first on PATH.
+            ("codex", TargetOs::Windows) => "irm https://chatgpt.com/codex/install.ps1 | iex",
+            ("codex", _) => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+            _ => self.install_command(os),
         }
     }
 
@@ -86,6 +99,7 @@ pub const AGENT_CLIS: [AgentCli; 4] = [
         binary: "claude",
         name: "Claude Code",
         npm_package: Some("@anthropic-ai/claude-code"),
+        helper: None,
         unix_install: "curl -fsSL https://claude.ai/install.sh | bash",
         windows_install: "irm https://claude.ai/install.ps1 | iex",
     },
@@ -95,6 +109,7 @@ pub const AGENT_CLIS: [AgentCli; 4] = [
         binary: "codex",
         name: "Codex",
         npm_package: Some("@openai/codex"),
+        helper: Some("codex-code-mode-host"),
         unix_install: "npm install -g @openai/codex",
         windows_install: "npm install -g @openai/codex",
     },
@@ -104,6 +119,7 @@ pub const AGENT_CLIS: [AgentCli; 4] = [
         binary: "agy",
         name: "Antigravity",
         npm_package: None,
+        helper: None,
         unix_install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
         windows_install: "irm https://antigravity.google/cli/install.ps1 | iex",
     },
@@ -113,6 +129,7 @@ pub const AGENT_CLIS: [AgentCli; 4] = [
         binary: "opencode",
         name: "OpenCode",
         npm_package: Some("opencode-ai"),
+        helper: None,
         unix_install: "curl -fsSL https://opencode.ai/install | bash",
         windows_install: "npm install -g opencode-ai",
     },
@@ -342,6 +359,57 @@ noyce_find() {{
 }}"#,
         folders = folders.join(" ")
     )
+}
+
+/// A POSIX `sh` function, `noyce_broken <program> <path> <helper>`, that prints
+/// `broken=<program>=<reason>` when an agent that is there cannot work ([`Broken`]). `$t` may
+/// hold a time limit (`timeout 10`); an agent that runs into it is not called broken. A helper
+/// counts as missing only when the program names it: older versions and npm launchers do not
+/// need one beside them.
+pub const BROKEN_FUNCTION: &str = r#"noyce_broken() {
+  PATH="${2%/*}:$PATH" $t "$2" --version </dev/null >/dev/null 2>&1
+  case $? in 0) ;; 124) return 0 ;; *) printf 'broken=%s=start\n' "$1"; return 0 ;; esac
+  [ -n "$3" ] && [ "$(head -c 2 "$2" 2>/dev/null)" != '#!' ] || return 0
+  _br=$(readlink -f "$2" 2>/dev/null) || _br=$2
+  [ -e "${2%/*}/$3" ] || [ -e "${_br%/*}/$3" ] || ! grep -q "$3" "$_br" || printf 'broken=%s=helper\n' "$1"
+}"#;
+
+/// Sets `$t` for [`BROKEN_FUNCTION`] where the place has `timeout` (macOS may not).
+pub const TIME_LIMIT: &str = r#"t=; command -v timeout >/dev/null 2>&1 && t="timeout 10""#;
+
+/// Why an agent that was found cannot work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Broken {
+    /// Its `--version` failed.
+    Start,
+    /// The program it runs commands with is missing ([`AgentCli::helper`]).
+    Helper,
+}
+
+impl Broken {
+    /// Reads the reason [`BROKEN_FUNCTION`] prints.
+    #[must_use]
+    pub fn parse(reason: &str) -> Option<Self> {
+        match reason.trim() {
+            "start" => Some(Self::Start),
+            "helper" => Some(Self::Helper),
+            _ => None,
+        }
+    }
+
+    /// What is wrong with the agent `name` (program `binary`) at `path`, and what to do.
+    #[must_use]
+    pub fn message(self, name: &str, binary: &str, path: &str) -> String {
+        let wrong = match (self, find(binary).and_then(|cli| cli.helper)) {
+            (Self::Helper, Some(helper)) => {
+                format!("is missing {helper}, so it cannot run commands")
+            }
+            _ => "does not start".to_owned(),
+        };
+        format!(
+            "{name} at {path} {wrong}. Reinstall it. If Noyce still finds this file afterwards, delete it."
+        )
+    }
 }
 
 /// Marker the scan prints before its results, so anything a login profile prints is skipped.
@@ -644,6 +712,35 @@ mod tests {
         assert!(!CliScan::default().agy_sandbox_blocked());
         assert!(unix_scan_script().contains(USERNS_PROBE));
         assert!(agy_no_sandbox_warning("in Ubuntu").contains("in Ubuntu"));
+    }
+
+    /// The words name the file: a reinstall elsewhere can leave the broken one first on PATH.
+    #[test]
+    fn a_broken_agent_is_named_with_its_file() {
+        assert_eq!(Broken::parse("start\r"), Some(Broken::Start));
+        assert_eq!(Broken::parse("?"), None);
+        for cli in AGENT_CLIS {
+            let said = Broken::Start.message(cli.name, cli.binary, "/b/x");
+            assert!(said.contains(cli.name) && said.contains("/b/x"), "{said}");
+            assert!(!cli.repair_command(TargetOs::Linux).is_empty());
+        }
+        let said = Broken::Helper.message("Codex", "codex", "/b/x");
+        assert!(said.contains("codex-code-mode-host"), "{said}");
+        let odd = "/b/codex";
+        assert!(
+            Broken::Helper
+                .message("Aider", "aider", odd)
+                .contains("does not start")
+        );
+        // npm would leave a copied codex in ~/.local/bin; OpenAI's installer replaces it.
+        let codex = find("codex").expect("codex");
+        for os in [TargetOs::Linux, TargetOs::MacOs, TargetOs::Windows] {
+            assert!(
+                codex
+                    .repair_command(os)
+                    .contains("https://chatgpt.com/codex/install.")
+            );
+        }
     }
 
     /// A launch hands its scan to the session host as text, which reads back the same.

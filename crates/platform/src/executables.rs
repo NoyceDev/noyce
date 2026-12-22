@@ -655,6 +655,45 @@ fn terminal_executable(path: &Path) -> bool {
     }
 }
 
+/// Whether the agent `program` at `path` lacks the helper it runs commands with
+/// ([`noyce_core::agent_cli::AgentCli::helper`]). An older version that never names the helper
+/// does not need it.
+#[must_use]
+pub fn helper_missing(program: &str, path: &Path) -> bool {
+    use std::io::Read as _;
+    let Some(helper) = noyce_core::agent_cli::find(program).and_then(|cli| cli.helper) else {
+        return false;
+    };
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let file = format!("{helper}{}", std::env::consts::EXE_SUFFIX);
+    if [path, &real]
+        .iter()
+        .any(|p| p.with_file_name(&file).exists())
+    {
+        return false;
+    }
+    let Ok(mut program) = std::fs::File::open(&real) else {
+        return false;
+    };
+    let (mut seen, mut chunk) = (Vec::new(), vec![0_u8; 65_536]);
+    let mut first = true;
+    loop {
+        let read = match program.read(&mut chunk) {
+            Ok(0) | Err(_) => return false,
+            Ok(read) => read,
+        };
+        seen.extend_from_slice(&chunk[..read]);
+        if std::mem::take(&mut first) && seen.starts_with(b"#!") {
+            return false;
+        }
+        if seen.windows(helper.len()).any(|w| w == helper.as_bytes()) {
+            return true;
+        }
+        // Keep the end: the name can straddle two reads.
+        seen.drain(..seen.len().saturating_sub(helper.len()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1540,5 +1579,32 @@ Add-Type -Name NoyceConsoleProbe -Namespace Tests -MemberDefinition '[System.Run
             .status()
             .expect("child");
         assert!(status.success());
+    }
+
+    #[test]
+    fn an_agent_without_its_helper_is_found_out() {
+        let dir = tempfile::tempdir().expect("dir");
+        let codex = dir.path().join("codex");
+        let helper = "codex-code-mode-host";
+        // The name straddles a read boundary.
+        let mut body = vec![0_u8; 65_536 - 5];
+        body.extend_from_slice(helper.as_bytes());
+        std::fs::write(&codex, &body).expect("codex");
+        assert!(super::helper_missing("codex", &codex));
+        assert!(!super::helper_missing("claude", &codex), "needs no helper");
+        let beside = dir
+            .path()
+            .join(format!("{helper}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&beside, "x").expect("helper");
+        assert!(!super::helper_missing("codex", &codex));
+        std::fs::remove_file(&beside).expect("remove");
+        std::fs::write(&codex, format!("#!/usr/bin/env node\n{helper}")).expect("npm");
+        assert!(!super::helper_missing("codex", &codex), "an npm launcher");
+        std::fs::write(&codex, "older").expect("old");
+        assert!(
+            !super::helper_missing("codex", &codex),
+            "an older single file"
+        );
+        assert!(!super::helper_missing("codex", &dir.path().join("absent")));
     }
 }

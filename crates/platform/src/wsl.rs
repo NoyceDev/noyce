@@ -541,6 +541,36 @@ pub fn forget_agent_clis(distro: &str) {
     }
 }
 
+/// Why the agent `program` at `path` in a running `distro` cannot work, or `None` when it can
+/// or did not answer. Blocking.
+#[must_use]
+pub fn agent_broken(
+    distro: &str,
+    program: &str,
+    path: &str,
+) -> Option<noyce_core::agent_cli::Broken> {
+    read_broken(&run_bounded(&broken_args(distro, program, path)?)?)
+}
+
+fn broken_args(distro: &str, program: &str, path: &str) -> Option<Vec<String>> {
+    use noyce_core::agent_cli::{BROKEN_FUNCTION, TIME_LIMIT, find};
+    let helper = find(program).and_then(|cli| cli.helper).unwrap_or_default();
+    login_shell_args(
+        distro,
+        &format!(
+            "[ -n \"${{ZSH_VERSION-}}\" ] && emulate sh\n{BROKEN_FUNCTION}\n{TIME_LIMIT}\nnoyce_broken \"$@\""
+        ),
+        [program, path, helper],
+    )
+}
+
+fn read_broken(stdout: &str) -> Option<noyce_core::agent_cli::Broken> {
+    stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("broken=")?.split_once('='))
+        .find_map(|(_, reason)| noyce_core::agent_cli::Broken::parse(reason))
+}
+
 fn run_scan(args: &[String]) -> Option<noyce_core::agent_cli::CliScan> {
     noyce_core::agent_cli::parse_scan(&run_bounded(args)?)
 }
@@ -835,6 +865,32 @@ mod tests {
                 .iter()
                 .all(|(_, p)| !p.starts_with(&*empty.path().to_string_lossy()))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_distros_broken_agent_is_found_out() {
+        use noyce_core::agent_cli::Broken;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let ask = |program: &str, body: &str| {
+            let file = dir.path().join(program);
+            std::fs::write(&file, body).expect("write");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            let args = broken_args("Ubuntu", program, &file.to_string_lossy()).expect("safe");
+            let out = std::process::Command::new(&args[3])
+                .args(&args[4..])
+                .env("HOME", dir.path())
+                .output()
+                .expect("sh");
+            read_broken(&String::from_utf8_lossy(&out.stdout))
+        };
+        assert_eq!(ask("claude", "#!/bin/sh\nexit 1\n"), Some(Broken::Start));
+        assert_eq!(ask("claude", "#!/bin/sh\nexit 0\n"), None);
+        let codex = "exit 0 # codex-code-mode-host\n";
+        assert_eq!(ask("codex", codex), Some(Broken::Helper));
+        std::fs::write(dir.path().join("codex-code-mode-host"), "x").expect("helper");
+        assert_eq!(ask("codex", codex), None);
     }
 
     /// nvm's default alias is often `node`, `lts/*` or a major version. The scan picks the same

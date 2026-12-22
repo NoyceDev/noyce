@@ -160,7 +160,7 @@ export function verdict(p: ProviderStatus): Verdict {
   const installed = steps.find((s) => s.id === 'installed');
   const signedIn = steps.find((s) => s.id === 'signed_in');
   if (!installed || installed.state !== 'done') {
-    const missingLabel = p.distro ? `Not installed in WSL: ${p.distro}` : 'Not installed';
+    const missingLabel = installed?.missing ? 'Needs reinstalling' : p.distro ? `Not installed in WSL: ${p.distro}` : 'Not installed';
     return { label: installed?.state === 'unknown' ? 'Could not check' : missingLabel, tone: installed?.state === 'unknown' ? 'unknown' : 'warn', canStart: false, missing, unchecked };
   }
   if (signedIn && signedIn.state !== 'done' && signedIn.state !== 'unknown') return { label: 'Sign-in needed', tone: 'warn', canStart: false, missing, unchecked };

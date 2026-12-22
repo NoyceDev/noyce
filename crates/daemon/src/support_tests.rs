@@ -357,6 +357,7 @@ fn device_details_list_agents_and_strip_secrets() {
             binary: None,
             version: Some("2.1.0 (Claude Code)".into()),
             error: None,
+            problem: None,
         },
         crate::doctor::AgentCliStatus {
             agent: "codex".into(),
@@ -364,6 +365,7 @@ fn device_details_list_agents_and_strip_secrets() {
             binary: None,
             version: None,
             error: None,
+            problem: None,
         },
     ];
     let settings = json!({"notify_quota_warning": true, "api_key": "sk-ant-api03-ZZZZZZZZZZZZZZZZ", "owner": "x@corp.io"});

@@ -170,6 +170,7 @@ const SETUP_TEXT: Record<AgentSetupState, string> = {
   sign_in_required: 'Sign-in required',
   not_checked: 'Installed, sign-in not checked',
   not_installed: 'Not installed',
+  broken: 'Needs reinstalling',
   error: 'Sign-in check did not answer',
 };
 
@@ -195,6 +196,7 @@ function MachineAgents({ machine, rows, onRun }: { machine: string; rows: AgentS
         <div key={row.cli} role="listitem" className="machine-agent" data-state={row.state}>
           <span className="machine-agent-head"><strong>{row.name}</strong><span className={`status ${row.state === 'ready' ? 'ok' : row.state === 'not_installed' || row.state === 'not_checked' ? 'muted' : 'warn'}`}>{SETUP_TEXT[row.state]}</span></span>
           {row.state === 'not_installed' && <span className="setup-cmd"><span>To install it on {machine}, run:</span>{command(row.install, `${row.name} install command`)}</span>}
+          {row.state === 'broken' && <span className="setup-cmd"><span>{row.problem} To reinstall it on {machine}, run:</span>{command(row.install, `${row.name} reinstall command`)}</span>}
           {(row.state === 'sign_in_required' || row.state === 'error') && <span className="setup-cmd"><span>To sign in on {machine}, run:</span>{command(row.sign_in, `${row.name} sign-in command`)}</span>}
           {row.state === 'not_checked' && <span className="setup-cmd"><span>Noyce cannot check this agent's sign-in. If it asks, sign in on {machine}:</span>{command(row.sign_in, `${row.name} sign-in command`)}</span>}
         </div>
