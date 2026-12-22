@@ -171,6 +171,18 @@ fn installed_step(inputs: &Inputs<'_>, os: &str) -> Step {
         |distro| format!("Not installed in WSL: {distro}"),
     );
     match &inputs.cli {
+        Some(cli) if cli.detected && cli.problem.is_some() => Step {
+            state: StepState::Todo,
+            trust: Trust::Exact,
+            note: cli.problem.clone().unwrap_or_default(),
+            command: noyce_core::agent_cli::find(inputs.provider).map(|agent| {
+                agent
+                    .repair_command(noyce_core::agent_cli::TargetOs::parse(os))
+                    .to_owned()
+            }),
+            missing: Some("Needs reinstalling.".into()),
+            ..base
+        },
         Some(cli) if cli.detected => Step {
             state: StepState::Done,
             trust: Trust::Exact,
@@ -529,12 +541,26 @@ pub(crate) async fn probe_cli(
                     .ok()
                     .flatten()?;
             let found = scan.get(exe).map(str::to_owned);
+            let problem = match found.clone() {
+                Some(path) => {
+                    let owned = distro.to_owned();
+                    tokio::task::spawn_blocking(move || {
+                        let broken = noyce_platform::wsl::agent_broken(&owned, exe, &path)?;
+                        Some(crate::doctor::problem_text(broken, exe, &path))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                }
+                None => None,
+            };
             AgentCliStatus {
                 agent: exe.to_owned(),
                 detected: found.is_some(),
                 binary: found,
                 version: None,
                 error: None,
+                problem,
             }
         }
     };
@@ -797,6 +823,7 @@ mod tests {
                 binary: None,
                 version: None,
                 error: None,
+                problem: None,
             }),
             protocol_approvals: false,
             first_session: None,
@@ -977,6 +1004,29 @@ mod tests {
         assert_eq!(state(&s, "protocol_approvals"), StepState::Done);
     }
 
+    /// An agent that is there but cannot work is not a finished install.
+    #[test]
+    fn a_broken_agent_asks_for_a_reinstall() {
+        let dir = tempfile::tempdir().unwrap();
+        for provider in PROVIDERS {
+            let mut i = inputs(provider, dir.path());
+            i.cli = Some(AgentCliStatus {
+                agent: provider.into(),
+                detected: true,
+                binary: Some("/b/x".into()),
+                version: None,
+                error: None,
+                problem: Some("It is broken.".into()),
+            });
+            let s = evaluate(&i);
+            let step = s.steps.iter().find(|x| x.id == "installed").unwrap();
+            assert_eq!(step.state, StepState::Todo, "{provider}");
+            assert_eq!(step.note, "It is broken.");
+            assert_eq!(step.missing.as_deref(), Some("Needs reinstalling."));
+            assert!(step.command.is_some());
+        }
+    }
+
     #[test]
     fn antigravity_sign_in_is_estimated_from_its_folder() {
         let dir = tempfile::tempdir().unwrap();
@@ -1036,6 +1086,7 @@ mod tests {
                 id: "claude".into(),
                 path: "/usr/local/bin/claude".into(),
                 signed_in: signed_in.map(str::to_owned),
+                broken: None,
             }],
             ..Default::default()
         };

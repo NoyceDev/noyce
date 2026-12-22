@@ -20,8 +20,8 @@ export interface SshCheck {
   error_code?: string | null;
   error?: string | null;
 }
-export type AgentSetupState = 'ready' | 'sign_in_required' | 'not_checked' | 'not_installed' | 'error';
-export interface AgentSetupRow { cli: string; name: string; state: AgentSetupState; install: string; sign_in: string; status_check?: string | null }
+export type AgentSetupState = 'ready' | 'sign_in_required' | 'not_checked' | 'not_installed' | 'broken' | 'error';
+export interface AgentSetupRow { cli: string; name: string; state: AgentSetupState; /** What is wrong with an agent that is there but cannot work; `install` then replaces it. */ problem?: string | null; install: string; sign_in: string; status_check?: string | null }
 export type AlwaysOnRunState = 'not_configured' | 'awaiting_sign_in' | 'running' | 'stopped' | 'error';
 export type AlwaysOnServiceKind = 'systemd_user' | 'launchd' | 'windows_scheduled_task' | 'tmux_fallback';
 export interface AlwaysOnStatus {

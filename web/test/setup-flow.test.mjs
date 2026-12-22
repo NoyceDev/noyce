@@ -124,6 +124,8 @@ test('a missing agent in a WSL distro names it', () => {
   const codexMissing = provider('codex', 'Codex', [step('installed', 'todo', { note: 'Not installed in WSL: Ubuntu-22.04', command: 'npm install -g @openai/codex' })]);
   assert.equal(verdict({ ...codexMissing, distro: 'Ubuntu-22.04' }).label, 'Not installed in WSL: Ubuntu-22.04');
   assert.equal(verdict(codexMissing).label, 'Not installed');
+  const broken = { ...codexMissing, distro: 'Ubuntu', steps: codexMissing.steps.map((s) => (s.id === 'installed' ? { ...s, missing: 'Needs reinstalling.' } : s)) };
+  assert.deepEqual([verdict(broken).label, verdict(broken).canStart], ['Needs reinstalling', false]);
 });
 
 test('saved progress is validated: unknown steps, agents and shapes are dropped', () => {

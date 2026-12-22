@@ -303,8 +303,10 @@ printf '\036NOYCE-CHECK\036\n'
 {RESOLVE_DIR}
 printf 'folder=%s\n' "$d"
 for a in {agents}; do p=$(noyce_find "$a") && printf 'agent=%s=%s\n' "$a" "$p"; done
-t=; command -v timeout >/dev/null 2>&1 && t="timeout 10"
+{broken}
+{limit}
 {checks}
+wait
 p=$(command -v tmux 2>/dev/null) && printf 'tmux=%s\n' "$p"
 command -v tmux >/dev/null 2>&1 && printf 'tmux_version=%s\n' "$(tmux -V 2>/dev/null)"
 command -v git >/dev/null 2>&1 && echo git=yes
@@ -315,20 +317,31 @@ exit 0"#,
         find = noyce_core::agent_cli::unix_find_function(),
         userns = noyce_core::agent_cli::USERNS_PROBE,
         agents = AGENTS.iter().map(|a| a.cli).collect::<Vec<_>>().join(" "),
-        checks = sign_in_checks(),
+        broken = noyce_core::agent_cli::BROKEN_FUNCTION,
+        limit = noyce_core::agent_cli::TIME_LIMIT,
+        checks = agent_checks(),
     )
 }
 
-/// One line per agent with a status check: run it with no input and print only its exit code,
-/// so nothing the agent prints about the account leaves the machine.
-fn sign_in_checks() -> String {
+/// Each agent that is there, side by side: whether it can work, then its status check, run with
+/// no input and printing only its exit code, so nothing the agent prints about the account leaves
+/// the machine.
+fn agent_checks() -> String {
     AGENTS
         .iter()
-        .filter_map(|agent| agent_setup(agent.cli).status.map(|status| (agent.cli, status)))
-        .map(|(cli, status)| {
-            let rest = status.strip_prefix(cli).unwrap_or(status);
+        .map(|agent| {
+            let cli = agent.cli;
+            let helper = noyce_core::agent_cli::find(cli)
+                .and_then(|a| a.helper)
+                .unwrap_or_default();
+            let sign_in = agent_setup(cli).status.map_or_else(String::new, |status| {
+                let rest = status.strip_prefix(cli).unwrap_or(status);
+                format!(
+                    r#" PATH="${{p%/*}}:$PATH" $t "$p"{rest} </dev/null >/dev/null 2>&1; printf 'signin=%s=%s\n' {cli} $?;"#
+                )
+            });
             format!(
-                r#"if p=$(noyce_find {cli}); then PATH="${{p%/*}}:$PATH" $t "$p"{rest} </dev/null >/dev/null 2>&1; printf 'signin=%s=%s\n' {cli} $?; fi"#
+                r#"if p=$(noyce_find {cli}); then noyce_broken {cli} "$p" '{helper}';{sign_in} fi &"#
             )
         })
         .collect::<Vec<_>>()
@@ -493,6 +506,9 @@ pub(crate) struct FoundAgent {
     /// `None` when the agent has no check Noyce trusts, so it never reads as ready by guess.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_in: Option<String>,
+    /// Why it cannot work there (`start` or `helper`, `noyce_core::agent_cli::Broken`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken: Option<String>,
 }
 
 /// How to set an agent up on a machine Noyce reaches over SSH: the official install command, the
@@ -569,8 +585,19 @@ pub(crate) fn setup_rows(check: &TargetCheck) -> Vec<serde_json::Value> {
         .map(|agent| {
             let setup = agent_setup(agent.cli);
             let found = check.agents.iter().find(|a| a.id == agent.cli);
+            let problem = found.and_then(|a| {
+                let broken = noyce_core::agent_cli::Broken::parse(a.broken.as_deref()?)?;
+                Some(broken.message(agent.name, agent.cli, &a.path))
+            });
+            let install = match noyce_core::agent_cli::find(agent.cli) {
+                Some(cli) if problem.is_some() => {
+                    cli.repair_command(noyce_core::agent_cli::TargetOs::Linux)
+                }
+                _ => setup.install,
+            };
             let state = match found.map(|a| a.signed_in.as_deref()) {
                 None => "not_installed",
+                Some(_) if problem.is_some() => "broken",
                 Some(Some("yes")) => "ready",
                 Some(Some("no")) => "sign_in_required",
                 Some(Some(_)) => "error",
@@ -580,7 +607,8 @@ pub(crate) fn setup_rows(check: &TargetCheck) -> Vec<serde_json::Value> {
                 "cli": agent.cli,
                 "name": agent.name,
                 "state": state,
-                "install": setup.install,
+                "problem": problem,
+                "install": install,
                 "sign_in": setup.sign_in,
                 "status_check": setup.status,
             })
@@ -672,6 +700,7 @@ pub(crate) fn parse_check(stdout: &str, checked_at: &str) -> Option<TargetCheck>
                         id: id.to_owned(),
                         path: path.to_owned(),
                         signed_in: None,
+                        broken: None,
                     });
                 }
             }
@@ -688,6 +717,13 @@ pub(crate) fn parse_check(stdout: &str, checked_at: &str) -> Option<TargetCheck>
                         }
                         .to_owned(),
                     );
+                }
+            }
+            "broken" => {
+                if let Some((id, reason)) = value.split_once('=')
+                    && let Some(agent) = check.agents.iter_mut().find(|a| a.id == id)
+                {
+                    agent.broken = Some(reason.to_owned());
                 }
             }
             "tmux" if value.starts_with('/') => check.tmux = Some(value.to_owned()),
@@ -3271,6 +3307,7 @@ mod tests {
             id: cli.into(),
             path: format!("/usr/bin/{cli}"),
             signed_in: None,
+            broken: None,
         };
         let ready = TargetCheck {
             reachable: true,
@@ -3615,6 +3652,92 @@ mod tests {
         let line = launch_line(&codex.path, &["go".to_owned()]);
         let out = run(&remote_sh(&launch_script(), &["~", "", &line]));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started go");
+    }
+
+    /// Every agent that is there but cannot work says so, whatever its sign-in says: one that
+    /// does not start, and a copied Codex file without the helper it runs commands with. A full
+    /// install, an npm launcher and an older single-file Codex are fine.
+    #[cfg(unix)]
+    #[test]
+    fn the_check_says_when_an_agent_is_broken() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let rows = |files: &[(&str, &str)], codex_link: Option<&str>| {
+            let home = tempfile::tempdir().expect("home");
+            let bin = home.path().join(".local/bin");
+            std::fs::create_dir_all(&bin).expect("bin");
+            for (rel, body) in files {
+                let file = home.path().join(rel);
+                std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+                std::fs::write(&file, body).expect("write");
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                    .expect("mode");
+            }
+            if let Some(to) = codex_link {
+                symlink(home.path().join(to), bin.join("codex")).expect("link");
+            }
+            let out = std::process::Command::new("sh")
+                .args(["-c", &remote_sh(&check_script(), &["~"])])
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .expect("sh");
+            setup_rows(&parse_check(&String::from_utf8_lossy(&out.stdout), "now").expect("check"))
+        };
+        let row = |rows: &[Value], cli: &str| {
+            rows.iter()
+                .find(|row| row["cli"] == cli)
+                .cloned()
+                .expect("row")
+        };
+        let files: Vec<(String, &str)> = AGENTS
+            .iter()
+            .map(|a| (format!(".local/bin/{}", a.cli), "#!/bin/sh\nexit 1\n"))
+            .collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (p.as_str(), *b)).collect();
+        let all = rows(&files, None);
+        for agent in AGENTS {
+            let row = row(&all, agent.cli);
+            assert_eq!(row["state"], "broken", "{}", agent.cli);
+            let said = row["problem"].as_str().expect("problem");
+            assert!(
+                said.contains(&format!("/.local/bin/{}", agent.cli)),
+                "{said}"
+            );
+        }
+        // No `#!`: a program file, as far as the check can tell. `sh` still runs it.
+        let new = "exit 0 # codex-code-mode-host\n";
+        let bare = row(&rows(&[(".local/bin/codex", new)], None), "codex");
+        assert_eq!(bare["state"], "broken");
+        assert!(
+            bare["problem"]
+                .as_str()
+                .expect("problem")
+                .contains("codex-code-mode-host")
+        );
+        assert!(
+            bare["install"]
+                .as_str()
+                .expect("install")
+                .contains("chatgpt.com/codex")
+        );
+        let full = [
+            ("pkg/bin/codex", new),
+            ("pkg/bin/codex-code-mode-host", "x"),
+        ];
+        let npm = [(".local/bin/codex", "#!/bin/sh\n# codex-code-mode-host\n")];
+        let old = [(".local/bin/codex", "exit 0 # older\n")];
+        for (files, link) in [
+            (&full[..], Some("pkg/bin/codex")),
+            (&npm, None),
+            (&old, None),
+        ] {
+            assert_eq!(
+                row(&rows(files, link), "codex")["state"],
+                "ready",
+                "{files:?}"
+            );
+        }
     }
 
     /// Inside an SSH chat the host's PATH order wins (its pyenv, nvm or asdf shims before a
