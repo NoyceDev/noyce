@@ -82,27 +82,53 @@ impl Database {
         &self,
         latest: &QuotaSnapshot,
     ) -> Result<Vec<QuotaSnapshot>, Error> {
+        let start = latest.observed_at - chrono::Duration::minutes(15);
+        let window = match latest.window {
+            QuotaWindow::FiveHour => "five_hour",
+            QuotaWindow::Weekly => "weekly",
+            QuotaWindow::Monthly => "monthly",
+        };
         let mut stmt = self.conn.prepare_cached(
             "SELECT provider, limit_id, window, used_pct, resets_at, plan, basis, observed_at, origin
              FROM quota_snapshot WHERE provider=?1 AND limit_id=?2 AND window=?3 AND origin=?4
-               AND observed_at >= ?5 AND observed_at < ?6",
+               AND observed_at >= ?5 AND observed_at < ?6 ORDER BY observed_at",
         )?;
-        let rows = stmt.query_map(
-            params![
-                latest.provider,
-                latest.limit_id,
-                match latest.window {
-                    QuotaWindow::FiveHour => "five_hour",
-                    QuotaWindow::Weekly => "weekly",
-                    QuotaWindow::Monthly => "monthly",
-                },
-                latest.origin,
-                (latest.observed_at - chrono::Duration::minutes(15)).to_rfc3339(),
-                latest.observed_at.to_rfc3339(),
-            ],
-            quota_snapshot_from_row,
-        )?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut samples = stmt
+            .query_map(
+                params![
+                    latest.provider,
+                    latest.limit_id,
+                    window,
+                    latest.origin,
+                    start.to_rfc3339(),
+                    latest.observed_at.to_rfc3339(),
+                ],
+                quota_snapshot_from_row,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        // Unchanged readings fold into the first and last of their run, so a run that began
+        // before the window leaves no row at its start. Its value held there: count it from it.
+        let before = self
+            .conn
+            .prepare_cached(
+                "SELECT provider, limit_id, window, used_pct, resets_at, plan, basis, observed_at, origin
+                 FROM quota_snapshot WHERE provider=?1 AND limit_id=?2 AND window=?3 AND origin=?4
+                   AND observed_at < ?5 ORDER BY observed_at DESC LIMIT 1",
+            )?
+            .query_row(
+                params![latest.provider, latest.limit_id, window, latest.origin, start.to_rfc3339()],
+                quota_snapshot_from_row,
+            )
+            .optional()?;
+        if let (Some(mut before), Some(first)) = (before, samples.first())
+            && before.used_pct == first.used_pct
+            && before.resets_at == first.resets_at
+            && before.basis == first.basis
+        {
+            before.observed_at = start;
+            samples.insert(0, before);
+        }
+        Ok(samples)
     }
 
     /// Replaces `provider`'s pool membership (`(pool, model name)` pairs) as reported by its limits
@@ -419,6 +445,40 @@ mod tests {
         // usage really started to move.
         let at = |minute: i64| (start + chrono::Duration::minutes(minute)).to_rfc3339();
         assert_eq!(rows, [(10.0, at(0)), (10.0, at(4)), (12.0, at(5))]);
+    }
+
+    #[test]
+    fn pace_samples_count_a_folded_run_from_the_window_start() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = Database::open(&dir.path().join("store.db")).expect("open");
+        let start = Utc::now() - chrono::Duration::minutes(40);
+        let reading = |minute: i64, used: f64| noyce_core::QuotaSnapshot {
+            observed_at: start + chrono::Duration::minutes(minute),
+            ..pool("codex", FIVE, used, start)
+        };
+        let cp = SourceCheckpoint {
+            file_path: "q.jsonl".to_owned(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp".to_owned(),
+            last_ingested_at: start,
+        };
+        // 10% from minute 0 to 30 (folded to rows at 0 and 30), then 13% at minute 32.
+        for minute in (0..=30).step_by(2) {
+            db.commit_batch(&[], &[], &[], &[], &[reading(minute, 10.0)], &cp)
+                .expect("commit");
+        }
+        let latest = reading(32, 13.0);
+        db.commit_batch(&[], &[], &[], &[], std::slice::from_ref(&latest), &cp)
+            .expect("commit");
+        let samples = db.recent_quota_samples(&latest).expect("samples");
+        let seen: Vec<(f64, chrono::DateTime<Utc>)> = samples
+            .iter()
+            .map(|s| (s.used_pct, s.observed_at))
+            .collect();
+        // 10% held at the window start (minute 17), so the pace is 3% in 15 minutes, not in 2.
+        let at = |minute: i64| start + chrono::Duration::minutes(minute);
+        assert_eq!(seen, [(10.0, at(17)), (10.0, at(30))]);
     }
 
     #[test]
