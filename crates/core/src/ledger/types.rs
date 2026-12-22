@@ -189,7 +189,7 @@ pub fn classify_tool(tool_name: &str) -> StepClass {
         | "list_dir" | "search_files" => StepClass::Search,
         "webfetch" | "websearch" | "web_search" | "search_web" | "web__run"
         | "read_url_content" => StepClass::Web,
-        "todowrite" | "todoread" | "update_plan" => StepClass::Todo,
+        "todowrite" | "todoread" | "update_plan" | "update_steps" => StepClass::Todo,
         "task" | "agent" | "spawn_agent" | "invoke_subagent" => StepClass::Subagent,
         _ => StepClass::Other,
     }
@@ -239,6 +239,7 @@ mod tests {
             ("search_web", Web),
             ("TodoWrite", Todo),
             ("update_plan", Todo),
+            ("update_steps", Todo),
             ("Task", Subagent),
             ("Agent", Subagent),
             ("spawn_agent", Subagent),

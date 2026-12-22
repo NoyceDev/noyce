@@ -6,8 +6,10 @@ mod activity;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+mod codex_steps;
 pub mod generic_cli;
 pub mod opencode;
+mod steps;
 pub mod test_outcome;
 pub mod titles;
 
@@ -122,6 +124,9 @@ pub(crate) fn json_map_mentions_rate_limit(
 
 #[cfg(test)]
 mod antigravity_tests;
+
+#[cfg(test)]
+mod step_tests;
 
 #[cfg(test)]
 mod tests {

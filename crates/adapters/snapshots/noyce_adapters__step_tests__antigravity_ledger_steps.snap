@@ -1,0 +1,14 @@
+---
+source: "../../../noyce/crates/adapters/src/step_tests.rs"
+expression: story(& batch.tool_steps)
+---
+[
+    "aaaaaaaa-1111-4222-8333-444444444444:2 read read_file ok | paths: /workspace/shop/src/cart.ts",
+    "aaaaaaaa-1111-4222-8333-444444444444:3 shell run_command failed | command: npx vitest run | exit: 1 | test: vitest Some(2)/Some(1) [\"src/cart.test.ts > adds tax\"] | error: AssertionError: expected 1 to be 2",
+    "aaaaaaaa-1111-4222-8333-444444444444:5 edit edit_file ok | paths: /workspace/shop/src/cart.ts",
+    "aaaaaaaa-1111-4222-8333-444444444444:6 read read_file failed | paths: /workspace/shop/src/missing.ts | error: Encountered error in step execution: file does not exist",
+    "aaaaaaaa-1111-4222-8333-444444444444:7 search grep_search ok | query: taxRate",
+    "aaaaaaaa-1111-4222-8333-444444444444:9 shell run_command ok | command: npx vitest run --coverage | exit: 0 | test: vitest Some(3)/Some(0) []",
+    "aaaaaaaa-1111-4222-8333-444444444444:10 shell run_command failed | command: rm -rf dist | error: Step was canceled",
+    "aaaaaaaa-1111-4222-8333-444444444444:12 other manage_task ok",
+]

@@ -5,6 +5,7 @@
 //! Uses `last_token_usage` for per-turn deltas and extracts ground-truth
 //! `rate_limits` pools (`primary` 5h and `secondary` 7d windows).
 
+use crate::steps::{CallSite, Steps};
 use crate::{FileCtx, FileKind, ParsedBatch, SourceAdapter, claude::fallback_id_from_path};
 use chrono::{DateTime, TimeZone, Utc};
 use noyce_core::redact::clean_user_message;
@@ -27,6 +28,9 @@ pub struct CodexAdapter {
     subagent_title: Option<String>,
     active_model: Option<String>,
     last_turn_model: Option<String>,
+    /// Folder of the current turn, which relative paths in patches start from.
+    cwd: Option<String>,
+    steps: Steps,
 }
 
 fn is_valid_codex_session_id(s: &str) -> bool {
@@ -78,6 +82,8 @@ impl SourceAdapter for CodexAdapter {
             self.identity_fixed = path_id.len() == 36 && path_id.as_bytes()[8] == b'-';
         }
 
+        self.steps.resume(&ctx.open_steps);
+
         let mut line_offset = ctx.source_offset;
         for raw_line in chunk.split_inclusive(|byte| *byte == b'\n') {
             let current_offset = line_offset;
@@ -116,6 +122,12 @@ impl SourceAdapter for CodexAdapter {
                     .filter(|s| is_valid_codex_session_id(s))
             {
                 self.raw_session_id = Some(sid.to_owned());
+            }
+
+            if matches!(line_type, "session_meta" | "turn_context")
+                && let Some(cwd) = payload.get("cwd").and_then(Value::as_str)
+            {
+                self.cwd = Some(cwd.to_owned());
             }
 
             if line_type == "session_meta" {
@@ -358,6 +370,14 @@ impl SourceAdapter for CodexAdapter {
                 // What the agent called and the pictures its tools returned, one step each. Only a
                 // short redacted description is kept, never arguments in full or tool output.
                 if line_type == "response_item" {
+                    let site = CallSite {
+                        session_id: &session_id,
+                        call_id: "",
+                        turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
+                        at: ts,
+                        cwd: self.cwd.as_deref().or(ctx.fallback_cwd.as_deref()),
+                    };
+                    crate::codex_steps::record(&mut self.steps, site, payload, &mut batch);
                     let offset = i64::try_from(current_offset).unwrap_or(i64::MAX);
                     let call_id = payload.get("call_id").and_then(Value::as_str);
                     match payload.get("type").and_then(Value::as_str) {

@@ -4,6 +4,7 @@
 //! Tracks `PLANNER_RESPONSE` token usage and extracts active model transitions
 //! from `<USER_SETTINGS_CHANGE>` tags inside `USER_INPUT` steps.
 
+use crate::steps::{CallResult, CallSite, Steps, number_after, step_from_call};
 use crate::{
     FileCtx, FileKind, ParsedBatch, SourceAdapter,
     claude::{classify_tool_kind, extract_tool_detail},
@@ -28,6 +29,7 @@ pub struct AntigravityAdapter {
     parent_conversation: Option<String>,
     subagent_title: Option<String>,
     usage_from_trajectory: bool,
+    steps: Steps,
 }
 
 impl AntigravityAdapter {
@@ -102,6 +104,7 @@ impl SourceAdapter for AntigravityAdapter {
         }
 
         let mut current_session: Option<Session> = None;
+        self.steps.resume(&ctx.open_steps);
 
         for raw_line in text.lines() {
             let line = raw_line.trim();
@@ -126,6 +129,14 @@ impl SourceAdapter for AntigravityAdapter {
             let step_idx = obj.get("step_index").and_then(Value::as_u64).unwrap_or(0);
             let step_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
             let source = obj.get("source").and_then(Value::as_str).unwrap_or("");
+            let site = CallSite {
+                session_id: &session_id,
+                call_id: "",
+                turn_index: i64::try_from(step_idx).unwrap_or(i64::MAX),
+                at: ts,
+                cwd: ctx.fallback_cwd.as_deref(),
+            };
+            record_steps(&mut self.steps, site, conv_id, obj, &mut batch);
             if let Some(raw_content) = obj.get("content").and_then(Value::as_str) {
                 // Only a child's opening system message names its parent; later sender=
                 // messages in a parent are replies from the subagents it created.
@@ -494,6 +505,87 @@ impl SourceAdapter for AntigravityAdapter {
         }
         batch
     }
+}
+
+/// Records a log step for the chat ledger. A planner step calls its tools in order and each result
+/// is the next step of the log, so the call at `index` of step `n` ends in step `n + 1 + index`.
+fn record_steps(
+    steps: &mut Steps,
+    site: CallSite<'_>,
+    conversation: &str,
+    obj: &serde_json::Map<String, Value>,
+    batch: &mut ParsedBatch,
+) {
+    let field = |key: &str| obj.get(key).and_then(Value::as_str).unwrap_or("");
+    let content = field("content");
+    match field("type") {
+        "PLANNER_RESPONSE" => {
+            let calls = obj.get("tool_calls").and_then(Value::as_array);
+            for (index, call) in (1_i64..).zip(calls.into_iter().flatten()) {
+                let name = call.get("name").and_then(Value::as_str).unwrap_or("tool");
+                let args = call.get("args").unwrap_or(&Value::Null);
+                let site = CallSite {
+                    call_id: &format!("{conversation}:{}", site.turn_index.saturating_add(index)),
+                    cwd: args.get("Cwd").and_then(Value::as_str).or(site.cwd),
+                    ..site
+                };
+                steps.start(step_from_call(site, name, args), batch);
+            }
+        }
+        "USER_INPUT" => {}
+        // `Task id "<conversation>/task-9" finished with result:` ends a background command.
+        "SYSTEM_MESSAGE" => {
+            if let Some((task, result)) = content
+                .split_once("Task id \"")
+                .and_then(|(_, rest)| rest.split_once("\" finished with result:"))
+                && let Some(call_id) = steps.running(task)
+            {
+                let result = CallResult {
+                    failed: None,
+                    exit_code: number_after(result, "exited with code "),
+                    output: tool_output(result),
+                };
+                steps.finish(&call_id, site.at, &result, batch);
+            }
+        }
+        _ => {
+            let call_id = format!("{conversation}:{}", site.turn_index);
+            let status = field("status").to_ascii_uppercase();
+            match status.as_str() {
+                "RUNNING" | "PENDING" => {
+                    if let Some((_, task)) = content.split_once("task id: ") {
+                        let task = task.split_whitespace().next().unwrap_or("");
+                        steps.background(&call_id, task, batch);
+                    }
+                }
+                _ => {
+                    let exit_code = obj
+                        .get("exit_code")
+                        .and_then(Value::as_i64)
+                        .and_then(|code| i32::try_from(code).ok())
+                        .or_else(|| number_after(content, "Command exited with code "));
+                    let failed = !matches!(status.as_str(), "DONE" | "");
+                    let result = CallResult {
+                        failed: Some(failed),
+                        exit_code,
+                        output: tool_output(content),
+                    };
+                    steps.finish(&call_id, site.at, &result, batch);
+                }
+            }
+        }
+    }
+}
+
+/// A result's own text, without the times and headings Antigravity puts before it.
+fn tool_output(content: &str) -> &str {
+    if let Some((_, output)) = content.split_once("Command output:\n") {
+        return output;
+    }
+    content
+        .split_once("Completed At: ")
+        .and_then(|(_, rest)| rest.split_once('\n'))
+        .map_or(content, |(_, output)| output)
 }
 
 /// One model call read from a trajectory database's `gen_metadata` table.

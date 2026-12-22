@@ -46,7 +46,11 @@ pub fn is_test_command(command: &str) -> Option<&'static str> {
 /// The outcome in `output` when `command` ran tests and the runner printed its summary.
 #[must_use]
 pub fn parse_test_outcome(command: &str, output: &str) -> Option<TestOutcome> {
-    let runner = is_test_command(command)?;
+    parse_runner_output(is_test_command(command)?, output)
+}
+
+/// The outcome in the output of a run of `runner`, a name [`is_test_command`] gave.
+pub(crate) fn parse_runner_output(runner: &str, output: &str) -> Option<TestOutcome> {
     let clean = strip_ansi(output);
     let lines: Vec<&str> = clean.lines().map(str::trim).collect();
     let summary = match runner {

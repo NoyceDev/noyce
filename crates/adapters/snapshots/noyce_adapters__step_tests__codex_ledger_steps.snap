@@ -1,0 +1,21 @@
+---
+source: "../../../noyce/crates/adapters/src/step_tests.rs"
+expression: story(& batch.tool_steps)
+---
+[
+    "call_01 todo update_plan ok | todos: Add tax=in_progress; Run pytest=open",
+    "call_02 shell shell failed | command: pytest -q | exit: 1 | test: pytest Some(2)/Some(1) [\"tests/test_cart.py::test_tax\"] | error: FAILED tests/test_cart.py::test_tax - assert 1 == 2",
+    "call_03 edit apply_patch ok | paths: /workspace/shop/src/cart.py, /workspace/shop/src/tax.py | exit: 0",
+    "call_04 shell exec_command failed | command: ruff check . | exit: 1 | error: Found 1 error.",
+    "call_05:0 shell exec_command ok | command: rg -n \"tax\" src | exit: 0",
+    "call_05:1 shell exec_command ok | command: pytest -q tests | exit: 0 | test: pytest Some(9)/Some(0) []",
+    "call_05:2 web web__run ok | query: vat",
+    "call_06:0 other write_stdin ok",
+    "call_07:0 other write_stdin ok",
+    "call_08:0 edit apply_patch ok | paths: /workspace/shop/src/total.py, /workspace/shop/src/rate.py",
+    "call_09:0 shell exec_command failed | command: make slow | exit: 2 | error: make: *** [slow] Error 2",
+    "call_10 other wait ok",
+    "call_11:0 mcp mcp__linear__get_issue failed | error: Error: not found",
+    "call_12 shell local_shell ok | command: git status --short | exit: 0",
+    "call_13 todo update_plan ok | todos: Add tax=done; Run pytest=done",
+]
