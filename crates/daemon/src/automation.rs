@@ -1461,8 +1461,9 @@ pub fn arm_resume_on_reset(
                 && q.used_pct >= 100.0
                 && q.used_pct.is_finite()
                 && q.basis != noyce_core::TrustLevel::Unknown
-                && q.observed_at <= now
-                && now - q.observed_at <= chrono::Duration::minutes(5)
+                // Either way round: a clock that is set back a little (WSL does it, and so does a time
+                // sync) must not make the reading that was just stored look like none.
+                && (now - q.observed_at).abs() <= chrono::Duration::minutes(5)
         })
         .collect();
     if limited.is_empty() {
@@ -3007,6 +3008,67 @@ mod tests {
             assert_eq!(response.status().as_u16(), expected);
         }
     }
+    #[test]
+    fn a_limit_read_just_before_the_clock_was_set_back_still_counts() {
+        use noyce_core::{
+            AgentId, Project, QuotaSnapshot, QuotaWindow, Session, SessionState, Surface,
+            TrustLevel,
+        };
+        let now = chrono::Utc::now();
+        let project = Project::from_origin(None, "/work/shop", None);
+        let session = Session {
+            id: "codex:clock".into(),
+            agent: AgentId::Codex,
+            surface: Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: SessionState::Error,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let mut limit = QuotaSnapshot {
+            provider: "codex".into(),
+            limit_id: "codex".into(),
+            window: QuotaWindow::FiveHour,
+            used_pct: 100.0,
+            resets_at: None,
+            plan: None,
+            basis: TrustLevel::Exact,
+            observed_at: now + chrono::Duration::minutes(20),
+            origin: String::new(),
+        };
+        let armed = |limit: &QuotaSnapshot| {
+            let mut db = Database::open_in_memory().expect("db");
+            let checkpoint = noyce_store::SourceCheckpoint {
+                file_path: "fixture".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: "fixture".into(),
+                last_ingested_at: now,
+            };
+            db.commit_batch(
+                std::slice::from_ref(&project),
+                std::slice::from_ref(&session),
+                &[],
+                &[],
+                std::slice::from_ref(limit),
+                &checkpoint,
+            )
+            .expect("batch");
+            arm_resume_on_reset(&db, &session.id, false).expect("arm")
+        };
+        assert_eq!(
+            armed(&limit),
+            Some(NO_FRESH_LIMIT),
+            "far off is not a reading"
+        );
+        limit.observed_at = now + chrono::Duration::seconds(20);
+        assert_eq!(armed(&limit), None);
+    }
+
     #[tokio::test]
     async fn scheduler_waits_for_idle_delivers_once_and_continues_once_after_reset() {
         const CHILD: &str = "NOYCE_SCHEDULER_TEST";
