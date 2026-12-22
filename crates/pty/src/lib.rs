@@ -2563,39 +2563,26 @@ fn startup_needs_setup(agent: &str, bytes: &[u8]) -> bool {
     startup_needs_setup_from_rows(agent, &render_screen_rows(bytes), bytes.len())
 }
 
-/// The limit message to report: only while a limit line is the latest thing on the rendered
-/// screen and the agent is not shown working. The raw output scan (`flagged`) also fires on the
-/// same words printed in a command, a diff or a reply, which are no limit.
+/// The limit message to report: only while the agent is not shown working and its screen ends
+/// with a limit line (see `noyce_core::quota::live_terminal_limit`). The raw output scan
+/// (`flagged`) also fires on the same words printed in a command, a diff or a reply.
 fn live_limit_message(agent: &str, rows: &[String], flagged: bool) -> Option<String> {
-    if !flagged
-        || native_turn_state(agent, false, rows).busy == Some(true)
-        || !limit_blocks_prompt(agent, rows, true)
-    {
+    if !flagged || native_turn_state(agent, false, rows).busy == Some(true) {
         return None;
     }
-    noyce_core::quota::terminal_limit_message(&rows.join("\n"))
+    noyce_core::quota::live_terminal_limit(rows)
 }
 
-fn limit_blocks_prompt(agent: &str, rows: &[String], has_limit_message: bool) -> bool {
-    if !has_limit_message {
+/// Whether pasted input should wait: a limit is shown and no ready prompt was drawn after it.
+fn limit_blocks_prompt(agent: &str, rows: &[String]) -> bool {
+    if native_turn_state(agent, false, rows).busy == Some(true) {
         return false;
     }
     let recent = screen_text_from_rows(rows);
-    let limit_pos = [
-        "individual quota reached",
-        "quota reached",
-        "usage limit reached",
-        "you've hit your limit",
-        "rate limit reached",
-        "rate limit exceeded",
-        "quota exceeded",
-        "rate_limit_exceeded",
-        "resource_exhausted",
-        "too many requests",
-    ]
-    .iter()
-    .filter_map(|marker| recent.rfind(marker))
-    .max();
+    let limit_pos = noyce_core::quota::LIMIT_MARKERS
+        .iter()
+        .filter_map(|marker| recent.rfind(marker))
+        .max();
     match (limit_pos, last_ready(agent, &recent)) {
         (Some(at), Some(ready)) => ready < at,
         (Some(_), None) => true,
@@ -2660,7 +2647,7 @@ async fn host_input_handler(
             let rows = output.screen_rows();
             output.total_bytes == output.live_start
                 || startup_needs_setup_from_rows(&state.agent, &rows, output.len())
-                || live_limit_message(&state.agent, &rows, output.limit_message.is_some()).is_some()
+                || (output.limit_message.is_some() && limit_blocks_prompt(&state.agent, &rows))
                 || (state.agent == "codex" && !codex_prompt_ready_with(&output.live_bytes(), &rows))
         })
     {
@@ -6921,10 +6908,10 @@ mod tests {
                 "{agent}"
             );
         }
-        // Idle again with the prompt drawn after the words: not a limit either.
+        // Idle again with a reply drawn after the words: not a limit either.
         let mut sb = Scrollback::new(SCROLLBACK_BYTES);
         sb.append(
-            b"\x1b[2J\x1b[1;1Hfound rate limit exceeded in docs\x1b[3;1H> \x1b[4;1H? for shortcuts",
+            b"\x1b[2J\x1b[1;1Hfound rate limit exceeded in docs\x1b[2;1HNothing else uses it.\x1b[3;1H> \x1b[4;1H? for shortcuts",
         );
         assert_eq!(live_limit_message("claude", &sb.screen_rows(), true), None);
         // A real limit screen: reported, as plain screen text.
@@ -6955,19 +6942,13 @@ mod tests {
         );
         let rows = sb.screen_rows();
         assert!(sb.limit_message.is_some());
-        assert!(limit_blocks_prompt(
-            "claude",
-            &rows,
-            sb.limit_message.is_some()
-        ));
+        assert!(sb.limit_message.is_some() && limit_blocks_prompt("claude", &rows));
+        assert!(live_limit_message("claude", &rows, true).is_some());
 
         sb.append(b"\x1b[2J\x1b[1;1H> \x1b[2;1H? for shortcuts");
         let ready_rows = sb.screen_rows();
-        assert!(!limit_blocks_prompt(
-            "claude",
-            &ready_rows,
-            sb.limit_message.is_some()
-        ));
+        assert!(!limit_blocks_prompt("claude", &ready_rows));
+        assert_eq!(live_limit_message("claude", &ready_rows, true), None);
     }
 }
 
