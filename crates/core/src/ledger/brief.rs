@@ -148,7 +148,7 @@ pub fn render_brief(
 ) -> Brief {
     let tokens = options.budget_tokens.map_or(
         match options.profile {
-            BriefProfile::Lean => 4_000,
+            BriefProfile::Lean => 5_000,
             BriefProfile::SelfContained => 8_000,
         },
         |set| set.clamp(*BRIEF_TOKENS.start(), *BRIEF_TOKENS.end()),
@@ -515,6 +515,56 @@ fn other_topics(view: &LedgerView, focus: usize) -> String {
     out
 }
 
+/// How much a line says for its length: names of files, functions and commands count.
+#[allow(clippy::cast_precision_loss)]
+fn weight(line: &str) -> f32 {
+    let names = line
+        .split_whitespace()
+        .filter(|word| {
+            let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+            let mut inner = word.chars().skip(1);
+            word.len() > 3
+                && (word.contains(['_', '/', '.', ':', '`'])
+                    || inner.any(char::is_uppercase)
+                    || word.contains(|c: char| c.is_ascii_digit())
+                        && word.contains(char::is_alphabetic))
+        })
+        .count();
+    names as f32 / (chars(line) as f32 + 20.0)
+}
+
+/// `text` in at most about `max` characters: its first line, then the lines that name most, in
+/// their order.
+fn gist(text: &str, max: usize) -> String {
+    if chars(text) <= max {
+        return text.to_owned();
+    }
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() < 3 {
+        return clip_message(text, max);
+    }
+    let mut order: Vec<usize> = (1..lines.len()).collect();
+    order.sort_by(|a, b| weight(lines[*b]).total_cmp(&weight(lines[*a])));
+    let mut kept = vec![0];
+    let mut left = max.saturating_sub(chars(lines[0]).min(max / 2));
+    for index in order {
+        let size = chars(lines[index]) + 1;
+        if size <= left {
+            left -= size;
+            kept.push(index);
+        }
+    }
+    kept.sort_unstable();
+    let mut out = clip_message(lines[0], max / 2);
+    let mut last = 0;
+    for index in kept.into_iter().skip(1) {
+        out.push_str(if index == last + 1 { "\n" } else { "\n[...] " });
+        out.push_str(lines[index]);
+        last = index;
+    }
+    out
+}
+
 /// The latest messages that fit in `room`, after the topic's first message when that is not among
 /// them. Also gives how many messages are left out.
 fn conversation(
@@ -536,7 +586,12 @@ fn conversation(
     };
     let line = |message: &Message, max: usize| {
         let who = if message.from_user { "Person" } else { "Agent" };
-        format!("\n{who}: {}", clip_message(&message.text, max))
+        let text = if message.from_user {
+            clip_message(&message.text, max)
+        } else {
+            gist(&message.text, max)
+        };
+        format!("\n{who}: {text}")
     };
     let first_line = line(
         first,
@@ -561,7 +616,7 @@ fn conversation(
         } else if agent_seen {
             500.max(room / 50)
         } else {
-            2_500
+            1_800
         };
         let text = line(
             message,
@@ -766,6 +821,20 @@ mod tests {
                 "{n}: {text}"
             );
         }
+    }
+
+    #[test]
+    fn a_long_answer_keeps_the_lines_that_name_things() {
+        let filler = "This is a sentence that says little of use to anybody. ".repeat(4);
+        let text = format!(
+            "Here is what I found.\n{filler}\nThe bug is in `parse_row` in src/export.rs:41.\n{filler}\nBye."
+        );
+        let short = gist(&text, 200);
+        assert!(short.starts_with("Here is what I found."), "{short}");
+        assert!(short.contains("`parse_row` in src/export.rs:41"), "{short}");
+        assert!(chars(&short) <= 230, "{short}");
+        assert_eq!(gist("short", 200), "short");
+        assert!(chars(&gist(&"é".repeat(900), 200)) <= 200);
     }
 
     #[test]

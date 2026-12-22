@@ -1,0 +1,26 @@
+{
+  "id": "failed-attempts",
+  "title": "Commands that failed and why",
+  "source_agent": "antigravity",
+  "target_agent": "codex",
+  "repo_name": "site-build",
+  "events": [
+    {"role": "user", "content": "Get the static export to build."},
+    {"role": "tool", "tool_name": "shell", "step": {"class": "shell", "command": "npm run export", "error": "Error: window is not defined"}},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["pages/map.tsx"]}},
+    {"role": "tool", "tool_name": "shell", "step": {"class": "shell", "command": "npm run export", "error": "Error: ENOENT public/tiles.json"}},
+    {"role": "assistant", "content": "It gets further now. The tiles file is missing."}
+  ],
+  "expect": {
+    "goals": [
+      "static export"
+    ],
+    "files": [
+      "pages/map.tsx"
+    ],
+    "facts": [
+      "npm run export",
+      "ENOENT public/tiles.json"
+    ]
+  }
+}

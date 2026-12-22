@@ -1,0 +1,38 @@
+{
+  "id": "three-topics",
+  "title": "Three topics in one chat, each with its own request",
+  "source_agent": "codex",
+  "target_agent": "claude-code",
+  "repo_name": "shop-web",
+  "events": [
+    {"role": "user", "content": "Fix the cart badge count in src/cart/badge.tsx."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/cart/badge.tsx", "src/cart/store.ts"]}},
+    {"role": "assistant", "content": "The badge counts items, not lines."},
+    {"role": "user", "content": "Don't forget to add a screenshot to the pull request."},
+    {"role": "assistant", "content": "Will do."},
+    {"role": "assistant", "content": "Looked through the module and found nothing that needs a change in this pass, so I am going on with the next part of the work as planned.", "repeat": 40},
+    {"role": "user", "content": "New task: speed up the product search in src/search/index.ts."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/search/index.ts", "src/search/rank.ts"]}},
+    {"role": "assistant", "content": "Search is cached per query."},
+    {"role": "user", "content": "Once done, run the search benchmark and post the numbers."},
+    {"role": "assistant", "content": "OK."},
+    {"role": "assistant", "content": "Looked through the module and found nothing that needs a change in this pass, so I am going on with the next part of the work as planned.", "repeat": 40},
+    {"role": "user", "content": "Unrelated: the footer year is wrong in src/layout/footer.tsx."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/layout/footer.tsx"]}},
+    {"role": "assistant", "content": "The year comes from the build date now."},
+    {"role": "user", "content": "Before we ship, check the footer on a phone width too."}
+  ],
+  "expect": {
+    "goals": [
+      "footer year is wrong"
+    ],
+    "files": [
+      "src/layout/footer.tsx"
+    ],
+    "open_requests": [
+      "add a screenshot to the pull request",
+      "run the search benchmark",
+      "check the footer on a phone width"
+    ]
+  }
+}

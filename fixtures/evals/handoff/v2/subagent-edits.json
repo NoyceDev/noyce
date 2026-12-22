@@ -1,0 +1,29 @@
+{
+  "id": "subagent-edits",
+  "title": "All the edits were made by a subagent",
+  "source_agent": "claude-code",
+  "target_agent": "antigravity",
+  "repo_name": "people-app",
+  "events": [
+    {"role": "user", "content": "Rename the Account type to Profile everywhere."},
+    {"role": "tool", "tool_name": "subagent", "step": {"class": "subagent"}},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/model/profile.ts"], "subagent": true}},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/api/profile.ts"], "subagent": true}},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/ui/ProfileCard.tsx"], "subagent": true}},
+    {"role": "assistant", "content": "A helper did the rename."},
+    {"role": "user", "content": "Never rename the database column."}
+  ],
+  "expect": {
+    "goals": [
+      "Account type to Profile"
+    ],
+    "files": [
+      "src/model/profile.ts",
+      "src/api/profile.ts",
+      "src/ui/ProfileCard.tsx"
+    ],
+    "open_requests": [
+      "Never rename the database column"
+    ]
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "id": "tests-fixed-then-broken",
+  "title": "One test fixed, another still failing",
+  "source_agent": "claude-code",
+  "target_agent": "codex",
+  "repo_name": "parser-kit",
+  "events": [
+    {"role": "user", "content": "Make the date parser accept week numbers."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/date.rs"]}},
+    {"role": "tool", "tool_name": "shell", "step": {"class": "shell", "command": "cargo test -p dates", "runner": "cargo test", "passed": 12, "failing": ["parses_week_53"]}},
+    {"role": "assistant", "content": "Week 53 is wrong, looking."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/calendar.rs"]}},
+    {"role": "tool", "tool_name": "shell", "step": {"class": "shell", "command": "cargo test -p dates", "runner": "cargo test", "passed": 12, "failing": []}},
+    {"role": "assistant", "content": "Fixed."},
+    {"role": "user", "content": "Run the whole suite."},
+    {"role": "tool", "tool_name": "shell", "step": {"class": "shell", "command": "cargo test --workspace", "runner": "cargo test", "passed": 210, "failing": ["leap_second_is_kept", "offset_round_trip"]}},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/offset.rs"]}},
+    {"role": "assistant", "content": "Two tests fail in the full suite; I changed the offset code."}
+  ],
+  "expect": {
+    "goals": [
+      "accept week numbers"
+    ],
+    "files": [
+      "src/date.rs",
+      "src/calendar.rs",
+      "src/offset.rs"
+    ],
+    "facts": [
+      "cargo test --workspace",
+      "leap_second_is_kept",
+      "offset_round_trip"
+    ]
+  }
+}

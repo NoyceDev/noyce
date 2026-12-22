@@ -31,6 +31,15 @@ pub struct HandoffExpectation {
     /// Phrases naming unfinished work.
     #[serde(default)]
     pub open_tasks: Vec<String>,
+    /// Requests and rules that still stand, from anywhere in the chat.
+    #[serde(default)]
+    pub open_requests: Vec<String>,
+    /// Requests the person took back: they must not be listed as open.
+    #[serde(default)]
+    pub withdrawn: Vec<String>,
+    /// Other facts to carry over: test results, failed commands, decisions.
+    #[serde(default)]
+    pub facts: Vec<String>,
     /// Strings that must never appear (secrets that redaction should remove).
     #[serde(default)]
     pub forbidden: Vec<String>,
@@ -155,6 +164,92 @@ pub fn describe(score: &HandoffScore) -> String {
         line.push_str(", secret leaked");
     }
     line
+}
+
+/// How today's handoff text and the ledger brief compare on one case.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Comparison {
+    /// Case identifier.
+    pub id: String,
+    /// Whether the case is one of those written for the brief.
+    pub for_brief: bool,
+    /// Share of everything expected that the trimmed transcript carries, in percent.
+    pub transcript_pct: f64,
+    /// The same share for the brief.
+    pub brief_pct: f64,
+    /// Expected items the brief lacks.
+    pub missing: Vec<String>,
+    /// Open requests the brief does not list.
+    pub lost_requests: Vec<String>,
+    /// Requests taken back that the brief still lists as open.
+    pub listed_withdrawn: Vec<String>,
+    /// Forbidden strings in the brief.
+    pub leaked: Vec<String>,
+    /// Characters in the trimmed transcript.
+    pub transcript_chars: usize,
+    /// Characters in the brief.
+    pub brief_chars: usize,
+}
+
+/// Share of the brief-only cases' facts a brief must carry, in percent.
+pub const BRIEF_GATE_PCT: f64 = 90.0;
+
+impl Comparison {
+    /// Whether the brief may replace the transcript as far as this case can tell: it carries no
+    /// less, lists every open request and none taken back, and leaks nothing.
+    #[must_use]
+    pub fn passes(&self) -> bool {
+        self.brief_pct >= self.transcript_pct
+            && (!self.for_brief || self.brief_pct >= BRIEF_GATE_PCT)
+            && self.lost_requests.is_empty()
+            && self.listed_withdrawn.is_empty()
+            && self.leaked.is_empty()
+    }
+}
+
+/// Compares the two texts of one case. `open_list` is what the brief lists as still open.
+#[must_use]
+pub fn compare(
+    id: &str,
+    for_brief: bool,
+    transcript: &str,
+    brief: &str,
+    open_list: &str,
+    expect: &HandoffExpectation,
+) -> Comparison {
+    let wanted = [
+        &expect.goals,
+        &expect.files,
+        &expect.open_tasks,
+        &expect.open_requests,
+        &expect.facts,
+    ];
+    let wanted: Vec<String> = wanted.into_iter().flatten().cloned().collect();
+    let pct = |found: &Coverage| round1(share(found, 100.0));
+    let in_brief = coverage(&normalize(brief), &wanted);
+    let listed = normalize(open_list);
+    Comparison {
+        id: id.to_owned(),
+        for_brief,
+        transcript_pct: pct(&coverage(&normalize(transcript), &wanted)),
+        brief_pct: pct(&in_brief),
+        missing: in_brief.missing,
+        lost_requests: coverage(&listed, &expect.open_requests).missing,
+        listed_withdrawn: expect
+            .withdrawn
+            .iter()
+            .filter(|request| listed.contains(&normalize(request)))
+            .cloned()
+            .collect(),
+        leaked: expect
+            .forbidden
+            .iter()
+            .filter(|secret| !secret.is_empty() && brief.contains(secret.as_str()))
+            .cloned()
+            .collect(),
+        transcript_chars: transcript.chars().count(),
+        brief_chars: brief.chars().count(),
+    }
 }
 
 /// Result of one evaluated case, shaped for `GET /api/v1/evals/handoff` (ADR 0038, 0055).
@@ -297,6 +392,7 @@ mod tests {
             files: vec!["src/auth/login.rs".into()],
             open_tasks: vec!["update the migration".into()],
             forbidden: vec!["sk-live-123".into()],
+            ..HandoffExpectation::default()
         }
     }
 

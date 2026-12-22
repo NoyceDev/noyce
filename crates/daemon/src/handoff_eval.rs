@@ -12,7 +12,13 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, TimeZone as _, Utc};
 use noyce_core::handoff_eval::{
-    EvalCaseResult, EvalReport, HandoffExpectation, build_report, describe, score_handoff,
+    Comparison, EvalCaseResult, EvalReport, HandoffExpectation, build_report, compare, describe,
+    score_handoff,
+};
+use noyce_core::ledger::{
+    BriefOptions, BriefProfile, BriefTarget, LedgerInput, MAX_COMMAND, MAX_ERROR_LINE,
+    RequestState, StepClass, StepOutcome, TestOutcome, TodoItem, TodoStatus, ToolStep,
+    WorkspaceState, bounded_redacted, build_view, render_brief,
 };
 use noyce_core::{ChatEvent, ChatRole, TrustLevel, handoff_summary};
 use serde::Deserialize;
@@ -35,6 +41,21 @@ const EMBEDDED: [&str; 10] = [
     include_str!("../../../fixtures/evals/handoff/secret-in-prompt.json"),
     include_str!("../../../fixtures/evals/handoff/small-budget.json"),
     include_str!("../../../fixtures/evals/handoff/tool-heavy.json"),
+];
+
+/// Cases for what only the ledger brief can know: tool results, requests, topics.
+const EMBEDDED_BRIEF: [&str; 11] = [
+    include_str!("../../../fixtures/evals/handoff/v2/deferred-ask-buried.json"),
+    include_str!("../../../fixtures/evals/handoff/v2/failed-attempts.json"),
+    include_str!("../../../fixtures/evals/handoff/v2/goal-field.json"),
+    include_str!("../../../fixtures/evals/handoff/v2/secret-in-command.json"),
+    include_str!("../../../fixtures/evals/handoff/v2/six-topics-return.json"),
+    include_str!("../../../fixtures/evals/handoff/v2/subagent-edits.json"),
+    include_str!("../../../fixtures/evals/handoff/v2/superseded-decision.json"),
+    include_str!("../../../fixtures/evals/handoff/v2/task-list.json"),
+    include_str!("../../../fixtures/evals/handoff/v2/tests-fixed-then-broken.json"),
+    include_str!("../../../fixtures/evals/handoff/v2/three-topics.json"),
+    include_str!("../../../fixtures/evals/handoff/v2/withdrawn-ask.json"),
 ];
 
 /// Failure while loading or storing eval data.
@@ -68,6 +89,28 @@ struct FixtureEvent {
     /// Emits this event several times, to model a long conversation compactly.
     #[serde(default)]
     repeat: Option<u32>,
+    /// What a tool line stands for, as the chat ledger records it.
+    #[serde(default)]
+    step: Option<FixtureStep>,
+}
+
+/// A recorded tool call in short form.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FixtureStep {
+    class: String,
+    paths: Vec<String>,
+    command: Option<String>,
+    /// The line that says why it failed.
+    error: Option<String>,
+    /// Test runner, for a test run.
+    runner: Option<String>,
+    passed: Option<u32>,
+    failing: Vec<String>,
+    /// Text and state of each task.
+    todos: Vec<(String, String)>,
+    /// Made by a subagent of the chat.
+    subagent: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,6 +125,9 @@ struct FixtureCase {
     #[serde(default)]
     touched_files: Vec<String>,
     events: Vec<FixtureEvent>,
+    /// What the person typed into the switch dialog.
+    #[serde(default)]
+    goal: Option<String>,
     expect: HandoffExpectation,
 }
 
@@ -174,6 +220,134 @@ fn run_case(case: &FixtureCase) -> Result<EvalCaseResult, EvalError> {
         details: score,
         packet_score_pct: packet_score.score_pct,
     })
+}
+
+/// The tool calls of a case, at the times [`chat_events`] gives their lines.
+fn recorded_steps(case: &FixtureCase) -> Result<Vec<ToolStep>, EvalError> {
+    let session = format!("{}:eval-{}", case.source_agent, case.id);
+    let mut out = Vec::new();
+    let mut second = 1_700_000_000_i64;
+    for item in &case.events {
+        if let Some(step) = &item.step {
+            let at = Utc.timestamp_opt(second, 0).single().unwrap_or_default();
+            let status = |raw: &str| TodoStatus::parse(raw).unwrap_or(TodoStatus::Open);
+            let failed = step.error.is_some() || !step.failing.is_empty();
+            // What an adapter would keep of it: redacted and bounded.
+            out.push(ToolStep {
+                session_id: if step.subagent {
+                    format!("{session}-helper")
+                } else {
+                    session.clone()
+                },
+                call_id: format!("{second}"),
+                turn_index: second,
+                started_at: at,
+                ended_at: Some(at),
+                class: StepClass::parse(&step.class).ok_or_else(|| EvalError::Fixture {
+                    name: case.id.clone(),
+                    reason: format!("unknown class {}", step.class),
+                })?,
+                tool_name: step.class.clone(),
+                paths: step.paths.clone(),
+                command: step
+                    .command
+                    .as_deref()
+                    .map(|c| bounded_redacted(c, MAX_COMMAND)),
+                query: None,
+                outcome: if failed {
+                    StepOutcome::Failed
+                } else {
+                    StepOutcome::Ok
+                },
+                exit_code: None,
+                test: step.runner.clone().map(|runner| TestOutcome {
+                    runner,
+                    passed: step.passed,
+                    failed: u32::try_from(step.failing.len()).ok(),
+                    failing: step.failing.clone(),
+                    trust: TrustLevel::Estimated,
+                }),
+                error_line: step
+                    .error
+                    .as_deref()
+                    .map(|line| bounded_redacted(line, MAX_ERROR_LINE)),
+                todos: (!step.todos.is_empty()).then(|| {
+                    step.todos
+                        .iter()
+                        .map(|(text, state)| TodoItem {
+                            text: text.clone(),
+                            status: status(state),
+                        })
+                        .collect()
+                }),
+                handle: None,
+            });
+        }
+        second += i64::from(item.repeat.unwrap_or(1).max(1));
+    }
+    Ok(out)
+}
+
+fn compare_case(case: &FixtureCase, for_brief: bool) -> Result<Comparison, EvalError> {
+    let events = chat_events(case)?;
+    let steps = recorded_steps(case)?;
+    let view = build_view(&LedgerInput {
+        messages: &events,
+        steps: &steps,
+        marks: &[],
+        subagents: &std::collections::HashSet::from([format!(
+            "{}:eval-{}-helper",
+            case.source_agent, case.id
+        )]),
+        recorded_since: None,
+    });
+    let brief = render_brief(
+        &view,
+        &WorkspaceState {
+            repo: case.repo_name.clone(),
+            ..WorkspaceState::default()
+        },
+        &BriefOptions {
+            target: BriefTarget::Switch,
+            profile: BriefProfile::Lean,
+            budget_tokens: None,
+            goal: case.goal.as_deref(),
+        },
+    );
+    let open: Vec<&str> = view
+        .requests
+        .iter()
+        .filter(|r| r.state == RequestState::Open && brief.text.contains(&r.text))
+        .map(|r| r.text.as_str())
+        .collect();
+    // The same pre-cleaning a switch does before it builds the transcript.
+    let events = noyce_adapters::codex::clean_stored_conversation(
+        noyce_adapters::antigravity::clean_stored_conversation(events),
+    );
+    let transcript = crate::continuation_prompt(&events, case.goal.as_deref().unwrap_or(""));
+    Ok(compare(
+        &case.id,
+        for_brief,
+        &transcript,
+        &brief.text,
+        &open.join("\n"),
+        &case.expect,
+    ))
+}
+
+/// Compares the trimmed transcript with the ledger brief on every built-in case.
+///
+/// # Errors
+/// Returns an error when a built-in fixture is invalid (a build defect, covered by tests).
+pub fn compare_embedded() -> Result<Vec<Comparison>, EvalError> {
+    let sets = [(&EMBEDDED[..], false), (&EMBEDDED_BRIEF[..], true)];
+    let mut out = Vec::new();
+    for (texts, for_brief) in sets {
+        for text in texts {
+            out.push(compare_case(&parse_case("embedded", text)?, for_brief)?);
+        }
+    }
+    Ok(out)
 }
 
 fn run_cases(cases: &[FixtureCase]) -> Result<EvalReport, EvalError> {
@@ -298,6 +472,21 @@ mod tests {
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
             .count();
         assert_eq!(on_disk, EMBEDDED.len(), "add new fixtures to EMBEDDED");
+    }
+
+    #[test]
+    fn the_brief_carries_no_less_than_the_transcript_on_any_case() {
+        let all = compare_embedded().expect("compare");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/evals/handoff/v2");
+        let on_disk = std::fs::read_dir(&dir).expect("fixtures").count();
+        assert_eq!(
+            on_disk,
+            EMBEDDED_BRIEF.len(),
+            "add new fixtures to EMBEDDED_BRIEF"
+        );
+        assert_eq!(all.len(), EMBEDDED.len() + EMBEDDED_BRIEF.len());
+        let failed: Vec<_> = all.iter().filter(|case| !case.passes()).collect();
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 
     #[test]

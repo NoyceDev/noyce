@@ -1,0 +1,31 @@
+{
+  "id": "goal-field",
+  "title": "The person says what comes next, about an earlier topic",
+  "source_agent": "claude-code",
+  "target_agent": "codex",
+  "repo_name": "media-lib",
+  "goal": "finish animated WebP in the thumbnailer",
+  "events": [
+    {"role": "user", "content": "Add WebP support to the thumbnailer in media/thumb.py."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["media/thumb.py", "media/formats.py"]}},
+    {"role": "assistant", "content": "WebP thumbnails work. Open: animated WebP shows only the first frame."},
+    {"role": "assistant", "content": "Looked through the module and found nothing that needs a change in this pass, so I am going on with the next part of the work as planned.", "repeat": 40},
+    {"role": "user", "content": "New task: fix the upload progress bar in web/upload.js."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["web/upload.js", "web/progress.js"]}},
+    {"role": "assistant", "content": "The bar follows the bytes sent."},
+    {"role": "assistant", "content": "Looked through the module and found nothing that needs a change in this pass, so I am going on with the next part of the work as planned.", "repeat": 40}
+  ],
+  "expect": {
+    "goals": [
+      "animated WebP in the thumbnailer",
+      "Add WebP support"
+    ],
+    "files": [
+      "media/thumb.py",
+      "media/formats.py"
+    ],
+    "open_tasks": [
+      "animated WebP shows only the first frame"
+    ]
+  }
+}

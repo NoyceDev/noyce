@@ -771,13 +771,12 @@ const REPORTS_DONE: &[&str] = &[
 
 fn requests(messages: &[Message], marks: &[Mark], tasks: &[TodoItem]) -> Vec<Request> {
     let mut out: Vec<Request> = Vec::new();
-    // What the agent reported at the end of each of its turns, line by line.
-    let mut report: Vec<HashSet<String>> = Vec::new();
     for (index, message) in messages.iter().enumerate() {
         if !message.from_user {
             let last_of_turn = messages.get(index + 1).is_none_or(|next| next.from_user);
             if last_of_turn {
-                report = message
+                // What the agent reported at the end of its turn, line by line.
+                let report: Vec<HashSet<String>> = message
                     .text
                     .lines()
                     .filter(|line| {
