@@ -41,7 +41,7 @@ test('the night follows each choice, and he starts with the last button only', a
 
   // Claude Code only when the person says so; an unread limit is no number.
   await expect(now(page)).toContainText('Codex fixes it');
-  await expect(page.locator('.meet-agents')).toContainText('Limit not known. He starts anyway.');
+  await expect(page.locator('.meet-agents')).toContainText('Limit not known. I start anyway.');
   await page.getByRole('button', { name: 'Ask Antigravity first' }).click();
   await expect(now(page)).toContainText('Antigravity fixes it');
   expect((await settings()).claude_for).toEqual([]);
@@ -73,7 +73,7 @@ test('it goes on where the person left, and skipping leaves him off', async ({ p
   await next(page);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Who should do the work?' })).toBeVisible();
-  await page.getByRole('button', { name: 'Back' }).click();
+  await page.locator('.meet-foot').getByRole('button', { name: 'Back' }).click();
   await expect(page.getByRole('switch', { name: /GitHub/ })).toHaveAttribute('aria-checked', 'true');
   await page.getByRole('button', { name: 'Not now' }).click();
   await expect(page.getByRole('log', { name: 'Messages' })).toContainText('Text me anything');
@@ -108,3 +108,25 @@ for (const theme of ['dark', 'light']) {
     }
   });
 }
+
+test('setup ends with an offer to meet him', async ({ page }) => {
+  await daemon.stop();
+  daemon = await startDaemon({ noAgents: true, setup: 'fresh' });
+  await page.goto(daemon.consoleUrl);
+  const setup = page.getByRole('dialog', { name: 'Set up Noyce' });
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(setup).toBeVisible();
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/setup-0-${width}.png` });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup.getByRole('button', { name: 'Skip' }).click();
+  await setup.getByRole('button', { name: 'Skip' }).click();
+  const meet = setup.getByRole('button', { name: 'Meet Jake' });
+  await meet.scrollIntoViewIfNeeded();
+  if (process.env.JAKE_SHOTS) { await page.waitForTimeout(1200); await page.screenshot({ path: `${process.env.JAKE_SHOTS}/setup-2-390.png` }); }
+  const found = await new AxeBuilder({ page }).include('.modal.setup').analyze();
+  expect(found.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`)).toEqual([]);
+  await meet.click();
+  await expect(page.getByRole('heading', { name: 'Hi, I\u2019m Jake.' })).toBeVisible();
+});

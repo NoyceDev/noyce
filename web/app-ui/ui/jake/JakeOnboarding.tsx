@@ -82,7 +82,7 @@ export function JakeOnboarding({ source, state, onState }: { source: Source; sta
 
   return (
     <main className="panel jake-meet">
-      <div className="meet" onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Escape' && place > 0 && !asking) go(MEET_STEPS[place - 1]); }}>
+      <div className="meet" data-step={step} onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Escape' && place > 0 && !asking) go(MEET_STEPS[place - 1]); }}>
         <section className="meet-night" aria-label="An example night with Jake" style={{ '--night': at / NIGHT } as CSSProperties}>
           <i className="meet-dawn" aria-hidden="true" /><i className="meet-stars" aria-hidden="true" /><i className="meet-moon" aria-hidden="true" />
           <span className="meet-tag">Example</span>

@@ -390,8 +390,12 @@ mod tests {
         assert_eq!(state["settings"]["met"], false);
         let state = ask(&db, here, json!({"op": "meet", "on": false})).await;
         assert_eq!(state["settings"]["met"], true);
-        assert_eq!(state["settings"]["enabled"], false, "skipping leaves him off");
-        let watch = json!({"op": "settings", "settings": {"sources": ["linear", "ci"], "met": false}});
+        assert_eq!(
+            state["settings"]["enabled"], false,
+            "skipping leaves him off"
+        );
+        let watch =
+            json!({"op": "settings", "settings": {"sources": ["linear", "ci"], "met": false}});
         ask(&db, here, watch).await;
         let state = ask(&db, here, json!({"op": "meet", "on": true})).await;
         assert_eq!(state["settings"]["enabled"], true);

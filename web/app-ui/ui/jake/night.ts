@@ -25,7 +25,7 @@ export function nightOf({ watches, agents, sends }: NightChoices): NightMoment[]
   const [first = 'An agent'] = agents;
   const second = agents.find((it) => it !== first);
   return [
-    { at: 0, mood: 'watching', short: 'Watches', text: watches.length ? `You close the laptop lid on the day. I keep an eye on ${listed(watches)}.` : 'You text me what is left to do, and go to bed.' },
+    { at: 0, mood: 'watching', short: watches.length ? 'Watches' : 'Listens', text: watches.length ? `You call it a day. I keep an eye on ${listed(watches)}.` : 'You text me what is left to do, and go to bed.' },
     { at: 95, mood: 'working', short: 'Works', text: `${watches.length ? 'A bug lands on you.' : 'I start on it.'} ${first} fixes it in a copy of your project.` },
     { at: 250, mood: 'working', short: 'Checks', text: second ? `${second} checks what ${first} did, and runs the tests.` : `${first} checks it again with fresh eyes, and runs the tests.` },
     sends
@@ -51,6 +51,6 @@ export function clockAt(at: number): string {
 /** What is left of an agent's limit, in words. A missing reading is never a number. */
 export function leftWords(limit: { headline: { leftPct: number | null; basis: string; stale: boolean } | null } | undefined): string {
   const left = limit?.headline?.leftPct;
-  if (left === null || left === undefined) return 'Limit not known. He starts anyway.';
+  if (left === null || left === undefined) return 'Limit not known. I start anyway.';
   return `${limit!.headline!.basis === 'exact' && !limit!.headline!.stale ? '' : 'About '}${Math.round(left)}% of its limit left`;
 }

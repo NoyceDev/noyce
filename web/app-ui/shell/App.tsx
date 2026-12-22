@@ -1178,6 +1178,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
       {setupBackend && setup.open && !settingsOpen && (
         <SetupWizard backend={setupBackend} source={source} state={setup.state ?? freshSetupState()} onChange={setup.update} saveError={setup.saveError}
           onClose={() => setSetupOpen(false)}
+          onMeetJake={() => { setSetupOpen(false); go('jake'); }}
           onOpenSettings={(section) => { setSetupOpen(false); setSetupPaused(true); openSettings(section); }}
           onFinish={({ agent: picked, project }) => {
             setSetupOpen(false);

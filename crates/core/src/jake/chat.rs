@@ -47,6 +47,7 @@ const MAX_LINE: usize = 800;
 
 /// Jake says hello.
 pub const HELLO: &str = "hello";
+
 /// The first thing he says, after the person met him.
 #[must_use]
 pub fn hello(settings: &super::JakeSettings) -> String {
@@ -70,7 +71,8 @@ pub fn hello(settings: &super::JakeSettings) -> String {
             "Hey, I\u{2019}m Jake. I\u{2019}m watching {watched} from now on. When something is yours, I\u{2019}ll ask you here before I start."
         )
     } else {
-        "Hey, I\u{2019}m Jake. Text me anything: a reminder, a list, a bug you want gone.".to_owned()
+        "Hey, I\u{2019}m Jake. Text me anything: a reminder, a list, a bug you want gone."
+            .to_owned()
     }
 }
 
