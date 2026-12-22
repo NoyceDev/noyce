@@ -13,7 +13,7 @@ async function openTokenForm(page: import('@playwright/test').Page) {
 // Settings pages sit in groups; every page must stay reachable, and the search finds a page by a
 // setting on it, not only by its name.
 const GROUPS: [string, string[]][] = [
-  ['General', ['General', 'Profiles', 'Appearance', 'Notifications']],
+  ['General', ['General', 'Jake', 'Profiles', 'Appearance', 'Notifications']],
   ['Agents', ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins']],
   ['Integrations', ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify']],
   ['Phone and account', ['Devices and phone', 'Account']],
