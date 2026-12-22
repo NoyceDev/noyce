@@ -15,10 +15,8 @@ const SETTINGS_KEY: &str = "jake_settings";
 pub struct JakeCursor {
     /// The source.
     pub source: EventSource,
-    /// The source's own position, usually a time.
+    /// What it showed last time, as JSON.
     pub cursor: Option<String>,
-    /// `ETag` per request, as JSON.
-    pub etags_json: Option<String>,
     /// When it last had news.
     pub last_change_at: Option<DateTime<Utc>>,
     /// Not to be asked before this.
@@ -42,6 +40,10 @@ pub struct JakeTask {
     pub ticket_key: String,
     /// Redacted title.
     pub title: String,
+    /// Redacted text of the ticket. Untrusted.
+    pub body: String,
+    /// Page of the ticket.
+    pub url: Option<String>,
     /// What is done with it.
     pub template: Template,
     /// Where it stands.
@@ -50,8 +52,8 @@ pub struct JakeTask {
     pub wait: Option<WaitReason>,
     /// Branch the work is on.
     pub branch: Option<String>,
-    /// Started by a rule, without asking.
-    pub auto_started: bool,
+    /// When a rule started it without asking.
+    pub auto_started_at: Option<DateTime<Utc>>,
     /// When it was made.
     pub created_at: DateTime<Utc>,
     /// When it last changed.
@@ -156,7 +158,6 @@ pub(crate) fn migrate_v25(conn: &mut Connection) -> Result<(), Error> {
         CREATE TABLE IF NOT EXISTS jake_cursor (
             source TEXT PRIMARY KEY,
             cursor TEXT,
-            etags_json TEXT,
             last_change_at TEXT,
             backoff_until TEXT
         );
@@ -176,11 +177,13 @@ pub(crate) fn migrate_v25(conn: &mut Connection) -> Result<(), Error> {
             repo TEXT,
             ticket_key TEXT NOT NULL,
             title TEXT NOT NULL,
+            body_redacted TEXT NOT NULL,
+            url TEXT,
             template TEXT NOT NULL,
             status TEXT NOT NULL,
             wait_json TEXT,
             branch TEXT,
-            auto_started INTEGER NOT NULL,
+            auto_started_at TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             UNIQUE(source, external_id)
@@ -265,10 +268,10 @@ fn json<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite
 }
 
 const TASK_COLUMNS: &str = "id, source, external_id, project_id, repo, ticket_key, title, \
-    template, status, wait_json, branch, auto_started, created_at, updated_at";
+    body_redacted, url, template, status, wait_json, branch, auto_started_at, created_at, updated_at";
 
 fn task_row(row: &Row<'_>) -> rusqlite::Result<JakeTask> {
-    let waits = row.get_ref(9)?.data_type() != rusqlite::types::Type::Null;
+    let waits = row.get_ref(11)?.data_type() != rusqlite::types::Type::Null;
     Ok(JakeTask {
         id: row.get(0)?,
         source: word(row, 1, EventSource::parse)?,
@@ -277,17 +280,33 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<JakeTask> {
         repo: row.get(4)?,
         ticket_key: row.get(5)?,
         title: row.get(6)?,
-        template: word(row, 7, Template::parse)?,
-        status: word(row, 8, TaskStatus::parse)?,
-        wait: if waits { Some(json(row, 9)?) } else { None },
-        branch: row.get(10)?,
-        auto_started: row.get(11)?,
-        created_at: row.get(12)?,
-        updated_at: row.get(13)?,
+        body: row.get(7)?,
+        url: row.get(8)?,
+        template: word(row, 9, Template::parse)?,
+        status: word(row, 10, TaskStatus::parse)?,
+        wait: if waits { Some(json(row, 11)?) } else { None },
+        branch: row.get(12)?,
+        auto_started_at: row.get(13)?,
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
     })
 }
 
 impl Database {
+    /// Runs `work` so that all of it is saved or none, also when Noyce stops in between.
+    ///
+    /// # Errors
+    /// Returns the error of `work`, or [`Error`] if the result cannot be saved.
+    pub fn atomically<T, E: From<Error>>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let tx = self.conn.unchecked_transaction().map_err(Error::from)?;
+        let done = work(self)?;
+        tx.commit().map_err(Error::from)?;
+        Ok(done)
+    }
+
     /// Jake's settings; the defaults, with him off, when none are saved or they cannot be read.
     ///
     /// # Errors
@@ -343,16 +362,15 @@ impl Database {
         Ok(self
             .conn
             .query_row(
-                "SELECT cursor, etags_json, last_change_at, backoff_until
+                "SELECT cursor, last_change_at, backoff_until
                  FROM jake_cursor WHERE source = ?1",
                 [source.as_str()],
                 |row| {
                     Ok(JakeCursor {
                         source,
                         cursor: row.get(0)?,
-                        etags_json: row.get(1)?,
-                        last_change_at: row.get(2)?,
-                        backoff_until: row.get(3)?,
+                        last_change_at: row.get(1)?,
+                        backoff_until: row.get(2)?,
                     })
                 },
             )
@@ -365,12 +383,11 @@ impl Database {
     /// Returns [`Error`] if persistence fails.
     pub fn jake_save_cursor(&self, cursor: &JakeCursor) -> Result<(), Error> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO jake_cursor(source, cursor, etags_json, last_change_at,
-                backoff_until) VALUES (?1,?2,?3,?4,?5)",
+            "INSERT OR REPLACE INTO jake_cursor(source, cursor, last_change_at, backoff_until)
+             VALUES (?1,?2,?3,?4)",
             params![
                 cursor.source.as_str(),
                 cursor.cursor,
-                cursor.etags_json,
                 cursor.last_change_at,
                 cursor.backoff_until,
             ],
@@ -455,13 +472,14 @@ impl Database {
         let wait = task.wait.as_ref().map(serde_json::to_string).transpose()?;
         self.conn.execute(
             "INSERT INTO jake_task(id, source, external_id, project_id, repo, ticket_key, title,
-                template, status, wait_json, branch, auto_started, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+                body_redacted, url, template, status, wait_json, branch, auto_started_at,
+                created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
              ON CONFLICT(id) DO UPDATE SET source=excluded.source,
                 external_id=excluded.external_id, project_id=excluded.project_id,
                 repo=excluded.repo, ticket_key=excluded.ticket_key, title=excluded.title,
-                template=excluded.template, status=excluded.status, wait_json=excluded.wait_json,
-                branch=excluded.branch, auto_started=excluded.auto_started,
+                body_redacted=excluded.body_redacted, url=excluded.url, template=excluded.template, status=excluded.status, wait_json=excluded.wait_json,
+                branch=excluded.branch, auto_started_at=excluded.auto_started_at,
                 updated_at=excluded.updated_at",
             params![
                 task.id,
@@ -471,11 +489,13 @@ impl Database {
                 task.repo,
                 task.ticket_key,
                 task.title,
+                task.body,
+                task.url,
                 task.template.as_str(),
                 task.status.as_str(),
                 wait,
                 task.branch,
-                task.auto_started,
+                task.auto_started_at,
                 task.created_at,
                 task.updated_at,
             ],
@@ -668,7 +688,7 @@ impl Database {
             ..JakeState::default()
         };
         for task in self.jake_tasks(false)? {
-            if task.auto_started && task.created_at >= today_start {
+            if task.auto_started_at.is_some_and(|at| at >= today_start) {
                 state.auto_starts_today += 1;
             }
             state.tasks_by_source.insert(
@@ -720,11 +740,13 @@ mod tests {
             repo: Some("acme/shop".into()),
             ticket_key: "NOY-42".into(),
             title: "Fix export crash".into(),
+            body: "It crashes.".into(),
+            url: None,
             template: Template::Fix,
             status: TaskStatus::Queued,
             wait: None,
             branch: Some("jake/noy-42".into()),
-            auto_started: false,
+            auto_started_at: None,
             created_at: at(5),
             updated_at: at(5),
         }
@@ -802,6 +824,19 @@ mod tests {
             db.jake_brief_items(true).unwrap()[0].dismissed_at,
             Some(at(4))
         );
+    }
+
+    #[test]
+    fn half_done_work_leaves_nothing_behind() {
+        let db = Database::open_in_memory().unwrap();
+        let failed: Result<(), Error> = db.atomically(|db| {
+            db.jake_insert_event(&event("lin-1", 1))?;
+            db.jake_save_task(&task("t1", "lin-1"))?;
+            db.jake_save_task(&task("t2", "lin-1"))
+        });
+        assert!(failed.is_err());
+        assert!(db.jake_task("t1").unwrap().is_none());
+        assert!(db.jake_insert_event(&event("lin-1", 1)).unwrap().is_some());
     }
 
     #[test]
@@ -899,8 +934,7 @@ mod tests {
     fn the_rules_see_every_task_and_todays_own_starts() {
         let db = Database::open_in_memory().unwrap();
         let auto = |id: &str, day: i64| JakeTask {
-            auto_started: true,
-            created_at: at(5) - chrono::Duration::days(day),
+            auto_started_at: Some(at(5) - chrono::Duration::days(day)),
             ..task(id, id)
         };
         for it in [
@@ -925,7 +959,6 @@ mod tests {
         let mut cursor = JakeCursor {
             source: EventSource::Github,
             cursor: Some("2026-12-22T03:00:00Z".into()),
-            etags_json: None,
             last_change_at: Some(at(1)),
             backoff_until: None,
         };
