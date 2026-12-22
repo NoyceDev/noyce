@@ -2012,14 +2012,14 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         className={`pane-pin-btn${resolved.pinned ? ' pinned' : ''}`}
         data-pinned={resolved.pinned ? 'true' : undefined}
         aria-pressed={resolved.pinned}
-        title={resolved.pinned ? `Pinned to ${label} - click to follow active chat` : `Pin pane to ${label}`}
+        title={resolved.pinned ? `Pinned to ${label}. Select to follow the active chat` : `Pin this pane to ${label}`}
+        aria-label={resolved.pinned ? `Pinned to ${label}. Follow the active chat` : `Pin this pane to ${label}`}
         onClick={(e) => {
           e.stopPropagation();
           togglePin(pane);
         }}
       >
-        <Icon name="flag" size={12} />
-        <span>{resolved.pinned ? `Pinned · ${label}` : 'Pin'}</span>
+        <Icon name="pin" size={13} />
       </button>
     );
   };

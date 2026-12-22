@@ -65,6 +65,8 @@ const PATHS: Record<string, string> = {
   pointer: 'M5 3l13 6.5-5.5 1.8L10.7 17z M13 11.5l5 5',
   info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7.5v.01',
   flag: 'M5 21V4M5 4h12l-2.5 4L17 12H5',
+  // A pushpin: keeps a pane on one chat (the flag is plan mode).
+  pin: 'M9 3h6M10 3v6l-3 4h10l-3-4V3M12 13v8',
   'media-play': 'M8 5v14l11-7z',
   'media-pause': 'M8 5v14M16 5v14',
   'media-next': 'M6 6v12l9-6zM18 6v12',

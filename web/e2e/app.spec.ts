@@ -1961,7 +1961,7 @@ test('new chats send a provider-reported effort and preserve the draft on launch
     await menu.getByRole('menuitemradio', { name: /Codex/ }).first().click();
   }
   await menu.getByRole('menuitemradio', { name: 'GPT-6.2 Sol' }).click();
-  await page.getByRole('button', { name: 'Select effort' }).click();
+  await page.getByRole('button', { name: /^Thinking effort: / }).click();
   await page.getByRole('combobox', { name: 'Thinking effort' }).click();
   await page.getByRole('option', { name: 'Light', exact: true }).click();
   await page.getByRole('button', { name: 'Done', exact: true }).click();

@@ -437,6 +437,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const levels = effortOnLaunch || effortChat ? currentModel?.reasoningEffort?.levels ?? [] : [];
   const effort = effortChoice && effortChoice.agent === agent && effortChoice.model === model &&
     levels.includes(effortChoice.value) ? effortChoice.value : undefined;
+  // No level picked: the agent runs its model's own default, so show that level by name.
+  const effortDefault = currentModel?.reasoningEffort?.default;
+  const effortShown = effort ? effortLabel(effort) : effortDefault ? effortLabel(effortDefault) : 'Default';
 
   useEffect(() => {
     setEffortChoice(undefined);
@@ -1301,10 +1304,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             aria-label="Compact context" title={compactReason || 'Compact context'} disabled={compactBlocked}
             onClick={() => setCompactConfirm(true)}><Icon name="compact" size={17} /></button>}
           {levels.length > 0 && <button type="button" className="model-btn effort-btn bar-extra" ref={effortTrigger}
-            aria-label={effort ? effortLabel(effort) : 'Select effort'}
-            title={`Thinking effort: ${effort ? effortLabel(effort) : 'Provider default'}`}
+            aria-label={`Thinking effort: ${effortShown}`}
+            title={effort || !effortDefault ? `Thinking effort: ${effort ? effortShown : "the model's default"}` : `Thinking effort: ${effortShown}, the model's default`}
             aria-haspopup="dialog" aria-expanded={menu === 'effort'} onClick={() => setMenu(menu === 'effort' ? null : 'effort')}>
-            <Icon name="effort" size={17} /><span className="ellipsis effort-label">{effort ? effortLabel(effort) : 'Select effort'}</span>
+            <Icon name="effort" size={17} /><span className="ellipsis effort-label">{effortShown}</span>
           </button>}
           {menu === 'effort' && levels.length > 0 && <div data-popover role="dialog" aria-label="Thinking effort"
             className="menu effort-menu" style={{ ...menuStyle, maxWidth: 'calc(100vw - 32px)' }}>

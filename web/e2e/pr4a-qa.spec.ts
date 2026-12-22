@@ -481,7 +481,7 @@ for (const theme of ['dark', 'light'] as const) {
     await page.locator('.st-git-btn').click();
     await expect(page.locator('[data-pane="git"]')).toBeVisible();
     await page.locator('[data-pane="git"] .pane-pin-btn').click();
-    await expect(page.locator('[data-pane="git"] .pane-pin-btn')).toContainText('Pinned · noyce');
+    await expect(page.locator('[data-pane="git"] .pane-pin-btn')).toHaveAttribute('aria-label', /^Pinned to noyce\. /);
 
     await page.waitForTimeout(200);
     await assertCleanLayout(page, 1440, `desktop-normal-chat-${theme}`);
