@@ -15,8 +15,10 @@ import { expect, test } from './fixtures';
 // fraction). Measured on Linux: 0.6 s with the console open (1.4 s before the whole-history
 // totals were kept between changes) and 8 s with a hosted agent printing and two agents
 // writing logs (the daemon alone used 12.7 s with the two logs before the chat list indexes).
+// CI runners differ: with agents writing, GitHub's Windows runner measured 5.9 s and its Linux
+// runner 13.9 s, so that budget stays below one whole core (the fault that started this) with room.
 const OPEN_BUDGET_MS = Number(process.env.NOYCE_IDLE_BUDGET_MS || 1_500);
-const WRITING_BUDGET_MS = Number(process.env.NOYCE_WRITING_BUDGET_MS || 12_000);
+const WRITING_BUDGET_MS = Number(process.env.NOYCE_WRITING_BUDGET_MS || 18_000);
 const SETTLE_MS = 20_000;
 const MEASURE_MS = 20_000;
 
