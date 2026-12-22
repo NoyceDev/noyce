@@ -252,7 +252,12 @@ pub async fn run_protocol_host(
     // Noyce's tools: Codex takes root `-c` overrides before the subcommand; Antigravity takes
     // `mcpServers` in `session/new`, next to its own MCP config.
     // The managed MCP servers in scope go the same way for Codex, and in `session/new` for ACP.
-    let managed = crate::mcp_servers::current_plan(agent, repo, true);
+    let only = crate::agent_tools::only_noyce(&[]);
+    let managed = if only {
+        Some(crate::mcp_servers::Plan::default())
+    } else {
+        crate::mcp_servers::current_plan(agent, repo, true)
+    };
     let plan = managed.clone().unwrap_or_default();
     let tools = crate::agent_tools::current_server(session_id, repo);
     let mut arguments = match kind {
@@ -262,6 +267,10 @@ pub async fn run_protocol_host(
                 .map(crate::agent_tools::ToolServer::codex_args)
                 .unwrap_or_default();
             args.extend(plan.codex_args.iter().cloned());
+            if only {
+                let own = crate::agent_tools::own_names(agent, repo);
+                args.extend(crate::agent_tools::only_noyce_args(agent, &own));
+            }
             // "Let agents use the web": a root `-c` like the others.
             args.extend(crate::web_args(agent, false, crate::web_enabled()));
             args

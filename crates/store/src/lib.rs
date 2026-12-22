@@ -56,7 +56,7 @@ pub use conversation::ConversationLaunch;
 
 pub use ingest::*;
 pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow};
-pub use jake_chat::{JakeChat, ListItem};
+pub use jake_chat::{JakeChat, ListItem, Reminder};
 pub use pricing::*;
 pub use projects::*;
 pub use proof::*;

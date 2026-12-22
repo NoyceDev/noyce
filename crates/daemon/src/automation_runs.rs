@@ -308,6 +308,14 @@ pub(crate) fn env_for_host(db: &Database, host: &str) -> Option<Vec<(String, Str
 
 /// Environment for an agent started by a scheduled task or a bot: what it may do without
 /// asking (see `noyce_pty::unattended_args`).
+/// Whatever works for Jake uses Noyce's tools, which ask the person, and no others.
+pub(crate) fn only_noyce_tools() -> (String, String) {
+    (
+        noyce_pty::agent_tools::ONLY_NOYCE_TOOLS_ENV.to_owned(),
+        "1".to_owned(),
+    )
+}
+
 fn unattended_env(run: &AutomationRun) -> Vec<(String, String)> {
     if run.request.source == "bot" {
         // A bot run works unattended in its own worktree: it may always edit files there, and
@@ -326,7 +334,10 @@ fn unattended_env(run: &AutomationRun) -> Vec<(String, String)> {
         .as_ref()
         .filter(|_| run.request.source == "jake")
     {
-        return vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.clone())];
+        return vec![
+            (noyce_pty::UNATTENDED_ENV.to_owned(), access.clone()),
+            only_noyce_tools(),
+        ];
     }
     if run.request.source != "job" {
         return Vec::new();
@@ -1817,7 +1828,10 @@ mod tests {
         };
         for access in ["read", "commands"] {
             let mut run = enqueue(&db, step(access, access), None).expect("enqueue");
-            let env = vec![(noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned())];
+            let env = vec![
+                (noyce_pty::UNATTENDED_ENV.to_owned(), access.to_owned()),
+                only_noyce_tools(),
+            ];
             assert_eq!(unattended_env(&run), env);
             assert_eq!(env_for_host(&db, &run.session_id), Some(env));
             run.status = RunStatus::Running;

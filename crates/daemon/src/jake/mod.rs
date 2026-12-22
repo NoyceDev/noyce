@@ -11,6 +11,7 @@ mod linear;
 mod local;
 mod memory;
 mod outbox;
+mod remind;
 mod tools;
 mod watch;
 
@@ -41,6 +42,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     let engine = engine::Engine::new(db.clone());
     // What was written just before Noyce closed.
     chat::spawn(&db);
+    tokio::spawn(remind::serve(db.clone()));
     let mut watcher = watch::Watcher::new(db.clone(), crate::connections::Endpoints::live());
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

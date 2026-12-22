@@ -257,6 +257,7 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     ("jake_event", "expired by age in expire_automation_records"),
     ("jake_list_item", "one row per thing on the person's lists"),
     ("jake_message", "one row per message the person sent Jake"),
+    ("jake_reminder", "one row per reminder the person set"),
     (
         "jake_outbox",
         "a few rows per task: what Jake sent or was told not to",

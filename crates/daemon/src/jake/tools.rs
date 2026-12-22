@@ -47,12 +47,12 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_jake",
             "annotations": own,
-            "description": "Jake's work and lists. status: everything going on. task: one task with its drafts. start: work on a ticket (key or address), or on what the person asked for (project and what). cancel. edit: new wording of a draft (part, text). list, add, done, undo, remove: the person's lists.",
+            "description": "Jake's work, lists and reminders. status: everything going on. task: one task with its drafts. start: work on a ticket (key or address), or on what the person asked for (project and what). cancel. edit: new wording of a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, reminders and anything for later.",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],
                 "properties": {
-                    "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove"] },
+                    "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind"] },
                     "task": { "type": "string", "description": "Ticket key or task name." },
                     "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or its address." },
                     "project": { "type": "string", "description": "Name of the project." },
@@ -60,7 +60,11 @@ pub(crate) fn definitions() -> Vec<Value> {
                     "how": { "type": "string", "enum": ["fix", "implement_only", "investigate_only"], "description": "fix has a second agent check it (default); investigate_only changes nothing." },
                     "part": { "type": "string", "enum": ["pull_request", "comment"] },
                     "list": { "type": "string", "description": "Name of the list; to-do when left out." },
-                    "text": word
+                    "text": word,
+                    "at": { "type": "string", "description": "Their local time: YYYY-MM-DD HH:MM." },
+                    "in_minutes": { "type": "integer", "minimum": 1 },
+                    "repeat": { "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly"] },
+                    "act": { "type": "boolean", "description": "true: text is a request you carry out then. Otherwise it is said to them as it stands." }
                 },
                 "additionalProperties": false
             }
@@ -127,7 +131,7 @@ pub(super) async fn run(
     Ok(answer)
 }
 
-fn word<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn word<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args[key]
         .as_str()
         .map(str::trim)
@@ -292,14 +296,14 @@ pub(super) async fn work(
             .map_err(text)?;
             Ok(format!("{op}: {} ({})", item.text, item.list))
         }
-        _ => Err(
-            "Pass op: status, task, start, cancel, edit, list, add, done, undo or remove."
-                .to_owned(),
-        ),
+        "remind" => super::remind::add(&*db.lock().await, args),
+        "reminders" => super::remind::list(&*db.lock().await),
+        "unremind" => super::remind::cancel(&*db.lock().await, args),
+        _ => Err("Pass op: one of those listed.".to_owned()),
     }
 }
 
-fn text(error: noyce_store::Error) -> String {
+pub(super) fn text(error: noyce_store::Error) -> String {
     error.to_string()
 }
 

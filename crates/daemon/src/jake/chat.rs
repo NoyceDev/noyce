@@ -9,7 +9,7 @@ use crate::HandoffError;
 use crate::automation::store;
 use chrono::{DateTime, Local, Utc};
 use noyce_core::jake::{
-    JakeSettings, Pick, PickPolicy, TaskStatus, ThreadMessage, chat_prompt, memory_digest,
+    DUE, JakeSettings, Pick, PickPolicy, TaskStatus, ThreadMessage, chat_prompt, memory_digest,
     news_line, pick_agent, says_send, thread,
 };
 use noyce_core::redact::redact_chat_content;
@@ -197,7 +197,13 @@ async fn give(db: &Arc<Mutex<Database>>, waiting: Vec<ThreadMessage>) -> Result<
         ),
         false => None,
     };
-    let text: Vec<&str> = waiting.iter().map(|it| it.text.as_str()).collect();
+    let text: Vec<String> = waiting
+        .into_iter()
+        .map(|it| match it.about.as_deref() {
+            Some(DUE) => format!("(They asked earlier that you do this now.) {}", it.text),
+            _ => it.text,
+        })
+        .collect();
     let now = Local::now().fixed_offset();
     let prompt = chat_prompt(&text.join("\n\n"), now, me.as_deref(), &before);
     if let Err((_, why)) = crate::hibernation::wake_for_prompt(db, &chat.session_id).await {
@@ -329,6 +335,7 @@ async fn start(
     .1;
     // Nothing of the person's is in there.
     env.push((noyce_pty::PROJECT_TRUST_ENV.to_owned(), "edits".to_owned()));
+    env.push(crate::automation_runs::only_noyce_tools());
     let started = noyce_pty::launch_session_with_env(
         &chat.session_id,
         &chat.agent,
@@ -366,12 +373,10 @@ fn read(db: &Database, typing: bool) -> Result<(Vec<ThreadMessage>, Option<Strin
         task_id: it.task_id,
         error: None,
     });
-    Ok(thread(
-        db.jake_messages(from)?,
-        &db.jake_said(from)?,
-        news.collect(),
-        typing,
-    ))
+    let mut kept = db.jake_messages(from)?;
+    // What he was asked to do now is no message to the person, unless nobody could do it.
+    kept.retain(|it| it.about.as_deref() != Some(DUE) || it.error.is_some());
+    Ok(thread(kept, &db.jake_said(from)?, news.collect(), typing))
 }
 
 /// What the person sees of the conversation.

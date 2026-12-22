@@ -1,8 +1,8 @@
 //! What the person says to Jake, and the lists he keeps for them (schema v26).
 
 use crate::{Database, Error};
-use chrono::{DateTime, Utc};
-use noyce_core::jake::{Said, ThreadMessage};
+use chrono::{DateTime, NaiveDateTime, Utc};
+use noyce_core::jake::{Repeat, Said, ThreadMessage};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 /// Applies schema v26: the person's messages to Jake, and their lists.
@@ -14,7 +14,8 @@ pub(crate) fn migrate_v26(conn: &mut Connection) -> Result<(), Error> {
             text TEXT NOT NULL,
             created_at TEXT NOT NULL,
             session_id TEXT,
-            error TEXT
+            error TEXT,
+            about TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_jake_message_at ON jake_message(created_at);
         CREATE TABLE IF NOT EXISTS jake_list_item (
@@ -23,6 +24,15 @@ pub(crate) fn migrate_v26(conn: &mut Connection) -> Result<(), Error> {
             text TEXT NOT NULL,
             created_at TEXT NOT NULL,
             done_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS jake_reminder (
+            id INTEGER PRIMARY KEY,
+            text TEXT NOT NULL,
+            first_local TEXT NOT NULL,
+            repeat TEXT NOT NULL,
+            act INTEGER NOT NULL,
+            due_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
         );
         INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (26, datetime('now'));",
     )?;
@@ -33,10 +43,10 @@ pub(crate) fn migrate_v26(conn: &mut Connection) -> Result<(), Error> {
 fn mine(row: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadMessage> {
     Ok(ThreadMessage {
         id: row.get(0)?,
-        mine: true,
+        mine: row.get::<_, Option<String>>(4)?.is_none(),
         text: row.get(1)?,
         at: row.get(2)?,
-        about: None,
+        about: row.get(4)?,
         task_id: None,
         error: row.get(3)?,
     })
@@ -53,6 +63,23 @@ pub struct ListItem {
     pub text: String,
     /// When it was ticked off.
     pub done_at: Option<DateTime<Utc>>,
+}
+
+/// Something to say or do later.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Reminder {
+    /// Row id; 0 for a new one.
+    pub id: i64,
+    /// What to say, or what to do.
+    pub text: String,
+    /// The first time, as the person's clock shows it.
+    pub first_local: NaiveDateTime,
+    /// How often it comes back.
+    pub repeat: Repeat,
+    /// Whether Jake does something, instead of saying it.
+    pub act: bool,
+    /// The next time.
+    pub due_at: DateTime<Utc>,
 }
 
 /// The agent session Jake talks through.
@@ -90,7 +117,7 @@ impl Database {
     /// Returns [`Error`] if the query fails.
     pub fn jake_unanswered(&self) -> Result<Vec<ThreadMessage>, Error> {
         let mut query = self.conn.prepare_cached(
-            "SELECT id, text, created_at, error FROM jake_message
+            "SELECT id, text, created_at, error, about FROM jake_message
              WHERE session_id IS NULL AND error IS NULL ORDER BY created_at, rowid",
         )?;
         let rows = query.query_map([], mine)?;
@@ -141,7 +168,7 @@ impl Database {
     /// Returns [`Error`] if the query fails.
     pub fn jake_messages(&self, from: DateTime<Utc>) -> Result<Vec<ThreadMessage>, Error> {
         let mut query = self.conn.prepare_cached(
-            "SELECT id, text, created_at, error FROM jake_message WHERE created_at >= ?1
+            "SELECT id, text, created_at, error, about FROM jake_message WHERE created_at >= ?1
              ORDER BY created_at, rowid",
         )?;
         let rows = query.query_map([from], mine)?;
@@ -208,6 +235,84 @@ impl Database {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Adds something Jake himself writes in the thread: [`noyce_core::jake::REMINDER`], or
+    /// [`noyce_core::jake::DUE`], which his agent still has to get.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_add_own(
+        &self,
+        id: &str,
+        about: &str,
+        text: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), Error> {
+        let session = (about != noyce_core::jake::DUE).then_some("");
+        self.conn.execute(
+            "INSERT OR IGNORE INTO jake_message(id, text, created_at, session_id, about)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, text, at, session, about],
+        )?;
+        Ok(())
+    }
+
+    /// Adds a reminder, or replaces the one with its id. Gives its id.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_save_reminder(&self, it: &Reminder, now: DateTime<Utc>) -> Result<i64, Error> {
+        let id = (it.id != 0).then_some(it.id);
+        self.conn.execute(
+            "INSERT INTO jake_reminder(id, text, first_local, repeat, act, due_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(id) DO UPDATE SET
+                text = excluded.text, first_local = excluded.first_local,
+                repeat = excluded.repeat, act = excluded.act, due_at = excluded.due_at",
+            params![
+                id,
+                it.text,
+                it.first_local,
+                it.repeat.as_str(),
+                it.act,
+                it.due_at,
+                now
+            ],
+        )?;
+        Ok(id.unwrap_or_else(|| self.conn.last_insert_rowid()))
+    }
+
+    /// All reminders, the next one first.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_reminders(&self) -> Result<Vec<Reminder>, Error> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT id, text, first_local, repeat, act, due_at FROM jake_reminder
+             ORDER BY due_at, id",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok(Reminder {
+                id: row.get(0)?,
+                text: row.get(1)?,
+                first_local: row.get(2)?,
+                repeat: Repeat::parse(&row.get::<_, String>(3)?).unwrap_or(Repeat::Never),
+                act: row.get(4)?,
+                due_at: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Takes a reminder away.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_remove_reminder(&self, id: i64) -> Result<bool, Error> {
+        let gone = self
+            .conn
+            .execute("DELETE FROM jake_reminder WHERE id = ?1", [id])?;
+        Ok(gone == 1)
     }
 
     /// Puts something on a list; the list is there once it has something on it. What is on it
@@ -287,7 +392,7 @@ mod tests {
             .unwrap()
             .conn
             .execute_batch(
-                "DROP TABLE jake_message; DROP TABLE jake_list_item;
+                "DROP TABLE jake_message; DROP TABLE jake_list_item; DROP TABLE jake_reminder;
                  DELETE FROM schema_migrations WHERE version=26;",
             )
             .unwrap();
