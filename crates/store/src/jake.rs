@@ -24,7 +24,7 @@ pub struct JakeCursor {
 }
 
 /// A task made from one ticket.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct JakeTask {
     /// Task id.
     pub id: String,
@@ -63,7 +63,7 @@ pub struct JakeTask {
 }
 
 /// One step of a task.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct JakeStepRow {
     /// Step id.
     pub id: String,
@@ -90,7 +90,7 @@ pub struct JakeStepRow {
 }
 
 /// Something others will see, held until it is approved.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OutboxRow {
     /// Item id.
     pub id: String,
@@ -134,7 +134,7 @@ pub struct JakeUsage {
 }
 
 /// Something in the brief.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BriefItemRow {
     /// Item id.
     pub id: i64,

@@ -300,6 +300,8 @@ pub struct JakeSettings {
     pub enabled: bool,
     /// Stops new steps and watching.
     pub paused: bool,
+    /// Whether a paired phone sees him and what he works on. Chosen at the computer.
+    pub on_phone: bool,
     /// Sources to watch. Only what Noyce already knows, until the person adds one.
     pub sources: Vec<EventSource>,
     /// Tickets to start without asking.
@@ -360,6 +362,7 @@ impl Default for JakeSettings {
         Self {
             enabled: false,
             paused: false,
+            on_phone: false,
             sources: vec![EventSource::Quota, EventSource::Local],
             auto_start: Vec::new(),
             mappings: Vec::new(),

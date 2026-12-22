@@ -12,6 +12,7 @@ mod daemon_log;
 mod evals;
 mod export;
 mod integrate;
+mod jake;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -242,6 +243,13 @@ enum Commands {
         #[command(flatten)]
         opts: ctl::CtlGlobalOpts,
     },
+    /// Jake, the assistant that works on your tickets: what he does, and what waits for you.
+    Jake {
+        #[command(subcommand)]
+        action: jake::JakeAction,
+        #[command(flatten)]
+        opts: ctl::CtlGlobalOpts,
+    },
     /// Scriptable target, profile, and task queries against the running daemon.
     Target {
         #[command(subcommand)]
@@ -405,6 +413,9 @@ async fn main() -> Result<()> {
         }
         Commands::Worker { action, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Worker(action), opts).await)
+        }
+        Commands::Jake { action, opts } => {
+            exit_ctl(ctl::run_ctl(ctl::CtlCommand::Jake(action), opts).await)
         }
         Commands::Schedule { action, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Schedule(action), opts).await)

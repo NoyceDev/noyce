@@ -1,0 +1,298 @@
+//! What the person can do with Jake. The app, the phone and `noyce jake` all come here.
+
+use super::engine::{cancel_task, start_task};
+use super::intake::today;
+use super::outbox::Outbox;
+use crate::integration_tools::Apis;
+use crate::remote::CommandOrigin;
+use chrono::Utc;
+use noyce_core::jake::{JakeSettings, TrustedAction};
+use noyce_store::{Database, JakeTask};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+/// How long an ended task is still listed.
+const LISTED: chrono::Duration = chrono::Duration::days(7);
+
+const NOT_ON_PHONE: &str = "Jake is not on your phone yet. In Noyce on your computer, open Settings > Jake and turn on Use Jake from my phone.";
+const ONLY_AT_COMPUTER: &str =
+    "What Jake may do without asking is chosen in Noyce on your computer.";
+
+/// Answers `{"type":"jake","op":...}`.
+pub(crate) async fn command(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    origin: CommandOrigin,
+) -> Value {
+    match answer(db, request, origin).await {
+        Ok(reply) => reply,
+        Err(message) => json!({"type": "error", "request_type": "jake", "message": message}),
+    }
+}
+
+async fn answer(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    origin: CommandOrigin,
+) -> Result<Value, String> {
+    let word = |key: &str| request.get(key).and_then(Value::as_str);
+    let flag = |key: &str| request.get(key).and_then(Value::as_bool);
+    let op = word("op").unwrap_or("state").to_owned();
+    // A VM has no screen to choose this at.
+    let phone = origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode();
+    if phone {
+        let settings = crate::automation::store(db, Database::jake_settings).await?;
+        if !settings.on_phone {
+            return Err(NOT_ON_PHONE.to_owned());
+        }
+    }
+    match op.as_str() {
+        "state" => {}
+        "start" | "cancel" | "approve" | "discard" => {
+            let name = word("task").ok_or("Say which task.")?.to_owned();
+            let id = find(&*db.lock().await, &name)?.id;
+            match op.as_str() {
+                "start" => start_task(&*db.lock().await, &id, Utc::now())?,
+                "cancel" => cancel_task(&*db.lock().await, &id, Utc::now())?,
+                _ => {
+                    let outbox = Outbox::new(db.clone(), "gh", Apis::live());
+                    let send = op == "approve";
+                    // Goes on when the person closes the app halfway.
+                    tokio::spawn(async move {
+                        if send {
+                            outbox.publish(&id, None).await
+                        } else {
+                            outbox.discard(&id).await
+                        }
+                    })
+                    .await
+                    .map_err(|_| "Jake stopped halfway. Look at the task again.")??;
+                }
+            }
+        }
+        "dismiss" => {
+            let item = request.get("item").and_then(Value::as_i64);
+            let item = item.ok_or("Say which message.")?;
+            db.lock()
+                .await
+                .jake_dismiss_brief_item(item, Utc::now())
+                .map_err(|error| error.to_string())?;
+        }
+        "settings" => {
+            let change = request.get("settings").and_then(Value::as_object);
+            let change = change.ok_or("Say what to change.")?;
+            if change.contains_key("trusted") {
+                return Err("Trusting Jake with something is confirmed on its own.".to_owned());
+            }
+            if phone && change.contains_key("on_phone") {
+                return Err(ONLY_AT_COMPUTER.to_owned());
+            }
+            update(&*db.lock().await, |settings| {
+                let mut all = serde_json::to_value(&*settings).map_err(|e| e.to_string())?;
+                for (key, value) in change {
+                    let slot = all.get_mut(key);
+                    *slot.ok_or_else(|| format!("Jake has no setting called {key}."))? =
+                        value.clone();
+                }
+                *settings = serde_json::from_value(all).map_err(|e| e.to_string())?;
+                Ok(())
+            })?;
+        }
+        "trust" => {
+            let on = flag("on").ok_or("Say on or off.")?;
+            let kinds = match word("action") {
+                Some("everything") => TrustedAction::ALL.to_vec(),
+                Some(kind) => vec![TrustedAction::parse(kind).ok_or("Jake cannot do that.")?],
+                None => return Err("Say what to trust Jake with.".to_owned()),
+            };
+            if on && phone {
+                return Err(ONLY_AT_COMPUTER.to_owned());
+            }
+            if on && flag("confirmed") != Some(true) {
+                return Err("Trusting Jake with this has to be confirmed first.".to_owned());
+            }
+            update(&*db.lock().await, |settings| {
+                for kind in kinds {
+                    if on {
+                        settings.trusted.entry(kind).or_insert_with(Utc::now);
+                    } else {
+                        settings.trusted.remove(&kind);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        _ => return Err("Jake does not know that request.".to_owned()),
+    }
+    crate::automation::store(db, state).await
+}
+
+fn update(
+    db: &Database,
+    change: impl FnOnce(&mut JakeSettings) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut settings = db.jake_settings().map_err(|error| error.to_string())?;
+    change(&mut settings)?;
+    db.jake_set_settings(&settings.clamped())
+        .map_err(|error| error.to_string())
+}
+
+/// A task by its id or, as a person says it, by its ticket ("NOY-42"): the newest one.
+fn find(db: &Database, name: &str) -> Result<JakeTask, String> {
+    let tasks = db.jake_tasks(false).map_err(|error| error.to_string())?;
+    let named = |it: &&JakeTask| it.id == name || it.ticket_key.eq_ignore_ascii_case(name);
+    let found = tasks.iter().filter(named);
+    found
+        .max_by_key(|it| (it.status.is_active(), it.updated_at))
+        .cloned()
+        .ok_or_else(|| format!("Jake has no task called {name}."))
+}
+
+/// Everything Jake's screen shows.
+fn state(db: &Database) -> Result<Value, noyce_store::Error> {
+    let now = Utc::now();
+    let mut tasks = Vec::new();
+    for task in db.jake_tasks(false)? {
+        if !task.status.is_active() && now - task.updated_at > LISTED {
+            continue;
+        }
+        let from = task.started_at.unwrap_or(task.created_at);
+        tasks.push(json!({
+            "steps": db.jake_steps(&task.id)?,
+            "outbox": db.jake_outbox(&task.id)?,
+            "usage": db.jake_usage(Some(&task.id), from)?,
+            "task": task,
+        }));
+    }
+    Ok(json!({
+        "type": "jake",
+        "settings": db.jake_settings()?,
+        "tasks": tasks,
+        "brief": db.jake_brief_items(false)?,
+        "usage_today": db.jake_usage(None, today(now))?,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::dispatch_with_origin;
+    use noyce_core::jake::{EventSource, TaskStatus, Template};
+
+    async fn jake() -> Arc<Mutex<Database>> {
+        let db = Database::open_in_memory().unwrap();
+        let now = Utc::now();
+        db.jake_save_task(&JakeTask {
+            id: "linear:NOY-42".into(),
+            source: EventSource::Linear,
+            external_id: "42".into(),
+            project_id: "p".into(),
+            repo: None,
+            ticket_key: "NOY-42".into(),
+            title: "The login button does nothing".into(),
+            body: String::new(),
+            url: None,
+            template: Template::Fix,
+            status: TaskStatus::Proposed,
+            wait: None,
+            branch: None,
+            auto_started_at: None,
+            started_at: None,
+            created_at: now,
+            updated_at: now,
+        })
+        .unwrap();
+        Arc::new(Mutex::new(db))
+    }
+
+    async fn ask(db: &Arc<Mutex<Database>>, origin: CommandOrigin, body: Value) -> Value {
+        let mut request = body;
+        request["type"] = json!("jake");
+        dispatch_with_origin(db, request, origin).await
+    }
+
+    #[tokio::test]
+    async fn a_task_is_started_and_cancelled_by_its_ticket() {
+        let db = jake().await;
+        let here = CommandOrigin::Local;
+        let state = ask(&db, here, json!({"op": "start", "task": "noy-42"})).await;
+        assert_eq!(state["tasks"][0]["task"]["status"], "queued", "{state}");
+        let again = ask(&db, here, json!({"op": "start", "task": "NOY-42"})).await;
+        assert_eq!(again["type"], "error");
+        let state = ask(&db, here, json!({"op": "cancel", "task": "NOY-42"})).await;
+        assert_eq!(state["tasks"][0]["task"]["status"], "cancelled");
+        let none = ask(&db, here, json!({"op": "approve", "task": "NOY-9"})).await;
+        assert_eq!(none["message"], "Jake has no task called NOY-9.");
+        let ended = ask(&db, here, json!({"op": "approve", "task": "NOY-42"})).await;
+        assert_eq!(ended["type"], "error", "nothing waits: {ended}");
+    }
+
+    #[tokio::test]
+    async fn settings_change_one_by_one_and_a_wrong_one_changes_nothing() {
+        let db = jake().await;
+        let here = CommandOrigin::Local;
+        let set = |change: Value| json!({"op": "settings", "settings": change});
+        let state = ask(&db, here, set(json!({"enabled": true, "concurrency": 9}))).await;
+        assert_eq!(state["settings"]["enabled"], true);
+        assert_eq!(state["settings"]["concurrency"], 3, "kept in range");
+        let state = ask(&db, here, set(json!({"paused": true}))).await;
+        assert_eq!(state["settings"]["enabled"], true);
+        assert_eq!(state["settings"]["paused"], true);
+        for wrong in [
+            json!({"pauzed": false}),
+            json!({"paused": "no"}),
+            json!({"trusted": {"merge": "2026-12-23T00:00:00Z"}}),
+        ] {
+            let reply = ask(&db, here, set(wrong.clone())).await;
+            assert_eq!(reply["type"], "error", "{wrong}");
+        }
+        let settings = db.lock().await.jake_settings().unwrap();
+        assert!(settings.paused && settings.trusted.is_empty());
+    }
+
+    #[tokio::test]
+    async fn trust_has_to_be_confirmed_and_can_be_taken_back() {
+        let db = jake().await;
+        let here = CommandOrigin::Local;
+        let trust = |action: &str, on: bool, confirmed: bool| json!({"op": "trust", "action": action, "on": on, "confirmed": confirmed});
+        let reply = ask(&db, here, trust("merge", true, false)).await;
+        assert_eq!(reply["type"], "error");
+        let state = ask(&db, here, trust("merge", true, true)).await;
+        assert!(state["settings"]["trusted"]["merge"].is_string());
+        let state = ask(&db, here, trust("everything", true, true)).await;
+        let all = state["settings"]["trusted"].as_object().unwrap().len();
+        assert_eq!(all, TrustedAction::ALL.len());
+        let state = ask(&db, here, trust("everything", false, false)).await;
+        assert_eq!(state["settings"]["trusted"], json!({}));
+    }
+
+    #[tokio::test]
+    async fn a_phone_reaches_him_only_when_the_computer_allows_it_and_never_grants_trust() {
+        let db = jake().await;
+        let phone = CommandOrigin::Remote;
+        let refused = ask(&db, phone, json!({"op": "state"})).await;
+        assert_eq!(refused["message"], NOT_ON_PHONE);
+        assert!(!refused.to_string().contains("login button"));
+        let on = json!({"op": "settings", "settings": {"on_phone": true}});
+        assert_eq!(ask(&db, phone, on.clone()).await["type"], "error");
+        assert_eq!(
+            ask(&db, CommandOrigin::Local, on.clone()).await["type"],
+            "jake"
+        );
+        let state = ask(&db, phone, json!({"op": "start", "task": "NOY-42"})).await;
+        assert_eq!(state["tasks"][0]["task"]["status"], "queued");
+        assert_eq!(ask(&db, phone, on).await["message"], ONLY_AT_COMPUTER);
+        let mut trust = json!({"op": "trust", "action": "merge", "on": true, "confirmed": true});
+        assert_eq!(
+            ask(&db, phone, trust.clone()).await["message"],
+            ONLY_AT_COMPUTER
+        );
+        trust["on"] = json!(false);
+        assert_eq!(
+            ask(&db, phone, trust).await["type"],
+            "jake",
+            "taking it back is fine"
+        );
+    }
+}

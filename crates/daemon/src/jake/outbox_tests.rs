@@ -1,17 +1,18 @@
 #![cfg(unix)]
 #![allow(clippy::panic)]
 
-use super::engine::{cancel_task, new_worktree};
+use super::engine::{Computer, Engine, cancel_task, new_worktree};
 use super::outbox::Outbox;
 use super::tests::{Fake, serve};
+use super::watch::Watcher;
 use crate::automation_runs::{self as runs, RunRequest, RunStatus};
 use crate::connections::{Endpoints, Provider, connect_for_test};
 use crate::integration_tools::Apis;
 use chrono::Utc;
 use noyce_core::approval::{Approval, Decider, Decision};
 use noyce_core::jake::{
-    BriefKind, EventSource, JakeSettings, OutboxState, StepKind, TaskStatus, Template,
-    TrustedAction, WaitReason,
+    AutoStartRule, BriefKind, EventSource, JakeSettings, LoadSnapshot, OutboxState, SourceMapping,
+    StepKind, TaskStatus, Template, TrustedAction, WaitReason,
 };
 use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::{Database, JakeStepRow, JakeTask};
@@ -29,6 +30,7 @@ struct Done {
     dir: tempfile::TempDir,
     db: Arc<Mutex<Database>>,
     linear: Arc<Fake>,
+    linear_url: String,
     outbox: Outbox,
     _one: tokio::sync::MutexGuard<'static, ()>,
 }
@@ -69,7 +71,8 @@ esac
     path.to_string_lossy().into_owned()
 }
 
-async fn done(name: &str, settings: JakeSettings, template: Template) -> Done {
+/// A project with nothing done in it yet.
+async fn shop(settings: &JakeSettings) -> Done {
     let one = crate::bot_inbound::tests::SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (origin, repo) = (dir.path().join("origin.git"), dir.path().join("shop"));
@@ -85,7 +88,7 @@ async fn done(name: &str, settings: JakeSettings, template: Template) -> Done {
     git(&repo, &["remote", "set-head", "origin", "main"]);
 
     let db = Database::open_in_memory().unwrap();
-    db.jake_set_settings(&settings).unwrap();
+    db.jake_set_settings(settings).unwrap();
     connect_for_test(
         &db,
         DEFAULT_PROFILE_ID,
@@ -94,6 +97,35 @@ async fn done(name: &str, settings: JakeSettings, template: Template) -> Done {
         "me",
         None,
     );
+    let (linear, url) = serve().await;
+    linear.answers(json!({ "data": {
+        "issue": { "id": "u1", "identifier": "NOY-42" },
+        "commentCreate": { "success": true, "comment": { "id": "c", "url": "https://linear.app/c" } },
+    }}));
+    let apis = Apis {
+        conn: Endpoints {
+            linear_api: url.clone(),
+            ..Endpoints::live()
+        },
+        ..Apis::live()
+    };
+    let db = Arc::new(Mutex::new(db));
+    let outbox = Outbox::new(db.clone(), &gh(dir.path()), apis);
+    Done {
+        dir,
+        db,
+        linear,
+        linear_url: url,
+        outbox,
+        _one: one,
+    }
+}
+
+/// A project where Jake finished NOY-42.
+async fn done(name: &str, settings: JakeSettings, template: Template) -> Done {
+    let done = shop(&settings).await;
+    let repo = done.dir.path().join("shop");
+    let db = done.db.lock().await;
     let now = Utc::now();
     db.jake_save_task(&JakeTask {
         id: ID.into(),
@@ -159,27 +191,8 @@ async fn done(name: &str, settings: JakeSettings, template: Template) -> Done {
         let tree = new_worktree(&repo, &first, "jake/noy-42").await.unwrap();
         std::fs::write(Path::new(&tree.path).join("export.rs"), "fixed").unwrap();
     }
-    let (linear, url) = serve().await;
-    linear.answers(json!({ "data": {
-        "issue": { "id": "u1", "identifier": "NOY-42" },
-        "commentCreate": { "success": true, "comment": { "id": "c", "url": "https://linear.app/c" } },
-    }}));
-    let apis = Apis {
-        conn: Endpoints {
-            linear_api: url,
-            ..Endpoints::live()
-        },
-        ..Apis::live()
-    };
-    let db = Arc::new(Mutex::new(db));
-    let outbox = Outbox::new(db.clone(), &gh(dir.path()), apis);
-    Done {
-        dir,
-        db,
-        linear,
-        outbox,
-        _one: one,
-    }
+    drop(db);
+    done
 }
 
 impl Done {
@@ -454,4 +467,92 @@ async fn a_cancelled_task_takes_its_card_away() {
     let pending = crate::approvals::global().pending();
     assert!(pending.iter().all(|it| it.id != card.id));
     assert_eq!(done.asked(), "");
+}
+
+/// From a ticket somebody else labelled to a pull request, with one yes in between.
+#[tokio::test]
+async fn a_night_from_the_ticket_to_the_pull_request() {
+    let settings = JakeSettings {
+        enabled: true,
+        sources: vec![EventSource::Linear],
+        auto_start: vec![AutoStartRule {
+            project_id: None,
+            source: None,
+            label: Some("jake".into()),
+        }],
+        mappings: vec![SourceMapping {
+            source: EventSource::Linear,
+            key: "NOY".into(),
+            project_id: "p".into(),
+        }],
+        ..JakeSettings::default()
+    };
+    let night = shop(&settings).await;
+    let repo = night.dir.path().join("shop");
+    let project = noyce_core::Project {
+        id: "p".into(),
+        canonical_key: "github.com/acme/shop".into(),
+        repo_root: repo.to_string_lossy().into_owned(),
+        name: "shop".into(),
+        git_branch: None,
+    };
+    let read = noyce_store::SourceCheckpoint {
+        file_path: "projects".into(),
+        last_read_offset: 0,
+        file_size: 0,
+        fingerprint: String::new(),
+        last_ingested_at: Utc::now(),
+    };
+    let mut db = night.db.lock().await;
+    db.commit_batch(&[project], &[], &[], &[], &[], &read)
+        .unwrap();
+    drop(db);
+    night.linear.answers(json!({ "data": {
+        "issues": { "pageInfo": { "hasNextPage": false }, "nodes": [{
+            "identifier": "NOY-42", "title": "Fix export", "description": "It crashes.",
+            "url": "https://linear.app/acme/issue/NOY-42", "updatedAt": "2026-12-22T03:00:00Z",
+            "team": { "key": "NOY" }, "labels": { "nodes": [{ "name": "jake" }] },
+        }] },
+        "issue": { "id": "u1", "identifier": "NOY-42" },
+        "commentCreate": { "success": true, "comment": { "id": "c", "url": "https://linear.app/c" } },
+    }}));
+    let endpoints = Endpoints {
+        linear_api: night.linear_url.clone(),
+        ..Endpoints::live()
+    };
+    Watcher::new(night.db.clone(), endpoints)
+        .tick()
+        .await
+        .unwrap();
+    assert_eq!(night.task().await.status, TaskStatus::Queued);
+    let look = || Computer {
+        load: LoadSnapshot::default(),
+        agents: vec!["codex", "antigravity"],
+    };
+    let engine = Engine::on(night.db.clone(), look, night.outbox.clone());
+    let mut agents = Vec::new();
+    for says in ["Fixed it.", "It works."] {
+        engine.tick().await.unwrap();
+        let mut run = runs::load(&*night.db.lock().await).unwrap().pop().unwrap();
+        if agents.is_empty() {
+            let branch = run.request.branch.clone().unwrap();
+            let tree = new_worktree(&repo, &run.id, &branch).await.unwrap();
+            std::fs::write(Path::new(&tree.path).join("export.rs"), "fixed").unwrap();
+        }
+        run.status = RunStatus::Completed;
+        run.output = Some(says.into());
+        runs::save_one(&*night.db.lock().await, &run).unwrap();
+        agents.push(run.request.agent);
+        engine.tick().await.unwrap();
+    }
+    assert_ne!(agents[0], agents[1], "another agent checks");
+    let card = night.card().await;
+    assert_eq!((night.asked(), night.pushed()), Default::default());
+    assert!(night.comments().is_empty());
+    crate::approvals::global()
+        .decide(&card.id, Decision::Allow, Decider::Phone)
+        .unwrap();
+    night.until(TaskStatus::Published).await;
+    assert_eq!(night.asked(), "create draft=false\n");
+    assert_eq!(night.comments().len(), 1);
 }

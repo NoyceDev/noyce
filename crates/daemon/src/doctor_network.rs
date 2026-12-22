@@ -4,6 +4,7 @@
 //! not listed. Keep this list in step with the privacy page (`web/app/privacy/page.tsx`).
 
 use crate::connections::Provider;
+use noyce_core::jake::EventSource;
 use noyce_store::Database;
 use serde::Serialize;
 use std::path::Path;
@@ -107,6 +108,8 @@ pub struct Setup {
     pub jira: bool,
     /// A Linear sign-in is saved or `LINEAR_API_KEY` is set.
     pub linear: bool,
+    /// Hosts Jake asks for news: the services he was told to watch, while he is on.
+    pub jake: Vec<&'static str>,
     /// Slack is set up.
     pub slack: bool,
     /// A Discord bot is listening.
@@ -157,6 +160,11 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
         jira: home.join("jira-credentials.json").exists() || signed_in_to(db, Provider::Jira),
         linear: std::env::var_os("LINEAR_API_KEY").is_some_and(|key| !key.is_empty())
             || signed_in_to(db, Provider::Linear),
+        jake: db
+            .and_then(|db| db.jake_settings().ok())
+            .filter(|jake| jake.enabled && !jake.paused)
+            .map(|jake| watched_hosts(&jake.sources))
+            .unwrap_or_default(),
         slack: db.is_some_and(|db| {
             crate::bots::all_profile_ids(db).into_iter().any(|pid| {
                 db.get_profile_pref(&pid, "slack_settings")
@@ -196,6 +204,21 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
                     .unwrap_or(false)
             }),
     }
+}
+
+fn watched_hosts(sources: &[EventSource]) -> Vec<&'static str> {
+    let on = |source| sources.contains(&source);
+    let mut hosts = Vec::new();
+    if on(EventSource::Github) || on(EventSource::Ci) {
+        hosts.push("api.github.com");
+    }
+    if on(EventSource::Linear) {
+        hosts.push("api.linear.app");
+    }
+    if on(EventSource::Jira) {
+        hosts.extend(["your-site.atlassian.net", "api.atlassian.com"]);
+    }
+    hosts
 }
 
 /// Whether any profile signed in to `provider` in Noyce (the connection record Settings lists;
@@ -361,6 +384,16 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             &["api.linear.app"],
             "Reads issues, and the comments, state changes and new issues your agents' Linear tool makes (each one asks first unless you allow it), with your Linear sign-in, a saved API key or LINEAR_API_KEY.",
             Use::from(setup.linear),
+        ),
+        entry(
+            "Jake",
+            if setup.jake.is_empty() {
+                &["api.github.com", "api.linear.app", "api.atlassian.com"]
+            } else {
+                &setup.jake
+            },
+            "Looks for new tickets, reviews and failed checks at the services you told Jake to watch, every few minutes, with the sign-ins above. What he writes there waits for your yes unless you trust him with it.",
+            Use::from(!setup.jake.is_empty()),
         ),
         entry(
             "Slack",
@@ -602,6 +635,27 @@ mod tests {
         assert!(setup_with_spotify.spotify);
         let dests = destinations(&endpoints(), &setup_with_spotify);
         assert_eq!(state(&dests, "Spotify"), Use::On);
+    }
+
+    #[test]
+    fn jake_is_listed_with_what_he_watches_only_while_he_does() {
+        let home = tempfile::tempdir().expect("home");
+        let db = Database::open_in_memory().expect("db");
+        let mut jake = noyce_core::jake::JakeSettings::default();
+        let row = |jake: &noyce_core::jake::JakeSettings| {
+            db.jake_set_settings(jake).expect("settings");
+            let list = destinations(&endpoints(), &read_setup(home.path(), Some(&db)));
+            let row = list.into_iter().find(|it| it.name == "Jake");
+            row.expect("listed")
+        };
+        jake.enabled = true;
+        assert_eq!(row(&jake).state, Use::Off, "no source, no connection");
+        jake.sources.extend([EventSource::Ci, EventSource::Linear]);
+        let on = row(&jake);
+        assert_eq!(on.state, Use::On);
+        assert_eq!(on.hosts, ["api.github.com", "api.linear.app"]);
+        jake.paused = true;
+        assert_eq!(row(&jake).state, Use::Off);
     }
 
     /// A sign-in made in Settings (no token file, no LINEAR_API_KEY) turns its row on, and the

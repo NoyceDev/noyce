@@ -1,6 +1,7 @@
 //! Jake: watches what the person asked for, turns tickets into tasks and works on them with the
 //! person's own agents. The rules are in `noyce_core::jake`; this is what touches the outside.
 
+mod control;
 mod engine;
 mod github;
 mod intake;
@@ -17,6 +18,7 @@ mod outbox_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use control::command;
 pub(crate) use engine::{new_worktree, working};
 
 use noyce_store::Database;

@@ -712,7 +712,6 @@ pub(crate) async fn new_worktree(
 }
 
 /// Puts a task to work: one that was offered, or one that waits for the person.
-#[cfg_attr(not(test), expect(dead_code, reason = "the app's controls come next"))]
 pub(crate) fn start_task(db: &Database, id: &str, now: DateTime<Utc>) -> Result<(), String> {
     let mut task = db
         .jake_task(id)
@@ -730,7 +729,6 @@ pub(crate) fn start_task(db: &Database, id: &str, now: DateTime<Utc>) -> Result<
 }
 
 /// Ends a task. The next look stops its step.
-#[cfg_attr(not(test), expect(dead_code, reason = "the app's controls come next"))]
 pub(crate) fn cancel_task(db: &Database, id: &str, now: DateTime<Utc>) -> Result<(), String> {
     let mut task = db
         .jake_task(id)

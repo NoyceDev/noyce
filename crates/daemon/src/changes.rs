@@ -41,6 +41,7 @@ const CLOUD: &[&str] = &["cloud", "settings"];
 const WORKERS: &[&str] = &["workers", "orchestration", "chats"];
 const TASKS: &[&str] = &["tasks", "chats", "worktrees"];
 const GIT: &[&str] = &["git"];
+const JAKE: &[&str] = &["jake"];
 const PROOF: &[&str] = &["proof"];
 const NOTHING: &[&str] = &[];
 
@@ -341,6 +342,14 @@ pub(crate) fn reload_all_notice() -> Value {
 pub(crate) fn request_topics(kind: &str, request: &Value) -> &'static [&'static str] {
     match kind {
         "quick_actions" if request.get("action").and_then(Value::as_str) == Some("set") => SETTINGS,
+        "jake"
+            if !matches!(
+                request.get("op").and_then(Value::as_str),
+                None | Some("state")
+            ) =>
+        {
+            JAKE
+        }
         _ => command_topics(kind),
     }
 }
