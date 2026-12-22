@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::Mutex;
 
-fn log(path: &str) -> noyce_store::SourceCheckpoint {
+pub(super) fn log(path: &str) -> noyce_store::SourceCheckpoint {
     noyce_store::SourceCheckpoint {
         file_path: path.into(),
         last_read_offset: 0,

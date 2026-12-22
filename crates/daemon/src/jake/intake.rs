@@ -18,17 +18,7 @@ pub(super) fn apply(
     if news.is_empty() {
         return Ok(false);
     }
-    let repos: Vec<ProjectRepo> = db
-        .list_projects()?
-        .into_iter()
-        .map(|project| ProjectRepo {
-            slug: project
-                .canonical_key
-                .strip_prefix("github.com/")
-                .map(str::to_owned),
-            project_id: project.id,
-        })
-        .collect();
+    let repos = repos(db)?;
     let mut changed = false;
     for mut event in news {
         let mut kept = event.clone();
@@ -84,8 +74,20 @@ pub(super) fn apply(
     Ok(changed)
 }
 
+/// The projects, with the GitHub repository each is of.
+pub(super) fn repos(db: &Database) -> Result<Vec<ProjectRepo>, Error> {
+    let repo = |project: noyce_core::Project| ProjectRepo {
+        slug: project
+            .canonical_key
+            .strip_prefix("github.com/")
+            .map(str::to_owned),
+        project_id: project.id,
+    };
+    Ok(db.list_projects()?.into_iter().map(repo).collect())
+}
+
 /// The ticket's task, offered: a new one, or the one it had before.
-fn offer(
+pub(super) fn offer(
     db: &Database,
     event: &JakeEvent,
     project_id: String,

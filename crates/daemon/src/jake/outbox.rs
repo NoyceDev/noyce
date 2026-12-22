@@ -71,7 +71,7 @@ impl Outbox {
     }
 
     /// Takes back the card of a task.
-    fn withdraw(&self, id: &str) {
+    pub(super) fn withdraw(&self, id: &str) {
         let cards = self.cards.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(Some(card)) = cards.get(id) {
             crate::approvals::global().cancel(card);
@@ -151,7 +151,7 @@ impl Outbox {
         let free = |it: &OutboxRow| may_go(it, &settings);
         let first = items.iter().find(|it| it.state != OutboxState::Published);
         if first.is_none_or(free) {
-            return self.publish(id, Some(&settings)).await;
+            return self.publish(id, Some(&settings), None).await;
         }
         if settings.trusts(TrustedAction::DraftPrEarly)
             && let Some(item) = items
@@ -209,7 +209,7 @@ impl Outbox {
         match registry.wait(&card.id).await {
             crate::approvals::Outcome::Allow
             | crate::approvals::Outcome::AllowForProviderSession => {
-                self.publish(&task.id, None).await
+                self.publish(&task.id, None, Some(items)).await
             }
             crate::approvals::Outcome::Deny => self.discard(&task.id).await,
             crate::approvals::Outcome::NoDecision => Ok(()),
@@ -347,11 +347,12 @@ impl Outbox {
     }
 
     /// Sends what waits, in order; with `trusted`, only what comes before the first thing the
-    /// person wants to see. A second yes at the same time finds the task taken.
+    /// person wants to see. `seen` is what the person said yes to. A second yes at the same time finds the task taken.
     pub(crate) async fn publish(
         &self,
         id: &str,
         trusted: Option<&JakeSettings>,
+        seen: Option<&[OutboxRow]>,
     ) -> Result<(), String> {
         let task = self.task(id).await?;
         let waits = task.status == TaskStatus::Drafted
@@ -364,7 +365,13 @@ impl Outbox {
         } else if items.is_empty() {
             return Err("Nothing of that task waits to be sent.".to_owned());
         }
-        if waits && !self.unchanged(id, &items).await {
+        let same = |it: &OutboxRow| {
+            seen.is_none_or(|seen| {
+                seen.iter()
+                    .any(|that| that.id == it.id && that.body == it.body)
+            })
+        };
+        if waits && !(items.iter().all(same) && self.unchanged(id, &items).await) {
             // The next look writes it down again and asks again.
             set(&self.db, &task, TaskStatus::Drafted, None).await?;
             self.withdraw(id);

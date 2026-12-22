@@ -32,6 +32,7 @@ pub use graph::{ConversationMemberRow, GraphMark};
 mod idle_cost_tests;
 mod ingest;
 mod jake;
+mod jake_chat;
 mod ledger;
 mod pricing;
 mod profiles;
@@ -55,6 +56,7 @@ pub use conversation::ConversationLaunch;
 
 pub use ingest::*;
 pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow};
+pub use jake_chat::{JakeChat, ListItem};
 pub use pricing::*;
 pub use projects::*;
 pub use proof::*;

@@ -332,7 +332,10 @@ async fn a_no_sends_nothing_and_keeps_the_branch() {
 async fn two_yeses_send_once() {
     let done = done("twice", JakeSettings::default(), Template::Fix).await;
     done.card().await;
-    let (one, two) = tokio::join!(done.outbox.publish(ID, None), done.outbox.publish(ID, None));
+    let (one, two) = tokio::join!(
+        done.outbox.publish(ID, None, None),
+        done.outbox.publish(ID, None, None)
+    );
     assert!(one.is_ok() != two.is_ok(), "{one:?} {two:?}");
     assert_eq!(done.asked(), "create draft=false\n");
     assert_eq!(done.comments().len(), 1);
@@ -344,7 +347,7 @@ async fn what_failed_is_told_and_sent_again_without_a_second_pull_request() {
     let refuse = done.dir.path().join("refuse");
     std::fs::write(&refuse, "").unwrap();
     done.card().await;
-    done.outbox.publish(ID, None).await.unwrap_err();
+    done.outbox.publish(ID, None, None).await.unwrap_err();
     assert_eq!(done.task().await.wait, Some(WaitReason::Approval));
     assert_eq!(
         done.states().await,
@@ -357,13 +360,13 @@ async fn what_failed_is_told_and_sent_again_without_a_second_pull_request() {
     assert_eq!(done.briefs().await[0], BriefKind::ApprovalWaiting);
     std::fs::remove_file(&refuse).unwrap();
     *done.linear.refuse.lock().unwrap() = Some((500, None));
-    done.outbox.publish(ID, None).await.unwrap_err();
+    done.outbox.publish(ID, None, None).await.unwrap_err();
     assert_eq!(
         done.states().await,
         [OutboxState::Published, OutboxState::Failed]
     );
     *done.linear.refuse.lock().unwrap() = None;
-    done.outbox.publish(ID, None).await.unwrap();
+    done.outbox.publish(ID, None, None).await.unwrap();
     assert_eq!(done.asked(), "create draft=false\n");
     assert_eq!(done.task().await.status, TaskStatus::Published);
 }
@@ -400,7 +403,7 @@ async fn findings_are_offered_as_a_comment() {
     let done = done("look", JakeSettings::default(), Template::InvestigateOnly).await;
     let card = done.card().await;
     assert!(card.detail.unwrap().contains("Looked into by Codex"));
-    done.outbox.publish(ID, None).await.unwrap();
+    done.outbox.publish(ID, None, None).await.unwrap();
     assert_eq!(done.asked(), "");
     assert!(done.comments()[0].contains("Report 1"));
 }
@@ -571,7 +574,7 @@ async fn work_that_changed_after_it_was_shown_is_shown_again() {
     let card = done.card().await;
     let tree = done.tree().await.unwrap();
     std::fs::write(tree.join("more.rs"), "more").unwrap();
-    let refused = done.outbox.publish(ID, None).await.unwrap_err();
+    let refused = done.outbox.publish(ID, None, None).await.unwrap_err();
     assert!(refused.contains("changed"), "{refused}");
     assert_eq!((done.asked(), done.pushed()), Default::default());
     let shown = || crate::approvals::global().pending();
@@ -598,7 +601,7 @@ async fn another_branch_in_the_folder_is_a_question() {
     done.card().await;
     let tree = done.tree().await.unwrap();
     git(&tree, &["switch", "-q", "-c", "mine"]);
-    assert!(done.outbox.publish(ID, None).await.is_err());
+    assert!(done.outbox.publish(ID, None, None).await.is_err());
     done.outbox.settle(ID).await.unwrap();
     assert_eq!(done.task().await.wait, Some(WaitReason::Approval));
     assert_eq!((done.asked(), done.pushed()), Default::default());
@@ -629,7 +632,7 @@ async fn a_task_that_did_not_work_out_cannot_be_sent_and_keeps_its_work() {
     task.status = TaskStatus::Waiting;
     task.wait = Some(WaitReason::Approval);
     done.db.lock().await.jake_save_task(&task).unwrap();
-    assert!(done.outbox.publish(ID, None).await.is_err());
+    assert!(done.outbox.publish(ID, None, None).await.is_err());
     assert_eq!(done.task().await.status, TaskStatus::Waiting);
     let tree = done.tree().await.unwrap();
     done.outbox.discard(ID).await.unwrap();
@@ -644,7 +647,7 @@ async fn a_task_being_sent_is_not_taken_for_one_that_was_interrupted() {
         .delay
         .store(400, std::sync::atomic::Ordering::Relaxed);
     let sender = done.outbox.clone();
-    let sending = tokio::spawn(async move { sender.publish(ID, None).await });
+    let sending = tokio::spawn(async move { sender.publish(ID, None, None).await });
     done.until(TaskStatus::Publishing).await;
     for _ in 0..5 {
         done.outbox.settle(ID).await.unwrap();
@@ -662,7 +665,7 @@ async fn cancelling_between_two_sends_stops_the_second() {
     let slow = done.dir.path().join("slow");
     std::fs::write(&slow, "").unwrap();
     let sender = done.outbox.clone();
-    let sending = tokio::spawn(async move { sender.publish(ID, None).await });
+    let sending = tokio::spawn(async move { sender.publish(ID, None, None).await });
     done.until(TaskStatus::Publishing).await;
     cancel_task(&*done.db.lock().await, ID, Utc::now()).unwrap();
     assert!(sending.await.unwrap().is_err());

@@ -1,6 +1,7 @@
 //! Jake: watches what the person asked for, turns tickets into tasks and works on them with the
 //! person's own agents. The rules are in `noyce_core::jake`; this is what touches the outside.
 
+mod chat;
 mod control;
 mod engine;
 mod github;
@@ -8,7 +9,9 @@ mod intake;
 mod jira;
 mod linear;
 mod local;
+mod memory;
 mod outbox;
+mod tools;
 mod watch;
 
 #[cfg(test)]
@@ -17,10 +20,14 @@ mod engine_tests;
 mod outbox_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tools_tests;
 
+pub(crate) use chat::folder;
 pub(crate) use control::{NOT_ON_PHONE, command};
 pub(crate) use engine::{new_worktree, working};
 pub(crate) use outbox::CARD;
+pub(crate) use tools::{call, definitions, needs};
 
 use noyce_store::Database;
 use std::sync::Arc;
@@ -33,6 +40,8 @@ const TICK: Duration = Duration::from_secs(15);
 /// Runs Jake for as long as Noyce runs. He does nothing until the person turns him on.
 pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     let engine = engine::Engine::new(db.clone());
+    // What was written just before Noyce closed.
+    chat::spawn(&db);
     let mut watcher = watch::Watcher::new(db, crate::connections::Endpoints::live());
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

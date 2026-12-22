@@ -1,22 +1,25 @@
 //! Works on tasks: one step after another, each a run of one of the person's own agents.
 
 use super::intake::today;
+use super::memory;
 use super::outbox::Outbox;
 use crate::automation::store;
 use crate::automation_runs::{self as runs, AutomationRun, RunRequest, RunStatus};
 use crate::worktree_session::{self as worktrees, WorktreeError, WorktreeRecord};
 use chrono::{DateTime, Datelike as _, Utc};
 use noyce_core::jake::{
-    AlertScope, BriefKind, BudgetVerdict, EventKind, EventSource, JakeSettings, LoadSnapshot, Pick,
-    PickPolicy, StepKind, StepVerdict, TaskStatus, Ticket, WaitReason, alerts_crossed, branch_for,
-    budget_verdict, may_start_step, next_step, pick_agent, step_prompt, step_verdict,
+    AlertScope, BriefKind, BudgetVerdict, EventKind, EventSource, JakeSettings, LoadSnapshot,
+    MemorySection, Pick, PickPolicy, StepKind, StepVerdict, TaskStatus, Ticket, WaitReason,
+    alerts_crossed, branch_for, budget_verdict, may_start_step, next_step, pick_agent, remember,
+    step_prompt, step_verdict,
 };
+use noyce_core::ledger::{Mark, MarkKind, Origin};
 use noyce_store::{Database, Error, JakeStepRow, JakeTask};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-const CLAUDE: &str = "claude-code";
+pub(super) const CLAUDE: &str = "claude-code";
 /// Agents he may use, by Noyce's name and their program's.
 const AGENTS: [(&str, &str); 4] = [
     ("codex", "codex"),
@@ -46,10 +49,14 @@ pub(super) struct Computer {
     pub(super) agents: Vec<&'static str>,
 }
 
+/// Agents on this computer that Jake can use.
+pub(super) fn installed() -> Vec<&'static str> {
+    let is = |it: &&(_, _)| noyce_platform::executables::resolve_agent_executable(it.1).is_some();
+    AGENTS.iter().filter(is).map(|it| it.0).collect()
+}
+
 fn look() -> Computer {
     let power = noyce_platform::power::power();
-    let installed =
-        |it: &&(_, _)| noyce_platform::executables::resolve_agent_executable(it.1).is_some();
     Computer {
         load: LoadSnapshot {
             available_memory: noyce_platform::power::available_memory_bytes(),
@@ -60,7 +67,7 @@ fn look() -> Computer {
             running_steps: 0,
             jake_worktrees: 0,
         },
-        agents: AGENTS.iter().filter(installed).map(|it| it.0).collect(),
+        agents: installed(),
     }
 }
 
@@ -141,6 +148,7 @@ impl Engine {
         match run.status {
             RunStatus::Completed => {
                 self.end(step, DONE).await?;
+                self.learn(task, step).await;
                 self.move_on(task, &steps).await?;
                 Ok(None)
             }
@@ -468,6 +476,10 @@ impl Engine {
             body: task.body.clone(),
             url: task.url.clone(),
         };
+        let project = task.project_id.clone();
+        let known = tokio::task::spawn_blocking(move || memory::digest(&project))
+            .await
+            .unwrap_or_default();
         let seq = steps.last().map_or(1, |step| step.seq + 1);
         let access = if kind == StepKind::Investigate {
             "read"
@@ -486,7 +498,13 @@ impl Engine {
             name: format!("{}: {}", task.ticket_key, task.title),
             repo: folder.to_string_lossy().into_owned(),
             agent: agent.clone(),
-            prompt: step_prompt(kind, &ticket, "", brief.as_deref(), runs::MACHINE_REPORT),
+            prompt: step_prompt(
+                kind,
+                &ticket,
+                &known,
+                brief.as_deref(),
+                runs::MACHINE_REPORT,
+            ),
             branch: Some(
                 task.branch
                     .clone()
@@ -558,6 +576,40 @@ impl Engine {
         match read.await {
             Ok(Ok(brief)) => Some(brief),
             _ => None,
+        }
+    }
+
+    /// Keeps what was settled in a step in the project's memory: only what the agent put on
+    /// record, or the person marked.
+    async fn learn(&self, task: &JakeTask, step: &JakeStepRow) {
+        let Some(run) = step.run_id.clone() else {
+            return;
+        };
+        let (project, agent) = (task.project_id.clone(), step.agent.clone());
+        let kept = store(&self.db, move |db| {
+            let marks = db.ledger_marks(&db.conversation_id(&run)?)?;
+            Ok((
+                marks,
+                crate::commit_writer::agent_name(db, &agent.unwrap_or_default()),
+            ))
+        })
+        .await;
+        let Ok((marks, agent)) = kept else { return };
+        let settled = move |it: &Mark| {
+            it.kind == MarkKind::Decision
+                && matches!(it.origin, Origin::AgentDeclared | Origin::UserPinned)
+        };
+        let kept = tokio::task::spawn_blocking(move || {
+            for mark in marks.iter().filter(|it| settled(it)) {
+                memory::change(&project, |before| {
+                    let section = MemorySection::Decisions;
+                    Ok((remember(before, section, &mark.text, Some(&agent)), ()))
+                })?;
+            }
+            Ok::<_, String>(())
+        });
+        if let Ok(Err(error)) = kept.await {
+            tracing::warn!("Jake could not remember a decision: {error}");
         }
     }
 

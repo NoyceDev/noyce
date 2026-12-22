@@ -80,6 +80,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_propose_handoff",
     "noyce_context",
     "noyce_record_decision",
+    "noyce_memory",
+    "noyce_jake",
     "noyce_proof_add",
     "noyce_proof_list",
     "noyce_browser",

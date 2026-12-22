@@ -799,6 +799,18 @@ impl Database {
         Ok(())
     }
 
+    /// Changes what a draft says. False when it is no longer a draft.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_edit_outbox(&self, id: &str, body: &str) -> Result<bool, Error> {
+        let changed = self.conn.execute(
+            "UPDATE jake_outbox SET body_redacted = ?2 WHERE id = ?1 AND state = 'draft'",
+            [id, body],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// What the rules need to know, with today's input tokens as the caller counted them.
     ///
     /// # Errors
@@ -917,7 +929,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(version, 25);
+        assert_eq!(version, 26);
         drop(db);
         // What he works on is still there after a restart.
         let again = Database::open(&path).unwrap();

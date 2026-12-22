@@ -314,6 +314,10 @@ pub struct JakeSettings {
     pub agent_order: Vec<String>,
     /// Where Claude Code may be used.
     pub claude_for: Vec<ClaudeUse>,
+    /// The agent the person talks to him through. Without one he picks; never Claude Code.
+    pub chat_agent: Option<String>,
+    /// Its model; the agent's own when absent.
+    pub chat_model: Option<String>,
     /// Most tickets started without asking per day.
     pub daily_auto_start_cap: u32,
     /// Stops a task at this many input tokens.
@@ -369,6 +373,8 @@ impl Default for JakeSettings {
             templates: BTreeMap::new(),
             agent_order: Vec::new(),
             claude_for: Vec::new(),
+            chat_agent: None,
+            chat_model: None,
             daily_auto_start_cap: 5,
             task_cap_input_tokens: None,
             day_cap_input_tokens: None,
