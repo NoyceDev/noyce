@@ -31,7 +31,7 @@ pub struct JakeState {
 pub struct ProjectRepo {
     /// Noyce project.
     pub project_id: String,
-    /// `owner/repo`, when it has a known remote.
+    /// What the remote points to: `owner/repo` on GitHub, elsewhere with the host in front.
     pub slug: Option<String>,
 }
 
@@ -115,8 +115,8 @@ pub fn map_project(
     };
     let mapped = settings.mappings.iter().find(|it| {
         // A repository's checks belong where the repository does.
-        let same = it.source == event.source
-            || (it.source, event.source) == (EventSource::Github, EventSource::Ci);
+        let same =
+            it.source == event.source || it.source.has_repos() && event.source == EventSource::Ci;
         same && (named(&event.project_key, &it.key) || named(&event.repo, &it.key))
     });
     if let Some(mapped) = mapped {

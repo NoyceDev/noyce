@@ -1,8 +1,7 @@
 //! GitHub: the person's open issues, reviews asked of them, and the checks of their open pull
 //! requests, all in one request; and the checks of their projects' default branches in another.
 
-use super::watch::{Polled, WatchError, event, graphql, time};
-use crate::automation::store;
+use super::watch::{Polled, WatchError, event, graphql, projects_on, time};
 use crate::connections::{Provider, current_token};
 use noyce_core::jake::{EventKind, EventSource, JakeEvent, JakeSettings, StateNow};
 use noyce_core::profiles::DEFAULT_PROFILE_ID;
@@ -27,9 +26,6 @@ const QUERY: &str = r#"query NoyceJake {
   }
 }"#;
 
-/// Default branches asked about at a time.
-const MOST_REPOS: usize = 50;
-
 pub(super) async fn poll(
     db: &Arc<Mutex<Database>>,
     api: &str,
@@ -43,21 +39,7 @@ pub(super) async fn poll(
     };
     let mut polled = ask(api, &token, settings).await?;
     if settings.sources.contains(&EventSource::Ci) {
-        let projects = store(db, Database::list_projects)
-            .await
-            .map_err(|_| WatchError::Failed(None))?;
-        let mut repos: Vec<String> = projects
-            .iter()
-            .filter_map(|it| it.canonical_key.strip_prefix("github.com/"))
-            .map(str::to_owned)
-            .collect();
-        // Those the person set up for him first.
-        let mapped = |repo: &String| {
-            let is_it = |key: &str| key.eq_ignore_ascii_case(repo);
-            settings.mappings.iter().any(|it| is_it(&it.key))
-        };
-        repos.sort_by_key(|repo| !mapped(repo));
-        repos.truncate(MOST_REPOS);
+        let repos = projects_on(db, "github.com", settings).await?;
         polled.states.extend(branches(api, &token, &repos).await?);
     }
     Ok(polled)
@@ -120,30 +102,49 @@ fn branch(repo: &str, node: &Value) -> StateNow {
         .collect();
     // A job that was only cancelled makes GitHub call the commit failed too.
     let broken = theirs && !failed.is_empty();
-    let (state, kind) = match rollup["state"].as_str() {
-        Some("FAILURE" | "ERROR") if broken => (Some("failed"), EventKind::Assigned),
-        Some("SUCCESS") => (Some("passed"), EventKind::Unassigned),
+    let state = match rollup["state"].as_str() {
+        Some("FAILURE" | "ERROR") if broken => Some("failed"),
+        Some("SUCCESS") => Some("passed"),
         // Still running, cancelled, or no answer about it: as it was.
-        _ => (None, EventKind::Unassigned),
+        _ => None,
     };
-    let name = head["name"].as_str().unwrap_or_default();
-    let mut event = event(
-        EventSource::Ci,
-        kind,
-        &format!("{repo}@default"),
-        &format!("Checks fail on {name}"),
-        chrono::Utc::now(),
-    );
-    let commit = head["target"]["messageHeadline"]
-        .as_str()
-        .unwrap_or_default();
+    let url = node["url"].as_str().map(|url| format!("{url}/actions"));
+    default_branch(
+        repo,
+        head["name"].as_str().unwrap_or_default(),
+        state,
+        &failed,
+        head["target"]["messageHeadline"]
+            .as_str()
+            .unwrap_or_default(),
+        url,
+    )
+}
+
+/// The checks of a default branch: when they fail that is a ticket, which goes away when they
+/// pass again.
+pub(super) fn default_branch(
+    repo: &str,
+    name: &str,
+    state: Option<&'static str>,
+    failed: &[&str],
+    commit: &str,
+    url: Option<String>,
+) -> StateNow {
+    let kind = match state {
+        Some("failed") => EventKind::Assigned,
+        _ => EventKind::Unassigned,
+    };
+    let title = format!("Checks fail on {name}");
+    let id = format!("{repo}@default");
+    let mut event = event(EventSource::Ci, kind, &id, &title, chrono::Utc::now());
     event.payload_redacted = redact_chat_content(&format!(
         "The checks of the {name} branch fail. Find out why and fix the cause; do not switch a check off.\n\
          Failed: {}\nLatest commit: {commit}",
         failed.join(", ")
     ));
     event.repo = Some(repo.to_owned());
-    event.url = node["url"].as_str().map(|url| format!("{url}/actions"));
+    event.url = url;
     StateNow {
         key: format!("branch:{repo}"),
         state,

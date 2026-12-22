@@ -57,6 +57,8 @@ pub fn hello(settings: &super::JakeSettings) -> String {
         .filter_map(|source| match source {
             super::EventSource::Linear => Some("Linear"),
             super::EventSource::Github => Some("GitHub"),
+            super::EventSource::Gitlab => Some("GitLab"),
+            super::EventSource::Bitbucket => Some("Bitbucket"),
             super::EventSource::Jira => Some("Jira"),
             super::EventSource::Ci => Some("your checks"),
             _ => None,

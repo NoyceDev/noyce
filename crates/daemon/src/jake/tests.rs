@@ -1,5 +1,5 @@
 use super::watch::{Polled, WatchError, Watcher, save};
-use super::{github, jira, linear, local};
+use super::{bitbucket, github, gitlab, jira, linear, local};
 use crate::connections::{Endpoints, Provider, connect_for_test};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -57,6 +57,7 @@ pub(super) async fn serve() -> (Arc<Fake>, String) {
     let fake = Arc::new(Fake::default());
     let app = Router::new()
         .route("/graphql", post(reply))
+        .route("/api/graphql", post(reply))
         .route("/rest/api/3/search/jql", post(reply))
         .with_state(fake.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -454,6 +455,169 @@ async fn checks_that_fail_again_on_the_same_commit_are_told_again() {
         .unwrap();
         assert_eq!(briefs(&db).await.len(), told, "{state}");
     }
+}
+
+fn gitlab_item(url: &str, more: Value) -> Value {
+    let mut item = json!({ "iid": url.rsplit('/').next(), "title": "Fix cart", "webUrl": url,
+        "updatedAt": "2026-12-22T05:00:00Z" });
+    item.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    item
+}
+
+#[tokio::test]
+async fn gitlab_answers_issues_reviews_and_pipelines() {
+    let (fake, url) = serve().await;
+    let on = "https://git.acme.dev/shop/web/cart/-";
+    let answer = |status: &str, push: bool| {
+        json!({ "data": {
+            "currentUser": {
+                "username": "sam",
+                "reviewRequestedMergeRequests": { "nodes": [gitlab_item(&format!("{on}/merge_requests/30"), json!({}))] },
+                "authoredMergeRequests": { "nodes": [gitlab_item(&format!("{on}/merge_requests/88"), json!({ "headPipeline": { "status": status } }))] },
+            },
+            "issues": { "count": 1, "nodes": [gitlab_item(&format!("{on}/work_items/12"), json!({
+                "description": "It drops items.", "labels": { "nodes": [{ "name": "bug" }] },
+            }))] },
+            "r0": { "archived": false, "webUrl": "https://git.acme.dev/shop/web/cart", "userPermissions": { "pushCode": push },
+                "repository": { "rootRef": "main", "tree": { "lastCommit": { "title": "Drop items", "pipelines": { "nodes": [{
+                    "status": status, "jobs": { "nodes": [{ "name": "unit", "allowFailure": false }, { "name": "lint", "allowFailure": true }] },
+                }] } } } } },
+        } })
+    };
+    fake.answers(answer("FAILED", true));
+    let all = settings(&[EventSource::Gitlab, EventSource::Ci]);
+    let repos = ["shop/web/cart".to_owned()];
+    let api = format!("{url}/api/v4");
+    let polled = gitlab::ask(&api, "oauth:t", &all, &repos).await.unwrap();
+    assert_eq!(fake.count(), 2);
+    assert_eq!(fake.asked.lock().unwrap()[0].0["authorization"], "Bearer t");
+    assert_eq!(tickets(&polled), (vec!["shop/web/cart#12"], true));
+    let ticket = &polled.tickets.as_ref().unwrap().0[0];
+    assert_eq!(ticket.labels, ["bug"]);
+    assert_eq!(ticket.repo.as_deref(), Some("git.acme.dev/shop/web/cart"));
+    let states = |polled: &Polled| -> Vec<_> {
+        let states = polled.states.iter();
+        states
+            .map(|it| (it.key.clone(), it.state, it.event.kind))
+            .collect()
+    };
+    let key = |it: &str| it.to_owned();
+    assert_eq!(
+        states(&polled),
+        [
+            (
+                key("review:shop/web/cart!30"),
+                Some("asked"),
+                EventKind::ReviewRequested
+            ),
+            (
+                key("checks:shop/web/cart!88"),
+                Some("failed"),
+                EventKind::ChecksFailed
+            ),
+            (
+                key("branch:git.acme.dev/shop/web/cart"),
+                Some("failed"),
+                EventKind::Assigned
+            ),
+        ]
+    );
+    let text = &polled.states[2].event.payload_redacted;
+    assert!(
+        text.contains("Failed: unit\n"),
+        "a job that may fail did not break it: {text}"
+    );
+
+    // Not theirs to fix, and still running.
+    fake.answers(answer("FAILED", false));
+    let polled = gitlab::ask(&api, "t", &all, &repos).await.unwrap();
+    assert_eq!(polled.states[2].state, None);
+    fake.answers(answer("RUNNING", true));
+    let polled = gitlab::ask(&api, "t", &all, &repos).await.unwrap();
+    assert_eq!(polled.states[1].state, None);
+
+    // Only checks are wanted, so no issues are asked for.
+    let checks = settings(&[EventSource::Ci]);
+    let polled = gitlab::ask(&api, "t", &checks, &repos).await.unwrap();
+    assert!(polled.tickets.is_none());
+    let asked = fake.asked.lock().unwrap().last().unwrap().1["query"].to_string();
+    assert!(!asked.contains("issues("), "{asked}");
+    // A sign-in that ran out is a failure, never an empty list.
+    fake.answers(json!({ "data": { "currentUser": null } }));
+    assert!(gitlab::ask(&api, "t", &all, &repos).await.is_err());
+}
+
+#[tokio::test]
+async fn bitbucket_answers_reviews_and_pipelines_and_one_closed_project_hides_no_other() {
+    use axum::routing::get;
+    let pull = |id: u64, author: &str, branch: &str| {
+        json!({ "id": id, "title": "Fix cart", "updated_on": "2026-12-22T05:00:00.1+00:00",
+            "author": { "uuid": author }, "source": { "branch": { "name": branch } },
+            "links": { "html": { "href": format!("https://bitbucket.org/acme/shop/pull-requests/{id}") } } })
+    };
+    let run = |branch: &str, result: Option<&str>, number: u64| {
+        json!({ "build_number": number, "state": { "result": result.map(|it| json!({ "name": it })) },
+            "target": { "ref_name": branch, "commit": { "hash": "abc123" } } })
+    };
+    let pulls =
+        json!({ "values": [pull(5, "{sam}", "fix/cart"), pull(6, "{kim}", "fix/checkout")] });
+    let runs = json!({ "values": [
+        run("fix/cart", None, 9), run("main", Some("FAILED"), 8), run("fix/cart", Some("FAILED"), 7), run("main", Some("SUCCESSFUL"), 6),
+    ] });
+    let app = Router::new()
+        .route("/user", get(|| async { Json(json!({ "uuid": "{sam}" })) }))
+        .route(
+            "/repositories/acme/shop",
+            get(|| async { Json(json!({ "mainbranch": { "name": "main" } })) }),
+        )
+        .route(
+            "/repositories/acme/shop/pullrequests",
+            get(move || async { Json(pulls) }),
+        )
+        .route(
+            "/repositories/acme/shop/pipelines/",
+            get(move || async { Json(runs) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let config = crate::forge::BitbucketConfig {
+        workspace: String::new(),
+        username: "sam@acme.dev".into(),
+        token: "t".into(),
+    };
+    let repos = ["acme/gone".to_owned(), "acme/shop".to_owned()];
+    let all = settings(&[EventSource::Bitbucket, EventSource::Ci]);
+    let polled = bitbucket::ask(&url, &config, &all, &repos).await.unwrap();
+    assert!(polled.partial, "what the closed one showed is kept");
+    let states: Vec<_> = polled
+        .states
+        .iter()
+        .map(|it| (it.key.as_str(), it.state, it.event.kind))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (
+                "review:acme/shop#6",
+                Some("asked"),
+                EventKind::ReviewRequested
+            ),
+            ("checks:acme/shop#5", None, EventKind::ChecksPassed),
+            (
+                "branch:bitbucket.org/acme/shop",
+                Some("failed"),
+                EventKind::Assigned
+            ),
+        ]
+    );
+    let reviews = settings(&[EventSource::Bitbucket]);
+    let polled = bitbucket::ask(&url, &config, &reviews, &repos)
+        .await
+        .unwrap();
+    assert_eq!(polled.states.len(), 1);
 }
 
 #[tokio::test]

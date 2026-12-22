@@ -42,7 +42,7 @@ pub fn pr_body(source: EventSource, ticket: &Ticket, facts: &DraftFacts) -> Stri
     let mut out = report(facts);
     let key = line(&ticket.key);
     match (source, ticket.url.as_deref().map(line)) {
-        (EventSource::Github, _) => {
+        (EventSource::Github | EventSource::Gitlab, _) => {
             let _ = writeln!(out, "Closes {key}\n");
         }
         (EventSource::Ci, Some(url)) => {

@@ -22,8 +22,8 @@ export type JakeSettings = {
 };
 type Place = { id: string; name: string };
 
-const TICKETS: [id: string, name: string, key: string][] = [['linear', 'Linear', 'Team, such as NOY'], ['github', 'GitHub', 'owner/repo'], ['jira', 'Jira', 'Project, such as SHOP']];
-export const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
+const TICKETS: [id: string, name: string, key: string][] = [['linear', 'Linear', 'Team, such as NOY'], ['github', 'GitHub', 'owner/repo'], ['gitlab', 'GitLab', 'gitlab.com/group/app'], ['jira', 'Jira', 'Project, such as SHOP']];
+export const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['gitlab', 'GitLab', 'Issues and reviews waiting for you'], ['bitbucket', 'Bitbucket', 'Reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
 const HOW: [string, string][] = [['fix', 'Do it, then check'], ['implement_only', 'Do it'], ['investigate_only', 'Look into it']];
 const SENDS: [id: string, name: string, warning?: string][] = [
   ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['message', 'Send messages'],
@@ -33,7 +33,7 @@ const SENDS: [id: string, name: string, warning?: string][] = [
 const AGENTS = ['codex', 'antigravity', 'opencode', 'claude-code'];
 const nameOf = (id: string) => TICKETS.find(([it]) => it === id)?.[1] ?? id;
 
-export function JakeSettings({ source, connected, onOpen, onMeet }: { source: Source; /** Shows his introduction again. */ onMeet: () => void; /** Whether each service is signed in, by its page here. */ connected: Record<string, string | undefined>; onOpen: (section: 'Linear' | 'GitHub' | 'Jira') => void }) {
+export function JakeSettings({ source, connected, onOpen, onMeet }: { source: Source; /** Shows his introduction again. */ onMeet: () => void; /** Whether each service is signed in, by its page here. */ connected: Record<string, string | undefined>; onOpen: (section: 'Linear' | 'GitHub' | 'GitLab' | 'Bitbucket' | 'Jira') => void }) {
   const [value, setValue] = useState<JakeSettings | null>(null);
   const [places, setPlaces] = useState<Place[]>([]);
   const [error, setError] = useState('');

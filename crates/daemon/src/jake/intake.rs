@@ -74,12 +74,13 @@ pub(super) fn apply(
     Ok(changed)
 }
 
-/// The projects, with the GitHub repository each is of.
+/// The projects, with the repository each is of.
 pub(super) fn repos(db: &Database) -> Result<Vec<ProjectRepo>, Error> {
     let repo = |project: noyce_core::Project| ProjectRepo {
         slug: project
             .canonical_key
             .strip_prefix("github.com/")
+            .or(Some(project.canonical_key.as_str()))
             .map(str::to_owned),
         project_id: project.id,
     };

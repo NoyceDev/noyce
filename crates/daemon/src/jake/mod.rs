@@ -1,10 +1,12 @@
 //! Jake: watches what the person asked for, turns tickets into tasks and works on them with the
 //! person's own agents. The rules are in `noyce_core::jake`; this is what touches the outside.
 
+mod bitbucket;
 mod chat;
 mod control;
 mod engine;
 mod github;
+mod gitlab;
 mod intake;
 mod jira;
 mod linear;

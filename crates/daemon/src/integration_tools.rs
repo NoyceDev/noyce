@@ -130,7 +130,7 @@ impl Tool {
                 "list_pull_requests",
                 "get_pull_request",
             ],
-            Self::Gitlab => &["list_merge_requests", "get_merge_request"],
+            Self::Gitlab => &["list_merge_requests", "get_merge_request", "get_issue"],
             Self::Bitbucket => &["list_pull_requests", "get_pull_request"],
             Self::Jira => &["search", "get_issue"],
             Self::Linear => &["list_my_issues", "get_issue"],
@@ -362,11 +362,12 @@ pub(crate) fn definitions() -> Vec<Value> {
         schema(
             Tool::Gitlab,
             &format!(
-                "Read and comment on GitLab merge requests, and create, close or reopen GitLab issues, as the account this chat's profile uses in Noyce (gitlab.com sign-in or a saved token, including self-hosted). Reads: list_merge_requests, get_merge_request. Writes: comment (on a merge request), create_issue, set_issue_state (close or reopen an issue). {ASKS} {DATA}"
+                "Read and comment on GitLab merge requests, and create, close or reopen GitLab issues, as the account this chat's profile uses in Noyce (gitlab.com sign-in or a saved token, including self-hosted). Reads: list_merge_requests, get_merge_request, get_issue. Writes: comment (on a merge request; on an issue with issue true), create_issue, set_issue_state (close or reopen an issue). {ASKS} {DATA}"
             ),
             json!({
                 "project": { "type": "string", "description": "Project path such as group/app, or its numeric ID." },
-                "iid": { "type": "integer", "minimum": 1, "description": "Number (IID) in the project: of the merge request for get_merge_request and comment, of the issue for set_issue_state." },
+                "iid": { "type": "integer", "minimum": 1, "description": "Number (IID) in the project: of the merge request for get_merge_request and comment, of the issue for get_issue, set_issue_state and comment with issue true." },
+                "issue": { "type": "boolean", "description": "For comment: the number is an issue's." },
                 "state": { "type": "string", "enum": ["opened", "merged", "closed", "all"], "description": "For list_merge_requests: which ones, default opened. For set_issue_state: opened (reopen) or closed." },
                 "limit": limit,
                 "title": { "type": "string", "description": "For create_issue." },
@@ -1367,10 +1368,17 @@ enum GitlabCall {
         project: String,
         iid: u64,
     },
+    GetIssue {
+        project: String,
+        iid: u64,
+    },
     Comment {
         project: String,
         iid: u64,
         body: String,
+        /// `iid` is an issue's, not a merge request's.
+        #[serde(default)]
+        issue: bool,
     },
     CreateIssue {
         project: String,
@@ -1555,10 +1563,35 @@ async fn gitlab(ctx: &Ctx<'_>, args: &Value) -> Out {
             out["recent_comments"] = json!(recent);
             Ok(out)
         }
-        GitlabCall::Comment { project, iid, body } => {
+        GitlabCall::GetIssue { project, iid } => {
+            let project = check_project(&project)?;
+            let encoded = crate::forge::encode_project_path(&project);
+            let path = format!("/projects/{encoded}/issues/{iid}");
+            let issue = send(Tool::Gitlab, gl.request(reqwest::Method::GET, &path)).await?;
+            Ok(json!({
+                "iid": issue["iid"],
+                "title": clip(s(&issue["title"]), MAX_TITLE_CHARS),
+                "state": issue["state"],
+                "labels": issue["labels"],
+                "body": clip(s(&issue["description"]), MAX_BODY_CHARS),
+                "updated_at": issue["updated_at"],
+                "url": issue["web_url"],
+            }))
+        }
+        GitlabCall::Comment {
+            project,
+            iid,
+            body,
+            issue,
+        } => {
             let project = check_project(&project)?;
             check_text("body", &body, MAX_WRITE_CHARS)?;
-            let target = format!("{project}!{iid}");
+            let (mark, kind) = if issue {
+                ('#', "issues")
+            } else {
+                ('!', "merge_requests")
+            };
+            let target = format!("{project}{mark}{iid}");
             let outcome = ctx
                 .approve(&Write {
                     action: "comment",
@@ -1572,7 +1605,7 @@ async fn gitlab(ctx: &Ctx<'_>, args: &Value) -> Out {
                 Tool::Gitlab,
                 gl.request(
                     reqwest::Method::POST,
-                    &format!("/projects/{encoded}/merge_requests/{iid}/notes"),
+                    &format!("/projects/{encoded}/{kind}/{iid}/notes"),
                 )
                 .json(&json!({ "body": body })),
             )

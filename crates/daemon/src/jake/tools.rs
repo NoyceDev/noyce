@@ -56,7 +56,7 @@ pub(crate) fn definitions() -> Vec<Value> {
                 "properties": {
                     "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "read", "react"] },
                     "task": { "type": "string", "description": "Ticket key or task name." },
-                    "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or its address." },
+                    "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or its address (GitHub, GitLab, Linear, Jira)." },
                     "project": { "type": "string", "description": "Name of the project." },
                     "what": { "type": "string", "description": "What to do, complete and in the person's words." },
                     "how": { "type": "string", "enum": ["fix", "implement_only", "investigate_only"], "description": "fix has a second agent check it (default); investigate_only changes nothing." },
@@ -481,9 +481,23 @@ fn ticket(said: &str) -> Option<(Option<EventSource>, String)> {
             format!("{owner}/{repo}#{number}"),
         ));
     }
+    if let Some((project, page)) = said.split_once("/-/") {
+        let mut parts = page.split(['/', '#', '?']);
+        let issue = matches!(parts.next()?, "issues" | "work_items");
+        let number: u64 = parts.next().filter(|_| issue)?.parse().ok()?;
+        let place = super::gitlab::place(project);
+        let path = place.split_once('/')?.1;
+        return Some((Some(EventSource::Gitlab), format!("{path}#{number}")));
+    }
     if let Some((repo, number)) = said.split_once('#') {
-        let good = repo.split('/').count() == 2 && number.parse::<u64>().is_ok();
-        return good.then(|| (Some(EventSource::Github), said.to_owned()));
+        // GitLab has groups in groups.
+        let source = match repo.split('/').count() {
+            0 | 1 => return None,
+            2 => EventSource::Github,
+            _ => EventSource::Gitlab,
+        };
+        let good = number.parse::<u64>().is_ok();
+        return good.then(|| (Some(source), said.to_owned()));
     }
     let source = if said.contains("linear.app/") {
         Some(EventSource::Linear)
@@ -600,6 +614,14 @@ async fn look_up(
                     json!({"action":"get_issue","repo":repo,"number":number}),
                 )
             }
+            EventSource::Gitlab => {
+                let (project, iid) = key.split_once('#').unwrap_or_default();
+                let iid: u64 = iid.parse().map_err(|_| "That is no GitLab issue.")?;
+                (
+                    Tool::Gitlab,
+                    json!({"action":"get_issue","project":project,"iid":iid}),
+                )
+            }
             EventSource::Linear => (Tool::Linear, json!({"action":"get_issue","id":key})),
             _ => (Tool::Jira, json!({"action":"get_issue","key":key})),
         };
@@ -615,8 +637,11 @@ async fn look_up(
                 event.url = found["url"].as_str().map(str::to_owned);
                 event.repo = key.split_once('#').map(|it| it.0.to_owned());
                 event.project_key = key.split_once('-').map(|it| it.0.to_owned());
-                if source == EventSource::Github {
+                if source.has_repos() {
                     event.project_key = None;
+                }
+                if source == EventSource::Gitlab {
+                    event.repo = event.url.as_deref().map(super::gitlab::place);
                 }
                 return Ok(event);
             }
@@ -627,4 +652,37 @@ async fn look_up(
         }
     }
     Err(format!("The ticket could not be read. {}", why.trim()))
+}
+
+#[cfg(test)]
+mod ticket_tests {
+    use super::*;
+
+    #[test]
+    fn a_ticket_is_known_by_its_name_or_its_page() {
+        let github = Some(EventSource::Github);
+        let gitlab = Some(EventSource::Gitlab);
+        for (said, meant) in [
+            ("acme/shop#7", Some((github, "acme/shop#7"))),
+            (
+                "https://github.com/acme/shop/issues/7",
+                Some((github, "acme/shop#7")),
+            ),
+            ("shop/web/cart#7", Some((gitlab, "shop/web/cart#7"))),
+            (
+                "https://git.acme.dev/shop/cart/-/issues/7",
+                Some((gitlab, "shop/cart#7")),
+            ),
+            (
+                "https://gitlab.com/shop/cart/-/work_items/7#note_1",
+                Some((gitlab, "shop/cart#7")),
+            ),
+            ("https://gitlab.com/shop/cart/-/merge_requests/7", None),
+            ("noy-42", Some((None, "NOY-42"))),
+            ("shop#7", None),
+        ] {
+            let meant = meant.map(|(source, id)| (source, id.to_owned()));
+            assert_eq!(ticket(said), meant, "{said}");
+        }
+    }
 }

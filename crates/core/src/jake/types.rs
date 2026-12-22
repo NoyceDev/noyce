@@ -12,6 +12,10 @@ word_enum! {
         Linear => "linear",
         /// GitHub issues and pull requests.
         Github => "github",
+        /// GitLab issues and merge requests.
+        Gitlab => "gitlab",
+        /// Bitbucket pull requests.
+        Bitbucket => "bitbucket",
         /// Jira issues.
         Jira => "jira",
         /// Checks on pull requests and branches.
@@ -27,7 +31,16 @@ impl EventSource {
     /// Whether its events are about an issue somebody is assigned to.
     #[must_use]
     pub const fn has_tickets(self) -> bool {
-        matches!(self, Self::Linear | Self::Github | Self::Jira)
+        matches!(
+            self,
+            Self::Linear | Self::Github | Self::Gitlab | Self::Jira
+        )
+    }
+
+    /// Whether repositories are there, with checks of their own.
+    #[must_use]
+    pub const fn has_repos(self) -> bool {
+        matches!(self, Self::Github | Self::Gitlab | Self::Bitbucket)
     }
 }
 

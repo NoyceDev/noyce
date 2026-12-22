@@ -212,6 +212,12 @@ fn watched_hosts(sources: &[EventSource]) -> Vec<&'static str> {
     if on(EventSource::Github) || on(EventSource::Ci) {
         hosts.push("api.github.com");
     }
+    if on(EventSource::Gitlab) || on(EventSource::Ci) {
+        hosts.push("gitlab.com or your GitLab server");
+    }
+    if on(EventSource::Bitbucket) || on(EventSource::Ci) {
+        hosts.push("api.bitbucket.org");
+    }
     if on(EventSource::Linear) {
         hosts.push("api.linear.app");
     }
@@ -653,7 +659,9 @@ mod tests {
         jake.sources.extend([EventSource::Ci, EventSource::Linear]);
         let on = row(&jake);
         assert_eq!(on.state, Use::On);
-        assert_eq!(on.hosts, ["api.github.com", "api.linear.app"]);
+        let checks = ["api.github.com", "gitlab.com or your GitLab server", "api.bitbucket.org"];
+        assert_eq!(on.hosts[..3], checks);
+        assert_eq!(on.hosts[3..], ["api.linear.app"]);
         jake.paused = true;
         assert_eq!(row(&jake).state, Use::Off);
     }
