@@ -111,6 +111,27 @@ test('a brief nobody edited is left for Noyce to write when it goes out', async 
   expect(sent[0]).not.toHaveProperty('handoff_brief');
 });
 
+test('an emptied brief does not bring the original back', async ({ page, openApp }) => {
+  const sent = await chatWith(page, {});
+  await openApp();
+  const modal = await pickCodex(page);
+  await modal.getByText(/^Read or edit the brief/).click();
+  await modal.getByRole('textbox', { name: /^Brief for / }).fill('');
+  await modal.getByRole('button', { name: /^Switch to / }).click();
+  await expect(modal).toBeHidden();
+  expect(sent[0].handoff_brief).toBe('The person chose to send no brief of the chat so far.');
+});
+
+test('a desktop from before the brief still gets the next step', async ({ page, openApp }) => {
+  const sent = await chatWith(page, { brief: undefined, approx_tokens: undefined, shortened_messages: undefined, ai_in_chat: undefined });
+  await openApp();
+  const modal = await pickCodex(page);
+  await modal.getByRole('textbox', { name: /do next/ }).fill('Fix the failing test');
+  await modal.getByRole('button', { name: /^Switch to / }).click();
+  await expect(modal).toBeHidden();
+  expect(sent[0].handoff_summary).toBe('Next: Fix the failing test');
+});
+
 test('a summary is written on request, can be asked for again after a failure, and is editable', async ({ page, openApp }, testInfo) => {
   const sent = await chatWith(page, {});
   const asked: boolean[] = [];

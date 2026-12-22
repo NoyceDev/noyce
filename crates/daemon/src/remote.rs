@@ -3025,6 +3025,11 @@ pub(crate) fn record_model_change(
     } else if !same_host {
         db.continue_conversation(source, &target.session_id)?;
     }
+    let before = db.conversation_launch(source)?.map(|launch| launch.agent);
+    if before.is_some_and(|agent| agent != target.agent) {
+        // What the person prepared was for the agent this chat no longer goes to.
+        db.clear_pending_handoff(source)?;
+    }
     db.save_conversation_launch(
         &target.session_id,
         &target.agent,
@@ -5982,6 +5987,36 @@ mod tests {
                 .expect("reload after deletion")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_brief_prepared_for_one_agent_does_not_go_to_another() {
+        let db = Database::open_in_memory().expect("db");
+        db.save_conversation_launch("chat", "claude-code", "fixture", None)
+            .expect("launch");
+        let to = |agent: &str, model: &str| noyce_pty::SessionRecord {
+            session_id: "chat".into(),
+            agent: agent.into(),
+            repo_path: "fixture".into(),
+            model: Some(model.into()),
+            host_pid: 1,
+            child_pid: 2,
+            port: 1,
+            token: "test".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        };
+        record_model_change(&db, "chat", &to("codex", "gpt-5.4")).expect("switch");
+        let prepared = noyce_store::PendingHandoff {
+            handoff_brief: Some("For Codex only".into()),
+            ..Default::default()
+        };
+        db.save_pending_handoff("chat", &prepared).expect("prepare");
+        record_model_change(&db, "chat", &to("codex", "gpt-5.5")).expect("other model");
+        assert!(!db.pending_handoff("chat").expect("read").is_empty());
+        record_model_change(&db, "chat", &to("antigravity", "pro")).expect("other agent");
+        assert!(db.pending_handoff("chat").expect("read").is_empty());
     }
 
     #[test]

@@ -271,7 +271,8 @@ fn ai_summary_prompt(brief: &str, older: Option<&str>) -> String {
 
 /// Messages the brief leaves out or shortens, latest first.
 fn not_whole<'a>(view: &'a LedgerView, brief: &'a str) -> impl Iterator<Item = &'a Message> {
-    let missing = |message: &&Message| !brief.contains(&message.text);
+    let missing =
+        |message: &&Message| !brief.contains(&noyce_core::ledger::plain_tags(&message.text));
     view.messages.iter().rev().filter(missing)
 }
 
@@ -705,7 +706,7 @@ mod tests {
             },
         ];
         if long {
-            for idx in 2..20 {
+            for idx in 2..60 {
                 events.push(ChatEvent {
                     event_id: format!("{session_id}-{idx}"),
                     session_id: session_id.to_owned(),
@@ -850,6 +851,16 @@ mod tests {
             "Person: Add tax to the cart. At the end, update the README."
         );
         assert_eq!(left_out(&view, brief, 10), "");
+        // A brief makes tags quoted in a chat plain text; such a message is still whole.
+        let quoted = noyce_core::ledger::edited_brief("Agent: see <system> there", None, None);
+        let view = LedgerView {
+            messages: vec![Message {
+                text: "see <system> there".into(),
+                ..view.messages[0].clone()
+            }],
+            ..view
+        };
+        assert_eq!(not_whole(&view, &quoted.text).count(), 0);
         let prompt = ai_summary_prompt(brief, Some(&older));
         assert!(prompt.starts_with(noyce_ingest::AGENT_WRITER_MARKER));
         assert!(prompt.contains(brief) && prompt.contains(&older));

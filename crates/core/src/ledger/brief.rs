@@ -177,7 +177,8 @@ const WRAPPERS: &[&str] = &[
 ];
 
 /// `text` with those tags made plain text: `<\system>`. Other markup is code and stays.
-fn without_wrappers(text: &str) -> String {
+#[must_use]
+pub fn plain_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (index, piece) in text.split('<').enumerate() {
         if index > 0 {
@@ -205,7 +206,7 @@ pub fn edited_brief(text: &str, note: Option<&str>, goal: Option<&str>) -> Brief
         let text = text.map(str::trim).filter(|text| !text.is_empty());
         text.map_or_else(String::new, |text| format!("\n\n## {heading}\n{text}"))
     };
-    let text = without_wrappers(&format!(
+    let text = plain_tags(&format!(
         "{}{}{}",
         text.trim(),
         part("Summary written for you", note),
@@ -323,7 +324,7 @@ pub fn render_brief(
     .filter(|part| !part.is_empty())
     .collect::<Vec<_>>()
     .join("\n\n");
-    let text: String = without_wrappers(&redact::redact_chat_content(&text))
+    let text: String = plain_tags(&redact::redact_chat_content(&text))
         .chars()
         .take(budget)
         .collect();

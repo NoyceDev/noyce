@@ -16,6 +16,8 @@ export type HandoffDialogProps = {
 /** How long the daemon waits for a summary: written from the brief, or in a copy of the chat. */
 const WAIT = { fresh: 45, chat: 90 } as const;
 type Way = keyof typeof WAIT;
+/** Sent for a brief the person emptied: an empty one would mean "not edited". */
+const EMPTIED = 'The person chose to send no brief of the chat so far.';
 
 /**
  * Asked when a chat is too long to carry over whole: shows the brief the next agent gets, and
@@ -95,12 +97,13 @@ export function HandoffSummaryDialog({ source, chatId, targetAgent, targetAgentN
           .then((now) => source.desktop?.post('routing/policy', { policy: now.policy || 'ask_first', handoff_summary: 'noyce' }))
           .catch(() => undefined);
       }
-      onSwitched(await source.switchModel(chatId, targetAgent, targetModel, {
+      // Desktops before 2.5 take a summary only, so the next step goes in it.
+      onSwitched(await source.switchModel(chatId, targetAgent, targetModel, prep.brief ? {
         handoff_goal: goal.trim(),
         handoff_summary: summary.trim(),
         // Only an edit replaces the brief Noyce writes when the next message goes out.
-        ...(prep.brief && brief !== prep.brief ? { handoff_brief: brief } : {}),
-      }));
+        ...(brief !== prep.brief ? { handoff_brief: brief.trim() || EMPTIED } : {}),
+      } : { handoff_summary: [summary.trim(), goal.trim() && `Next: ${goal.trim()}`].filter(Boolean).join('\n\n') }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not switch agents.');
       setSwitching(false);
