@@ -66,13 +66,6 @@ fn mark(db: &Database, id: &str, view: &LedgerView, request: &Value) -> Result<(
             .ok_or(GONE)
     };
     let entry = request["id"].as_str().unwrap_or_default();
-    let request_text = || {
-        view.requests
-            .iter()
-            .find(|r| r.id == entry)
-            .map(|r| r.text.as_str())
-            .ok_or(GONE)
-    };
     // The selected words, else the whole message.
     let words = request["text"].as_str().map(str::trim).unwrap_or_default();
     let (kind, key, text, status) = match request["action"].as_str().unwrap_or_default() {
@@ -94,31 +87,18 @@ fn mark(db: &Database, id: &str, view: &LedgerView, request: &Value) -> Result<(
             let message = message()?;
             (MarkKind::TopicStart, message.event_id.as_str(), "", None)
         }
-        "close_request" => {
-            let text = request_text()?;
+        action @ ("close_request" | "reopen_request" | "drop_request") => {
+            let state = match action {
+                "close_request" => RequestState::Done,
+                "reopen_request" => RequestState::Open,
+                _ => RequestState::Withdrawn,
+            };
+            let request = view.requests.iter().find(|r| r.id == entry).ok_or(GONE)?;
             (
                 MarkKind::RequestStatus,
                 entry,
-                text,
-                Some(RequestState::Done.as_str()),
-            )
-        }
-        "reopen_request" => {
-            let text = request_text()?;
-            (
-                MarkKind::RequestStatus,
-                entry,
-                text,
-                Some(RequestState::Open.as_str()),
-            )
-        }
-        "drop_request" => {
-            let text = request_text()?;
-            (
-                MarkKind::RequestStatus,
-                entry,
-                text,
-                Some(RequestState::Withdrawn.as_str()),
+                request.text.as_str(),
+                Some(state.as_str()),
             )
         }
         "drop_decision" => {

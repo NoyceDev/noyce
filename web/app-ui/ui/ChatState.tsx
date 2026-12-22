@@ -34,11 +34,12 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
     return !was;
   });
 
-  // Only the newest read counts: an older one can answer after it.
+  // Only the newest read counts: an older one can answer after it. The id keeps a read after a
+  // change from sharing the answer of one sent before it.
   const reads = useRef(0);
   const load = useCallback(() => {
     const read = ++reads.current;
-    source.command({ type: 'chat_state', session_id: chat.id }, 'chat_state', 30000)
+    source.command({ type: 'chat_state', session_id: chat.id, request_id: `state-${read}` }, 'chat_state', 30000)
       .then((reply) => { if (read === reads.current) { setError(''); setState(reply.state as ChatState); } })
       .catch((cause: unknown) => read === reads.current && setError(`Could not read this chat's state: ${reason(cause, 'the desktop did not answer')}.`));
   }, [source, chat.id]);
