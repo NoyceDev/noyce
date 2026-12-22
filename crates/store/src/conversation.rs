@@ -677,6 +677,18 @@ impl Database {
     /// # Errors
     /// Returns an error if conversation metadata cannot be read.
     pub fn conversation_title(&self, id: &str) -> Result<Option<String>, Error> {
+        self.member_title(id, false)
+    }
+
+    /// The label the first agent of a conversation gave it, ignoring agents it was switched to.
+    ///
+    /// # Errors
+    /// Returns an error if conversation metadata cannot be read.
+    pub fn first_agent_title(&self, id: &str) -> Result<Option<String>, Error> {
+        self.member_title(id, true)
+    }
+
+    fn member_title(&self, id: &str, first_only: bool) -> Result<Option<String>, Error> {
         let root = self.conversation_id(id)?;
         let mut statement = self.conn.prepare(r#"
             WITH members AS (
@@ -686,9 +698,12 @@ impl Database {
             )
             SELECT s.title FROM session s JOIN members m ON s.id=m.native_id OR s.id=m.host_id
             WHERE s.title IS NOT NULL AND trim(s.title)<>''
+              AND (NOT ?2 OR m.position=(SELECT MIN(position) FROM members))
             ORDER BY m.position,s.started_at,s.id
         "#)?;
-        for title in statement.query_map([root], |row| row.get::<_, String>(0))? {
+        for title in
+            statement.query_map(params![root, first_only], |row| row.get::<_, String>(0))?
+        {
             if let Some(title) = noyce_core::chat_title::clean_title(Some(&title?))
                 && !matches!(
                     title.to_ascii_lowercase().as_str(),

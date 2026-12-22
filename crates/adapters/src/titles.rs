@@ -71,6 +71,30 @@ pub fn native_session_titles(agent: AgentId, bytes: &[u8]) -> BTreeMap<String, S
         .collect()
 }
 
+/// Names Claude Code gave its chats by itself (`ai-title` lines, repeated through a transcript).
+/// Kept apart from [`native_session_titles`]: one may only name a chat that has no name, so a
+/// later repeat never replaces a name the person chose.
+#[must_use]
+pub fn generated_session_titles(agent: AgentId, bytes: &[u8]) -> BTreeMap<String, String> {
+    if agent != AgentId::ClaudeCode {
+        return BTreeMap::new();
+    }
+    bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| line.windows(9).any(|part| part == b"\"aiTitle\""))
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("ai-title"))
+        .filter_map(|entry| {
+            let id = entry
+                .get("sessionId")?
+                .as_str()
+                .filter(|id| !id.is_empty())?;
+            let title = entry.get("aiTitle")?.as_str()?;
+            Some((noyce_core::Session::compose_id(agent, id), title.to_owned()))
+        })
+        .collect()
+}
+
 pub(crate) fn apply_native_titles(batch: &mut crate::ParsedBatch, agent: AgentId, bytes: &[u8]) {
     let labels = native_session_titles(agent, bytes);
     for session in &mut batch.sessions {
@@ -99,6 +123,15 @@ mod tests {
     fn codex_index_renames_and_malformed_lines_are_handled() {
         let labels = native_session_titles(AgentId::Codex, b"{\"id\":\"saved\",\"thread_name\":\"Old\"}\ninvalid\n{\"id\":\"saved\",\"thread_name\":\"Renamed chat\"}\n");
         assert_eq!(labels["codex:saved"], "Renamed chat");
+    }
+    #[test]
+    fn claude_generated_names_are_read_apart_from_chosen_ones() {
+        let log = b"{\"type\":\"user\",\"sessionId\":\"s\",\"message\":{\"content\":\"the \\\"aiTitle\\\" field\"}}\nbroken \"aiTitle\"\n{\"type\":\"ai-title\",\"aiTitle\":\"Fix the login\",\"sessionId\":\"s\"}\r\n";
+        let labels = generated_session_titles(AgentId::ClaudeCode, log);
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels["claude-code:s"], "Fix the login");
+        assert!(native_session_titles(AgentId::ClaudeCode, log).is_empty());
+        assert!(generated_session_titles(AgentId::Codex, log).is_empty());
     }
     #[test]
     fn claude_custom_name_beats_generated_summary_and_secrets_are_redacted() {
