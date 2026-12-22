@@ -511,6 +511,22 @@ impl SourceAdapter for AntigravityAdapter {
     }
 }
 
+/// Tool arguments as plain values. Some versions write each one as JSON inside a string
+/// (`"CommandLine": "\"npm test\""`).
+fn decoded_args(args: Option<&Value>) -> Value {
+    let plain = |value: &Value| {
+        let encoded = value.as_str().filter(|text| text.starts_with('"'));
+        let inner = encoded.and_then(|text| serde_json::from_str::<String>(text).ok());
+        inner.map_or_else(|| value.clone(), Value::String)
+    };
+    match args {
+        Some(Value::Object(args)) => {
+            Value::Object(args.iter().map(|(k, v)| (k.clone(), plain(v))).collect())
+        }
+        _ => Value::Null,
+    }
+}
+
 /// Records a log step for the chat ledger. A planner step calls its tools in order and each result
 /// is the next step of the log, so the call at `index` of step `n` ends in step `n + 1 + index`.
 fn record_steps(
@@ -527,7 +543,7 @@ fn record_steps(
             let calls = obj.get("tool_calls").and_then(Value::as_array);
             for (index, call) in (1_i64..).zip(calls.into_iter().flatten()) {
                 let name = call.get("name").and_then(Value::as_str).unwrap_or("tool");
-                let args = call.get("args").unwrap_or(&Value::Null);
+                let args = &decoded_args(call.get("args"));
                 let site = CallSite {
                     call_id: &format!("{conversation}:{}", site.turn_index.saturating_add(index)),
                     cwd: args.get("Cwd").and_then(Value::as_str).or(site.cwd),
