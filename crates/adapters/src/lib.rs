@@ -8,6 +8,7 @@ pub mod claude;
 pub mod codex;
 pub mod generic_cli;
 pub mod opencode;
+pub mod test_outcome;
 pub mod titles;
 
 use noyce_core::{ActivityEvent, AgentId, Project, QuotaSnapshot, Session, UsageRecord};

@@ -1,0 +1,7 @@
+> Task :test FAILED
+
+AppTest > addsTax() FAILED
+    org.opentest4j.AssertionFailedError at AppTest.java:12
+
+4 tests completed, 1 failed
+BUILD FAILED in 2s

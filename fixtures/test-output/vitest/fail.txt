@@ -1,0 +1,9 @@
+ ❯ src/app.test.ts (3 tests | 1 failed) 8ms
+   × total > adds tax 5ms
+
+ FAIL  src/app.test.ts > total > adds tax
+AssertionError: expected 1 to be 2
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+   Start at  10:00:00
