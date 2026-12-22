@@ -33,10 +33,11 @@ struct Pool {
     kept: StdMutex<Option<Kept>>,
 }
 
-/// Results of [`kept`] reads, with the connection that read them and its `data_version` then.
+/// Results of [`kept`] reads, valid while the watching connection's `data_version` and the
+/// local hour stay what they were when the results were read.
 struct Kept {
-    db: Database,
-    version: i64,
+    watch: Database,
+    version: (i64, String),
     values: HashMap<String, Arc<dyn Any + Send + Sync>>,
 }
 
@@ -139,9 +140,10 @@ where
     let Some(pool) = pool_for(shared) else {
         return self::read(shared, read).await;
     };
+    let shared = Arc::clone(shared);
     let slot = READ_SLOTS.acquire().await.ok()?;
     tokio::task::spawn_blocking(move || {
-        let result = kept_blocking(&pool, &key, read);
+        let result = kept_blocking(&pool, &shared, &key, read);
         drop(slot);
         result
     })
@@ -151,37 +153,60 @@ where
 
 fn kept_blocking<T: Clone + Send + Sync + 'static>(
     pool: &Pool,
+    shared: &Arc<Mutex<Database>>,
     key: &str,
     read: impl FnOnce(&Database) -> Result<T, noyce_store::Error>,
 ) -> Result<T, noyce_store::Error> {
-    let mut held = pool.kept.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut kept = match held.take() {
-        Some(kept) => kept,
-        None => Kept {
-            db: Database::open_read_only(&pool.path)?,
-            version: 0,
-            values: HashMap::new(),
-        },
+    let Some(version) = kept_version(pool) else {
+        return read_blocking(shared, read);
     };
-    let key = format!("{key}@{}", chrono::Local::now().format("%Y-%m-%d %H"));
-    let result = kept.db.data_version().and_then(|version| {
-        if version != kept.version {
-            kept.values.clear();
-            kept.version = version;
-        }
-        if let Some(value) = kept
-            .values
-            .get(&key)
-            .and_then(|value| value.downcast_ref::<T>())
-        {
-            return Ok(value.clone());
-        }
-        let value = read(&kept.db)?;
-        kept.values.insert(key, Arc::new(value.clone()));
-        Ok(value)
+    if let Some(value) = kept_values(pool, &version, |values| {
+        values.get(key).and_then(|v| v.downcast_ref::<T>()).cloned()
+    })
+    .flatten()
+    {
+        return Ok(value);
+    }
+    // Read without holding the lock, so other totals and windows are not queued behind it.
+    let value = read_blocking(shared, read)?;
+    kept_values(pool, &version, |values| {
+        values.insert(key.to_owned(), Arc::new(value.clone()))
     });
-    *held = Some(kept);
-    result
+    Ok(value)
+}
+
+/// The database version and local hour now, as the watching connection sees them.
+fn kept_version(pool: &Pool) -> Option<(i64, String)> {
+    let mut held = pool.kept.lock().unwrap_or_else(PoisonError::into_inner);
+    if held.is_none() {
+        *held = Some(Kept {
+            watch: Database::open_read_only(&pool.path).ok()?,
+            version: (0, String::new()),
+            values: HashMap::new(),
+        });
+    }
+    let hour = chrono::Local::now().format("%Y-%m-%d %H").to_string();
+    Some((held.as_ref()?.watch.data_version().ok()?, hour))
+}
+
+/// Runs `with` on the kept values when they are still valid at `version`; a newer version
+/// clears them first, and an older one (the database changed since) leaves them alone.
+fn kept_values<R>(
+    pool: &Pool,
+    version: &(i64, String),
+    with: impl FnOnce(&mut HashMap<String, Arc<dyn Any + Send + Sync>>) -> R,
+) -> Option<R> {
+    let mut held = pool.kept.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = held.as_mut()?;
+    if kept.version != *version {
+        let current = kept.watch.data_version().ok()?;
+        if current != version.0 {
+            return None;
+        }
+        kept.values.clear();
+        kept.version = version.clone();
+    }
+    Some(with(&mut kept.values))
 }
 
 #[cfg(test)]
