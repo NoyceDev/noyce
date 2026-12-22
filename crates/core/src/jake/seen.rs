@@ -90,6 +90,12 @@ impl Seen {
         news
     }
 
+    /// The state something had last time.
+    #[must_use]
+    pub fn state(&self, key: &str) -> Option<&str> {
+        self.states.get(key).map(String::as_str)
+    }
+
     /// Events for everything whose state changed since last time.
     pub fn states(&mut self, now: Vec<StateNow>) -> Vec<JakeEvent> {
         let mut before = std::mem::take(&mut self.states);

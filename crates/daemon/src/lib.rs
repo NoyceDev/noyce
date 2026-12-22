@@ -74,7 +74,8 @@ mod host_watch;
 pub(crate) mod integration_tools;
 mod interrupt;
 
-pub mod jira;
+pub mod jake;
+mod jira;
 mod linear_bot;
 mod live_ingest;
 mod loopback_http;
@@ -1979,7 +1980,8 @@ impl DaemonOrchestrator {
                 workers,
                 messages,
                 bot_inbound::serve(db.clone()),
-                running::serve(db.clone())
+                running::serve(db.clone()),
+                jake::serve(db.clone())
             );
         })
     }

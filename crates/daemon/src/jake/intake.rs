@@ -1,0 +1,130 @@
+//! Turns events into brief items and tasks, as the rules say.
+
+use noyce_core::jake::{
+    JakeAction, JakeEvent, JakeSettings, ProjectRepo, TaskStatus, Template, branch_for, decide,
+    map_project,
+};
+use noyce_store::{Database, Error, JakeTask};
+
+type Time = chrono::DateTime<chrono::Utc>;
+
+/// Stores new events and does what the rules say about each. True when anything was new.
+pub(super) fn apply(
+    db: &Database,
+    settings: &JakeSettings,
+    news: Vec<JakeEvent>,
+    now: Time,
+) -> Result<bool, Error> {
+    if news.is_empty() {
+        return Ok(false);
+    }
+    let repos: Vec<ProjectRepo> = db
+        .list_projects()?
+        .into_iter()
+        .map(|project| ProjectRepo {
+            slug: project
+                .canonical_key
+                .strip_prefix("github.com/")
+                .map(str::to_owned),
+            project_id: project.id,
+        })
+        .collect();
+    let mut changed = false;
+    for mut event in news {
+        let Some(id) = db.jake_insert_event(&event)? else {
+            continue;
+        };
+        event.id = id;
+        changed = true;
+        let state = db.jake_state(today(now), 0)?;
+        let project = map_project(&event, settings, &repos);
+        let mut task_id = None;
+        for action in decide(&event, project.as_deref(), settings, &state) {
+            match action {
+                JakeAction::ProposeTask {
+                    project_id,
+                    template,
+                } => task_id = Some(offer(db, &event, project_id, template, now)?.id),
+                JakeAction::StartTask {
+                    project_id,
+                    template,
+                } => {
+                    let mut task = offer(db, &event, project_id, template, now)?;
+                    task.status = TaskStatus::Queued;
+                    task.auto_started_at = Some(now);
+                    db.jake_save_task(&task)?;
+                }
+                JakeAction::UpdateTask { task_id } => {
+                    if let Some(mut task) = db.jake_task(&task_id)? {
+                        refresh(&mut task, &event, now);
+                        db.jake_save_task(&task)?;
+                    }
+                }
+                JakeAction::CancelTask { task_id } => {
+                    if let Some(mut task) = db.jake_task(&task_id)? {
+                        task.status = TaskStatus::Cancelled;
+                        task.wait = None;
+                        task.updated_at = now;
+                        db.jake_save_task(&task)?;
+                    }
+                }
+                JakeAction::BriefItem { kind } => {
+                    db.jake_add_brief_item(id, kind, task_id.as_deref(), now)?;
+                }
+                JakeAction::Ignore => {}
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// The ticket's task, offered: a new one, or the one it had before.
+fn offer(
+    db: &Database,
+    event: &JakeEvent,
+    project_id: String,
+    template: Template,
+    now: Time,
+) -> Result<JakeTask, Error> {
+    let before = db.jake_task_for_source(event.source, &event.external_id)?;
+    let mut task = JakeTask {
+        id: before.as_ref().map_or_else(
+            || format!("{}:{}", event.source.as_str(), event.external_id),
+            |it| it.id.clone(),
+        ),
+        source: event.source,
+        external_id: event.external_id.clone(),
+        project_id,
+        repo: event.repo.clone(),
+        ticket_key: event.external_id.clone(),
+        title: String::new(),
+        body: String::new(),
+        url: None,
+        template,
+        status: TaskStatus::Proposed,
+        wait: None,
+        branch: Some(branch_for(&event.external_id)),
+        auto_started_at: None,
+        created_at: before.map_or(now, |it| it.created_at),
+        updated_at: now,
+    };
+    refresh(&mut task, event, now);
+    db.jake_save_task(&task)?;
+    Ok(task)
+}
+
+fn refresh(task: &mut JakeTask, event: &JakeEvent, now: Time) {
+    task.title.clone_from(&event.title);
+    task.body.clone_from(&event.payload_redacted);
+    task.url.clone_from(&event.url);
+    task.updated_at = now;
+}
+
+/// When the person's day began.
+fn today(now: Time) -> Time {
+    now.with_timezone(&chrono::Local)
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|midnight| midnight.and_local_timezone(chrono::Local).earliest())
+        .map_or(now, |midnight| midnight.to_utc())
+}

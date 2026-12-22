@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 // All new SQLite work runs off the async executor.
-async fn store<T: Send + 'static>(
+pub(crate) async fn store<T: Send + 'static>(
     db: &Arc<Mutex<Database>>,
     action: impl FnOnce(&Database) -> Result<T, noyce_store::Error> + Send + 'static,
 ) -> Result<T, String> {
