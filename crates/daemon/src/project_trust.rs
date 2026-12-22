@@ -116,7 +116,11 @@ fn save(db: &Database, folder: &str, level: Level) -> Result<Vec<Entry>, noyce_s
 /// drive and share paths in lower case (Windows ignores case there; Linux does not).
 pub(crate) fn normalize(path: &str) -> String {
     let mut p = path.trim().replace('\\', "/");
-    if let Some(rest) = p.strip_prefix("//?/UNC/") {
+    // `UNC/` alone is how earlier versions saved a verbatim share path (`\\?\` cut off).
+    if let Some(rest) = p
+        .strip_prefix("//?/UNC/")
+        .or_else(|| p.strip_prefix("UNC/"))
+    {
         p = format!("//{rest}");
     } else if let Some(rest) = p.strip_prefix("//?/") {
         p = rest.to_owned();
@@ -671,12 +675,9 @@ fn report(db: &Database, path: &str) -> Value {
             }
             noyce_platform::resolve_git_repo_and_remote(Path::new(path))
                 .0
-                .map(|root| {
-                    let root = root.to_string_lossy().into_owned();
-                    root.strip_prefix(r"\\?\")
-                        .map(str::to_owned)
-                        .unwrap_or(root)
-                })
+                // `\\?\UNC\wsl.localhost\...` must come back as `\\wsl.localhost\...`, or the
+                // level is saved under a name no launch folder matches.
+                .map(|root| noyce_platform::workspaces::display_path(&root))
                 .unwrap_or_else(|| path.to_owned())
         },
         |entry| entry.folder.clone(),
@@ -955,6 +956,25 @@ mod tests {
         assert_eq!(normalize("C:/"), "c:/");
         assert_eq!(normalize("/"), "/");
         assert_eq!(normalize("ssh://dev@box/srv/app/"), "ssh://dev@box/srv/app");
+        // Earlier versions saved a WSL repository as `UNC\wsl.localhost\...` (a verbatim path
+        // with only `\\?\` cut off); it still names the same folder.
+        assert_eq!(
+            normalize(r"UNC\wsl.localhost\Ubuntu-22.04\home\me\Repo"),
+            normalize(r"\\wsl.localhost\Ubuntu-22.04\home\me\Repo")
+        );
+    }
+
+    #[test]
+    fn a_wsl_chat_finds_a_level_saved_under_the_old_unc_spelling() {
+        let entries = [entry(
+            r"UNC\wsl.localhost\Ubuntu-22.04\home\me\Repo",
+            Level::SkipAll,
+        )];
+        let found = find_in(
+            &entries,
+            Path::new(r"\\wsl.localhost\Ubuntu-22.04\home\me\Repo\src"),
+        );
+        assert_eq!(found.map(|entry| entry.level), Some(Level::SkipAll));
     }
 
     #[test]
