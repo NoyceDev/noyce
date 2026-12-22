@@ -385,7 +385,6 @@ mod tests {
 
     #[test]
     fn antigravity_reads_usage_there_and_an_old_one_is_never_asked() {
-        use std::os::unix::fs::PermissionsExt as _;
         let home = tempfile::tempdir().expect("home");
         let logs = home.path().join(".gemini/antigravity-cli/log");
         std::fs::create_dir_all(&logs).expect("logs");
@@ -396,12 +395,18 @@ mod tests {
         .expect("log");
         let agy = home.path().join("agy");
         let install = |version: &str| {
-            std::fs::write(
-                &agy,
-                format!("#!/bin/sh\ncase $1 in --version) echo {version};; *) echo asked >> \"$HOME/asked\"; printf 'Gemini Models\\tWeekly Limit Remaining\\t63%%\\t2099-12-27T01:35:00Z\\n';; esac\n"),
-            )
-            .expect("agy");
-            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            // From a child process: a script this process wrote can be "Text file busy" when
+            // another test thread starts a program at the same time.
+            let script = format!(
+                "#!/bin/sh\ncase $1 in --version) echo {version};; *) echo asked >> \"$HOME/asked\"; printf 'Gemini Models\\tWeekly Limit Remaining\\t63%%\\t2099-12-27T01:35:00Z\\n';; esac\n"
+            );
+            let status = std::process::Command::new("sh")
+                .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+                .arg(&agy)
+                .arg(script)
+                .status()
+                .expect("sh");
+            assert!(status.success());
         };
         install("1.5.6");
         let out = on_machine(home.path(), &["antigravity"]);
