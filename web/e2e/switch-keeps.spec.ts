@@ -30,6 +30,8 @@ test('sources and subagents stay after the chat goes on with another agent', asy
     event.run('a2', 'codex:a', 2, 'assistant', 'Looked at it.', ago(498));
     for (let i = 0; i < 200; i++) event.run(`b${i}`, 'antigravity:b', i + 1, i % 2 ? 'assistant' : 'user', `Turn ${i}`, ago(280 - i));
     db.close();
+    // The daemon may already have filed the test's folder, which is in the temp folder, as one.
+    await page.addInitScript(() => localStorage.setItem('noyce-show-temp-folders', 'true'));
     await page.goto(`${daemon.consoleUrl}#home`);
     const rows = page.locator('.chat-row').filter({ hasText: 'Cart' });
     await expect(rows).toHaveCount(1);
