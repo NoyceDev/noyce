@@ -692,10 +692,6 @@ pub(crate) async fn run(
             .unwrap_or_default();
         (profile, name, agent, policy)
     };
-    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
-    if tool.writes().contains(&action) && policy == Policy::Off {
-        return Err(off_message(tool));
-    }
     let ctx = Ctx {
         db,
         host,
@@ -708,6 +704,50 @@ pub(crate) async fn run(
         hold_secs,
         secrets: std::sync::Mutex::new(Vec::new()),
     };
+    call(ctx, args).await
+}
+
+/// Runs one call for Jake, with the accounts of `profile`. The person already approved it, so
+/// nobody is asked again; a provider whose agent writes are off stays off.
+pub(crate) async fn run_approved(
+    db: &Arc<Mutex<Database>>,
+    profile: &str,
+    tool: Tool,
+    args: &Value,
+    apis: &Apis,
+) -> Result<Value, String> {
+    let (profile_name, policy) = {
+        let guard = db.lock().await;
+        let policy = policies(&guard, profile).get(tool.id()).copied();
+        (
+            crate::profiles::profile_display_name(&guard, profile),
+            match policy.unwrap_or_default() {
+                Policy::Off => Policy::Off,
+                Policy::Ask | Policy::Allow => Policy::Allow,
+            },
+        )
+    };
+    let ctx = Ctx {
+        db,
+        host: "jake",
+        tool,
+        profile: profile.to_owned(),
+        profile_name,
+        agent: "Jake".to_owned(),
+        policy,
+        apis,
+        hold_secs: 0,
+        secrets: std::sync::Mutex::new(Vec::new()),
+    };
+    call(ctx, args).await
+}
+
+async fn call(ctx: Ctx<'_>, args: &Value) -> Result<Value, String> {
+    let tool = ctx.tool;
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    if tool.writes().contains(&action) && ctx.policy == Policy::Off {
+        return Err(off_message(tool));
+    }
     let out = match tool {
         Tool::Github => github(&ctx, args).await,
         Tool::Gitlab => gitlab(&ctx, args).await,

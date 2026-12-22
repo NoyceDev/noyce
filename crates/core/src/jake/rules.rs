@@ -50,6 +50,8 @@ word_enum! {
         CiRed => "ci_red",
         /// A chat waits for an approval.
         ApprovalWaiting => "approval_waiting",
+        /// Finished work the person can read and approve.
+        DraftReady => "draft_ready",
         /// An agent can be used again.
         QuotaReset => "quota_reset",
         /// An unattended run failed.

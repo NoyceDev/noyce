@@ -108,8 +108,7 @@ pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError
         }
     }
     Ok(Polled {
-        tickets: None,
         states,
-        partial: false,
+        ..Polled::default()
     })
 }

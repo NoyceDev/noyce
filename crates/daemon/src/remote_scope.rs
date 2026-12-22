@@ -216,7 +216,11 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
                     .into_iter()
                     .find(|approval| approval.id == id)
             {
-                named.push(pending.session_id);
+                if pending.tool != crate::jake::CARD {
+                    named.push(pending.session_id);
+                } else if !db.jake_settings().is_ok_and(|jake| jake.on_phone) {
+                    return Some(refusal(kind, crate::jake::NOT_ON_PHONE));
+                }
             }
         }
         "cancel_schedule" if named.is_empty() => {
@@ -792,13 +796,26 @@ pub(crate) fn filter_remote_reply(db: &Database, reply: &mut Value) {
         Some("notices") => ("notices", "conversation_id"),
         _ => return,
     };
+    let jake = db.jake_settings().is_ok_and(|jake| jake.on_phone);
     if let Some(items) = reply.get_mut(list).and_then(Value::as_array_mut) {
-        items.retain(|item| match item.get(field).and_then(Value::as_str) {
-            Some(id) if !id.is_empty() => chat_visible_to_remote(db, id),
-            // A notice about no chat in particular (a provider limit) says nothing about one.
-            _ => field == "conversation_id",
+        items.retain(|item| {
+            if from_jake(item) {
+                jake
+            } else {
+                match item.get(field).and_then(Value::as_str) {
+                    Some(id) if !id.is_empty() => chat_visible_to_remote(db, id),
+                    // A notice about no chat in particular (a provider limit) says nothing about one.
+                    _ => field == "conversation_id",
+                }
+            }
         });
     }
+}
+
+/// A card or a notice of Jake's. Those follow his own switch, whichever chat did the work.
+fn from_jake(item: &Value) -> bool {
+    let word = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
+    word("tool") == crate::jake::CARD || word("id").starts_with("jake-")
 }
 
 /// Whether a reply of this kind may list several chats and goes through [`filter_remote_reply`].

@@ -18,14 +18,16 @@ use tokio::sync::Mutex;
 
 /// A service that answers every request with the same thing and counts them.
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     answer: StdMutex<Value>,
-    refuse: StdMutex<Option<(u16, Option<u64>)>>,
-    asked: StdMutex<Vec<(HeaderMap, Value)>>,
+    pub(super) refuse: StdMutex<Option<(u16, Option<u64>)>>,
+    pub(super) asked: StdMutex<Vec<(HeaderMap, Value)>>,
+    /// How long each answer takes, in milliseconds.
+    pub(super) delay: std::sync::atomic::AtomicU64,
 }
 
 impl Fake {
-    fn answers(&self, answer: Value) {
+    pub(super) fn answers(&self, answer: Value) {
         *self.answer.lock().unwrap() = answer;
     }
     fn count(&self) -> usize {
@@ -39,6 +41,8 @@ async fn reply(
     Json(body): Json<Value>,
 ) -> axum::response::Response {
     fake.asked.lock().unwrap().push((headers, body));
+    let delay = fake.delay.load(std::sync::atomic::Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(delay)).await;
     if let Some((status, retry)) = *fake.refuse.lock().unwrap() {
         let mut headers = HeaderMap::new();
         if let Some(retry) = retry {
@@ -49,7 +53,7 @@ async fn reply(
     Json(fake.answer.lock().unwrap().clone()).into_response()
 }
 
-async fn serve() -> (Arc<Fake>, String) {
+pub(super) async fn serve() -> (Arc<Fake>, String) {
     let fake = Arc::new(Fake::default());
     let app = Router::new()
         .route("/graphql", post(reply))

@@ -710,6 +710,11 @@ pub(crate) async fn discard(root: &Path, record: &WorktreeRecord) -> Result<(), 
     remove_worktree(root, record, true).await
 }
 
+/// Removes the worktree and keeps its branch, unless that is merged or pushed.
+pub(crate) async fn put_away(root: &Path, record: &WorktreeRecord) -> Result<(), WorktreeError> {
+    remove_worktree(root, record, false).await
+}
+
 /// Outcome of cleaning up a worker's git worktree and branch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct WorkerCleanupOutcome {

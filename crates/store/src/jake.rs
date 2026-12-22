@@ -24,7 +24,7 @@ pub struct JakeCursor {
 }
 
 /// A task made from one ticket.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct JakeTask {
     /// Task id.
     pub id: String,
@@ -63,7 +63,7 @@ pub struct JakeTask {
 }
 
 /// One step of a task.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct JakeStepRow {
     /// Step id.
     pub id: String,
@@ -90,7 +90,7 @@ pub struct JakeStepRow {
 }
 
 /// Something others will see, held until it is approved.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OutboxRow {
     /// Item id.
     pub id: String,
@@ -106,8 +106,8 @@ pub struct OutboxRow {
     pub body: String,
     /// Where it stands.
     pub state: OutboxState,
-    /// The approval card for it.
-    pub approval_id: Option<String>,
+    /// The commit that was written up: what is sent has to be the same.
+    pub commit: Option<String>,
     /// What the service calls the result, once sent.
     pub external_ref: Option<String>,
     /// Why it could not be sent.
@@ -120,8 +120,21 @@ pub struct OutboxRow {
     pub published_at: Option<DateTime<Utc>>,
 }
 
+/// Tokens the agents Jake started used, their subagents included.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct JakeUsage {
+    /// Input tokens, cached ones included.
+    pub input_tokens: u64,
+    /// Output tokens.
+    pub output_tokens: u64,
+    /// Estimated cost. `None` when any of it has no known price.
+    pub cost_usd: Option<f64>,
+    /// Input and output tokens of each agent.
+    pub by_agent: std::collections::BTreeMap<String, (u64, u64)>,
+}
+
 /// Something in the brief.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BriefItemRow {
     /// Item id.
     pub id: i64,
@@ -208,9 +221,7 @@ pub(crate) fn migrate_v25(conn: &mut Connection) -> Result<(), Error> {
         CREATE TABLE IF NOT EXISTS jake_session (
             run_id TEXT PRIMARY KEY,
             task_id TEXT,
-            step_id TEXT,
             kind TEXT NOT NULL,
-            native_session_id TEXT,
             agent TEXT NOT NULL,
             machine_id TEXT,
             started_at TEXT NOT NULL
@@ -223,7 +234,7 @@ pub(crate) fn migrate_v25(conn: &mut Connection) -> Result<(), Error> {
             target TEXT NOT NULL,
             body_redacted TEXT NOT NULL,
             state TEXT NOT NULL,
-            approval_id TEXT,
+            commit_sha TEXT,
             external_ref TEXT,
             error TEXT,
             created_at TEXT NOT NULL,
@@ -573,13 +584,92 @@ impl Database {
         Ok(())
     }
 
-    /// Forgets a task's steps, so that it starts over.
+    /// Counts a session as Jake's. `kind` says what for: `step`, `chat` or `summary`.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_add_session(
+        &self,
+        session_id: &str,
+        task_id: Option<&str>,
+        kind: &str,
+        agent: &str,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO jake_session(run_id, task_id, kind, agent, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![session_id, task_id, kind, agent, Utc::now()],
+        )?;
+        Ok(())
+    }
+
+    /// What Jake's sessions used since `from`: those of one task, or all of them.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_usage(
+        &self,
+        task_id: Option<&str>,
+        from: DateTime<Utc>,
+    ) -> Result<JakeUsage, Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "WITH RECURSIVE his(id, agent) AS (
+                SELECT m.native_id, j.agent FROM jake_session j
+                    -- Reopened, a chat has another host.
+                    JOIN conversation_member m
+                        ON j.run_id IN (m.conversation_id, m.host_id)
+                    WHERE m.native_id IS NOT NULL AND (?1 IS NULL OR j.task_id = ?1)
+                UNION SELECT s.id, his.agent FROM session s
+                    JOIN his ON s.parent_session_id = his.id)
+             SELECT his.agent,
+                SUM(u.input_tokens + u.cache_read_tokens + u.cache_write_5m_tokens
+                    + u.cache_write_1h_tokens),
+                SUM(u.output_tokens),
+                CASE WHEN SUM(u.cost_basis = 'unknown') = 0 THEN SUM(u.cost_usd) END
+             FROM his JOIN usage_record u ON u.session_id = his.id
+             WHERE julianday(u.timestamp) >= julianday(?2)
+             GROUP BY his.agent",
+        )?;
+        let rows = stmt.query_map(params![task_id, from], |row| {
+            let count = |at| Ok::<_, rusqlite::Error>(row.get::<_, i64>(at)?.unsigned_abs());
+            Ok((
+                row.get::<_, String>(0)?,
+                (count(1)?, count(2)?),
+                row.get::<_, Option<f64>>(3)?,
+            ))
+        })?;
+        let mut usage = JakeUsage::default();
+        let mut cost = Some(0.0);
+        for row in rows {
+            let (agent, (input, output), priced) = row?;
+            usage.input_tokens += input;
+            usage.output_tokens += output;
+            cost = cost.zip(priced).map(|(all, one)| all + one);
+            usage.by_agent.insert(agent, (input, output));
+        }
+        if !usage.by_agent.is_empty() {
+            usage.cost_usd = cost;
+        }
+        Ok(usage)
+    }
+
+    /// Forgets a task's steps and what it held for approval, so that it starts over.
     ///
     /// # Errors
     /// Returns [`Error`] if persistence fails.
     pub fn jake_clear_steps(&self, task_id: &str) -> Result<(), Error> {
         self.conn
             .execute("DELETE FROM jake_step WHERE task_id = ?1", [task_id])?;
+        self.jake_clear_outbox(task_id)
+    }
+
+    /// Forgets what a task held for approval.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_clear_outbox(&self, task_id: &str) -> Result<(), Error> {
+        self.conn
+            .execute("DELETE FROM jake_outbox WHERE task_id = ?1", [task_id])?;
         Ok(())
     }
 
@@ -617,7 +707,7 @@ impl Database {
     pub fn jake_add_outbox(&self, item: &OutboxRow) -> Result<(), Error> {
         self.conn.execute(
             "INSERT INTO jake_outbox(id, task_id, seq, kind, target, body_redacted, state,
-                approval_id, external_ref, error, created_at, approved_at, published_at)
+                commit_sha, external_ref, error, created_at, approved_at, published_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![
                 item.id,
@@ -627,7 +717,7 @@ impl Database {
                 item.target,
                 item.body,
                 item.state.as_str(),
-                item.approval_id,
+                item.commit,
                 item.external_ref,
                 item.error,
                 item.created_at,
@@ -644,7 +734,7 @@ impl Database {
     /// Returns [`Error`] if the query fails.
     pub fn jake_outbox(&self, task_id: &str) -> Result<Vec<OutboxRow>, Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, task_id, seq, kind, target, body_redacted, state, approval_id,
+            "SELECT id, task_id, seq, kind, target, body_redacted, state, commit_sha,
                 external_ref, error, created_at, approved_at, published_at
              FROM jake_outbox WHERE task_id = ?1 ORDER BY seq",
         )?;
@@ -657,7 +747,7 @@ impl Database {
                 target: row.get(4)?,
                 body: row.get(5)?,
                 state: word(row, 6, OutboxState::parse)?,
-                approval_id: row.get(7)?,
+                commit: row.get(7)?,
                 external_ref: row.get(8)?,
                 error: row.get(9)?,
                 created_at: row.get(10)?,
@@ -688,6 +778,25 @@ impl Database {
             params![id, from.as_str(), to.as_str(), at],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Notes what became of a held action: what the service calls the result, or why it could
+    /// not be sent. A result that is known stays.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_note_outbox(
+        &self,
+        id: &str,
+        external_ref: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE jake_outbox SET external_ref = COALESCE(?2, external_ref), error = ?3
+             WHERE id = ?1",
+            params![id, external_ref, error],
+        )?;
+        Ok(())
     }
 
     /// What the rules need to know, with today's input tokens as the caller counted them.
@@ -778,7 +887,7 @@ mod tests {
             target: "acme/shop#88".into(),
             body: "Ready.".into(),
             state: OutboxState::Draft,
-            approval_id: None,
+            commit: None,
             external_ref: None,
             error: None,
             created_at: at(6),
@@ -968,6 +1077,62 @@ mod tests {
         let key = (EventSource::Linear, "yesterday".to_owned());
         assert_eq!(state.tasks_by_source.len(), 3);
         assert_eq!(state.tasks_by_source[&key].status, TaskStatus::Queued);
+    }
+
+    #[test]
+    fn his_usage_counts_subagents_and_nobody_elses() {
+        let db = Database::open_in_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES('p','p','/p','p');
+                 INSERT INTO session(id,agent,surface,project_id,parent_session_id,state,started_at,last_event_at) VALUES
+                    ('codex:a','codex','cli','p',NULL,'idle','2026-12-22T03:00:00Z','2026-12-22T03:00:00Z'),
+                    ('codex:sub','codex','cli','p','codex:a','idle','2026-12-22T03:00:00Z','2026-12-22T03:00:00Z'),
+                    ('claude-code:b','claude-code','cli','p',NULL,'idle','2026-12-22T03:00:00Z','2026-12-22T03:00:00Z'),
+                    ('codex:mine','codex','cli','p',NULL,'idle','2026-12-22T03:00:00Z','2026-12-22T03:00:00Z');
+                 INSERT INTO conversation_member(host_id,conversation_id,native_id,position) VALUES
+                    ('resume-1','run-1','codex:a',0),('run-2','run-2','claude-code:b',0),('run-9','run-9','codex:mine',0);",
+            )
+            .unwrap();
+        let used = |key: &str, session: &str, minute: u32, basis: &str| {
+            db.conn
+                .execute(
+                    "INSERT INTO usage_record(dedup_key,session_id,timestamp,model,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,context_tokens,cost_usd,cache_savings_usd,cost_basis,pricing_version)
+                     VALUES(?1,?2,?3,'m',10,5,0,80,7,3,0,0.5,0,?4,'1')",
+                    params![key, session, at(minute).to_rfc3339(), basis],
+                )
+                .unwrap();
+        };
+        used("1", "codex:a", 1, "estimated");
+        used("2", "codex:sub", 2, "estimated");
+        used("3", "claude-code:b", 3, "estimated");
+        used("4", "codex:mine", 3, "estimated");
+        db.jake_add_session("run-1", Some("t1"), "step", "codex")
+            .unwrap();
+        db.jake_add_session("run-2", Some("t2"), "step", "claude-code")
+            .unwrap();
+        let task = db.jake_usage(Some("t1"), at(0)).unwrap();
+        assert_eq!(
+            (task.input_tokens, task.output_tokens),
+            (200, 10),
+            "cached input counts"
+        );
+        assert_eq!(task.cost_usd, Some(1.0));
+        let all = db.jake_usage(None, at(0)).unwrap();
+        assert_eq!(all.input_tokens, 300);
+        assert_eq!(all.by_agent["codex"], (200, 10));
+        assert_eq!(db.jake_usage(None, at(3)).unwrap().input_tokens, 100);
+        used("5", "claude-code:b", 4, "unknown");
+        let all = db.jake_usage(None, at(0)).unwrap();
+        assert_eq!(
+            (all.input_tokens, all.cost_usd),
+            (400, None),
+            "no price is not zero"
+        );
+        assert_eq!(
+            db.jake_usage(Some("t9"), at(0)).unwrap(),
+            JakeUsage::default()
+        );
     }
 
     #[test]

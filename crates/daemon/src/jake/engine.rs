@@ -1,13 +1,15 @@
 //! Works on tasks: one step after another, each a run of one of the person's own agents.
 
+use super::intake::today;
+use super::outbox::Outbox;
 use crate::automation::store;
 use crate::automation_runs::{self as runs, AutomationRun, RunRequest, RunStatus};
 use crate::worktree_session::{self as worktrees, WorktreeError, WorktreeRecord};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Utc};
 use noyce_core::jake::{
-    BriefKind, BudgetVerdict, EventKind, EventSource, JakeSettings, LoadSnapshot, Pick, PickPolicy,
-    StepKind, StepVerdict, TaskStatus, Ticket, WaitReason, branch_for, may_start_step, next_step,
-    pick_agent, step_prompt, step_verdict,
+    AlertScope, BriefKind, BudgetVerdict, EventKind, EventSource, JakeSettings, LoadSnapshot, Pick,
+    PickPolicy, StepKind, StepVerdict, TaskStatus, Ticket, WaitReason, alerts_crossed, branch_for,
+    budget_verdict, may_start_step, next_step, pick_agent, step_prompt, step_verdict,
 };
 use noyce_store::{Database, Error, JakeStepRow, JakeTask};
 use std::path::{Path, PathBuf};
@@ -24,9 +26,10 @@ const AGENTS: [(&str, &str); 4] = [
 ];
 
 // How a step ended, as the person reads it.
-const DONE: &str = "Finished.";
+pub(super) const DONE: &str = "Finished.";
 const LIMIT: &str = "The agent reached its usage limit.";
 const LOST: &str = "Noyce lost track of this step.";
+const CAP: &str = "Stopped at the token cap you set.";
 const NOT_SET_UP: &str =
     "The agent has a question only you can answer, such as a sign-in. Open it once yourself.";
 
@@ -70,20 +73,24 @@ pub(crate) fn working(db: &Database) -> Result<bool, Error> {
 pub(super) struct Engine {
     db: Arc<Mutex<Database>>,
     look: Arc<dyn Fn() -> Computer + Send + Sync>,
+    outbox: Outbox,
 }
 
 impl Engine {
     pub(super) fn new(db: Arc<Mutex<Database>>) -> Self {
-        Self::on(db, look)
+        let outbox = Outbox::shared(&db);
+        Self::on(db, look, outbox)
     }
 
     pub(super) fn on(
         db: Arc<Mutex<Database>>,
         look: impl Fn() -> Computer + Send + Sync + 'static,
+        outbox: Outbox,
     ) -> Self {
         Self {
             db,
             look: Arc::new(look),
+            outbox,
         }
     }
 
@@ -105,6 +112,8 @@ impl Engine {
                 self.stop(&run.id).await;
             }
         }
+        self.alert(&tasks, &settings).await?;
+        self.outbox.tick(&tasks);
         if settings.enabled && !settings.paused {
             self.start_due(&settings).await?;
         }
@@ -162,7 +171,7 @@ impl Engine {
                 Ok(None)
             }
             _ => {
-                let Some(why) = self.trouble(step, run, settings).await? else {
+                let Some(why) = self.trouble(task, step, run, settings).await? else {
                     return Ok(Some(run.id.clone()));
                 };
                 self.end(step, &why).await?;
@@ -172,9 +181,72 @@ impl Engine {
         }
     }
 
+    /// Compares what was used with the caps the person set. Started again, a task counts anew.
+    async fn budget(
+        &self,
+        task: &JakeTask,
+        settings: &JakeSettings,
+    ) -> Result<BudgetVerdict, String> {
+        let (id, from) = (task.id.clone(), task.started_at.unwrap_or(task.created_at));
+        let (task, day) = store(&self.db, move |db| {
+            Ok((
+                db.jake_usage(Some(&id), from)?,
+                db.jake_usage(None, today(Utc::now()))?,
+            ))
+        })
+        .await?;
+        Ok(budget_verdict(
+            task.input_tokens,
+            day.input_tokens,
+            settings,
+        ))
+    }
+
+    /// Tells the person once about each figure they asked to hear about. Stops nothing.
+    async fn alert(&self, tasks: &[JakeTask], settings: &JakeSettings) -> Result<(), String> {
+        if settings.alerts.is_empty() {
+            return Ok(());
+        }
+        let day = today(Utc::now());
+        let weekday = day.with_timezone(&chrono::Local).weekday();
+        let week = day - chrono::Duration::days(weekday.num_days_from_monday().into());
+        let mut scopes = vec![
+            (AlertScope::Day, None, day, "today".to_owned()),
+            (AlertScope::Week, None, week, "this week".to_owned()),
+        ];
+        for task in tasks.iter().filter(|it| it.status == TaskStatus::Running) {
+            let from = task.started_at.unwrap_or(task.created_at);
+            let what = format!("on {}", task.ticket_key);
+            scopes.push((AlertScope::Task, Some(task.id.clone()), from, what));
+        }
+        for (scope, id, from, what) in scopes {
+            let of = id.clone();
+            let used = store(&self.db, move |db| db.jake_usage(of.as_deref(), from)).await?;
+            let now = (used.input_tokens, used.cost_usd);
+            for alert in alerts_crossed((0, None), now, scope, settings) {
+                let cost = used.cost_usd.map_or_else(String::new, |cost| {
+                    format!(", about ${cost:.2} at API prices")
+                });
+                let tokens = used.input_tokens;
+                let message = format!("Jake has used {tokens} input tokens {what}{cost}.");
+                let key = format!(
+                    "jake-usage:{}:{}:{}:{:?}:{:?}",
+                    scope.as_str(),
+                    id.as_deref().unwrap_or_default(),
+                    from.timestamp(),
+                    alert.input_tokens,
+                    alert.cost_usd
+                );
+                crate::automation::notice(&self.db, &key, "", &message).await;
+            }
+        }
+        Ok(())
+    }
+
     /// Why a running step has to stop, in words for the person.
     async fn trouble(
         &self,
+        task: &JakeTask,
         step: &JakeStepRow,
         run: &AutomationRun,
         settings: &JakeSettings,
@@ -184,8 +256,7 @@ impl Engine {
             db.ledger_steps(&db.ledger_conversation_for_session(&session)?)
         })
         .await?;
-        // Caps are compared once Jake's tokens are counted.
-        let budget = BudgetVerdict::Ok;
+        let budget = self.budget(task, settings).await?;
         let verdict = step_verdict(step.started_at, Utc::now(), false, &did, budget, settings);
         Ok(match verdict {
             StepVerdict::Running | StepVerdict::Done => None,
@@ -197,7 +268,7 @@ impl Engine {
                 "Stopped: this command failed {} times: {command}",
                 settings.repeat_failure_limit
             )),
-            StepVerdict::OverBudget => Some("Stopped at the token cap you set.".to_owned()),
+            StepVerdict::OverBudget => Some(CAP.to_owned()),
         })
     }
 
@@ -209,8 +280,8 @@ impl Engine {
         if last == Some(StepKind::Investigate)
             && let Some(tree) = worktree(steps)
         {
-            // Nothing he only read about is kept, whatever the agent did to its copy.
-            if let Err(error) = worktrees::discard(&worktrees::managed_root(), &tree).await {
+            // An agent that saved something all the same keeps its branch.
+            if let Err(error) = worktrees::put_away(&worktrees::managed_root(), &tree).await {
                 tracing::warn!("could not remove the worktree of a finished task: {error}");
             }
         }
@@ -308,6 +379,17 @@ impl Engine {
         if let Err(reason) = may_start_step(&load, settings, asked_for) {
             wait(reason).await?;
             return Ok(false);
+        }
+        match self.budget(task, settings).await? {
+            BudgetVerdict::Ok => {}
+            BudgetVerdict::TaskExceeded => {
+                self.ask(task, CAP).await?;
+                return Ok(false);
+            }
+            BudgetVerdict::DayExceeded => {
+                wait(WaitReason::Budget).await?;
+                return Ok(false);
+            }
         }
         let now = Utc::now();
         let tried: Vec<&JakeStepRow> = steps
@@ -437,6 +519,8 @@ impl Engine {
         // If Noyce stops before the task is saved, the run belongs to nothing and is stopped.
         let run = runs::enqueue(&db, request, None)?;
         runs::start_without_approval(&db, &run.id)?;
+        db.jake_add_session(&run.session_id, Some(&task.id), "step", &agent)
+            .map_err(text)?;
         db.jake_save_step(&JakeStepRow {
             id,
             task_id: task.id.clone(),
@@ -493,55 +577,82 @@ impl Engine {
         store(&self.db, move |db| db.jake_save_step(&step)).await
     }
 
-    /// Moves a task on, unless it was cancelled meanwhile. True when it moved.
     async fn set(
         &self,
         task: &JakeTask,
         status: TaskStatus,
         wait: Option<WaitReason>,
     ) -> Result<bool, String> {
-        if (task.status, &task.wait) == (status, &wait) {
-            return Ok(false);
-        }
-        let (id, before) = (task.id.clone(), task.status);
-        let moved = store(&self.db, move |db| {
-            let Some(mut task) = db.jake_task(&id)?.filter(|it| it.status == before) else {
-                return Ok(false);
-            };
-            task.status = status;
-            task.wait = wait;
-            task.updated_at = Utc::now();
-            db.jake_save_task(&task)?;
-            Ok(true)
-        })
-        .await?;
-        crate::changes::notify(&["jake"], Vec::new());
-        Ok(moved)
+        set(&self.db, task, status, wait).await
     }
 
-    /// Holds a task until the person says how to go on, and tells them why.
     async fn ask(&self, task: &JakeTask, why: &str) -> Result<(), String> {
-        let wait = Some(WaitReason::Approval);
-        if !self.set(task, TaskStatus::Waiting, wait).await? {
-            return Ok(());
-        }
-        let mut event = super::watch::event(
-            EventSource::Local,
-            EventKind::ApprovalWaiting,
-            &task.id,
-            &format!("{}: {}", task.ticket_key, task.title),
-            Utc::now(),
-        );
-        event.payload_redacted = noyce_core::redact::redact_chat_content(why);
-        let id = task.id.clone();
-        store(&self.db, move |db| {
-            if let Some(event) = db.jake_insert_event(&event)? {
-                db.jake_add_brief_item(event, BriefKind::ApprovalWaiting, Some(&id), Utc::now())?;
-            }
-            Ok(())
-        })
-        .await
+        ask(&self.db, task, why).await
     }
+}
+
+/// Moves a task on, unless it was cancelled meanwhile. True when it moved.
+pub(super) async fn set(
+    db: &Arc<Mutex<Database>>,
+    task: &JakeTask,
+    status: TaskStatus,
+    wait: Option<WaitReason>,
+) -> Result<bool, String> {
+    if (task.status, &task.wait) == (status, &wait) {
+        return Ok(false);
+    }
+    let (id, before) = (task.id.clone(), task.status);
+    let moved = store(db, move |db| {
+        let Some(mut task) = db.jake_task(&id)?.filter(|it| it.status == before) else {
+            return Ok(false);
+        };
+        task.status = status;
+        task.wait = wait;
+        task.updated_at = Utc::now();
+        db.jake_save_task(&task)?;
+        Ok(true)
+    })
+    .await?;
+    crate::changes::notify(&["jake"], Vec::new());
+    Ok(moved)
+}
+
+/// Holds a task until the person says how to go on, and tells them why.
+pub(super) async fn ask(
+    db: &Arc<Mutex<Database>>,
+    task: &JakeTask,
+    why: &str,
+) -> Result<(), String> {
+    let wait = Some(WaitReason::Approval);
+    if !set(db, task, TaskStatus::Waiting, wait).await? {
+        return Ok(());
+    }
+    tell(db, task, BriefKind::ApprovalWaiting, why).await
+}
+
+/// Puts something about a task in the brief.
+pub(super) async fn tell(
+    db: &Arc<Mutex<Database>>,
+    task: &JakeTask,
+    kind: BriefKind,
+    text: &str,
+) -> Result<(), String> {
+    let mut event = super::watch::event(
+        EventSource::Local,
+        EventKind::ApprovalWaiting,
+        &task.id,
+        &format!("{}: {}", task.ticket_key, task.title),
+        Utc::now(),
+    );
+    event.payload_redacted = noyce_core::redact::redact_chat_content(text);
+    let id = task.id.clone();
+    store(db, move |db| {
+        if let Some(event) = db.jake_insert_event(&event)? {
+            db.jake_add_brief_item(event, kind, Some(&id), Utc::now())?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// The steps that are done.
@@ -551,7 +662,7 @@ fn finished(steps: &[JakeStepRow]) -> Vec<StepKind> {
 }
 
 /// The folder the task's work is in: the first of its runs made it.
-fn worktree(steps: &[JakeStepRow]) -> Option<WorktreeRecord> {
+pub(super) fn worktree(steps: &[JakeStepRow]) -> Option<WorktreeRecord> {
     let root = worktrees::managed_root();
     let of = |step: &JakeStepRow| worktrees::load_record(&root, step.run_id.as_deref()?);
     steps
@@ -600,7 +711,6 @@ pub(crate) async fn new_worktree(
 }
 
 /// Puts a task to work: one that was offered, or one that waits for the person.
-#[cfg_attr(not(test), expect(dead_code, reason = "the app's controls come next"))]
 pub(crate) fn start_task(db: &Database, id: &str, now: DateTime<Utc>) -> Result<(), String> {
     let mut task = db
         .jake_task(id)
@@ -618,7 +728,6 @@ pub(crate) fn start_task(db: &Database, id: &str, now: DateTime<Utc>) -> Result<
 }
 
 /// Ends a task. The next look stops its step.
-#[cfg_attr(not(test), expect(dead_code, reason = "the app's controls come next"))]
 pub(crate) fn cancel_task(db: &Database, id: &str, now: DateTime<Utc>) -> Result<(), String> {
     let mut task = db
         .jake_task(id)

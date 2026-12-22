@@ -34,10 +34,15 @@ const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 /// its own clear "expired" reply arrives instead of a bare CLI timeout.
 const BROWSER_TIMEOUT_MS: u64 = 35_000;
 
+const JAKE_TIMEOUT_MS: u64 = 120_000;
+
 impl CtlGlobalOpts {
     fn timeout_for(&self, command: &str) -> Duration {
         let default = if command == "browser_agent" {
             BROWSER_TIMEOUT_MS
+        } else if command == "jake" {
+            // Approving pushes a branch and opens a pull request.
+            JAKE_TIMEOUT_MS
         } else {
             DEFAULT_TIMEOUT_MS
         };
@@ -288,6 +293,7 @@ pub(crate) enum CtlCommand {
     Worker(WorkerAction),
     Schedule(ScheduleAction),
     Target(TargetAction),
+    Jake(crate::jake::JakeAction),
 }
 
 /// Builds `(payload, requires_confirmation)` for a typed CLI command.
@@ -497,6 +503,7 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 (payload, true)
             }
         },
+        CtlCommand::Jake(action) => crate::jake::request(action),
         CtlCommand::Target(action) => match action {
             TargetAction::Workspaces { path } => {
                 let mut payload = json!({"type": "workspaces"});
@@ -669,6 +676,8 @@ pub(crate) async fn run_ctl(cmd: CtlCommand, opts: CtlGlobalOpts) -> i32 {
 
     if opts.json {
         println!("{envelope}");
+    } else if code == EXIT_OK && envelope.pointer("/data/type") == Some(&json!("jake")) {
+        print!("{}", crate::jake::text(&envelope["data"]));
     } else if code == EXIT_OK {
         println!(
             "{}",

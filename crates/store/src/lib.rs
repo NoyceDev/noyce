@@ -54,7 +54,7 @@ pub use automation::{AutomationNotice, PendingPushNotice, ScheduledMessage};
 pub use conversation::ConversationLaunch;
 
 pub use ingest::*;
-pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, OutboxRow};
+pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow};
 pub use pricing::*;
 pub use projects::*;
 pub use proof::*;
