@@ -314,8 +314,10 @@ pub(crate) async fn run(db: Arc<Mutex<Database>>) {
 mod tests {
     use super::*;
 
-    /// Runs the script as `sh` on a made-up machine whose home is `home`.
+    /// Runs the script as `sh` on a made-up machine whose home is `home`. Its `uname` is `echo`,
+    /// so it is not a Mac, where Claude Code's sign-in is in a keychain and never read.
     fn on_machine(home: &std::path::Path, sections: &[&str]) -> String {
+        let _ = std::os::unix::fs::symlink("/bin/echo", home.join("uname"));
         let output = std::process::Command::new("sh")
             .args(["-c", &script(sections)])
             .env_clear()
