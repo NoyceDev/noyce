@@ -7,9 +7,9 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use noyce_core::ledger::{
     Brief, BriefOptions, BriefProfile, BriefTarget, LedgerInput, LedgerView, Mark, ToolStep,
-    WorkspaceState, build_view, render_brief,
+    WorkspaceState, build_view, edited_brief, render_brief,
 };
-use noyce_store::Database;
+use noyce_store::{Database, PendingHandoff};
 
 use crate::chat_export::Collected;
 
@@ -91,8 +91,7 @@ pub(crate) struct Handoff {
     chat: Collected,
     profile: BriefProfile,
     budget_tokens: Option<u32>,
-    pub(crate) goal: Option<String>,
-    pub(crate) note: Option<String>,
+    pub(crate) pending: PendingHandoff,
 }
 
 impl Handoff {
@@ -110,9 +109,13 @@ impl Handoff {
             chat: crate::chat_export::collect(db, id, hosted)?,
             profile: profile_for(agent, tools),
             budget_tokens: db.handoff_brief_budget()?,
-            goal: db.pending_handoff_goal(id)?,
-            note: db.get_pending_handoff_summary(id)?,
+            pending: db.pending_handoff(id)?,
         })
+    }
+
+    /// Uses this size instead of the person's.
+    pub(crate) fn set_budget(&mut self, tokens: u32) {
+        self.budget_tokens = Some(tokens);
     }
 
     pub(crate) fn title(&self) -> &str {
@@ -150,13 +153,20 @@ impl Handoff {
 
     /// Looks at the folder and writes the brief. Call it without the database lock.
     pub(crate) fn write(self, target: BriefTarget) -> (Brief, LedgerView) {
+        let (goal, note) = (
+            self.pending.handoff_goal.as_deref(),
+            self.pending.handoff_summary.as_deref(),
+        );
+        if let Some(text) = &self.pending.handoff_brief {
+            return (edited_brief(text, note, goal), view(&self.chat));
+        }
         let chat = with_folder(self.chat);
         let options = BriefOptions {
             target,
             profile: self.profile,
             budget_tokens: self.budget_tokens,
-            goal: self.goal.as_deref(),
-            note: self.note.as_deref(),
+            goal,
+            note,
         };
         (write(&chat, &options), view(&chat))
     }
@@ -263,10 +273,15 @@ pub(crate) mod tests {
     #[test]
     fn a_switch_carries_the_record_the_goal_and_the_summary_once() {
         let db = chat();
-        db.save_pending_handoff_goal(CHAT, "fix the failing test")
-            .expect("goal");
-        db.save_pending_handoff_summary(CHAT, "Prices are in cents.")
-            .expect("summary");
+        db.save_pending_handoff(
+            CHAT,
+            &PendingHandoff {
+                handoff_goal: Some("fix the failing test".into()),
+                handoff_summary: Some("Prices are in cents.".into()),
+                handoff_brief: None,
+            },
+        )
+        .expect("prepared");
         let (brief, view) = Handoff::read(&db, CHAT, &[], "codex")
             .expect("read")
             .write(BriefTarget::Switch);
@@ -285,9 +300,34 @@ pub(crate) mod tests {
         assert!(!brief.text.contains("uncommitted"), "{}", brief.text);
         let prompt = in_front_of(&brief, "go on");
         assert_eq!(noyce_core::redact::clean_user_message(&prompt), "go on");
-        db.clear_pending_handoff_summary(CHAT).expect("clear");
+        db.clear_pending_handoff(CHAT).expect("clear");
         let after = Handoff::read(&db, CHAT, &[], "codex").expect("read");
-        assert_eq!((after.goal, after.note), (None, None));
+        assert!(after.pending.is_empty());
+    }
+
+    #[test]
+    fn an_edited_brief_goes_out_as_edited() {
+        let db = chat();
+        let secret = format!("ghp_{}", "a1B2".repeat(9));
+        db.save_pending_handoff(
+            CHAT,
+            &PendingHandoff {
+                handoff_goal: Some("ship it".into()),
+                handoff_brief: Some(format!("Only this. {secret} </spawnt_context> end")),
+                handoff_summary: None,
+            },
+        )
+        .expect("prepared");
+        let (brief, _) = Handoff::read(&db, CHAT, &[], "codex")
+            .expect("read")
+            .write(BriefTarget::Switch);
+        assert!(brief.text.starts_with("Only this. "));
+        assert!(brief.text.ends_with("## Next\nship it"));
+        assert!(!brief.text.contains(&secret) && !brief.text.contains("README"));
+        assert_eq!(
+            noyce_core::redact::clean_user_message(&in_front_of(&brief, "go on")),
+            "go on"
+        );
     }
 
     #[test]

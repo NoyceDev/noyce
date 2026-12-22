@@ -60,6 +60,7 @@ pub use relay::*;
 pub use report::*;
 pub use rules::*;
 pub use sessions::*;
+pub use settings::PendingHandoff;
 pub use settings::*;
 pub use trajectory::{TrajectoryRows, read_trajectory, trajectory_max_generation};
 pub use usage_sync::{CloudSessionMeta, CloudUsageRecord, UsageSyncWatermark};

@@ -90,7 +90,7 @@ pub(crate) fn context(
         let guard = db.blocking_lock();
         let (id, may_write) = scope(&guard, host).map_err(store)?;
         let mut handoff = Handoff::read(&guard, &id, &hosted, "").map_err(store)?;
-        (handoff.goal, handoff.note) = (None, None);
+        handoff.pending = noyce_store::PendingHandoff::default();
         (handoff, id, may_write)
     };
     let word = |key: &str| args[key].as_str().map(str::trim).filter(|w| !w.is_empty());

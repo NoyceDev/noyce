@@ -198,6 +198,26 @@ fn without_wrappers(text: &str) -> String {
     out
 }
 
+/// A brief the person edited: their text, then what else goes with it.
+#[must_use]
+pub fn edited_brief(text: &str, note: Option<&str>, goal: Option<&str>) -> Brief {
+    let part = |heading: &str, text: Option<&str>| {
+        let text = text.map(str::trim).filter(|text| !text.is_empty());
+        text.map_or_else(String::new, |text| format!("\n\n## {heading}\n{text}"))
+    };
+    let text = without_wrappers(&format!(
+        "{}{}{}",
+        text.trim(),
+        part("Summary written for you", note),
+        part("Next", goal)
+    ));
+    Brief {
+        approx_tokens: u32::try_from(chars(&text).div_ceil(4)).unwrap_or(u32::MAX),
+        text,
+        omitted_messages: 0,
+    }
+}
+
 /// Characters of the whole conversation.
 fn whole(view: &LedgerView) -> usize {
     view.messages.iter().map(|m| chars(&m.text) + 10).sum()

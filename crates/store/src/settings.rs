@@ -38,6 +38,27 @@ impl Default for UserProfile {
     }
 }
 
+/// What a person prepared for the agent a chat goes to next. The fields are named as the console
+/// sends them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct PendingHandoff {
+    /// A summary they wrote or an agent wrote for them.
+    pub handoff_summary: Option<String>,
+    /// What they want done next.
+    pub handoff_goal: Option<String>,
+    /// The brief as they edited it, sent instead of Noyce's own.
+    pub handoff_brief: Option<String>,
+}
+
+impl PendingHandoff {
+    /// Whether there is nothing to save.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 impl Database {
     /// Loads locally stored, unsent review comments for a session.
     ///
@@ -433,74 +454,53 @@ impl Database {
         )
     }
 
-    /// What the person typed as the next step for the agent a chat was switched to, until its
-    /// brief is delivered.
+    /// What the person prepared for the agent this chat goes to next, until it is delivered.
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite query failure.
-    pub fn pending_handoff_goal(&self, id: &str) -> Result<Option<String>, Error> {
+    pub fn pending_handoff(&self, id: &str) -> Result<PendingHandoff, Error> {
         let root = self.conversation_id(id)?;
-        Ok(self
-            .conn_query_pref(&format!("handoff_goal:{root}"))?
-            .filter(|goal| !goal.is_empty()))
-    }
-
-    /// Saves the next step for the agent a chat is switched to, redacted. Empty clears it.
-    ///
-    /// # Errors
-    /// Returns [`Error`] on SQLite write failure.
-    pub fn save_pending_handoff_goal(&self, id: &str, goal: &str) -> Result<(), Error> {
-        let root = self.conversation_id(id)?;
-        let goal = noyce_core::ledger::bounded_redacted(goal.trim(), 500);
-        self.conn_execute_pref(&format!("handoff_goal:{root}"), &goal)
-    }
-
-    /// Reads an optional user-reviewed or AI-written handoff summary waiting for delivery.
-    ///
-    /// # Errors
-    /// Returns [`Error`] on SQLite query failure.
-    pub fn get_pending_handoff_summary(&self, id: &str) -> Result<Option<String>, Error> {
-        let root = self.conversation_id(id)?;
-        let key = format!("handoff_summary:{root}");
-        self.conn
-            .query_row(
-                "SELECT value FROM desktop_preferences WHERE key = ?1",
-                [key],
-                |row| row.get(0),
+        let read = |part: &str| {
+            Ok::<_, Error>(
+                self.conn_query_pref(&format!("{part}:{root}"))?
+                    .filter(|text| !text.is_empty()),
             )
-            .optional()
-            .map_err(Error::from)
+        };
+        Ok(PendingHandoff {
+            handoff_summary: read("handoff_summary")?,
+            handoff_goal: read("handoff_goal")?,
+            handoff_brief: read("handoff_brief")?,
+        })
     }
 
-    /// Saves a redacted handoff summary to be delivered with the next prompt after a switch.
+    /// Saves what the person prepared, redacted and bounded, in place of what waited before.
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite write failure.
-    pub fn save_pending_handoff_summary(&self, id: &str, summary: &str) -> Result<(), Error> {
+    pub fn save_pending_handoff(&self, id: &str, pending: &PendingHandoff) -> Result<(), Error> {
         let root = self.conversation_id(id)?;
-        let key = format!("handoff_summary:{root}");
-        let trimmed = summary.trim();
-        if trimmed.is_empty() {
-            self.conn
-                .execute("DELETE FROM desktop_preferences WHERE key = ?1", [key])?;
-            return Ok(());
+        for (part, text, max) in [
+            ("handoff_summary", &pending.handoff_summary, 20_000),
+            ("handoff_goal", &pending.handoff_goal, 500),
+            ("handoff_brief", &pending.handoff_brief, 64_000),
+        ] {
+            let text =
+                noyce_core::redact::redact_chat_content(text.as_deref().unwrap_or("").trim());
+            let text: String = text.chars().take(max).collect();
+            self.conn_execute_pref(&format!("{part}:{root}"), &text)?;
         }
-        let redacted = noyce_core::redact::redact_chat_content(trimmed);
-        self.conn.execute(
-            "INSERT INTO desktop_preferences(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [key, redacted],
-        )?;
         Ok(())
     }
 
-    /// Clears any pending handoff summary once context has been delivered.
+    /// Forgets what the person prepared, once it is delivered.
     ///
     /// # Errors
     /// Returns [`Error`] on SQLite write failure.
-    pub fn clear_pending_handoff_summary(&self, id: &str) -> Result<(), Error> {
+    pub fn clear_pending_handoff(&self, id: &str) -> Result<(), Error> {
         let root = self.conversation_id(id)?;
         self.conn.execute(
-            "DELETE FROM desktop_preferences WHERE key IN ('handoff_summary:' || ?1, 'handoff_goal:' || ?1)",
+            "DELETE FROM desktop_preferences
+             WHERE key IN ('handoff_summary:' || ?1, 'handoff_goal:' || ?1, 'handoff_brief:' || ?1)",
             [root],
         )?;
         Ok(())

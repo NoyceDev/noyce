@@ -239,7 +239,7 @@ async fn link_command(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
             let agent = launch.map(|launch| launch.agent).unwrap_or_default();
             let mut handoff = Handoff::read(&guard, &id, &hosted, &agent)?;
             // Those wait for the agent the main chat goes to.
-            (handoff.goal, handoff.note) = (None, None);
+            handoff.pending = noyce_store::PendingHandoff::default();
             let title = handoff.title().to_owned();
             (handoff, title)
         };

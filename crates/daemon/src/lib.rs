@@ -1201,7 +1201,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
     if needs_context {
         let guard = db.lock().await;
         guard.conversation_context_delivered(&record.session_id)?;
-        let _ = guard.clear_pending_handoff_summary(id);
+        let _ = guard.clear_pending_handoff(id);
     }
     if side_seeded {
         side_chat::seed_delivered(&*db.lock().await, &record.session_id);

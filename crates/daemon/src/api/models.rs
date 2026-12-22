@@ -417,12 +417,13 @@ pub(super) async fn routing_policy_get_handler(
     let order = db.get_fallback_order().unwrap_or_default();
     let models = db.get_fallback_models().unwrap_or_default();
     let handoff_summary = db.get_handoff_summary_mode().unwrap_or_default();
+    let handoff_brief_tokens = db.handoff_brief_budget().unwrap_or_default();
     let suggestion = query
         .current
         .as_deref()
         .and_then(|current| switch_target(&db, current).0);
     Ok(Json(
-        json!({ "policy": policy.as_str(), "fallback_order": order, "fallback_models": models, "handoff_summary": handoff_summary.as_str(), "suggestion": suggestion }),
+        json!({ "policy": policy.as_str(), "fallback_order": order, "fallback_models": models, "handoff_summary": handoff_summary.as_str(), "handoff_brief_tokens": handoff_brief_tokens, "suggestion": suggestion }),
     ))
 }
 
@@ -471,6 +472,8 @@ pub struct UpdateRoutingPolicyRequest {
     pub fallback_models: Option<std::collections::BTreeMap<String, String>>,
     /// How Noyce summarizes long chats on handoff (`ask`, `ai`, `noyce`); unchanged when absent.
     pub handoff_summary: Option<String>,
+    /// Size of a handoff brief in tokens; 0 goes back to the default. Unchanged when absent.
+    pub handoff_brief_tokens: Option<u32>,
 }
 
 /// The exact-limits rows for Settings, the same fields for every provider.
@@ -567,6 +570,10 @@ pub(super) async fn routing_policy_post_handler(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
 
+    if let Some(tokens) = payload.handoff_brief_tokens {
+        db.save_handoff_brief_budget((tokens > 0).then_some(tokens))
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
     if let Some(mode) = handoff_mode {
         db.save_handoff_summary_mode(mode)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
