@@ -324,6 +324,7 @@ fn kind_of(sentence: &str) -> Option<(RequestKind, usize)> {
             "later" | "afterwards"
                 if index + 1 == list.len()
                     && list.len() > 2
+                    && (!lower.ends_with('?') || asks_you(&lower))
                     && list.iter().any(|w| VERBS.contains(&w.as_str())) =>
             {
                 return Some((RequestKind::Deferred, at));
@@ -331,7 +332,37 @@ fn kind_of(sentence: &str) -> Option<(RequestKind, usize)> {
             _ => {}
         }
     }
-    None
+    rules_out(&lower).then_some((RequestKind::Constraint, 0))
+}
+
+/// "could you", "can you": a question that is a request.
+fn asks_you(lower: &str) -> bool {
+    ["can you", "could you", "will you", "would you"]
+        .iter()
+        .any(|ask| lower.contains(ask))
+}
+
+/// "Money stays in pence, no floats": says how something is to be, then what is ruled out.
+fn rules_out(lower: &str) -> bool {
+    let Some((before, last)) = lower.rsplit_once(',') else {
+        return false;
+    };
+    let (before, last) = (words(before), words(last));
+    let how = |w: &String| {
+        matches!(
+            w.as_str(),
+            "stays" | "stay" | "keep" | "must" | "should" | "only"
+        )
+    };
+    !lower.ends_with('?')
+        && before.len() <= 25
+        && before.iter().any(how)
+        && last.first().is_some_and(|w| w == "no")
+        && (2..=5).contains(&last.len())
+        && !matches!(
+            last[1].as_str(),
+            "worries" | "problem" | "problems" | "rush" | "need" | "one" | "matter" | "longer"
+        )
 }
 
 /// The part of a long sentence around the telling words, at most [`MAX_REQUEST`] characters.
@@ -504,6 +535,16 @@ mod tests {
         ),
         ("please don't touch the billing module", Some(Constraint)),
         ("you should never commit to main", Some(Constraint)),
+        (
+            "And money stays in integer pence, no floats.",
+            Some(Constraint),
+        ),
+        ("it should be plain text only, no emojis", Some(Constraint)),
+        ("could you rename the helper later?", Some(Deferred)),
+        ("Could discounts stack later?", None),
+        ("How would we add vouchers later?", None),
+        ("that should work, no worries", None),
+        ("it should be there, no?", None),
         ("Why does the build fail on Windows?", None),
         ("it never works on my machine", None),
         ("The app never sends that to a server.", None),
