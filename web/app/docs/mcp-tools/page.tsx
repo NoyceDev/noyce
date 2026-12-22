@@ -11,7 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/mcp-tools"
-      updated="2026-12-20"
+      updated="2026-12-22"
       published="2026-12-05"
       title="Noyce Tools for Agents (MCP Server)"
       answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, attach proof, drive the browser pane or a connected phone, manage worker orchestration plans, and propose a handoff. The tools cannot approve anything, bypass permissions, read chat text or change files directly. Agents started from Noyce get them automatically."
@@ -38,6 +38,7 @@ export default function Page() {
           <li>{"noyce_automation: manages scheduled and event-triggered automation jobs. Supports list_jobs, create_job, toggle_job (pause or resume by id), run_job (queue an immediate run while Noyce is running) and list_runs. Jobs follow each repository's project trust setting and never bypass or escalate permissions."}</li>
           <li>{"noyce_worker: manages worker orchestration plans in git worktrees. Actions are list, status (by plan_id and optional worker_id), create (single-task prompt or a workers array with id, label, agent, prompt and optional model, effort and depends_on), run (with optional retry for a failed worker) and cancel. create requires a title and saves a draft; run starts the returned plan_id. session_id defaults to the calling chat (stored as lead_id and used to resolve repo_path when omitted). Returns structured plan and worker IDs, branches and statuses. Never accepts permission-bypass flags."}</li>
           <li>{"noyce_propose_handoff: proposes moving a session to target_agent and target_model, with an optional reason of up to 300 characters and an idempotency_key of up to 64. The proposal shows with your other approvals. It never switches by itself: if you allow it, Noyce switches the chat once the agent finishes its turn."}</li>
+          <li>{"From Noyce 2.5, not out yet: noyce_context looks up the calling chat's own record (open requests, tests, topics, a file's history, older messages), and noyce_record_decision adds a decision to it, so the next agent keeps it. An agent can only reach the chat that started it."}</li>
         </ul>
       </section>
       <section id="integration-tools">
