@@ -41,6 +41,7 @@ Jake is an always-on assistant for Noyce that is not released yet. It will watch
 - [Codex on a Linux host from your phone](https://noyce.dev/docs/codex-remote-linux-phone): Noyce Remote on a Linux machine.
 - [Reach your agents from your phone with your computer off](https://noyce.dev/docs/always-on-agents-from-phone): run Noyce headless on a server that stays on.
 - [Model switching](https://noyce.dev/docs/model-switching): how the handoff is built and what carries over.
+- [Switch agents without losing context](https://noyce.dev/docs/handoff-brief): the record and brief coming in Noyce 2.5 (not released yet), with an example and measured results.
 - [Approve prompts from your phone](https://noyce.dev/docs/approve-from-phone): pairing, notifications and approvals.
 - [Noyce for Android](https://noyce.dev/docs/android-app): install and pair the app.
 - [Test on devices](https://noyce.dev/docs/devices-and-targets): the Device pane and the noyce_device tool for Android and the iOS Simulator.

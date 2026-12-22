@@ -33,6 +33,8 @@ When switching models mid-task (e.g. from Claude Code to Codex, or Codex to Anti
 4. It launches the target agent CLI with the compiled handoff.
 5. Original conversation history in the previous agent remains preserved in local storage.
 
+Coming in Noyce 2.5 (not released yet): the briefing is written from a local record of the chat (open requests, rules, failing tests, decisions, changed files) and can be read and edited before a switch. In a replay of 53 real chats at 304 points, names used in the next turns were in the briefing 91.4% of the time, against 85.1% for the 2.4 briefing. Details and limits of the test: https://noyce.dev/docs/handoff-brief
+
 ## Remote Companion Protocol
 - Key Derivation: Uses X25519 elliptic-curve Diffie-Hellman key exchange.
 - Communication: End-to-end encrypted channel between desktop daemon and mobile browser/PWA.

@@ -11,7 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/settings-reference"
-      updated="2026-12-19"
+      updated="2026-12-22"
       published="2026-12-05"
       title="Noyce Settings Reference"
       answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Profiles, Appearance, Notifications), Agents (Agents, Machines, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitHub, GitLab, Bitbucket, Jira, Linear, Slack, Discord, Spotify), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show only Appearance, Notifications, Quick actions, Devices and phone, Account and Security, in the same groups; the rest is changed on the desktop."
@@ -20,6 +20,7 @@ export default function Page() {
         <h2>{"General"}</h2>
         <ul>
           <li>{"When a limit runs out: Switch to the next agent (Ask me, Automatically or Never), Fallback order with a model per agent, and Warn 30 minutes before."}</li>
+          <li>{"Switching agents, from Noyce 2.5 (not out yet): whether a long chat shows its brief first, adds a summary or switches right away, and how large the brief is."}</li>
           <li>{"Session hibernation: Auto-hibernate idle sessions stops idle agent processes to save memory, and Hibernate after picks 15 min, 30 min (the default), 60 min or 2 hr. Working sessions, pending approvals and queued messages are never stopped. Send or clear a draft before you step away. A hibernated chat shows Hibernated and wakes when you use it; the chat menu also has Hibernate and Wake session."}</li>
           <li>{"Desktop: Open at login starts Noyce when you sign in to the computer. Desktop app only."}</li>
         </ul>

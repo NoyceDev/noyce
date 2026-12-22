@@ -13,6 +13,7 @@ export default function Page() {
     <DocPage
       path="/docs/export-chat"
       published="2026-12-05"
+      updated="2026-12-22"
       title="Export a Chat as Markdown for a Manual Handoff"
       answer="Every chat in Noyce has an Export chat button. It copies or saves the whole conversation as one Markdown file: a short handoff brief on top, then every message in order. Paste it into any agent, in Noyce or anywhere else, and it can pick up where the chat left off. You can also keep the file as a record of the work."
     >
@@ -34,6 +35,10 @@ export default function Page() {
           <li>{"The full transcript: who said what and when, including the agent's thinking notes. Where the chat moved to another agent, a line marks the switch."}</li>
           <li>{"Tool steps in compact lists. Long tool output is cut at 2,000 characters, with a note saying how much was cut."}</li>
         </ul>
+      </section>
+      <section>
+        <h2>{"What changes in Noyce 2.5?"}</h2>
+        <p>From 2.5, which is not out yet, the brief at the top of the file is the same one a switch sends: open requests, rules, failing tests, decisions, changed files and the latest conversation. <a href="/docs/handoff-brief">See an example</a>.</p>
       </section>
       <section>
         <h2>{"Is it the whole chat or only what I have scrolled to?"}</h2>
