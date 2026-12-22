@@ -62,6 +62,17 @@ pub struct JakeTask {
     pub updated_at: DateTime<Utc>,
 }
 
+impl JakeTask {
+    /// What the person calls it.
+    #[must_use]
+    pub fn name(&self) -> String {
+        if self.source == EventSource::Local {
+            return self.title.clone();
+        }
+        format!("{}: {}", self.ticket_key, self.title)
+    }
+}
+
 /// One step of a task.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct JakeStepRow {

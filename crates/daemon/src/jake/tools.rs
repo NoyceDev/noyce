@@ -475,7 +475,10 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
             .chars()
             .take(80)
             .collect();
-        let mut key = branch_for(&title).trim_start_matches("jake/").to_owned();
+        let short: Vec<&str> = title.split_whitespace().take(5).collect();
+        let mut key = branch_for(&short.join(" "))
+            .trim_start_matches("jake/")
+            .to_owned();
         key.truncate(40);
         let now = Utc::now();
         let mut event =

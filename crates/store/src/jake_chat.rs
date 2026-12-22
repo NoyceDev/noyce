@@ -58,8 +58,10 @@ pub struct ListItem {
 /// The agent session Jake talks through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JakeChat {
-    /// Host session id.
+    /// Its chat.
     pub session_id: String,
+    /// The host it runs in now: another one each time it is reopened.
+    pub host_id: String,
     /// The agent.
     pub agent: String,
     /// When it was started.
@@ -152,7 +154,9 @@ impl Database {
     /// Returns [`Error`] if the query fails.
     pub fn jake_chat(&self) -> Result<Option<JakeChat>, Error> {
         let mut query = self.conn.prepare_cached(
-            "SELECT run_id, agent, started_at FROM jake_session WHERE kind = 'chat'
+            "SELECT run_id, agent, started_at, COALESCE((SELECT host_id FROM conversation_member
+                WHERE conversation_id = run_id ORDER BY position DESC LIMIT 1), run_id)
+             FROM jake_session WHERE kind = 'chat'
              ORDER BY started_at DESC, rowid DESC LIMIT 1",
         )?;
         let chat = query.query_row([], |row| {
@@ -160,6 +164,7 @@ impl Database {
                 session_id: row.get(0)?,
                 agent: row.get(1)?,
                 started_at: row.get(2)?,
+                host_id: row.get(3)?,
             })
         });
         Ok(chat.optional()?)
@@ -171,7 +176,9 @@ impl Database {
     /// Returns [`Error`] if the query fails.
     pub fn jake_speaks_in(&self, session_id: &str) -> Result<bool, Error> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM jake_session WHERE run_id = ?1 AND kind = 'chat')",
+            "SELECT EXISTS(SELECT 1 FROM jake_session j
+                LEFT JOIN conversation_member m ON m.conversation_id = j.run_id
+             WHERE j.kind = 'chat' AND ?1 IN (j.run_id, m.host_id))",
             [session_id],
             |row| row.get(0),
         )?)
@@ -185,7 +192,8 @@ impl Database {
         let mut query = self.conn.prepare_cached(
             "WITH his(host, native) AS (
                 SELECT m.host_id, m.native_id FROM jake_session j
-                JOIN conversation_member m ON m.host_id = j.run_id WHERE j.kind = 'chat')
+                JOIN conversation_member m ON j.run_id IN (m.conversation_id, m.host_id)
+                WHERE j.kind = 'chat')
              SELECT event_id, role = 'assistant', content, created_at FROM chat_event
              WHERE session_id IN (SELECT host FROM his UNION SELECT native FROM his)
                 AND role IN ('user', 'assistant') AND julianday(created_at) >= julianday(?1)
@@ -351,7 +359,7 @@ mod tests {
                     ('codex:a','codex','cli','p','idle','2026-12-23T09:00:00Z','2026-12-23T09:00:00Z'),
                     ('codex:b','codex','cli','p','idle','2026-12-23T09:00:00Z','2026-12-23T09:00:00Z');
                  INSERT INTO conversation_member(host_id,conversation_id,native_id,position) VALUES
-                    ('h1','h1','codex:a',0),('h2','h2','codex:b',0);
+                    ('h1-again','h1','codex:a',0),('h2','h2','codex:b',0);
                  INSERT INTO chat_event(event_id,session_id,turn_index,role,content,created_at) VALUES
                     ('1','codex:a',0,'user','hi','2026-12-23T09:01:00Z'),
                     ('2','codex:a',1,'tool','ls','2026-12-23T09:02:00Z'),
@@ -366,7 +374,9 @@ mod tests {
         let texts: Vec<_> = said.iter().map(|it| (it.reply, it.text.as_str())).collect();
         assert_eq!(texts, [(false, "hi"), (true, "Hey.")]);
         assert_eq!(db.jake_said(at(2)).unwrap().len(), 1);
-        assert_eq!(db.jake_chat().unwrap().unwrap().session_id, "h1");
+        let chat = db.jake_chat().unwrap().unwrap();
+        assert_eq!((&*chat.session_id, &*chat.host_id), ("h1", "h1-again"));
+        assert!(db.jake_speaks_in("h1-again").unwrap());
         assert!(db.jake_speaks_in("h1").unwrap() && !db.jake_speaks_in("h2").unwrap());
     }
 }

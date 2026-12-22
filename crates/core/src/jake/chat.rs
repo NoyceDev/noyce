@@ -148,7 +148,7 @@ const MAX_NEWS: usize = 400;
 /// How Jake says something on his own.
 #[must_use]
 pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
-    let title = title.trim();
+    let title = title.trim().trim_end_matches('.');
     let mut detail = detail.trim().to_owned();
     if shorten(&mut detail, MAX_NEWS) {
         detail.push('\u{2026}');

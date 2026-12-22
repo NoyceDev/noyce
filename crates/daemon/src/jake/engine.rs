@@ -495,7 +495,7 @@ impl Engine {
                 task.id,
                 task.started_at.map_or(0, |at| at.timestamp_millis())
             ),
-            name: format!("{}: {}", task.ticket_key, task.title),
+            name: task.name(),
             repo: folder.to_string_lossy().into_owned(),
             agent: agent.clone(),
             prompt: step_prompt(
@@ -693,7 +693,7 @@ pub(super) async fn tell(
         EventSource::Local,
         EventKind::ApprovalWaiting,
         &task.id,
-        &format!("{}: {}", task.ticket_key, task.title),
+        &task.name(),
         Utc::now(),
     );
     event.payload_redacted = noyce_core::redact::redact_chat_content(text);

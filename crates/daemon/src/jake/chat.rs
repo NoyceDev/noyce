@@ -105,20 +105,18 @@ pub(super) async fn rest(db: &Arc<Mutex<Database>>) {
             return Ok(None);
         };
         let last = db.jake_messages_given(&chat.session_id)?.1;
-        Ok(Some((
-            chat.session_id,
-            last.unwrap_or(chat.started_at).max(chat.started_at),
-        )))
+        let last = last.unwrap_or(chat.started_at).max(chat.started_at);
+        Ok(Some((chat, last)))
     })
     .await;
-    if let Ok(Some((session, last))) = last
+    if let Ok(Some((chat, last))) = last
         && Utc::now() - last > REST_AFTER
-        && matches!(noyce_pty::host_is_running(&session), Ok(true))
+        && matches!(noyce_pty::host_is_running(&chat.host_id), Ok(true))
         && matches!(
-            crate::conversation_accepts_prompt(db, &session).await,
+            crate::conversation_accepts_prompt(db, &chat.session_id).await,
             Ok(true)
         )
-        && let Err(error) = noyce_pty::stop_session(&session).await
+        && let Err(error) = noyce_pty::stop_session(&chat.host_id).await
     {
         tracing::warn!("Jake's agent could not be stopped: {error}");
     }
@@ -257,7 +255,7 @@ async fn agent(db: &Arc<Mutex<Database>>) -> Result<JakeChat, Trouble> {
         pick_agent(&from, &quotas, &policy, now)
     };
     if let Some((chat, (count, _))) = chat {
-        let running = !matches!(noyce_pty::host_is_running(&chat.session_id), Ok(false));
+        let running = !matches!(noyce_pty::host_is_running(&chat.host_id), Ok(false));
         let goes_on = running
             && count < MOST_MESSAGES
             && agents.contains(&chat.agent.as_str())
@@ -273,7 +271,7 @@ async fn agent(db: &Arc<Mutex<Database>>) -> Result<JakeChat, Trouble> {
             {
                 return Err(Trouble::NotYet);
             }
-            if let Err(error) = noyce_pty::stop_session(&chat.session_id).await {
+            if let Err(error) = noyce_pty::stop_session(&chat.host_id).await {
                 tracing::warn!("Jake's last agent could not be stopped: {error}");
             }
         }
@@ -312,8 +310,10 @@ async fn start(
 ) -> Result<JakeChat, Trouble> {
     let folder = folder();
     std::fs::create_dir_all(&folder).map_err(|_| "Noyce could not make my folder.".to_owned())?;
+    let id = format!("jake-{}", Utc::now().timestamp_micros());
     let chat = JakeChat {
-        session_id: format!("jake-{}", Utc::now().timestamp_micros()),
+        session_id: id.clone(),
+        host_id: id,
         agent: agent.clone(),
         started_at: Utc::now(),
     };
@@ -380,7 +380,7 @@ pub(super) async fn show(db: &Arc<Mutex<Database>>) -> Result<Value, String> {
     let mut typing = !waiting.is_empty();
     if let Some(chat) = &chat
         && !typing
-        && matches!(noyce_pty::host_is_running(&chat.session_id), Ok(true))
+        && matches!(noyce_pty::host_is_running(&chat.host_id), Ok(true))
     {
         typing = !crate::conversation_accepts_prompt(db, &chat.session_id)
             .await

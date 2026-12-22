@@ -171,7 +171,7 @@ impl Outbox {
 
     /// Shows one card for all of it and does what the person says.
     async fn wait_for_yes(&self, task: &JakeTask, items: &[OutboxRow]) -> Result<(), String> {
-        let name = format!("{}: {}", task.ticket_key, task.title);
+        let name = task.name();
         let id = task.id.clone();
         let session = store(&self.db, move |db| {
             Ok(db
@@ -399,7 +399,7 @@ impl Outbox {
                 set(&self.db, &task, TaskStatus::Published, None).await?;
                 self.put_away(id).await;
                 let link = link_of(&left);
-                let name = format!("{}: {}", task.ticket_key, task.title);
+                let name = task.name();
                 let message = match link {
                     Some(link) => format!("Jake sent the result of \u{201c}{name}\u{201d}: {link}"),
                     None => format!("Jake finished \u{201c}{name}\u{201d}."),
