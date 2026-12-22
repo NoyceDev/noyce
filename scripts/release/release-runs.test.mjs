@@ -43,7 +43,26 @@ test('releaseRunState fails on any failed gating job or a run without the packag
   assert.equal(releaseRunState({ status: 'completed', jobs: packaged.slice(0, -1) }), 'failed');
   assert.equal(releaseRunState({ status: 'completed', jobs: [job('rustfmt')] }), 'failed');
   // A gating job that was skipped did not run, so it did not pass.
-  assert.equal(releaseRunState({ status: 'completed', jobs: [...packaged, job('rustfmt', 'completed', 'skipped')] }), 'failed');
+  assert.equal(releaseRunState({ status: 'completed', jobs: [...packaged, job('rustfmt', 'completed', 'skipped')] }), 'failed');});
+
+test('every ci.yml job a release run skips by design is one releaseRunState accepts as skipped', () => {
+  const ci = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  // Each job block, from its two-space key to the next; its name and if: lines are its own.
+  const skipped = ci.split(/\n(?=  [a-z][\w-]*:\n)/).flatMap((block) => {
+    const name = /^    name: (.+)$/m.exec(block)?.[1];
+    return name && /^    if: .*!inputs\.package/m.test(block) ? [name.trim()] : [];
+  });
+  assert.ok(skipped.length > 0, 'ci.yml has a job a release run skips');
+  for (const name of skipped) {
+    assert.equal(releaseRunState({ status: 'completed', jobs: [...packaged, job(name, 'completed', 'skipped')] }), 'done', name);
+  }
+});
+
+test('releaseRunState passes a release run that leaves out the iOS simulator job, which it skips by design', () => {
+  const ios = 'device e2e (ios simulator)';
+  assert.equal(releaseRunState({ status: 'completed', jobs: [...packaged, job(ios, 'completed', 'skipped')] }), 'done');
+  // It still gates when it runs and fails.
+  assert.equal(releaseRunState({ status: 'completed', jobs: [...packaged, job(ios, 'completed', 'failure')] }), 'failed');
 });
 
 const runs = { '--package-run': '11', '--ci-run': '33', '--npm-run': '22' };
