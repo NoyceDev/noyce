@@ -55,7 +55,7 @@ export function SlackGuidedSetup({
 
   const refresh = useCallback(async () => {
     try {
-      setSetup(await api.get<Setup>('bots/setup'));
+      setSetup(await api.get<Setup>('bots/setup?slack=true'));
       setSetupError('');
     } catch (err) {
       setSetupError(explainServiceError(err, 'Noyce', 'Noyce could not load the Slack app manifest. Check that Noyce is running, then reopen Settings.').text);
