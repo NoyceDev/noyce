@@ -189,6 +189,22 @@ async fn an_assigned_linear_issue_is_offered_once() {
 }
 
 #[tokio::test]
+async fn watching_makes_no_model_calls() {
+    let _one = crate::bot_inbound::tests::SERIAL.lock().await;
+    let (fake, db, mut watcher) = watching_linear(settings(&[EventSource::Linear])).await;
+    fake.answers(linear_answer(&[linear_issue(
+        "NOY-42",
+        "2026-12-22T03:00:00Z",
+        &[],
+    )]));
+    watcher.tick().await.unwrap();
+    super::engine::Engine::new(db.clone()).tick().await.unwrap();
+    assert_eq!(briefs(&db).await, [BriefKind::TaskProposed]);
+    let runs = crate::automation_runs::load(&*db.lock().await).unwrap();
+    assert!(runs.is_empty(), "no agent starts for what is only offered");
+}
+
+#[tokio::test]
 async fn a_start_label_added_later_queues_the_task_and_a_closed_ticket_cancels_it() {
     let rule = AutoStartRule {
         label: Some("jake".into()),
