@@ -881,7 +881,8 @@ pub(super) async fn list_hosted_sessions_handler(
             return Ok(Json(json!({ "sessions": [] })));
         }
         let fast = crate::reads::read_blocking(&db, |read_db| {
-            let sessions = read_db.list_active_sessions(usize::MAX).unwrap_or_default();
+            let sessions =
+                crate::remote::binding_sessions(read_db, &[], &hosted).unwrap_or_default();
             if crate::remote::needs_conversation_binding_sync(read_db, &sessions, &hosted) {
                 Ok(None)
             } else {
@@ -902,7 +903,7 @@ fn hosted_session_rows(
     db: &noyce_store::Database,
     hosted: &[noyce_pty::SessionRecord],
 ) -> Result<serde_json::Value, StatusCode> {
-    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+    let sessions = crate::remote::binding_sessions(db, &[], hosted).unwrap_or_default();
     crate::remote::sync_conversation_bindings(db, &sessions, hosted)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     hosted_session_rows_readonly(db, &sessions, hosted)

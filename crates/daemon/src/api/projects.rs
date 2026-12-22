@@ -48,22 +48,23 @@ pub(super) async fn projects_handler(
     {
         chrono::DateTime::parse_from_rfc3339(bound).map_err(|_| StatusCode::BAD_REQUEST)?;
     }
+    let key = format!("projects {range} {:?} {:?}", params.from, params.to);
     let range = range.to_owned();
-    let projects = crate::reads::read(&state.db, move |db| {
-        if params.ssh == Some(true) {
-            crate::ssh_remote::projects_with_machines(
-                db,
-                &range,
-                params.from.as_deref(),
-                params.to.as_deref(),
-            )
-        } else {
-            db.generate_project_report(&range, params.from.as_deref(), params.to.as_deref())
-        }
+    let rows = crate::reads::kept(&state.db, key, move |db| {
+        db.generate_project_report(&range, params.from.as_deref(), params.to.as_deref())
     })
     .await
     .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let projects = if params.ssh == Some(true) {
+        crate::reads::read(&state.db, move |db| {
+            crate::ssh_remote::with_machines(db, rows)
+        })
+        .await
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+    } else {
+        rows
+    };
     Ok(Json(projects))
 }
 

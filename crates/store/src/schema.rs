@@ -508,6 +508,20 @@ impl Database {
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_quota_latest ON quota_snapshot(provider, limit_id, window, origin, observed_at);",
         )?;
+        // Recent rate-limit, approval and error events are read every second (automation
+        // routing, the Antigravity limit cross-check); without this each read walked every
+        // activity row.
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_activity_kind ON activity_event(kind, timestamp);",
+        )?;
+        // The chat list, read about once a second while an agent writes, looks up each chat's
+        // subagents, its last prompt and its latest activity. Without these each read sorted
+        // every message and activity row of every listed chat.
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_session_parent ON session(parent_session_id);
+             CREATE INDEX IF NOT EXISTS idx_chat_event_role ON chat_event(session_id, role, turn_index, created_at);
+             CREATE INDEX IF NOT EXISTS idx_activity_latest ON activity_event(session_id, julianday(timestamp), id);",
+        )?;
         crate::profiles::migrate_v19(&mut self.conn)?;
         crate::profiles::migrate_v20(&mut self.conn)?;
         migrate_v21(&mut self.conn)?;

@@ -25,7 +25,13 @@ pub fn turn_outcome(lines: &[String]) -> TurnOutcome {
         )
     });
     let current = &lines[last_success.map_or(0, |index| index + 1)..];
-    if crate::quota::terminal_limit_message(&current.join("\n")).is_some() {
+    // A limit is an error line or what the screen ends with, not the same words in a reply or
+    // a command earlier in the turn.
+    if current.iter().any(|line| {
+        line.trim_start().starts_with("[ERROR]")
+            && crate::quota::terminal_limit_message(line).is_some()
+    }) || crate::quota::live_terminal_limit(current).is_some()
+    {
         return TurnOutcome::Limited;
     }
     for line in current.iter().rev() {
@@ -74,6 +80,22 @@ mod tests {
             ("[DONE] turn complete\nnew work", TurnOutcome::Unknown),
             ("[DONE] context compacted", TurnOutcome::Unknown),
             ("waiting for approval", TurnOutcome::Unknown),
+            (
+                "You've hit your limit \u{b7} resets 11pm\n>",
+                TurnOutcome::Limited,
+            ),
+            (
+                "You've hit your limit \u{b7} resets 11pm\n\u{276f} 1. Stop and wait for limit to reset\n  2. Switch to extra usage",
+                TurnOutcome::Limited,
+            ),
+            (
+                "\u{25a0} You've hit your usage limit.\n\u{203a} \n  ? for shortcuts",
+                TurnOutcome::Limited,
+            ),
+            (
+                "grep -rn resource_exhausted crates\nNo matches, the code is fine.",
+                TurnOutcome::Unknown,
+            ),
         ] {
             assert_eq!(
                 turn_outcome(&text.lines().map(str::to_owned).collect::<Vec<_>>()),

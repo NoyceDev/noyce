@@ -82,27 +82,53 @@ impl Database {
         &self,
         latest: &QuotaSnapshot,
     ) -> Result<Vec<QuotaSnapshot>, Error> {
+        let start = latest.observed_at - chrono::Duration::minutes(15);
+        let window = match latest.window {
+            QuotaWindow::FiveHour => "five_hour",
+            QuotaWindow::Weekly => "weekly",
+            QuotaWindow::Monthly => "monthly",
+        };
         let mut stmt = self.conn.prepare_cached(
             "SELECT provider, limit_id, window, used_pct, resets_at, plan, basis, observed_at, origin
              FROM quota_snapshot WHERE provider=?1 AND limit_id=?2 AND window=?3 AND origin=?4
-               AND observed_at >= ?5 AND observed_at < ?6",
+               AND observed_at >= ?5 AND observed_at < ?6 ORDER BY observed_at",
         )?;
-        let rows = stmt.query_map(
-            params![
-                latest.provider,
-                latest.limit_id,
-                match latest.window {
-                    QuotaWindow::FiveHour => "five_hour",
-                    QuotaWindow::Weekly => "weekly",
-                    QuotaWindow::Monthly => "monthly",
-                },
-                latest.origin,
-                (latest.observed_at - chrono::Duration::minutes(15)).to_rfc3339(),
-                latest.observed_at.to_rfc3339(),
-            ],
-            quota_snapshot_from_row,
-        )?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut samples = stmt
+            .query_map(
+                params![
+                    latest.provider,
+                    latest.limit_id,
+                    window,
+                    latest.origin,
+                    start.to_rfc3339(),
+                    latest.observed_at.to_rfc3339(),
+                ],
+                quota_snapshot_from_row,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        // Unchanged readings fold into the first and last of their run, so a run that began
+        // before the window leaves no row at its start. Its value held there: count it from it.
+        let before = self
+            .conn
+            .prepare_cached(
+                "SELECT provider, limit_id, window, used_pct, resets_at, plan, basis, observed_at, origin
+                 FROM quota_snapshot WHERE provider=?1 AND limit_id=?2 AND window=?3 AND origin=?4
+                   AND observed_at < ?5 ORDER BY observed_at DESC LIMIT 1",
+            )?
+            .query_row(
+                params![latest.provider, latest.limit_id, window, latest.origin, start.to_rfc3339()],
+                quota_snapshot_from_row,
+            )
+            .optional()?;
+        if let (Some(mut before), Some(first)) = (before, samples.first())
+            && before.used_pct == first.used_pct
+            && before.resets_at == first.resets_at
+            && before.basis == first.basis
+        {
+            before.observed_at = start;
+            samples.insert(0, before);
+        }
+        Ok(samples)
     }
 
     /// Replaces `provider`'s pool membership (`(pool, model name)` pairs) as reported by its limits
@@ -279,6 +305,28 @@ impl Database {
         Ok(())
     }
 
+    /// Deletes quota readings older than `days` days, except each limit's newest reading (a
+    /// limit read long ago still shows). Only the newest reading and the last minutes before it
+    /// are ever read, and the latest-reading query walks every kept row several times a second.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the delete fails.
+    pub fn purge_quota_snapshots_older_than(&self, days: u32) -> Result<usize, Error> {
+        Ok(self.conn.execute(
+            "DELETE FROM quota_snapshot
+             WHERE julianday(observed_at) < julianday('now', '-' || ?1 || ' days')
+               AND EXISTS (
+                   SELECT 1 FROM quota_snapshot newer
+                   WHERE newer.provider = quota_snapshot.provider
+                     AND newer.limit_id = quota_snapshot.limit_id
+                     AND newer.window = quota_snapshot.window
+                     AND newer.origin = quota_snapshot.origin
+                     AND newer.observed_at > quota_snapshot.observed_at
+               )",
+            [days],
+        )?)
+    }
+
     /// Removes stored quota snapshots for `provider` (and optionally a specific `origin`, such as
     /// `""` for this computer or `"wsl:<distro>"`). When `origin` is `None`, clears all origins
     /// as well as cached pool-member mappings for `provider`.
@@ -340,6 +388,145 @@ mod tests {
     }
     use chrono::Utc;
     use noyce_core::TrustLevel;
+
+    /// Activity reads by kind run every second (automation events, the Antigravity limit
+    /// cross-check): they must seek an index, not walk every activity row.
+    #[test]
+    fn activity_reads_by_kind_use_an_index() {
+        let db = Database::open_in_memory().expect("db");
+        for sql in [
+            "SELECT a.tool_name, MAX(a.timestamp) FROM activity_event a JOIN session s ON s.id = a.session_id WHERE s.agent = 'antigravity' AND a.kind = 'rate_limited' GROUP BY a.tool_name",
+            "SELECT id FROM activity_event WHERE kind IN ('rate_limited','approval_wait','error') AND julianday(timestamp)>=julianday('now','-30 minutes') ORDER BY id DESC LIMIT 100",
+        ] {
+            let plan: Vec<String> = db
+                .conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .expect("plan")
+                .query_map([], |row| row.get::<_, String>(3))
+                .expect("rows")
+                .collect::<Result<_, _>>()
+                .expect("plan rows");
+            let plan = plan.join("\n");
+            assert!(plan.contains("idx_activity_kind"), "{plan}");
+        }
+    }
+
+    #[test]
+    fn an_unchanged_reading_moves_the_newest_forward_instead_of_adding_a_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = Database::open(&dir.path().join("store.db")).expect("open");
+        let start = Utc::now() - chrono::Duration::minutes(10);
+        let reading = |minute: i64, used: f64| noyce_core::QuotaSnapshot {
+            observed_at: start + chrono::Duration::minutes(minute),
+            ..pool("codex", FIVE, used, start)
+        };
+        let cp = SourceCheckpoint {
+            file_path: "q.jsonl".to_owned(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp".to_owned(),
+            last_ingested_at: start,
+        };
+        for minute in 0..5 {
+            db.commit_batch(&[], &[], &[], &[], &[reading(minute, 10.0)], &cp)
+                .expect("commit");
+        }
+        db.commit_batch(&[], &[], &[], &[], &[reading(5, 12.0)], &cp)
+            .expect("commit");
+        let rows: Vec<(f64, String)> = db
+            .conn
+            .prepare("SELECT used_pct, observed_at FROM quota_snapshot ORDER BY observed_at")
+            .expect("prepare")
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("collect");
+        // The unchanged stretch keeps its first and last reading, so the pace still sees when
+        // usage really started to move.
+        let at = |minute: i64| (start + chrono::Duration::minutes(minute)).to_rfc3339();
+        assert_eq!(rows, [(10.0, at(0)), (10.0, at(4)), (12.0, at(5))]);
+    }
+
+    #[test]
+    fn pace_samples_count_a_folded_run_from_the_window_start() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = Database::open(&dir.path().join("store.db")).expect("open");
+        let start = Utc::now() - chrono::Duration::minutes(40);
+        let reading = |minute: i64, used: f64| noyce_core::QuotaSnapshot {
+            observed_at: start + chrono::Duration::minutes(minute),
+            ..pool("codex", FIVE, used, start)
+        };
+        let cp = SourceCheckpoint {
+            file_path: "q.jsonl".to_owned(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp".to_owned(),
+            last_ingested_at: start,
+        };
+        // 10% from minute 0 to 30 (folded to rows at 0 and 30), then 13% at minute 32.
+        for minute in (0..=30).step_by(2) {
+            db.commit_batch(&[], &[], &[], &[], &[reading(minute, 10.0)], &cp)
+                .expect("commit");
+        }
+        let latest = reading(32, 13.0);
+        db.commit_batch(&[], &[], &[], &[], std::slice::from_ref(&latest), &cp)
+            .expect("commit");
+        let samples = db.recent_quota_samples(&latest).expect("samples");
+        let seen: Vec<(f64, chrono::DateTime<Utc>)> = samples
+            .iter()
+            .map(|s| (s.used_pct, s.observed_at))
+            .collect();
+        // 10% held at the window start (minute 17), so the pace is 3% in 15 minutes, not in 2.
+        let at = |minute: i64| start + chrono::Duration::minutes(minute);
+        assert_eq!(seen, [(10.0, at(17)), (10.0, at(30))]);
+    }
+
+    #[test]
+    fn old_quota_readings_are_dropped_but_each_limits_newest_stays() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = Database::open(&dir.path().join("store.db")).expect("open");
+        let now = Utc::now();
+        // Each reading differs, so none folds into the one before.
+        let reading = |id: &str, days: i64| noyce_core::QuotaSnapshot {
+            observed_at: now - chrono::Duration::days(days),
+            ..pool(
+                id,
+                FIVE,
+                10.0 + f64::from(u8::try_from(days).unwrap_or(0)),
+                now,
+            )
+        };
+        let readings = [
+            reading("busy", 9),
+            reading("busy", 5),
+            reading("busy", 0),
+            reading("quiet", 30),
+            reading("quiet", 20),
+        ];
+        let cp = SourceCheckpoint {
+            file_path: "q.jsonl".to_owned(),
+            last_read_offset: 1,
+            file_size: 1,
+            fingerprint: "fp".to_owned(),
+            last_ingested_at: now,
+        };
+        db.commit_batch(&[], &[], &[], &[], &readings, &cp)
+            .expect("commit");
+        assert_eq!(db.purge_quota_snapshots_older_than(2).expect("purge"), 3);
+        let left: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM quota_snapshot", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(left, 2);
+        let mut latest: Vec<_> = db
+            .get_latest_quota_snapshots()
+            .expect("latest")
+            .into_iter()
+            .map(|q| (q.limit_id, (now - q.observed_at).num_days()))
+            .collect();
+        latest.sort();
+        assert_eq!(latest, [("busy".to_owned(), 0), ("quiet".to_owned(), 20)]);
+    }
 
     fn pool(
         id: &str,

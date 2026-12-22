@@ -635,34 +635,75 @@ mod tests {
     }
 }
 
+/// Words agents print when a provider refuses work for a limit, lowercase.
+pub const LIMIT_MARKERS: &[&str] = &[
+    "individual quota reached",
+    "quota reached",
+    "usage limit reached",
+    "you've hit your usage limit",
+    "usage_limit_reached",
+    "you've hit your limit",
+    "rate limit reached",
+    "rate limit exceeded",
+    "quota exceeded",
+    "rate_limit_exceeded",
+    "resource_exhausted",
+    "too many requests",
+];
+
+fn has_limit_marker(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    LIMIT_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
 /// Recognizes an explicit provider rejection without guessing quota from generic errors.
 #[must_use]
 pub fn terminal_limit_message(text: &str) -> Option<String> {
-    text.lines().rev().find_map(|line| {
-        let lower = line.to_ascii_lowercase();
-        [
-            "individual quota reached",
-            "quota reached",
-            "usage limit reached",
-            "you've hit your usage limit",
-            "usage_limit_reached",
-            "you've hit your limit",
-            "rate limit reached",
-            "rate limit exceeded",
-            "quota exceeded",
-            "rate_limit_exceeded",
-            "resource_exhausted",
-            "too many requests",
-        ]
+    text.lines()
+        .rev()
+        .find(|line| has_limit_marker(line))
+        .map(limit_message)
+}
+
+fn limit_message(line: &str) -> String {
+    format!(
+        "Limit reached. {}",
+        line.trim().chars().take(400).collect::<String>()
+    )
+}
+
+/// The limit an agent's screen shows now: its last limit line, when only the agent's own
+/// screen furniture follows it (the input line, dividers, menu choices, key hints, turn
+/// markers). The same words in a command, its output or a reply are followed by more output.
+#[must_use]
+pub fn live_terminal_limit<S: AsRef<str>>(lines: &[S]) -> Option<String> {
+    let at = lines
         .iter()
-        .any(|marker| lower.contains(marker))
-        .then(|| {
-            format!(
-                "Limit reached. {}",
-                line.trim().chars().take(400).collect::<String>()
-            )
-        })
-    })
+        .rposition(|line| has_limit_marker(line.as_ref()))?;
+    lines[at + 1..]
+        .iter()
+        .all(|line| screen_furniture(line.as_ref()))
+        .then(|| limit_message(lines[at].as_ref()))
+}
+
+/// A line an agent's terminal draws around its output rather than as output.
+fn screen_furniture(line: &str) -> bool {
+    let line = line.trim();
+    let lower = line.to_ascii_lowercase();
+    let after_cursor = line.trim_start_matches(['\u{276f}', '\u{203a}', '>', ' ']);
+    line.is_empty()
+        // The input line, with or without a placeholder.
+        || ["\u{276f}", "\u{203a}", ">"].iter().any(|prompt| line.starts_with(prompt))
+        || line == "$"
+        // Borders and dividers.
+        || line.chars().all(|c| matches!(c, '\u{2500}'..='\u{257f}' | '-' | '=' | '_' | '|' | ' '))
+        // Menu choices such as "1. Stop and wait for limit to reset".
+        || after_cursor.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        // Key hints and the status footer.
+        || ["for shortcuts", "esc to", "enter to", "ctrl+", "shift+tab", "tab to", "context left", "to cycle"]
+            .iter()
+            .any(|hint| lower.contains(hint))
+        || ["[ERROR]", "[DONE]", "[CANCEL]"].iter().any(|marker| line.starts_with(marker))
 }
 
 #[cfg(test)]
@@ -675,6 +716,41 @@ mod terminal_limit_tests {
         assert!(message.contains("Resets in 110h28m58s"));
         assert!(super::terminal_limit_message("Network error").is_none());
         assert!(super::terminal_limit_message("Context window 80% used").is_none());
+    }
+
+    #[test]
+    fn a_limit_is_live_only_when_screen_furniture_alone_follows_it() {
+        use super::live_terminal_limit;
+        // Codex: the error, then its input line and footer redrawn below it.
+        let codex = [
+            "\u{25a0} You've hit your usage limit. Try again at 3:45 PM.",
+            "",
+            "\u{203a} Ask Codex to do anything",
+            "  ? for shortcuts                                  100% context left",
+        ];
+        assert_eq!(
+            live_terminal_limit(&codex).as_deref(),
+            Some("Limit reached. \u{25a0} You've hit your usage limit. Try again at 3:45 PM.")
+        );
+        // Claude: the limit, then its menu.
+        let claude = [
+            "You've hit your limit \u{b7} resets 11pm",
+            "\u{276f} 1. Stop and wait for limit to reset",
+            "  2. Switch to extra usage",
+            "Enter to confirm \u{b7} Esc to cancel",
+            "\u{2500}\u{2500}\u{2500}\u{2500}",
+        ];
+        assert!(live_terminal_limit(&claude).is_some());
+        // The words in a command and its output, then a reply: not live.
+        let grep = [
+            "\u{23fa} Bash(grep -rn resource_exhausted crates)",
+            "  \u{23bf} crates/core/src/quota.rs:654: \"resource_exhausted\",",
+            "\u{23fa} Only the marker list mentions it.",
+            "> ",
+            "? for shortcuts",
+        ];
+        assert_eq!(live_terminal_limit(&grep), None);
+        assert_eq!(live_terminal_limit(&["all good", "> "]), None);
     }
 }
 /// Narrows `snapshots` to the readings of the account a session runs under. For each provider,

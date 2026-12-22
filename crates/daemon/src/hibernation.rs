@@ -131,8 +131,8 @@ pub(crate) async fn list_hibernated_handler(
 /// message, a model switch), so its hibernated mark is stale and is dropped. Waking it would
 /// start a second agent on the same conversation.
 fn superseded(db: &Database, id: &str) -> bool {
-    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
     let hosted = noyce_pty::list_active_sessions();
+    let sessions = crate::remote::binding_sessions(db, &[id], &hosted).unwrap_or_default();
     let live = crate::remote::conversation_host(db, id, &sessions, &hosted)
         .ok()
         .flatten()
@@ -494,8 +494,8 @@ pub(crate) async fn wake_session_inner(
         // running again, so this wake is done rather than an error.
         let awake = {
             let db = db.lock().await;
-            let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
             let hosted = noyce_pty::list_active_sessions();
+            let sessions = crate::remote::binding_sessions(&db, &[id], &hosted).unwrap_or_default();
             crate::remote::conversation_host(&db, id, &sessions, &hosted)
                 .ok()
                 .flatten()

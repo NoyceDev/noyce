@@ -4352,9 +4352,10 @@ html[data-resizing='true'] body { user-select: none; }
 .pane-pin-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  width: 24px;
   height: 24px;
-  padding: 0 7px;
+  padding: 0;
   border-radius: 6px;
   border: 0;
   background: transparent;
@@ -4366,7 +4367,6 @@ html[data-resizing='true'] body { user-select: none; }
   opacity: 1;
   transition: opacity var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
 }
-.pane-pin-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel:hover .pane-pin-btn,
 .workspace-tool-panel:hover .pane-pin-btn,
 .pane-pin-btn:hover,

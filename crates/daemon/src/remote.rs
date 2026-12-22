@@ -947,7 +947,7 @@ fn agent_exit_info(
     hosted: &[noyce_pty::SessionRecord],
     read_exit: impl FnOnce(&str) -> Option<noyce_pty::ExitInfo>,
 ) -> Option<noyce_pty::ExitInfo> {
-    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+    let sessions = binding_sessions(db, &[id], hosted).unwrap_or_default();
     let running = conversation_host(db, id, &sessions, hosted)
         .ok()
         .flatten()
@@ -966,7 +966,7 @@ async fn agent_activity(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let hosted = noyce_pty::list_active_sessions();
     let (host, replies) = {
         let guard = db.lock().await;
-        let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
+        let sessions = binding_sessions(&guard, &[id], &hosted).unwrap_or_default();
         let host = conversation_host(&guard, id, &sessions, &hosted)
             .ok()
             .flatten()
@@ -1082,7 +1082,7 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let hosted = noyce_pty::list_active_sessions();
     let host = {
         let guard = db.lock().await;
-        let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
+        let sessions = binding_sessions(&guard, &[id], &hosted).unwrap_or_default();
         conversation_host(&guard, id, &sessions, &hosted)
             .ok()
             .flatten()
@@ -4391,7 +4391,7 @@ pub(crate) fn live_hosted_native_ids(db: &Database) -> Vec<String> {
             native_ids.push(id.clone());
         }
     }
-    let sessions = db.list_active_sessions(usize::MAX).unwrap_or_default();
+    let sessions = binding_sessions(db, &[], &hosted).unwrap_or_default();
     for (session, _) in session_bindings(&sessions, &hosted) {
         if !native_ids.contains(&session.id) {
             native_ids.push(session.id.clone());

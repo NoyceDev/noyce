@@ -37,13 +37,13 @@ for (const width of [1440, 390]) {
     if (width === 390) {
       await page.getByRole('button', { name: 'More actions', exact: true }).click();
       await page.getByRole('menuitem', { name: 'Thinking effort', exact: true }).click();
-    } else await page.getByRole('button', { name: 'Select effort', exact: true }).click();
+    } else await page.getByRole('button', { name: /^Thinking effort: / }).click();
     await page.getByRole('combobox', { name: 'Thinking effort', exact: true }).click();
     await page.getByRole('option', { name: 'Light', exact: true }).click();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
     await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('connecting'));
     await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('ready'));
-    await expect(page.getByRole('button', { name: 'Light', exact: true, includeHidden: true })).toHaveAttribute('title', 'Thinking effort: Light');
+    await expect(page.getByRole('button', { name: 'Thinking effort: Light', exact: true, includeHidden: true })).toHaveAttribute('title', 'Thinking effort: Light');
     const providerBounds = (await page.locator('.composer .bar > .model-btn[aria-haspopup="menu"]').boundingBox())!;
     const attachBounds = (await page.getByRole('button', { name: 'Attach files', exact: true }).boundingBox())!;
     expect(Math.abs(providerBounds.y + providerBounds.height / 2 - attachBounds.y - attachBounds.height / 2)).toBeLessThan(1);

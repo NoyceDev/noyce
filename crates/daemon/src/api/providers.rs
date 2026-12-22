@@ -605,35 +605,41 @@ pub(super) async fn providers_overview_handler(
         .map(str::to_owned);
     let include_disabled = query.include_disabled.unwrap_or(false);
     // A read connection of its own: the cards never wait behind the shared database lock.
-    let (views, today, last_30_days, profile, missing_requested) =
-        crate::reads::read(&state.db, move |db| {
-            let (profile, missing) = if let Some(pid) = requested.as_deref() {
-                match db.get_profile(pid)? {
-                    Some(p) => (Some(p), false),
-                    None => (None, true),
-                }
-            } else {
-                let active = db
-                    .active_profile_id()
-                    .ok()
-                    .and_then(|id| db.get_profile(&id).ok().flatten());
-                (active, false)
-            };
-            Ok::<_, noyce_store::Error>((
-                super::quota::quota_views_from_db(
-                    db,
-                    db.get_latest_quota_snapshots()?,
-                    chrono::Utc::now(),
-                )?,
-                db.usage_report_providers("today", None, None)?,
-                db.usage_report_providers("30d", None, None)?,
-                profile,
-                missing,
-            ))
+    let spend = |range: &'static str| {
+        crate::reads::kept(&state.db, format!("provider spend {range}"), move |db| {
+            db.usage_report_providers(range, None, None)
         })
-        .await
-        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    };
+    let (today, last_30_days) = match (spend("today").await, spend("30d").await) {
+        (Some(Ok(today)), Some(Ok(last_30_days))) => (today, last_30_days),
+        _ => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    let (views, profile, missing_requested) = crate::reads::read(&state.db, move |db| {
+        let (profile, missing) = if let Some(pid) = requested.as_deref() {
+            match db.get_profile(pid)? {
+                Some(p) => (Some(p), false),
+                None => (None, true),
+            }
+        } else {
+            let active = db
+                .active_profile_id()
+                .ok()
+                .and_then(|id| db.get_profile(&id).ok().flatten());
+            (active, false)
+        };
+        Ok::<_, noyce_store::Error>((
+            super::quota::quota_views_from_db(
+                db,
+                db.get_latest_quota_snapshots()?,
+                chrono::Utc::now(),
+            )?,
+            profile,
+            missing,
+        ))
+    })
+    .await
+    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if missing_requested {
         return Err(StatusCode::NOT_FOUND);
     }

@@ -17,6 +17,8 @@ pub struct SourceCheckpoint {
     pub last_ingested_at: DateTime<Utc>,
 }
 
+/// A stored quota reading: rowid, used %, reset time, plan, basis and when it was read.
+type StoredReading = (i64, f64, Option<String>, Option<String>, String, String);
 impl Database {
     /// Atomically commits parsed events along with the file checkpoint in a single SQLite transaction.
     ///
@@ -188,6 +190,17 @@ impl Database {
                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                 "#,
             )?;
+            // Agents repeat an unchanged reading on every response (Codex on each one). When
+            // the two newest stored readings already say the same, the newest only moves
+            // forward: an unchanged stretch keeps its first and last reading, which is all the
+            // pace needs, instead of one row per response.
+            let mut newest = tx.prepare_cached(
+                "SELECT rowid, used_pct, resets_at, plan, basis, observed_at FROM quota_snapshot
+                 WHERE provider=?1 AND limit_id=?2 AND window=?3 AND origin=?4
+                 ORDER BY observed_at DESC LIMIT 2",
+            )?;
+            let mut extend =
+                tx.prepare_cached("UPDATE quota_snapshot SET observed_at=?1 WHERE rowid=?2")?;
             for q in quota {
                 let resets_str = q.resets_at.map(|dt| dt.to_rfc3339());
                 let window_str = match q.window {
@@ -195,6 +208,31 @@ impl Database {
                     QuotaWindow::Weekly => "weekly",
                     QuotaWindow::Monthly => "monthly",
                 };
+                let observed = q.observed_at.to_rfc3339();
+                let last_two: Vec<StoredReading> = newest
+                    .query_map(params![q.provider, q.limit_id, window_str, q.origin], |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                let unchanged = last_two.len() == 2
+                    && last_two.iter().all(|(_, used, resets, plan, basis, _)| {
+                        *used == q.used_pct
+                            && *resets == resets_str
+                            && *plan == q.plan
+                            && basis == q.basis.as_str()
+                    })
+                    && last_two[0].5 <= observed;
+                if unchanged {
+                    extend.execute(params![observed, last_two[0].0])?;
+                    continue;
+                }
                 stmt.execute(params![
                     q.provider,
                     q.limit_id,
@@ -203,7 +241,7 @@ impl Database {
                     resets_str,
                     q.plan,
                     q.basis.as_str(),
-                    q.observed_at.to_rfc3339(),
+                    observed,
                     q.origin,
                 ])?;
             }

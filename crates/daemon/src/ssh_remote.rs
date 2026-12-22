@@ -2369,7 +2369,17 @@ pub(crate) fn projects_with_machines(
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<Vec<noyce_store::ProjectUsage>, noyce_store::Error> {
-    let mut rows = db.generate_project_report(range, from, to)?;
+    Ok(with_machines(
+        db,
+        db.generate_project_report(range, from, to)?,
+    ))
+}
+
+/// Adds the SSH machine projects, and the machine of each SSH project, to `rows`.
+pub(crate) fn with_machines(
+    db: &Database,
+    mut rows: Vec<noyce_store::ProjectUsage>,
+) -> Vec<noyce_store::ProjectUsage> {
     for ssh in project_rows(db) {
         match rows.iter_mut().find(|row| row.id == ssh.id) {
             Some(row) => {
@@ -2381,7 +2391,7 @@ pub(crate) fn projects_with_machines(
             None => rows.push(ssh),
         }
     }
-    Ok(rows)
+    rows
 }
 
 fn place_on(target: &SshTarget, folder: &str) -> noyce_core::place::Place {

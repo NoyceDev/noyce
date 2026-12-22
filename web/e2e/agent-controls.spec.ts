@@ -51,7 +51,7 @@ test('compact is hidden when unsupported and disabled while working', async ({ p
   await page.goto('http://controls.test/?compact=no&noEffort');
   await page.evaluate(() => (window as any).fixtureConnection('ready'));
   await expect(page.getByRole('button', { name: 'Compact context', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Select effort', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Thinking effort: / })).toHaveCount(0);
   await page.goto('http://controls.test/?compact=yes&running');
   await page.evaluate(() => (window as any).fixtureConnection('ready'));
   await expect(page.getByRole('button', { name: 'Compact context', exact: true })).toBeDisabled();
@@ -74,7 +74,7 @@ test('Claude effort is sent with the launch and resets when its model changes', 
   await page.locator('.composer .bar > button.model-btn:not(.effort-btn)').click();
   await page.getByRole('menuitemradio', { name: 'Claude Code', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Claude Code model 1', exact: true }).click();
-  await page.getByRole('button', { name: 'Select effort', exact: true }).click();
+  await page.getByRole('button', { name: /^Thinking effort: / }).click();
   await page.getByRole('combobox', { name: 'Thinking effort', exact: true }).click();
   await page.getByRole('option', { name: 'Light', exact: true }).click();
   await page.getByRole('button', { name: 'Done', exact: true }).click();
@@ -85,7 +85,7 @@ test('Claude effort is sent with the launch and resets when its model changes', 
   ]);
   await page.locator('.composer .bar > button.model-btn:not(.effort-btn)').click();
   await page.getByRole('menuitemradio', { name: 'Claude Code model 2', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Select effort', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Thinking effort: / })).toBeVisible();
 });
 
 test('Thinking effort opens on its picker and Escape gives focus back to its button (#719)', async ({ page }) => {
@@ -94,7 +94,7 @@ test('Thinking effort opens on its picker and Escape gives focus back to its but
   await page.locator('.composer .bar > button.model-btn:not(.effort-btn)').click();
   await page.getByRole('menuitemradio', { name: 'Claude Code', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Claude Code model 1', exact: true }).click();
-  const trigger = page.getByRole('button', { name: 'Select effort', exact: true });
+  const trigger = page.getByRole('button', { name: /^Thinking effort: / });
   await trigger.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('combobox', { name: 'Thinking effort', exact: true })).toBeFocused();

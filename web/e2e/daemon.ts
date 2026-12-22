@@ -17,7 +17,7 @@ export interface Daemon {
   stop(): Promise<void>;
 }
 
-function binaryPath(): string {
+export function binaryPath(): string {
   if (process.env.NOYCE_BINARY) return path.resolve(process.env.NOYCE_BINARY);
   const target = process.env.CARGO_TARGET_DIR ?? path.join(repoRoot, 'target');
   return path.join(target, 'debug', process.platform === 'win32' ? 'noyce.exe' : 'noyce');
@@ -37,7 +37,7 @@ async function freePort(): Promise<number> {
 }
 
 /** Copies anonymized agent logs from `fixtures/` into the temp agent homes the daemon scans. */
-async function seed(home: string, desktopClaude: boolean): Promise<void> {
+export async function seed(home: string, desktopClaude: boolean): Promise<void> {
   const fixtures = path.join(repoRoot, 'fixtures');
   const claudeProject = path.join(home, 'claude', 'projects', '-work-console-demo');
   await mkdir(claudeProject, { recursive: true });
