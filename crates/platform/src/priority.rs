@@ -60,10 +60,19 @@ mod tests {
     use super::*;
     use std::process::{Child, Command, Stdio};
 
+    #[cfg(windows)]
+    const NORMAL: u32 = 0x20;
+
     fn sleeper() -> Child {
         let mut command = if cfg!(windows) {
             let mut command = Command::new("ping");
             command.args(["-n", "30", "127.0.0.1"]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // A child of a lowered process (a CI job) would start lowered too.
+                command.creation_flags(NORMAL);
+            }
             command
         } else {
             let mut command = Command::new("sleep");
@@ -95,7 +104,8 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         result.unwrap();
-        assert!(!before && after);
+        assert!(!before, "already lowered at the start");
+        assert!(after, "not lowered");
     }
 
     #[test]
