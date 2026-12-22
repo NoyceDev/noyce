@@ -42,6 +42,8 @@ macro_rules! word_enum {
     };
 }
 
+pub(crate) use word_enum;
+
 word_enum! {
     /// What kind of work a tool call did.
     StepClass {
