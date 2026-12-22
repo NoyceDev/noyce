@@ -90,8 +90,9 @@ A saved default that is no longer installed falls back to the platform default. 
 ## macOS (arm64 and x64)
 
 ### Verified
-- Release daemon compilation, clippy, tests and tarball packaging on `macos-15` and `macos-15-intel`.
-- Desktop `.dmg` and `.zip` packaging on both runners, and the packaged smoke test of the CLI archive (`scripts/smoke/run-packaged-smoke.mjs`).
+- Release daemon compilation and tarball packaging for both architectures on `macos-15` (Apple silicon): the x64 build is cross-compiled there and every check that runs it runs under Rosetta.
+- Clippy and tests on `macos-latest` in pull request and push CI (release runs leave them out; the release commit was tested on its pull request).
+- Desktop `.dmg` and `.zip` packaging for both architectures on `macos-15`, in the same job as that architecture's archive, and the packaged smoke test of the CLI archive (`scripts/smoke/run-packaged-smoke.mjs`).
 - Desktop smoke on both runners (`scripts/smoke/desktop-mac-smoke.mjs`): installs the `.dmg`, launches the app, and checks the menu bar icon, the title bar windowed and in full screen, Report a problem, and adding the `noyce` command to PATH.
 
 ### Known gaps

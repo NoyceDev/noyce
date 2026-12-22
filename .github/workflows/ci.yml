@@ -108,8 +108,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Validate platform behavior and existing adapters on every supported OS.
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Validate platform behavior and existing adapters on every supported OS. A release run (package=true)
+        # leaves out macOS: its commit was tested on its pull request, and the release build needs the few macOS
+        # runners a free account gets; the release still builds and smoke-tests both macOS targets.
+        os: ${{ inputs.package && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -337,7 +339,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # No macOS in a release run (package=true), as in the check job.
+        os: ${{ inputs.package && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -487,7 +490,8 @@ jobs:
     name: device e2e (ios simulator)
     runs-on: macos-15
     needs: changes
-    if: needs.changes.outputs.device == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Not in a release run (package=true): its commit was tested on its pull request, and the release build needs the macOS runners.
+    if: (needs.changes.outputs.device == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.package
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
