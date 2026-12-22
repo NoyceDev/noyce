@@ -201,7 +201,9 @@ fn codex_steps_snapshot() {
 #[test]
 fn codex_output_in_later_chunk() {
     let live = line_by_line(&fixture(CODEX), CODEX_PATH, CodexAdapter::new);
-    assert_eq!(story(&live), story(&codex_whole().tool_steps));
+    // Later chunks do not name the folder, so their patch paths stay relative.
+    let relative = |steps: &[ToolStep]| story(steps).join("\n").replace("/workspace/shop/", "");
+    assert_eq!(relative(&live), relative(&codex_whole().tool_steps));
 }
 
 #[test]

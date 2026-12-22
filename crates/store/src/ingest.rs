@@ -51,6 +51,35 @@ impl Database {
         checkpoint: &SourceCheckpoint,
         chat: &[ChatEvent],
     ) -> Result<(), Error> {
+        self.commit_batch_with_ledger(
+            projects,
+            sessions,
+            usage,
+            activity,
+            quota,
+            checkpoint,
+            chat,
+            &[],
+        )
+    }
+
+    /// Atomically commits everything read from one piece of a log: parsed events, local
+    /// conversation, tool calls for the chat ledger, and the checkpoint.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if any insert or checkpoint update fails.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_batch_with_ledger(
+        &mut self,
+        projects: &[Project],
+        sessions: &[Session],
+        usage: &[UsageRecord],
+        activity: &[ActivityEvent],
+        quota: &[QuotaSnapshot],
+        checkpoint: &SourceCheckpoint,
+        chat: &[ChatEvent],
+        steps: &[noyce_core::ledger::ToolStep],
+    ) -> Result<(), Error> {
         let tx = self.conn.transaction()?;
 
         // 1. Upsert projects
@@ -251,6 +280,8 @@ impl Database {
             let content = &event.content;
             tx.execute("INSERT OR IGNORE INTO chat_event (event_id, session_id, turn_index, role, content, tool_name, status, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (SELECT 1 FROM deleted_chat_event WHERE event_id=?9)", params![event.event_id, event.session_id, event.turn_index, event.role.as_str(), content, event.tool_name.as_deref().map(noyce_core::redact::redact_chat_content), event.status.as_deref().map(noyce_core::redact::redact_chat_content), event.created_at.to_rfc3339(), event_marker(&event.event_id)])?;
         }
+
+        crate::ledger::write_steps(&tx, sessions, steps, &checkpoint.file_path)?;
 
         // 6. Update source file checkpoint
         {

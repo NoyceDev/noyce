@@ -31,6 +31,7 @@ pub use graph::{ConversationMemberRow, GraphMark};
 #[cfg(test)]
 mod idle_cost_tests;
 mod ingest;
+mod ledger;
 mod pricing;
 mod profiles;
 mod projects;

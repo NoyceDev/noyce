@@ -249,6 +249,22 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     ),
     ("desktop_preferences", "one row per setting"),
     ("hidden_conversation", "one row per chat the person hid"),
+    (
+        "ledger_edge",
+        "links between a chat's ledger entries; removed with the chat",
+    ),
+    (
+        "ledger_meta",
+        "one row, plus one per chat whose record was deleted",
+    ),
+    (
+        "ledger_node",
+        "one row per file, command, test or task of a chat; removed with the chat",
+    ),
+    (
+        "ledger_step",
+        "one row per tool call made since the ledger began; removed with the chat",
+    ),
     ("notification_settings", "a single settings row"),
     ("profiles", "profiles the person made"),
     ("project", "one row per project folder"),

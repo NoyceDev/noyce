@@ -375,7 +375,10 @@ impl SourceAdapter for CodexAdapter {
                         call_id: "",
                         turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
                         at: ts,
-                        cwd: self.cwd.as_deref().or(ctx.fallback_cwd.as_deref()),
+                        // Only the folder the log names: a stored fallback is the repository's
+                        // main folder, which is wrong for a chat in a worktree. Ingest completes
+                        // a path that stays relative.
+                        cwd: self.cwd.as_deref(),
                     };
                     crate::codex_steps::record(&mut self.steps, site, payload, &mut batch);
                     let offset = i64::try_from(current_offset).unwrap_or(i64::MAX);

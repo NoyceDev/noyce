@@ -184,6 +184,7 @@ pub(crate) fn drop_writer_sessions_in(
     batch
         .activity_events
         .retain(|event| !gone(&event.session_id));
+    batch.tool_steps.retain(|step| !gone(&step.session_id));
     batch
         .usage_records
         .retain(|record| !gone(&record.session_id));
