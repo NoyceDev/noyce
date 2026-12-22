@@ -31,7 +31,11 @@ pub(super) fn apply(
         .collect();
     let mut changed = false;
     for mut event in news {
-        let Some(id) = db.jake_insert_event(&event)? else {
+        let mut kept = event.clone();
+        for label in &mut kept.labels {
+            *label = noyce_core::redact::redact_chat_content(label);
+        }
+        let Some(id) = db.jake_insert_event(&kept)? else {
             continue;
         };
         event.id = id;

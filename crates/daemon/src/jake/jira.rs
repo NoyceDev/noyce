@@ -10,7 +10,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 const JQL: &str = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC";
-const MOST: u32 = 50;
+const MOST: u32 = 100;
 
 pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError> {
     let client = JiraClient::from_saved_for_profile(&*db.lock().await, DEFAULT_PROFILE_ID, "")
@@ -51,5 +51,6 @@ pub(super) async fn ask(client: &JiraClient) -> Result<Polled, WatchError> {
     Ok(Polled {
         tickets: Some((tickets, all)),
         states: Vec::new(),
+        partial: false,
     })
 }

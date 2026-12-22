@@ -96,8 +96,9 @@ impl Seen {
         self.states.get(key).map(String::as_str)
     }
 
-    /// Events for everything whose state changed since last time.
-    pub fn states(&mut self, now: Vec<StateNow>) -> Vec<JakeEvent> {
+    /// Events for everything whose state changed since last time. What is not in `now` is
+    /// forgotten, unless the answer was not `complete`.
+    pub fn states(&mut self, now: Vec<StateNow>, complete: bool) -> Vec<JakeEvent> {
         let mut before = std::mem::take(&mut self.states);
         let mut news = Vec::new();
         for item in now {
@@ -109,6 +110,9 @@ impl Seen {
                 news.push(item.event);
             }
             self.states.insert(item.key, state);
+        }
+        if !complete {
+            self.states.append(&mut before);
         }
         news
     }
@@ -212,7 +216,7 @@ mod tests {
                 state,
                 event: ticket("a#1", 1),
             };
-            seen.states(vec![now]).len()
+            seen.states(vec![now], true).len()
         };
         assert_eq!(poll(None), 0, "still running");
         assert_eq!(poll(Some("failed")), 1);
@@ -221,7 +225,9 @@ mod tests {
         assert_eq!(poll(Some("failed")), 0, "failed the same way");
         assert_eq!(poll(Some("passed")), 1);
         assert_eq!(poll(Some("failed")), 1);
-        assert_eq!(seen.states(Vec::new()).len(), 0);
+        assert_eq!(seen.states(Vec::new(), false).len(), 0);
+        assert!(!seen.states.is_empty(), "an answer in part forgets nothing");
+        assert_eq!(seen.states(Vec::new(), true).len(), 0);
         assert_eq!(seen, Seen::default(), "what is gone is forgotten");
     }
 }

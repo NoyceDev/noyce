@@ -868,7 +868,7 @@ impl JiraClient {
         let url = format!("{}/rest/api/3/search/jql", self.site_url);
         let payload = json!({
             "jql": jql,
-            "maxResults": max_results.clamp(1, 50),
+            "maxResults": max_results.clamp(1, 100),
             "fields": ["summary", "description", "status", "project", "issuetype", "assignee", "priority", "updated", "labels"]
         });
         let resp = self

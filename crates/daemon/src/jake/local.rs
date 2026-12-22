@@ -26,7 +26,7 @@ pub(super) async fn quotas(
     .await?;
     save(db, EventSource::Quota, settings.clone(), move |seen| {
         let was_used = seen.clone();
-        let news = seen.states(now);
+        let news = seen.states(now, true);
         // A limit that was never close to its end resets without anybody noticing.
         news.into_iter()
             .filter(|event| was_used.state(&event.external_id) == Some("used"))
@@ -110,5 +110,6 @@ pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError
     Ok(Polled {
         tickets: None,
         states,
+        partial: false,
     })
 }

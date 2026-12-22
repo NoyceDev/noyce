@@ -213,7 +213,7 @@ async fn reading_only_gets_read_access_and_not_an_agent_that_cannot_be_held_to_i
         &[("NOY-1", Template::InvestigateOnly)],
     )
     .await;
-    night.computer.lock().unwrap().agents = vec!["opencode", "codex"];
+    night.computer.lock().unwrap().agents = vec!["opencode", "antigravity", "codex"];
     night
         .settings(|it| it.agent_order = vec!["opencode".into()])
         .await;
@@ -375,6 +375,47 @@ async fn after_a_restart_the_same_step_goes_on_and_a_lost_one_starts_again() {
     let steps = night.steps("NOY-42").await;
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0], steps[1], "the same step, the same agent");
+}
+
+#[tokio::test]
+async fn a_restart_between_a_step_and_its_task_holds_nobody_up() {
+    let two = [("NOY-1", Template::ImplementOnly), ("NOY-2", Template::Fix)];
+    let night = night(JakeSettings::default(), &two).await;
+    night.tick().await;
+    night.run(|run| run.status = RunStatus::Completed).await;
+    {
+        // The step was saved as finished, the task still as it was.
+        let db = night.db.lock().await;
+        let mut step = db.jake_steps("linear:NOY-1").unwrap().remove(0);
+        step.finished_at = Some(Utc::now());
+        step.verdict = Some("Finished.".into());
+        db.jake_save_step(&step).unwrap();
+    }
+    night.tick().await;
+    assert_eq!(night.task("NOY-1").await.status, TaskStatus::Drafted);
+    assert_eq!(night.task("NOY-2").await.status, TaskStatus::Running);
+}
+
+#[tokio::test]
+async fn a_ticket_given_again_is_worked_on_again() {
+    let night = night(
+        JakeSettings::default(),
+        &[("NOY-1", Template::ImplementOnly)],
+    )
+    .await;
+    night.tick().await;
+    night.ends(RunStatus::Completed, None).await;
+    {
+        let db = night.db.lock().await;
+        let mut task = db.jake_task("linear:NOY-1").unwrap().unwrap();
+        db.jake_clear_steps(&task.id).unwrap();
+        task.status = TaskStatus::Queued;
+        task.started_at = Some(Utc::now());
+        db.jake_save_task(&task).unwrap();
+    }
+    night.tick().await;
+    assert_eq!(night.runs().await.len(), 2, "a run of its own");
+    assert_eq!(night.task("NOY-1").await.status, TaskStatus::Running);
 }
 
 #[tokio::test]

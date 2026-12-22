@@ -297,8 +297,8 @@ pub const UNATTENDED_ENV: &str = "NOYCE_UNATTENDED_ACCESS";
 ///   (`AGY_SANDBOXED_COMMANDS`). Antigravity has no refuse-instead-of-ask option, so a
 ///   command that needs to leave its sandbox still asks.
 ///
-/// - `read`: Claude Code may only read and search, Codex works in its `read-only` sandbox, and
-///   Antigravity asks before each edit and command.
+/// - `read`: Claude Code has no tools but reading and searching, and Codex works in its
+///   `read-only` sandbox. No other agent can be held to reading: they get nothing extra.
 ///
 /// Never an agent's bypass flag (`--dangerously-skip-permissions` and the like): only an
 /// attended `skip_all` project passes one ([`project_trust_args`]).
@@ -311,6 +311,9 @@ pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
                 "claude" | "claude-code" => &[
                     "--permission-mode",
                     "dontAsk",
+                    // What is not named here is gone, also when the person's settings allow it.
+                    "--tools",
+                    "Read,Grep,Glob",
                     "--allowedTools",
                     "Read,Grep,Glob",
                 ],
@@ -6184,7 +6187,8 @@ mod tests {
         let read = |agent| unattended_args(agent, "read");
         assert_eq!(read("claude").last().unwrap(), "Read,Grep,Glob");
         assert_eq!(read("codex")[..2], ["--sandbox", "read-only"]);
-        assert!(read("antigravity").is_empty(), "it asks before each edit");
+        assert!(read("claude").contains(&"--tools".into()));
+        assert!(read("antigravity").is_empty());
         assert!(unattended_args("claude", "anything").is_empty());
         assert!(unattended_args("opencode", "edits").is_empty());
         // Only a run that asks for it gets them; an ordinary chat launch is unchanged.

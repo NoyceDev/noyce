@@ -216,7 +216,12 @@ async fn a_start_label_added_later_queues_the_task_and_a_closed_ticket_cancels_i
     };
     let task = poll(&[linear_issue("NOY-1", "2026-12-22T03:00:00Z", &[])]).await;
     assert_eq!(task.status, TaskStatus::Proposed);
-    let task = poll(&[linear_issue("NOY-1", "2026-12-22T03:05:00Z", &["Jake"])]).await;
+    let task = poll(&[linear_issue(
+        "NOY-1",
+        "2026-12-22T03:05:00Z",
+        &["Jake", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"],
+    )])
+    .await;
     assert_eq!(task.status, TaskStatus::Queued);
     assert!(task.auto_started_at.is_some());
     poll(&[]).await;
@@ -327,11 +332,13 @@ async fn github_answers_issues_reviews_and_checks_in_one_request() {
     let polled = github::ask(&url, "t", &all).await.unwrap();
     assert_eq!(polled.states[0].state, None, "still running");
 
-    // Only checks are wanted: the issues are left for when they are.
+    // Only checks are wanted, so only they are asked for.
     let polled = github::ask(&url, "t", &settings(&[EventSource::Ci]))
         .await
         .unwrap();
     assert!(polled.tickets.is_none());
+    let query = fake.asked.lock().unwrap().last().unwrap().1["query"].to_string();
+    assert_eq!(query.matches("@include(if: false)").count(), 2, "{query}");
     // More issues than one answer holds, or an organization that did not answer.
     let mut answer = github_answer(&[github_item(12)], &[], &[]);
     answer["data"]["issues"]["issueCount"] = json!(80);
@@ -344,6 +351,80 @@ async fn github_answers_issues_reviews_and_checks_in_one_request() {
     // A refusal without data is a failure, never an empty list.
     fake.answers(json!({ "errors": [{ "type": "RATE_LIMITED" }] }));
     assert!(github::ask(&url, "t", &all).await.is_err());
+}
+
+#[tokio::test]
+async fn ci_failure_on_default_branch_creates_task() {
+    let (fake, url) = serve().await;
+    let settings = settings(&[EventSource::Ci]);
+    let db = database(&settings);
+    let repos = ["acme/shop".to_owned(), "someone/library".to_owned()];
+    let answer = |state: &str| {
+        let repo = |permission: &str| {
+            json!({ "isArchived": false, "viewerPermission": permission,
+                "url": "https://github.com/acme/shop", "defaultBranchRef": { "name": "main",
+                "target": { "messageHeadline": "Add export", "statusCheckRollup": { "state": state,
+                "contexts": { "nodes": [
+                    { "name": "test", "conclusion": "FAILURE" },
+                    { "name": "lint", "conclusion": "SUCCESS" },
+                    { "context": "deploy", "state": "ERROR" },
+                ] } } } } })
+        };
+        json!({ "data": { "r0": repo("WRITE"), "r1": repo("READ") } })
+    };
+    let poll = async |state: &str| {
+        fake.answers(answer(state));
+        let now = super::github::branches(&url, "t", &repos).await.unwrap();
+        save(&db, EventSource::Github, settings.clone(), move |seen| {
+            seen.states(now, true)
+        })
+        .await
+        .unwrap();
+        let mut tasks = db.lock().await.jake_tasks(false).unwrap();
+        assert!(tasks.len() <= 1, "only the one they can push to");
+        tasks.pop()
+    };
+    assert!(poll("PENDING").await.is_none());
+    let task = poll("FAILURE").await.unwrap();
+    assert_eq!(task.status, TaskStatus::Proposed);
+    assert_eq!(task.title, "Checks fail on main");
+    assert!(
+        task.body.contains("Failed: test, deploy\n"),
+        "{}",
+        task.body
+    );
+    let task = poll("PENDING").await.unwrap();
+    assert_eq!(
+        task.status,
+        TaskStatus::Proposed,
+        "a new run decides nothing yet"
+    );
+    assert_eq!(poll("SUCCESS").await.unwrap().status, TaskStatus::Cancelled);
+    assert_eq!(poll("FAILURE").await.unwrap().status, TaskStatus::Proposed);
+    let query = fake.asked.lock().unwrap()[0].1["query"].to_string();
+    assert!(query.contains("someone"), "{query}");
+}
+
+#[tokio::test]
+async fn checks_that_fail_again_on_the_same_commit_are_told_again() {
+    let (fake, url) = serve().await;
+    let settings = settings(&[EventSource::Ci]);
+    let db = database(&settings);
+    for (state, told) in [
+        ("FAILURE", 1),
+        ("FAILURE", 1),
+        ("SUCCESS", 1),
+        ("FAILURE", 2),
+    ] {
+        fake.answers(github_answer(&[], &[], &[pull(state)]));
+        let polled = github::ask(&url, "t", &settings).await.unwrap();
+        save(&db, EventSource::Github, settings.clone(), move |seen| {
+            seen.states(polled.states, true)
+        })
+        .await
+        .unwrap();
+        assert_eq!(briefs(&db).await.len(), told, "{state}");
+    }
 }
 
 #[tokio::test]

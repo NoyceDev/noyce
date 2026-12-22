@@ -110,8 +110,10 @@ pub fn map_project(
             .is_some_and(|key| key.eq_ignore_ascii_case(other))
     };
     let mapped = settings.mappings.iter().find(|it| {
-        it.source == event.source
-            && (named(&event.project_key, &it.key) || named(&event.repo, &it.key))
+        // A repository's checks belong where the repository does.
+        let same = it.source == event.source
+            || (it.source, event.source) == (EventSource::Github, EventSource::Ci);
+        same && (named(&event.project_key, &it.key) || named(&event.repo, &it.key))
     });
     if let Some(mapped) = mapped {
         return Some(mapped.project_id.clone());

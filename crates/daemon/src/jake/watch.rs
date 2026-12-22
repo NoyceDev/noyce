@@ -26,6 +26,8 @@ pub(super) struct Polled {
     pub(super) tickets: Option<(Vec<JakeEvent>, bool)>,
     /// Things that are news when their state changes.
     pub(super) states: Vec<StateNow>,
+    /// Some states may be missing from the answer.
+    pub(super) partial: bool,
 }
 
 /// Why a source gave no answer.
@@ -121,11 +123,6 @@ impl Watcher {
 
     /// Asks every source that is due.
     pub(crate) async fn tick(&mut self) -> Result<(), String> {
-        let settings = store(&self.db, Database::jake_settings).await?;
-        if !settings.enabled || settings.paused {
-            return Ok(());
-        }
-        let on = |source| settings.sources.contains(&source);
         for source in [
             EventSource::Github,
             EventSource::Linear,
@@ -133,6 +130,12 @@ impl Watcher {
             EventSource::Quota,
             EventSource::Local,
         ] {
+            // Read each time: he can be paused while a service is slow to answer.
+            let settings = store(&self.db, Database::jake_settings).await?;
+            if !settings.enabled || settings.paused {
+                return Ok(());
+            }
+            let on = |source| settings.sources.contains(&source);
             // Checks come with the answer about GitHub's pull requests.
             let wanted = on(source) || source == EventSource::Github && on(EventSource::Ci);
             if wanted && self.due(source).await? {
@@ -185,7 +188,7 @@ impl Watcher {
     async fn ask(&mut self, source: EventSource, settings: &JakeSettings) -> Result<(), String> {
         let answer = match source {
             EventSource::Github | EventSource::Ci => {
-                github::poll(&self.endpoints.github_api, settings).await
+                github::poll(&self.db, &self.endpoints.github_api, settings).await
             }
             EventSource::Linear => linear::poll(&self.endpoints.linear_api).await,
             EventSource::Jira => jira::poll(&self.db).await,
@@ -227,7 +230,7 @@ impl Watcher {
 }
 
 fn news(seen: &mut Seen, source: EventSource, polled: Polled) -> Vec<JakeEvent> {
-    let mut news = seen.states(polled.states);
+    let mut news = seen.states(polled.states, !polled.partial);
     if let Some((tickets, complete)) = polled.tickets {
         news.extend(seen.tickets(source, tickets, complete, chrono::Utc::now()));
     }

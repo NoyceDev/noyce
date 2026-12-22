@@ -8,8 +8,8 @@ use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_core::redact::redact_chat_content;
 
 const QUERY: &str = r#"query NoyceJake {
-  issues(first: 50, orderBy: updatedAt, filter: { assignee: { isMe: { eq: true } }, state: { type: { nin: ["completed", "canceled"] } } }) {
-    nodes { identifier title description url updatedAt team { key } labels { nodes { name } } }
+  issues(first: 100, orderBy: updatedAt, filter: { assignee: { isMe: { eq: true } }, state: { type: { nin: ["completed", "canceled"] } } }) {
+    nodes { identifier title description url updatedAt team { key } labels(first: 10) { nodes { name } } }
     pageInfo { hasNextPage }
   }
 }"#;
@@ -46,5 +46,6 @@ pub(super) async fn ask(api: &str, token: &str) -> Result<Polled, WatchError> {
     Ok(Polled {
         tickets: Some((tickets, all)),
         states: Vec::new(),
+        partial: false,
     })
 }

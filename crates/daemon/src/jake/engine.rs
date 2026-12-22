@@ -259,16 +259,27 @@ impl Engine {
             ))
         })
         .await?;
-        // Two agents never work in one folder: the last one has to be gone first.
-        if all
-            .iter()
-            .any(|run| run.request.source_id == task.id && run.status.active())
-        {
-            return Ok(false);
+        // Two agents never work in one folder: the last one has to be gone first, whatever its
+        // run says. It can outlive a restart of Noyce, or a stop that failed.
+        let his =
+            |run: &&AutomationRun| run.request.source == "jake" && run.request.source_id == task.id;
+        for run in all.iter().filter(his) {
+            if run.status.active() {
+                return Ok(false);
+            }
+            if !matches!(noyce_pty::host_is_running(&run.session_id), Ok(false)) {
+                if let Err(error) = noyce_pty::stop_session(&run.session_id).await {
+                    tracing::warn!("an agent of Jake's could not be stopped: {error}");
+                }
+                return Ok(false);
+            }
         }
-        let Some(kind) = next_step(task.template, &finished(&steps)) else {
-            self.set(task, TaskStatus::Drafted, None).await?;
-            return Ok(false);
+        let kind = match next_step(task.template, &finished(&steps)) {
+            Some(StepKind::Draft) | None => {
+                self.set(task, TaskStatus::Drafted, None).await?;
+                return Ok(false);
+            }
+            Some(kind) => kind,
         };
         let tree = worktree(&steps);
         let load = LoadSnapshot {
@@ -310,8 +321,8 @@ impl Engine {
             .iter()
             .copied()
             .filter(|agent| *agent != CLAUDE || claude)
-            // OpenCode has no way to be held to reading.
-            .filter(|agent| *agent != "opencode" || kind != StepKind::Investigate)
+            // The others have no way to be held to reading.
+            .filter(|agent| kind != StepKind::Investigate || ["codex", CLAUDE].contains(agent))
             .filter(|agent| !failed(agent))
             .collect();
         if usable.is_empty() {
@@ -369,7 +380,12 @@ impl Engine {
         let request = RunRequest {
             source: "jake".into(),
             source_id: task.id.clone(),
-            event_key: format!("{}/{seq}", task.id),
+            // Started over, a task's steps count from one again.
+            event_key: format!(
+                "{}/{}/{seq}",
+                task.id,
+                task.started_at.map_or(0, |at| at.timestamp_millis())
+            ),
             name: format!("{}: {}", task.ticket_key, task.title),
             repo: folder.to_string_lossy().into_owned(),
             agent: agent.clone(),
@@ -403,7 +419,9 @@ impl Engine {
             return Ok(false);
         }
         let (id, agent) = (request.event_key.clone(), request.agent.clone());
+        // If Noyce stops before the task is saved, the run belongs to nothing and is stopped.
         let run = runs::enqueue(&db, request, None)?;
+        runs::start_without_approval(&db, &run.id)?;
         db.jake_save_step(&JakeStepRow {
             id,
             task_id: task.id.clone(),
@@ -422,7 +440,6 @@ impl Engine {
         now.wait = None;
         now.updated_at = Utc::now();
         db.jake_save_task(&now).map_err(text)?;
-        runs::start_without_approval(&db, &run.id)?;
         crate::changes::notify(&["jake"], Vec::new());
         Ok(true)
     }
