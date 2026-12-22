@@ -3,7 +3,6 @@
 //! Rules over the person's own words, no model. A miss can be marked by hand in the app.
 
 use super::types::{bounded_redacted, word_enum};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// Longest request kept.

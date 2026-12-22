@@ -619,9 +619,7 @@ fn sanitize_untrusted_text(raw: &str) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(200)
         .collect();
-    cleaned
-        .replace("--dangerously-skip-permissions", "[STRIPPED]")
-        .replace("--yolo", "[STRIPPED]")
+    noyce_core::redact::strip_bypass_flags(&cleaned)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

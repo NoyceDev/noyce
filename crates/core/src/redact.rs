@@ -291,6 +291,36 @@ pub fn redact_summary(tool_name: &str, raw_detail: &str) -> String {
     truncate_summary(&full, MAX_SUMMARY_CHARS)
 }
 
+/// Flags, and values of flags, that turn an agent's permission prompts or sandbox off.
+const BYPASS_FLAGS: &[&str] = &[
+    "--dangerously-skip-permissions",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--yolo",
+    "bypasspermissions",
+    "danger-full-access",
+];
+
+/// `raw` with every flag that turns permission prompts off replaced, for text that comes from
+/// outside and reaches an agent. Case does not matter.
+#[must_use]
+pub fn strip_bypass_flags(raw: &str) -> String {
+    // ASCII lowercase keeps every byte position.
+    let lower = raw.to_ascii_lowercase();
+    let mut out = String::with_capacity(raw.len());
+    let mut at = 0;
+    while let Some((start, flag)) = BYPASS_FLAGS
+        .iter()
+        .filter_map(|flag| Some((at + lower[at..].find(flag)?, flag)))
+        .min()
+    {
+        out.push_str(&raw[at..start]);
+        out.push_str("[STRIPPED]");
+        at = start + flag.len();
+    }
+    out.push_str(&raw[at..]);
+    out
+}
+
 /// Redacts secrets, tokens, API keys and credentials from conversation text
 /// without truncating the message length.
 #[must_use]

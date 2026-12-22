@@ -107,13 +107,8 @@ fn read_markdown_safe(path: &Path) -> (String, bool) {
     }
 }
 
-fn strip_privilege_flags(raw: &str) -> String {
-    raw.replace("--dangerously-skip-permissions", "[STRIPPED]")
-        .replace("--yolo", "[STRIPPED]")
-}
-
 fn sanitize_and_redact(raw: &str) -> String {
-    redact_chat_content(&strip_privilege_flags(raw))
+    redact_chat_content(&noyce_core::redact::strip_bypass_flags(raw))
 }
 
 fn simple_line_diff(before: &str, after: &str) -> Vec<String> {

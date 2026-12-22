@@ -250,6 +250,19 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     ("desktop_preferences", "one row per setting"),
     ("hidden_conversation", "one row per chat the person hid"),
     (
+        "jake_brief_item",
+        "expired with their events in expire_automation_records",
+    ),
+    ("jake_cursor", "one row per source Jake watches"),
+    ("jake_event", "expired by age in expire_automation_records"),
+    (
+        "jake_outbox",
+        "a few rows per task: what Jake sent or was told not to",
+    ),
+    ("jake_session", "one row per agent session Jake started"),
+    ("jake_step", "a few rows per task"),
+    ("jake_task", "one row per ticket Jake was offered"),
+    (
         "ledger_mark",
         "one row per decision, request or topic put on record; removed with the chat",
     ),

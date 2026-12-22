@@ -4,6 +4,7 @@
 mod brief;
 mod requests;
 mod types;
+pub(crate) use types::word_enum;
 mod view;
 
 pub use brief::*;

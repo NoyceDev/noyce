@@ -1,6 +1,15 @@
 //! Conservative quota-based failover selection.
 use crate::{QuotaSnapshot, RoutingPolicy};
 use chrono::{DateTime, Utc};
+/// Whether a reading is known and recent enough to act on without asking: at most five minutes
+/// old, and not from the future.
+#[must_use]
+pub fn fresh_reading(q: &QuotaSnapshot, now: DateTime<Utc>) -> bool {
+    q.basis != crate::TrustLevel::Unknown
+        && q.observed_at <= now
+        && now - q.observed_at <= chrono::Duration::minutes(5)
+}
+
 /// Selects the candidate with the most known headroom, respecting policy and freshness.
 #[must_use]
 pub fn select_failover(
@@ -24,12 +33,9 @@ pub fn select_failover(
                 .filter(|q| q.provider == *agent && (q.limit_id == *model || q.limit_id == *agent))
                 .collect();
             if relevant.is_empty()
-                || relevant.iter().any(|q| {
-                    q.basis == crate::TrustLevel::Unknown
-                        || q.observed_at > now
-                        || now - q.observed_at > chrono::Duration::minutes(5)
-                        || !(0.0..100.0).contains(&q.used_pct)
-                })
+                || relevant
+                    .iter()
+                    .any(|q| !fresh_reading(q, now) || !(0.0..100.0).contains(&q.used_pct))
             {
                 return None;
             }
