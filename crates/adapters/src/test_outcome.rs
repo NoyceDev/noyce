@@ -603,7 +603,7 @@ mod tests {
         ];
         for (command, path, (runner, passed, failed, failing)) in cases {
             let text = fixture(path);
-            let outcome = parse_test_outcome(command, &text).unwrap_or_else(|| panic!("{path}"));
+            let outcome = parse_test_outcome(command, &text).expect(path);
             assert_eq!(outcome.runner, *runner, "{path}");
             assert_eq!(
                 (outcome.passed, outcome.failed),

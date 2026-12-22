@@ -250,16 +250,12 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     ("desktop_preferences", "one row per setting"),
     ("hidden_conversation", "one row per chat the person hid"),
     (
-        "ledger_edge",
-        "links between a chat's ledger entries; removed with the chat",
+        "ledger_mark",
+        "one row per decision, request or topic put on record; removed with the chat",
     ),
     (
         "ledger_meta",
         "one row, plus one per chat whose record was deleted",
-    ),
-    (
-        "ledger_node",
-        "one row per file, command, test or task of a chat; removed with the chat",
     ),
     (
         "ledger_step",

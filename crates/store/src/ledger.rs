@@ -1,8 +1,10 @@
 //! The chat ledger's tables: what agents did in each chat, written as their logs are read.
 //!
-//! `ledger_step` is the evidence, one row per tool call. Rows belong to a conversation, not to a
-//! session, so a chat keeps one record across agents, and a subagent's work counts for the chat
-//! that started it.
+//! `ledger_step` is the evidence, one row per tool call; `ledger_mark` holds what a person or an
+//! agent put on record on purpose (a decision, a closed request, a topic). Everything else, such
+//! as which tests fail, is worked out from these when it is read. Rows belong to a conversation,
+//! not to a session, so a chat keeps one record across agents, and a subagent's work counts for
+//! the chat that started it.
 
 use super::*;
 use noyce_core::ledger::{StepClass, StepOutcome, ToolStep};
@@ -43,28 +45,17 @@ pub(crate) fn migrate_v24(conn: &mut Connection) -> Result<(), Error> {
         CREATE INDEX IF NOT EXISTS idx_ledger_step_conversation ON ledger_step(conversation_id, started_at);
         CREATE INDEX IF NOT EXISTS idx_ledger_step_call ON ledger_step(call_id);
         CREATE INDEX IF NOT EXISTS idx_ledger_step_open ON ledger_step(source_file) WHERE ended_at IS NULL;
-        CREATE TABLE IF NOT EXISTS ledger_node (
+        CREATE TABLE IF NOT EXISTS ledger_mark (
             id INTEGER PRIMARY KEY,
             conversation_id TEXT NOT NULL,
             kind TEXT NOT NULL,
             key TEXT NOT NULL,
-            label_redacted TEXT NOT NULL,
-            status TEXT NOT NULL,
-            first_seen_at TEXT NOT NULL,
-            last_seen_at TEXT NOT NULL,
-            last_step_id INTEGER,
+            text_redacted TEXT NOT NULL,
+            status TEXT,
             origin TEXT NOT NULL,
-            trust TEXT NOT NULL,
-            UNIQUE(conversation_id, kind, key)
-        );
-        CREATE TABLE IF NOT EXISTS ledger_edge (
-            conversation_id TEXT NOT NULL,
-            from_node INTEGER NOT NULL,
-            to_node INTEGER NOT NULL,
-            kind TEXT NOT NULL,
-            step_id INTEGER,
+            detail_json TEXT,
             at TEXT NOT NULL,
-            PRIMARY KEY(conversation_id, from_node, to_node, kind)
+            UNIQUE(conversation_id, kind, key)
         );
         CREATE TABLE IF NOT EXISTS ledger_meta (
             conversation_id TEXT PRIMARY KEY,
@@ -192,12 +183,8 @@ pub(crate) fn attach(conn: &Connection, session_id: &str) -> Result<(), Error> {
     }
     for sql in [
         "UPDATE ledger_step SET conversation_id=?2 WHERE conversation_id=?1",
-        "UPDATE OR IGNORE ledger_node SET conversation_id=?2 WHERE conversation_id=?1",
-        "UPDATE OR IGNORE ledger_edge SET conversation_id=?2 WHERE conversation_id=?1
-            AND from_node IN (SELECT id FROM ledger_node WHERE conversation_id=?2)
-            AND to_node IN (SELECT id FROM ledger_node WHERE conversation_id=?2)",
-        "DELETE FROM ledger_edge WHERE conversation_id=?1 AND ?2<>?1",
-        "DELETE FROM ledger_node WHERE conversation_id=?1 AND ?2<>?1",
+        "UPDATE OR IGNORE ledger_mark SET conversation_id=?2 WHERE conversation_id=?1",
+        "DELETE FROM ledger_mark WHERE conversation_id=?1 AND ?2<>?1",
     ] {
         conn.prepare_cached(sql)?
             .execute([session_id, conversation.as_str()])?;
@@ -207,7 +194,7 @@ pub(crate) fn attach(conn: &Connection, session_id: &str) -> Result<(), Error> {
 
 /// Forgets a conversation's record. Its earlier calls stay forgotten when a log is read again.
 pub(crate) fn delete(conn: &Connection, conversation: &str) -> Result<(), Error> {
-    for table in ["ledger_edge", "ledger_node", "ledger_step"] {
+    for table in ["ledger_mark", "ledger_step"] {
         conn.execute(
             &format!("DELETE FROM {table} WHERE conversation_id=?1"),
             [conversation],
@@ -227,9 +214,7 @@ pub(crate) fn delete(conn: &Connection, conversation: &str) -> Result<(), Error>
 pub(crate) fn purge(conn: &Connection, cutoff: f64) -> Result<(), Error> {
     for sql in [
         "DELETE FROM ledger_step WHERE julianday(started_at) < ?1",
-        "DELETE FROM ledger_node WHERE julianday(last_seen_at) < ?1",
-        "DELETE FROM ledger_edge WHERE ?1 IS NOT NULL AND (from_node NOT IN (SELECT id FROM ledger_node)
-            OR to_node NOT IN (SELECT id FROM ledger_node))",
+        "DELETE FROM ledger_mark WHERE julianday(at) < ?1",
     ] {
         conn.execute(sql, [cutoff])?;
     }
@@ -416,7 +401,7 @@ mod tests {
             commit(&mut db, &[("claude-code:a", None)], &[]);
             db.conn
                 .execute_batch(
-                    "DROP TABLE ledger_step; DROP TABLE ledger_node; DROP TABLE ledger_edge;
+                    "DROP TABLE ledger_step; DROP TABLE ledger_mark;
                      DROP TABLE ledger_meta; DELETE FROM schema_migrations WHERE version=24;",
                 )
                 .unwrap();
@@ -447,10 +432,10 @@ mod tests {
         commit(&mut db, &[("claude-code:a", None)], &[open.clone()]);
         assert_eq!(db.ledger_open_steps("/log.jsonl").unwrap(), [open.clone()]);
         let done = step("claude-code:a", "t1", 1);
-        commit(&mut db, &[], &[done.clone()]);
+        commit(&mut db, &[], std::slice::from_ref(&done));
         // The log read again from the start: neither version of the call comes back.
         commit(&mut db, &[], &[open]);
-        commit(&mut db, &[], &[done.clone()]);
+        commit(&mut db, &[], std::slice::from_ref(&done));
         assert_eq!(db.ledger_steps("claude-code:a").unwrap(), [done]);
         assert!(db.ledger_open_steps("/log.jsonl").unwrap().is_empty());
     }
