@@ -1,0 +1,16 @@
+---
+source: "../../../noyce/crates/adapters/src/step_tests.rs"
+expression: story(& batch.tool_steps)
+---
+[
+    "toolu_01 todo TodoWrite ok | todos: Add tax=in_progress; Run the tests=open",
+    "toolu_02 read Read ok | paths: /workspace/shop/src/cart.rs",
+    "toolu_03 edit Edit ok | paths: /workspace/shop/src/cart.rs",
+    "toolu_04 shell Bash failed | command: cargo test -p shop 2>&1 | tail -20 | exit: 0 | test: cargo test Some(1)/Some(1) [\"cart::adds_tax\"] | error: test cart::adds_tax ... FAILED",
+    "toolu_05 subagent Agent ok",
+    "toolu_06 edit Edit failed | paths: /workspace/shop/src/tax.rs | error: File has not been read yet. Read it first before writing to it.",
+    "toolu_07 write Write ok | paths: /workspace/shop/src/tax.rs",
+    "toolu_08 shell Bash ok | command: cargo test -p shop | exit: 0 | test: cargo test None/None []",
+    "toolu_09 shell Bash failed | command: curl -H \"Authorization: Bearer <REDACTED>\" https://example.com | exit: 7 | error: curl: (7) Failed to connect to example.com port 443",
+    "toolu_10 todo TodoWrite ok | todos: Add tax=done; Run the tests=done",
+]

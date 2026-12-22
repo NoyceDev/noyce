@@ -1,0 +1,4 @@
+  Failed App.Tests.Total.AddsTax [5 ms]
+  Error Message:
+   Assert.Equal() Failure
+Failed!  - Failed:     1, Passed:     6, Skipped:     0, Total:     7, Duration: 20 ms - App.Tests.dll (net9.0)

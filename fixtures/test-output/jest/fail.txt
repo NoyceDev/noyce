@@ -1,0 +1,13 @@
+
+> app@1.0.0 test
+> jest
+
+FAIL src/app.test.js
+  ● total › adds tax
+
+    expect(received).toBe(expected)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 5 passed, 6 total
+Snapshots:   0 total
+Time:        0.5 s

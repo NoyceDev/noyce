@@ -1,0 +1,6 @@
+        PASS [   0.004s] app parse::reads_a_line
+        FAIL [   0.006s] app parse::skips_blank
+------------
+     Summary [   0.010s] 2 tests run: 1 passed, 1 failed, 0 skipped
+        FAIL [   0.006s] app parse::skips_blank
+error: test run failed

@@ -1,0 +1,26 @@
+{
+  "id": "task-list",
+  "title": "A task list half done",
+  "source_agent": "codex",
+  "target_agent": "antigravity",
+  "repo_name": "cli-tool",
+  "events": [
+    {"role": "user", "content": "Add a config command to the CLI."},
+    {"role": "tool", "tool_name": "todo", "step": {"class": "todo", "todos": [["Parse config.toml", "done"], ["Add the get subcommand", "in_progress"], ["Add shell completion", "open"]]}},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/config.rs"]}},
+    {"role": "assistant", "content": "The file is parsed."},
+    {"role": "assistant", "content": "Looked through the module and found nothing that needs a change in this pass, so I am going on with the next part of the work as planned.", "repeat": 70}
+  ],
+  "expect": {
+    "goals": [
+      "config command"
+    ],
+    "files": [
+      "src/config.rs"
+    ],
+    "open_tasks": [
+      "Add the get subcommand",
+      "Add shell completion"
+    ]
+  }
+}

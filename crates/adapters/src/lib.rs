@@ -6,8 +6,11 @@ mod activity;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+mod codex_steps;
 pub mod generic_cli;
 pub mod opencode;
+mod steps;
+pub mod test_outcome;
 pub mod titles;
 
 use noyce_core::{ActivityEvent, AgentId, Project, QuotaSnapshot, Session, UsageRecord};
@@ -33,6 +36,9 @@ pub struct FileCtx {
     pub fallback_cwd: Option<String>,
     /// Last observed activity when parsing an incremental chunk.
     pub fallback_state: Option<noyce_core::SessionState>,
+    /// Tool calls read from this file earlier whose result was not in the log yet.
+    #[serde(default)]
+    pub open_steps: Vec<noyce_core::ledger::ToolStep>,
 }
 
 /// Normalized batch of domain records produced by an adapter from a byte chunk.
@@ -50,6 +56,10 @@ pub struct ParsedBatch {
     pub chat_events: Vec<noyce_core::ChatEvent>,
     /// Per-model quota pool snapshots.
     pub quota_snapshots: Vec<QuotaSnapshot>,
+    /// Tool calls for the chat ledger. A call whose result is not logged yet has no `ended_at`;
+    /// it comes again, complete, from the chunk that carries the result.
+    #[serde(default)]
+    pub tool_steps: Vec<noyce_core::ledger::ToolStep>,
     /// Count of malformed or unparseable lines/records skipped cleanly.
     pub parse_errors: u64,
 }
@@ -114,6 +124,9 @@ pub(crate) fn json_map_mentions_rate_limit(
 
 #[cfg(test)]
 mod antigravity_tests;
+
+#[cfg(test)]
+mod step_tests;
 
 #[cfg(test)]
 mod tests {

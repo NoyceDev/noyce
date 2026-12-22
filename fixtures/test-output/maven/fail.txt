@@ -1,0 +1,8 @@
+[ERROR] Tests run: 4, Failures: 1, Errors: 1, Skipped: 0, Time elapsed: 0.1 s <<< FAILURE! -- in com.example.AppTest
+[INFO] Results:
+[ERROR] Failures:
+[ERROR]   AppTest.addsTax:12 expected:<1> but was:<2>
+[ERROR] Errors:
+[ERROR]   AppTest.opens:20 NullPointer
+[ERROR] Tests run: 4, Failures: 1, Errors: 1, Skipped: 0
+[INFO] BUILD FAILURE

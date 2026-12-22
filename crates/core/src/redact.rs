@@ -239,6 +239,8 @@ pub fn display_user_text(text: &str) -> &str {
 pub fn redact_summary(tool_name: &str, raw_detail: &str) -> String {
     let mut tokens_out = Vec::new();
     let mut mask_next = false;
+    let mut previous = String::new();
+    let mysql = raw_detail.contains("mysql");
 
     for raw_word in raw_detail.split_whitespace() {
         if mask_next {
@@ -250,14 +252,15 @@ pub fn redact_summary(tool_name: &str, raw_detail: &str) -> String {
         let trimmed = raw_word.trim_matches(|c: char| matches!(c, '\'' | '"' | ',' | ';'));
         let lower = trimmed.to_ascii_lowercase();
 
-        if lower == "bearer"
-            || lower == "--token"
-            || lower == "--with-token"
-            || lower == "--api-key"
-            || lower == "--password"
-        {
+        let before = std::mem::replace(&mut previous, lower);
+        if introduces_secret(&before, &previous) {
             tokens_out.push(trimmed.to_owned());
             mask_next = true;
+            continue;
+        }
+
+        if let Some(masked) = mask_credentials(&before, trimmed, mysql) {
+            tokens_out.push(masked);
             continue;
         }
 
@@ -294,6 +297,8 @@ pub fn redact_summary(tool_name: &str, raw_detail: &str) -> String {
 pub fn redact_chat_content(raw: &str) -> String {
     let mut output = String::with_capacity(raw.len());
     let mut mask_next = false;
+    let mut previous = String::new();
+    let mysql = raw.contains("mysql");
 
     for segment in raw.split_inclusive(char::is_whitespace) {
         let raw_word = segment.trim_end_matches(char::is_whitespace);
@@ -314,16 +319,15 @@ pub fn redact_chat_content(raw: &str) -> String {
             output.push_str(whitespace);
             continue;
         }
-        let lower = trimmed.to_ascii_lowercase();
+        let before = std::mem::replace(&mut previous, trimmed.to_ascii_lowercase());
         let redacted = if mask_next {
             mask_next = false;
             Some("<REDACTED>".to_owned())
-        } else if matches!(
-            lower.as_str(),
-            "bearer" | "--token" | "--with-token" | "--api-key" | "--password"
-        ) {
+        } else if introduces_secret(&before, &previous) {
             mask_next = true;
             None
+        } else if let Some(masked) = mask_credentials(&before, trimmed, mysql) {
+            Some(masked)
         } else if let Some((key, value)) = trimmed.split_once('=') {
             sensitive_assignment(key, value).then(|| format!("{key}=<REDACTED>"))
         } else {
@@ -341,6 +345,53 @@ pub fn redact_chat_content(raw: &str) -> String {
         output.push_str(whitespace);
     }
     output
+}
+
+/// Whether the word after `word` is a secret (`--password x`, `Authorization: Basic x`).
+/// Both words are lowercase.
+fn introduces_secret(before: &str, word: &str) -> bool {
+    matches!(
+        word,
+        "bearer"
+            | "--token"
+            | "--with-token"
+            | "--api-key"
+            | "--password"
+            | "--passwd"
+            | "--secret"
+            | "x-api-key:"
+    ) || (before == "authorization:" && matches!(word, "basic" | "token" | "digest"))
+        || (before == "sshpass" && word == "-p")
+}
+
+/// `word` with the password in it hidden, when it carries one: `scheme://user:password@host`,
+/// `-u user:password`, a header's bare value, or MySQL's `-ppassword`.
+fn mask_credentials(before: &str, word: &str, mysql: bool) -> Option<String> {
+    let secret = |value: &str| {
+        !value.is_empty() && !value.starts_with(['$', '%', '{', '<']) && !value.contains("://")
+    };
+    if let Some((scheme, rest)) = word.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        if let Some((user, password)) = authority
+            .rsplit_once('@')
+            .and_then(|(login, _)| login.split_once(':'))
+            && secret(password)
+        {
+            let host = &rest[user.len() + 1 + password.len()..];
+            return Some(format!("{scheme}://{user}:<REDACTED>{host}"));
+        }
+    }
+    if matches!(before, "-u" | "--user" | "--proxy-user")
+        && let Some((user, password)) = word.split_once(':')
+        && literal_secret_value(password)
+    {
+        return Some(format!("{user}:<REDACTED>"));
+    }
+    if before == "authorization:" && word.chars().any(|c| c.is_ascii_digit()) && secret(word) {
+        return Some("<REDACTED>".to_owned());
+    }
+    (mysql && word.len() > 2 && word.starts_with("-p") && secret(&word[2..]))
+        .then(|| "-p<REDACTED>".to_owned())
 }
 
 fn is_sensitive_env_key(key: &str) -> bool {
@@ -586,6 +637,58 @@ only data"
         );
         assert!(!s3.contains("ghp_12345"));
         assert!(s3.contains("<REDACTED>"));
+    }
+
+    #[test]
+    fn redacts_credentials_given_to_commands() {
+        for (raw, clean) in [
+            (
+                "curl -u alice:SuperSecret123 https://example.com",
+                "curl -u alice:<REDACTED> https://example.com",
+            ),
+            (
+                "curl --user 'alice:SuperSecret123' x",
+                "curl --user 'alice:<REDACTED>' x",
+            ),
+            (
+                "DATABASE_URL=postgres://app:hunter2@db/shop npm start",
+                "DATABASE_URL=postgres://app:<REDACTED>@db/shop npm start",
+            ),
+            (
+                "curl -H \"Authorization: Basic YWxpY2U6cHc=\" x",
+                "curl -H \"Authorization: Basic <REDACTED>\" x",
+            ),
+            (
+                "curl -H 'Authorization: abc123' x",
+                "curl -H 'Authorization: <REDACTED>' x",
+            ),
+            (
+                "curl -H 'X-Api-Key: abc123' x",
+                "curl -H 'X-Api-Key: <REDACTED>' x",
+            ),
+            ("sshpass -p hunter2 ssh h", "sshpass -p <REDACTED> ssh h"),
+            (
+                "mysql -u root -phunter2 shop",
+                "mysql -u root -p<REDACTED> shop",
+            ),
+        ] {
+            assert_eq!(redact_chat_content(raw), clean);
+            assert!(!redact_summary("Bash", raw).contains("unter2"), "{raw}");
+            assert!(
+                !redact_summary("Bash", raw).contains("SuperSecret"),
+                "{raw}"
+            );
+        }
+        for kept in [
+            "git push -u origin HEAD:main",
+            "docker run -u 1000:1000 -p 8080:80 app",
+            "git clone ssh://git@github.com/a/b.git",
+            "curl -u $USER:$PASS https://example.com/a@b",
+            "a basic question about the authorization: code",
+            "mkdir -parents x",
+        ] {
+            assert_eq!(redact_chat_content(kept), kept);
+        }
     }
 
     #[test]

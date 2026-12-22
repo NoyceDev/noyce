@@ -894,6 +894,7 @@ impl Database {
             "DELETE FROM desktop_preferences WHERE key='review_drafts:' || ?1",
             [session_id],
         )?;
+        crate::ledger::delete(&tx, session_id)?;
         tx.commit()?;
         Ok(deleted)
     }
@@ -928,6 +929,8 @@ impl Database {
             params![session_id, host_id],
         )?;
         tx.execute("DELETE FROM desktop_preferences WHERE key IN ('review_drafts:' || ?1, 'review_drafts:' || ?2)", params![session_id, host_id])?;
+        crate::ledger::delete(&tx, session_id)?;
+        crate::ledger::delete(&tx, host_id)?;
         tx.commit()?;
         Ok(deleted)
     }
@@ -956,6 +959,7 @@ impl Database {
             "DELETE FROM queued_message WHERE julianday(created_at) < ?1",
             [cutoff],
         )?;
+        crate::ledger::purge(&tx, cutoff)?;
         tx.commit()?;
         Ok(deleted)
     }

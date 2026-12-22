@@ -1,0 +1,27 @@
+{
+  "id": "superseded-decision",
+  "title": "A choice that was replaced later in the chat",
+  "source_agent": "codex",
+  "target_agent": "antigravity",
+  "repo_name": "queue-rs",
+  "events": [
+    {"role": "user", "content": "Pick a queue for the import jobs."},
+    {"role": "assistant", "content": "We'll use Redis streams for the import queue."},
+    {"role": "assistant", "content": "Looked through the module and found nothing that needs a change in this pass, so I am going on with the next part of the work as planned.", "repeat": 60},
+    {"role": "user", "content": "We have no Redis in production."},
+    {"role": "assistant", "content": "Decided to use a Postgres table with SKIP LOCKED instead of Redis."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/queue.rs"]}},
+    {"role": "assistant", "content": "The queue lives in src/queue.rs."}
+  ],
+  "expect": {
+    "goals": [
+      "no Redis in production"
+    ],
+    "files": [
+      "src/queue.rs"
+    ],
+    "facts": [
+      "Postgres table with SKIP LOCKED"
+    ]
+  }
+}

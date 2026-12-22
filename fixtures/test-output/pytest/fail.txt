@@ -1,0 +1,9 @@
+============================= test session starts ==============================
+collected 4 items
+
+tests/test_app.py .F.E                                                   [100%]
+
+=========================== short test summary info ============================
+FAILED tests/test_app.py::test_total - assert 1 == 2
+ERROR tests/test_app.py::test_db - RuntimeError: no database
+================ 1 failed, 2 passed, 1 warning, 1 error in 0.12s ================

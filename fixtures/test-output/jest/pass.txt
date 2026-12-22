@@ -1,0 +1,8 @@
+PASS src/app.test.js
+  total
+    ✓ adds (2 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 5 passed, 6 total
+Snapshots:   0 total
+Time:        0.5 s

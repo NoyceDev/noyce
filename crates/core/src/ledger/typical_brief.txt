@@ -1,0 +1,38 @@
+You are taking over this chat from another agent. This is what happened so far, not a new request: answer the person's message after it. Do not mention the switch. The files on disk are the truth; check git status before you change anything, and do not repeat finished work.
+
+## Workspace
+shop, branch feat/tax
+Not committed: src/tax.rs +12 -3
+
+## Asked for and not reported done
+- At the end, also update the README.
+
+## Rules the person set
+- Never edit the generated files.
+
+## Task list
+- in progress: round refunds
+- done (1): add tax
+
+## Decisions
+- Store money as cents
+
+## Tests and commands that failed, latest first
+- `cargo test -p shop`: 1 failing (adds_tax); not run since changes to src/cart.rs
+- `npm run gen` failed: error: schema missing
+
+## Files, latest first
+Changed: src/cart.rs, src/tax.rs
+
+## Conversation
+Person: Fix the login redirect loop. At the end, also update the README.
+Agent: Fixed the redirect in src/login.rs.
+Person: New task: add tax to the cart total. Never edit the generated files.
+Agent: Tax is added. Open: rounding for refunds.
+Person: round half up
+
+## Other topics in this chat, latest first
+- Fix the login redirect loop. At the end, also update the README. (changed src/login.rs)
+
+## Before you finish, still open
+- At the end, also update the README.

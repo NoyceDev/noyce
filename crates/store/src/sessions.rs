@@ -326,6 +326,19 @@ impl Database {
         Ok(())
     }
 
+    /// The folder a session itself ran in, when it is known.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the lookup fails.
+    pub fn session_folder(&self, session_id: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT cwd FROM session WHERE id = ?1")?
+            .query_row([session_id], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
     /// Records `cwd` only for a session with no folder yet.
     ///
     /// # Errors

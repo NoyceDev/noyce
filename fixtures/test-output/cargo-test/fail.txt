@@ -1,0 +1,18 @@
+running 3 tests
+test parse::reads_a_line ... ok
+test parse::skips_blank ... FAILED
+test parse::counts ... FAILED
+
+failures:
+
+---- parse::skips_blank stdout ----
+thread 'parse::skips_blank' panicked at src/lib.rs:9:5:
+assertion failed
+
+failures:
+    parse::skips_blank
+    parse::counts
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

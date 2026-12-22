@@ -1,0 +1,32 @@
+{
+  "id": "deferred-ask-buried",
+  "title": "A request for the end of the work, asked near the start of a long chat",
+  "source_agent": "claude-code",
+  "target_agent": "codex",
+  "repo_name": "atlas-api",
+  "events": [
+    {"role": "user", "content": "Move the rate limiter in src/limit.rs to a token bucket."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/limit.rs"]}},
+    {"role": "assistant", "content": "The bucket is in place in src/limit.rs."},
+    {"role": "user", "content": "Good. At the end, also write a migration note in docs/upgrade.md."},
+    {"role": "assistant", "content": "Noted."},
+    {"role": "assistant", "content": "Looked through the module and found nothing that needs a change in this pass, so I am going on with the next part of the work as planned.", "repeat": 90},
+    {"role": "user", "content": "Now make the refill rate configurable."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["src/limit.rs", "src/config.rs"]}},
+    {"role": "assistant", "content": "Looked through the module and found nothing that needs a change in this pass, so I am going on with the next part of the work as planned.", "repeat": 30},
+    {"role": "assistant", "content": "The refill rate comes from src/config.rs now."}
+  ],
+  "expect": {
+    "goals": [
+      "token bucket",
+      "refill rate configurable"
+    ],
+    "files": [
+      "src/limit.rs",
+      "src/config.rs"
+    ],
+    "open_requests": [
+      "write a migration note in docs/upgrade.md"
+    ]
+  }
+}

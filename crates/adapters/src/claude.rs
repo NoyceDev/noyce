@@ -4,8 +4,10 @@
 //! `format!("{}:{}", message.id, request_id)` because Claude Code writes one
 //! JSONL line per content block and copies prior history on `--resume`.
 
+use crate::steps::{CallResult, CallSite, Steps, number_after, step_from_call};
 use crate::{FileCtx, FileKind, ParsedBatch, SourceAdapter};
 use chrono::{DateTime, Utc};
+use noyce_core::ledger::StepClass;
 use noyce_core::{
     ActivityEvent, ActivityKind, AgentId, ChatEvent, ChatRole, Project, QuotaSnapshot, QuotaWindow,
     Session, SessionState, Surface, TrustLevel, UsageRecord,
@@ -28,6 +30,7 @@ pub struct ClaudeAdapter {
     queued_since_prompt: Vec<String>,
     /// The last tool called was the subagent's hand-back to its parent, which ends its run.
     handed_back: bool,
+    steps: Steps,
 }
 
 /// The tool a subagent calls to return its report to the parent chat; nothing follows it but
@@ -56,6 +59,7 @@ impl SourceAdapter for ClaudeAdapter {
         let mut sessions: Vec<Session> = Vec::new();
         let mut line_offset = ctx.source_offset;
         let path_agent = subagent_identity(&ctx.source_path);
+        self.steps.resume(&ctx.open_steps);
 
         for raw_line in chunk.split_inclusive(|byte| *byte == b'\n') {
             let current_offset = line_offset;
@@ -264,6 +268,17 @@ impl SourceAdapter for ClaudeAdapter {
             };
             if let (Some(role), Some(message)) = (role, obj.get("message")) {
                 let content = message.get("content");
+                let site = CallSite {
+                    session_id: &session_id,
+                    call_id: "",
+                    turn_index: i64::try_from(current_offset).unwrap_or(i64::MAX),
+                    at: ts,
+                    cwd: Some(cwd),
+                };
+                // Only calls with a time: read again, one without would look new.
+                if parsed_ts.is_some() {
+                    record_steps(&mut self.steps, site, content, &mut batch);
+                }
                 let text = match content {
                     Some(Value::String(text)) => text.clone(),
                     Some(Value::Array(blocks)) => blocks
@@ -401,6 +416,15 @@ impl SourceAdapter for ClaudeAdapter {
                 }
             }
 
+            // A background command's end can also arrive inside a running turn, as an attachment.
+            if let Some(notice) = obj
+                .get("attachment")
+                .and_then(|attachment| attachment.get("prompt"))
+                .and_then(Value::as_str)
+            {
+                finish_background(&mut self.steps, ts, notice, &mut batch);
+            }
+
             // A message the person typed while the agent was working is delivered inside the
             // running turn. Claude Code (seen in 2.1.325) records it only as a `queued_command`
             // attachment, never as a `user` line, so without this it vanishes from the chat.
@@ -497,6 +521,104 @@ impl SourceAdapter for ClaudeAdapter {
         batch.sessions.extend(sessions);
         crate::titles::apply_native_titles(&mut batch, AgentId::ClaudeCode, chunk);
         batch
+    }
+}
+
+/// Records the tool calls and results of one message for the chat ledger.
+fn record_steps(
+    steps: &mut Steps,
+    site: CallSite<'_>,
+    content: Option<&Value>,
+    batch: &mut ParsedBatch,
+) {
+    let blocks = match content {
+        Some(Value::Array(blocks)) => blocks,
+        Some(Value::String(text)) => return finish_background(steps, site.at, text, batch),
+        _ => return,
+    };
+    for block in blocks {
+        let field = |key: &str| block.get(key).and_then(Value::as_str);
+        match field("type") {
+            Some("tool_use") => {
+                if let (Some(call_id), Some(name)) = (field("id"), field("name")) {
+                    let input = block.get("input").unwrap_or(&Value::Null);
+                    let step = step_from_call(CallSite { call_id, ..site }, name, input);
+                    steps.start(step, batch);
+                }
+            }
+            Some("tool_result") => {
+                let Some(call_id) = field("tool_use_id") else {
+                    continue;
+                };
+                let text = match block.get("content") {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(Value::Array(parts)) => parts
+                        .iter()
+                        .filter_map(|part| part.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                };
+                if let Some(rest) = text.strip_prefix("Command running in background with ID: ") {
+                    let id = rest.split(['.', ' ', '\n']).next().unwrap_or(rest);
+                    steps.background(call_id, id, batch);
+                    continue;
+                }
+                // Absent means it worked.
+                let failed = Some(block.get("is_error") == Some(&Value::Bool(true)));
+                let is_command = steps
+                    .get(call_id)
+                    .is_some_and(|step| step.class == StepClass::Shell);
+                let exit_code = is_command
+                    .then(|| {
+                        text.starts_with("Exit code ")
+                            .then(|| number_after(&text, "Exit code "))
+                            .flatten()
+                            // Claude Code writes the code only when it is not 0.
+                            .or((failed != Some(true)).then_some(0))
+                    })
+                    .flatten();
+                let output = text
+                    .trim_start_matches("<tool_use_error>")
+                    .trim_end_matches("</tool_use_error>");
+                let result = CallResult {
+                    failed,
+                    exit_code,
+                    output,
+                };
+                steps.finish(call_id, site.at, &result, batch);
+            }
+            Some("text") => {
+                if let Some(text) = field("text") {
+                    finish_background(steps, site.at, text, batch);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A background command's end is told in a notice: `<task-id>` and a summary with its exit code.
+fn finish_background(steps: &mut Steps, at: DateTime<Utc>, text: &str, batch: &mut ParsedBatch) {
+    let tag = |name: &str| {
+        let rest = text.split_once(&format!("<{name}>"))?.1;
+        Some(rest.split_once(&format!("</{name}>"))?.0)
+    };
+    if !text.contains("<task-notification>") {
+        return;
+    }
+    let (Some(id), Some(status)) = (tag("task-id"), tag("status")) else {
+        return;
+    };
+    if let Some(call_id) = steps.running(id) {
+        let summary = tag("summary").unwrap_or("");
+        let result = CallResult {
+            failed: Some(status != "completed"),
+            exit_code: number_after(summary, "(exit code ")
+                .or_else(|| number_after(summary, "with exit code ")),
+            output: "",
+        };
+        steps.finish(&call_id, at, &result, batch);
     }
 }
 

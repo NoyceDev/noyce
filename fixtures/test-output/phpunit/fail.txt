@@ -1,0 +1,11 @@
+PHPUnit 11.0.0
+
+..F.E
+
+There was 1 failure:
+
+1) AppTest::testAddsTax
+Failed asserting that 1 matches 2.
+
+FAILURES!
+Tests: 5, Assertions: 9, Errors: 1, Failures: 1.

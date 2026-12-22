@@ -3,6 +3,7 @@
 
 mod agent_writer;
 mod antigravity;
+mod ledger_paths;
 pub mod live;
 pub mod watcher;
 
@@ -883,6 +884,7 @@ fn ingest_file_list(
                 .map(|id| db.session_state(id))
                 .transpose()?
                 .flatten(),
+            open_steps: db.ledger_open_steps(&path_str)?,
         };
 
         let mut adapter: Box<dyn SourceAdapter> = match file.agent {
@@ -957,6 +959,12 @@ fn ingest_file_list(
         } else {
             Vec::new()
         };
+        ledger_paths::relative_to_checkout(
+            db,
+            &mut batch.tool_steps,
+            &batch.sessions,
+            &[cwds.as_slice(), fallback_cwds.as_slice()].concat(),
+        );
         if repair_chat_format {
             db.repair_chat_contents(&batch.chat_events)?;
             db.repair_session_metadata(&batch.projects, &batch.sessions)?;
@@ -985,7 +993,7 @@ fn ingest_file_list(
             last_ingested_at: Utc::now(),
         };
 
-        if let Err(e) = db.commit_batch_with_chat(
+        if let Err(e) = db.commit_batch_with_ledger(
             &batch.projects,
             &batch.sessions,
             &batch.usage_records,
@@ -993,6 +1001,7 @@ fn ingest_file_list(
             &batch.quota_snapshots,
             &new_checkpoint,
             &batch.chat_events,
+            &batch.tool_steps,
         ) {
             tracing::warn!("failed to commit batch for {path_str}: {e}");
         } else {

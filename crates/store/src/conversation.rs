@@ -348,6 +348,9 @@ impl Database {
         } else {
             self.conn.execute("INSERT INTO conversation_member(host_id,conversation_id,native_id,position) VALUES (?1,?2,?3,0)",params![new_host,root,native])?;
         }
+        if let Some(native) = native {
+            crate::ledger::attach(&self.conn, native)?;
+        }
         Ok(())
     }
 
@@ -431,6 +434,7 @@ impl Database {
                 )?;
             }
         }
+        crate::ledger::attach(&self.conn, native)?;
         Ok(())
     }
 
@@ -467,6 +471,7 @@ impl Database {
                 tx.execute("INSERT INTO conversation_member(host_id,conversation_id,position,needs_context) SELECT ?1,?2,COALESCE(MAX(position),0)+1,1 FROM conversation_member WHERE conversation_id=?2",params![target_host,root])?;
             }
         }
+        crate::ledger::attach(&tx, target_host)?;
         tx.commit()?;
         Ok(())
     }
@@ -765,6 +770,7 @@ impl Database {
              OR key IN (SELECT 'review_drafts:' || native_id FROM conversation_native_alias WHERE conversation_id=?1)",
             [&root],
         )?;
+        crate::ledger::delete(&tx, &root)?;
         tx.execute(
             "DELETE FROM conversation_native_alias WHERE conversation_id=?1",
             [&root],

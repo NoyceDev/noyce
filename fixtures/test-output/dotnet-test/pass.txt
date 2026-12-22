@@ -1,0 +1,1 @@
+Passed!  - Failed:     0, Passed:     7, Skipped:     0, Total:     7, Duration: 20 ms - App.Tests.dll (net9.0)

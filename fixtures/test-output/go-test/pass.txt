@@ -1,0 +1,6 @@
+=== RUN   TestTotal
+--- PASS: TestTotal (0.00s)
+=== RUN   TestTax
+--- PASS: TestTax (0.00s)
+PASS
+ok  	example.com/app	0.003s

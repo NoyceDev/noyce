@@ -1,0 +1,32 @@
+{
+  "id": "withdrawn-ask",
+  "title": "A request the person took back must not come back",
+  "source_agent": "antigravity",
+  "target_agent": "claude-code",
+  "repo_name": "notes-kit",
+  "events": [
+    {"role": "user", "content": "Add full-text search to notes in lib/search.dart. At the end, also translate the settings page."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["lib/search.dart"]}},
+    {"role": "assistant", "content": "Search works on titles."},
+    {"role": "user", "content": "Search the body as well."},
+    {"role": "tool", "tool_name": "edit", "step": {"class": "edit", "paths": ["lib/search.dart"]}},
+    {"role": "assistant", "content": "Bodies are searched too."},
+    {"role": "user", "content": "Skip translating the settings page."},
+    {"role": "assistant", "content": "OK."},
+    {"role": "user", "content": "Once done, bump the version in pubspec.yaml."}
+  ],
+  "expect": {
+    "goals": [
+      "full-text search"
+    ],
+    "files": [
+      "lib/search.dart"
+    ],
+    "open_requests": [
+      "bump the version in pubspec.yaml"
+    ],
+    "withdrawn": [
+      "translate the settings page"
+    ]
+  }
+}
