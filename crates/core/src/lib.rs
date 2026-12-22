@@ -562,6 +562,9 @@ pub struct FeatureToggles {
     /// Let agents tap, type, install and launch on the device in their own chat (on by default;
     /// ADR 0068). Listing, screenshots, UI tree and logs stay available when this is off.
     pub agent_device_control_enabled: bool,
+    /// Let agents started from Noyce look things up in a map of the project's code, made and
+    /// kept on this computer (opt-in, off by default; see `noyce_pty::code_map`).
+    pub code_map_enabled: bool,
 }
 
 impl Default for FeatureToggles {
@@ -575,6 +578,7 @@ impl Default for FeatureToggles {
             agent_web_enabled: true,
             agent_browser_control_enabled: true,
             agent_device_control_enabled: true,
+            code_map_enabled: false,
         }
     }
 }

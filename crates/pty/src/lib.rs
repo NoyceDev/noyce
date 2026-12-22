@@ -4,6 +4,7 @@ pub mod acp_approvals;
 pub mod agent_tools;
 pub mod claude_token;
 mod claude_trust;
+pub mod code_map;
 pub mod codex_app_server;
 pub mod mcp_servers;
 pub mod protocol_host;

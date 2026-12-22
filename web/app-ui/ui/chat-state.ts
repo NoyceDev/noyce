@@ -21,10 +21,17 @@ export type ChatState = {
   files: { path: string; changes: number }[];
   recorded_since: string | null;
 };
+/** The project's code map; null when this computer cannot make one here. */
+export type CodeMap = { state: 'none' | 'indexing' | 'ready' | 'too_large' | 'failed' | 'off'; files: number | null } | null;
 export type DeliveredHandoff = { from: string | null; to: string; at: string; tasks: number; requests: number; files: number; approx_tokens: number; brief: string };
 
 /** Sent when a chat's record changed here, so an open State section reads it again. */
 export const STATE_CHANGED = 'noyce:chat-state-changed';
+
+export async function setCodeMap(source: Source, chatId: string, on: boolean): Promise<void> {
+  await source.command({ type: 'chat_state_mark', session_id: chatId, code_map: on }, 'chat_state_marked');
+  window.dispatchEvent(new Event(STATE_CHANGED));
+}
 
 export async function markState(source: Source, chatId: string, change: { action: string; event_id?: string; id?: string; text?: string }): Promise<void> {
   await source.command({ type: 'chat_state_mark', session_id: chatId, ...change }, 'chat_state_marked');
@@ -39,6 +46,17 @@ export function testWords(test: ChatTest): string {
   const result = counts ? `about ${counts}` : test.state === 'passing' ? 'passed' : test.state === 'failing' ? 'failed' : 'result not reported';
   const since = test.changed_since.length;
   return since ? `${result}; ${count(since, 'file')} changed since` : result;
+}
+
+/** How the code map stands, and what its button does. */
+export function mapWords(map: NonNullable<CodeMap>): { text: string; action: string; on: boolean } {
+  const off = { action: 'Turn off for this project', on: false };
+  if (map.state === 'ready') return { text: `Agents can look things up in ${count(map.files ?? 0, 'file')}.`, ...off };
+  if (map.state === 'indexing') return { text: 'Being made now. Agents work without it until it is ready.', ...off };
+  if (map.state === 'too_large') return { text: `This project has ${(map.files ?? 0).toLocaleString('en')} files, so Noyce asks first. The map can take several minutes and some disk space.`, action: 'Map it anyway', on: true };
+  if (map.state === 'failed') return { text: 'It could not be made. Noyce tries again when the next chat starts here.', ...off };
+  if (map.state === 'off') return { text: 'Off for this project.', action: 'Turn on', on: true };
+  return { text: 'It is made when the next chat starts here.', ...off };
 }
 
 export function originWords(origin: Origin): string {

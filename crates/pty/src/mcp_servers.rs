@@ -825,11 +825,12 @@ fn values_for(servers: &[&McpServer]) -> Values {
 /// read from its settings for name clashes. `None` when the list was never set.
 #[must_use]
 pub fn current_plan(agent: &str, repo: &Path, protocol: bool) -> Option<Plan> {
-    let servers = state()
+    let mut servers = state()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .servers
         .clone()?;
+    servers.extend(crate::code_map::server(agent, protocol, repo));
     let folders = launch_folders(repo);
     let in_scope_list: Vec<&McpServer> = servers
         .iter()

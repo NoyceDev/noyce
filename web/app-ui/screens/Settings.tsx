@@ -786,6 +786,12 @@ function Agents({ api }: { api: DesktopApi }) {
         <Row title="Give agents Noyce tools" desc="Agents started from Noyce can check limits, propose a handoff, attach proof and use the browser pane. Their own settings files are not changed.">
           <Switch label="Give agents Noyce tools" disabled={features.value === null} on={features.value?.agent_tools_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_tools_enabled: on }))} />
         </Row>
+        {features.value?.code_map_available && <Row title="Code map" desc={<>
+          <span className="desc-line">Agents started from Noyce can ask where code is defined and what calls it, instead of reading file after file. The map is made on this computer when a chat starts in a Git project, and stays here.</span>
+          <span className="desc-line">Turning this off removes the maps. To turn it off for one project, use State in a chat&apos;s Overview.</span>
+        </>}>
+          <Switch label="Code map" disabled={features.value === null} on={features.value?.code_map_enabled === true} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, code_map_enabled: on }))} />
+        </Row>}
         <Row title="Let agents use the web" desc={<>
           <span className="desc-line">Agents started from Noyce can search the web and read web pages, in chats and in scheduled tasks.</span>
           <span className="desc-line">Turning this off works for Claude Code and Codex, and keeps the browser pane to pages on this computer. Antigravity can always search, and OpenCode and terminal agents follow their own settings.</span>

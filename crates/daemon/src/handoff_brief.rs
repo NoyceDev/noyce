@@ -91,6 +91,7 @@ pub(crate) struct Handoff {
     chat: Collected,
     profile: BriefProfile,
     budget_tokens: Option<u32>,
+    maps: bool,
     pub(crate) pending: PendingHandoff,
 }
 
@@ -102,12 +103,11 @@ impl Handoff {
         hosted: &[noyce_pty::SessionRecord],
         agent: &str,
     ) -> Result<Self, noyce_store::Error> {
-        let tools = db
-            .get_feature_toggles()
-            .map_or(true, |toggles| toggles.agent_tools_enabled);
+        let toggles = db.get_feature_toggles().unwrap_or_default();
         Ok(Self {
             chat: crate::chat_export::collect(db, id, hosted)?,
-            profile: profile_for(agent, tools),
+            profile: profile_for(agent, toggles.agent_tools_enabled),
+            maps: toggles.code_map_enabled,
             budget_tokens: db.handoff_brief_budget()?,
             pending: db.pending_handoff(id)?,
         })
@@ -137,6 +137,12 @@ impl Handoff {
     /// What the chat's messages and record say now.
     pub(crate) fn view(&self) -> LedgerView {
         view(&self.chat)
+    }
+
+    /// The project a code map can be made of, while the setting is on.
+    pub(crate) fn code_map(&self) -> Option<noyce_pty::code_map::Project> {
+        let folder = self.chat.folder.as_deref().filter(|_| self.maps)?;
+        noyce_pty::code_map::project_for(std::path::Path::new(folder))
     }
 
     /// What was done to the files `path` names, latest first.

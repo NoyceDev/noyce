@@ -7,7 +7,7 @@ import { Icon } from './Icon';
 import { MetaState } from './MetaState';
 import { reason } from './format';
 import { useViewportMenu } from './use-viewport-menu';
-import { type ChatState, type DeliveredHandoff, STATE_CHANGED, count, handoffWords, markState, originWords, testWords } from './chat-state';
+import { type ChatState, type CodeMap, type DeliveredHandoff, STATE_CHANGED, count, handoffWords, mapWords, markState, originWords, setCodeMap, testWords } from './chat-state';
 
 const FILES_SHOWN = 8;
 const TASK_WORDS = { open: 'To do', in_progress: 'In progress', done: 'Done', dropped: 'Dropped' } as const;
@@ -22,6 +22,7 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<ChatState | null>(null);
   const [error, setError] = useState('');
+  const [map, setMap] = useState<CodeMap>(null);
   const [naming, setNaming] = useState<string | null>(null);
 
   useEffect(() => {
@@ -40,7 +41,7 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
   const load = useCallback(() => {
     const read = ++reads.current;
     source.command({ type: 'chat_state', session_id: chat.id, request_id: `state-${read}` }, 'chat_state', 30000)
-      .then((reply) => { if (read === reads.current) { setError(''); setState(reply.state as ChatState); } })
+      .then((reply) => { if (read === reads.current) { setError(''); setState(reply.state as ChatState); setMap((reply.code_map ?? null) as CodeMap); } })
       .catch((cause: unknown) => read === reads.current && setError(`Could not read this chat's state: ${reason(cause, 'the desktop did not answer')}.`));
   }, [source, chat.id]);
   // Read again when a turn starts or ends, not on every step.
@@ -67,6 +68,8 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
   const earlier = state?.topics.filter((other) => other !== topic) ?? [];
   const nothing = state && !state.topics.length;
   const meta = !state ? '' : waiting.length ? `${waiting.length} open` : 'Nothing open';
+
+  const mapped = map && mapWords(map);
 
   const row = (request: (typeof asks)[number]) => (
     <div key={request.id} className="state-row">
@@ -152,6 +155,17 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
             <Part title="Files changed">
               {files.slice(0, FILES_SHOWN).map((file) => <p key={file.path} className="state-line ellipsis" title={file.path}>{file.path}</p>)}
               {files.length > FILES_SHOWN && <p className="state-line faint">{files.length - FILES_SHOWN} more</p>}
+            </Part>
+          )}
+          {mapped && (
+            <Part title="Code map">
+              <div className="state-row">
+                <span className="grow">{mapped.text}</span>
+                <button type="button" className="btn sm" onClick={() => {
+                  setError('');
+                  setCodeMap(source, chat.id, mapped.on).catch((cause: unknown) => setError(`Could not change the code map: ${reason(cause, 'the desktop did not answer')}.`));
+                }}>{mapped.action}</button>
+              </div>
             </Part>
           )}
           {state?.recorded_since && <p className="ov-field-hint">Commands and files are recorded from {new Date(state.recorded_since).toLocaleString()} on. Earlier work is known only from the messages.</p>}

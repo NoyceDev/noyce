@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use noyce_core::ledger::{LedgerView, Mark, MarkKind, Origin, RequestState};
+use noyce_pty::code_map::{Project, State};
 use noyce_store::{Database, PendingHandoff};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -18,11 +19,24 @@ fn error(message: &str) -> Value {
     json!({ "type": "error", "message": message })
 }
 
-fn read(db: &Database, id: &str) -> Result<LedgerView, noyce_store::Error> {
+fn read(db: &Database, id: &str) -> Result<(LedgerView, Option<Project>), noyce_store::Error> {
     let hosted = noyce_pty::list_active_sessions();
     let mut handoff = Handoff::read(db, id, &hosted, "")?;
     handoff.pending = PendingHandoff::default();
-    Ok(handoff.view())
+    Ok((handoff.view(), handoff.code_map()))
+}
+
+/// How the project's code map stands, for the panel.
+fn map_state(project: &Project) -> Value {
+    let status = project.status();
+    let state = match (project.choice(), &status) {
+        (Some(false), _) => json!("off"),
+        // The person said to map it anyway; it is made when an agent asks or a chat starts.
+        (Some(true), Some(status)) if status.state == State::TooLarge => json!("none"),
+        (_, Some(status)) => json!(status.state),
+        (_, None) => json!("none"),
+    };
+    json!({ "state": state, "files": status.map(|status| status.files) })
 }
 
 /// Answers `chat_state`, `chat_handoff` (the last handoff alone) and `chat_state_mark`.
@@ -42,12 +56,18 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
         return json!({ "type": "chat_handoff", "session_id": id, "handoff": handoff });
     }
     let chat = id.clone();
-    let view = match crate::reads::read(db, move |guard| read(guard, &chat)).await {
-        Some(Ok(view)) => view,
+    let (view, project) = match crate::reads::read(db, move |guard| read(guard, &chat)).await {
+        Some(Ok(found)) => found,
         _ => return error(READ),
     };
     if request["type"] == "chat_state" {
-        return json!({ "type": "chat_state", "session_id": id, "state": view, "handoff": handoff });
+        return json!({ "type": "chat_state", "session_id": id, "state": view, "handoff": handoff, "code_map": project.as_ref().map(map_state) });
+    }
+    if let Some(on) = request["code_map"].as_bool() {
+        return match project.map(|project| project.choose(on)) {
+            Some(Ok(())) => json!({ "type": "chat_state_marked", "session_id": id }),
+            _ => error("Noyce could not change the code map for this project. Try again."),
+        };
     }
     let marked = mark(&*db.lock().await, &id, &view, request);
     match marked {

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
-const { handoffWords, testWords } = await import(new URL('../app-ui/ui/chat-state.ts', import.meta.url));
+const { handoffWords, mapWords, testWords } = await import(new URL('../app-ui/ui/chat-state.ts', import.meta.url));
 const { dedupeKey } = await import(new URL('../app-ui/data/request-lane.ts', import.meta.url));
 
 test('a handoff is told in words, without what was not carried', () => {
@@ -23,4 +23,12 @@ test('reads of a chat\'s state with their own id never share an answer', () => {
   const read = { type: 'chat_state', session_id: 'a' };
   assert.notEqual(dedupeKey(read, 'chat_state'), null);
   assert.equal(dedupeKey({ ...read, request_id: 'state-1' }, 'chat_state'), null);
+});
+
+test('the code map says what it is waiting for and what its button does', () => {
+  assert.deepEqual(mapWords({ state: 'ready', files: 1 }), { text: 'Agents can look things up in 1 file.', action: 'Turn off for this project', on: false });
+  const large = mapWords({ state: 'too_large', files: 61234 });
+  assert.match(large.text, /61,234 files/);
+  assert.deepEqual([large.action, large.on], ['Map it anyway', true]);
+  assert.equal(mapWords({ state: 'off', files: null }).on, true);
 });

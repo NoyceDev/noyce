@@ -233,22 +233,41 @@ pub(crate) fn extend_opencode_env(env: &mut Vec<(String, String)>, session_id: &
         );
         return;
     }
-    let Some(server) = current_server(session_id, repo) else {
+    let server = current_server(session_id, repo);
+    let map = crate::code_map::server("opencode", false, repo);
+    if server.is_none() && map.is_none() {
         return;
-    };
-    add_opencode_env(env, &server);
+    }
+    let mut plan = crate::mcp_servers::Plan::default();
+    if let Some(map) = &map {
+        plan.attached.push(crate::mcp_servers::Attached {
+            name: map.name.clone(),
+            attached_as: map.name.clone(),
+            transport: map.transport.kind().to_owned(),
+            note: None,
+        });
+    }
+    add_opencode_env(env, server.as_ref(), map.as_ref());
     crate::mcp_servers::write_record(
         session_id,
-        &crate::mcp_servers::record_for("opencode", &Default::default(), true),
+        &crate::mcp_servers::record_for("opencode", &plan, server.is_some()),
     );
 }
 
-fn add_opencode_env(env: &mut Vec<(String, String)>, server: &ToolServer) {
-    env.push((
-        OPENCODE_CONFIG_ENV.to_owned(),
-        server.opencode_config().to_string(),
-    ));
-    if server.wsl {
+fn add_opencode_env(
+    env: &mut Vec<(String, String)>,
+    server: Option<&ToolServer>,
+    map: Option<&crate::mcp_servers::McpServer>,
+) {
+    let mut config = server.map_or_else(|| json!({"mcp": {}}), ToolServer::opencode_config);
+    if let Some(map) = map
+        && let crate::mcp_servers::Transport::Stdio { command, args, .. } = &map.transport
+    {
+        let command: Vec<&String> = std::iter::once(command).chain(args).collect();
+        config["mcp"][&map.name] = json!({"type": "local", "command": command, "enabled": true});
+    }
+    env.push((OPENCODE_CONFIG_ENV.to_owned(), config.to_string()));
+    if server.is_some_and(|server| server.wsl) {
         match env.iter_mut().rev().find(|(key, _)| key == "WSLENV") {
             Some((_, list)) => {
                 list.push(':');
@@ -985,7 +1004,7 @@ mod tests {
     #[test]
     fn opencode_gets_its_own_inline_config_with_the_session_env() {
         let mut env = vec![("WSLENV".to_owned(), "NOYCE_HOST_SESSION_ID".to_owned())];
-        add_opencode_env(&mut env, &server(true));
+        add_opencode_env(&mut env, Some(&server(true)), None);
         let config: Value = serde_json::from_str(&env[1].1).expect("json");
         assert_eq!(env[1].0, OPENCODE_CONFIG_ENV);
         let entry = &config["mcp"][MCP_KEY];
@@ -994,8 +1013,20 @@ mod tests {
         assert_eq!(entry["environment"][SESSION_ENV], "host-1");
         assert_eq!(env[0].1, "NOYCE_HOST_SESSION_ID:OPENCODE_CONFIG_CONTENT");
         let mut plain = Vec::new();
-        add_opencode_env(&mut plain, &server(false));
+        add_opencode_env(&mut plain, Some(&server(false)), None);
         assert_eq!(plain.len(), 1);
+        let map = serde_json::from_value(json!({
+            "id": "m", "name": "code-map",
+            "transport": {"type": "stdio", "command": "noyce", "args": ["code-map"]}
+        }))
+        .expect("server");
+        let mut mapped = Vec::new();
+        add_opencode_env(&mut mapped, None, Some(&map));
+        let config: Value = serde_json::from_str(&mapped[0].1).expect("json");
+        assert_eq!(
+            config["mcp"],
+            json!({"code-map": {"type": "local", "command": ["noyce", "code-map"], "enabled": true}})
+        );
     }
 
     #[test]

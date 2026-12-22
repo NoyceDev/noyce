@@ -25,7 +25,10 @@ pub(crate) async fn get_handler(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(toggles))
+    let mut reply = json!(toggles);
+    // The setting is shown only where this copy of Noyce came with the program for it.
+    reply["code_map_available"] = json!(noyce_pty::code_map::binary().is_some());
+    Ok(Json(reply))
 }
 
 /// Persists updated E3 feature toggles.
@@ -41,17 +44,25 @@ pub(crate) async fn post_handler(
     let db = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
         db.blocking_lock().set_feature_toggles(&toggles)?;
-        // Turning agent tools off also takes Noyce's entry out of Antigravity's own MCP config
-        // (a WSL distro's copy goes at its next launch from Noyce).
-        if !toggles.agent_tools_enabled {
-            noyce_pty::agent_tools::remove_antigravity_entry(&noyce_platform::user_home_dir());
-        }
+        take_back(&toggles);
         Ok::<_, noyce_store::Error>(())
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(toggles))
+}
+
+/// Undoes what a setting that is off now had put on this computer.
+fn take_back(toggles: &FeatureToggles) {
+    // Noyce's entry in Antigravity's own MCP config (a WSL distro's copy goes at its next launch
+    // from Noyce).
+    if !toggles.agent_tools_enabled {
+        noyce_pty::agent_tools::remove_antigravity_entry(&noyce_platform::user_home_dir());
+    }
+    if !toggles.code_map_enabled {
+        noyce_pty::code_map::clear_all(&noyce_platform::noyce_home());
+    }
 }
 
 /// Handles E2EE Remote `features.get` and `features.set` requests.
@@ -70,8 +81,13 @@ pub(crate) async fn handle_remote(db: &Arc<Mutex<Database>>, request: &Value) ->
             let Ok(toggles) = serde_json::from_value::<FeatureToggles>(raw.clone()) else {
                 return json!({ "type": "error", "message": "Invalid features payload" });
             };
-            match db.lock().await.set_feature_toggles(&toggles) {
-                Ok(()) => json!({ "type": "features", "features": toggles }),
+            let saved = db.lock().await.set_feature_toggles(&toggles);
+            match saved {
+                Ok(()) => {
+                    let off = toggles;
+                    let _ = tokio::task::spawn_blocking(move || take_back(&off)).await;
+                    json!({ "type": "features", "features": toggles })
+                }
                 Err(err) => {
                     json!({ "type": "error", "message": format!("Failed to save feature toggles: {err}") })
                 }
@@ -127,6 +143,7 @@ mod tests {
             agent_tools_enabled: false,
             agent_web_enabled: false,
             agent_browser_control_enabled: false,
+            code_map_enabled: true,
             agent_device_control_enabled: false,
         };
         let stored = handle_remote(&db, &json!({ "type": "features.set", "features": off })).await;
@@ -154,6 +171,7 @@ mod tests {
             agent_tools_enabled: true,
             agent_web_enabled: true,
             agent_browser_control_enabled: true,
+            code_map_enabled: true,
             agent_device_control_enabled: true,
         };
         let remote_set =

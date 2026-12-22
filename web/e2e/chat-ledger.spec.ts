@@ -96,3 +96,28 @@ test('a chat that was handed over says so, with the brief it was given', async (
   await page.getByText('View brief').click();
   await expect(page.getByText('BRIEF TEXT')).toBeVisible();
 });
+
+test('a large project asks before its code map is made', async ({ page, openApp }) => {
+  let state = 'too_large';
+  const asked: unknown[] = [];
+  await page.route('**/api/v1/**', async (route) => {
+    const body = route.request().method() === 'POST' ? route.request().postData() ?? '' : '';
+    if (body.includes('"code_map":')) {
+      const sent = JSON.parse(body) as { code_map?: boolean; command?: { code_map?: boolean } };
+      asked.push(sent.code_map ?? sent.command?.code_map);
+      state = 'indexing';
+      return route.fulfill({ json: { type: 'chat_state_marked' } });
+    }
+    if (!body.includes('"chat_state"')) return route.fallback();
+    const response = await route.fetch();
+    return route.fulfill({ response, json: { ...await response.json(), code_map: { state, files: 61234 } } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /^State/ }).click();
+  await expect(overview.getByText(/61,234 files, so Noyce asks first/)).toBeVisible();
+  await overview.getByRole('button', { name: 'Map it anyway' }).click();
+  await expect(overview.getByText(/Being made now/)).toBeVisible();
+  expect(asked).toEqual([true]);
+});

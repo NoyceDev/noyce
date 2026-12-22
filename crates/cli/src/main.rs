@@ -278,6 +278,13 @@ enum Commands {
     },
     /// Run the local MCP server for browser actions, session status, quota and handoff proposals.
     McpServer,
+    /// Serve the map of a project's code to an agent (started by Noyce for each chat).
+    #[command(hide = true)]
+    CodeMap {
+        /// The project folder; the current folder when left out.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
     /// Attach, list, or review proof evidence (screenshots, test output, logs, traces).
     Proof {
         #[command(subcommand)]
@@ -320,7 +327,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     if !matches!(
         std::env::args().nth(1).as_deref(),
-        Some("hook" | "statusline" | "pty-host" | "mcp-server")
+        Some("hook" | "statusline" | "pty-host" | "mcp-server" | "code-map")
     ) {
         let note = match noyce_platform::migrate_legacy_home() {
             Ok(noyce_platform::home_migration::HomeMigration::Deferred { from }) => Some(format!(
@@ -426,6 +433,7 @@ async fn main() -> Result<()> {
                 .await
                 .map_err(Into::into)
         }
+        Commands::CodeMap { repo } => noyce_pty::code_map::run(repo).map_err(Into::into),
         Commands::Proof { action } => cmd_proof(&db_path, action),
         Commands::PtyHost {
             session_id,
@@ -2063,6 +2071,7 @@ async fn cmd_pty_host(
     match Database::open(db_path).and_then(|db| db.get_feature_toggles()) {
         Ok(toggles) => {
             noyce_pty::agent_tools::set_enabled(toggles.agent_tools_enabled);
+            noyce_pty::code_map::set_enabled(toggles.code_map_enabled);
             web = toggles.agent_web_enabled;
         }
         Err(error) => {
