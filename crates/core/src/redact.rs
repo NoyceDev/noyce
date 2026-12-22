@@ -291,11 +291,13 @@ pub fn redact_summary(tool_name: &str, raw_detail: &str) -> String {
     truncate_summary(&full, MAX_SUMMARY_CHARS)
 }
 
-/// Flags that turn an agent's permission prompts or sandbox off.
+/// Flags, and values of flags, that turn an agent's permission prompts or sandbox off.
 const BYPASS_FLAGS: &[&str] = &[
     "--dangerously-skip-permissions",
     "--dangerously-bypass-approvals-and-sandbox",
     "--yolo",
+    "bypasspermissions",
+    "danger-full-access",
 ];
 
 /// `raw` with every flag that turns permission prompts off replaced, for text that comes from

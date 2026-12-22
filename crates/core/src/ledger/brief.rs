@@ -174,6 +174,7 @@ const WRAPPERS: &[&str] = &[
     "conversation_summaries",
     "environment_context",
     "tool_use_error",
+    "untrusted_ticket",
 ];
 
 /// `text` with those tags made plain text: `<\system>`. Other markup is code and stays.

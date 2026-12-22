@@ -167,7 +167,9 @@ fn read_power_supply(root: &std::path::Path) -> Power {
     let Ok(supplies) = std::fs::read_dir(root) else {
         return Power::default();
     };
-    let (mut plugged, mut discharging, mut has_battery) = (false, false, false);
+    let (mut plugged, mut has_battery) = (false, false);
+    // `None` once a battery does not say, unless another one is discharging.
+    let mut discharging = Some(false);
     for supply in supplies.flatten() {
         let read = |name: &str| {
             let text = std::fs::read_to_string(supply.path().join(name)).unwrap_or_default();
@@ -178,13 +180,17 @@ fn read_power_supply(root: &std::path::Path) -> Power {
         }
         if read("type") == "Battery" {
             has_battery = true;
-            discharging |= read("status") == "Discharging";
+            match read("status").as_str() {
+                "Discharging" => discharging = Some(true),
+                "Unknown" | "" if discharging == Some(false) => discharging = None,
+                _ => {}
+            }
         } else {
             plugged |= read("online") == "1";
         }
     }
     Power {
-        on_battery: Some(discharging && !plugged),
+        on_battery: if plugged { Some(false) } else { discharging },
         has_battery,
     }
 }
@@ -257,6 +263,23 @@ mod tests {
             }
         );
         put("AC", &[("online", "1")]);
+        assert_eq!(
+            read(),
+            Power {
+                on_battery: Some(false),
+                has_battery: true
+            }
+        );
+        put("AC", &[("online", "")]);
+        put("BAT0", &[("status", "Unknown")]);
+        assert_eq!(
+            read(),
+            Power {
+                on_battery: None,
+                has_battery: true
+            }
+        );
+        put("BAT0", &[("status", "Full")]);
         assert_eq!(
             read(),
             Power {

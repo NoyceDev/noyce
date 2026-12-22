@@ -64,23 +64,25 @@ pub fn pick_agent(
             }
             continue;
         }
-        let full = |q: &&&QuotaSnapshot| 100.0 - q.used_pct < policy.min_left_pct;
-        let counts = |q: &&QuotaSnapshot| {
-            fresh_reading(q, now) && matches!(q.basis, TrustLevel::Exact | TrustLevel::Api)
-        };
-        if readings.iter().any(|q| full(&q)) {
-            // Back when the last of its full windows resets, if every one of them says when.
-            let resets: Option<Vec<_>> =
-                readings.iter().filter(full).map(|q| q.resets_at).collect();
-            let resets = resets.and_then(|all| all.into_iter().max());
+        // A window that was full stays full until it resets, however old the reading is.
+        let left = |q: &QuotaSnapshot| 100.0 - q.used_pct;
+        let full = |q: &QuotaSnapshot| left(q) <= 0.0 || left(q) < policy.min_left_pct;
+        let told = |q: &QuotaSnapshot| matches!(q.basis, TrustLevel::Exact | TrustLevel::Api);
+        if readings.iter().any(|q| full(q)) {
+            // Back when the last of its full windows resets, if the provider says when for each.
+            let resets = readings
+                .iter()
+                .filter(|q| full(q))
+                .map(|q| q.resets_at.filter(|_| told(q)))
+                .try_fold(now, |last, at| at.map(|at| last.max(at)));
             back = [back, resets.filter(|at| *at > now)]
                 .into_iter()
                 .flatten()
                 .min();
-        } else if readings.iter().all(counts) {
+        } else if readings.iter().all(|q| told(q) && fresh_reading(q, now)) {
             let left = readings
                 .iter()
-                .fold(100.0_f64, |left, q| left.min(100.0 - q.used_pct));
+                .fold(100.0_f64, |least, q| least.min(left(q)));
             ready.push((agent, model, Some(left)));
         }
     }
@@ -117,14 +119,13 @@ fn readings_for<'a>(
     model: &str,
     quotas: &'a [QuotaSnapshot],
 ) -> Vec<&'a QuotaSnapshot> {
-    let of_agent = || quotas.iter().filter(|q| q.provider == agent);
-    if of_agent().any(|q| q.limit_id == model) {
-        of_agent()
-            .filter(|q| q.limit_id == model || q.limit_id == agent)
-            .collect()
-    } else {
-        of_agent().collect()
+    // Claude Code's shared pool is stored as `claude`; the others use the agent's own name.
+    let shared = if agent == CLAUDE { "claude" } else { agent };
+    let mut readings: Vec<_> = quotas.iter().filter(|q| q.provider == agent).collect();
+    if readings.iter().any(|q| q.limit_id == model) {
+        readings.retain(|q| [model, shared, agent].contains(&q.limit_id.as_str()));
     }
+    readings
 }
 
 #[cfg(test)]
@@ -340,6 +341,62 @@ mod tests {
         assert_eq!(
             pick_agent(&[], &[], &policy(), now()),
             Pick::Wait { resumes_at: None }
+        );
+    }
+
+    #[test]
+    fn claudes_shared_limit_counts_for_every_model() {
+        let chosen = PickPolicy {
+            claude_chosen: true,
+            ..policy()
+        };
+        let pool = |id: &str, used| QuotaSnapshot {
+            limit_id: id.into(),
+            ..quota("claude-code", used)
+        };
+        let opus = [("claude-code", "opus")];
+        assert_eq!(
+            picked(&opus, &[pool("opus", 20.0), pool("claude", 100.0)], &chosen),
+            "wait"
+        );
+        let spent_sonnet = [
+            pool("opus", 20.0),
+            pool("claude", 20.0),
+            pool("sonnet", 100.0),
+        ];
+        assert_eq!(picked(&opus, &spent_sonnet, &chosen), "claude-code");
+    }
+
+    #[test]
+    fn an_agent_with_nothing_left_is_never_picked() {
+        let any = PickPolicy {
+            min_left_pct: 0.0,
+            ..policy()
+        };
+        assert_eq!(picked(ALL, &[quota("codex", 100.0)], &any), "wait");
+        assert_eq!(picked(ALL, &[quota("codex", 99.0)], &any), "codex");
+    }
+
+    #[test]
+    fn an_estimate_does_not_say_when_to_go_on() {
+        let guess = QuotaSnapshot {
+            basis: TrustLevel::Estimated,
+            ..quota("codex", 100.0)
+        };
+        assert_eq!(
+            pick_agent(ALL, &[guess], &policy(), now()),
+            Pick::Wait { resumes_at: None }
+        );
+        // What was full an hour ago is full until it resets.
+        let old = QuotaSnapshot {
+            observed_at: now() - Duration::hours(1),
+            ..quota("codex", 100.0)
+        };
+        assert_eq!(
+            pick_agent(ALL, &[old], &policy(), now()),
+            Pick::Wait {
+                resumes_at: Some(now() + Duration::hours(2))
+            }
         );
     }
 }

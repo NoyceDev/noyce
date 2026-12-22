@@ -222,9 +222,9 @@ pub(crate) fn migrate_v25(conn: &mut Connection) -> Result<(), Error> {
             error TEXT,
             created_at TEXT NOT NULL,
             approved_at TEXT,
-            published_at TEXT
+            published_at TEXT,
+            UNIQUE(task_id, seq)
         );
-        CREATE INDEX IF NOT EXISTS idx_jake_outbox_task ON jake_outbox(task_id, seq);
         INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (25, datetime('now'));",
     )?;
     tx.commit()?;
@@ -577,7 +577,7 @@ impl Database {
     /// Holds an action for approval.
     ///
     /// # Errors
-    /// Returns [`Error`] if persistence fails.
+    /// Returns [`Error`] if persistence fails, also when the task already holds one in that place.
     pub fn jake_add_outbox(&self, item: &OutboxRow) -> Result<(), Error> {
         self.conn.execute(
             "INSERT INTO jake_outbox(id, task_id, seq, kind, target, body_redacted, state,
@@ -880,6 +880,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.jake_add_outbox(&draft("two", 2)).unwrap();
         db.jake_add_outbox(&draft("one", 1)).unwrap();
+        assert!(db.jake_add_outbox(&draft("again", 1)).is_err(), "held once");
         let step = |from, to| db.jake_transition_outbox("one", from, to, at(7)).unwrap();
         assert!(step(OutboxState::Draft, OutboxState::Approved));
         assert!(!step(OutboxState::Draft, OutboxState::Approved));
