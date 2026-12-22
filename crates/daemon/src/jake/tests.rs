@@ -403,6 +403,15 @@ async fn ci_failure_on_default_branch_creates_task() {
     assert_eq!(poll("FAILURE").await.unwrap().status, TaskStatus::Proposed);
     let query = fake.asked.lock().unwrap()[0].1["query"].to_string();
     assert!(query.contains("someone"), "{query}");
+    // GitHub calls a commit failed when a job was only cancelled. There is nothing to fix.
+    assert_eq!(poll("SUCCESS").await.unwrap().status, TaskStatus::Cancelled);
+    let mut cancelled = answer("FAILURE");
+    let target = &mut cancelled["data"]["r0"]["defaultBranchRef"]["target"];
+    target["statusCheckRollup"]["contexts"]["nodes"] =
+        json!([{ "name": "macos", "conclusion": "CANCELLED" }]);
+    fake.answers(cancelled);
+    let now = super::github::branches(&url, "t", &repos).await.unwrap();
+    assert_eq!(now[0].state, None);
 }
 
 #[tokio::test]

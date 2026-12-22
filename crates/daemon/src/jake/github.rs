@@ -93,7 +93,7 @@ pub(super) async fn branches(
 const BRANCH: &str = r" } fragment R on Repository {
   isArchived viewerPermission url
   defaultBranchRef { name target { ... on Commit { messageHeadline statusCheckRollup { state
-    contexts(first: 50) { nodes {
+    contexts(first: 100) { nodes {
       ... on CheckRun { name conclusion } ... on StatusContext { context state }
     } }
   } } } }
@@ -108,20 +108,6 @@ fn branch(repo: &str, node: &Value) -> StateNow {
             node["viewerPermission"].as_str(),
             Some("ADMIN" | "MAINTAIN" | "WRITE")
         );
-    let (state, kind) = match rollup["state"].as_str() {
-        Some("FAILURE" | "ERROR") if theirs => (Some("failed"), EventKind::Assigned),
-        Some("SUCCESS") => (Some("passed"), EventKind::Unassigned),
-        // Still running, or no answer about it: as it was.
-        _ => (None, EventKind::Unassigned),
-    };
-    let name = head["name"].as_str().unwrap_or_default();
-    let mut event = event(
-        EventSource::Ci,
-        kind,
-        &format!("{repo}@default"),
-        &format!("Checks fail on {name}"),
-        chrono::Utc::now(),
-    );
     let failed: Vec<&str> = nodes(&rollup["contexts"])
         .filter(|it| {
             let result = it["conclusion"].as_str().or(it["state"].as_str());
@@ -132,6 +118,22 @@ fn branch(repo: &str, node: &Value) -> StateNow {
         })
         .filter_map(|it| it["name"].as_str().or(it["context"].as_str()))
         .collect();
+    // A job that was only cancelled makes GitHub call the commit failed too.
+    let broken = theirs && !failed.is_empty();
+    let (state, kind) = match rollup["state"].as_str() {
+        Some("FAILURE" | "ERROR") if broken => (Some("failed"), EventKind::Assigned),
+        Some("SUCCESS") => (Some("passed"), EventKind::Unassigned),
+        // Still running, cancelled, or no answer about it: as it was.
+        _ => (None, EventKind::Unassigned),
+    };
+    let name = head["name"].as_str().unwrap_or_default();
+    let mut event = event(
+        EventSource::Ci,
+        kind,
+        &format!("{repo}@default"),
+        &format!("Checks fail on {name}"),
+        chrono::Utc::now(),
+    );
     let commit = head["target"]["messageHeadline"]
         .as_str()
         .unwrap_or_default();
