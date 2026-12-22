@@ -1,5 +1,5 @@
 const test = require('node:test'), assert = require('node:assert/strict');
-const { formatTrayMenu, formatTrayTooltip, plain } = require('../dist/tray-menu');
+const { formatTrayMenu, formatTrayTooltip, parseJake, plain } = require('../dist/tray-menu');
 
 const NOW = new Date('2026-11-12T10:00:00Z');
 const OPTIONS = { timeZone: 'UTC' };
@@ -167,4 +167,18 @@ test('remote toggle renders ON, OFF, and auto-lock labels with toggle-remote act
   const onItem = onMenu.find((item) => item.label === 'Remote: ON');
   assert.ok(onItem);
   assert.deepEqual(onItem.action, { kind: 'toggle-remote', enabled: false });
+});
+
+test('Jake has his own part of the menu, and can be paused while he takes on tickets', () => {
+  const menu = (raw) => formatTrayMenu([claude], [running], NOW, { ...OPTIONS, jake: parseJake(raw) });
+  const plainMenu = labels(formatTrayMenu([claude], [running], NOW, OPTIONS));
+  for (const unknown of [null, { type: 'error' }]) assert.deepEqual(labels(menu(unknown)), plainMenu);
+  assert.deepEqual(labels(menu({ settings: { enabled: false }, line: 'Resting' })), ['Open Jake', '---', ...plainMenu]);
+  const on = menu({ settings: { enabled: true, paused: false }, line: `Needs you for SHOP-41 — ${'x'.repeat(80)}` });
+  assert.match(on[0].label, /^Jake: Needs you for SHOP-41 - x+\.\.\.$/);
+  assert.ok(on[0].label.length <= 48 && /^[\x20-\x7e]+$/.test(on[0].label));
+  assert.deepEqual(on[1].action, { kind: 'open-view', view: 'jake' });
+  assert.deepEqual([on[2].label, on[2].action], ['Pause Jake', { kind: 'jake-pause', paused: true }]);
+  const paused = menu({ settings: { enabled: true, paused: true }, line: 'Paused' });
+  assert.deepEqual([paused[2].label, paused[2].action], ['Resume Jake', { kind: 'jake-pause', paused: false }]);
 });

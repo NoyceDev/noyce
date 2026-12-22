@@ -1,5 +1,5 @@
 import { createFileLogger, watchRenderer } from './renderer-watchdog';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, session, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, session, systemPreferences, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
 import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation, registerAnnotateIpc } from './browser';
 import type { AgentJob } from './browser-agent';
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
@@ -10,11 +10,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
-import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayBadgeName, trayTooltip, windowChrome } from './security';
+import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
 import { childRunning, claimNotices, dataHome, readDaemon, daemonRequest, startDaemon } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
-import { formatTrayMenu, formatTrayTooltip, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
+import { trayMood, trayPlayer } from './tray-jake';
+import { formatTrayMenu, formatTrayTooltip, parseJake, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
 import { launchVerifiedInstaller, parseUpdateStatus, verifyStagedInstaller, type DesktopUpdateStatus, type InstallerLaunch } from './updater';
 import { getLoginItemEnabled, setLoginItemEnabled } from './autostart';
@@ -134,17 +135,17 @@ async function refreshTray(url: string): Promise<void> {
   });
   trayStatusTooltip = trayTooltip(status);
   tray?.setToolTip(trayLimitsTooltip ?? trayStatusTooltip);
-  if (tray) {
-    const badge = trayBadgeName(status);
-    if (process.platform === 'darwin') {
-      // macOS shows the running count as menu bar text beside the template icon, not as a badge image.
-      const count = badge.match(/^noyce-tray-(\d+|9plus)\.png$/)?.[1];
-      tray.setTitle(count ? ` ${count === '9plus' ? '9+' : count}` : '');
-    } else {
-      const resource = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../../../scripts');
-      tray.setImage(path.join(resource, badge === 'noyce-tray.ico' ? badge : path.join('tray-badges', badge)));
-    }
-  }
+  trayStatus = status;
+  playTray?.(trayMood(trayStatus, jakeMood), status !== null);
+}
+let trayStatus: unknown = null;
+let jakeMood: string | null = null;
+let playTray: ReturnType<typeof trayPlayer> | null = null;
+
+function trayPicture(name: string): string {
+  const folder = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../../../scripts');
+  // macOS takes black template pictures and tints them for its menu bar.
+  return path.join(folder, 'jake-tray', `${name}${process.platform === 'darwin' ? 'Template' : ''}.png`);
 }
 let currentDaemonUrl = '';
 let latestTrayTemplate: TrayItem[] | null = null;
@@ -186,7 +187,7 @@ async function restartToUpdate(): Promise<boolean> {
   return true;
 }
 
-function openView(view: 'usage' | 'sessions' | 'settings'): void {
+function openView(view: 'usage' | 'sessions' | 'settings' | 'jake'): void {
   showWindow();
   if (!window) return;
   try {
@@ -204,6 +205,9 @@ function runTrayAction(action: TrayAction): void {
     case 'quit': quitting = true; stopDaemon(); app.quit(); break;
     case 'restart-to-update': void restartToUpdate(); break;
     case 'open-view': openView(action.view); break;
+    case 'jake-pause':
+      void daemonRequest(currentDaemonUrl, 'POST', '/api/v1/command', 3000, { type: 'jake', op: 'settings', settings: { paused: action.paused } }).then(() => refreshTrayMenu());
+      break;
     case 'copy': clipboard.writeText(action.text); break;
     case 'focus-session':
       void daemonRequest(currentDaemonUrl, 'POST', `/api/v1/sessions/${encodeURIComponent(action.id)}/focus`, 5000).then(result => {
@@ -255,21 +259,26 @@ function parseRemoteToggle(raw: unknown): TrayRemoteStatus | null {
 }
 
 async function refreshTrayMenu(): Promise<void> {
-  const [overview, sessions, updateRaw, remoteRaw] = currentDaemonUrl
+  const [overview, sessions, updateRaw, remoteRaw, jakeRaw] = currentDaemonUrl
     ? await Promise.all([
         daemonRequest(currentDaemonUrl, 'GET', '/api/v1/providers/overview'),
         daemonRequest(currentDaemonUrl, 'GET', '/api/v1/sessions?status=ongoing&limit=100'),
         daemonRequest(currentDaemonUrl, 'GET', '/api/v1/update/status'),
         daemonRequest(currentDaemonUrl, 'GET', '/api/v1/remote/toggle'),
+        daemonRequest(currentDaemonUrl, 'POST', '/api/v1/command', 3000, { type: 'jake', op: 'state' }),
       ])
-    : [null, null, null, null];
+    : [null, null, null, null, null];
   const providers = Array.isArray(overview) ? overview as TrayProvider[] : null;
   const list = sessions && typeof sessions === 'object' && Array.isArray((sessions as { sessions?: unknown }).sessions) ? (sessions as { sessions: TraySession[] }).sessions : null;
   latestUpdateStatus = parseUpdateStatus(updateRaw);
+  const jake = parseJake(jakeRaw);
   latestTrayTemplate = formatTrayMenu(providers, list, new Date(), {
     update: latestUpdateStatus,
     remote: parseRemoteToggle(remoteRaw),
+    jake,
   });
+  jakeMood = jake?.mood ?? null;
+  playTray?.(trayMood(trayStatus, jakeMood));
   trayLimitsTooltip = providers ? formatTrayTooltip(providers) : null;
   tray?.setToolTip(trayLimitsTooltip ?? trayStatusTooltip);
   applyTrayMenu();
@@ -561,13 +570,11 @@ async function start(): Promise<void> {
       request.end();
     });
   });
-  // macOS menu bar icons are 18 pt template images (black and transparent, @2x picked up automatically);
-  // the 64 px app icon showed at full size there.
-  const iconName = process.platform === 'win32' ? 'noyce-tray.ico' : process.platform === 'darwin' ? 'noyce-trayTemplate.png' : 'noyce-64.png';
-  const icon = app.isPackaged ? path.join(process.resourcesPath, iconName) :
-    path.resolve(__dirname, process.platform === 'win32' ? '../../../scripts/noyce-tray.ico' : process.platform === 'darwin' ? '../../../scripts/noyce-trayTemplate.png' : '../../../web/public/icons/noyce-64.png');
   try {
-    tray = new Tray(icon);
+    const icon = new Tray(trayPicture('watching-0'));
+    tray = icon;
+    playTray = trayPlayer(name => icon.setImage(trayPicture(name)), () => systemPreferences.getAnimationSettings().prefersReducedMotion);
+    playTray('watching');
     tray.setToolTip('Noyce');
     currentDaemonUrl = baseUrl;
     latestTrayTemplate = formatTrayMenu(null, null, new Date());
@@ -604,6 +611,8 @@ async function start(): Promise<void> {
       for (const body of await claimNotices(nextUrl, Notification.isSupported())) notify(body);
     } catch {
       currentDaemonUrl = '';
+      trayStatus = jakeMood = null;
+      playTray?.('watching', false);
       trayLimitsTooltip = null;
       latestTrayTemplate = formatTrayMenu(null, null, new Date());
       applyTrayMenu();

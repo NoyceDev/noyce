@@ -27,7 +27,7 @@ const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8',
 
 // #578: the menu bar icon is an 18 pt template image with a Retina copy.
 const resources = path.join(app, 'Contents', 'Resources');
-for (const [name, size] of [['noyce-trayTemplate.png', 18], ['noyce-trayTemplate@2x.png', 36]]) {
+for (const [name, size] of [['jake-tray/watching-0Template.png', 18], ['jake-tray/watching-0Template@2x.png', 36]]) {
   const file = path.join(resources, name);
   if (!existsSync(file)) { check(false, `${name} is in the app`); continue; }
   const dims = sh('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', file]);

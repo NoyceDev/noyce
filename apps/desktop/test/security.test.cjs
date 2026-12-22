@@ -37,14 +37,6 @@ test('tray status shows daemon-provided ongoing counts and handles malformed dat
   }
 });
 
-test('tray count selects a numbered icon only for ongoing sessions', () => {
-  const { trayBadgeName } = require('../dist/security.js');
-  assert.equal(trayBadgeName({ ongoing_count: 0 }), 'noyce-tray.ico');
-  assert.equal(trayBadgeName({ ongoing_count: 3 }), 'noyce-tray-3.png');
-  assert.equal(trayBadgeName({ ongoing_count: 27 }), 'noyce-tray-9plus.png');
-  assert.equal(trayBadgeName({ ongoing_count: '3' }), 'noyce-tray.ico');
-});
-
 test('renderer requests are limited to local daemon resources and local generated blobs', () => {
   const { isAllowedResource } = require('../dist/security.js');
   assert.equal(isAllowedResource('http://127.0.0.1:41738/noyce-tokens.css', 41738), true);
