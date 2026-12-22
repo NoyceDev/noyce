@@ -93,6 +93,8 @@ word_enum! {
         InProgress => "in_progress",
         /// Finished.
         Done => "done",
+        /// Taken off the list without being done.
+        Dropped => "dropped",
     }
 }
 
@@ -191,7 +193,9 @@ pub fn classify_tool(tool_name: &str) -> StepClass {
         | "list_dir" | "search_files" => StepClass::Search,
         "webfetch" | "websearch" | "web_search" | "search_web" | "web__run"
         | "read_url_content" => StepClass::Web,
-        "todowrite" | "todoread" | "update_plan" | "update_steps" => StepClass::Todo,
+        "todowrite" | "todoread" | "taskcreate" | "taskupdate" | "update_plan" | "update_steps" => {
+            StepClass::Todo
+        }
         "task" | "agent" | "spawn_agent" | "invoke_subagent" => StepClass::Subagent,
         _ => StepClass::Other,
     }
@@ -240,6 +244,7 @@ mod tests {
             ("WebSearch", Web),
             ("search_web", Web),
             ("TodoWrite", Todo),
+            ("TaskCreate", Todo),
             ("update_plan", Todo),
             ("update_steps", Todo),
             ("Task", Subagent),

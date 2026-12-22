@@ -178,7 +178,11 @@ pub(crate) fn step_from_call(site: CallSite<'_>, name: &str, input: &Value) -> T
             paths.extend(patch_paths(&patch));
         }
     }
-    let list = (class == StepClass::Todo).then(|| todos(input)).flatten();
+    let list = match name {
+        "TaskCreate" | "TaskUpdate" => one_task(input),
+        _ if class == StepClass::Todo => todos(input),
+        _ => None,
+    };
     new_step(
         site,
         class,
@@ -237,6 +241,16 @@ fn complete(step: &mut ToolStep, at: DateTime<Utc>, result: &CallResult<'_>) {
     step.ended_at = Some(at);
     step.handle = None;
     step.exit_code = result.exit_code;
+    // "Task #7 created": later calls name the task by its number.
+    if step.tool_name == "TaskCreate"
+        && let Some(task) = step.todos.as_mut().and_then(|list| list.first_mut())
+        && let Some((_, rest)) = result.output.split_once("Task #")
+    {
+        let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if !number.is_empty() {
+            task.text = format!("#{number} {}", task.text);
+        }
+    }
     if let Some(test) = &step.test
         && let Some(counted) = parse_runner_output(&test.runner, result.output)
     {
@@ -375,16 +389,37 @@ fn todos(input: &Value) -> Option<Vec<TodoItem>> {
                     .find_map(|key| item.get(*key)?.as_str())?;
                 Some(TodoItem {
                     text: bounded_redacted(text, MAX_TODO),
-                    status: match item.get("status").and_then(Value::as_str) {
-                        Some("completed" | "done") => TodoStatus::Done,
-                        Some("in_progress") => TodoStatus::InProgress,
-                        _ => TodoStatus::Open,
-                    },
+                    status: todo_status(item),
                 })
             })
             .take(MAX_TODOS)
             .collect(),
     )
+}
+
+fn todo_status(item: &Value) -> TodoStatus {
+    match item.get("status").and_then(Value::as_str) {
+        Some("completed" | "done") => TodoStatus::Done,
+        Some("in_progress") => TodoStatus::InProgress,
+        Some("deleted" | "cancelled" | "canceled") => TodoStatus::Dropped,
+        _ => TodoStatus::Open,
+    }
+}
+
+/// The task one `TaskCreate` or `TaskUpdate` call of Claude Code is about: its subject, or `#`
+/// and its number. An update that leaves the state alone says nothing about the list.
+fn one_task(input: &Value) -> Option<Vec<TodoItem>> {
+    let text = match input.get("subject").and_then(Value::as_str) {
+        Some(subject) if input.get("taskId").is_none() => bounded_redacted(subject, MAX_TODO),
+        _ => {
+            input.get("status")?;
+            let id = input.get("taskId")?;
+            let id = id.as_str().map_or_else(|| id.to_string(), str::to_owned);
+            format!("#{}", id.chars().take(12).collect::<String>())
+        }
+    };
+    let status = todo_status(input);
+    Some(vec![TodoItem { text, status }])
 }
 
 /// `path` with `/` separators, completed with the session's folder when it is relative.

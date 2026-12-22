@@ -129,7 +129,7 @@ pub(crate) fn write_steps(
          ON CONFLICT(session_id, call_id) DO UPDATE SET
             ended_at=excluded.ended_at, outcome=excluded.outcome,
             source_file=excluded.source_file, exit_code=excluded.exit_code,
-            test_json=excluded.test_json,
+            test_json=excluded.test_json, todos_json=excluded.todos_json,
             error_line_redacted=excluded.error_line_redacted, handle=excluded.handle
          WHERE ledger_step.ended_at IS NULL",
     )?;
@@ -440,7 +440,12 @@ mod tests {
         open.outcome = StepOutcome::Unknown;
         commit(&mut db, &[("claude-code:a", None)], &[open.clone()]);
         assert_eq!(db.ledger_open_steps("/log.jsonl").unwrap(), [open.clone()]);
-        let done = step("claude-code:a", "t1", 1);
+        let mut done = step("claude-code:a", "t1", 1);
+        // The result may complete the task the call made: its number comes from there.
+        done.todos = Some(vec![noyce_core::ledger::TodoItem {
+            text: "#1 Parse".into(),
+            status: noyce_core::ledger::TodoStatus::Open,
+        }]);
         commit(&mut db, &[], std::slice::from_ref(&done));
         // The log read again from the start: neither version of the call comes back.
         commit(&mut db, &[], &[open]);

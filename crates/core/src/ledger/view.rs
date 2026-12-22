@@ -809,6 +809,7 @@ fn tasks(input: &LedgerInput<'_>) -> Vec<TodoItem> {
         }
     }
     list.extend(numbered.into_values().filter(|t| !t.text.starts_with('#')));
+    list.retain(|task| task.status != TodoStatus::Dropped);
     list
 }
 
@@ -1382,6 +1383,8 @@ pub(crate) mod tests {
             call(6, "TaskCreate", "#2 Store it", Open),
             call(7, "TaskUpdate", "#1", Done),
             call(8, "TaskUpdate", "#9", Done),
+            call(9, "TaskCreate", "#3 Not needed", Open),
+            call(10, "TaskUpdate", "#3", TodoStatus::Dropped),
         ]);
         assert_eq!(
             texts(&steps),

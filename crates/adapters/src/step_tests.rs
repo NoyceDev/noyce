@@ -146,6 +146,59 @@ fn claude_result_in_later_chunk() {
     assert_eq!(second[0].test.as_ref().and_then(|t| t.failed), Some(1));
 }
 
+/// Claude Code's newer list: one call per task, numbered by the result.
+#[test]
+fn claude_task_calls_emit_numbered_todos() {
+    let call = |id: &str, name: &str, input: serde_json::Value| {
+        serde_json::json!({"type":"assistant","sessionId":"s","uuid":id,"timestamp":"2026-12-20T10:00:00Z",
+            "message":{"id":id,"role":"assistant","model":"m","content":[{"type":"tool_use","id":id,"name":name,"input":input}]}})
+    };
+    let result = |id: &str, text: &str| {
+        serde_json::json!({"type":"user","sessionId":"s","uuid":format!("r{id}"),"timestamp":"2026-12-20T10:00:01Z",
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":text}]}})
+    };
+    let log: String = [
+        call(
+            "t1",
+            "TaskCreate",
+            serde_json::json!({"subject":"Parse the log","description":"PRIVATE"}),
+        ),
+        result("t1", "Task #7 created successfully: Parse the log"),
+        call(
+            "t2",
+            "TaskUpdate",
+            serde_json::json!({"taskId":"7","status":"completed"}),
+        ),
+        result("t2", "Updated task #7 status"),
+        call(
+            "t3",
+            "TaskUpdate",
+            serde_json::json!({"taskId":"8","status":"deleted"}),
+        ),
+        call("t4", "TaskList", serde_json::json!({})),
+    ]
+    .iter()
+    .map(|line| format!("{line}\n"))
+    .collect();
+    let steps = line_by_line(&log, "s.jsonl", ClaudeAdapter::new);
+    let todos: Vec<_> = steps
+        .iter()
+        .map(|s| {
+            let item = s.todos.as_ref().and_then(|t| t.first());
+            item.map(|t| (t.text.as_str(), t.status))
+        })
+        .collect();
+    assert_eq!(
+        todos,
+        [
+            Some(("#7 Parse the log", TodoStatus::Open)),
+            Some(("#7", TodoStatus::Done)),
+            Some(("#8", TodoStatus::Dropped)),
+            None
+        ]
+    );
+}
+
 #[test]
 fn claude_todowrite_emits_todos() {
     let steps = ClaudeAdapter::new()
