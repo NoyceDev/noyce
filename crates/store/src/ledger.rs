@@ -7,10 +7,15 @@
 //! the chat that started it.
 
 use super::*;
-use noyce_core::ledger::{StepClass, StepOutcome, ToolStep};
+use noyce_core::ledger::{
+    Mark, MarkKind, Origin, StepClass, StepOutcome, ToolStep, bounded_redacted,
+};
 
 /// `ledger_meta` row that holds when this database began to record.
 const EVERY_CONVERSATION: &str = "";
+
+/// Longest text kept for a mark, in characters.
+const MAX_MARK: usize = 300;
 
 /// Most levels of subagents looked through for the chat that started them.
 const MAX_PARENTS: usize = 8;
@@ -238,10 +243,11 @@ const STEP_COLUMNS: &str = "session_id, call_id, turn_index, started_at, ended_a
     tool_name, paths_json, command_redacted, query_redacted, outcome, exit_code, test_json,
     error_line_redacted, todos_json, handle";
 
+fn time(raw: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(raw).map_or(DateTime::UNIX_EPOCH, |at| at.to_utc())
+}
+
 fn step_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ToolStep> {
-    fn time(raw: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(raw).map_or(DateTime::UNIX_EPOCH, |at| at.to_utc())
-    }
     fn parsed<T: serde::de::DeserializeOwned>(raw: Option<String>) -> Option<T> {
         raw.and_then(|raw| serde_json::from_str(&raw).ok())
     }
@@ -297,6 +303,122 @@ impl Database {
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
         let rows = statement.query_map([conversation_id], step_from_row)?;
+        rows.collect::<Result<_, _>>().map_err(Error::from)
+    }
+
+    /// What people and agents put on record for a conversation, oldest first.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the store cannot be read.
+    pub fn ledger_marks(&self, conversation_id: &str) -> Result<Vec<Mark>, Error> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT kind, key, text_redacted, status, origin, detail_json, at
+             FROM ledger_mark WHERE conversation_id=?1 ORDER BY at, id",
+        )?;
+        let rows = statement.query_map([conversation_id], |row| {
+            let (kind, origin): (String, String) = (row.get(0)?, row.get(4)?);
+            let files: Option<String> = row.get(5)?;
+            // A kind written by a newer version is left alone.
+            let (Some(kind), Some(origin)) = (MarkKind::parse(&kind), Origin::parse(&origin))
+            else {
+                return Ok(None);
+            };
+            Ok(Some(Mark {
+                kind,
+                key: row.get(1)?,
+                text: row.get(2)?,
+                status: row.get(3)?,
+                origin,
+                files: files
+                    .and_then(|files| serde_json::from_str(&files).ok())
+                    .unwrap_or_default(),
+                at: time(&row.get::<_, String>(6)?),
+            }))
+        })?;
+        rows.filter_map(Result::transpose)
+            .collect::<Result<_, _>>()
+            .map_err(Error::from)
+    }
+
+    /// Puts something on record for a conversation, in place of an earlier mark of the same kind
+    /// and key. Its text is redacted and shortened here.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the store cannot be written.
+    pub fn ledger_put_mark(&self, conversation_id: &str, mark: &Mark) -> Result<(), Error> {
+        let files: Vec<String> = mark
+            .files
+            .iter()
+            .take(20)
+            .map(|file| bounded_redacted(file, 400))
+            .collect();
+        self.conn.execute(
+            "INSERT INTO ledger_mark(conversation_id, kind, key, text_redacted, status, origin,
+                detail_json, at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(conversation_id, kind, key) DO UPDATE SET
+                text_redacted=excluded.text_redacted, status=excluded.status,
+                origin=excluded.origin, detail_json=excluded.detail_json, at=excluded.at",
+            params![
+                conversation_id,
+                mark.kind.as_str(),
+                mark.key,
+                bounded_redacted(&mark.text, MAX_MARK),
+                mark.status,
+                mark.origin.as_str(),
+                (!files.is_empty()).then(|| json(&files)),
+                mark.at.to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Takes a mark off the record. Gives whether there was one.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the store cannot be written.
+    pub fn ledger_remove_mark(
+        &self,
+        conversation_id: &str,
+        kind: MarkKind,
+        key: &str,
+    ) -> Result<bool, Error> {
+        let removed = self.conn.execute(
+            "DELETE FROM ledger_mark WHERE conversation_id=?1 AND kind=?2 AND key=?3",
+            params![conversation_id, kind.as_str(), key],
+        )?;
+        Ok(removed > 0)
+    }
+
+    /// When tool calls of a conversation began to be recorded.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the store cannot be read.
+    pub fn ledger_recorded_since(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<DateTime<Utc>>, Error> {
+        self.conn
+            .query_row(
+                "SELECT MAX(started_at) FROM ledger_meta WHERE conversation_id IN (?1, ?2)",
+                [EVERY_CONVERSATION, conversation_id],
+                |row| Ok(row.get::<_, Option<String>>(0)?.as_deref().map(time)),
+            )
+            .map_err(Error::from)
+    }
+
+    /// The subagent sessions among those with recorded calls in a conversation.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the store cannot be read.
+    pub fn ledger_subagents(
+        &self,
+        conversation_id: &str,
+    ) -> Result<std::collections::HashSet<String>, Error> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id FROM session WHERE parent_session_id IS NOT NULL
+             AND id IN (SELECT session_id FROM ledger_step WHERE conversation_id=?1)",
+        )?;
+        let rows = statement.query_map([conversation_id], |row| row.get(0))?;
         rows.collect::<Result<_, _>>().map_err(Error::from)
     }
 
@@ -624,5 +746,68 @@ mod tests {
             .collect();
         commit(&mut db, &[("codex:a", None)], &steps);
         assert_eq!(db.ledger_open_steps("/log.jsonl").unwrap().len(), 201);
+    }
+
+    #[test]
+    fn marks_are_redacted_replaced_and_removed() {
+        let db = recording();
+        let mark = |minute, text: &str| Mark {
+            kind: MarkKind::Decision,
+            key: "d1".into(),
+            text: text.into(),
+            status: None,
+            origin: Origin::AgentDeclared,
+            files: vec!["src/lock.rs".into()],
+            at: at(minute),
+        };
+        db.ledger_put_mark("c", &mark(1, "Use Redis with password=hunter2hunter2"))
+            .unwrap();
+        let first = db.ledger_marks("c").unwrap();
+        assert!(!first[0].text.contains("hunter2"), "{}", first[0].text);
+        db.ledger_put_mark("c", &mark(2, "Use Postgres")).unwrap();
+        assert_eq!(db.ledger_marks("c").unwrap(), [mark(2, "Use Postgres")]);
+        assert!(db.ledger_marks("other").unwrap().is_empty());
+        // Written by a newer version: skipped, and still there.
+        db.conn
+            .execute(
+                "INSERT INTO ledger_mark(conversation_id, kind, key, text_redacted, origin, at)
+                 VALUES ('c', 'from_the_future', 'x', 'x', 'observed', '2026-12-22T09:00:00Z')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(db.ledger_marks("c").unwrap().len(), 1);
+        assert!(
+            db.ledger_remove_mark("c", MarkKind::Decision, "d1")
+                .unwrap()
+        );
+        assert!(
+            !db.ledger_remove_mark("c", MarkKind::Decision, "d1")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_conversation_knows_its_subagents_and_when_its_record_began() {
+        let mut db = recording();
+        commit(
+            &mut db,
+            &[
+                ("claude-code:a", None),
+                ("claude-code:s", Some("claude-code:a")),
+            ],
+            &[
+                step("claude-code:a", "t1", 1),
+                step("claude-code:s", "t2", 2),
+            ],
+        );
+        let subagents = db.ledger_subagents("claude-code:a").unwrap();
+        assert_eq!(subagents.into_iter().collect::<Vec<_>>(), ["claude-code:s"]);
+        let since = db.ledger_recorded_since("claude-code:a").unwrap().unwrap();
+        assert!(since < at(0));
+        db.ledger_start("claude-code:a", at(5)).unwrap();
+        assert_eq!(
+            db.ledger_recorded_since("claude-code:a").unwrap(),
+            Some(at(5))
+        );
     }
 }
