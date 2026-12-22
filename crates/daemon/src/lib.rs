@@ -74,8 +74,8 @@ mod host_watch;
 pub(crate) mod integration_tools;
 mod interrupt;
 
-pub mod jake;
-mod jira;
+mod jake;
+pub mod jira;
 mod linear_bot;
 mod live_ingest;
 mod loopback_http;

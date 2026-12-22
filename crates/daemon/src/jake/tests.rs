@@ -408,6 +408,7 @@ async fn a_limit_that_was_nearly_used_tells_when_it_has_room() {
 }
 
 #[tokio::test]
+#[allow(clippy::panic)]
 async fn news_that_was_not_saved_comes_again() {
     let settings = settings(&[EventSource::Linear]);
     let db = database(&settings);
@@ -430,7 +431,7 @@ async fn news_that_was_not_saved_comes_again() {
             true,
             chrono::Utc::now(),
         );
-        panic!("stopped");
+        panic!("stopped")
     })
     .await;
     assert!(stopped.is_err());
