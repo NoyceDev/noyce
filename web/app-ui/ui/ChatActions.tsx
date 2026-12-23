@@ -5,11 +5,11 @@ import { Icon } from './Icon';
 import { useBusy } from './busy';
 import { drafts } from './drafts';
 
-type Action = 'rename' | 'archive' | 'restore' | 'delete' | 'hibernate' | 'wake' | 'remote';
+type Action = 'rename' | 'archive' | 'restore' | 'delete' | 'hibernate' | 'wake';
 
 /** What a busy action button says while its request runs. */
 const BUSY_LABEL: Record<Action, string> = {
-  rename: 'Saving...', archive: 'Archiving...', restore: 'Restoring...', delete: 'Deleting...', hibernate: 'Hibernating...', wake: 'Waking...', remote: 'Saving...',
+  rename: 'Saving...', archive: 'Archiving...', restore: 'Restoring...', delete: 'Deleting...', hibernate: 'Hibernating...', wake: 'Waking...',
 };
 
 export function ChatActions({ chat, source, onChanged, phoneItems }: {
@@ -47,9 +47,6 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
       if (action === 'hibernate' || action === 'wake') {
         if (!source.desktop) throw new Error('Connect to your desktop to hibernate or wake sessions.');
         await source.desktop.post(`sessions/${encodeURIComponent(chat.id)}/${action}`, {});
-      } else if (action === 'remote') {
-        if (!source.setChatRemote) throw new Error('Remote toggle is unavailable here.');
-        await source.setChatRemote(chat.id, !chat.remoteExposed);
       } else if (action === 'delete') {
         // The same delete as the sidebar's "Delete chats": a running agent is stopped first.
         await source.deleteChat(chat.id, options);
@@ -95,12 +92,6 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
           <button type="button" className="menu-item" disabled={busy}
             onClick={() => void apply(chat.hibernated ? 'wake' : 'hibernate')}>
             {running === 'hibernate' || running === 'wake' ? BUSY_LABEL[running] : chat.hibernated ? 'Wake session' : 'Hibernate'}
-          </button>
-        )}
-        {source.setChatRemote && (source.kind === 'local' || chat.remoteExposed) && (
-          <button type="button" className="menu-item" disabled={busy}
-            onClick={() => void apply('remote')}>
-            {running === 'remote' ? BUSY_LABEL.remote : chat.remoteExposed ? 'Remove from Remote' : 'Share with Remote'}
           </button>
         )}
         <button type="button" className="menu-item" disabled={busy}

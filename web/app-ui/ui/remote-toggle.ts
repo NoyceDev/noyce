@@ -12,6 +12,17 @@ export const REMOTE_ON_LOCK = 'Turn on automatically when this computer is locke
 /** Where the switch lives, for a phone that cannot reach a computer with it off. */
 export const REMOTE_SWITCH_PLACE = `Settings > Devices and phone > ${REMOTE_SWITCH}`;
 
+/**
+ * Why a chat shared with Remote still cannot be opened from a phone, and what fixes it; null when it
+ * can be, or while this computer has not said.
+ */
+export function remoteBlock(toggle: RemoteToggleState | null, signedIn: boolean | null): { text: string; fix: 'sign-in' | 'turn-on' } | null {
+  if (signedIn === false) return { text: 'You are signed out', fix: 'sign-in' };
+  if (!toggle || toggle.effective_enabled) return null;
+  if (toggle.auto_on_lock) return { text: 'Only while locked', fix: 'turn-on' };
+  return { text: 'Remote is off', fix: 'turn-on' };
+}
+
 /** What went wrong changing Remote access, and how to recover. */
 export function remoteToggleError(error: unknown, online = typeof navigator === 'undefined' || navigator.onLine !== false): string {
   if (!online) return 'This device is offline, so Remote access did not change. Try again once it is back online.';

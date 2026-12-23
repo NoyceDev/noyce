@@ -7,7 +7,7 @@ import { register } from 'node:module';
 register('./ts-resolve-hook.mjs', import.meta.url);
 const { LocalSource } = await import(new URL('../app-ui/data/local.ts', import.meta.url));
 const { ReadFailure } = await import(new URL('../app-ui/data/source.ts', import.meta.url));
-const { remoteToggleRunner, remoteToggleError } = await import(new URL('../app-ui/ui/remote-toggle.ts', import.meta.url));
+const { remoteBlock, remoteToggleRunner, remoteToggleError } = await import(new URL('../app-ui/ui/remote-toggle.ts', import.meta.url));
 const { hostPaused, hostSwitchRows } = await import(new URL('../app-ui/data/host-selection.ts', import.meta.url));
 const { remoteOffReason } = await import(new URL('../app-ui/data/remote.ts', import.meta.url));
 
@@ -79,4 +79,13 @@ test('a phone names the exact switch that turns Remote on', () => {
     remoteOffReason('LAPTOP'),
     'Remote is off on LAPTOP. On that computer, open Noyce and turn on Settings > Devices and phone > Use this desktop from your phone. This connects on its own once it is on.',
   );
+});
+
+test('a shared chat says what stops a phone opening it, and only when something does', () => {
+  const state = (patch) => ({ enabled: false, auto_on_lock: false, screen_locked: false, effective_enabled: false, headless: false, host_name: 'LAPTOP', ...patch });
+  assert.equal(remoteBlock(state({ enabled: true, effective_enabled: true }), true), null);
+  assert.equal(remoteBlock(null, null), null, 'nothing is claimed before the computer has said');
+  assert.deepEqual(remoteBlock(state(), true), { text: 'Remote is off', fix: 'turn-on' });
+  assert.match(remoteBlock(state({ auto_on_lock: true }), true).text, /Only while locked/);
+  assert.equal(remoteBlock(state(), false).fix, 'sign-in');
 });

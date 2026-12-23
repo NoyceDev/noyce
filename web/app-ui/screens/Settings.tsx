@@ -1175,7 +1175,7 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
         </section>
       )}
       <Group>
-        <Row title={REMOTE_SWITCH} desc={account.value?.paired ? 'When on, any device signed in to your account can open the chats you share with Remote. Only shared chats appear there: open a chat\'s menu and choose Share with Remote. Signing in does not turn this on.' : 'Sign in under Account first.'}>
+        <Row title={REMOTE_SWITCH} desc={account.value?.paired ? 'When on, any device signed in to your account can open the chats you share with Remote. Only shared chats appear there: open a chat and turn on Remote in its Overview. Signing in does not turn this on.' : 'Sign in under Account first.'}>
           <Switch label={REMOTE_SWITCH} disabled={!account.value?.paired || toggle.value === null} on={Boolean(toggle.value?.enabled)} onChange={(enabled) => setToggle({ enabled })} />
         </Row>
         <Row title={REMOTE_ON_LOCK} desc="While the switch is off, phones can reach this desktop whenever its screen is locked.">
