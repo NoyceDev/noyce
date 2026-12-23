@@ -75,7 +75,6 @@ for (const [agent, log] of Object.entries(LOGS)) {
       await expect(header.getByRole('button', { name: /^Git: main/ })).toBeVisible({ timeout: 40_000 });
       await expect(overview.locator('.ov-branch')).toHaveText('main');
     } finally {
-      await page.unrouteAll({ behavior: 'ignoreErrors' });
       await daemon.stop();
     }
   });
