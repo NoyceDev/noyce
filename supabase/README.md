@@ -11,6 +11,8 @@ Apply the files in `migrations/` once each, in filename order, in the project's 
 | `20261106152914_desktop_snapshots_and_notifications.sql` | Opt-in usage metadata snapshots per desktop and push subscription and delivery tables. Never conversation content, paths or credentials. |
 | `20261204120000_usage_history_backup.sql` | Opt-in usage backup tables (usage figures only; no chat text, titles or paths). |
 | `20261204120100_delete_my_account.sql` | The function behind Settings > Account > Delete my account. Apply after the usage backup migration. |
+| `20261215120000_desktop_accepting.sql` | `accepting` on desktops: whether that desktop's own Remote switch lets phones in now, so a phone can say Remote is off there. |
+| `20261218120000_credential_sync.sql` | Sign-in sync between a person's own Noyce hosts: public keys, version numbers and ciphertext only. Apply after the account-wide access and delete-my-account migrations. |
 
 Every table uses row-level security so an account sees only its own rows. Optional read-only check that RLS is on:
 

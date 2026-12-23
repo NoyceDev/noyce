@@ -10,11 +10,11 @@ web
 
 ## Users
 
-Developers who already run one or more AI coding agents (Claude Code, Codex, Antigravity, OpenCode or any CLI agent) and want one local place to run them side by side in separate worktrees, review what they changed, see usage and limits, switch agents with continuity, and reach their desktop from a phone. They live in terminals, editors and agent chats for long stretches, often in dim rooms on large displays, and work in the console for long sessions as well as glancing at it between tasks. *(inferred)*
+Developers who already run one or more AI coding agents (Claude Code, Codex, Antigravity, OpenCode or any CLI agent) and want one local place to run them side by side in separate worktrees, review what they changed, see usage and limits, switch agents with continuity, reach their desktop from a phone, and hand work to Jake, the assistant they can text. They live in terminals, editors and agent chats for long stretches, often in dim rooms on large displays, and work in the console for long sessions as well as glancing at it between tasks. *(inferred)*
 
 ## Product Purpose
 
-Noyce, the open-source Agentic Development Environment, is an Apache-2.0, local-first desktop app that runs the user's existing agent CLIs side by side. The Rust daemon owns product logic; the console is a workspace of chats, terminals, editor, diffs, Git and browser panes, with usage and limits whose every number keeps its trust level, shown as plain words only when a number is not exact. Success is a developer who keeps their agents' work, review and limits in one place without leaving their flow.
+Noyce, the open-source Agentic Development Environment, is an Apache-2.0, local-first desktop app that runs the user's existing agent CLIs side by side. The Rust daemon owns product logic; the console is a workspace of chats, terminals, editor, diffs, Git and browser panes, with a conversation with Jake beside it, with usage and limits whose every number keeps its trust level, shown as plain words only when a number is not exact. Success is a developer who keeps their agents' work, review and limits in one place without leaving their flow.
 
 ## Positioning
 
@@ -30,11 +30,11 @@ See [docs/PRODUCT.md](docs/PRODUCT.md) and [AGENTS.md](AGENTS.md). Binding for d
 
 ## Brand Commitments
 
-Lowercase wordmark `noyce` and the lanes mark, a letter N drawn as three parallel lanes (`web/public/noyce-mark.svg`). The visual world is black and cream grounds with one orange action colour, Inter for the interface, Geist for display type and JetBrains Mono for code, all self-hosted (see [DESIGN.md](DESIGN.md)).
+Lowercase wordmark `noyce` and the lanes mark, a letter N drawn as three parallel lanes (`web/public/noyce-mark.svg`). The visual world is true black (the default) and cream grounds, petrol for controls and focus, copper for the main call to action and for what needs the user, Inter for the interface, Geist for display type and JetBrains Mono for code, all self-hosted (see [DESIGN.md](DESIGN.md)).
 
 ## Evidence on Hand
 
-Anonymized fixtures in `fixtures/`, real console screens rendered by the e2e harness, provider logos in `web/public`. No customer research, testimonials, user counts or press exist; do not fabricate them.
+Anonymized fixtures in `fixtures/`, real console screens rendered by the e2e harness, Jake's drawings (`web/lib/jake-outfits.ts`, `web/lib/jake-motion.ts`; never redrawn), provider logos in `web/public`. No customer research, testimonials, user counts or press exist; do not fabricate them.
 
 ## Product Principles
 

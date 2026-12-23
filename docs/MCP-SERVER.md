@@ -18,7 +18,7 @@ session ID from `noyce_session_status`.
 
 ## Tools
 
-The server exposes eleven Noyce tools, plus one typed tool for each connected service
+The server exposes the Noyce tools below, plus one typed tool for each connected service
 (`noyce_github`, `noyce_gitlab`, `noyce_bitbucket`, `noyce_jira`, `noyce_linear`, `noyce_slack`,
 `noyce_discord`). A service's write actions are left out when the chat's profile turns them off.
 
@@ -63,6 +63,16 @@ The server exposes eleven Noyce tools, plus one typed tool for each connected se
   `state`, `title`, and the API-equivalent `cost_usd` with its `cost_basis` trust label.
   `cost_basis` is `estimated` when every usage record has a price; otherwise it is `unknown`
   and `cost_usd` is `null`, never `0.0`. Also returns `current_session_id`. No chat content.
+- `noyce_pr_status`: Reads the state of a chat's pull request (`status`), or its review and CI loop
+  (`loop`, with `workspace`).
+- `noyce_running`: Reads the Running page: background tasks, listening ports, Docker and Kubernetes
+  (`kind`: `all`, `tasks`, `ports` or `containers`). Needs the running daemon.
+- `noyce_targets`: Lists installed agents, their models, WSL distros and SSH machines, and saved CLI
+  profiles (IDs and names only). Optional `kind`.
+- `noyce_worktree`: Manages worktrees: `list`, `status`, `setup_status`, `create` (`repo_path`,
+  optional `branch`) and `remove`, which is refused while an agent runs in it.
+- `noyce_automation`: Manages scheduled and triggered jobs: `list_jobs`, `create_job`, `toggle_job`,
+  `run_job` and `list_runs`. Jobs follow the project's trust setting and never raise permissions.
 - `noyce_quota_status`: Reads provider quota windows with explicit trust labels
   (`exact | api | estimated | unknown`); unknown values are `null`. Optional `provider` filter.
 - `noyce_context`: Looks up what Noyce recorded about the calling chat, for an agent that

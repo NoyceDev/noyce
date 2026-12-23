@@ -17,7 +17,8 @@ Capabilities change often; check each project directly before relying on a row.
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Usage and cost from agent logs | Yes | Yes | Yes | No | Partial |
 | Live quota and reset windows | Yes | Partial | Yes | No | No |
-| Trust label on every number | Yes | No | No | No | No |
+| Says how each number was measured | Yes | No | No | No | No |
+| Assistant you can text that runs the agents | Yes (Jake) | No | No | No | No |
 | Multiple agents in one view | Claude Code, Codex, Antigravity, OpenCode, any CLI agent | Claude only | Codex (+some Claude) | Varies | Varies |
 | Launch and resume agents | Yes | No | No | Partial | Yes |
 | Cross-vendor handoff (quota -> another agent) | Yes | No | No | No | No |
@@ -30,11 +31,11 @@ Capabilities change often; check each project directly before relying on a row.
 
 Noyce is a workspace as well as a monitor. Each agent can run in its own Git worktree with an editor, diff review with line comments, a Git pane and pull request review, so parallel agents do not edit the same checkout, and the usage, limits and Remote features sit in the same app.
 
-**Cross-vendor handoff** is part of that: when one agent runs out of quota or context, Noyce compiles a bounded briefing (open requests, decisions, changed files, failing tests, recent conversation) and starts the task on another agent, in any direction. It can suggest the switch or make it for you using a fallback order you set. Handoff is not particular to Noyce: among tools not in the matrix above, Paradev, T3 Code and Paseo each document a way to pass a task to another agent.
+**Cross-vendor handoff** is part of that: when one agent runs out of quota or context, Noyce compiles a bounded brief (open requests, decisions, changed files, failing tests, recent conversation) and starts the task on another agent, in any direction. A short chat goes over whole. It can suggest the switch or make it for you using a fallback order you set. Handoff is not particular to Noyce: among tools not in the matrix above, Paradev, T3 Code and Paseo each document a way to pass a task to another agent.
 
 T3 Code, one of those, also runs on Windows, has mobile apps and can move a Claude Code task to Codex. Where Noyce differs is that switching is driven by limits: it watches each agent's usage limits, warns before one runs out and can switch for you when it does. It also sends no telemetry. Phone and browser Remote is free but needs a free Noyce account; everything else works without one.
 
-Supporting differences: a trust label (`exact`, `estimated`, `api`, `unknown`) on every reported number so an estimate is never shown as exact; several agents in one place instead of one tool per vendor; project trust levels; and first-class Windows and Linux rather than macOS-first.
+Supporting differences: a trust level (`exact`, `estimated`, `api`, `unknown`) kept with every number, so an estimate reads as one and a missing reading is never zero; several agents in one place instead of one tool per vendor; project trust levels; and first-class Windows and Linux rather than macOS-first.
 
 ## Where it is weaker
 
