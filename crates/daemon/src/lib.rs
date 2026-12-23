@@ -130,6 +130,7 @@ mod tasks;
 pub mod update;
 pub mod vendor_limits;
 mod workers;
+mod working_folder;
 pub(crate) mod workspace_files;
 mod worktree_api;
 mod worktree_ports;

@@ -665,6 +665,15 @@ fn subagent_identity(path: &str) -> Option<(String, String)> {
         .then(|| ((*parent).to_owned(), stem.to_owned()))
 }
 
+/// How much a chat holds before Claude Code compacts it: near 400K on a 1M model, unless the
+/// person raised it, which its log shows only once the chat is past that.
+fn compacts_at(window: u64, context_tokens: u64) -> u64 {
+    [window.min(400_000), window]
+        .into_iter()
+        .find(|limit| context_tokens <= *limit)
+        .unwrap_or(1_000_000)
+}
+
 fn build_usage_record(
     dedup_key: String,
     session_id: String,
@@ -733,7 +742,9 @@ fn build_usage_record(
         cache_write_5m_tokens: w5m,
         cache_write_1h_tokens: w1h,
         context_tokens,
-        context_window: eval.context_window,
+        context_window: eval
+            .context_window
+            .map(|window| compacts_at(window, context_tokens)),
         cost_usd: eval.cost_usd,
         cache_savings_usd: eval.cache_savings_usd,
         cost_basis: eval.cost_basis,
@@ -1114,6 +1125,30 @@ fn switched_model(output: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::{FileCtx, SourceAdapter};
+
+    #[test]
+    fn a_chat_fills_up_to_where_claude_code_compacts_it() {
+        for (model, cached, window) in [
+            ("claude-opus-5-6", 367_000, 400_000),
+            ("claude-fable-5-2", 1_000, 400_000),
+            ("claude-opus-4-6", 150_000, 200_000),
+            // Past the usual point, so this chat runs with the whole window.
+            ("claude-opus-5-6", 700_000, 1_000_000),
+            ("claude-opus-4-6", 300_000, 1_000_000),
+        ] {
+            let line = format!(
+                r#"{{"type":"assistant","uuid":"a1","timestamp":"2026-12-20T10:00:00.000Z","cwd":"/repo","sessionId":"s1","requestId":"r1","message":{{"id":"m1","role":"assistant","model":"{model}","content":[{{"type":"text","text":"ok"}}],"usage":{{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":{cached}}}}}}}"#
+            );
+            let batch =
+                ClaudeAdapter::new().parse(&FileCtx::default(), format!("{line}\n").as_bytes());
+            assert_eq!(batch.usage_records.len(), 1);
+            assert_eq!(
+                batch.usage_records[0].context_window,
+                Some(window),
+                "{model} at {cached}"
+            );
+        }
+    }
 
     #[test]
     fn local_slash_command_entries_do_not_leave_session_stuck_in_thinking() {
