@@ -34,3 +34,24 @@ test('phone feature tabs scroll without a scrollbar over the active underline', 
   const moved = await strip.evaluate((el: HTMLElement) => { const before = el.scrollLeft; el.scrollLeft = 0; return before - el.scrollLeft; });
   expect(moved).toBeGreaterThan(0);
 });
+
+for (const width of [390, 820, 1440]) test(`the phone clip plays on a phone, not in the laptop, and the page keeps its height at ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto('/features');
+  const stage = page.locator('.pm-show-stage');
+  const laptop = stage.locator('.nl-device');
+  const phone = stage.locator('.jk-iphone');
+  const tab = (name: string) => page.getByRole('tab', { name });
+  await tab('Workspace').click();
+  await expect(laptop).toBeVisible();
+  await expect(phone).toBeHidden();
+  const before = (await stage.boundingBox())!.height;
+  await tab('Phone remote').click();
+  await expect(phone).toBeVisible();
+  await expect(laptop).toBeHidden();
+  await expect(phone.locator('video')).toHaveJSProperty('videoWidth', 786);
+  expect((await stage.boundingBox())!.height).toBe(before);
+  // The clip fills the screen of the phone from edge to edge.
+  const [clip, screen] = [await phone.locator('video').boundingBox(), await phone.locator('.ap').boundingBox()];
+  expect(Math.abs(clip!.width - screen!.width)).toBeLessThan(1);
+});
