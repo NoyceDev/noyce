@@ -29,7 +29,7 @@ export default function Page() {
         <h2>{"Agents"}</h2>
         <ul>
           <li>{"One group per agent with setup steps marked Done, Waiting, Optional, Needed or Not checked: Installed, Signed in, Noyce hook (Claude Code), Phone and console approvals (Codex and Antigravity), and First session seen, then a Limits row: where the agent's limits come from (status line, its own logs or exact limits) and, for Claude Code, Codex and Antigravity, the Exact limits switch with what turning it on means, a status word and a line per place (this computer, each WSL distro). Every step that is not done shows the command to run in your own terminal, a Copy button and a line on what it does; Antigravity's install step has Open download page instead. After running a command, select Check again."}</li>
-          <li>{"Give agents Noyce tools: on by default. Agents started from Noyce can check limits, propose a handoff, attach proof and use the browser pane. Their own settings files are not changed."}</li>
+          <li>{"Give agents Noyce tools: on by default. Agents started from Noyce can check limits, propose a handoff and use the browser pane. Their own settings files are not changed."}</li>
           <li>{"Let agents use the web: on by default. Agents started from Noyce can search the web and read web pages, in chats and in scheduled tasks. See Web search and page reading below for what each agent does."}</li>
           <li>{"Long-lived Claude token: off until you save one. Use a long-lived Claude token for every Claude run in Noyce gives every Claude Code process Noyce starts the token from claude setup-token, so they stop refreshing the shared sign-in. Save, Test and Remove sit under the Token field. See Long-lived Claude token below."}</li>
           <li>{"WSL: on Windows, each running WSL distribution with a Set up button that connects its Claude Code limits and approvals to Noyce."}</li>
@@ -44,7 +44,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Agent habits"}</h2>
-        <p>{"Instructions sent to every chat Noyce starts and to agents using Noyce tools: Check limits before long work, and Attach proof before a pull request. Habits for picks All projects or one project; Use project habits gives that project its own choices instead of inheriting them. Running chats get changes when they restart."}</p>
+        <p>{"Instructions sent to every chat Noyce starts and to agents using Noyce tools: Check limits before long work. Habits for picks All projects or one project; Use project habits gives that project its own choices instead of inheriting them. Running chats get changes when they restart."}</p>
       </section>
       <section>
         <h2>{"Long-lived Claude token"}</h2>

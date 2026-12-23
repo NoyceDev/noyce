@@ -70,7 +70,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/remote-ssh">Agents on a remote machine over SSH</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/mcp-tools">Noyce tools for agents</a> · <a href="/docs/proof">Proof</a> · <a href="/docs/orchestration-and-qa">Orchestration and QA</a></p>
+        <p><a href="/docs/remote-ssh">Agents on a remote machine over SSH</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/mcp-tools">Noyce tools for agents</a> · <a href="/docs/orchestration-and-qa">Orchestration and QA</a></p>
       </section>
     </DocPage>
   );

@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Icon } from './Icon';
 
 /** Docs pages on noyce.dev that an Overview section can point to. */
-export type DocSlug = 'tasks' | 'pull-requests' | 'workers' | 'orchestration-and-qa' | 'browser-pane' | 'devices-and-targets' | 'proof' | 'remote-ssh';
+export type DocSlug = 'tasks' | 'pull-requests' | 'workers' | 'orchestration-and-qa' | 'browser-pane' | 'devices-and-targets' | 'remote-ssh';
 
 /**
  * "How this works" line at the top of an expanded Overview section: one or two plain sentences on

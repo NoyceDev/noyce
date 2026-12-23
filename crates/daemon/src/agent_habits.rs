@@ -239,7 +239,6 @@ fn check_session_turns_with(
     {
         return Ok(false);
     }
-    let has_proof = !db.list_proof(session_id)?.is_empty();
     let mut has_limits_check = store.limits_checked;
     let mut added = false;
     let mut store_dirty = false;
@@ -256,7 +255,7 @@ fn check_session_turns_with(
         {
             continue;
         }
-        for v in check_turn_habits(&habits, &turn_events, has_proof, has_limits_check) {
+        for v in check_turn_habits(&habits, &turn_events, has_limits_check) {
             let id = format!("{turn_index}:{}", v.kind);
             if store.checked_ids.insert(id.clone()) {
                 store.notes.push(HabitNotice {
@@ -435,7 +434,7 @@ mod tests {
             serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.expect("body"))
                 .expect("json");
         assert_eq!(body["settings"]["defaults"]["check_limits"], true);
-        let settings = json!({"defaults":{"check_limits": false,"attach_proof":true},"projects":{"/work/a":{"check_limits":true,"attach_proof":false}}});
+        let settings = json!({"defaults":{"check_limits": false},"projects":{"/work/a":{"check_limits":true}}});
         let response = app
             .clone()
             .oneshot(request("habits-test", "POST", settings.clone()))
@@ -648,7 +647,6 @@ mod tests {
 
         let mut settings = HabitSettings::default();
         settings.defaults.enforce_check_limits = true;
-        settings.defaults.enforce_attach_proof = true;
         db.conn_execute_pref(PREF_KEY, &serde_json::to_string(&settings).expect("json"))
             .expect("save settings");
 

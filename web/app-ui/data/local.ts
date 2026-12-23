@@ -1,5 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type AddProofInput, type DeleteChatOptions, type ProofAttachment, type ProofListResponse, type ProofReviewState, type ProofSummary, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
+import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type DeleteChatOptions, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { normalizeNativeQueue } from '../ui/queue';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
@@ -521,52 +521,6 @@ export class LocalSource implements Source {
     const data = await get<{ diff?: string }>(`/api/v1/sessions/${enc(chatId)}/changes`)
       .catch((error: unknown) => { throw new ReadFailure(`Could not read what this chat changed: ${error instanceof Error ? error.message : 'the computer did not answer'}`); });
     return diffStats(data.diff || '');
-  }
-
-  async proofList(chatId: string): Promise<ProofListResponse> {
-    return get<ProofListResponse>(`/api/v1/sessions/${enc(chatId)}/proof`);
-  }
-
-  async proofAdd(chatId: string, input: AddProofInput): Promise<{ item: ProofAttachment; summary: ProofSummary }> {
-    return send<{ item: ProofAttachment; summary: ProofSummary }>(`/api/v1/sessions/${enc(chatId)}/proof`, 'POST', input);
-  }
-
-  async proofReview(chatId: string, proofId: string, state: ProofReviewState, note?: string): Promise<{ item: ProofAttachment; summary: ProofSummary }> {
-    return send<{ item: ProofAttachment; summary: ProofSummary }>(
-      `/api/v1/sessions/${enc(chatId)}/proof/${enc(proofId)}/review`,
-      'PATCH',
-      { review_state: state, review_note: note ?? null },
-    );
-  }
-
-  async proofDelete(chatId: string, proofId: string): Promise<{ deleted: boolean; summary: ProofSummary }> {
-    return send<{ deleted: boolean; summary: ProofSummary }>(
-      `/api/v1/sessions/${enc(chatId)}/proof/${enc(proofId)}`,
-      'DELETE',
-    );
-  }
-
-  async proofContentBlobUrl(chatId: string, proofId: string): Promise<string> {
-    const response = await fetch(`/api/v1/sessions/${enc(chatId)}/proof/${enc(proofId)}/content`, {
-      headers: token() ? { Authorization: `Bearer ${token()}` } : {},
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!response.ok) {
-      throw new Error(`Could not load proof image (${response.status}). Refresh the proof list and retry.`);
-    }
-    const blob = await response.blob();
-    return URL.createObjectURL(blob);
-  }
-
-  async proofContentText(chatId: string, proofId: string): Promise<string> {
-    const response = await fetch(`/api/v1/sessions/${enc(chatId)}/proof/${enc(proofId)}/content`, {
-      headers: token() ? { Authorization: `Bearer ${token()}` } : {},
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!response.ok) {
-      throw new Error(`Could not load proof output (${response.status}). Refresh the proof list and retry.`);
-    }
-    return response.text();
   }
 
   async queue(chatId: string): Promise<{ id: string; text: string }[]> {

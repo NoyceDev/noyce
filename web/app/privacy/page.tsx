@@ -39,7 +39,7 @@ export default function Page() {
           <li>The local database <code>state.db</code>: sessions, projects, usage, limits, settings, automations, queued messages, browser history and bookmarks, and chat history.</li>
           <li>Chat history is stored after redaction: values that look like tokens, passwords and keys are masked. Redaction lowers the risk but cannot catch every secret, so do not paste credentials into a chat.</li>
           <li>Attachments you add to a chat. They are removed after 30 days or when the chat is deleted.</li>
-          <li>Proof files (screenshots, logs, test output) attached to sessions, worktrees, and the embedded browser&apos;s profile with its cookies and sign-ins.</li>
+          <li>Screenshots agents take in the browser pane, proof files attached in older versions, worktrees, and the embedded browser&apos;s profile with its cookies and sign-ins.</li>
           <li>Credentials for integrations you connect, in files only your user account can read or in the operating system&apos;s secret store.</li>
         </ul>
         <p>

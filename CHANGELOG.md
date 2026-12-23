@@ -24,6 +24,10 @@
 - Agents remember projects. What they learn about conventions, decisions and pitfalls is kept in a Markdown file per project that you can read and edit (`noyce_memory`).
 - In a project you trust, Codex uses Noyce's own tools without asking first, as Claude Code does. Writes to connected services still ask.
 
+### Removed
+
+- Proof is gone: the `noyce_proof_add` and `noyce_proof_list` tools, the `noyce proof` command, and the two habits that asked agents for it. Files attached before stay in the `proof` folder of the Noyce data folder; delete them there if you do not want them.
+
 ### Fixes
 
 - A chat that goes on with another agent keeps its sources and subagents. Sources also lists files sent long ago, not only those in the messages on screen.

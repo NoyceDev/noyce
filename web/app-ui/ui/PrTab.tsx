@@ -134,14 +134,13 @@ function PrDetail({
     setWatchState(next);
     try { localStorage.setItem(watchKey, JSON.stringify(next)); } catch { /* Watching still works for this visit. */ }
   };
-  // The pull request diff is not this chat's working diff: its line-comment drafts and proof
-  // attachments belong to the chat's own changes, so the diff pane here sees none of them.
+  // The pull request diff is not this chat's working diff: its line-comment drafts
+  // belong to the chat's own changes, so the diff pane here sees none of them.
   const diffSource = useMemo(() => {
     const scoped = Object.create(source) as Source;
     scoped.command = (request, replyType, timeout) => request.type === 'review_drafts'
       ? Promise.resolve({ type: 'review_drafts', session_id: session, comments: [] })
       : source.command(request, replyType, timeout);
-    (scoped as { proofList?: unknown }).proofList = undefined;
     return scoped;
   }, [source, session]);
   const alive = useRef(true);

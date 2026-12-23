@@ -16,7 +16,7 @@ const pages: Array<[string, number]> = [
   ["/docs/jira-integration", 0.7], ["/docs/slack-integration", 0.7], ["/docs/discord-integration", 0.7], ["/docs/bots", 0.6],
   ["/docs/account-profiles", 0.6], ["/docs/workers", 0.6], ["/docs/agent-graph", 0.6], ["/docs/tasks", 0.6], ["/docs/pull-requests", 0.6],
   ["/docs/git-pane", 0.6], ["/docs/worktrees", 0.7], ["/docs/workspace-layout", 0.6], ["/docs/editor-and-diff", 0.6],
-  ["/docs/terminals", 0.6], ["/docs/browser-pane", 0.6], ["/docs/devices-and-targets", 0.6], ["/docs/remote-ssh", 0.5], ["/docs/proof", 0.5],
+  ["/docs/terminals", 0.6], ["/docs/browser-pane", 0.6], ["/docs/devices-and-targets", 0.6], ["/docs/remote-ssh", 0.5],
   ["/docs/composer", 0.6], ["/docs/quick-actions", 0.5], ["/docs/plugins", 0.5], ["/docs/writing-plugins", 0.4], ["/docs/automations", 0.6], ["/docs/insights", 0.6],
   ["/docs/notifications", 0.6], ["/docs/settings-reference", 0.6], ["/docs/cli-reference", 0.7], ["/docs/mcp-tools", 0.6], ["/docs/mcp-servers", 0.7],
   ["/docs/diagnostics", 0.6], ["/docs/handoff-brief", 0.7], ["/docs/handoff-evals", 0.5], ["/docs/export-chat", 0.6], ["/docs/updates", 0.5], ["/docs/uninstall", 0.6], ["/docs/install-unsigned", 0.6],

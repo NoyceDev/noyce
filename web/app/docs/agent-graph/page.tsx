@@ -33,7 +33,7 @@ export default function Page() {
           <li>{"Permission request: the agent is waiting for your yes or no. Its line is dashed, and its details have Approve and Deny."}</li>
           <li>{"Subagent: a helper the agent started under a session. More than five subagents collapse into one node while failed or waiting ones stay visible."}</li>
           <li>{"Worker: a job this chat handed to another agent. Open its chat or its own graph from the card."}</li>
-          <li>{"Result: confirmed pull requests and attached proof for the chat."}</li>
+          <li>{"Result: confirmed pull requests for the chat."}</li>
         </ul>
         <p>{"Needs you and Error are written on the card. A green pulsing dot means the agent is working on it now."}</p>
       </section>
