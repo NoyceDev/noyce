@@ -7,7 +7,8 @@ use super::outbox::Outbox;
 use crate::remote::CommandOrigin;
 use chrono::Utc;
 use noyce_core::jake::{
-    Doing, EventSource, JakeSettings, TalkPlace, TaskStatus, TrustedAction, WaitReason, mood,
+    Around, Doing, EventSource, JakeSettings, Mood, Outfit, TalkPlace, TaskStatus, TrustedAction,
+    WaitReason, mood, outfit,
 };
 use noyce_store::{Database, JakeTask, OutboxRow};
 use serde_json::{Value, json};
@@ -407,25 +408,55 @@ pub(super) fn listed(task: &JakeTask, now: chrono::DateTime<Utc>) -> bool {
     task.status.is_active() || now - task.updated_at <= LISTED
 }
 
-/// Everything Jake's screen shows.
-pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
+/// How he is now: his mood, what he says about it and what he wears.
+pub(super) fn look(db: &Database) -> Result<(Mood, String, Outfit), noyce_store::Error> {
     let now = Utc::now();
-    let mut tasks = Vec::new();
     let mut doing = Vec::new();
     for task in db.jake_tasks(false)? {
         if !listed(&task, now) {
             continue;
         }
+        let runs = task.status == TaskStatus::Running;
+        let steps = if runs {
+            db.jake_steps(&task.id)?
+        } else {
+            Vec::new()
+        };
+        let step = steps.iter().rfind(|it| it.finished_at.is_none());
         doing.push(Doing {
+            step: step.map(|it| it.kind),
+            by_rule: task.auto_started_at.is_some() && task.started_at == task.auto_started_at,
             name: match task.source {
                 EventSource::Local => format!("\u{201c}{}\u{201d}", task.title),
-                _ => task.ticket_key.clone(),
+                _ => task.ticket_key,
             },
             status: task.status,
             needs_them: task.status == TaskStatus::Drafted
                 || task.wait == Some(WaitReason::Approval),
             at: task.updated_at,
         });
+    }
+    let settings = db.jake_settings()?;
+    let local = now.with_timezone(&chrono::Local);
+    let around = Around {
+        watches: settings.enabled && !settings.sources.is_empty(),
+        paused: settings.enabled && settings.paused,
+        desk: super::desk::is_busy(),
+        morning: super::remind::greeted(db, &local)?,
+        quiet: db.get_notification_settings()?.is_quiet(local.time()),
+    };
+    let (mood, line) = mood(&doing, around, now);
+    Ok((mood, line, outfit(&doing, around)))
+}
+
+/// Everything Jake's screen shows.
+pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
+    let now = Utc::now();
+    let mut tasks = Vec::new();
+    for task in db.jake_tasks(false)? {
+        if !listed(&task, now) {
+            continue;
+        }
         let from = task.started_at.unwrap_or(task.created_at);
         tasks.push(json!({
             "steps": db.jake_steps(&task.id)?,
@@ -435,13 +466,12 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
         }));
     }
     let settings = db.jake_settings()?;
-    let watches = settings.enabled && !settings.sources.is_empty();
-    let paused = settings.enabled && settings.paused;
-    let (mood, line) = mood(&doing, watches, paused, now);
+    let (mood, line, outfit) = look(db)?;
     Ok(json!({
         "type": "jake",
         "mood": mood,
         "line": line,
+        "outfit": outfit,
         "reminders": db.jake_reminders()?,
         "lists": db.jake_lists(None)?,
         "chats": db.jake_chats()?,
@@ -507,6 +537,54 @@ pub(super) mod tests {
         assert_eq!(none["message"], "Jake has no task called NOY-9.");
         let ended = ask(&db, here, json!({"op": "approve", "task": "NOY-42"})).await;
         assert_eq!(ended["type"], "error", "nothing waits: {ended}");
+    }
+
+    #[tokio::test]
+    async fn he_wears_what_his_task_is_at() {
+        let db = jake().await;
+        let wears = async || {
+            let state = ask(&db, CommandOrigin::Local, json!({"op": "state"})).await;
+            (state["outfit"].clone(), state["line"].clone())
+        };
+        let set = async |status, kind, done: bool| {
+            let db = db.lock().await;
+            let mut task = db.jake_task("linear:NOY-42").unwrap().unwrap();
+            task.status = status;
+            db.jake_save_task(&task).unwrap();
+            let now = Utc::now();
+            db.jake_save_step(&noyce_store::JakeStepRow {
+                id: "s".into(),
+                task_id: task.id,
+                kind,
+                seq: 0,
+                agent: None,
+                model: None,
+                run_id: None,
+                machine_id: None,
+                started_at: now,
+                finished_at: done.then_some(now),
+                verdict: None,
+            })
+            .unwrap();
+        };
+        use noyce_core::jake::StepKind;
+        set(TaskStatus::Running, StepKind::Implement, false).await;
+        assert_eq!(
+            wears().await,
+            (json!("builder"), json!("Working on NOY-42"))
+        );
+        set(TaskStatus::Running, StepKind::Investigate, false).await;
+        assert_eq!(
+            wears().await,
+            (json!("detective"), json!("Looking into NOY-42"))
+        );
+        set(TaskStatus::Running, StepKind::Implement, true).await;
+        assert_ne!(wears().await.0, "builder", "that step is over");
+        set(TaskStatus::Drafted, StepKind::Implement, true).await;
+        assert_eq!(
+            wears().await,
+            (json!("bouncer"), json!("Needs you for NOY-42"))
+        );
     }
 
     #[tokio::test]

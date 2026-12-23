@@ -8,6 +8,13 @@
  * "phone") in a room keyed by room id. Never inspects or stores message
  * content. Rooms live only in this process's memory; a restart drops all
  * in-flight connections, which is fine since clients already retry pairing.
+ *
+ * Two things a device may say about itself when it connects, so a phone is back at once:
+ * - a phone sends `id`, a random name of its own. The same one again is the same phone, so its old
+ *   socket makes way without being asked whether it is still there.
+ * - a desktop sends `stays=1` when it can start over on the connection it has. It is told `left` in
+ *   a text frame when its phone is gone and answers with one; until then, what it still sends is
+ *   sealed for the phone that left and is dropped.
  */
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
@@ -91,6 +98,22 @@ function answers(ws, ms = 2500) {
   });
 }
 
+/** Takes a peer out of its room. The one it was talking to is closed, or told if it can start over. */
+function leave(roomId, ws) {
+  const room = rooms.get(roomId);
+  if (!room?.delete(ws)) return;
+  for (const [peer] of room) {
+    if (peer.stays) {
+      peer.settling += 1;
+      try { peer.send('left'); } catch { /* closing */ }
+      continue;
+    }
+    room.delete(peer);
+    try { peer.close(1000, 'Peer disconnected'); } catch { /* already closed */ }
+  }
+  if (!room.size) rooms.delete(roomId);
+}
+
 const wss = new WebSocketServer({ noServer: true });
 
 server.on('upgrade', async (req, socket, head) => {
@@ -108,6 +131,7 @@ server.on('upgrade', async (req, socket, head) => {
     return;
   }
   const roomId = match[1];
+  const id = url.searchParams.get('id');
   // The same role connecting again is either that device coming back (its old socket is dead after a
   // lock or a lost signal) or a second live device. Ask the old socket to answer a ping: only one that
   // stays silent is replaced, so two live devices never evict each other in a loop.
@@ -116,20 +140,14 @@ server.on('upgrade', async (req, socket, head) => {
   // TCP connection does.
   for (const [old, oldRole] of [...(rooms.get(roomId) ?? [])]) {
     if (oldRole !== role) continue;
-    if (role === 'desktop' || await answers(old)) {
+    if (role === 'desktop' || (!(id && old.id === id) && await answers(old))) {
       socket.write('HTTP/1.1 409 Conflict\r\n\r\n');
       socket.destroy();
       return;
     }
-    const current = rooms.get(roomId);
-    current?.delete(old);
+    // The desktop still holds the encrypted session of the phone that went away.
+    leave(roomId, old);
     try { old.terminate(); } catch { /* already gone */ }
-    // The desktop still holds the encrypted session of the phone that went away and would ignore the
-    // returning phone's hello. Close it so it rejoins with a fresh session, as when a phone disconnects.
-    for (const [peer] of [...(current ?? [])]) {
-      current.delete(peer);
-      try { peer.close(1000, 'Peer disconnected'); } catch { /* already closed */ }
-    }
   }
   let room = rooms.get(roomId);
   if (!room) {
@@ -145,18 +163,14 @@ server.on('upgrade', async (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => {
     room.set(ws, role);
     ws.role = role;
+    ws.id = id;
+    ws.stays = role === 'desktop' && url.searchParams.get('stays') === '1';
+    // Phones that left and the desktop has not let go of yet.
+    ws.settling = 0;
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
 
-    const cleanup = () => {
-      if (!room.has(ws)) return;
-      room.delete(ws);
-      for (const [peer] of room) {
-        try { peer.close(1000, 'Peer disconnected'); } catch { /* already closed */ }
-      }
-      room.clear();
-      rooms.delete(roomId);
-    };
+    const cleanup = () => leave(roomId, ws);
 
     ws.on('message', (data, isBinary) => {
       const len = data.length ?? data.byteLength ?? -1;
@@ -165,11 +179,21 @@ server.on('upgrade', async (req, socket, head) => {
         cleanup();
         return;
       }
+      if (ws.stays && !isBinary) {
+        ws.settling = Math.max(0, ws.settling - 1);
+        return;
+      }
+      if (ws.settling || !room.has(ws)) return;
       for (const [peer] of room) {
         if (peer !== ws && peer.readyState === peer.OPEN) {
           if (peer.bufferedAmount + len > MAX_PEER_BUFFER_BYTES) {
             // The receiver is not keeping up. Drop it at once (a stalled socket would not finish a
             // close handshake) and tell the sender, so both reconnect instead of queueing forever.
+            if (ws.stays) {
+              leave(roomId, peer);
+              try { peer.terminate(); } catch { /* already gone */ }
+              return;
+            }
             room.delete(peer);
             try { peer.terminate(); } catch { /* already gone */ }
             ws.close(1013, 'Peer too slow');

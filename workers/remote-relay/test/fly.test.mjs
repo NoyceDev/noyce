@@ -7,9 +7,11 @@ const { WebSocket: Peer } = createRequire(new URL('../fly/package.json', import.
 const PORT = 18000 + Math.floor(Math.random() * 1000);
 const ROOM = 'room_abcdefghijklmnop';
 
-function open(role, options = {}) {
+function open(role, options = {}, more = '') {
   return new Promise((resolve, reject) => {
-    const ws = new Peer(`ws://127.0.0.1:${PORT}/relay/${ROOM}?role=${role}`, options);
+    const ws = new Peer(`ws://127.0.0.1:${PORT}/relay/${ROOM}?role=${role}${more}`, options);
+    ws.got = [];
+    ws.on('message', (data, binary) => ws.got.push(binary ? String(data) : { text: String(data) }));
     ws.closed = new Promise((r) => ws.on('close', () => r(true)));
     ws.on('open', () => resolve(ws));
     ws.on('error', (e) => reject(new Error(`${role} refused: ${e.message}`)));
@@ -38,6 +40,64 @@ test('a phone that stopped answering is replaced, and the desktop is asked to re
   assert.equal(await got, 'hello');
   again.close();
   second.close();
+});
+
+const soon = async (check) => {
+  for (let i = 0; i < 200; i++) { if (check()) return; await new Promise((resolve) => setTimeout(resolve, 10)); }
+  assert.fail(`never: ${check}`);
+};
+
+test('a phone that comes back takes its own place at once, and a desktop that can start over stays', async (t) => {
+  await relay(t);
+  const desktop = await open('desktop', {}, '&stays=1');
+  const locked = await open('phone', { autoPong: false }, '&id=phone-one-1234567');
+  locked.send(Buffer.from('old hello'));
+  await soon(() => desktop.got.length === 1);
+  const since = Date.now();
+  const back = await open('phone', {}, '&id=phone-one-1234567');
+  assert.ok(Date.now() - since < 1000, `took ${Date.now() - since} ms`);
+  await locked.closed;
+  back.send(Buffer.from('new hello'));
+  // Still sealed for the session that ended: the phone that is here now could not read it.
+  desktop.send(Buffer.from('for the old session'));
+  await soon(() => desktop.got.length === 3);
+  assert.deepEqual(desktop.got, ['old hello', { text: 'left' }, 'new hello']);
+  desktop.send('left');
+  desktop.send(Buffer.from('challenge'));
+  await soon(() => back.got.length > 0);
+  assert.deepEqual(back.got, ['challenge']);
+  assert.equal(desktop.readyState, Peer.OPEN);
+  desktop.close();
+  await back.closed;
+});
+
+test('a desktop that can start over waits for the next phone when one leaves', async (t) => {
+  await relay(t);
+  const desktop = await open('desktop', {}, '&stays=1');
+  const first = await open('phone', {}, '&id=phone-one-1234567');
+  first.close();
+  await soon(() => desktop.got.length === 1);
+  desktop.send('left');
+  // Another phone, one that says nothing about itself.
+  const second = await open('phone');
+  desktop.send(Buffer.from('challenge'));
+  await soon(() => second.got.length > 0);
+  await assert.rejects(open('phone', {}, '&id=phone-two-1234567'), /409/);
+  assert.equal(desktop.readyState, Peer.OPEN);
+  desktop.close();
+});
+
+test('a desktop from before that is closed as ever, but without waiting for the old phone', async (t) => {
+  await relay(t);
+  const desktop = await open('desktop');
+  await open('phone', { autoPong: false }, '&id=phone-one-1234567');
+  const since = Date.now();
+  const back = await open('phone', {}, '&id=phone-one-1234567');
+  assert.ok(Date.now() - since < 1000, `took ${Date.now() - since} ms`);
+  await desktop.closed;
+  assert.equal(back.readyState, Peer.OPEN);
+  assert.deepEqual(desktop.got, []);
+  back.close();
 });
 
 test('two live devices never evict each other', async (t) => {

@@ -111,9 +111,11 @@ export const cdpDriver = {
         return evaluate(`localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)})`);
       },
       reload: () => send('Page.reload').catch(() => undefined), // the socket may drop mid-reload; the next call reconnects
+      waitForVisible: (sel, { timeout = 30_000 } = {}) => waitUntil(`!!document.querySelector(${JSON.stringify(sel)})?.checkVisibility({ visibilityProperty: true })`, timeout),
       waitForSelector: (sel, { timeout = 30_000 } = {}) => waitUntil(`!!document.querySelector(${JSON.stringify(sel)})`, timeout),
       snapshot: () => evaluate("JSON.stringify({ href: location.href, keys: Object.keys(localStorage), pill: (document.querySelector('[data-testid=\"active-host-pill\"]') || {}).outerHTML || null, text: (document.body ? document.body.innerText : '').slice(0, 1500) })"),
       probe: (urls) => evaluate(`(async () => { const out = {}; for (const u of ${JSON.stringify(urls)}) { try { if (u.startsWith('ws')) { out[u] = await new Promise((res) => { const w = new WebSocket(u); const t = setTimeout(() => res('timeout'), 8000); w.onopen = () => { clearTimeout(t); w.close(); res('open'); }; w.onerror = () => { clearTimeout(t); res('error'); }; }); } else { const r = await fetch(u, { signal: AbortSignal.timeout(8000) }); out[u] = r.status; } } catch (e) { out[u] = String(e); } } return JSON.stringify(out); })()`),
+      evaluate,
       hasText: (t) => evaluate(textExpr(t)),
       waitForText: (t, timeout = 60_000) => waitUntil(textExpr(t), timeout),
       clickText: (t) => evaluate(`(() => { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT); let best = null; while (w.nextNode()) { const e = w.currentNode; if (e.children.length === 0 && (e.textContent || '').includes(${JSON.stringify(t)})) { best = e; break; } } if (!best) return false; (best.closest('button, a, [role=button], [role=link], li') || best).click(); return true; })()`),
@@ -234,12 +236,78 @@ export async function expectOnePageAfter(relaunch, { list = pageTargets, sleepFn
   throw new Error(`expected one new console page after the relaunch, found ${pages.length}: ${JSON.stringify(pages.map((t) => ({ id: t.id, old: before.has(t.id), description: t.description })))}`);
 }
 
+const pid = () => { try { return adb('shell', 'pidof', appId); } catch { return ''; } };
+const onScreen = () => adb('shell', 'dumpsys', 'activity', 'activities').split('\n').some((l) => /(topResumedActivity|mResumedActivity)/.test(l) && l.includes(appId));
+async function until(what, look, timeoutMs = 15_000) {
+  const end = Date.now() + timeoutMs;
+  while (!look()) {
+    if (Date.now() > end) throw new Error(`timed out waiting until ${what}`);
+    await sleep(250);
+  }
+}
+
+/** Swiping back closes the chat, then leaves the app without ending it: it is there again at once. */
+async function swipeBack(page, state, ready) {
+  const before = pid();
+  adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+  // The list is in the page behind an open chat too: only a visible one means the chat closed.
+  await page.waitForVisible('[aria-label="Projects and chats"]', { timeout: 15_000 });
+  if (!onScreen()) throw new Error('swiping back from a chat left the app');
+  for (let i = 0; i < 4 && onScreen(); i++) { adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); await sleep(1500); }
+  if (onScreen()) throw new Error('swiping back never left the app');
+  await sleep(10_000);
+  const t0 = Date.now();
+  adb('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
+  await until('the app is back', onScreen);
+  await page.waitForSelector(ready, { timeout: 30_000 });
+  if (pid() !== before) throw new Error('the app started again after a swipe back');
+  return Date.now() - t0;
+}
+
+/** The notification of "Stay connected", and the app still at work behind another one. */
+async function stayConnected(page, ready) {
+  const service = () => adb('shell', 'dumpsys', 'activity', 'services', `${appId}/.StayConnectedService`);
+  const posted = () => adb('shell', 'dumpsys', 'notification', '--noredact');
+  const choose = (mode) => page.evaluate(`localStorage.setItem('noyce-stay-connected', '${mode}'), window.dispatchEvent(new Event('noyce-stay-changed')), true`);
+  adb('shell', 'pm', 'grant', appId, 'android.permission.POST_NOTIFICATIONS');
+  if (/isForeground=true/.test(service())) throw new Error('it is on before anybody chose it');
+  await choose('always');
+  await until('the notification is there', () => /isForeground=true/.test(service()) && /Connected to /.test(posted()));
+  adb('shell', 'cmd', 'statusbar', 'expand-notifications');
+  await sleep(1500);
+  shot('stay-connected');
+  adb('shell', 'cmd', 'statusbar', 'collapse');
+  // What it says while an agent works, asked of the app itself: a live update from Android 16.
+  const status = { face: 'working', title: 'Codex is working', text: 'Fix the cart', chip: '3 of 7', url: '/console', live: true, done: 3, of: 7 };
+  await page.evaluate(`Capacitor.Plugins.WidgetBridge.setStatus({ json: ${JSON.stringify(JSON.stringify(status))} }).then((it) => it.on)`);
+  await until('it says who works', () => posted().includes('Codex is working'));
+  adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
+  await sleep(3000);
+  shot('live-update');
+  adb('shell', 'cmd', 'statusbar', 'expand-notifications');
+  await sleep(1500);
+  shot('live-update-open');
+  adb('shell', 'cmd', 'statusbar', 'collapse');
+  const promoted = /PROMOTED_ONGOING/.test(posted());
+  writeFileSync(path.join(outDir, 'android-notification.json'), JSON.stringify({ promoted, sdk: adb('shell', 'getprop', 'ro.build.version.sdk_full').trim(), notification: posted() }, null, 2));
+  if (!promoted) throw new Error('Android did not promote the status to a live update');
+  await sleep(30_000);
+  if (!(await page.evaluate(`!!document.querySelector(${JSON.stringify(ready)})`))) throw new Error('the link did not hold in the background');
+  adb('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
+  await until('the app is back', onScreen);
+  await choose('off');
+  await until('the notification is gone', () => !/isForeground=true/.test(service()));
+}
+
 const current = { page: null };
 async function measure() {
   try {
     const state = JSON.parse(readFileSync(path.join(outDir, 'state.json'), 'utf8'));
     const chromium = cdpDriver;
     for (const port of [ports.api, ports.relay, ports.console]) adb('reverse', `tcp:${port}`, `tcp:${port}`);
+    // A slow machine makes Android say "System UI isn't responding" over the app, and that box takes every press.
+    adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1');
+    adb('shell', 'am', 'broadcast', '-a', 'android.intent.action.CLOSE_SYSTEM_DIALOGS');
     adb('install', '-r', apk);
     const key = `sb-${new URL(state.supabaseUrl).hostname.split('.')[0]}-auth-token`;
     const ready = '[data-testid="active-host-pill"][data-state="ready"]';
@@ -273,6 +341,9 @@ async function measure() {
     await openSeededChat(page, state);
     timings.chatOpenMs = Date.now() - t1;
     shot('chat-open');
+
+    timings.backAfterSwipeMs = await swipeBack(page, state, ready);
+    await stayConnected(page, ready);
 
     // Relaunch: the app does not handle a font size change itself, so Android recreates the activity.
     try {

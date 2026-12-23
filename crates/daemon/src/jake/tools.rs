@@ -135,6 +135,16 @@ pub(super) async fn run(
         Ok((db.jake_speaks_in(&id)?, db.conversation_launch(&id)?))
     })
     .await?;
+    let own = matches!(
+        word(args, "op"),
+        Some("list" | "add" | "done" | "undo" | "remove" | "remind" | "reminders" | "unremind")
+    );
+    let desk =
+        his && (matches!(tool, "noyce_calendar" | "noyce_mail") || tool == "noyce_jake" && own);
+    if desk {
+        super::desk::busy();
+        crate::changes::notify(&["jake"], Vec::new());
+    }
     let answer = if tool == "noyce_memory" {
         let agent = match &launch {
             _ if his => "Jake".to_owned(),

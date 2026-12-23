@@ -462,7 +462,7 @@ export function BrowserPane({
         </span>
       )}
       <button type="button" className="btn sm browser-switcher" aria-expanded={switcher} onClick={() => setSwitcher(!switcher)}>Tabs ({model.tabs.length})</button>
-      <button type="button" className="icon-btn browser-close-pane" aria-label="Close preview" title={standalone ? 'Close browser' : 'Close preview'} onClick={onClose}>
+      <button type="button" data-back className="icon-btn browser-close-pane" aria-label="Close preview" title={standalone ? 'Close browser' : 'Close preview'} onClick={onClose}>
         <Icon name="close" size={14} />
       </button>
     </header>

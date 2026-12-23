@@ -63,7 +63,7 @@ pub(super) fn proof(secret: &str, what: &str) -> String {
 }
 
 /// The proof a device gives when it comes back.
-fn device_proof(secret: &str, what: &str) -> Option<String> {
+pub(crate) fn device_proof(secret: &str, what: &str) -> Option<String> {
     let bytes: Option<Vec<u8>> = (0..secret.len())
         .step_by(2)
         .map(|at| u8::from_str_radix(secret.get(at..at + 2)?, 16).ok())

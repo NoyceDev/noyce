@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { publishWidgetSnapshot } from '../../lib/widget-bridge';
 import { forgetDevice } from '../../lib/remote-device';
 import { removeDevicePushBeforeSignOut } from '../../lib/notifications';
-import { RemoteLink } from './remote';
+import { RECONNECT_AFTER_AWAY_MS, RemoteLink } from './remote';
 import { remoteTiming } from './remote-timing';
 import { mergeMessagesDelta, mergeSessionsDelta } from './delta-sync';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
@@ -100,6 +100,7 @@ export class AccountSource implements Source {
   private newestOfflineSavedAt: string | undefined;
   private dirtyChats = new Set<string>();
   private syncing = false;
+  private saving: Promise<void> = Promise.resolve();
   private sessionsCursor = '';
   private chatCursors = new Map<string, { desktopId: string; cursor: string; lastTurn?: number; lastSeq?: number; messages: Message[] }>();
   /** The account and computer the list, cursor, titles and saved-copy state below belong to. */
@@ -420,8 +421,21 @@ export class AccountSource implements Source {
       void offlineChatStore.saveTopic(scope, 'sessions', chats, this.sessionsCursor || undefined).catch(() => undefined);
     }
     remoteTiming.markFirstData();
-    void this.reconcileAndSyncOffline(chats);
+    // A read that comes while one is being saved must not hide that one from `wake`.
+    this.saving = Promise.all([this.saving, this.reconcileAndSyncOffline(chats)]).then(() => undefined);
     return chats;
+  }
+
+  /**
+   * A push woke the app while nobody looks at it: makes the link again if it broke, and saves what is
+   * new, so it is on screen at once when the person opens the app.
+   */
+  async wake(): Promise<void> {
+    this.link.cameBack(RECONNECT_AFTER_AWAY_MS + 1);
+    await this.link.back();
+    await this.saving;
+    await this.chats();
+    await this.saving;
   }
 
   private async reconcileAndSyncOffline(chats: Chat[]): Promise<void> {

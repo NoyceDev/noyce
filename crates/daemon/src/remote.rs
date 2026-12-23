@@ -291,7 +291,7 @@ impl RemoteManager {
         {
             return Err(RemoteError::NotConfigured);
         }
-        let url = format!("{}/{id}?role=desktop", relay_url.trim_end_matches('/'));
+        let url = desktop_url(&relay_url, &id);
         let (socket, _) = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tokio_tungstenite::connect_async(&url),
@@ -512,16 +512,22 @@ async fn run_room(
     let _connection = ConnectionGuard(room.clone());
     let mut backoff_secs = 1u64;
     loop {
-        while outgoing.try_recv().is_ok() {}
-        while bulk.try_recv().is_ok() {}
-        *room.channel.lock().await = None;
-        room.local_confirmed.store(false, Ordering::Release);
-        room.phone_confirmed.store(false, Ordering::Release);
-        room.connected.store(true, Ordering::Release);
         let connected_at = tokio::time::Instant::now();
-        run_connection(&room, &db, socket, &mut outgoing, &mut bulk, &mut canceled).await;
+        let mut open = Some(socket);
+        while let Some(socket) = open {
+            while outgoing.try_recv().is_ok() {}
+            while bulk.try_recv().is_ok() {}
+            *room.channel.lock().await = None;
+            room.local_confirmed.store(false, Ordering::Release);
+            room.phone_confirmed.store(false, Ordering::Release);
+            room.connected.store(true, Ordering::Release);
+            room.discovery_changed.notify_one();
+            open =
+                run_connection(&room, &db, socket, &mut outgoing, &mut bulk, &mut canceled).await;
+        }
+        // A phone that came back may be waiting for this computer already.
         if connected_at.elapsed() >= std::time::Duration::from_secs(10) {
-            backoff_secs = 1;
+            backoff_secs = 0;
         }
         room.connected.store(false, Ordering::Release);
         room.discovery_changed.notify_one();
@@ -540,7 +546,8 @@ async fn run_room(
                 _=canceled.changed()=>return,
                 _=tokio::time::sleep(std::time::Duration::from_secs(backoff_secs))=>{}
             }
-            let url = format!("{}/{}?role=desktop", room.relay_url, room.id);
+            backoff_secs = backoff_secs.max(1);
+            let url = desktop_url(&room.relay_url, &room.id);
             if let Ok(Ok((next, _))) = tokio::time::timeout(
                 std::time::Duration::from_secs(10),
                 tokio_tungstenite::connect_async(&url),
@@ -578,6 +585,18 @@ fn drop_retired_relay(path: &std::path::Path, record: DeviceTrust) -> Option<Dev
     None
 }
 
+/// What a relay tells the desktop when its phone is gone, and what the desktop answers once it has
+/// let go of it. Until then the relay passes nothing of the desktop's on to the next phone.
+const PHONE_LEFT: &str = "left";
+
+/// `stays` says this desktop understands [`PHONE_LEFT`], so the relay need not disconnect it.
+fn desktop_url(relay: &str, room: &str) -> String {
+    format!(
+        "{}/{room}?role=desktop&stays=1",
+        relay.trim_end_matches('/')
+    )
+}
+
 fn valid_relay(value: &str) -> bool {
     (value.starts_with("wss://")
         || value.starts_with("ws://127.0.0.1:")
@@ -611,6 +630,7 @@ async fn save_push_key(db: &Arc<Mutex<Database>>, request: &Value, device: Strin
     }
 }
 
+/// Serves one phone. Gives the connection back when the relay kept it and only the phone is gone.
 async fn run_connection(
     room: &Arc<Room>,
     db: &Arc<Mutex<Database>>,
@@ -620,7 +640,9 @@ async fn run_connection(
     outgoing: &mut mpsc::Receiver<Value>,
     bulk: &mut mpsc::Receiver<Value>,
     canceled: &mut watch::Receiver<bool>,
-) {
+) -> Option<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+> {
     let (mut writer, mut reader) = socket.split();
     let terminal_input = Arc::new(Mutex::new(
         crate::remote_terminal::TerminalInputRouter::new(),
@@ -733,7 +755,7 @@ async fn run_connection(
                     };
                     let Some(frame) = frame else { break; };
                     let Ok(bytes) = serde_json::to_vec(&frame) else { break; };
-                    if writer.send(Message::Binary(bytes.into())).await.is_err() { return; }
+                    if writer.send(Message::Binary(bytes.into())).await.is_err() { return None; }
                 }
             }
             _ = timer.tick() => {
@@ -742,7 +764,7 @@ async fn run_connection(
                 if heartbeat_ticks.is_multiple_of(3)
                     && writer.send(Message::Ping(Vec::new().into())).await.is_err()
                 {
-                    return;
+                    return None;
                 }
                 let trusted=room.trusted.lock().await;
                 if trusted.as_ref().is_some_and(|trust|!trust.valid(chrono::Utc::now().timestamp())) {break;}
@@ -752,18 +774,22 @@ async fn run_connection(
             }
             outbound = crate::remote_lane::next_outbound(outgoing, bulk, &mut streak) => {
                 let Some(outbound) = outbound else { break; };
+                // Only a phone that proved who it is gets answers: one of these may have been asked
+                // for by the phone before it.
+                let proven = room.local_confirmed.load(Ordering::Acquire) && room.phone_confirmed.load(Ordering::Acquire);
+                if !proven && outbound["type"] != "resume_rejected" { continue; }
                 let Ok(parts) = chunk_response(&outbound) else { break; };
                 for part in parts {
-                    let Ok(data) = serde_json::to_vec(&part) else { return; };
+                    let Ok(data) = serde_json::to_vec(&part) else { return None; };
                     let frame = {
                         let mut guard = room.channel.lock().await;
                         match guard.as_mut().and_then(|channel| channel.seal(&data).ok()) {
                             Some(frame) => frame,
-                            None => return,
+                            None => return None,
                         }
                     };
-                    let Ok(bytes) = serde_json::to_vec(&frame) else { return; };
-                    if writer.send(Message::Binary(bytes.into())).await.is_err() { return; }
+                    let Ok(bytes) = serde_json::to_vec(&frame) else { return None; };
+                    if writer.send(Message::Binary(bytes.into())).await.is_err() { return None; }
                 }
             }
             inbound = reader.next() => {
@@ -771,6 +797,10 @@ async fn run_connection(
                 // never end the link; the websocket layer answers pings by itself.
                 let bytes = match inbound {
                     Some(Ok(Message::Binary(bytes))) => bytes,
+                    Some(Ok(Message::Text(text))) if text.as_str() == PHONE_LEFT => {
+                        if writer.send(Message::Text(PHONE_LEFT.into())).await.is_err() { break; }
+                        return reader.reunite(writer).ok();
+                    }
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
                     _ => break,
                 };
@@ -907,6 +937,7 @@ async fn run_connection(
         }
     }
     let _ = writer.send(Message::Close(None)).await;
+    None
 }
 
 // Only authenticated attachment requests may use the bounded, connection-local accumulator.
@@ -5303,6 +5334,127 @@ mod tests {
         assert!(!path.exists(), "unapproved peers must not create trust");
         assert!(!manager.status().await.paired);
         relay.abort();
+    }
+
+    /// A relay that keeps the desktop connected tells it when the phone left. The desktop starts
+    /// over on the connection it has: nothing meant for the phone that left reaches the next one,
+    /// which gets no answer before it proves it is the paired phone.
+    #[tokio::test]
+    async fn a_phone_that_comes_back_starts_over_on_the_same_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let base = format!("ws://{}/relay", listener.local_addr().expect("address"));
+        let home = tempfile::tempdir().expect("home");
+        let first = RemoteKeyPair::from_private([5; 32]);
+        let manager = RemoteManager::for_device(
+            home.path().join("trust.json"),
+            first.public_key_hex(),
+            std::sync::Weak::new(),
+        );
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+        let accept = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("desktop");
+            let mut asked = String::new();
+            #[expect(clippy::result_large_err, reason = "the library's own callback type")]
+            let see = |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                       response| {
+                asked = request.uri().to_string();
+                Ok(response)
+            };
+            let socket = tokio_tungstenite::accept_hdr_async(tcp, see)
+                .await
+                .expect("desktop socket");
+            (socket, asked, listener)
+        });
+        let status = manager.start_with_url(db, base).await.expect("room");
+        let (mut relay, asked, _listener) = accept.await.expect("relay");
+        assert!(asked.ends_with("?role=desktop&stays=1"), "{asked}");
+        let room = status.room_id.expect("room");
+        let desktop =
+            RemoteKeyPair::parse_public_hex(&status.public_key.expect("key")).expect("key");
+        let say = |value: &Value| Message::Binary(value.to_string().into());
+
+        // The phone pairs.
+        relay
+            .send(say(
+                &json!({"type":"hello","public_key":first.public_key_hex()}),
+            ))
+            .await
+            .expect("hello");
+        let challenge = next_plain(&mut relay).await;
+        let context = format!("{room}:{}", challenge["nonce"].as_str().expect("nonce"));
+        let mut channel =
+            RemoteChannel::new(&first, desktop, &context, PeerRole::Phone).expect("channel");
+        let seal = |channel: &mut RemoteChannel, value: &Value| {
+            let frame = channel.seal(value.to_string().as_bytes()).expect("seal");
+            Message::Binary(serde_json::to_vec(&frame).expect("frame").into())
+        };
+        let enroll = seal(&mut channel, &json!({"type":"enroll"}));
+        relay.send(enroll).await.expect("enroll");
+        let trusted = next_packet(&mut relay, &mut channel).await;
+        let secret = trusted["secret"].as_str().expect("secret").to_owned();
+        // It asks something and is gone before the answer.
+        let ask = seal(
+            &mut channel,
+            &json!({"type":"sessions","page":1,"limit":5,"request_id":"old"}),
+        );
+        relay.send(ask).await.expect("ask");
+        relay
+            .send(Message::Text("left".into()))
+            .await
+            .expect("left");
+        loop {
+            let it = relay.next().await.expect("open").expect("frame");
+            if matches!(&it, Message::Text(text) if text.as_str() == "left") {
+                break;
+            }
+        }
+        assert!(!manager.status().await.paired, "no phone is here now");
+
+        // It comes back with a key of its own for this session.
+        let second = RemoteKeyPair::from_private([7; 32]);
+        relay
+            .send(say(
+                &json!({"type":"hello","public_key":second.public_key_hex()}),
+            ))
+            .await
+            .expect("hello again");
+        let challenge = next_plain(&mut relay).await;
+        assert_eq!(challenge["type"], "challenge");
+        let silent =
+            tokio::time::timeout(std::time::Duration::from_millis(400), relay.next()).await;
+        assert!(
+            silent.is_err(),
+            "nothing before it proved who it is: {silent:?}"
+        );
+        let context = format!("{room}:{}", challenge["nonce"].as_str().expect("nonce"));
+        let mut channel =
+            RemoteChannel::new(&second, desktop, &context, PeerRole::Phone).expect("channel");
+        let what = format!("{context}:{}", second.public_key_hex());
+        let proof = crate::jake::link::device_proof(&secret, &what).expect("proof");
+        let resume = seal(&mut channel, &json!({"type":"resume","proof":proof}));
+        relay.send(resume).await.expect("resume");
+        assert_eq!(
+            next_packet(&mut relay, &mut channel).await["type"],
+            "resumed"
+        );
+        assert!(manager.status().await.paired);
+    }
+
+    /// The next frame of a relay that is not sealed.
+    async fn next_plain<S>(socket: &mut S) -> Value
+    where
+        S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+            + Unpin,
+    {
+        let wait = std::time::Duration::from_secs(2);
+        loop {
+            let next = tokio::time::timeout(wait, socket.next()).await;
+            if let Message::Binary(bytes) = next.expect("in time").expect("open").expect("frame") {
+                return serde_json::from_slice(&bytes).expect("a plain frame");
+            }
+        }
     }
 
     /// Reads the next reply on a phone link, skipping change notices: the desktop announces changes

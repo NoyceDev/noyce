@@ -1,5 +1,6 @@
 // Settings: a modal over the app on desktop and web, a pushed screen on phone. Each row is a
 // title, one line of description and one control. Risky actions sit at the end, never first.
+import { StayConnected } from '../ui/StayConnected';
 import { ConnectionSignIn } from './ConnectionSignIn';
 import { AgentToolsRow, type AgentToolProvider } from './AgentToolsRow';
 import { onRovingKey } from '../ui/roving';
@@ -82,7 +83,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Jake: 'assistant tickets linear github jira ci watch start automatically trust without asking merge deploy claude code token cap alert phone',
   Profiles: 'profile workspace identity color rules repo folder isolate shared copy wizard unlink credentials browser partition',
   Appearance: 'theme mode light dark system high contrast font text size preset background foreground hex accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
-  Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce jake quiet hours',
+  Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce jake quiet hours stay connected background battery status bar live update',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
   Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees sign-in sync credentials login token copy',
   'Agent habits': 'instructions check limits project overrides',
@@ -398,7 +399,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
         </div>
         {section && <SearchQueryContext.Provider value={query}><div className="set-body">
           <div className="set-head">
-            <button type="button" className="icon-btn set-back" aria-label="Back to settings" onClick={() => setSection(null)}><Icon name="back" size={18} /></button>
+            <button type="button" className="icon-btn set-back" data-back aria-label="Back to settings" onClick={() => setSection(null)}><Icon name="back" size={18} /></button>
             <h1 id="settings-title">{section}</h1>
             {INTEGRATION_GUIDES[section] && (
               // Opens in the person's browser (the desktop app routes target=_blank links there).
@@ -410,7 +411,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
           </div>
           {section === 'Account' && source.account && <AccountWeb source={source} />}
           {section === 'Profiles' && <ProfilesSettings source={source} />}
-          {section === 'Notifications' && source.kind === 'account' && <DevicePush />}
+          {section === 'Notifications' && source.kind === 'account' && <><DevicePush /><StayConnected /></>}
           {section === 'Security' && (source.kind === 'account' ? (
             <>
               <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group>
@@ -1027,6 +1028,8 @@ function Notifications({ source }: { source: Source }) {
     source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as NotifySettings) || {})).catch((e: Error) => setError(e.message || 'the desktop did not answer'));
   }, [source]);
   useEffect(load, [load]);
+  // Opened before the desktop answered: it fills in when the link is there.
+  useDataChanged(source, [], load);
   const set = (patch: NotifySettings) => {
     if (!value) return;
     const previous = value;
