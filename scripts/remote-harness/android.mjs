@@ -111,6 +111,7 @@ export const cdpDriver = {
         return evaluate(`localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)})`);
       },
       reload: () => send('Page.reload').catch(() => undefined), // the socket may drop mid-reload; the next call reconnects
+      waitForVisible: (sel, { timeout = 30_000 } = {}) => waitUntil(`!!document.querySelector(${JSON.stringify(sel)})?.checkVisibility({ visibilityProperty: true })`, timeout),
       waitForSelector: (sel, { timeout = 30_000 } = {}) => waitUntil(`!!document.querySelector(${JSON.stringify(sel)})`, timeout),
       snapshot: () => evaluate("JSON.stringify({ href: location.href, keys: Object.keys(localStorage), pill: (document.querySelector('[data-testid=\"active-host-pill\"]') || {}).outerHTML || null, text: (document.body ? document.body.innerText : '').slice(0, 1500) })"),
       probe: (urls) => evaluate(`(async () => { const out = {}; for (const u of ${JSON.stringify(urls)}) { try { if (u.startsWith('ws')) { out[u] = await new Promise((res) => { const w = new WebSocket(u); const t = setTimeout(() => res('timeout'), 8000); w.onopen = () => { clearTimeout(t); w.close(); res('open'); }; w.onerror = () => { clearTimeout(t); res('error'); }; }); } else { const r = await fetch(u, { signal: AbortSignal.timeout(8000) }); out[u] = r.status; } } catch (e) { out[u] = String(e); } } return JSON.stringify(out); })()`),
@@ -249,7 +250,8 @@ async function until(what, look, timeoutMs = 15_000) {
 async function swipeBack(page, state, ready) {
   const before = pid();
   adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
-  await page.waitForSelector('[aria-label="Projects and chats"]', { timeout: 15_000 });
+  // The list is in the page behind an open chat too: only a visible one means the chat closed.
+  await page.waitForVisible('[aria-label="Projects and chats"]', { timeout: 15_000 });
   if (!onScreen()) throw new Error('swiping back from a chat left the app');
   for (let i = 0; i < 4 && onScreen(); i++) { adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'); await sleep(1500); }
   if (onScreen()) throw new Error('swiping back never left the app');
@@ -303,6 +305,9 @@ async function measure() {
     const state = JSON.parse(readFileSync(path.join(outDir, 'state.json'), 'utf8'));
     const chromium = cdpDriver;
     for (const port of [ports.api, ports.relay, ports.console]) adb('reverse', `tcp:${port}`, `tcp:${port}`);
+    // A slow machine makes Android say "System UI isn't responding" over the app, and that box takes every press.
+    adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1');
+    adb('shell', 'am', 'broadcast', '-a', 'android.intent.action.CLOSE_SYSTEM_DIALOGS');
     adb('install', '-r', apk);
     const key = `sb-${new URL(state.supabaseUrl).hostname.split('.')[0]}-auth-token`;
     const ready = '[data-testid="active-host-pill"][data-state="ready"]';
