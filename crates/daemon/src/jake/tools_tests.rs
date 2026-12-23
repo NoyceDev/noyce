@@ -837,4 +837,14 @@ async fn work_on_another_computer_is_a_step_there_and_a_wrong_name_is_said_at_on
     assert!(jake(hand("the fridge")).await.is_err());
     let seen = jake(hand("tower")).await.unwrap();
     assert!(seen.contains("(Codex on Tower)"), "{seen}");
+    // "Here" is another computer once Jake moves.
+    let own = crate::bot_lease::machine_name();
+    let seen = jake(hand("here")).await.unwrap();
+    assert!(seen.contains(&format!("(Codex on {own})")), "{seen}");
+    let step = json!({"what":"Check it","agent":"codex","on":"here","changes":false});
+    let args = json!({"op":"start","project":"shop","what":"Check it","steps":[step]});
+    jake(args).await.unwrap();
+    let tasks = db.lock().await.jake_tasks(true).unwrap();
+    let mut all = tasks.into_iter().flat_map(|it| it.wanted.unwrap().steps);
+    assert!(all.any(|it| it.what == "Check it" && it.on.as_ref() == Some(&own)));
 }

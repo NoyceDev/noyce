@@ -125,8 +125,9 @@ pub(super) async fn work(
         let all = super::tools::projects(&*db.lock().await).map_err(text)?;
         let home = all.into_iter().find(|it| it.id == task.project_id);
         let home = home.ok_or("The project of that task is no longer in Noyce.")?;
-        if let Some(machine) = super::spot::at(db, home, on).await?.machine() {
-            *on = machine.name;
+        let spot = super::spot::at(db, home, on).await?;
+        if let Some(name) = super::spot::computer(&*db.lock().await, &spot) {
+            *on = name;
         }
     }
     let guard = db.lock().await;
@@ -150,10 +151,8 @@ pub(super) fn shown(db: &Database, task: &JakeTask, steps: &[JakeStepRow]) -> Ve
     if list.is_empty() {
         return Vec::new();
     }
-    let me = super::hop::own_id();
     let known = db.jake_settings().unwrap_or_default().machines;
-    let own = known.iter().find(|it| it.id == me);
-    let own = own.map_or_else(crate::bot_lease::machine_name, |it| it.name.clone());
+    let own = super::spot::own_name(db);
     let next = engine::next(task, steps);
     let rows = list.iter().zip(1..).map(|(step, place)| {
         let row = steps.iter().rfind(|it| it.place == Some(place));

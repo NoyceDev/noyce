@@ -47,6 +47,25 @@ impl Spot {
     }
 }
 
+/// The name of this computer: the one Jake's list has, also when it was renamed since.
+pub(super) fn own_name(db: &Database) -> String {
+    let me = super::hop::own_id();
+    let known = db.jake_settings().unwrap_or_default().machines;
+    let own = known.into_iter().find(|it| it.id == me);
+    own.map_or_else(crate::bot_lease::machine_name, |it| it.name)
+}
+
+/// The computer of `spot` by its own name, which stays right when Jake moves. None for WSL,
+/// which keeps the word they used.
+pub(super) fn computer(db: &Database, spot: &Spot) -> Option<String> {
+    match spot {
+        Spot::Folder(it) if !matches!(Place::of_folder(it), Place::Wsl { .. }) => {
+            Some(own_name(db))
+        }
+        spot => spot.machine().map(|it| it.name),
+    }
+}
+
 /// Finds the project called `name`, and where it is on the computer called `place`.
 pub(super) async fn spot(
     db: &Arc<Mutex<Database>>,

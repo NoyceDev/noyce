@@ -678,9 +678,8 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
             let Some(on) = &step.on else { continue };
             let spot = super::spot::spot(db, Some(project), Some(on)).await;
             let spot = spot.map_err(|why| format!("Step {number}: {why}"))?.1;
-            // By its own name, which stays right when Jake moves.
-            if let Some(machine) = spot.machine() {
-                step.on = Some(machine.name);
+            if let Some(name) = super::spot::computer(&*db.lock().await, &spot) {
+                step.on = Some(name);
             }
         }
     }
