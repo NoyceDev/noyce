@@ -6,11 +6,10 @@
 import { type Dispatch, type SetStateAction, useEffect, useId, useRef, useState } from 'react';
 import type { Chat, Message, Source } from '../data/source';
 import { seedComposer } from '../shell/Composer';
-import { COMPOSER_HANDOFF, type ComposerHandoff } from './annotate';
 import { agentName } from './format';
 import { Icon } from './Icon';
 import { provisionalSideChat, quoteMarkdown, type SideContext, sideChatError, sideChatRequests, sideChatTitle } from './side-chat';
-import { conversationKey } from '../data/snapshot-chats';
+import { putInChat } from './SendToAgent';
 
 export type SideChatState = {
   /** The pane's chat id: a placeholder while starting, then the new chat's id. */
@@ -18,6 +17,8 @@ export type SideChatState = {
   main: Chat;
   quote: string;
   question?: string;
+  /** A picture area sent from an open file, for the new chat's message box. */
+  files?: File[];
   status: 'starting' | 'failed' | 'ready';
   message?: string;
   /** Set once the agent started, so Try again only redoes the link and brief. */
@@ -31,10 +32,7 @@ const text = (value: unknown): string | undefined => (typeof value === 'string' 
 /** Puts a quote of `selected` into this chat's message box. False when no box took it. */
 export function quoteIntoBox(chat: Pick<Chat, 'id' | 'conversationId'>, selected: string): boolean {
   const quote = quoteMarkdown(selected);
-  if (!quote) return true;
-  const detail: ComposerHandoff = { key: conversationKey(chat), mode: 'quote', text: quote, files: [] };
-  window.dispatchEvent(new CustomEvent(COMPOSER_HANDOFF, { detail }));
-  return Boolean(detail.result);
+  return !quote || putInChat(chat, quote, []);
 }
 
 /**
@@ -54,7 +52,7 @@ export function useSideChats(deps: {
   latest.current = deps;
   const patch = (key: string, change: Partial<SideChatState>) => setSides((all) => (all[key] ? { ...all, [key]: { ...all[key], ...change } } : all));
 
-  const start = async (key: string, main: Chat, quote: string, startedId?: string, question?: string) => {
+  const start = async (key: string, main: Chat, quote: string, startedId?: string, question?: string, files: File[] = []) => {
     const { source } = latest.current;
     const agent = agentName(main.agent);
     let id = startedId;
@@ -80,7 +78,7 @@ export function useSideChats(deps: {
           seedComposer(ready, question);
         }
       } else {
-        seedComposer(ready, quote);
+        seedComposer(ready, quote, files);
       }
       setSides((all) => {
         const { [key]: was, ...rest } = all;
@@ -98,21 +96,23 @@ export function useSideChats(deps: {
     latest.current.onChanged?.();
   };
 
-  const ask = (main: Chat, selected: string, question?: string) => new Promise<boolean>((resolve) => {
-    const quote = quoteMarkdown(selected);
+  /** `selected` is text from the chat's history; `given` is a quote made from an open file, with its pictures. */
+  const ask = (main: Chat, selected: string, question?: string, given?: { quote: string; files: File[] }) => new Promise<boolean>((resolve) => {
+    const quote = given?.quote ?? quoteMarkdown(selected);
+    const files = given?.files;
     latest.current.withRoom(null, `a side chat about ${main.title || main.project}`, () => {
       const key = `side-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      setSides((all) => ({ ...all, [key]: { key, main, quote, question, status: 'starting' } }));
+      setSides((all) => ({ ...all, [key]: { key, main, quote, question, files, status: 'starting' } }));
       latest.current.setChatViews((ids) => [...ids, key]);
       latest.current.activatePane(`chat:${key}`);
-      void start(key, main, quote, undefined, question);
+      void start(key, main, quote, undefined, question, files);
       resolve(true);
     }, () => resolve(false));
   });
 
   const retry = (key: string) => {
     const side = sides[key];
-    if (side) void start(key, side.main, side.quote, side.startedId, side.question);
+    if (side) void start(key, side.main, side.quote, side.startedId, side.question, side.files);
   };
 
   return { sides, ask, retry };

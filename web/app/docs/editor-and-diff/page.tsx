@@ -26,7 +26,7 @@ export default function Page() {
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
       <section>
         <h2>{"How do I open a file?"}</h2>
-        <p>{"Select it in Overview > Files, select a file link in an agent's reply, or press Ctrl+P (Cmd+P) and type its name. Each file opens in its own pane. Markdown files have Source and Preview views. HTML and PDF files show in a sandboxed view."}</p>
+        <p>{"Select it in Overview > Files, select a file link in an agent's reply, or press Ctrl+P (Cmd+P) and type its name. Each file opens in its own pane. Markdown files have Source and Preview views. HTML files show as a page with their scripts off, and PDF files as pages you can zoom."}</p>
       </section>
       <section>
         <h2>{"How do I edit and save?"}</h2>
@@ -41,6 +41,12 @@ export default function Page() {
           <li>{"Save to device downloads a copy."}</li>
           <li>{"Images open in a viewer. Use + and - to zoom, 0 to fit, 1 for actual size, the arrow keys to pan, or the mouse wheel and drag. Double-click toggles fit."}</li>
         </ul>
+      </section>
+      <section>
+        <h2>{"How do I send part of a file to the agent?"}</h2>
+        <p>{"Select text in any open file, in a diff or in the Git pane. The toolbar next to it has Quote (Ctrl+L, Cmd+L on a Mac), which puts the text into the chat's message box with the file's path and its lines or page, and Ask in side chat (Ctrl+Shift+L, Cmd+Shift+L)."}</p>
+        <p>{"For pictures, drawings and PDF pages, choose Select area and drag over the part you mean. Add to message attaches that part as a picture and names the file and the place. With the keyboard, Enter places an area, the arrow keys move it, Shift with the arrow keys resizes it, Enter adds it and Escape leaves."}</p>
+        <p>{"It works with every agent and on your phone. A chat that Noyce only follows has no message box, so it offers the side chat."}</p>
       </section>
       <section>
         <h2>{"How do I review an agent's changes?"}</h2>

@@ -121,10 +121,13 @@ export interface SendOptions { files: File[]; sendNow?: boolean; shell?: boolean
 
 // Boxes that take the focus, with the cursor after their draft, as soon as they appear.
 const focusOnOpen = new Set<string>();
+/** Pictures waiting for a message box that is not open yet. Kept in memory only: a file cannot be a draft. */
+const seededFiles = new Map<string, File[]>();
 
 /** Starts a chat's box with this text (e.g. a side chat's quote) and focuses it when it appears. */
-export function seedComposer(draftKey: string, text: string): void {
+export function seedComposer(draftKey: string, text: string, files: File[] = []): void {
   drafts.set(draftKey, text);
+  if (files.length) seededFiles.set(draftKey, [...(seededFiles.get(draftKey) ?? []), ...files]);
   focusOnOpen.add(draftKey);
 }
 
@@ -230,7 +233,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // Where the cursor was when the box last had it, so a quote goes there; null means the end.
   const caret = useRef<{ start: number; end: number } | null>(null);
   const keepCaret = () => { const el = area.current; if (el) caret.current = { start: el.selectionStart, end: el.selectionEnd }; };
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<File[]>(() => seededFiles.get(draftKey) ?? []);
+  useEffect(() => { seededFiles.delete(draftKey); }, []);
   const [fileError, setFileError] = useState('');
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -675,6 +679,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         // Quote from the selection toolbar: at the cursor, keeping what is typed, cursor after it.
         const placed = insertQuote(area.current?.value ?? text, detail.text, caret.current);
         put(placed.text);
+        addFiles(detail.files);
         const el = area.current;
         if (el) { el.focus(); el.setSelectionRange(placed.caret, placed.caret); }
         caret.current = { start: placed.caret, end: placed.caret };

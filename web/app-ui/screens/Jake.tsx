@@ -11,6 +11,9 @@ import type { Approval, Source } from '../data/source';
 import { compact, money } from '../ui/format';
 import { linkTone } from '../ui/link-status';
 import { Icon } from '../ui/Icon';
+import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
+import { type AgentTarget, putInBox, SendToAgent } from '../ui/SendToAgent';
+import { insertQuote } from '../ui/side-chat';
 import { Bubble, Quoted, plain, quoteOf } from '../ui/jake/Bubble';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { JakeOnboarding } from '../ui/jake/JakeOnboarding';
@@ -206,7 +209,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
         {(notice || (loaded && stateError) || state?.away) && <p className="jake-notice" role="alert">{notice || stateError || state?.away}</p>}
         <Write onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />
       </section>
-      {picture && <Lightbox image={picture} onClose={() => setPicture(null)} />}
+      {picture && <SendToAgent.Provider value={TO_JAKE}><Lightbox image={picture} onClose={() => setPicture(null)} /></SendToAgent.Provider>}
       {about && <About source={source} state={state} run={run} onTick={tick} busy={busy} onClose={() => setAbout(false)} onOpenSettings={onOpenSettings} />}
     </main>
   );
@@ -299,6 +302,9 @@ function Find({ source, onPick, onClose }: { source: Source; onPick: (it: JakeMe
   );
 }
 
+const JAKE_BOX = 'jake';
+const TO_JAKE: AgentTarget = { blocked: null, add: (text, files) => { putInBox(JAKE_BOX, text, files); }, notice: () => undefined };
+
 function Write({ onSend, onWake, answering, onAnswerNot }: { onSend: (text: string, files: File[]) => void; onWake: () => void; answering: JakeQuote | null; onAnswerNot: () => void }) {
   const [text, setText] = useState(() => { try { return sessionStorage.getItem('jake-draft') ?? ''; } catch { return ''; } });
   const [files, setFiles] = useState<File[]>([]);
@@ -329,6 +335,19 @@ function Write({ onSend, onWake, answering, onAnswerNot }: { onSend: (text: stri
     setProblem(errors.join(' '));
     setFiles([...files, ...uniqueNames(files, accepted)]);
   };
+  // An area of a picture, sent here from its popup.
+  useEffect(() => {
+    const take = (event: Event) => {
+      const detail = (event as CustomEvent<ComposerHandoff>).detail;
+      if (detail?.key !== JAKE_BOX || detail.result) return;
+      setText((now) => insertQuote(now, detail.text).text);
+      add(detail.files);
+      box.current?.focus();
+      detail.result = Promise.resolve(true);
+    };
+    window.addEventListener(COMPOSER_HANDOFF, take);
+    return () => window.removeEventListener(COMPOSER_HANDOFF, take);
+  });
   const ready = Boolean(text.trim() || files.length);
   const send = () => { if (!ready) return; onSend(text.trim(), files); setText(''); setFiles([]); setProblem(''); box.current?.focus(); };
   return (

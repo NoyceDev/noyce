@@ -118,6 +118,11 @@ test('Device pane opens from Overview, renders screenshot frames, and shows draw
   await pane.getByRole('complementary', { name: 'Device setup and readiness' })
     .getByRole('textbox', { name: 'Package name to test' }).fill('dev.example.app');
   await expect.poll(() => boundApps.at(-1)).toBe('dev.example.app');
+
+  // A screenshot opens as a picture, where a part of it can be sent to the agent.
+  await pane.getByRole('button', { name: /screenshot/i }).click();
+  const picture = page.getByRole('dialog', { name: 'Device screen.png' });
+  await expect(picture.getByRole('button', { name: 'Select area' })).toBeVisible();
 });
 
 test('Device pane renders genuine Android and iOS mockups, Pause/Resume icon, floating dock, and passes WCAG AA', async ({ page, openApp }) => {

@@ -398,6 +398,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Worktrees.** Every agent can run in its own worktree, with its branch shown in the chat header.
 - **Compare.** Send one request to two agents, each in its own worktree, and keep the answer you prefer.
 - **Side chat.** Select text in a reply and ask a question in a side chat without disturbing the main one.
+- **Select to agent.** Select text in any open file, or drag over part of a picture or PDF page, and send it with the file's name and lines.
 - **Activity feed.** One feed of what agents did, across worktrees, with the items that need you at the top.
 - **Browser pane and Annotate.** In the desktop app, pin notes on a page and send them with a screenshot and the element code to the agent.
 - **Remote hosts.** Sign a headless host in with `noyce account login` and enroll it with `noyce host`, or add SSH machines under Settings > Machines.

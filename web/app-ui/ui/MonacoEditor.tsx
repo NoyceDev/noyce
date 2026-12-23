@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
 import { monacoTheme, readTextSize, watchEffectiveTheme } from '../../lib/theme';
+import type { EditorPick } from './SendToAgent';
 import editorCss from '../../node_modules/monaco-editor/min/vs/editor/editor.main.css';
 
 type MonacoApi = typeof import('monaco-editor/editor/editor.api');
@@ -43,7 +44,7 @@ function editorTheme(monaco: MonacoApi) {
   return theme;
 }
 
-export function MonacoEditor({ value, language, path, readOnly, diagnostics = [], onChange, onSave }: {
+export function MonacoEditor({ value, language, path, readOnly, diagnostics = [], onChange, onSave, selected }: {
   value: string;
   language: string;
   path: string;
@@ -51,6 +52,8 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
   diagnostics?: MonacoDiagnostic[];
   onChange: (value: string) => void;
   onSave: () => void;
+  /** Filled with a way to read what is selected: the editor keeps its own selection, not the page's. */
+  selected?: RefObject<EditorPick | null>;
 }) {
   const host = useRef<HTMLDivElement | null>(null);
   const editor = useRef<import('monaco-editor/editor/editor.api').editor.IStandaloneCodeEditor | null>(null);
@@ -83,11 +86,35 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
       lastEmitted.current = next;
       change.current(next);
     });
+    if (selected) selected.current = () => {
+      const range = instance.getSelection();
+      const node = instance.getDomNode();
+      if (!range || range.isEmpty() || !node || !instance.hasTextFocus()) return null;
+      const box = node.getBoundingClientRect();
+      const row = instance.getOption(monaco.editor.EditorOption.lineHeight);
+      const top = box.top + instance.getTopForLineNumber(range.startLineNumber) - instance.getScrollTop();
+      const bottom = box.top + instance.getTopForLineNumber(range.endLineNumber) - instance.getScrollTop() + row;
+      if (bottom <= box.top || top >= box.bottom) return null;
+      const at = (column: number, line: number) => box.left + (instance.getScrolledVisiblePosition({ lineNumber: line, column })?.left ?? 0);
+      const one = range.startLineNumber === range.endLineNumber;
+      return {
+        text: model.getValueInRange(range),
+        from: range.startLineNumber,
+        // Ending before the first letter of a line does not mean that line.
+        to: !one && range.endColumn === 1 ? range.endLineNumber - 1 : range.endLineNumber,
+        rect: { left: one ? at(range.startColumn, range.startLineNumber) : box.left + 40, right: one ? at(range.endColumn, range.endLineNumber) : box.left + Math.min(box.width, 480), top: Math.max(top, box.top), bottom: Math.min(bottom, box.bottom) },
+      };
+    };
+    // Said as the page's own selection changes are, so one bar listens to both.
+    const tell = () => document.dispatchEvent(new Event('selectionchange'));
+    const picks = [instance.onDidChangeCursorSelection(tell), instance.onDidScrollChange(tell), instance.onDidBlurEditorText(tell)];
     instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save.current());
     // System follows the OS, light or dark, and high contrast, live (it used to stay dark).
     const stopTheme = watchEffectiveTheme(() => monaco.editor.setTheme(editorTheme(monaco)));
     return () => {
       stopTheme();
+      if (selected) selected.current = null;
+      for (const pick of picks) pick.dispose();
       content.dispose();
       instance.dispose();
       model.dispose();

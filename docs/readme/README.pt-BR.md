@@ -398,6 +398,7 @@ No primeiro uso, o Noyce verifica cada CLI de agente e mostra o comando que reso
 - **Worktrees.** Cada agente pode rodar no seu próprio worktree, com a branch visível no cabeçalho do chat.
 - **Comparar.** Envie um pedido a dois agentes, cada um no seu próprio worktree, e fique com a resposta que preferir.
 - **Chat lateral.** Selecione um trecho de uma resposta e faça uma pergunta em um chat lateral sem atrapalhar o principal.
+- **Selecionar e enviar ao agente.** Selecione texto em qualquer arquivo aberto, ou arraste sobre parte de uma imagem ou página de PDF, e envie com o nome do arquivo e as linhas.
 - **Feed de atividade.** Um único feed do que os agentes fizeram em todos os worktrees, com o que precisa de você no topo.
 - **Painel de navegador e Annotate.** No app de desktop, fixe notas em uma página e envie ao agente com uma captura de tela e o código do elemento.
 - **Hosts remotos.** Entre em um host sem interface com `noyce account login` e registre-o com `noyce host`, ou adicione máquinas SSH em Settings > Machines.
