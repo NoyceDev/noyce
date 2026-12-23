@@ -216,7 +216,9 @@ impl Database {
             if !norm_member.is_empty()
                 && (norm_member == norm_needle
                     || norm_needle.contains(&norm_member)
-                    || norm_member.contains(&norm_needle))
+                    || norm_member.contains(&norm_needle)
+                    // `gemini-4-neon-high` is of `Gemini Neon`.
+                    || noyce_core::quota::model_matches_pool_name(model, member))
                 && !matches.contains(pool)
             {
                 matches.push(pool.clone());
