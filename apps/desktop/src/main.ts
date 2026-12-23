@@ -1,5 +1,5 @@
 import { createFileLogger, watchRenderer } from './renderer-watchdog';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, session, systemPreferences, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, session, systemPreferences, shell, Tray, WebContentsView, type MenuItemConstructorOptions } from 'electron';
 import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation, registerAnnotateIpc } from './browser';
 import type { AgentJob } from './browser-agent';
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
@@ -321,7 +321,8 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(null);
   const iconImage = nativeImage.createFromPath(appIconPath);
   window = new BrowserWindow({
-    ...windowChrome(process.platform, nativeTheme.shouldUseDarkColors),
+    // The app is Dark unless the person chose otherwise; the page says which as it loads (desktop:set-appearance).
+    ...windowChrome(process.platform, true),
     icon: iconImage.isEmpty() ? appIconPath : iconImage,
     title: 'Noyce', width: 1280, height: 820, show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: !app.isPackaged, session: isolatedSession }
@@ -487,7 +488,8 @@ async function start(): Promise<void> {
   });
   ipcMain.handle('desktop:set-appearance', (event, theme: unknown, ...extra: unknown[]) => {
     if (extra.length || !['light','dark'].includes(String(theme)) || typeof theme !== 'string' || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender or appearance');
-    const overlay = windowChrome(process.platform, theme === 'dark').titleBarOverlay;
+    const { titleBarOverlay: overlay, backgroundColor } = windowChrome(process.platform, theme === 'dark');
+    if (backgroundColor) current.setBackgroundColor(backgroundColor);
     if (overlay && typeof overlay === 'object') current.setTitleBarOverlay(overlay);
   });  ipcMain.handle('desktop:get-version', (event, ...args: unknown[]) => {
     if (args.length !== 0 || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender');

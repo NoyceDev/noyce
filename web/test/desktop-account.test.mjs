@@ -3,7 +3,6 @@ import test from 'node:test';
 
 const {
   desktopAccountState,
-  shouldShowSignedOutBanner,
   onDesktopAccountChanged,
   notifyDesktopAccountChanged,
 } = await import(new URL('../app-ui/ui/account-status.ts', import.meta.url));
@@ -37,20 +36,6 @@ test('desktopAccountState classifies loading, signed-in, signed-out, and error s
     email: null,
     error: 'Could not reach desktop',
   });
-});
-
-test('shouldShowSignedOutBanner only shows for local desktop sources when signed out', () => {
-  const signedOut = desktopAccountState({ paired: false, email: null });
-  const signedIn = desktopAccountState({ paired: true, email: 'dev@example.com' });
-  const loading = desktopAccountState(null);
-  const errored = desktopAccountState(null, 'offline');
-
-  assert.equal(shouldShowSignedOutBanner('local', signedOut), true);
-  assert.equal(shouldShowSignedOutBanner('local', signedIn), false);
-  assert.equal(shouldShowSignedOutBanner('local', loading), false);
-  assert.equal(shouldShowSignedOutBanner('local', errored), false);
-  assert.equal(shouldShowSignedOutBanner('account', signedOut), false);
-  assert.equal(shouldShowSignedOutBanner('demo', signedOut), false);
 });
 
 test('notifyDesktopAccountChanged notifies active listeners and stops after unsubscribe', () => {

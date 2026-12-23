@@ -101,6 +101,8 @@ test('desktop chrome uses themed native window controls on each platform', () =>
   assert.equal(dark.titleBarStyle,'hidden');assert.equal(dark.titleBarOverlay.height,52,'window buttons are as tall as the top bar');
   assert.equal(dark.titleBarOverlay.color,'#00000000');
   assert.equal(light.titleBarOverlay.color,'#00000000');
+  assert.equal(dark.backgroundColor,'#000000','a window that is still loading is black, never white');
+  assert.equal(light.backgroundColor,'#f5eee5');
   assert.notEqual(dark.titleBarOverlay.symbolColor,light.titleBarOverlay.symbolColor);
  }
  assert.equal(windowChrome('darwin',true).titleBarStyle,'hiddenInset');

@@ -21,7 +21,7 @@ import { drafts } from '../ui/drafts';
 import { BrowserPane, desktopBrowser } from '../ui/BrowserPane';
 import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
 import { playOnThisComputer } from '../ui/spotify';
-import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
+import { syncNativeBars } from '../../lib/theme';
 import { usePluginThemeSync } from '../data/plugins';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { shouldCollapseSidebar, sidebarOpenFor } from '../ui/sidebar-resize';
@@ -30,7 +30,7 @@ import { shouldHoldNotFound, type InitialLaunch } from '../screens/new-chat-seed
 import { Chat } from '../screens/Chat';
 import { carrySwitchedChat } from '../screens/switchSession';
 import { Settings, type SettingsSection } from '../screens/Settings';
-import { desktopAccountState, onDesktopAccountChanged, shouldShowSignedOutBanner, type DesktopAccountSession, type DesktopAccountState } from '../ui/account-status';
+import { desktopAccountState, onDesktopAccountChanged, type DesktopAccountSession, type DesktopAccountState } from '../ui/account-status';
 import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Jake } from '../screens/Jake';
@@ -73,11 +73,17 @@ import { usePopoverFocus } from '../ui/popover-focus';
 function DesktopRemotePill({
   source,
   remoteToggle,
+  account,
+  onSignIn,
+  onRetryAccount,
   onUpdated,
   onOpenSettings,
 }: {
   source: Source;
   remoteToggle: RemoteToggleState;
+  account: DesktopAccountState;
+  onSignIn: () => void;
+  onRetryAccount: () => void;
   onUpdated: (next: RemoteToggleState) => void;
   onOpenSettings: () => void;
 }) {
@@ -119,7 +125,8 @@ function DesktopRemotePill({
     }
   };
 
-  const label = remoteToggle.effective_enabled
+  const signedOut = account.status === 'signed-out';
+  const label = signedOut ? 'Remote: Signed out' : remoteToggle.effective_enabled
     ? (remoteToggle.screen_locked && !remoteToggle.enabled ? 'Remote: Locked' : 'Remote: On')
     : 'Remote: Off';
 
@@ -131,17 +138,29 @@ function DesktopRemotePill({
         data-testid="desktop-remote-toggle"
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={remoteToggle.effective_enabled
+        title={signedOut ? `${label}. Phone access needs an account.` : remoteToggle.effective_enabled
           ? `${label}. Your phone can reach the chats you share with it.`
           : `${label}. No phone access and no push notifications.`}
         onClick={() => setOpen((v) => !v)}
       >
-        <Icon name={!remoteToggle.effective_enabled ? 'cloud-off' : remoteToggle.screen_locked && !remoteToggle.enabled ? 'lock' : 'cloud'} size={16} />
-        {remoteToggle.effective_enabled && <span className="host-dot online" aria-hidden="true" />}
+        <Icon name={signedOut || !remoteToggle.effective_enabled ? 'cloud-off' : remoteToggle.screen_locked && !remoteToggle.enabled ? 'lock' : 'cloud'} size={16} />
+        {!signedOut && remoteToggle.effective_enabled && <span className="host-dot online" aria-hidden="true" />}
         <span className="sr-only">{label}</span>
       </button>
       {open && (
         <div className="menu desktop-remote-popover" role="dialog" aria-label="Remote access">
+          {signedOut && (
+            <div className="desktop-remote-row">
+              <div className="grow"><strong>This desktop is signed out</strong><div className="set-desc">Phone access needs an account.</div></div>
+              <button type="button" className="btn primary" onClick={() => { setOpen(false); onSignIn(); }}>Sign in</button>
+            </div>
+          )}
+          {account.status === 'error' && (
+            <div className="desktop-remote-row">
+              <div className="grow"><strong>Could not read your account status</strong><div className="set-desc">{account.error} Phone access may be paused.</div></div>
+              <button type="button" className="btn outline" onClick={onRetryAccount}>Retry</button>
+            </div>
+          )}
           <div className="desktop-remote-row">
             <div className="grow">
               <strong>{REMOTE_SWITCH}</strong>
@@ -360,8 +379,6 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   const spotify = useSpotify(source, { enabled: source.kind === 'local' });
   const spotifyConnected = source.kind === 'local' && spotify.connected === true;
   useDismissMenus();
-  // Closing the signed-out banner is remembered on this device; Settings > Account still offers sign-in.
-  const [signedOutBannerClosed, setSignedOutBannerClosed] = useState(() => { try { return localStorage.getItem('noyce-signed-out-banner') === 'closed'; } catch { return false; } });
   useEffect(() => installLinkClicks(), []);
   const [link, setLink] = useState(source.connection?.state ?? 'ready');
   const [hostSnap, setHostSnap] = useState(() => ({
@@ -563,8 +580,6 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   // Activity's Open diff: which chat should open its diff, and a number that changes per request.
   const [diffRequest, setDiffRequest] = useState<{ chatId: string; seq: number } | null>(null);
   const workspaceBridgeRef = useRef<WorkspaceBridge | null>(null);
-  // A chosen accent is derived for the current light, dark or high-contrast theme.
-  useEffect(() => { applyAccent(readAccent()); }, []);
   usePluginThemeSync(source);
   // The phone's status and navigation bars take the colors at the top and bottom of what is on screen.
   useEffect(() => { syncNativeBars(); }, [route.view, route.chatId, settingsOpen, sidebarOpen, link]);
@@ -920,6 +935,9 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           <DesktopRemotePill
             source={source}
             remoteToggle={remoteToggle}
+            account={desktopAccount}
+            onSignIn={() => openSettings('Account')}
+            onRetryAccount={refreshDesktopAccount}
             onUpdated={setRemoteToggle}
             onOpenSettings={() => { setSettingsInitial('Devices and phone'); setSettingsOpen(true); }}
           />
@@ -1035,26 +1053,6 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         />
       )}
       {link === 'ready' && source.connection && <NotifyPrompt />}
-      {!signedOutBannerClosed && shouldShowSignedOutBanner(source.kind, desktopAccount) && (
-        <section className="notice account-banner" role="status" aria-label="Account status">
-          <div className="grow">
-            <b>This desktop is signed out</b>
-            <div className="set-desc">Phone Remote needs an account. Signing in turns nothing on by itself: choose what to share in Settings afterwards.</div>
-            <div className="set-desc-short">Phone Remote needs an account</div>
-          </div>
-          <button type="button" className="btn primary" onClick={() => openSettings('Account')}>Sign in</button>
-          <button type="button" className="icon-btn" aria-label="Close" title="Close. You can sign in later in Settings > Account." onClick={() => { try { localStorage.setItem('noyce-signed-out-banner', 'closed'); } catch { /* storage unavailable */ } setSignedOutBannerClosed(true); }}><Icon name="close" size={16} /></button>
-        </section>
-      )}
-      {source.kind === 'local' && desktopAccount.status === 'error' && (
-        <section className="notice account-banner" role="status" aria-label="Account status">
-          <div className="grow">
-            <b>Could not read your account status</b>
-            <div className="set-desc">{desktopAccount.error} Phone Remote may be paused. Retry, or check Settings, Diagnostics.</div>
-          </div>
-          <button type="button" className="btn primary" onClick={refreshDesktopAccount}>Retry</button>
-        </section>
-      )}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} his={jake.state?.chats} activeChat={route.view === 'jake' ? 'jake' : route.chatId} onOpen={(id) => (id === 'jake' ? go('jake') : go('chat', id))} />}
       {source.connection && <LinkPill id="link-pill" connection={source.connection} link={link} asOf={source.dataAsOf?.()} />}
       <div className="body" data-sidebar-open={sidebarOpen}>

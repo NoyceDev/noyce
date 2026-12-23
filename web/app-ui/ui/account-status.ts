@@ -25,14 +25,9 @@ export function desktopAccountState(
   return { status: 'signed-out', email: null, error: '' };
 }
 
-/** Whether the desktop console should show the signed-out status banner. */
-export function shouldShowSignedOutBanner(sourceKind: string, state: DesktopAccountState): boolean {
-  return sourceKind === 'local' && state.status === 'signed-out';
-}
-
 const listeners = new Set<() => void>();
 
-/** Subscribes to in-app desktop sign-in / sign-out changes so banners update without a restart. */
+/** Subscribes to in-app desktop sign-in / sign-out changes so the Remote button and Settings update without a restart. */
 export function onDesktopAccountChanged(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

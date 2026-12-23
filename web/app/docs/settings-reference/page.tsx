@@ -100,11 +100,11 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Appearance"}</h2>
-        <p>{"Mode: System, Light or Dark. The default look is Petrol & Copper: a green-black dark theme and a warm light theme, with copper accents. Badges show an icon, with the words in a tooltip when you point at it, and integrations show their own brand marks. High contrast. Accent color from a set or a custom color; Noyce adjusts it so text stays readable. Sidebar: Show scratch, temp and agent folders, and Show archived projects. Status bar: Show what is playing."}</p>
+        <p>{"Theme: System, Light or Dark. The app opens in Dark, a true black theme, until you choose; System follows your computer. Contrast: High uses pure black or white, stronger borders and brighter text. Font size: Small, Default, Large or Extra large. Light theme and Dark theme each have a preset (Noyce's own or one from a plugin), a background, a foreground and an accent, picked or typed as a hex value, with a code preview and a reset. Noyce adjusts the colors you pick so text stays readable. Badges show an icon, with the words in a tooltip when you point at it, and integrations show their own brand marks. Sidebar: Show scratch, temp and agent folders, and Show archived projects. Status bar: Show what is playing."}</p>
       </section>
       <section>
         <h2>{"Plugins"}</h2>
-        <p>{"Add a plugin takes a plugin from a folder, a zip file or a git address and shows what it adds and may access before you turn it on. Each installed plugin has an on switch, Update and Remove. Themes from plugins are picked in Appearance. See the plugins guide."}</p>
+        <p>{"Add a plugin takes a plugin from a folder, a zip file or a git address and shows what it adds and may access before you turn it on. Each installed plugin has an on switch, Update and Remove. Themes from plugins are presets in Appearance. See the plugins guide."}</p>
       </section>
       <section>
         <h2>{"Security"}</h2>
