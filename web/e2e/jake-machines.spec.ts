@@ -7,14 +7,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { binaryPath, type Daemon } from './daemon';
+import { type Daemon } from './daemon';
 import { expect, test } from './fixtures';
 import { type Away, startCloud, startComputer } from './machines';
 
 const DESK = 'd'.repeat(32);
 const SERVER = 'a'.repeat(32);
-// A release binary never talks to an account without HTTPS, so not to this one.
-test.skip(/release/.test(binaryPath()), 'needs a debug build');
 
 let cloud: Away;
 let desk: Daemon;

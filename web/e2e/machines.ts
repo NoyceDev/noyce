@@ -7,7 +7,8 @@ import path from 'node:path';
 // The WebSocket server Playwright brings along.
 // @ts-expect-error It comes without types.
 import { wsServer as WebSocketServer } from 'playwright-core/lib/utilsBundle';
-import { type Daemon, startDaemon } from './daemon';
+import { test } from '@playwright/test';
+import { binaryPath, type Daemon, startDaemon } from './daemon';
 
 const OWNER = '10000000-0000-0000-0000-000000000001';
 type Row = Record<string, unknown>;
@@ -21,8 +22,9 @@ const body = async (request: IncomingMessage) => {
 
 export interface Away { url: string; leases: Map<string, Row>; cut(on: boolean): void; stop(): void }
 
-/** The account's directory and the relay. `cut` takes the relay away. */
+/** The account's directory and the relay. `cut` takes the relay away. Plain http, which a release build refuses. */
 export async function startCloud(): Promise<Away> {
+  test.skip(/release/.test(binaryPath()), 'needs a debug build');
   const { applyLease } = await import('../../workers/remote-relay/fly/lease.mjs');
   const tables: Record<string, Row[]> = { spawnt_desktops: [], spawnt_device_requests: [] };
   const leases = new Map<string, Row>();

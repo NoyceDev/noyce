@@ -99,3 +99,16 @@ test('deleting a scheduled task removes it from the list at once', async ({ page
   await item.getByRole('button', { name: 'Delete' }).click();
   await expect(list.locator('li.auto-item').filter({ hasText: 'Dependency check' })).toHaveCount(0, { timeout: 3_000 });
 });
+
+test('Jake has a conversation to look at, and his draft can be sent', async ({ page }) => {
+  await openDemo(page);
+  await page.getByRole('button', { name: /^Jake/ }).first().click();
+  const thread = page.getByRole('log', { name: 'Messages' });
+  await expect(thread).toContainText('Flaky cart test is ready.');
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  await thread.getByRole('button', { name: 'Send it' }).click();
+  await expect(thread.getByRole('button', { name: 'Send it' })).toHaveCount(0);
+  await page.getByRole('textbox', { name: /Message/ }).fill('fix the login bug');
+  await page.keyboard.press('Enter');
+  await expect(thread).toContainText('this is a demo');
+});
