@@ -350,6 +350,9 @@ pub struct Wanted {
     /// What they said about it, in their words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    /// The steps they asked for, in order. Without any the template says what is done.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<super::WantedStep>,
 }
 
 /// Lets Jake use Claude Code for a template, or for one step of it.
