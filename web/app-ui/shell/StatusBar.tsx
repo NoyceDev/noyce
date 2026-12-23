@@ -162,7 +162,7 @@ export function StatusBar({ source, spotify, limits, origin, onOpenInsights, onR
         <div className="status-hosts" ref={box}>
           {onReport && (
             <span className="status-agent-wrap status-report">
-              <button type="button" className="status-icon-btn" aria-label="Report a problem" aria-describedby="status-report-tip" onClick={onReport}><Icon name="flag" size={15} /></button>
+              <button type="button" className="status-icon-btn" aria-label="Report a problem" aria-describedby="status-report-tip" onClick={onReport}><Icon name="bug" size={15} /></button>
               <span className="status-tip" role="tooltip" id="status-report-tip">Report a problem</span>
             </span>
           )}
