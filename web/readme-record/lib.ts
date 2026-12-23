@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { seedDemo } from '../e2e/demo-data';
 import { type Daemon, startDaemon } from '../e2e/daemon';
@@ -89,7 +90,7 @@ export const test = base.extend<{ shape: Shape }, { daemon: Daemon; fresh: Daemo
 });
 
 export async function openDemo(page: Page, hash = '') {
-  await page.goto(`${BASE}/demo?theme=dark${hash}`);
+  await page.goto(`${BASE}/demo?theme=black${hash}`);
   await page.getByText('What are we building today?').waitFor();
   await hold(page, 700);
 }
@@ -176,11 +177,11 @@ async function seedScratch(home: string) {
 /** Open the real app on the scratch daemon, with the same frozen clock and cursor as demo clips. */
 export async function openDaemon(page: Page, daemon: Daemon, hash = '') {
   // The scratch desktop has no account, so hide the sign-in banner that would sit over every screen.
-  await page.context().addInitScript(() => {
+  await page.context().addInitScript((black) => {
     const css = document.createElement('style');
-    css.textContent = '.account-banner{display:none!important}';
-    document.addEventListener('DOMContentLoaded', () => document.head.appendChild(css));
-  });
+    css.textContent = `.account-banner{display:none!important}${black}`;
+    document.addEventListener('DOMContentLoaded', () => { document.head.appendChild(css); document.documentElement.dataset.black = ''; });
+  }, readFileSync(path.join(__dirname, '../components/demo-black.css'), 'utf8'));
   // The status bar names this computer: show a made-up name, never the recording machine's own.
   await page.route('**/api/v1/host', (route) => route.fulfill({ json: { name: 'devbox' } }));
   await page.goto(`${daemon.consoleUrl}${hash}`);
