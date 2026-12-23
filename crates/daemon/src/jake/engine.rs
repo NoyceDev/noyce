@@ -150,6 +150,7 @@ impl Engine {
         Self {
             db,
             host: Host {
+                name: "this computer".into(),
                 look: Arc::clone(&look),
                 ready: Arc::new(ready),
             },
@@ -1531,7 +1532,12 @@ pub(super) async fn new_name(
     let root = worktrees::managed_root();
     let mut name = branch.to_owned();
     for next in 2..100 {
-        match worktrees::create_from(&root, repo, session, Some(&name), base).await {
+        let there = crate::ssh_host::scoped_add_worktree(repo, session, &name, base).await;
+        let made = match there {
+            Some(made) => made,
+            None => worktrees::create_from(&root, repo, session, Some(&name), base).await,
+        };
+        match made {
             Err(WorktreeError::BranchExists(_)) => name = format!("{branch}-{next}"),
             made => return made.map_err(|error| error.to_string()),
         }

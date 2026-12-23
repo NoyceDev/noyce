@@ -366,7 +366,8 @@ printf '\036NOYCE-LIST\036\n'
 tmux list-sessions -F '#{session_created} #{session_attached} #{session_name}' 2>/dev/null
 exit 0"#;
 
-/// `$1` folder, `$2` session id, `$3` branch. Same layout and branch as a local worktree:
+/// `$1` folder, `$2` session id, `$3` branch, `$4` the commit it starts from and `$5` that one's
+/// branch (empty: what is checked out). Same layout and branch as a local worktree:
 /// `~/.noyce/worktrees/checkouts/<session>/<repo>` on branch `noyce/<session>`.
 fn worktree_add_script() -> String {
     format!(
@@ -374,8 +375,9 @@ fn worktree_add_script() -> String {
 cd "$d" 2>/dev/null || exit 97
 top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 90
 rel=$(git rev-parse --show-prefix 2>/dev/null)
-base=$(git -C "$top" rev-parse --verify -q HEAD) || exit 91
-git -C "$top" symbolic-ref -q HEAD >/dev/null || exit 92
+base=$(git -C "$top" rev-parse --verify -q "${{4:-HEAD}}^{{commit}}") || exit 91
+b=${{5:-$(git -C "$top" symbolic-ref --short -q HEAD)}}
+[ -n "$b" ] || exit 92
 git -C "$top" show-ref --verify --quiet "refs/heads/$3" && exit 93
 wt="$HOME/.noyce/worktrees/checkouts/$2/$(basename "$top")"
 [ -e "$wt" ] && exit 96
@@ -383,7 +385,6 @@ mkdir -p "$(dirname "$wt")" || exit 94
 git -C "$top" worktree add -q -b "$3" "$wt" "$base" 1>&2 || exit 95
 cwd=$wt
 if [ -n "$rel" ] && [ -d "$wt/$rel" ]; then cwd=$wt/${{rel%/}}; fi
-b=$(git -C "$top" symbolic-ref --short -q HEAD)
 printf '\036NOYCE-WT\036\npath=%s\ncwd=%s\nbase=%s\nrepo=%s\nbranch=%s\n' "$wt" "$cwd" "$base" "$top" "$b""#
     )
 }
@@ -674,6 +675,24 @@ pub(crate) fn trust_words(agent: &str, workspace: &str, unattended: bool) -> Vec
     crate::project_trust::unattended_access(Path::new(workspace))
         .map(|access| noyce_pty::unattended_args(agent, access))
         .unwrap_or_default()
+}
+
+/// Whether an agent that nobody watches can start on a machine as it was just seen.
+pub(crate) fn agent_there(seen: &TargetCheck, cli: &str, host: &str) -> Result<(), String> {
+    if seen.agent_path(cli).is_none() {
+        return Err(install_hint(cli, host));
+    }
+    if crate::agent_ready::status_args(cli).is_some() && seen.signed_in(cli) == Some("no") {
+        let name = AGENTS
+            .iter()
+            .find(|it| it.cli == cli)
+            .map_or(cli, |it| it.name);
+        return Err(format!(
+            "{name} is not signed in on {host}. Run `{}` there, then press Test in Settings, Machines.",
+            agent_setup(cli).sign_in
+        ));
+    }
+    Ok(())
 }
 
 /// Parses `check_script` output. `None` when the marker is missing (the script did not run).
@@ -1716,7 +1735,7 @@ async fn target_from(db: &Db, request: &Value) -> Option<SshTarget> {
 }
 
 /// Connects and reports what the host has: agents, tmux, git and the project folder.
-async fn run_check(target: &SshTarget) -> TargetCheck {
+pub(crate) async fn run_check(target: &SshTarget) -> TargetCheck {
     let now = chrono::Utc::now().to_rfc3339();
     let failed = |code: &str, message: String| TargetCheck {
         reachable: false,
@@ -1925,6 +1944,30 @@ fn remember_clone(db: &Database, label: &str) {
 }
 
 pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
+    launch_in(db, request, None).await
+}
+
+/// A folder made for one step of Jake's, and what its agent may do there. Only Noyce itself says
+/// this, never a request.
+pub(crate) struct Given<'a> {
+    pub(crate) tree: &'a crate::worktree_session::WorktreeRecord,
+    /// See `noyce_pty::unattended_args`.
+    pub(crate) access: &'a str,
+    /// The agent goes on in the conversation it had in this folder, when it can.
+    pub(crate) again: bool,
+}
+
+impl Given<'_> {
+    /// What goes before the model and the first message.
+    pub(crate) fn words(&self, agent: &RemoteAgent) -> Vec<String> {
+        let again = agent.resume.iter().filter(|_| self.again);
+        let mut words: Vec<String> = again.map(|it| (*it).to_owned()).collect();
+        words.extend(noyce_pty::unattended_args(agent.id, self.access));
+        words
+    }
+}
+
+pub(crate) async fn launch_in(db: &Db, request: &Value, given: Option<Given<'_>>) -> Value {
     let Some(mut target) = target_from(db, request).await else {
         return no_target();
     };
@@ -1939,6 +1982,9 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
             return refuse("bad_folder", "That folder name is not valid.");
         }
         folder.clone_into(&mut target.cwd);
+    }
+    if let Some(given) = &given {
+        given.tree.cwd.clone_into(&mut target.cwd);
     }
     let host = label(&target);
     let wanted = request
@@ -2058,18 +2104,8 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         let Some(path) = check.agent_path(agent.cli).map(str::to_owned) else {
             return refuse("agent_missing", install_hint(agent.cli, &host));
         };
-        if unattended
-            && crate::agent_ready::status_args(agent.cli).is_some()
-            && check.signed_in(agent.cli) == Some("no")
-        {
-            return refuse(
-                "signed_out",
-                format!(
-                    "{} is not signed in on {host}. Run `{}` there, then press Test in Settings, Machines.",
-                    agent.name,
-                    agent_setup(agent.cli).sign_in
-                ),
-            );
+        if unattended && let Err(why) = agent_there(&check, agent.cli, &host) {
+            return refuse("signed_out", why);
         }
         path
     } else {
@@ -2112,7 +2148,10 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     let tmux_max = tmux_command_max(check.tmux_version.as_deref());
     let (line, typed) = if let Some(agent) = agent {
         // The project's trust (Project trust) goes first, before the first message.
-        let mut words = trust_words(agent.id, &workspace_label(&target, &folder), unattended);
+        let mut words = match &given {
+            Some(given) => given.words(agent),
+            None => trust_words(agent.id, &workspace_label(&target, &folder), unattended),
+        };
         words.extend(web_words(db, agent).await);
         if let Some(effort) = effort {
             match agent.id {
@@ -2170,7 +2209,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
         return refuse("start_too_long", START_TOO_LONG);
     }
     let worktree = if isolate {
-        match create_worktree(&target, &folder, &id).await {
+        match create_worktree(&target, &folder, &id, &format!("noyce/{id}"), None).await {
             Ok(tree) => Some(tree),
             Err(reply) => {
                 remove_attachments(&target, &id, &paths).await;
@@ -2183,7 +2222,19 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     let run_in = worktree
         .as_ref()
         .map_or_else(|| folder.clone(), |(_, cwd)| cwd.clone());
-    let worktree = worktree.map(|(tree, _)| tree);
+    let made = worktree.map(|(tree, _)| tree);
+    let worktree = made.clone().or_else(|| {
+        let tree = given.as_ref()?.tree;
+        Some(RemoteWorktree {
+            path: tree.path.clone(),
+            branch: tree.branch.clone(),
+            base_commit: tree.base_commit.clone(),
+            repo: tree.repo.clone(),
+            base_branch: tree.base_branch.clone(),
+        })
+    });
+    // The chat belongs to the project, not to the folder of one step.
+    let folder = given.as_ref().map_or(folder, |it| it.tree.repo.clone());
     let remote = remote_sh(
         &launch_script(),
         &[&run_in, tmux.as_deref().unwrap_or(""), &line],
@@ -2191,7 +2242,7 @@ pub(crate) async fn launch(db: &Db, request: &Value) -> Value {
     let workspace = workspace_label(&target, &run_in);
     // What this start made on the host, removed when the chat does not start or is not saved.
     let undo = async || {
-        if let Some(tree) = &worktree {
+        if let Some(tree) = &made {
             let _ = run(
                 &target,
                 &worktree_remove_script(),
@@ -2512,17 +2563,19 @@ fn save_chat_rows(
     Ok(())
 }
 
-async fn create_worktree(
+pub(crate) async fn create_worktree(
     target: &SshTarget,
     folder: &str,
     id: &str,
+    branch: &str,
+    base: Option<(&str, &str)>,
 ) -> Result<(RemoteWorktree, String), Value> {
-    let branch = format!("noyce/{id}");
+    let (commit, base_branch) = base.unwrap_or_default();
     let host = label(target);
     match run(
         target,
         &worktree_add_script(),
-        &[folder, id, &branch],
+        &[folder, id, branch, commit, base_branch],
         Duration::from_secs(120),
     )
     .await
@@ -2545,7 +2598,7 @@ async fn create_worktree(
             Ok((
                 RemoteWorktree {
                     path: path.to_owned(),
-                    branch,
+                    branch: branch.to_owned(),
                     base_commit: base.to_owned(),
                     repo: repo.to_owned(),
                     base_branch: field(&stdout, marker, "branch")
@@ -2578,13 +2631,18 @@ async fn create_worktree(
                     last_line(&stderr)
                 ),
             };
-            Err(refuse("worktree_failed", message))
+            let code = if code == 93 {
+                "branch_exists"
+            } else {
+                "worktree_failed"
+            };
+            Err(refuse(code, message))
         }
         Err(error) => Err(error.reply()),
     }
 }
 
-async fn reattach(db: &Db, id: &str) -> Value {
+pub(crate) async fn reattach(db: &Db, id: &str) -> Value {
     let Some((session, target)) = find_session(db, id).await else {
         return not_remote();
     };

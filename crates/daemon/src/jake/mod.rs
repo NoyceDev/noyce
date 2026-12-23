@@ -28,6 +28,7 @@ mod outbox;
 mod places;
 mod remind;
 mod review;
+mod shell;
 mod spot;
 mod steps;
 mod talks;
@@ -45,6 +46,8 @@ mod far_tests;
 mod guest_tests;
 #[cfg(test)]
 mod outbox_tests;
+#[cfg(all(test, unix))]
+mod shell_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -58,6 +61,7 @@ pub(crate) use hop::answer;
 pub(crate) use outbox::CARD;
 pub(crate) use places::{listens, receive};
 pub(crate) use review::{Review, worktree as review_worktree};
+pub(crate) use shell::last_answer;
 pub(crate) use tools::{call, definitions, needs, only_his};
 
 use noyce_store::Database;

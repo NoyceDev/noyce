@@ -65,6 +65,7 @@ pub(super) fn knows(repo: &Path) -> Db {
 /// One where only `agents` are installed and signed in.
 pub(super) fn host(agents: &'static [&'static str]) -> Host {
     Host {
+        name: "Mac mini".into(),
         look: Arc::new(|| Computer {
             load: LoadSnapshot::default(),
             agents: agents.to_vec(),
@@ -81,7 +82,7 @@ pub(super) fn sent(ask: &Ask) -> Value {
     json!({"op": "step", "version": env!("CARGO_PKG_VERSION"), "step": ask})
 }
 
-fn order(id: &str) -> Order {
+pub(super) fn order(id: &str) -> Order {
     Order {
         id: id.into(),
         task: format!("task-{id}"),
@@ -122,7 +123,7 @@ pub(super) fn folder(run: &AutomationRun) -> PathBuf {
     PathBuf::from(tree.path)
 }
 
-fn name(what: &str) -> String {
+pub(super) fn name(what: &str) -> String {
     format!("{what}-{}", std::process::id())
 }
 

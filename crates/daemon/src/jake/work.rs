@@ -2,6 +2,7 @@
 //! yet, in one Git bundle. It is never pushed anywhere.
 
 use super::engine::{new_name, worktree};
+use crate::ssh_host::{HostRunner, in_scope, scoped_script};
 use crate::worktree_session::{self as worktrees, WorktreeRecord};
 use noyce_core::file_preview::encode_base64;
 use noyce_store::{JakeStepRow, JakeTask};
@@ -134,6 +135,8 @@ struct Scratch {
     /// As Git calls it.
     name: String,
     file: PathBuf,
+    /// The SSH machine it is on.
+    there: Option<HostRunner>,
 }
 
 impl Scratch {
@@ -141,14 +144,56 @@ impl Scratch {
         let place = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
         let place = git(dir, &place).await?;
         let name = format!("{place}/noyce-{}", super::accounts::new_id());
+        let there = crate::ssh_host::scoped();
         let file = noyce_platform::executables::path_in_workspace(dir, &name);
-        Ok(Self { name, file })
+        Ok(Self { name, file, there })
+    }
+
+    /// Fills it with a file that Git named.
+    async fn copy_of(&self, dir: &Path, real: &str) -> Result<(), String> {
+        let copy = scoped_script(r#"cp -- "$1" "$2""#, &[real, &self.name], None).await;
+        if let Some(copied) = copy {
+            return copied.map(|_| ());
+        }
+        let real = noyce_platform::executables::path_in_workspace(dir, real);
+        let copied = std::fs::copy(real, &self.file);
+        copied.map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    async fn write(&self, bytes: Vec<u8>) -> Result<(), String> {
+        let written = scoped_script(r#"cat > "$1""#, &[&self.name], Some(bytes.clone())).await;
+        if let Some(written) = written {
+            return written.map(|_| ());
+        }
+        std::fs::write(&self.file, bytes).map_err(|error| error.to_string())
+    }
+
+    /// What is in it, unless that is more than can be moved.
+    async fn read(&self) -> Result<Vec<u8>, String> {
+        const LARGE: &str = "The work of a task is too large to move: it is over 15 MB.";
+        let most = MOST.to_string();
+        let read = r#"[ "$(wc -c < "$1")" -le "$2" ] || { echo large >&2; exit 1; }; cat -- "$1""#;
+        if let Some(read) = scoped_script(read, &[&self.name, &most], None).await {
+            return read.map_err(|why| if why == "large" { LARGE.into() } else { why });
+        }
+        let size = std::fs::metadata(&self.file).map_or(u64::MAX, |it| it.len());
+        if size > MOST {
+            return Err(LARGE.to_owned());
+        }
+        std::fs::read(&self.file).map_err(|error| error.to_string())
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.file);
+        let Some(there) = self.there.take() else {
+            let _ = std::fs::remove_file(&self.file);
+            return;
+        };
+        let name = std::mem::take(&mut self.name);
+        tokio::spawn(in_scope(there, async move {
+            scoped_script(r#"rm -f -- "$1""#, &[&name], None).await
+        }));
     }
 }
 
@@ -159,8 +204,7 @@ async fn save(tree: &Path, name: &str) -> Result<(String, String), String> {
     let index = Scratch::new(tree).await?;
     let real = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
     let real = git(tree, &real).await?;
-    let real = noyce_platform::executables::path_in_workspace(tree, &real);
-    std::fs::copy(real, &index.file).map_err(|error| error.to_string())?;
+    index.copy_of(tree, &real).await?;
     let own = [("GIT_INDEX_FILE", index.name.as_str())];
     git_with(tree, &["add", "-A"], &own).await?;
     let files = git_with(tree, &["write-tree"], &own).await?;
@@ -239,11 +283,7 @@ pub(super) async fn pack_tree(
         ],
     )
     .await?;
-    let size = std::fs::metadata(&file.file).map_or(u64::MAX, |it| it.len());
-    if size > MOST {
-        return Err("The work of a task is too large to move: it is over 15 MB.".to_owned());
-    }
-    pack.bundle = encode_base64(&std::fs::read(&file.file).map_err(|error| error.to_string())?);
+    pack.bundle = encode_base64(&file.read().await?);
     Ok(Some(pack))
 }
 
@@ -264,8 +304,8 @@ pub(super) async fn unpack(
     }
     let name = slug(&pack.task);
     let file = Scratch::new(repo).await?;
-    let bytes = crate::attachments::decode(&pack.bundle)?;
-    std::fs::write(&file.file, bytes).map_err(|error| error.to_string())?;
+    file.write(crate::attachments::decode(&pack.bundle)?)
+        .await?;
     // Offline, the clone may have what it needs all the same.
     let _ = git(repo, &["fetch", "--quiet", "--all"]).await;
     let reference = format!("refs/noyce/jake/{name}");

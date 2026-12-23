@@ -99,6 +99,24 @@ pub(super) async fn at(
     .map_err(|_| "Noyce could not look for that folder.")?
 }
 
+/// The folder of a project on an SSH machine.
+pub(super) async fn folder_on(
+    db: &Arc<Mutex<Database>>,
+    project: &str,
+    target: &SshTarget,
+) -> Result<String, String> {
+    let all = super::tools::projects(&*db.lock().await).map_err(|error| error.to_string())?;
+    let project = all.into_iter().find(|it| it.id == project);
+    let project = project.ok_or("The project of this task is no longer in Noyce.")?;
+    let name = crate::ssh::machine_name(target);
+    match at(db, project, &name).await? {
+        Spot::Machine { id, folder, .. } if id == target.id => Ok(folder),
+        _ => Err(format!(
+            "More than one computer is called {name}. Rename one."
+        )),
+    }
+}
+
 fn choose(
     project: &Project,
     place: &str,

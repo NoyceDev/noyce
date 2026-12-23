@@ -1073,6 +1073,19 @@ pub(super) fn reach(db: &Arc<Mutex<Database>>) -> super::far::Reach {
     Arc::new(move |machine, ask| {
         let db = Arc::clone(&db);
         Box::pin(async move {
+            if let Some(target) = super::shell::target(&db, &machine.id).await {
+                return super::shell::answer(&db, &target, ask).await;
+            }
+            let settings = db.lock().await.jake_settings();
+            let settings = settings.map_err(|error| error.to_string())?;
+            if !settings.machines.iter().any(|it| it.id == machine.id) {
+                // Taken off the list, or an SSH machine that only his last computer knows.
+                let why = format!(
+                    "{} is not on a list of this computer. Add it in Settings, or name another computer.",
+                    machine.name
+                );
+                return Ok(Said::No { why });
+            }
             let request = json!({
                 "type": "jake_peer", "op": "step", "version": env!("CARGO_PKG_VERSION"),
                 "step": ask,

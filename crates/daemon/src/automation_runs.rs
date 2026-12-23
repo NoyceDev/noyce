@@ -47,6 +47,9 @@ pub(crate) struct RunRequest {
     /// The earlier run whose worktree this one works in, with an agent of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_of: Option<String>,
+    /// The folder of a step on an SSH machine, made before its agent starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_tree: Option<crate::worktree_session::WorktreeRecord>,
     /// The pull request Jake reads in this run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<crate::jake::Review>,
@@ -503,7 +506,14 @@ async fn launch_on_machine(
     run: &mut AutomationRun,
     machine: &str,
 ) -> Result<(), String> {
-    let reply = crate::ssh_remote::launch(
+    let tree = run.request.machine_tree.as_ref();
+    let given = tree.map(|tree| crate::ssh_remote::Given {
+        tree,
+        access: run.request.access.as_deref().unwrap_or("read"),
+        again: run.request.continues.is_some(),
+    });
+    let isolate = given.is_none();
+    let reply = crate::ssh_remote::launch_in(
         db,
         &json!({
             "type": "ssh_launch",
@@ -511,11 +521,13 @@ async fn launch_on_machine(
             "folder": run.request.repo,
             "agent": run.request.agent,
             "model": run.request.model,
-            "worktree": true,
+            "effort": run.request.effort,
+            "worktree": isolate,
             "persistent": true,
             "unattended": true,
             "prompt": run.request.agent.starts_with("cli:").then_some(&run.request.prompt),
         }),
+        given,
     )
     .await;
     let Some(id) = reply["session_id"].as_str() else {
@@ -937,7 +949,9 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                     continue;
                 }
             }
-            RunStatus::Queued if run.request.continues.is_some() => {
+            RunStatus::Queued
+                if run.request.continues.is_some() && run.request.machine_id.is_none() =>
+            {
                 run.status = RunStatus::Launching;
                 save_one(&*db.lock().await, &run)?;
                 match continue_chat(db, &mut run).await {
@@ -1177,6 +1191,9 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                                 // round; the summary is what Runs shows for a machine run.
                                 if run.request.machine_id.is_some() && run.output.is_none() {
                                     run.output = machine_output(db, &run.session_id).await;
+                                    if run.output.is_none() && run.request.jakes() {
+                                        run.output = machine_answer(db, &run).await;
+                                    }
                                 }
                                 if let Some(limit) = held {
                                     run.status = RunStatus::Stopped;
@@ -1466,6 +1483,12 @@ async fn machine_report(
         .await
         .ok()?;
     report_text(&bytes)
+}
+
+/// What the agent of a machine run said last, for one that may not write a report.
+async fn machine_answer(db: &Arc<Mutex<Database>>, run: &AutomationRun) -> Option<String> {
+    let (session, target) = crate::ssh_remote::find_session(db, &run.session_id).await?;
+    crate::jake::last_answer(&target?, &run.request.agent, &session.folder).await
 }
 
 /// The report of a machine run's agent, read when its screen shows it finished.

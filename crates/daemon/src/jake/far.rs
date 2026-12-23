@@ -13,10 +13,11 @@ use futures_util::future::BoxFuture;
 use noyce_core::jake::{
     BriefKind, BudgetVerdict, JakeMachine, JakeSettings, StepState, TaskStatus,
 };
-use noyce_store::{JakeStepRow, JakeTask};
+use noyce_store::{Database, JakeStepRow, JakeTask};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
+use tokio::sync::Mutex;
 
 /// How long a computer may be away before the person hears of it.
 const AWAY: chrono::Duration = chrono::Duration::minutes(10);
@@ -84,12 +85,17 @@ impl Far {
 }
 
 /// The computer with this id, by the name the person knows.
-fn machine(id: &str, settings: &JakeSettings) -> JakeMachine {
-    let known = settings.machines.iter().find(|it| it.id == id);
-    known.cloned().unwrap_or_else(|| JakeMachine {
+async fn machine(db: &Arc<Mutex<Database>>, id: &str, settings: &JakeSettings) -> JakeMachine {
+    if let Some(known) = settings.machines.iter().find(|it| it.id == id) {
+        return known.clone();
+    }
+    let target = super::shell::target(db, id).await;
+    JakeMachine {
         id: id.to_owned(),
-        name: "That computer".to_owned(),
-    })
+        name: target.map_or("That computer".to_owned(), |it| {
+            crate::ssh::machine_name(&it)
+        }),
+    }
 }
 
 impl Engine {
@@ -125,7 +131,7 @@ impl Engine {
         settings: &JakeSettings,
     ) -> Result<(), String> {
         let id = step.machine_id.clone().unwrap_or_default();
-        let machine = machine(&id, settings);
+        let machine = machine(&self.db, &id, settings).await;
         let look = Ask::Look {
             id: step.id.clone(),
         };
