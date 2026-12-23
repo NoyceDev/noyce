@@ -1294,7 +1294,11 @@ pub(super) async fn carry(
 
 /// Whether a folder belongs to the project at `repo`.
 fn same(tree: &WorktreeRecord, repo: &Path) -> bool {
-    let of = |it: &Path| noyce_pty::mcp_servers::main_checkout(it).unwrap_or_else(|| it.into());
+    // One folder can be written in more ways: short names and upper case on Windows, links.
+    let of = |it: &Path| {
+        let main = noyce_pty::mcp_servers::main_checkout(it).unwrap_or_else(|| it.into());
+        std::fs::canonicalize(&main).unwrap_or(main)
+    };
     of(Path::new(&tree.repo)) == of(repo)
 }
 

@@ -306,4 +306,12 @@ async fn work_moves_between_two_folders_on_one_computer() {
     let back = carry(pack(&second).await, &steps, &one).await.unwrap();
     assert_eq!(back.path, first.path);
     assert!(Path::new(&back.path).join("b").is_file());
+    // Also when its path is written in another way, as Windows does with short names.
+    #[cfg(unix)]
+    {
+        let link = home.path().join("link");
+        std::os::unix::fs::symlink(&one, &link).unwrap();
+        let back = carry(pack(&second).await, &steps, &link).await.unwrap();
+        assert_eq!(back.path, first.path);
+    }
 }
