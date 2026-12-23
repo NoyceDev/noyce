@@ -121,6 +121,25 @@ impl Database {
         rows.collect::<Result<_, _>>().map_err(Error::from)
     }
 
+    /// Lists a project before a chat ran in it. One that is known already stays as it is.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the write fails.
+    pub fn remember_project(&self, project: &noyce_core::Project) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO project(id, canonical_key, repo_root, name, git_branch)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                project.id,
+                project.canonical_key,
+                project.repo_root,
+                project.name,
+                project.git_branch
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Every stored project, so derived identity can be recomputed.
     ///
     /// # Errors

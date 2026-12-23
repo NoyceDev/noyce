@@ -309,7 +309,7 @@ pub(crate) const UNKNOWN_FOLDER: &str = "That folder is not one of your projects
 /// checked there, or is chosen by Noyce itself.
 fn folder_fields(kind: &str) -> &'static [&'static str] {
     match kind {
-        "workspaces" => &["path"],
+        "workspaces" | "folder_create" => &["path"],
         "launch"
         | "tasks"
         | "task_start_worktree"

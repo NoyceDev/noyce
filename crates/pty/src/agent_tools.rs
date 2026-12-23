@@ -83,6 +83,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_memory",
     "noyce_jake",
     "noyce_chat",
+    "noyce_app",
     "noyce_calendar",
     "noyce_mail",
     "noyce_browser",

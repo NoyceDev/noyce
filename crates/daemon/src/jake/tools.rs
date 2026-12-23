@@ -16,6 +16,7 @@ use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, JakeTask, ListItem};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -80,6 +81,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         }),
     ];
     all.push(super::chats::definition());
+    all.push(super::app::definition());
     all.extend(super::desk::definitions());
     all
 }
@@ -88,7 +90,7 @@ pub(crate) fn definitions() -> Vec<Value> {
 pub(crate) fn only_his(tool: &str) -> bool {
     matches!(
         tool,
-        "noyce_jake" | "noyce_chat" | "noyce_calendar" | "noyce_mail"
+        "noyce_jake" | "noyce_chat" | "noyce_app" | "noyce_calendar" | "noyce_mail"
     )
 }
 
@@ -142,6 +144,8 @@ pub(super) async fn run(
         remembering(db, args, his, folder, agent).await?
     } else if his && tool == "noyce_chat" {
         super::chats::work(db, args).await?
+    } else if his && tool == "noyce_app" {
+        super::app::work(db, host, args).await?
     } else if his && tool != "noyce_jake" {
         super::desk::work(db, tool, args).await?
     } else if his {
@@ -441,6 +445,12 @@ pub(super) fn project(db: &Database, name: Option<&str>) -> Result<noyce_core::P
     };
     if let Some(at) = all.iter().position(|it| it.repo_root == name) {
         return Ok(all.swap_remove(at));
+    }
+    if Path::new(name).is_absolute() && Path::new(name).is_dir() {
+        let mut project = crate::folders::project_at(name);
+        crate::folders::add(db, &project, name).map_err(text)?;
+        name.clone_into(&mut project.repo_root);
+        return Ok(project);
     }
     let same = all.iter().filter(|it| it.name.eq_ignore_ascii_case(name));
     let folders: Vec<&str> = same.map(|it| it.repo_root.as_str()).collect();

@@ -1772,6 +1772,7 @@ async fn dispatch_request(
         }
         // Where a folder picked by browsing, typed, or named by an old link lives, so the new
         // chat's place follows it. Reads only the text, never the disk.
+        Some("folder_create") => crate::folders::create(db, &request).await,
         Some("folder_place") => {
             let folder = request
                 .get("folder")

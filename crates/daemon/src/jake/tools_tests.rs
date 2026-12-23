@@ -10,6 +10,7 @@ use noyce_core::jake::{OutboxState, TaskStatus, TrustedAction};
 use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::{Database, OutboxRow};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -140,6 +141,82 @@ async fn he_uses_the_chats_of_the_person_and_tells_what_came_back() {
     let done = [on_it, "Done: Empty carts.\n\nFixed."];
     assert_eq!(news().await, done);
     assert_eq!(news().await, done, "told once");
+}
+
+#[tokio::test]
+async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
+    use crate::approvals::global;
+    use noyce_core::approval::{Decider, Decision};
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    {
+        // The card says whose chat asks.
+        let db = db.lock().await;
+        db.jake_add_session("his-app", None, "chat", "codex")
+            .unwrap();
+    }
+    let app = async |args: Value| ask(&db, "his-app", "noyce_app", args).await;
+    let new = dir.path().join("new shop");
+    let make = json!({"command":"folder_create","with":{"path":new,"git":true}});
+    ask(&db, "other", "noyce_app", make.clone())
+        .await
+        .unwrap_err();
+    app(make).await.unwrap();
+    assert!(new.join(".git").exists());
+    let seen = app(json!({"command":"projects"})).await.unwrap();
+    assert!(seen.contains("new shop"), "{seen}");
+    // Work can go there by its folder, also one Noyce has not seen.
+    let found = super::tools::project(&*db.lock().await, dir.path().to_str()).unwrap();
+    assert_eq!(Path::new(&found.repo_root), dir.path());
+
+    // What only the person decides is not there, nor is a field he was not given.
+    for command in [
+        "set_project_trust",
+        "agent_tool_policy_set",
+        "approval",
+        "jake",
+        "workspace_terminal",
+        "terminal_input",
+        "save_profile",
+        "ssh_target_save",
+        "remote_toggle_set",
+    ] {
+        let why = app(json!({"command":command})).await.unwrap_err();
+        assert!(why.contains("the person does that"), "{command}: {why}");
+    }
+    let push = json!({"session_id":"other","message":"x","push":true});
+    let why = app(json!({"command":"git_commit","with":push}))
+        .await
+        .unwrap_err();
+    assert!(why.contains("session_id! message! staged_only"), "{why}");
+
+    db.lock().await.rename_chat("other", "Carts").unwrap();
+    let answer = async |decision| {
+        for _ in 0..200 {
+            let mut pending = global().pending();
+            pending.retain(|it| it.session_id == "his-app");
+            if let Some(card) = pending.pop() {
+                global()
+                    .decide(&card.id, decision, Decider::Console)
+                    .unwrap();
+                return card.summary;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("nobody was asked");
+    };
+    let delete =
+        json!({"command":"chat_presentation","with":{"session_id":"other","action":"delete"}});
+    let (said, card) = tokio::join!(app(delete.clone()), answer(Decision::Deny));
+    assert!(card.starts_with("Delete the chat"), "{card}");
+    assert!(said.unwrap_err().contains("said no"));
+    assert!(
+        db.lock()
+            .await
+            .conversation_launch("other")
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]

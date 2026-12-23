@@ -83,6 +83,11 @@ The server exposes eleven Noyce tools, plus one typed tool for each connected se
   `switch` for the user's chats, with every agent. `open` takes the project, the agent and, when the
   user names one, the computer or WSL (`on`). An agent it starts or wakes never gets Skip all
   permissions, and it does not write to a chat that has them.
+- `noyce_app`: Only in the chat that speaks as Jake: runs a command of the app (`command`, and its
+  fields in `with`; `help` lists them), such as making a folder, cloning a repository, git and
+  worktree actions, and renaming or archiving a chat. Pushing, opening, readying or merging a pull
+  request, throwing changes away and deleting a chat ask the user first, every time. Permissions,
+  sign-ins and terminals are not among them.
 - `noyce_calendar`, `noyce_mail`: Only in the chat that speaks as Jake: the calendars and mailboxes the
   user connected in Settings > Jake. Reading leaves no trace. An event or a mail is written down
   and waits for the user's yes; a mail always does.

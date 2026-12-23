@@ -18,6 +18,7 @@
 - Jake says who is on it when work starts, and a tap opens that chat, on your phone too: every work chat he starts can be opened there.
 - Name who does it and where: "do SHOP-42 with Claude Opus on high, in WSL". Without a name he takes an agent that has room.
 - Jake can use your chats as you do: find, read, open, write in, stop or switch them, with any agent, and he tells you the answer when it is there. He never writes to an agent that skips all permissions.
+- Ask Jake for what you would click in Noyce: make a folder, clone a repository by its address or by its name in your account, look at changes, commit, push, open or merge a pull request, tidy up chats. Pushing, merging and deleting always ask you first.
 - Jake introduces himself. Drag through an example night and see it follow what you choose: what he watches, which agents do the work and what he may do without asking. Nothing is watched or started before you turn him on. Noyce's own setup has the same look and ends with him.
 - The chats Jake starts are in the list like any other, with his icon, and what he asked the agent is marked as his.
 - Settings > Jake: what he watches, which tickets go to which project, what he starts or sends without asking, and how much he may use.

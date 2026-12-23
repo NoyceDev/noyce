@@ -85,7 +85,7 @@ pub(super) async fn work(db: &Arc<Mutex<Database>>, args: &Value) -> Result<Stri
 }
 
 /// What a command answered, or why it did not work.
-fn said(reply: Value) -> Result<Value, String> {
+pub(super) fn said(reply: Value) -> Result<Value, String> {
     if reply["type"] == "error" {
         let why = reply["message"].as_str();
         return Err(why.unwrap_or("Noyce could not do that.").to_owned());
@@ -93,7 +93,7 @@ fn said(reply: Value) -> Result<Value, String> {
     Ok(reply)
 }
 
-fn name(chat: &Value) -> &str {
+pub(super) fn name(chat: &Value) -> &str {
     let title = chat["title"].as_str().filter(|it| !it.is_empty());
     title.unwrap_or("a chat without a title")
 }
@@ -112,7 +112,7 @@ async fn all(db: &Arc<Mutex<Database>>) -> Result<Vec<Value>, String> {
     Ok(chats)
 }
 
-async fn find(db: &Arc<Mutex<Database>>, args: &Value) -> Result<Value, String> {
+pub(super) async fn find(db: &Arc<Mutex<Database>>, args: &Value) -> Result<Value, String> {
     let named = word(args, "chat").ok_or("Pass chat: which one. list shows them.")?;
     let mut chats = all(db).await?;
     let is = |it: &Value| {
@@ -271,7 +271,11 @@ async fn write(db: &Arc<Mutex<Database>>, chat: &Value, text: &str) -> Result<St
 
 /// Runs a command that may start or wake the agent of a chat: never with more than the project
 /// allows with nobody watching.
-async fn act(db: &Arc<Mutex<Database>>, id: &str, request: Value) -> Result<Value, String> {
+pub(super) async fn act(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    request: Value,
+) -> Result<Value, String> {
     said(crate::project_trust::unwatched_chat(db, id, dispatch(db, request)).await)
 }
 

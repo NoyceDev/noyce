@@ -566,7 +566,8 @@ async fn call_tool(
                 Err("Noyce could not read this chat's record. Try again.".into())
             }))
         }
-        "noyce_memory" | "noyce_jake" | "noyce_chat" | "noyce_calendar" | "noyce_mail" => {
+        "noyce_memory" | "noyce_jake" | "noyce_chat" | "noyce_app" | "noyce_calendar"
+        | "noyce_mail" => {
             let payload = json!({
                 "type": "jake_agent",
                 "session_id": host.unwrap_or_default(),

@@ -2,6 +2,7 @@
 //! person's own agents. The rules are in `noyce_core::jake`; this is what touches the outside.
 
 mod accounts;
+mod app;
 mod bitbucket;
 mod calendar;
 mod chat;

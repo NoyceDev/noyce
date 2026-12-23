@@ -2411,7 +2411,8 @@ pub(crate) fn projects_with_machines(
     ))
 }
 
-/// Adds the SSH machine projects, and the machine of each SSH project, to `rows`.
+/// Adds the SSH machine projects, the machine of each SSH project and the folders made or cloned
+/// for a project that had no chat yet to `rows`.
 pub(crate) fn with_machines(
     db: &Database,
     mut rows: Vec<noyce_store::ProjectUsage>,
@@ -2425,6 +2426,12 @@ pub(crate) fn with_machines(
                 }
             }
             None => rows.push(ssh),
+        }
+    }
+    for new in crate::folders::rows(db) {
+        let known = |row: &noyce_store::ProjectUsage| row.id == new.id && !row.repo_root.is_empty();
+        if !rows.iter().any(known) {
+            rows.push(new);
         }
     }
     rows
