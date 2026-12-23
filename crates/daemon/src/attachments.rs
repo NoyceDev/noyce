@@ -91,6 +91,11 @@ pub(crate) fn decode_named(filename: &str, data_base64: &str) -> Result<(String,
     Ok((name, bytes))
 }
 
+/// The bytes of something sent as base64, up to the size of one attachment.
+pub(crate) fn decode(data: &str) -> Result<Vec<u8>, String> {
+    decode_base64(data).map_err(|error| error.message().to_owned())
+}
+
 fn sanitize_filename(raw: &str) -> Result<String, UploadError> {
     let base = raw
         .replace('\\', "/")

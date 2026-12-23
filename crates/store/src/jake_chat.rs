@@ -384,6 +384,18 @@ impl Database {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// What he said on another machine, as it was sent here.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_said_elsewhere(&self) -> Result<Vec<ThreadMessage>, Error> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT id, text, created_at, error, about FROM jake_message WHERE about = ?1",
+        )?;
+        let rows = query.query_map([noyce_core::jake::SAID], mine)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Whether a message with this id is there.
     ///
     /// # Errors

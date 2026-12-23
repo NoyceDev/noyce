@@ -612,10 +612,12 @@ async fn run_connection(
     ));
     let controller = room.controller.clone();
     let handler_db = Arc::clone(db);
+    let own_key = Arc::new(room.keys.public_key_hex());
     let handler: crate::remote_lane::Handler = Arc::new(move |value: Value| {
         let db = Arc::clone(&handler_db);
         let router = Arc::clone(&terminal_input);
         let controller = controller.clone();
+        let own_key = Arc::clone(&own_key);
         Box::pin(async move {
             let kind = value
                 .get("type")
@@ -652,6 +654,9 @@ async fn run_connection(
                         json!({"type":"error","message":"Update your desktop to manage devices."})
                     }
                 };
+            }
+            if kind == "jake_peer" {
+                return crate::jake::answer(&db, &value, &own_key).await;
             }
             if let Some(refusal) = remote_device_refusal(&value) {
                 return refusal;
@@ -896,7 +901,8 @@ fn assemble_upload_chunk(buffer: &mut String, part: &Value) -> Result<Option<Val
         return Ok(None);
     }
     let value: Value = serde_json::from_str(&std::mem::take(buffer)).map_err(|_| ())?;
-    if value.get("type").and_then(Value::as_str) != Some("upload_attachment") {
+    let kind = value.get("type").and_then(Value::as_str);
+    if !matches!(kind, Some("upload_attachment" | "jake_peer")) {
         return Err(());
     }
     Ok(Some(value))

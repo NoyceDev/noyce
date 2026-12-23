@@ -33,6 +33,7 @@ mod idle_cost_tests;
 mod ingest;
 mod jake;
 mod jake_chat;
+mod jake_move;
 mod ledger;
 mod pricing;
 mod profiles;

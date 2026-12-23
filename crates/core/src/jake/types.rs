@@ -341,6 +341,10 @@ pub struct JakeSettings {
     pub on_phone: bool,
     /// Where else he is reached. Linked with a code from the computer.
     pub talks_in: Vec<TalkPlace>,
+    /// The machines he may run on, best first. Empty when it is only this one.
+    pub machines: Vec<super::JakeMachine>,
+    /// He runs on the first machine or not at all.
+    pub stay: bool,
     /// Brings up reviews and questions that wait for the person, and what they said they would do.
     pub nudges: bool,
     /// When he says good morning, in the person's own time. Without one he does not.
@@ -412,6 +416,8 @@ impl Default for JakeSettings {
             paused: false,
             on_phone: false,
             talks_in: Vec::new(),
+            machines: Vec::new(),
+            stay: false,
             nudges: true,
             morning_at: None,
             sources: vec![EventSource::Quota, EventSource::Local],

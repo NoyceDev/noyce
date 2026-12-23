@@ -1,6 +1,6 @@
 // Settings > Jake: what he watches, what goes to which project, and what he may do without asking.
 import { useCallback, useEffect, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
-import { askJake, type JakeAccount, type JakeState } from '../data/jake';
+import { askJake, type JakeAccount, type JakeMachines, type JakeState } from '../data/jake';
 import { useDataChanged } from '../data/changes';
 import type { Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
@@ -9,6 +9,7 @@ import { Icon } from '../ui/Icon';
 import { LoadingState } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
 import { SkSettings } from '../ui/Skeleton';
+import { JakeComputers } from './JakeComputers';
 import { AdvancedArea, Group, Row, Switch } from './Settings';
 
 type Mapping = { source: string; key: string; project_id: string };
@@ -18,7 +19,7 @@ export type JakeSettings = {
   enabled: boolean; on_phone: boolean; sources: string[]; mappings: Mapping[]; auto_start: Rule[]; templates: Record<string, string>;
   chat_agent: string | null; agent_order: string[]; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
   task_cap_input_tokens: number | null; day_cap_input_tokens: number | null; alerts: { scope: string; input_tokens: number | null; cost_usd: number | null }[];
-  trusted: Record<string, string>; nudges: boolean; /** HH:MM:SS. */ morning_at: string | null; talks_in: { place: string }[];
+  trusted: Record<string, string>; nudges: boolean; /** HH:MM:SS. */ morning_at: string | null; talks_in: { place: string }[]; stay: boolean;
 };
 type Place = { id: string; name: string };
 
@@ -37,9 +38,11 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   const [value, setValue] = useState<JakeSettings | null>(null);
   const [places, setPlaces] = useState<Place[]>([]);
   const [accounts, setAccounts] = useState<JakeAccount[]>([]);
+  const [machines, setMachines] = useState<JakeMachines>({});
+  const [away, setAway] = useState('');
   const [error, setError] = useState('');
   const [asking, setAsking] = useState<{ action: string; name: string; warning?: string } | null>(null);
-  const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); };
+  const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); setMachines(state.machines ?? {}); setAway(state.away ?? ''); };
   const load = useCallback(() => {
     setError('');
     askJake(source, 'state').then(take, (e: Error) => setError(e.message));
@@ -59,7 +62,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   const daily = value.alerts.find((it) => it.scope === 'day')?.input_tokens ?? null;
   return (
     <>
-      {error && <p className="error" role="alert">{error}</p>}
+      {(error || away) && <p className="error" role="alert">{error || away}</p>}
       <Group>
         <Row title="Take on tickets" desc="Off, he still answers and reminds you."><Switch label="Take on tickets" on={value.enabled} onChange={(enabled) => void set({ enabled })} /></Row>
         <Row title="On my phone" desc={phone ? 'Changed at your computer.' : 'Text him from paired phones.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
@@ -84,6 +87,8 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       </Group>
 
       <Desk source={source} phone={phone} accounts={accounts} onState={take} onRemove={(id) => void ask('disconnect', { id })} />
+
+      <JakeComputers source={source} phone={phone} machines={machines} stay={value.stay} onState={take} />
 
       <Group title="Watches">
         {SOURCES.map(([id, name, desc]) => {

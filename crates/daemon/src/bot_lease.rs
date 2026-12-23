@@ -311,12 +311,12 @@ pub(crate) fn profile_snapshot(db: &Database, home: &std::path::Path, profile_id
     })
 }
 
-enum Answer {
+pub(crate) enum Answer {
     Lease(Value, bool),
     Unreachable(String),
 }
 
-async fn ask(
+pub(crate) async fn ask(
     client: &reqwest::Client,
     api: &str,
     key: &str,

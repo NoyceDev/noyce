@@ -44,6 +44,8 @@ pub(super) struct Account {
     /// Tells one link from another without saying it.
     pub(super) mark: String,
     pub(super) calendars: Vec<Calendar>,
+    /// Another one each time a password is saved, so Jake's other machines hear of it.
+    pub(super) saved: String,
 }
 
 pub(super) fn all(db: &Database) -> Result<Vec<Account>, Error> {
@@ -163,7 +165,11 @@ pub(super) async fn add(db: &Arc<Mutex<Database>>, request: &Value) -> Result<()
     let done = store(db, move |db| {
         let mut accounts = all(db)?;
         accounts.retain(|it| it.id != id && old.as_ref() != Some(&it.id));
-        accounts.push(Account { id, ..account });
+        accounts.push(Account {
+            id,
+            saved: new_id(),
+            ..account
+        });
         save(db, &accounts)
     })
     .await;
@@ -177,6 +183,37 @@ pub(super) async fn add(db: &Arc<Mutex<Database>>, request: &Value) -> Result<()
         forget(&id).await?;
     }
     done
+}
+
+/// The accounts with their passwords, for another machine of Jake's.
+pub(super) async fn carry(db: &Arc<Mutex<Database>>) -> Result<Value, String> {
+    let accounts = store(db, all).await?;
+    let mut secrets = serde_json::Map::new();
+    for it in &accounts {
+        secrets.insert(it.id.clone(), secret(&it.id).await?.into());
+    }
+    Ok(serde_json::json!({"accounts": accounts, "secrets": secrets}))
+}
+
+/// Takes the accounts of another machine in place of those here.
+pub(super) async fn settle(db: &Arc<Mutex<Database>>, carried: Value) -> Result<(), String> {
+    let accounts: Vec<Account> =
+        serde_json::from_value(carried["accounts"].clone()).map_err(|error| error.to_string())?;
+    let before = store(db, all).await?;
+    for it in &accounts {
+        let secret = carried["secrets"][&it.id].as_str().unwrap_or_default();
+        let (key, secret) = (secret_key(&it.id), secret.to_owned());
+        vault(move || save_profile_secret(DEFAULT_PROFILE_ID, &key, &secret)).await?;
+    }
+    let gone = before
+        .into_iter()
+        .filter(|old| accounts.iter().all(|it| it.id != old.id));
+    let gone: Vec<String> = gone.map(|it| it.id).collect();
+    store(db, move |db| save(db, &accounts)).await?;
+    for id in gone {
+        forget(&id).await?;
+    }
+    Ok(())
 }
 
 async fn with_link(link: &str, name: &str) -> Result<(Account, String), String> {

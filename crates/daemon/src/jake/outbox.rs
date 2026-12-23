@@ -354,6 +354,9 @@ impl Outbox {
         trusted: Option<&JakeSettings>,
         seen: Option<&[OutboxRow]>,
     ) -> Result<(), String> {
+        if !super::hop::here() {
+            return Err("Jake is moving to another computer. Try again in a moment.".to_owned());
+        }
         let task = self.task(id).await?;
         let waits = task.status == TaskStatus::Drafted
             || task.status == TaskStatus::Waiting && task.wait == Some(WaitReason::Approval);

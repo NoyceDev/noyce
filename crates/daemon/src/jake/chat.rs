@@ -9,8 +9,8 @@ use crate::HandoffError;
 use crate::automation::store;
 use chrono::{DateTime, Local, Utc};
 use noyce_core::jake::{
-    DUE, JakeSettings, Pick, PickPolicy, Quote, TaskStatus, ThreadMessage, chat_prompt, is_emoji,
-    memory_digest, news_line, pick_agent, says_send, thread,
+    DUE, JakeSettings, Pick, PickPolicy, Quote, SAID, TaskStatus, ThreadMessage, chat_prompt,
+    is_emoji, memory_digest, news_line, pick_agent, says_send, thread,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, Error, JakeChat};
@@ -196,6 +196,17 @@ pub(super) async fn rest(db: &Arc<Mutex<Database>>) {
     }
 }
 
+/// Stops his agent here, because he is on another machine now.
+pub(super) async fn leave(db: &Arc<Mutex<Database>>) {
+    let chat = store(db, Database::jake_chat).await;
+    if let Ok(Some(chat)) = chat
+        && matches!(noyce_pty::host_is_running(&chat.host_id), Ok(true))
+        && let Err(error) = noyce_pty::stop_session(&chat.host_id).await
+    {
+        tracing::warn!("Jake's agent could not be stopped: {error}");
+    }
+}
+
 /// Hands over what was not handed over yet.
 pub(super) fn spawn(db: &Arc<Mutex<Database>>) {
     let db = Arc::clone(db);
@@ -204,6 +215,9 @@ pub(super) fn spawn(db: &Arc<Mutex<Database>>) {
 
 async fn hand_over(db: &Arc<Mutex<Database>>) {
     let _one = TALKING.lock().await;
+    if !super::hop::here() {
+        return;
+    }
     let mut since = tokio::time::Instant::now();
     loop {
         let waiting = match store(db, Database::jake_unanswered).await {
@@ -468,7 +482,14 @@ pub(super) fn read_from(
     let mut kept = db.jake_messages(from)?;
     // What he was asked to do now is no message to the person, unless nobody could do it.
     kept.retain(|it| it.about.as_deref() != Some(DUE) || it.error.is_some());
-    let (mut thread, doing) = thread(kept, &db.jake_said(from)?, news.collect(), typing);
+    let said = db.jake_said(from)?;
+    // Said on another machine it is a row, and back on the one where he said it there are both.
+    kept.retain_mut(|it| {
+        let elsewhere = it.about.as_deref() == Some(SAID);
+        it.about.take_if(|_| elsewhere);
+        !elsewhere || said.iter().all(|other| other.id != it.id)
+    });
+    let (mut thread, doing) = thread(kept, &said, news.collect(), typing);
     db.jake_marks(&mut thread)?;
     Ok((thread, doing))
 }

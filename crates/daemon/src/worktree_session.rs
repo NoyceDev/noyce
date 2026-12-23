@@ -391,6 +391,7 @@ pub(crate) async fn create(
 /// A commit to cut a worktree from instead of the checked-out branch, and the branch it belongs
 /// to (the merge target). A repository prepared for a new chat uses the fetched branch here, so
 /// the clone's own checkout is never switched.
+#[derive(Clone, Copy)]
 pub(crate) struct BaseRef<'a> {
     pub(crate) branch: &'a str,
     pub(crate) commit: &'a str,

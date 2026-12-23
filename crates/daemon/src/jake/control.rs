@@ -7,7 +7,7 @@ use super::outbox::Outbox;
 use crate::remote::CommandOrigin;
 use chrono::Utc;
 use noyce_core::jake::{
-    Doing, EventSource, JakeSettings, TaskStatus, TrustedAction, WaitReason, mood,
+    Doing, EventSource, JakeSettings, TalkPlace, TaskStatus, TrustedAction, WaitReason, mood,
 };
 use noyce_store::{Database, JakeTask, OutboxRow};
 use serde_json::{Value, json};
@@ -50,6 +50,32 @@ async fn answer(
             return Err(NOT_ON_PHONE.to_owned());
         }
     }
+    // The person sits at the computer it is about.
+    match op.as_str() {
+        "computers" => return super::hop::choices(db).await,
+        "add_computer" | "allow_computer" if phone => {
+            return Err("Jake's computers are chosen in Noyce on your computer.".to_owned());
+        }
+        "allow_computer" => {
+            let yes = flag("on").ok_or("Say yes or no.")?;
+            super::hop::allow(db, word("code").unwrap_or_default(), yes).await?;
+            crate::changes::notify(&["jake"], Vec::new());
+            return crate::automation::store(db, state).await;
+        }
+        "remove_computer"
+            if super::hop::waits_here(db, word("computer").unwrap_or_default()).await =>
+        {
+            super::hop::quit(db).await?;
+            return crate::automation::store(db, state).await;
+        }
+        // The code is for the bot that runs here.
+        "link" => {}
+        _ => {
+            if let Some(reply) = super::hop::elsewhere(db, request, phone).await {
+                return away(db, reply, &op, since).await;
+            }
+        }
+    }
     match op.as_str() {
         "state" => return crate::automation::store(db, state).await,
         "thread" => return super::chat::show(db, since).await,
@@ -60,7 +86,7 @@ async fn answer(
         "say" => {
             let (id, text) = (word("id"), word("text"));
             let (id, text) = id.zip(text).ok_or("Say something.")?;
-            super::chat::say(db, id, text, word("reply_to"), None).await?;
+            super::chat::say(db, id, text, word("reply_to"), word("from")).await?;
             return super::chat::show(db, since).await;
         }
         "react" => {
@@ -164,6 +190,9 @@ async fn answer(
             if change.contains_key("trusted") {
                 return Err("Trusting Jake with something is confirmed on its own.".to_owned());
             }
+            if change.contains_key("machines") {
+                return Err("Jake's computers are added one by one.".to_owned());
+            }
             if change.contains_key("talks_in") {
                 return Err("Jake is linked to Slack and Discord with a code.".to_owned());
             }
@@ -191,6 +220,16 @@ async fn answer(
             let code = super::places::link(db, place).await?;
             return Ok(json!({"type": "jake", "code": code}));
         }
+        // The code came back from there.
+        "linked" if !phone => {
+            let to: TalkPlace =
+                serde_json::from_value(request["to"].clone()).map_err(|error| error.to_string())?;
+            update(&*db.lock().await, |settings| {
+                settings.talks_in.retain(|it| it.place != to.place);
+                settings.talks_in.push(to);
+                Ok(())
+            })?;
+        }
         "connect" => {
             if phone {
                 return Err(
@@ -202,6 +241,24 @@ async fn answer(
         "disconnect" => {
             let id = word("id").ok_or("Say which account.")?;
             super::accounts::remove(db, id).await?;
+        }
+        "add_computer" => {
+            let name = word("computer").ok_or("Say which computer.")?;
+            super::hop::add(db, name).await?;
+        }
+        "remove_computer" => {
+            let id = word("computer").ok_or("Say which computer.")?;
+            super::hop::remove(db, id, flag("told") == Some(true)).await?;
+        }
+        // Where he is when it can be chosen.
+        "first_computer" => {
+            let id = word("computer").ok_or("Say which computer.")?;
+            update(&*db.lock().await, |settings| {
+                let at = settings.machines.iter().position(|it| it.is(id));
+                let at = at.ok_or("That computer is not on the list.")?;
+                settings.machines[..=at].rotate_right(1);
+                Ok(())
+            })?;
         }
         "unlink" => {
             let place = word("place").ok_or("Say where.")?;
@@ -242,6 +299,40 @@ async fn answer(
     // The other windows, and the phone.
     crate::changes::notify(&["jake"], Vec::new());
     crate::automation::store(db, state).await
+}
+
+/// What another machine answered. When it does not, what is known here can still be read.
+async fn away(
+    db: &Arc<Mutex<Database>>,
+    reply: Result<Value, String>,
+    op: &str,
+    since: Option<chrono::DateTime<Utc>>,
+) -> Result<Value, String> {
+    let machines = |state: &mut Value, settings: &JakeSettings| {
+        state["machines"] = super::hop::shown(settings);
+    };
+    match (reply, op) {
+        (Ok(mut reply), _) => {
+            // Which one this is, is said here.
+            if reply.get("machines").is_some() {
+                let settings = crate::automation::store(db, Database::jake_settings).await?;
+                machines(&mut reply, &settings);
+            }
+            Ok(reply)
+        }
+        (Err(why), "state") => {
+            let mut state = crate::automation::store(db, state).await?;
+            state["away"] = json!(why);
+            Ok(state)
+        }
+        (Err(why), "thread") => {
+            let mut thread = super::chat::show(db, since).await?;
+            thread["away"] = json!(why);
+            thread["typing"] = json!(false);
+            Ok(thread)
+        }
+        (Err(why), _) => Err(why),
+    }
 }
 
 /// The drafts of a task as the person had them on the screen: `seen` is each one's text by its id.
@@ -334,6 +425,7 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
         "lists": db.jake_lists(None)?,
         "chats": db.jake_chats()?,
         "accounts": super::accounts::shown(db)?,
+        "machines": super::hop::shown(&settings),
         "settings": settings,
         "tasks": tasks,
         "brief": db.jake_brief_items(false)?,

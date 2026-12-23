@@ -5,6 +5,7 @@
 mod chat;
 mod day;
 mod draft;
+mod hop;
 mod load;
 mod memory;
 mod mood;
@@ -22,6 +23,7 @@ mod types;
 pub use chat::*;
 pub use day::*;
 pub use draft::*;
+pub use hop::*;
 pub use load::*;
 pub use memory::*;
 pub use mood::*;

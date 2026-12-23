@@ -73,6 +73,9 @@ fn look() -> Computer {
 
 /// Whether one of his steps is running, so the computer must not sleep.
 pub(crate) fn working(db: &Database) -> Result<bool, Error> {
+    if !super::hop::here() {
+        return Ok(false);
+    }
     let tasks = db.jake_tasks(true)?;
     Ok(tasks.iter().any(|task| task.status == TaskStatus::Running))
 }
@@ -121,10 +124,23 @@ impl Engine {
         }
         self.alert(&tasks, &settings).await?;
         self.outbox.tick(&tasks);
-        if settings.enabled && !settings.paused {
+        if settings.enabled && !settings.paused && super::hop::may_begin() {
             self.start_due(&settings).await?;
         }
         Ok(())
+    }
+
+    /// Stops what he runs here, because he is on another machine now. His tasks go on there.
+    pub(super) async fn leave(&self) {
+        self.outbox.tick(&[]);
+        let Ok(all) = runs::load(&*self.db.lock().await) else {
+            return;
+        };
+        for run in all.iter().filter(|run| run.request.source == "jake") {
+            if run.status.active() {
+                self.stop(&run.id).await;
+            }
+        }
     }
 
     /// Follows a task's running step. Gives the run when it goes on.
@@ -382,6 +398,14 @@ impl Engine {
             },
             ..computer.load
         };
+        // Its work is still on the way from another machine.
+        let worked = |it: &JakeStepRow| {
+            it.kind == StepKind::Implement && it.verdict.as_deref() == Some(DONE)
+        };
+        if settings.machines.len() > 1 && tree.is_none() && steps.iter().any(worked) {
+            wait(WaitReason::Machine).await?;
+            return Ok(false);
+        }
         // Somebody pressed Start and waits for it.
         let asked_for = task.started_at != task.auto_started_at;
         if let Err(reason) = may_start_step(&load, settings, asked_for) {
@@ -459,6 +483,10 @@ impl Engine {
         let known = tree.as_ref().map(|tree| tree.repo.clone());
         let of_task = |it: noyce_core::Project| (it.id == task.project_id).then_some(it.repo_root);
         let Some(folder) = known.or_else(|| projects.into_iter().find_map(of_task)) else {
+            if settings.machines.len() > 1 {
+                wait(WaitReason::Machine).await?;
+                return Ok(false);
+            }
             self.ask(task, "The project of this task is no longer in Noyce.")
                 .await?;
             return Ok(false);
@@ -750,10 +778,20 @@ pub(crate) async fn new_worktree(
         let branch = commit.strip_prefix("origin/")?;
         Some((branch, commit))
     });
+    let base = base.map(|(branch, commit)| worktrees::BaseRef { branch, commit });
+    new_name(repo, session, branch, base).await
+}
+
+/// Makes a folder on `branch`, or on the next name after it that is free.
+pub(super) async fn new_name(
+    repo: &Path,
+    session: &str,
+    branch: &str,
+    base: Option<worktrees::BaseRef<'_>>,
+) -> Result<WorktreeRecord, String> {
     let root = worktrees::managed_root();
     let mut name = branch.to_owned();
     for next in 2..100 {
-        let base = base.map(|(branch, commit)| worktrees::BaseRef { branch, commit });
         match worktrees::create_from(&root, repo, session, Some(&name), base).await {
             Err(WorktreeError::BranchExists(_)) => name = format!("{branch}-{next}"),
             made => return made.map_err(|error| error.to_string()),
