@@ -69,6 +69,7 @@ function writeLastLink(scope: OfflineScope | null): void {
 
 export class AccountSource implements Source {
   readonly kind = 'account' as const;
+  readonly link: RemoteLink;
   readonly connection: RemoteLink;
   readonly desktop: DesktopApi | null = null;
   readonly account = {
@@ -192,7 +193,8 @@ export class AccountSource implements Source {
     return this.unsharedCount === null ? null : { unshared: this.unsharedCount };
   }
 
-  constructor(readonly link: RemoteLink = new RemoteLink()) {
+  constructor(link = new RemoteLink()) {
+    this.link = link;
     this.connection = link;
     this.link.start();
   }

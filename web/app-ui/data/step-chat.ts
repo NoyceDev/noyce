@@ -20,8 +20,13 @@ const THERE: Record<string, Reply> = {
 };
 
 class StepLink extends RemoteLink {
-  constructor(private readonly here: Source, private readonly step: string) {
+  private readonly here: Source;
+  private readonly step: string;
+
+  constructor(here: Source, step: string) {
     super();
+    this.here = here;
+    this.step = step;
     this.state = 'ready';
   }
 
