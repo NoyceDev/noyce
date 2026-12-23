@@ -298,7 +298,8 @@ pub const UNATTENDED_ENV: &str = "NOYCE_UNATTENDED_ACCESS";
 ///   command that needs to leave its sandbox still asks.
 ///
 /// - `read`: Claude Code has no tools but reading and searching, and Codex works in its
-///   `read-only` sandbox. No other agent can be held to reading: they get nothing extra.
+///   `read-only` sandbox. Antigravity is refused commands and every write for this launch;
+///   OpenCode gets the same with its configuration.
 ///
 /// Never an agent's bypass flag (`--dangerously-skip-permissions` and the like): only an
 /// attended `skip_all` project passes one ([`project_trust_args`]).
@@ -318,6 +319,10 @@ pub fn unattended_args(agent: &str, access: &str) -> Vec<String> {
                     "Read,Grep,Glob",
                 ],
                 "codex" => &["--sandbox", "read-only", "--ask-for-approval", "never"],
+                "agy" | "antigravity" => &[
+                    "--settings",
+                    r#"{"permissions":{"deny":["command(*)","write_file(*)"]}}"#,
+                ],
                 _ => &[],
             };
             return args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -2049,6 +2054,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
             post(host_confirm_model_switch_handler),
         )
         .route("/confirm-trust", post(host_confirm_trust_handler))
+        .route("/skip-hooks", post(host_skip_hooks_handler))
         .route("/interrupt", post(host_interrupt_handler))
         .route("/background", post(host_background_handler))
         .route("/steer", post(host_steer_handler))
@@ -2627,6 +2633,33 @@ fn trust_prompt_state(agent: &str, rows: &[String], bytes_len: usize) -> Option<
     )
 }
 
+/// Whether Codex asks about hooks it does not know, and whether its answer to go on without them
+/// is the highlighted one.
+fn hooks_prompt_state(agent: &str, rows: &[String], bytes_len: usize) -> Option<bool> {
+    const ASKS: &str = "hooks are new or changed";
+    if agent != "codex"
+        || setup_blocker_from_rows(agent, rows, bytes_len) != Some(SetupBlocker::Setup)
+    {
+        return None;
+    }
+    let recent = screen_text_from_rows(rows);
+    let from = recent.rfind(ASKS)?;
+    if last_of(&recent, setup_marks(agent).0) != Some(from) {
+        return None;
+    }
+    let asked = &recent[from..];
+    // Only a screen that offers this answer is one Noyce knows.
+    asked.find("continue without trusting")?;
+    Some(asked.split(['\u{203a}', '>']).skip(1).any(|option| {
+        let option = option
+            .trim_start()
+            .trim_start_matches(|c: char| c.is_ascii_digit());
+        option
+            .trim_start_matches(['.', ' '])
+            .starts_with("continue without trusting")
+    }))
+}
+
 #[cfg(test)]
 fn startup_needs_setup(agent: &str, bytes: &[u8]) -> bool {
     startup_needs_setup_from_rows(agent, &render_screen_rows(bytes), bytes.len())
@@ -3034,19 +3067,41 @@ async fn host_confirm_trust_handler(
     if let Err(status) = authorize_loopback(&headers, &state.token) {
         return status;
     }
+    choose(&state, trust_prompt_state).await
+}
+
+/// Goes on without the hooks Codex asks about: they do not run, and nothing is trusted.
+async fn host_skip_hooks_handler(
+    headers: HeaderMap,
+    State(state): State<Arc<HostState>>,
+) -> StatusCode {
+    if let Err(status) = authorize_loopback(&headers, &state.token) {
+        return status;
+    }
+    choose(&state, hooks_prompt_state).await
+}
+
+/// Moves to the answer `shown` looks for and confirms it, reading the screen before each key.
+/// `409` when that question is not showing.
+async fn choose(
+    state: &HostState,
+    shown: fn(&str, &[String], usize) -> Option<bool>,
+) -> StatusCode {
     if state.protocol {
         return StatusCode::CONFLICT;
     }
     for _ in 0..4 {
-        let prompt = state.scrollback.lock().ok().and_then(|output| {
-            trust_prompt_state(&state.agent, &output.screen_rows(), output.len())
-        });
+        let prompt = state
+            .scrollback
+            .lock()
+            .ok()
+            .and_then(|output| shown(&state.agent, &output.screen_rows(), output.len()));
         match prompt {
             None => return StatusCode::CONFLICT,
-            Some(true) => return send_enter_with_ack(&state).await,
+            Some(true) => return send_enter_with_ack(state).await,
             Some(false) => {
                 // Down arrow, then let the agent redraw before reading the screen again.
-                let moved = send_keys_with_ack(&state, b"\x1b[B").await;
+                let moved = send_keys_with_ack(state, b"\x1b[B").await;
                 if moved != StatusCode::OK {
                     return moved;
                 }
@@ -4063,8 +4118,21 @@ pub async fn setup_blocker(record: &SessionRecord) -> Option<SetupBlocker> {
 /// # Errors
 /// Returns [`Error`] if the host cannot be reached or rejects authentication.
 pub async fn confirm_trust(record: &SessionRecord) -> Result<bool, Error> {
+    answer_screen(record, "confirm-trust").await
+}
+
+/// Has Codex go on without the hooks it asks about, for a start nobody watches: they do not run,
+/// and nothing is trusted. `Ok(false)` when it does not ask that.
+///
+/// # Errors
+/// Returns [`Error`] if the host rejects the request or cannot be contacted.
+pub async fn skip_hooks(record: &SessionRecord) -> Result<bool, Error> {
+    answer_screen(record, "skip-hooks").await
+}
+
+async fn answer_screen(record: &SessionRecord, answer: &str) -> Result<bool, Error> {
     let response = host_client()?
-        .post(format!("http://127.0.0.1:{}/confirm-trust", record.port))
+        .post(format!("http://127.0.0.1:{}/{answer}", record.port))
         .bearer_auth(&record.token)
         .send()
         .await
@@ -4072,7 +4140,7 @@ pub async fn confirm_trust(record: &SessionRecord) -> Result<bool, Error> {
     match response.status() {
         StatusCode::OK => Ok(true),
         StatusCode::CONFLICT => Ok(false),
-        other => Err(Error::Process(format!("confirm-trust status {other}"))),
+        other => Err(Error::Process(format!("{answer} status {other}"))),
     }
 }
 
@@ -5700,6 +5768,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hooks_nobody_vetted_are_skipped_never_trusted() {
+        let screen = |marked: usize| {
+            let options = [
+                "Review hooks",
+                "Trust all and continue",
+                "Continue without trusting (hooks won't run)",
+            ];
+            let mut text = "? for shortcuts\r\nHooks need review\r\n2 hooks are new or changed.\r\nHooks can run outside the sandbox after you trust them.\r\n".to_owned();
+            for (at, option) in options.iter().enumerate() {
+                let mark = if at == marked { "\u{203a}" } else { " " };
+                text.push_str(&format!("{mark} {}. {option}\r\n", at + 1));
+            }
+            text + "enter confirm \u{b7} esc skip"
+        };
+        let state = |agent: &str, text: &str| {
+            hooks_prompt_state(agent, &render_screen_rows(text.as_bytes()), text.len())
+        };
+        assert_eq!(state("codex", &screen(0)), Some(false));
+        assert_eq!(state("codex", &screen(1)), Some(false), "never trusts all");
+        assert_eq!(state("codex", &screen(2)), Some(true));
+        assert_eq!(state("claude-code", &screen(2)), None);
+        let answered = screen(2) + "\r\n? for shortcuts";
+        assert_eq!(state("codex", &answered), None);
+        let folder = "Trust this folder?\r\n\u{203a} 1. Trust and continue";
+        assert_eq!(state("codex", folder), None);
+    }
+
     #[tokio::test]
     async fn chat_input_cannot_operate_codex_hook_review() {
         let (input_tx, input_rx) = std::sync::mpsc::channel();
@@ -6256,7 +6352,7 @@ mod tests {
         assert_eq!(read("claude").last().unwrap(), "Read,Grep,Glob");
         assert_eq!(read("codex")[..2], ["--sandbox", "read-only"]);
         assert!(read("claude").contains(&"--tools".into()));
-        assert!(read("antigravity").is_empty());
+        assert!(read("antigravity")[1].contains(r#""deny":["command(*)","write_file(*)"]"#));
         assert!(unattended_args("claude", "anything").is_empty());
         assert!(unattended_args("opencode", "edits").is_empty());
         // Only a run that asks for it gets them; an ordinary chat launch is unchanged.
