@@ -3,6 +3,7 @@
 Public documentation for Noyce. The project's engineering rules are in [AGENTS.md](../AGENTS.md). User guides live on the site at [noyce.dev/docs](https://noyce.dev/docs).
 
 - [Product brief](PRODUCT.md): what Noyce is, what exists, and its boundaries.
+- [Everything Noyce does](FEATURES.md): the full feature list, with clips.
 - [How Noyce compares](comparison.md): feature comparison with similar tools.
 - [Contributing](CONTRIBUTING.md): workflow, local gates and DCO sign-off.
 - [Platform support](PLATFORMS.md): what CI verifies and what is not verified per OS.
