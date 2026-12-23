@@ -432,7 +432,16 @@ fn has_bounded_word(text: &str, word: &str) -> bool {
     false
 }
 
-/// The context window agents run a model with, from its name in an agent's log.
+/// The first two numbers of a model's name; longer ones are release dates.
+fn version(name: &str) -> Option<(u32, u32)> {
+    let mut numbers = name
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| (1..=2).contains(&part.len()))
+        .filter_map(|part| part.parse().ok());
+    Some((numbers.next()?, numbers.next().unwrap_or(0)))
+}
+
+/// The context window of a model, from its name in an agent's log.
 #[must_use]
 pub fn context_window(model: &str) -> Option<u64> {
     let lower = model.trim().to_ascii_lowercase();
@@ -440,112 +449,28 @@ pub fn context_window(model: &str) -> Option<u64> {
         return None;
     }
 
-    // 1. Anthropic Claude Opus models
-    if lower.contains("opus") {
-        if lower.contains("5.5") || lower.contains("5-5") {
-            return Some(500_000);
+    // Claude: 200K up to the version below, 1M from it on. A name without a version is the newest.
+    for (family, first_with_1m) in [
+        ("opus", (4, 7)),
+        ("sonnet", (5, 0)),
+        ("haiku", (5, 5)),
+        ("fable", (0, 0)),
+    ] {
+        if lower.contains(family) {
+            let small = version(&lower).is_some_and(|version| version < first_with_1m);
+            return Some(if small { 200_000 } else { 1_000_000 });
         }
-        if lower.contains("5.0")
-            || lower.contains("5-0")
-            || lower.contains("opus-5")
-            || lower.contains("opus 5")
-        {
-            return Some(400_000);
-        }
-        if lower.contains("4.8") || lower.contains("4-8") {
-            return Some(300_000);
-        }
-        if lower.contains("4.6") || lower.contains("4-6") {
-            return Some(200_000);
-        }
-        if lower.contains("4.0")
-            || lower.contains("4-0")
-            || lower.contains("opus-4")
-            || lower.contains("opus 4")
-        {
-            return Some(200_000);
-        }
-        return Some(200_000);
     }
 
-    // 2. Anthropic Claude Sonnet models
-    if lower.contains("sonnet") {
-        if lower.contains("5.5") || lower.contains("5-5") {
-            return Some(500_000);
-        }
-        if lower.contains("5.0")
-            || lower.contains("5-0")
-            || lower.contains("sonnet-5")
-            || lower.contains("sonnet 5")
-        {
-            return Some(400_000);
-        }
-        if lower.contains("4.8") || lower.contains("4-8") {
-            return Some(300_000);
-        }
-        if lower.contains("4.6") || lower.contains("4-6") {
-            return Some(250_000);
-        }
-        if lower.contains("4.0")
-            || lower.contains("4-0")
-            || lower.contains("sonnet-4")
-            || lower.contains("sonnet 4")
-        {
-            return Some(200_000);
-        }
-        if lower.contains("3.7") || lower.contains("3-7") {
-            return Some(200_000);
-        }
-        return Some(200_000);
+    if ["gemini", "argon", "flash"]
+        .iter()
+        .any(|name| lower.contains(name))
+        || has_bounded_word(&lower, "ultra")
+    {
+        return Some(1_048_576);
     }
 
-    // 3. Anthropic Claude Haiku models
-    if lower.contains("haiku") {
-        if lower.contains("4.5") || lower.contains("4-5") {
-            return Some(200_000);
-        }
-        if lower.contains("3.5") || lower.contains("3-5") {
-            return Some(200_000);
-        }
-        return Some(200_000);
-    }
-
-    // 4. Google Gemini models (evaluated before OpenAI to avoid generic mini/nano collisions)
-    if lower.contains("claude") && lower.contains("fable") {
-        return Some(1_000_000);
-    }
-    if lower.contains("fable") {
-        return Some(2_000_000);
-    }
-    if lower.contains("argon") {
-        if lower.contains("high") {
-            return Some(2_000_000);
-        }
-        if lower.contains("low") {
-            return Some(2_000_000);
-        }
-        return Some(2_000_000);
-    }
-    if lower.contains("flash") {
-        if lower.contains("high") {
-            return Some(1_000_000);
-        }
-        if lower.contains("default") || lower.contains("low") {
-            return Some(1_000_000);
-        }
-        if lower.contains("2.0") || lower.contains("2-0") {
-            return Some(1_048_576);
-        }
-        return Some(1_000_000);
-    }
-    if (lower.contains("gemini") && lower.contains("ultra")) || has_bounded_word(&lower, "ultra") {
-        return Some(1_000_000);
-    }
-    if lower.contains("gemini") {
-        return Some(2_000_000);
-    }
-
-    // 5. OpenAI Sol / Astra / Luna Frontier models
+    // OpenAI Sol / Astra / Luna Frontier models
     if lower.contains("6.1-sol") || lower.contains("6.1 sol") || lower.contains("6-1-sol") {
         return Some(1_000_000);
     }
@@ -569,7 +494,7 @@ pub fn context_window(model: &str) -> Option<u64> {
         return Some(500_000);
     }
 
-    // 6. OpenAI Reasoning & Flagship models
+    // OpenAI Reasoning & Flagship models
     if lower.contains("o3-mini") || has_bounded_word(&lower, "o3-mini") {
         return Some(200_000);
     }
@@ -875,9 +800,32 @@ mod tests {
     }
 
     #[test]
+    fn context_windows_are_what_the_provider_lists() {
+        for (model, window) in [
+            ("claude-opus-5-6", 1_000_000),
+            ("claude-opus-5-5", 1_000_000),
+            ("claude-opus-4-7", 1_000_000),
+            ("Claude Opus 4.6 (Thinking)", 200_000),
+            ("claude-opus-4-20250514", 200_000),
+            ("claude-sonnet-5", 1_000_000),
+            ("claude-sonnet-5-6", 1_000_000),
+            ("anthropic/claude-sonnet-4", 200_000),
+            ("claude-haiku-5-5", 1_000_000),
+            ("claude-haiku-4-5-20251001", 200_000),
+            ("claude-3-5-haiku-20241022", 200_000),
+            ("claude-opus-7", 1_000_000),
+            ("opus", 1_000_000),
+            ("gemini-4-argon", 1_048_576),
+            ("Gemini 4 Carbon (High)", 1_048_576),
+        ] {
+            assert_eq!(context_window(model), Some(window), "{model}");
+        }
+    }
+
+    #[test]
     fn context_windows_do_not_match_parts_of_other_words() {
         assert_eq!(context_window("gpt-6.1-sol"), Some(1_000_000));
-        assert_eq!(context_window("Gemini 3.8 Flash (Medium)"), Some(1_000_000));
+        assert_eq!(context_window("Gemini 3.8 Flash (Medium)"), Some(1_048_576));
         assert_eq!(context_window("claude-fable-5-2"), Some(1_000_000));
         for other in [
             "turbo3",
