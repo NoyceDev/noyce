@@ -819,10 +819,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             let session_id = format!(
                 "task-{}-{}",
                 provider.as_str(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
+                crate::unique_id::unique_nanos()
             );
             let res = crate::worktree_api::prepare_launch(
                 Path::new(repo_path),

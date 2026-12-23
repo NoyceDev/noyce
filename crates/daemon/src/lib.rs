@@ -127,6 +127,7 @@ mod ssh_remote;
 mod support;
 pub mod sync;
 mod tasks;
+mod unique_id;
 pub mod update;
 pub mod vendor_limits;
 mod workers;

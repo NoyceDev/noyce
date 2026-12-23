@@ -32,14 +32,7 @@ pub(super) async fn permissions_post_handler(
 
     let db = state.db.lock().await;
     let evt = noyce_core::ChatEvent {
-        event_id: format!(
-            "perm-{}-{}",
-            id,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ),
+        event_id: format!("perm-{}-{}", id, crate::unique_id::unique_nanos()),
         session_id: id.clone(),
         turn_index: 0,
         role: noyce_core::ChatRole::System,

@@ -70,6 +70,7 @@
 
 - New models no longer show without a price in Insights, or at the higher price of an older one.
 - When an agent makes its own Git worktree and works there, the chat shows that worktree's branch, changes, files and pull request. It kept showing the ones of the folder the chat was opened in.
+- Two chats or repository setups started at the same instant can no longer get the same ID.
 - A file keeps its code colors while you edit it. The editor showed everything in one color.
 - On a new computer, a chat you start shows its first answer at once. It waited until Noyce had read all of your old chats.
 - PDFs open in Noyce. They showed as an empty box before.

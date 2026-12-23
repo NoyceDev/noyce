@@ -192,7 +192,7 @@ pub(crate) struct PrepRecord {
 impl PrepRecord {
     fn new(id: String, spec: PrepSpec) -> Self {
         let now = chrono::Utc::now().to_rfc3339();
-        let stamp = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let stamp = crate::unique_id::unique_nanos();
         let agent_slug: String = spec
             .agent
             .chars()
@@ -898,10 +898,7 @@ fn find(env: &PrepEnv, id: &str) -> Option<Arc<Prep>> {
 /// Starts a preparation and returns its first state.
 pub(crate) fn start(env: &PrepEnv, spec: PrepSpec) -> PrepRecord {
     prune(&env.state_dir);
-    let id = format!(
-        "prep-{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    );
+    let id = format!("prep-{}", crate::unique_id::unique_nanos());
     let record = PrepRecord::new(id.clone(), spec);
     save(&env.state_dir, &record);
     let (cancel, _) = watch::channel(false);

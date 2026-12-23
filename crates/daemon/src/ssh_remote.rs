@@ -2124,7 +2124,7 @@ pub(crate) async fn launch_in(db: &Db, request: &Value, given: Option<Given<'_>>
     }
 
     let stamp = chrono::Utc::now();
-    let id = format!("ssh-{}", stamp.timestamp_nanos_opt().unwrap_or_default());
+    let id = format!("ssh-{}", crate::unique_id::unique_nanos());
     // Attached files go to the host first, so the first message can name them there.
     let attachments = request
         .get("attachments")

@@ -174,10 +174,7 @@ pub(super) async fn save_profile(
         .generic_cli_profiles()
         .map_err(|_| message(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?;
     if profile.id.is_empty() {
-        profile.id = format!(
-            "cli-{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        );
+        profile.id = format!("cli-{}", crate::unique_id::unique_nanos());
         rows.push(
             serde_json::to_value(&profile)
                 .map_err(|_| message(StatusCode::INTERNAL_SERVER_ERROR, STORE_ERROR))?,
@@ -337,10 +334,7 @@ pub(crate) async fn launch_with_db(
     let (id, prepared) = match request.prepared.clone() {
         Some(record) => (record.session_id.clone(), Some(record)),
         None => (
-            format!(
-                "generic-cli-{}",
-                stamp.timestamp_nanos_opt().unwrap_or_default()
-            ),
+            format!("generic-cli-{}", crate::unique_id::unique_nanos()),
             None,
         ),
     };
