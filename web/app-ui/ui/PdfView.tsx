@@ -113,8 +113,10 @@ function PdfPage({ lib, doc, number, shape, scale, path, selecting, onSelected }
     void (async () => {
       const page = await doc.getPage(number);
       if (!live) return;
-      // Sharp on any screen, and an area cut out of it is readable.
-      const viewport = page.getViewport({ scale: scale * Math.max(2, window.devicePixelRatio || 1) });
+      // Sharp on any screen, and an area cut out of it is readable. Phones draw nothing at all above
+      // about 16 million pixels, so a page zoomed far in is a little softer instead.
+      const most = Math.sqrt(16_000_000 / (shape.w * shape.h));
+      const viewport = page.getViewport({ scale: Math.min(scale * Math.max(2, window.devicePixelRatio || 1), most) });
       surface.width = Math.floor(viewport.width);
       surface.height = Math.floor(viewport.height);
       const task = page.render({ canvas: surface, viewport });
@@ -125,7 +127,7 @@ function PdfPage({ lib, doc, number, shape, scale, path, selecting, onSelected }
       if (live) setDrawn({ w: surface.width, h: surface.height });
     })().catch(() => { /* cancelled by a zoom or a scroll; the next pass draws it */ });
     return () => { live = false; stop(); setDrawn(null); };
-  }, [near, doc, lib, number, scale]);
+  }, [near, doc, lib, number, scale, shape]);
   return (
     <div ref={holder} className="pdf-page" data-page={number} style={{ width: shape.w * scale, height: shape.h * scale, ['--total-scale-factor' as string]: scale }}>
       <canvas ref={canvas} aria-hidden="true" />

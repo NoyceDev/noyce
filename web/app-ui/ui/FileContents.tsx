@@ -52,6 +52,7 @@ function PageView({ name, text }: { name: string; text: string }) {
         const same = new KeyboardEvent('keydown', { key: event.key, code: event.code, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey, bubbles: true, cancelable: true });
         if (frame.current && !frame.current.dispatchEvent(same)) event.preventDefault();
       });
+      changed(); // Something may be selected already.
     };
     listen();
     return () => cancelAnimationFrame(wait);
