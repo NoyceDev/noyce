@@ -489,7 +489,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .composer .plan-toggle:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .composer .plan-toggle[aria-pressed='true'] { background: color-mix(in srgb, var(--attention) 16%, transparent); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--attention) 42%, transparent); }
 /* A narrow composer folds secondary actions into More and shortens the model name so Send stays on one row. */
-.composer .bar > .bar-more { display: none; }
+.composer .bar > .bar-more, .options-folded { display: none; }
 .composer-upload-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--t-small); }
 .composer .bar > .model-btn > :is(svg, .agent-mark) { flex: none; }
 @container (max-width: 520px) {
@@ -499,6 +499,7 @@ a.btn { text-decoration: none; cursor: pointer; }
   .composer .dictate-label { display: none; }
   .composer .bar > .bar-extra { display: none; }
   .composer .bar > .bar-more { display: grid; }
+  .options-folded { display: grid; }
   .composer .bar { flex-wrap: nowrap; }
   /* The model name gives way before anything wraps: it grows from zero up to its own width. */
   .composer .bar > .model-btn[aria-haspopup='menu'] { flex: 1000 1 0; min-width: 48px; max-width: max-content; }
@@ -637,15 +638,6 @@ a.btn { text-decoration: none; cursor: pointer; }
 .notice { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
 .notice .set-desc { color: inherit; opacity: 0.9; }
 .notice .btn.primary { background: var(--warn); color: var(--on-warn, #1a1200); }
-.account-banner { margin: 0 var(--s3) var(--s2); }
-.account-banner .set-desc-short { display: none; }
-@media (max-width: 720px) {
-  .account-banner { flex-wrap: nowrap; padding: var(--s2) var(--s3); gap: var(--s2); }
-  .account-banner .grow { flex: 1 1 auto; }
-  .account-banner .set-desc { display: none; }
-  .account-banner .set-desc-short { display: block; color: inherit; opacity: 0.9; font-size: var(--t-small); }
-  .account-banner .btn { flex: none; }
-}
 .settings .notice { margin-bottom: var(--s4); }
 .error { color: var(--danger); margin: 0; }
 .chat-composer { position: relative; z-index: 2; background: var(--chat-surface); padding: var(--s2) var(--s5) 22px; }
