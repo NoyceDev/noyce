@@ -35,6 +35,7 @@ import { desktopAccountState, onDesktopAccountChanged, shouldShowSignedOutBanner
 import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Jake } from '../screens/Jake';
+import { usePhoneStatus } from '../ui/StayConnected';
 import { moodOfAll, outfitOf, useJakeState } from '../data/jake';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { Automations } from '../screens/Automations';
@@ -435,7 +436,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   }, [source]);
   useEffect(() => {
     refreshActivityCount();
-    const timer = window.setInterval(refreshActivityCount, 10000);
+    const timer = window.setInterval(() => { if (!document.hidden) refreshActivityCount(); }, 10000);
     return () => window.clearInterval(timer);
   }, [refreshActivityCount]);
   useRefreshOnReturn(refreshActivityCount);
@@ -780,7 +781,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   useEffect(() => {
     refresh();
     source.userName().then(setName).catch(() => undefined);
-    const timer = window.setInterval(refresh, 15000);
+    // Out of sight only what the computer says has changed is read; a return reads it all.
+    const timer = window.setInterval(() => { if (!document.hidden) refresh(); }, 15000);
     const onHash = () => { if (!embedded) setRoute(readRoute()); };
     window.addEventListener('hashchange', onHash);
     return () => {
@@ -803,6 +805,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     return his.size ? chats?.filter((c) => !his.has(c.id) && !his.has(c.hostedId ?? '')) ?? null : chats;
   }, [chats, link, jake.state?.chats]);
   const jakeMood = moodOfAll(jake.state, chats);
+  usePhoneStatus(source, ownChats, jake.state);
   const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => chatMatches(c, route.chatId!)) : null;
   // A list read over a wobbly connection can briefly leave out the open chat; keep showing it
   // rather than blanking the screen. A chat that is really gone disappears on the next good read.

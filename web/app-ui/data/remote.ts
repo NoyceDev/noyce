@@ -348,7 +348,7 @@ export class RemoteLink {
   }
 
   /** Waits for a link that is being made. One that is down, or that takes too long, is not waited for. */
-  private back(): Promise<void> {
+  back(): Promise<void> {
     return new Promise((resolve, reject) => {
       const settle = (waited = false) => {
         if (!waited && (this.state === 'connecting' || this.state === 'finding')) return;
