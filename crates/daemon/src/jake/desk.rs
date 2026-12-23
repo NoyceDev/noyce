@@ -8,7 +8,7 @@ use super::engine::tell;
 use super::mail::{self, Search, Thread};
 use super::tools::{MAX_PAGE, text as said, word};
 use crate::automation::store;
-use chrono::{Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use noyce_core::jake::{
     BriefKind, DayEvent, EventDo, EventDraft, EventSource, JakeSettings, Letter, OutboxState,
     TaskStatus, Template, TrustedAction, event_line, free_times, read_event, read_letter,
@@ -96,6 +96,20 @@ pub(super) async fn work(
     };
     let done = tokio::time::timeout(PATIENCE, done).await;
     done.unwrap_or_else(|_| Err("It took too long to answer. Try again in a moment.".to_owned()))
+}
+
+/// When he last saw to the calendar, mail, reminders or lists.
+static BUSY: StdMutex<Option<DateTime<Utc>>> = StdMutex::new(None);
+
+/// He sees to them now.
+pub(super) fn busy() {
+    *BUSY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Utc::now());
+}
+
+/// Whether he does, or did moments ago: a call is over in no time.
+pub(super) fn is_busy() -> bool {
+    let at = *BUSY.lock().unwrap_or_else(PoisonError::into_inner);
+    at.is_some_and(|at| Utc::now() - at < Duration::seconds(20))
 }
 
 /// Events the agent has seen, by the short id it was told.

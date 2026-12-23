@@ -4683,7 +4683,7 @@ html[data-resizing='true'] body { user-select: none; }
 .jake-online i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #2fae66; }
 .jake-online[data-off] i { background: var(--faint); }
 .jake-mark { flex: none; display: block; }
-.jake-spot { position: relative; flex: none; }
+.jake-spot { position: relative; display: grid; flex: none; }
 .jake-spot[data-waits]::after { content: ''; position: absolute; top: -2px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--attention); box-shadow: 0 0 0 2px var(--canvas); }
 .jake-thread { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s4) var(--s4) calc(var(--write) + 24px); scroll-padding: var(--s6) 0 calc(var(--write) + 32px);
   /* What is scrolled behind the box fades from its middle down. */
