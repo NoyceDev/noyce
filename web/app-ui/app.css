@@ -1118,6 +1118,8 @@ a.btn { text-decoration: none; cursor: pointer; }
   .chat-workspace[data-split-tree='true'] [data-pane] { display: var(--pane-mobile-display, flex) !important; }
   .chat-workspace .chat { padding-top: 0; }
   .chat-workspace :is(.overview, .diff-pane, .term-pane) { top: calc(var(--top-bar) + 44px); }
+  /* Pinned to the screen by top and bottom: a height of its own pushed the end of a file under the edge. */
+  .chat-workspace .instance-pane > :is(.diff-pane, .term-pane) { height: auto; }
   .chat-workspace .overview { top: var(--top-bar); }
   .chat-workspace .instance-pane[data-pane^='browser:'] { display: var(--pane-mobile-display, none) !important; }
   .chat-workspace .instance-pane > .browser-pane { position: fixed; inset: 0; width: auto; height: auto; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); background: var(--panel); z-index: 60; }
@@ -1633,6 +1635,25 @@ span.diff-ln { cursor: default; }
 .img-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--line-strong); }
 .img-chip { height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); font-size: var(--t-small); cursor: pointer; }
 .img-chip:hover { background: var(--hover); color: var(--text); }
+.img-chip { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.img-chip[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+/* An open file's contents, and the area drawn on a picture or a PDF page to send to the agent. */
+@container diffpane (max-width: 480px) { .file-ide > span { display: none; } }
+.file-body { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.area-cover { position: absolute; left: 50%; top: 50%; cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none; outline-offset: -2px; background: rgba(0, 0, 0, 0.18); }
+.area-cover:has(.area-box) { background: none; overflow: hidden; }
+.area-box { position: absolute; box-sizing: border-box; border: 2px solid #fff; outline: 1px solid rgba(0, 0, 0, 0.7); border-radius: 2px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); pointer-events: none; }
+.pdf-viewer { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+.pdf-scroll { flex: 1; min-width: 0; overflow: auto; padding: 12px 12px 72px; background: var(--canvas); outline-offset: -2px; }
+.pdf-page { position: relative; margin: 0 auto 12px; background: #fff; box-shadow: 0 0 0 1px var(--line); }
+.pdf-page > canvas { display: block; width: 100%; height: 100%; }
+.pdf-page > .area-cover { inset: 0; width: auto; height: auto; z-index: 2; }
+/* pdf.js puts each run of words exactly over its drawing and sets these variables on it. */
+.pdf-text { position: absolute; inset: 0; overflow: clip; line-height: 1; text-align: initial; text-size-adjust: none; -webkit-text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.pdf-text :is(span, br) { position: absolute; color: transparent; white-space: pre; cursor: text; transform-origin: 0 0; user-select: text; -webkit-user-select: text; }
+.pdf-text .markedContent { display: contents; }
+.pdf-text > :not(.markedContent), .pdf-text .markedContent span:not(.markedContent) { --font-height: 0; --scale-x: 1; --rotate: 0deg; font-size: calc(var(--text-scale-factor) * var(--font-height)); transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.pdf-text ::selection { background: rgba(60, 120, 255, 0.35); color: transparent; }
 /* What the agent said while thinking: quieter than a reply, between replies. */
 .thought { color: var(--muted); font-size: 0.95em; border-left: 2px solid var(--line-strong); padding-left: 12px; animation: gc-fade-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .thought p { margin: 0 0 6px; }

@@ -25,7 +25,7 @@ export const ANNOTATE_TOGGLE = 'noyce:browser-annotate';
 export type ComposerHandoff = {
   /** The message box's draft key: the chat's hosted id, or its id. */
   key: string;
-  /** `quote` puts a Markdown quote at the box's cursor (Quote in the selection toolbar). */
+  /** `quote` puts a Markdown quote, and any pictures, at the box's cursor (Quote in the selection toolbar). */
   mode: 'send' | 'fill' | 'quote';
   text: string;
   files: File[];

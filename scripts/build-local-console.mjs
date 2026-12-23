@@ -126,6 +126,14 @@ for (const output of outputs) {
     console.log(`WROTE ${path.relative(root, output.destination)} (${normalized.length} bytes)`);
   }
 }
+// pdf.js comes ready to use; Noyce serves the package's own files, unchanged.
+const pdfjs = path.join(root, 'web/node_modules/pdfjs-dist');
+for (const [from, to] of [['legacy/build/pdf.min.mjs', 'pdf.min.mjs'], ['legacy/build/pdf.worker.min.mjs', 'pdf.worker.min.mjs'], ['LICENSE', 'PDFJS-LICENSE.txt']]) {
+  const text = (await readFile(path.join(pdfjs, from), 'utf8')).replace(/\r\n/g, '\n');
+  const destination = path.join(root, 'web/public/vendor', to);
+  if (process.argv.includes('--check')) assert.equal((await readFile(destination, 'utf8')).replace(/\r\n/g, '\n'), text, `Stale ${path.relative(root, destination)}; run node scripts/build-local-console.mjs`);
+  else await writeFile(destination, text, 'utf8');
+}
 if (process.argv.includes('--check')) {
-  console.log('PASS: local console and Monaco worker bundles match their sources');
+  console.log('PASS: local console, Monaco worker and pdf.js files match their sources');
 }

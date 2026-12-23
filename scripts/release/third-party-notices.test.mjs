@@ -18,6 +18,7 @@ test('releaseNotices appends the bundled web licenses to the Rust notices', () =
     write('web/public/vendor/XTERM-LICENSE.txt', 'xterm <MIT>\n');
     write('web/public/vendor/XTERM-FIT-LICENSE.txt', 'fit\n');
     write('web/public/vendor/MARKDOWN-LICENSE.txt', 'Felix Böhm\n');
+    write('web/public/vendor/PDFJS-LICENSE.txt', 'apache\n');
     write('web/public/fonts/Zeta-LICENSE.txt', 'zeta  \r\nOFL\n');
     write('web/public/fonts/Alpha-LICENSE.txt', 'alpha\n');
     write('web/public/fonts/Alpha.woff2', 'not a license');
@@ -25,6 +26,7 @@ test('releaseNotices appends the bundled web licenses to the Rust notices', () =
       + '<h2>xterm.js 6.0.0 (MIT)</h2><pre>xterm &lt;MIT&gt;\n</pre>'
       + '<h2>xterm addon-fit 0.11.0 (MIT)</h2><pre>fit\n</pre>'
       + '<h2>Chat Markdown renderer</h2><pre>Felix Böhm\n</pre>'
+      + '<h2>pdf.js (Apache-2.0)</h2><pre>apache\n</pre>'
       + '<h2>Alpha-LICENSE</h2><pre>alpha\n</pre>\n'
       + '<h2>Zeta-LICENSE</h2><pre>zeta\nOFL\n</pre>';
     assert.equal(releaseNotices('<html>rust</html>   \n', root), expected);

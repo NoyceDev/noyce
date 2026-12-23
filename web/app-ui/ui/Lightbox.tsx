@@ -1,16 +1,19 @@
 // Opens a chat image over the workspace instead of taking a pane. Click the backdrop or press
 // Escape to close; focus goes back to the thumbnail that opened it. "Open in pane" keeps the
 // same picture, scope and position for side-by-side viewing.
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ImageGallery } from '../data/image-gallery';
 import { lightboxStep } from './lightbox-step';
 import { useFocusTrap } from './focus-trap';
 import { Icon } from './Icon';
 import { ImageViewer } from './ImageViewer';
+import { SendToAgent } from './SendToAgent';
 
 export interface LightboxImage {
   name: string;
+  /** The picture's path, when it is a file: said to the agent with an area of it. */
+  path?: string;
   dataUrl: string;
   gallery?: ImageGallery;
   chatGallery?: ImageGallery;
@@ -50,6 +53,14 @@ export function Lightbox({ image, onClose, onOpenInPane }: {
     (root?.querySelector<HTMLElement>('.img-stage') ?? root?.querySelector<HTMLElement>('.lightbox-close'))?.focus({ preventScroll: true });
   }, []);
 
+  // An area sent to the agent ends up in a message box behind this popup, so the popup steps aside.
+  const to = useContext(SendToAgent);
+  const target = to && {
+    ...to,
+    add: (text: string, files: File[]) => { onClose(); to.add(text, files); },
+    side: to.side && ((text: string, files: File[]) => { onClose(); to.side!(text, files); }),
+  };
+
   useFocusTrap(dialog);
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'Escape') { event.stopPropagation(); close(); }
@@ -87,14 +98,15 @@ export function Lightbox({ image, onClose, onOpenInPane }: {
           </button>
         </header>
         <div className="lightbox-stage">
-          <ImageViewer
+          <SendToAgent.Provider value={target}><ImageViewer
             src={shown.dataUrl}
             alt={shown.name}
+            path={shown.dataUrl === image.dataUrl ? image.path : undefined}
             position={items.length > 1 ? `${index + 1} of ${items.length}` : undefined}
             onPrev={items.length > 1 ? () => move(-1) : undefined}
             onNext={items.length > 1 ? () => move(1) : undefined}
             onEscape={close}
-          />
+          /></SendToAgent.Provider>
         </div>
       </div>
     </div>,
