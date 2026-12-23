@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.5.0 - 2026-12-24
+
+Jake, the sidekick you text: he puts your agents to work, on one computer or several, and asks before anything goes out. Switching agents hands over a brief built from what really happened in the chat. The Android app connects in about a second, and true black is the new look.
 
 ### New
 
@@ -95,6 +97,10 @@
 - Jake tells you about questions of the agents that work for him, and no longer about those in your own chats.
 - A limit is named in full in notifications, for example "Antigravity's limit has reset".
 - A page in the browser pane no longer covers pictures, dropdown lists, tooltips, menus and notices that open over it. A narrow browser pane shows its whole toolbar and stays in its place, and the Add pane menu is no longer cut off in a short chat.
+
+### Installation note
+
+The Windows installers are not Authenticode-signed and may show a Microsoft Defender SmartScreen warning.
 
 ## 2.4.3 - 2026-12-22
 
