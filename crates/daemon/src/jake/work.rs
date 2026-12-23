@@ -44,7 +44,8 @@ pub(super) fn packs() -> Vec<(String, String)> {
     entries.filter_map(name).collect()
 }
 
-fn slug(task: &str) -> String {
+/// The file name of a task.
+pub(super) fn slug(task: &str) -> String {
     super::accounts::print(task)[..16].to_owned()
 }
 

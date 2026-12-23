@@ -67,11 +67,11 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
+        if hop::must_end() {
+            engine.leave().await;
+            chat::leave(&db).await;
+        }
         if !hop::here() {
-            if hop::must_end() {
-                engine.leave().await;
-                chat::leave(&db).await;
-            }
             continue;
         }
         chat::rest(&db).await;

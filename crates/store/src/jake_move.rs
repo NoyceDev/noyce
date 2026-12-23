@@ -120,6 +120,16 @@ impl Database {
         Ok(())
     }
 
+    /// Makes the chats he had on this machine ordinary ones, so nothing in them is his any more.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the change fails.
+    pub fn jake_forget_chats(&self) -> Result<(), Error> {
+        self.conn
+            .execute("DELETE FROM jake_session WHERE kind = 'chat'", [])?;
+        Ok(())
+    }
+
     /// Forgets something he said on another machine.
     ///
     /// # Errors

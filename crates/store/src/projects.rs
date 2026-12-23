@@ -159,6 +159,18 @@ impl Database {
                 |row| row.get(0),
             )
             .optional()?;
+        let new_id = target.as_deref().unwrap_or(&project.id);
+        if new_id != old_id {
+            // Jake's tasks, and what he was told about the project.
+            tx.execute(
+                "UPDATE jake_task SET project_id = ?1 WHERE project_id = ?2",
+                params![new_id, old_id],
+            )?;
+            tx.execute(
+                "UPDATE desktop_preferences SET value = replace(value, json_quote(?2), json_quote(?1)) WHERE key = ?3",
+                params![new_id, old_id, crate::jake::SETTINGS_KEY],
+            )?;
+        }
         match target {
             Some(id) if id == old_id => {
                 tx.execute(
@@ -719,6 +731,31 @@ mod tests {
         assert_eq!(place("wsl-dollar"), wsl("Debian"));
         assert_eq!(place("linux"), Some(Place::Local));
         assert_eq!(place("scratch"), None);
+    }
+
+    #[test]
+    fn jake_follows_a_project_to_its_new_id() {
+        let mut db = Database::open_in_memory().expect("db");
+        let old = noyce_core::Project::from_origin(None, "/code/shop", None);
+        let new = noyce_core::Project::from_origin(Some("github.com/a/shop"), "/code/shop", None);
+        db.conn
+            .execute_batch(&format!(
+                "INSERT INTO project(id, canonical_key, repo_root, name) VALUES ('{0}', '{1}', '/code/shop', 'shop');
+                 INSERT INTO jake_task(id, source, external_id, project_id, ticket_key, title, body_redacted, template, status, created_at, updated_at)
+                 VALUES ('t', 'linear', 'x', '{0}', 'A-1', 'Cart', '', 'fix', 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');",
+                old.id, old.canonical_key
+            ))
+            .expect("rows");
+        let settings = noyce_core::jake::JakeSettings {
+            templates: [(old.id.clone(), noyce_core::jake::Template::Fix)].into(),
+            ..Default::default()
+        };
+        db.jake_set_settings(&settings).expect("settings");
+        db.reassign_project(&old.id, &new).expect("move");
+        let task = db.jake_task("t").expect("read").expect("task");
+        assert_eq!(task.project_id, new.id);
+        let settings = db.jake_settings().expect("settings");
+        assert!(settings.templates.contains_key(&new.id), "{settings:?}");
     }
 
     #[test]

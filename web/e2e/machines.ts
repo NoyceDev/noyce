@@ -33,7 +33,6 @@ export async function startCloud(): Promise<Away> {
     const reply = (status: number, value: unknown) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(value)); };
     const lease = /^\/lease\/([a-f0-9]{64})$/.exec(url.pathname);
     const sent = await body(request);
-    if (process.env.CLOUD_LOG) console.log(request.method, request.url, JSON.stringify(sent));
     if (lease) {
       if (gone) return reply(503, {});
       const done = applyLease(leases.get(lease[1]), sent, Date.now());
@@ -51,7 +50,7 @@ export async function startCloud(): Promise<Away> {
     if (request.method === 'PATCH') found.forEach((row) => Object.assign(row, sent));
     if (request.method === 'DELETE') tables[url.pathname.replace('/rest/v1/', '')] = rows.filter((row) => !found.includes(row));
     return reply(200, found);
-  })().catch((error) => { console.log('CLOUD', error); response.destroy(); }));
+  })().catch(() => response.destroy()));
   const sockets = new WebSocketServer({ noServer: true });
   server.on('upgrade', (request, socket, head) => {
     const url = new URL(request.url ?? '/', 'http://relay');

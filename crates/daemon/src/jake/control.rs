@@ -62,6 +62,10 @@ async fn answer(
             crate::changes::notify(&["jake"], Vec::new());
             return crate::automation::store(db, state).await;
         }
+        "remove_computer" if word("computer").is_some_and(super::hop::is_waiting_here) => {
+            super::hop::quit(db).await?;
+            return crate::automation::store(db, state).await;
+        }
         // The code is for the bot that runs here.
         "link" => {}
         _ => {
@@ -242,7 +246,7 @@ async fn answer(
         }
         "remove_computer" => {
             let id = word("computer").ok_or("Say which computer.")?;
-            super::hop::remove(db, id).await?;
+            super::hop::remove(db, id, flag("told") == Some(true)).await?;
         }
         // Where he is when it can be chosen.
         "first_computer" => {

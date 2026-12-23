@@ -8,7 +8,7 @@ use noyce_core::jake::{
 use rusqlite::Row;
 
 /// Preference that holds [`JakeSettings`].
-const SETTINGS_KEY: &str = "jake_settings";
+pub(crate) const SETTINGS_KEY: &str = "jake_settings";
 
 /// Where watching a source left off.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -398,6 +398,14 @@ impl Engine {
             },
             ..computer.load
         };
+        // Its work is still on the way from another machine.
+        let worked = |it: &JakeStepRow| {
+            it.kind == StepKind::Implement && it.verdict.as_deref() == Some(DONE)
+        };
+        if settings.machines.len() > 1 && tree.is_none() && steps.iter().any(worked) {
+            wait(WaitReason::Machine).await?;
+            return Ok(false);
+        }
         // Somebody pressed Start and waits for it.
         let asked_for = task.started_at != task.auto_started_at;
         if let Err(reason) = may_start_step(&load, settings, asked_for) {
