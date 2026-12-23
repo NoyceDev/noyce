@@ -15,6 +15,9 @@
 - Jake can start by himself when the checks of a main branch fail: Settings > Jake > Starts without asking > Failed checks.
 - You can talk to Jake: ask him things, have him keep lists, set reminders and timers, do something later or every week, and start or change work on a ticket. He uses one of your agents with Noyce's tools only, so nothing goes through apps your agent account is connected to.
 - Jake has his own screen, on the computer and on your phone when you allow it. It is a conversation: reply to a message, react to it, star it, search, send pictures and files. What he finished waits there with its text, ready to send or throw away. He has no terminal; for work in a project he sets an agent going and reports back.
+- Jake says who is on it when work starts, and a tap opens that chat, on your phone too: every work chat he starts can be opened there.
+- Name who does it and where: "do SHOP-42 with Claude Opus on high, in WSL". Without a name he takes an agent that has room.
+- Jake can use your chats as you do: find, read, open, write in, stop or switch them, with any agent, and he tells you the answer when it is there. He never writes to an agent that skips all permissions.
 - Jake introduces himself. Drag through an example night and see it follow what you choose: what he watches, which agents do the work and what he may do without asking. Nothing is watched or started before you turn him on. Noyce's own setup has the same look and ends with him.
 - The chats Jake starts are in the list like any other, with his icon, and what he asked the agent is marked as his.
 - Settings > Jake: what he watches, which tickets go to which project, what he starts or sends without asking, and how much he may use.

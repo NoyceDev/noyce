@@ -79,6 +79,10 @@ The server exposes eleven Noyce tools, plus one typed tool for each connected se
 - `noyce_jake`: Only in the chat that speaks as Jake: his tasks and drafts, the user's lists,
   reminders and timers, reading a file or picture the user sent him, and reacting to a message. It
   cannot approve or send anything.
+- `noyce_chat`: Only in the chat that speaks as Jake: `list`, `read`, `open`, `write`, `stop` and
+  `switch` for the user's chats, with every agent. `open` takes the project, the agent and, when the
+  user names one, the computer or WSL (`on`). An agent it starts or wakes never gets Skip all
+  permissions, and it does not write to a chat that has them.
 - `noyce_calendar`, `noyce_mail`: Only in the chat that speaks as Jake: the calendars and mailboxes the
   user connected in Settings > Jake. Reading leaves no trace. An event or a mail is written down
   and waits for the user's yes; a mail always does.
