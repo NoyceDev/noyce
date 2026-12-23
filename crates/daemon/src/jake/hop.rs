@@ -1225,19 +1225,14 @@ pub(super) async fn add(db: &Arc<Mutex<Database>>, name: &str) -> Result<(), Str
         );
     }
     let all = found["computers"].as_array().cloned().unwrap_or_default();
-    let is = |it: &&Value| {
-        let named = it["name"].as_str().unwrap_or_default();
-        it["id"] == name || named.eq_ignore_ascii_case(name)
-    };
-    let it = all.iter().find(is);
-    let it =
-        it.ok_or_else(|| format!("There is no other computer called {name} on your account."))?;
-    let word = |key: &str| it[key].as_str().unwrap_or_default().to_owned();
-    let machine = JakeMachine {
-        id: word("id"),
-        name: word("name"),
-    };
-    if it["remote"] != true {
+    let mut all = all.into_iter().filter_map(|it| {
+        let remote = it["remote"] == true;
+        Some((serde_json::from_value::<JakeMachine>(it).ok()?, remote))
+    });
+    let (machine, remote) = all
+        .find(|(it, _)| it.is(name))
+        .ok_or_else(|| format!("There is no other computer called {name} on your account."))?;
+    if !remote {
         return Err(format!("Turn on Remote on {} first.", machine.name));
     }
     let client = link::client()?;
@@ -1309,10 +1304,18 @@ pub(super) async fn allow(db: &Arc<Mutex<Database>>, yes: bool) -> Result<(), St
     Ok(())
 }
 
-/// Whether `id` is this machine while he is on another one.
-pub(super) fn is_waiting_here(id: &str) -> bool {
-    let state = state();
-    state.group.me == id && matches!(state.role, Role::Standby)
+/// Whether `name` is this machine while he is on another one.
+pub(super) async fn waits_here(db: &Arc<Mutex<Database>>, name: &str) -> bool {
+    let me = {
+        let state = state();
+        if state.role != Role::Standby {
+            return false;
+        }
+        state.group.me.clone()
+    };
+    let known = store(db, |db| Ok(db.jake_settings()?.machines)).await;
+    let is = |it: &JakeMachine| it.id == me && it.is(name);
+    name == me || known.unwrap_or_default().iter().any(is)
 }
 
 /// Takes this machine off the list from here, also when no other one answers.
@@ -1337,14 +1340,16 @@ pub(super) async fn remove(db: &Arc<Mutex<Database>>, id: &str, told: bool) -> R
     let waiting = {
         let mut state = state();
         let before = state.group.waiting.len();
-        state.group.waiting.retain(|it| it.id != id);
+        state.group.waiting.retain(|it| !it.is(id));
         save_if(before != state.group.waiting.len(), &state.group)?
     };
     let id = id.to_owned();
     let (machine, settings) = store(db, move |db| {
         let mut settings = db.jake_settings()?;
-        let machine = settings.machines.iter().find(|it| it.id == id).cloned();
-        settings.machines.retain(|it| it.id != id);
+        let machine = settings.machines.iter().find(|it| it.is(&id)).cloned();
+        settings
+            .machines
+            .retain(|it| Some(&it.id) != machine.as_ref().map(|it| &it.id));
         db.jake_set_settings(&settings)?;
         Ok((machine, settings))
     })

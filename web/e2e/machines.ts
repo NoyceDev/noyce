@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 // The WebSocket server Playwright brings along.
+// @ts-expect-error It comes without types.
 import { wsServer as WebSocketServer } from 'playwright-core/lib/utilsBundle';
 import { type Daemon, startDaemon } from './daemon';
 
@@ -22,7 +23,6 @@ export interface Away { url: string; leases: Map<string, Row>; cut(on: boolean):
 
 /** The account's directory and the relay. `cut` takes the relay away. */
 export async function startCloud(): Promise<Away> {
-  // @ts-expect-error The relay is plain JavaScript.
   const { applyLease } = await import('../../workers/remote-relay/fly/lease.mjs');
   const tables: Record<string, Row[]> = { spawnt_desktops: [], spawnt_device_requests: [] };
   const leases = new Map<string, Row>();

@@ -35,6 +35,9 @@ export type JakeState = {
   brief: { id: number; kind: string; task_id: string | null; event: { url: string | null } }[];
   reminders: JakeReminder[]; lists: JakeListItem[];
   accounts?: JakeAccount[];
+  machines?: JakeMachines;
+  /** Why the computer he is on could not be asked. Then this is what was known here last. */
+  away?: string;
   usage_today: { input_tokens: number; output_tokens: number; cost_usd: number | null };
 };
 export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: string | null; earlier: boolean };
@@ -60,6 +63,20 @@ export function taskWords({ task }: JakeTask): string {
   };
   if (task.status === 'waiting') return why[task.wait?.reason ?? ''] ?? 'Waiting';
   return words[task.status] ?? task.status;
+}
+
+/** One of the computers he may run on. `away`: why it does not have his latest. */
+export type JakeComputer = { id: string; name: string; away?: string | null };
+/** Where he can run. With only this computer there is no `list`. */
+export type JakeMachines = {
+  me?: string; on?: string | null; arriving?: boolean; trouble?: string | null;
+  list?: JakeComputer[]; waiting?: JakeComputer[]; asks?: JakeComputer | null;
+};
+
+/** The other computer he is on now, by name. */
+export function elsewhere({ machines }: JakeState): string | null {
+  if (!machines?.on || machines.on === machines.me) return null;
+  return machines.list?.find((it) => it.id === machines.on)?.name ?? null;
 }
 
 /** A calendar or mailbox he looks after. */

@@ -1,6 +1,8 @@
 // Jake on two computers of the same person: he runs on one, the other has the same conversation,
 // and he moves over with everything when that one is the better place.
 import { DatabaseSync } from 'node:sqlite';
+import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,6 +31,28 @@ const remoteOn = async (at: Daemon) => {
 };
 
 const git = (at: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: at, encoding: 'utf8' }).trim();
+
+/** Settings > Jake > Computers on one of them. */
+async function computers(page: Page, at: Daemon) {
+  await page.goto(`${at.consoleUrl}#jake`);
+  await page.locator('.jake-who').click();
+  await page.getByRole('button', { name: /Jake.s settings/ }).click();
+  const group = page.locator('section, div').filter({ has: page.getByRole('heading', { name: 'Computers', exact: true }) }).last();
+  await group.scrollIntoViewIfNeeded();
+  return group;
+}
+
+/** Nothing is cut off at any width, and it can be used without seeing it. */
+async function looksRight(page: Page, name: string) {
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.getByRole('heading', { name: 'Computers', exact: true }).evaluate((it) => it.scrollIntoView({ block: 'start' }));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${name} at ${width}`).toBeLessThanOrEqual(0);
+    if (process.env.JAKE_SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: `${process.env.JAKE_SHOTS}/computers-${name}-${width}.png` }); }
+  }
+  const found = await new AxeBuilder({ page }).include('main').analyze();
+  expect(found.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`), name).toEqual([]);
+}
 
 /** The same project on two computers. */
 function twoClones() {
@@ -86,10 +110,12 @@ test.beforeAll(async () => {
   cloud = await startCloud();
   [desk, server] = await Promise.all([startComputer(cloud, DESK, 'Desk'), startComputer(cloud, SERVER, 'Server')]);
   await Promise.all([desk, server].map(remoteOn));
+  // Past his introduction.
+  await Promise.all([desk, server].map((it) => jake(it, 'meet', { on: false })));
 });
 test.afterAll(async () => { await Promise.all([desk?.stop(), server?.stop()]); cloud?.stop(); });
 
-test('he moves to the better computer with everything he has', async () => {
+test('he moves to the better computer with everything he has', async ({ page, browser }) => {
   test.setTimeout(180_000);
   await jake(desk, 'settings', { settings: { enabled: true, sources: [] } });
   await jake(desk, 'memory', { about: 'me', text: '# Me\n\n- Likes short answers\n' });
@@ -103,10 +129,21 @@ test('he moves to the better computer with everything he has', async () => {
 
   // Added on one, let in on the other.
   await expect.poll(async () => (await jake(desk, 'computers')).computers?.find((it: { id: string }) => it.id === SERVER)?.remote, { timeout: 60_000 }).toBe(true);
-  expect(await jake(desk, 'add_computer', { computer: 'Server' })).not.toHaveProperty('message');
+  const here = await computers(page, desk);
+  await here.getByRole('button', { name: 'Add a computer' }).click();
+  await expect(here.getByRole('button', { name: 'Add Server' })).toBeEnabled();
+  await looksRight(page, 'add');
+  await here.getByRole('button', { name: 'Add Server' }).click();
+  await expect(here.getByText('Say yes there')).toBeVisible();
   await expect.poll(async () => (await jake(server, 'state')).machines.asks?.name, { timeout: 60_000 }).toBe('Desk');
   expect((await jake(server, 'state')).lists).toEqual([]);
-  await jake(server, 'allow_computer', { on: true });
+  const other = await (await browser.newContext()).newPage();
+  const there = await computers(other, server);
+  await looksRight(other, 'asks');
+  await there.getByRole('button', { name: 'Share', exact: true }).click();
+  await other.getByRole('alertdialog').getByRole('button', { name: 'Share' }).click();
+  await expect(here.getByText('Has all he knows')).toBeVisible({ timeout: 60_000 });
+  await looksRight(page, 'two');
   await expect.poll(async () => (await jake(server, 'state')).lists?.[0]?.text, { timeout: 60_000 }).toBe('Milk');
   expect(await on(desk)).toBe(DESK);
   expect(await on(server)).toBe(DESK);
@@ -118,16 +155,23 @@ test('he moves to the better computer with everything he has', async () => {
   expect((await jake(desk, 'state')).lists[0].done_at).not.toBeNull();
 
   // The server becomes the better place: he goes there, and the desk passes on.
-  await jake(desk, 'first_computer', { computer: SERVER });
+  await here.getByRole('button', { name: 'Put Server first' }).click();
   await expect.poll(() => on(desk), { timeout: 60_000 }).toBe(SERVER);
   await expect.poll(() => on(server)).toBe(SERVER);
+  await page.goto('about:blank');
+  await page.goto(`${desk.consoleUrl}#jake`);
+  await expect(page.getByText('online on Server')).toBeVisible();
+  await expect(page.getByRole('log').getByText('put milk on the list')).toBeVisible();
+  if (process.env.JAKE_SHOTS) { await page.setViewportSize({ width: 390, height: 844 }); await page.screenshot({ path: `${process.env.JAKE_SHOTS}/computers-chat-390.png` }); }
   const thread = await jake(desk, 'thread');
   expect(thread.messages.map((it: { text: string }) => it.text)).toEqual(['put milk on the list']);
   await jake(desk, 'memory', { about: 'me', text: '# Me\n\n- Said at the desk\n' });
   expect(readFileSync(memory, 'utf8')).toContain('Said at the desk');
 
   // Taken off the list, the desk has no Jake any more, and the server is alone again.
-  await jake(server, 'remove_computer', { computer: DESK });
+  await computers(other, server);
+  await other.getByRole('button', { name: 'Remove Desk' }).click();
+  await other.getByRole('alertdialog').getByRole('button', { name: 'Take off' }).click();
   await expect.poll(async () => (await jake(server, 'state')).machines.on, { timeout: 30_000 }).toBeUndefined();
   await expect.poll(async () => (await jake(desk, 'state')).settings.enabled, { timeout: 30_000 }).toBe(false);
   expect((await jake(server, 'state')).settings.enabled).toBe(true);
@@ -135,6 +179,7 @@ test('he moves to the better computer with everything he has', async () => {
   expect((await jake(desk, 'state')).lists).toEqual([]);
   expect((await jake(desk, 'thread')).messages).toEqual([]);
   expect(existsSync(path.join(desk.home, 'memory', 'me.md'))).toBe(false);
+  await other.context().close();
 });
 
 test('when his computer dies the other one goes on with his work', async () => {

@@ -62,7 +62,9 @@ async fn answer(
             crate::changes::notify(&["jake"], Vec::new());
             return crate::automation::store(db, state).await;
         }
-        "remove_computer" if word("computer").is_some_and(super::hop::is_waiting_here) => {
+        "remove_computer"
+            if super::hop::waits_here(db, word("computer").unwrap_or_default()).await =>
+        {
             super::hop::quit(db).await?;
             return crate::automation::store(db, state).await;
         }
@@ -252,7 +254,7 @@ async fn answer(
         "first_computer" => {
             let id = word("computer").ok_or("Say which computer.")?;
             update(&*db.lock().await, |settings| {
-                let at = settings.machines.iter().position(|it| it.id == id);
+                let at = settings.machines.iter().position(|it| it.is(id));
                 let at = at.ok_or("That computer is not on the list.")?;
                 settings.machines[..=at].rotate_right(1);
                 Ok(())

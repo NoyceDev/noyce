@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  askJake, dayName, dueWords, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
+  askJake, dayName, dueWords, elsewhere, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
   type JakeDraft, type JakeListItem, type JakeMessage, type JakeQuote, type JakeReply, type JakeState, type JakeTask,
 } from '../data/jake';
 import { announceChange, useDataChanged } from '../data/changes';
@@ -131,12 +131,14 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
     if (p.kind === 'image' && p.dataUrl) setPicture({ name: p.name, dataUrl: p.dataUrl });
     else void saveToDevice(p.name, { dataUrl: p.dataUrl, text: p.content });
   };
+  const there = state && elsewhere(state);
   const reply = (kind: JakeReply, id: string, task: JakeTask | undefined) => {
     if (kind === 'again') { const it = messages.find((m) => m.id === id); if (it) void say(it.text, { id, files: it.files, replyTo: it.reply_to }); return; }
     if (kind === 'settings') { onOpenSettings(); return; }
     const item = state?.brief.find((it) => `news-${it.id}` === id);
     if (kind === 'open-link') { if (item?.event.url) window.open(item.event.url, '_blank', 'noopener'); return; }
     if (!task) return;
+    if (kind === 'open-chat' && there) { setNotice(`That chat is on ${there}. Open it there.`); return; }
     if (kind === 'open-chat') { const at = task.steps.findLast((it) => it.run_id)?.run_id; if (at) onOpenChat(at); return; }
     const seen = Object.fromEntries(task.outbox.map((it) => [it.id, it.body]));
     void run(id, { start: 'start', later: 'cancel', send: 'approve', discard: 'discard' }[kind], { task: task.task.id, ...(kind === 'send' ? { seen } : {}) });
@@ -145,7 +147,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
   if (state && !state.settings.met) return <JakeOnboarding source={source} state={state} onState={setState} />;
   const mood = state?.mood ?? 'watching';
   const here = !source.connection || source.connection.state === 'ready';
-  const line = !here ? (linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : typing ? 'typing' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : 'online';
+  const line = !here ? (linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there}` : 'online';
   const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
   const failed = !loaded && (error || stateError);
   return (
@@ -154,7 +156,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
         {bar && createPortal(<>
           <button type="button" className="jake-who" aria-expanded={about} aria-controls={about ? 'jake-about' : undefined} onClick={() => setAbout(!about)}>
             <JakeFace mood={typing ? 'working' : mood} size={40} follow />
-            <span className="jake-name"><strong>Jake</strong><span className="jake-online" data-off={!here || undefined}><i aria-hidden="true" /><span className="ellipsis" role="status">{line}</span></span></span>
+            <span className="jake-name"><strong>Jake</strong><span className="jake-online" data-off={!here || state?.away ? true : undefined}><i aria-hidden="true" /><span className="ellipsis" role="status">{line}</span></span></span>
           </button>
           <button type="button" className="icon-btn" aria-label="Search messages" title="Search" aria-expanded={finding} onClick={() => setFinding(!finding)}><Icon name="search" size={18} /></button>
         </>, bar)}
@@ -198,7 +200,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
             )}
           </div>
         </div>
-        {(notice || (loaded && stateError)) && <p className="jake-notice" role="alert">{notice || stateError}</p>}
+        {(notice || (loaded && stateError) || state?.away) && <p className="jake-notice" role="alert">{notice || stateError || state?.away}</p>}
         <Write onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />
       </section>
       {picture && <Lightbox image={picture} onClose={() => setPicture(null)} />}

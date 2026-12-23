@@ -13,6 +13,14 @@ pub struct JakeMachine {
     pub name: String,
 }
 
+impl JakeMachine {
+    /// Whether the person means this one, by its id or its name.
+    #[must_use]
+    pub fn is(&self, called: &str) -> bool {
+        self.id == called || self.name.eq_ignore_ascii_case(called.trim())
+    }
+}
+
 /// Not renewed for this long, he starts and sends nothing.
 const QUIET: i64 = 75;
 /// Not renewed for this long, what runs is stopped.
