@@ -1,6 +1,6 @@
 //! Calendar and mail against servers that live inside the test.
 
-use super::calendar::{midnight, read_events};
+use super::calendar::{join, midnight, read_events, real};
 use super::outbox::Outbox;
 use super::{accounts, call, desk};
 use crate::integration_tools::Apis;
@@ -175,10 +175,13 @@ async fn imap(stream: TcpStream, said: Said) {
         } else if ask.starts_with("LIST") {
             "* LIST (\\HasNoChildren) \"/\" INBOX\r\n* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent Mail\"\r\n".to_owned()
         } else if ask.starts_with("EXAMINE") {
-            "* 2 EXISTS\r\n".to_owned()
+            "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] numbered\r\n".to_owned()
         } else if ask.starts_with("UID SEARCH") && !ask.is_ascii() {
             // As Gmail does.
-            write.write_all(format!("{tag} BAD letters\r\n").as_bytes()).await.unwrap();
+            write
+                .write_all(format!("{tag} BAD letters\r\n").as_bytes())
+                .await
+                .unwrap();
             continue;
         } else if ask.starts_with("UID SEARCH") {
             "* SEARCH 1 2\r\n".to_owned()
@@ -348,6 +351,76 @@ fn a_time_with_a_zone_is_said_in_the_persons_own() {
     assert_eq!(all[0].start, utc.with_timezone(&Local).naive_local());
 }
 
+#[test]
+fn what_repeats_every_hour_and_what_lasts_over_a_clock_change() {
+    let one = |rest: &str| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:h\r\n{rest}\r\nSUMMARY:Pill\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    };
+    let from = midnight(day("2026-12-24"));
+    let hourly = one("DTSTART:20250106T000000\r\nDURATION:PT5M\r\nRRULE:FREQ=HOURLY");
+    let all = read_events(&hourly, "", from, from + Duration::days(1));
+    assert_eq!(all.len(), 24);
+    // Two hours of a night in which New York loses one.
+    let night = one("DTSTART;TZID=America/New_York:20270314T013000\r\nDURATION:PT2H");
+    let from = midnight(day("2027-03-13"));
+    let all = read_events(&night, "", from, from + Duration::days(3));
+    let utc = "2027-03-14T08:30:00Z".parse::<chrono::DateTime<chrono::Utc>>();
+    assert_eq!(all[0].end, utc.unwrap().with_timezone(&Local).naive_local());
+    let zone = "America/New_York"
+        .parse::<calcard::common::timezone::Tz>()
+        .unwrap();
+    let real = |at: &str| real(&zone, at.parse().unwrap());
+    real("2027-03-14T01:30:00").unwrap();
+    real("2027-03-14T02:30:00").unwrap_err();
+    real("2027-11-07T01:30:00").unwrap_err();
+}
+
+#[tokio::test]
+async fn two_links_of_one_server_are_two_calendars() {
+    let it = home().await;
+    let app = axum::Router::new().fallback(|uri: Uri| async move {
+        let name = uri.path().trim_start_matches('/').to_owned();
+        format!("BEGIN:VCALENDAR\r\nX-WR-CALNAME:{name}\r\nEND:VCALENDAR\r\n")
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for path in ["Home", "Club", "Home"] {
+        let ask = json!({"type":"jake","op":"connect","link":format!("{url}/{path}")});
+        super::command(&it.db, &ask, LOCAL).await;
+    }
+    let all = accounts::all(&*it.db.lock().await).unwrap();
+    let names: Vec<&str> = all.iter().map(|it| it.user.as_str()).collect();
+    assert_eq!(names, ["Club", "Home"]);
+}
+
+#[tokio::test]
+async fn a_password_goes_only_to_the_server_the_person_named() {
+    let it = home().await;
+    let (thief, url) = dav_server().await;
+    let to = format!("{url}/.well-known/caldav");
+    let app = axum::Router::new().fallback(move || {
+        let to = to.clone();
+        async move { axum::response::Redirect::temporary(&to) }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut ask = it.connect.clone();
+    ask["caldav"] = json!(at);
+    let reply = super::command(&it.db, &ask, LOCAL).await;
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert!(thief.asked.lock().unwrap().is_empty());
+    let near = |href: &str| join("https://p1-caldav.icloud.com/x", href);
+    assert_eq!(near("/y").unwrap(), "https://p1-caldav.icloud.com/y");
+    near("https://p2-caldav.icloud.com/y").unwrap();
+    near("https://evil.com/y").unwrap_err();
+    near("http://p2-caldav.icloud.com/y").unwrap_err();
+    join("https://a.co.uk/", "https://b.co.uk/").unwrap_err();
+}
+
 #[tokio::test]
 async fn an_account_is_tried_before_it_is_kept_and_only_at_the_computer() {
     let it = home().await;
@@ -370,8 +443,12 @@ async fn an_account_is_tried_before_it_is_kept_and_only_at_the_computer() {
     );
     assert!(accounts::all(&*it.db.lock().await).unwrap().is_empty());
 
+    let mut first = String::new();
     for _ in 0..2 {
         let state = super::command(&it.db, &it.connect, LOCAL).await;
+        let id = state["accounts"][0]["id"].as_str().unwrap().to_owned();
+        assert!(first.is_empty() || first == id, "a new password only");
+        first = id;
         assert!(!state.to_string().contains("right"), "never shown again");
         let shown = &state["accounts"];
         assert_eq!(
@@ -391,7 +468,14 @@ async fn an_account_is_tried_before_it_is_kept_and_only_at_the_computer() {
     assert!(!kept.contains("right"), "{kept}");
     assert_eq!(accounts::hosts(&*it.db.lock().await).len(), 3);
 
+    // Other servers: what was written for the old ones never goes there, nor does the password.
+    let mail = json!({"op":"send","to":"sam@acme.dev","subject":"Hi","text":"Hello."});
+    it.ask("noyce_mail", mail).await.unwrap();
+    super::command(&it.db, &wrong("caldav", ""), LOCAL).await;
     let id = accounts::all(&*it.db.lock().await).unwrap()[0].id.clone();
+    assert_ne!(id, first);
+    accounts::secret(&first).await.unwrap_err();
+    assert!(it.yes().await.unwrap_err().contains("not connected"));
     accounts::secret(&id).await.unwrap();
     super::command(
         &it.db,
@@ -424,6 +508,9 @@ async fn an_event_is_added_changed_and_removed_after_a_yes() {
     assert_eq!(item.state, OutboxState::Published);
     desk::deliver(&it.db, &item).await.unwrap();
     assert_eq!(it.dav.events.lock().unwrap().len(), 1);
+    let mut other = item.clone();
+    other.body = other.body.replace("Lunch", "Dinner");
+    desk::deliver(&it.db, &other).await.unwrap_err();
 
     let look = json!({"op":"events","from":"2026-12-24","to":"2026-12-24"});
     let seen = it.ask("noyce_calendar", look.clone()).await.unwrap();
@@ -524,15 +611,35 @@ async fn mail_is_read_without_a_trace_and_answered_after_a_yes() {
         read.contains("Attached (not opened): contract.pdf") && !read.contains("<p>"),
         "{read}"
     );
+    // The server gave out its numbers anew, or the folder with everything is gone: the number may
+    // be another mail now.
+    for other in [id.replace("/7/", "/8/"), id.replace("/inbox/", "/all/")] {
+        let ask = json!({"op":"send","answers":other,"text":"Yes."});
+        let no = it.ask("noyce_mail", ask).await.unwrap_err();
+        assert!(no.contains("not there any more"), "{no}");
+    }
     let evil = json!({"op":"search","text":"x\" DELETED \"\r\nA1 LOGOUT"});
     let found = it.ask("noyce_mail", evil).await.unwrap();
     assert!(found.contains("Sale"), "a search shows all: {found}");
     let letters = json!({"op":"search","text":"contract M\u{fc}ller"});
     it.ask("noyce_mail", letters).await.unwrap();
-    let last = |it: &Said| it.lock().unwrap().iter().rfind(|it| it.contains("SEARCH")).cloned();
-    assert!(last(&it.imap).unwrap().ends_with("TEXT \"contract\""), "what the server can look for");
+    let last = |it: &Said| {
+        it.lock()
+            .unwrap()
+            .iter()
+            .rfind(|it| it.contains("SEARCH"))
+            .cloned()
+    };
+    assert!(
+        last(&it.imap).unwrap().ends_with("TEXT \"contract\""),
+        "what the server can look for"
+    );
     let letters = json!({"op":"search","text":"M\u{fc}ller"});
-    it.ask("noyce_mail", letters).await.unwrap_err();
+    let no = it.ask("noyce_mail", letters).await.unwrap();
+    assert!(
+        no.starts_with("Could not be read") && no.contains("cannot search"),
+        "not that there is none: {no}"
+    );
     {
         let said = it.imap.lock().unwrap();
         let search = said.iter().find(|it| it.contains("LOGOUT\"")).unwrap();
@@ -581,13 +688,18 @@ async fn mail_is_read_without_a_trace_and_answered_after_a_yes() {
     ] {
         assert!(sent.contains(part), "{part} is missing in {sent}");
     }
-    let kept = it
-        .imap
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|it| it.contains("APPEND \"Sent Mail\" (\\Seen)"));
-    assert!(kept, "a copy is in Sent");
+    let kept = || {
+        let said = it.imap.lock().unwrap();
+        said.iter()
+            .any(|it| it.contains("APPEND \"Sent Mail\" (\\Seen)"))
+    };
+    let copy = async {
+        while !kept() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let copy = tokio::time::timeout(std::time::Duration::from_secs(10), copy);
+    copy.await.expect("a copy is in Sent");
     let task = it.db.lock().await.jake_task(&task).unwrap().unwrap();
     assert_eq!(task.status, TaskStatus::Published);
 }
@@ -615,7 +727,13 @@ async fn trust_covers_only_what_is_the_persons_alone() {
     );
     let said = it.ask("noyce_calendar", add(json!([]))).await.unwrap();
     assert!(said.contains("trusts you"), "{said}");
-    assert!(desk::may_go(&it.draft().await, &settings));
+    let mut new = it.draft().await;
+    assert!(desk::may_go(&new, &settings));
+    new.body = new.body.replace("Add to", "Change in");
+    assert!(
+        !desk::may_go(&new, &settings),
+        "what is there already waits"
+    );
     let no = it
         .ask("noyce_calendar", add(json!(["sam"])))
         .await

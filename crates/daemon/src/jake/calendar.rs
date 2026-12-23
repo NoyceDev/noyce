@@ -17,8 +17,8 @@ use std::time::Instant;
 
 /// Largest calendar read.
 const MAX_BYTES: usize = 20 * 1024 * 1024;
-/// Most times one repeating event is followed.
-const MAX_REPEATS: i64 = 20_000;
+/// Most times one repeating event is followed: an hourly one for twenty years.
+const MAX_REPEATS: usize = 200_000;
 /// How long a calendar link is not read again.
 const FRESH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
@@ -41,7 +41,8 @@ pub(super) struct Found {
     pub(super) writable: bool,
 }
 
-fn client(url: &str) -> Result<Client, String> {
+/// `follows` is off where the password goes along: whoever is sent on to would get it too.
+fn client(url: &str, follows: bool) -> Result<Client, String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "That is no address.".to_owned())?;
     let here = parsed.host_str().is_some_and(accounts::is_here);
     if parsed.scheme() != "https" && !(here && parsed.scheme() == "http") {
@@ -51,9 +52,16 @@ fn client(url: &str) -> Result<Client, String> {
         .timeout(std::time::Duration::from_secs(20))
         .user_agent("noyce")
         .https_only(!here)
+        .redirect(if follows {
+            reqwest::redirect::Policy::limited(5)
+        } else {
+            reqwest::redirect::Policy::none()
+        })
         .build()
         .map_err(|_| "Noyce could not open a connection.".to_owned())
 }
+
+const SILENT: &str = "The server did not answer.";
 
 async fn body(mut response: Response) -> Result<String, String> {
     let mut all = Vec::new();
@@ -70,7 +78,10 @@ async fn body(mut response: Response) -> Result<String, String> {
 async fn send(request: RequestBuilder) -> Result<Response, String> {
     // An error of reqwest names the address, and a private link is a secret.
     let sent = request.send().await;
-    let response = sent.map_err(|_| "The server did not answer.".to_owned())?;
+    checked(sent.map_err(|_| SILENT.to_owned())?)
+}
+
+fn checked(response: Response) -> Result<Response, String> {
     match response.status() {
         it if it.is_success() => Ok(response),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
@@ -86,7 +97,7 @@ async fn send(request: RequestBuilder) -> Result<Response, String> {
 
 /// Reads a calendar link.
 pub(super) async fn read_link(link: &str) -> Result<String, String> {
-    let text = body(send(client(link)?.get(link)).await?).await?;
+    let text = body(send(client(link, true)?.get(link)).await?).await?;
     if !text
         .trim_start_matches('\u{feff}')
         .trim_start()
@@ -115,15 +126,23 @@ async fn propfind(
     let ask = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>{props}</d:prop></d:propfind>"#
     );
-    let request = client
-        .request(method("PROPFIND"), url)
-        .basic_auth(&account.user, Some(password))
-        .header("Depth", depth)
-        .header("Content-Type", "application/xml; charset=utf-8")
-        .body(ask);
-    let response = send(request).await?;
-    let at = response.url().to_string();
-    Ok((at, body(response).await?))
+    let mut at = url.to_owned();
+    for _ in 0..5 {
+        let request = client
+            .request(method("PROPFIND"), &at)
+            .basic_auth(&account.user, Some(password))
+            .header("Depth", depth)
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(ask.clone());
+        let sent = request.send().await;
+        let response = sent.map_err(|_| SILENT.to_owned())?;
+        let on = response.headers().get("location");
+        match on.and_then(|it| it.to_str().ok()) {
+            Some(on) if response.status().is_redirection() => at = join(&at, on)?,
+            _ => return Ok((at, body(checked(response)?).await?)),
+        }
+    }
+    Err("The server sends in circles.".to_owned())
 }
 
 type Node<'a> = roxmltree::Node<'a, 'a>;
@@ -144,29 +163,30 @@ fn text_of(node: Node<'_>, name: &'static str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// An address below `at`. One of another server than the person named is not followed, except
-/// between the servers of one provider.
-fn join(at: &str, href: &str) -> Result<String, String> {
+/// An address the server names. The password goes there, so it has to be the server the person
+/// named; only Apple keeps each person's calendars on a server of its own.
+pub(super) fn join(at: &str, href: &str) -> Result<String, String> {
     let no = || "The server gave an address Noyce does not follow.".to_owned();
     let base = reqwest::Url::parse(at).map_err(|_| no())?;
     let url = base.join(href.trim()).map_err(|_| no())?;
-    let provider = |it: &reqwest::Url| {
-        let host = it.host_str().unwrap_or_default().to_owned();
-        let parts: Vec<&str> = host.rsplit('.').take(2).collect();
-        match host.parse::<std::net::IpAddr>() {
-            Ok(_) => host.clone(),
-            Err(_) => parts.join("."),
-        }
+    let apple = |it: &reqwest::Url| {
+        let host = it.host_str().unwrap_or_default();
+        it.scheme() == "https" && it.port().is_none() && host.ends_with(".icloud.com")
     };
-    if url.scheme() != base.scheme() || provider(&url) != provider(&base) {
-        return Err(no());
+    if url.origin() == base.origin() || (apple(&url) && apple(&base)) {
+        return Ok(url.into());
     }
-    Ok(url.into())
+    Err(match url.host_str() {
+        Some(host) if url.scheme() == "https" => format!(
+            "The server sends on to {host}. If that is right, connect it with https://{host} as the calendar server."
+        ),
+        _ => no(),
+    })
 }
 
 /// Finds the calendars of an account.
 pub(super) async fn discover(account: &Account, password: &str) -> Result<Vec<Calendar>, String> {
-    let client = client(&account.caldav)?;
+    let client = client(&account.caldav, false)?;
     let who = "<d:current-user-principal/>";
     let known = join(&account.caldav, "/.well-known/caldav")?;
     let mut principal = None;
@@ -326,7 +346,7 @@ async fn report(
         stamp(from),
         stamp(to)
     );
-    let request = client(&calendar.url)?
+    let request = client(&calendar.url, false)?
         .request(method("REPORT"), &calendar.url)
         .basic_auth(&account.user, Some(password))
         .header("Depth", "1")
@@ -360,6 +380,17 @@ fn utc(at: NaiveDateTime) -> DateTime<Utc> {
             .earliest()
     });
     local.map_or_else(|| at.and_utc(), |it| it.to_utc())
+}
+
+/// Whether the clocks show this time exactly once. Twice a year an hour is skipped or comes again.
+pub(super) fn real<Z: chrono::TimeZone>(zone: &Z, at: NaiveDateTime) -> Result<(), String> {
+    match zone.from_local_datetime(&at) {
+        chrono::LocalResult::Single(_) => Ok(()),
+        _ => Err(format!(
+            "The clocks change that night, so {} is not one clear time. Take another.",
+            at.format("%H:%M")
+        )),
+    }
 }
 
 /// The person's own time. What has no zone means the time where they are.
@@ -428,16 +459,23 @@ fn expand(
     let first = one.components.len();
     one.components.extend(group.iter().map(|it| (*it).clone()));
     let repeats = group.iter().any(|it| it.is_recurrent());
-    // Four a day are enough for all that people put in a calendar.
     let began = group.iter().filter_map(|it| {
         let start = it.property(&Property::Dtstart)?.values.first()?;
         start.as_partial_date_time()?.to_date_time()
     });
     let began = began.map(|it| it.date_time).min().unwrap_or(from);
-    let turns = ((to - began).num_days() + 2).saturating_mul(4);
-    let limit = usize::try_from(turns.clamp(1, MAX_REPEATS)).unwrap_or(1);
+    // Once a day is what most do; one that repeats more often is followed further.
+    let mut limit = usize::try_from((to - began).num_days() + 2).unwrap_or(1);
+    let times = loop {
+        let times = one.expand_dates(Tz::Floating, limit).events;
+        let there = times.len() < limit || times.iter().any(|it| local(&it.start) >= to);
+        if there || limit >= MAX_REPEATS {
+            break times;
+        }
+        limit = limit.saturating_mul(8).min(MAX_REPEATS);
+    };
     let mut out = Vec::new();
-    for it in one.expand_dates(Tz::Floating, limit).events {
+    for it in times {
         let Some(from_there) = one
             .components
             .get(it.comp_id as usize)
@@ -448,7 +486,7 @@ fn expand(
         let start = local(&it.start);
         let end = match &it.end {
             TimeOrDelta::Time(at) => local(at),
-            TimeOrDelta::Delta(long) => start + *long,
+            TimeOrDelta::Delta(long) => local(&(it.start + *long)),
         };
         let day = from_there.property(&Property::Dtstart);
         let all_day = day
@@ -631,6 +669,8 @@ fn changed_text(text: &str, event: &DayEvent) -> Result<String, String> {
 pub(super) const REPEATS: &str =
     "That event repeats. Change it in your calendar app, so it is clear which of them you mean.";
 
+pub(super) const NO_VERSION: &str = "That calendar does not say whether an event was changed meanwhile. Change it in your calendar app.";
+
 /// Does what the person said yes to. `place` is where the event is, or the calendar for a new
 /// one. `id` is the same when it is tried again, so an event is never there twice.
 pub(super) async fn put(
@@ -642,7 +682,10 @@ pub(super) async fn put(
     id: &str,
 ) -> Result<(), String> {
     use noyce_core::jake::EventDo;
-    let client = client(&place.calendar)?;
+    if what != EventDo::Add && place.etag.is_empty() {
+        return Err(NO_VERSION.to_owned());
+    }
+    let client = client(&place.calendar, false)?;
     let auth = |it: RequestBuilder| it.basic_auth(&account.user, Some(password));
     let calendar = "text/calendar; charset=utf-8";
     match what {
@@ -654,32 +697,38 @@ pub(super) async fn put(
                 .header("Content-Type", calendar)
                 .body(new_text(event, id, &account.user));
             match put.send().await {
-                // It got there the last time.
-                Ok(it) if it.status() == StatusCode::PRECONDITION_FAILED => Ok(()),
+                Ok(it) if it.status() == StatusCode::PRECONDITION_FAILED => {
+                    let there = body(send(auth(client.get(&url))).await?).await?;
+                    let there = read_events(&there, &account.user, event.start, event.end);
+                    let same = |it: &DayEvent| {
+                        (&it.title, it.start, it.end) == (&event.title, event.start, event.end)
+                    };
+                    // It got there the last time.
+                    match there.iter().any(same) {
+                        true => Ok(()),
+                        false => Err("An earlier try is in the calendar already, as it was worded then. Change it there.".to_owned()),
+                    }
+                }
                 Ok(it) if it.status().is_success() => Ok(()),
                 Ok(it) => Err(format!(
                     "The server answered with {}.",
                     it.status().as_u16()
                 )),
-                Err(_) => Err("The server did not answer.".to_owned()),
+                Err(_) => Err(SILENT.to_owned()),
             }
         }
         EventDo::Change => {
             let now = send(auth(client.get(&place.href))).await?;
             let text = changed_text(&body(now).await?, event)?;
             let put = auth(client.put(&place.href)).header("Content-Type", calendar);
-            send(if_same(put, place).body(text)).await.map(|_| ())
+            send(put.header("If-Match", &place.etag).body(text))
+                .await
+                .map(|_| ())
         }
-        EventDo::Remove => send(if_same(auth(client.delete(&place.href)), place))
-            .await
-            .map(|_| ()),
-    }
-}
-
-fn if_same(request: RequestBuilder, place: &Place) -> RequestBuilder {
-    match place.etag.is_empty() {
-        true => request,
-        false => request.header("If-Match", &place.etag),
+        EventDo::Remove => {
+            let gone = auth(client.delete(&place.href)).header("If-Match", &place.etag);
+            send(gone).await.map(|_| ())
+        }
     }
 }
 

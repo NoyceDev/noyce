@@ -165,7 +165,7 @@ function Desk({ source, phone, accounts, onState, onRemove }: { source: Source; 
     return `${mail ? 'Mail and calendar' : 'Calendar'}${list && mail ? `: ${list}` : ''}${read_only ? ', read only' : ''}`;
   };
   const field = (key: keyof typeof NEW, label: string, more: InputHTMLAttributes<HTMLInputElement> = {}) => (
-    <label className="jake-field"><span>{label}</span><input className="input" name={key} value={typed[key]} onChange={(e) => { setTyped({ ...typed, [key]: e.target.value }); setError(''); }} autoCapitalize="none" autoCorrect="off" spellCheck={false} {...more} /></label>
+    <label className="jake-field"><span>{label}</span><input className="input" name={key} value={typed[key]} onChange={(e) => { setTyped({ ...typed, [key]: e.target.value }); setError(''); }} autoCapitalize="none" autoCorrect="off" spellCheck={false} readOnly={busy} {...more} /></label>
   );
   const connect = (e: FormEvent) => {
     e.preventDefault();

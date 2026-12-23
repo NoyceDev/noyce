@@ -1876,6 +1876,12 @@ pub async fn run_stdio(db: &Arc<AsyncMutex<Database>>) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
 
+    /// All tools but Jake's own.
+    fn for_every_agent() -> usize {
+        let names = noyce_pty::agent_tools::TOOL_NAMES.iter();
+        names.filter(|it| !crate::jake::only_his(it)).count()
+    }
+
     #[test]
     fn noyce_targets_profiles_omit_launch_configuration() {
         let profile = sanitize_cli_profile(&json!({
@@ -2805,7 +2811,7 @@ mod tests {
         )
         .await;
         let tools = list["result"]["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), noyce_pty::agent_tools::TOOL_NAMES.len() - 1);
+        assert_eq!(tools.len(), for_every_agent());
         assert!(tools.iter().any(|tool| tool["name"] == "noyce_browser"));
         assert!(tools.iter().any(|tool| tool["name"] == "noyce_device"));
 
@@ -2927,10 +2933,7 @@ mod tests {
         assert_eq!(github["annotations"]["readOnlyHint"], true);
         // An agent Noyce did not start sees every tool but Jake's own, and is told why a call
         // cannot run.
-        assert_eq!(
-            list(Arc::clone(&db), None).await.len(),
-            noyce_pty::agent_tools::TOOL_NAMES.len() - 1
-        );
+        assert_eq!(list(Arc::clone(&db), None).await.len(), for_every_agent());
         db.lock()
             .await
             .jake_add_session("jakes", None, "chat", "codex")

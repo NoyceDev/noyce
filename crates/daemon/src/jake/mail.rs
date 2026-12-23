@@ -3,6 +3,7 @@
 
 use super::accounts::{self, Account, host_and_port, is_here};
 use async_imap::Session;
+use async_imap::imap_proto::{MailboxDatum, Response, Status};
 use async_imap::types::{Fetch, NameAttribute};
 use chrono::{DateTime, Utc};
 use futures_util::TryStreamExt as _;
@@ -12,10 +13,9 @@ use lettre::{AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor};
 use mail_parser::{Address, MessageParser, MimeHeaders as _};
 use noyce_core::jake::{Letter, from_a_person};
 use rustls_platform_verifier::ConfigVerifierExt as _;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::ClientConfig;
@@ -27,6 +27,8 @@ const PATIENCE: Duration = Duration::from_secs(25);
 pub(super) const MOST: usize = 25;
 /// Bytes of a mail that are read. Attachments come last and are only named.
 const MAX_BYTES: usize = 512 * 1024;
+/// Most bytes a mail server may say in one look.
+const MAX_TALK: u64 = 16 * 1024 * 1024;
 
 const SILENT: &str = "The mail server did not answer.";
 const REFUSED: &str = "The mail server did not accept the sign-in. Most need an app password.";
@@ -40,6 +42,8 @@ type Mailbox = Session<Box<dyn Line>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Head {
     pub(super) uid: u32,
+    /// Changes when the server gives out its numbers anew.
+    pub(super) numbering: u32,
     /// In the folder with everything, not the inbox.
     pub(super) archived: bool,
     pub(super) from: String,
@@ -83,6 +87,9 @@ async fn open(account: &Account, password: &str) -> Result<Mailbox, String> {
             "The mail server has no safe connection there. Look at the port.".to_owned()
         })?)
     };
+    // A server that never stops talking is hung up on.
+    let (reads, writes) = tokio::io::split(line);
+    let line: Box<dyn Line> = Box::new(tokio::io::join(reads.take(MAX_TALK), writes));
     let mut client = async_imap::Client::new(line);
     let hello = client.read_response().await;
     if !matches!(hello, Ok(Some(_))) {
@@ -176,6 +183,28 @@ pub(super) async fn list(
     .await
 }
 
+/// The numbers of the mails that fit. The library's own search takes a refusal for "none".
+async fn numbers(it: &mut Mailbox, query: &str) -> Result<Vec<u32>, String> {
+    let no = failed("search");
+    let Ok(asked) = it.run_command(format!("UID SEARCH {query}")).await else {
+        return Err(no(()));
+    };
+    let mut found = Vec::new();
+    while let Ok(Some(answer)) = it.read_response().await {
+        match answer.parsed() {
+            Response::MailboxData(MailboxDatum::Search(some)) => found.extend(some),
+            Response::Done { tag, status, .. } if *tag == asked => {
+                return match status {
+                    Status::Ok => Ok(found),
+                    _ => Err(no(())),
+                };
+            }
+            _ => {}
+        }
+    }
+    Err(SILENT.to_owned())
+}
+
 async fn list_in(it: &mut Mailbox, search: &Search) -> Result<Vec<Head>, String> {
     let everything = match search.waiting {
         true => None,
@@ -183,9 +212,10 @@ async fn list_in(it: &mut Mailbox, search: &Search) -> Result<Vec<Head>, String>
     };
     let archived = everything.is_some();
     let place = everything.unwrap_or_else(|| "INBOX".to_owned());
-    it.examine(&place).await.map_err(failed("open the inbox"))?;
+    let open = it.examine(&place).await.map_err(failed("open the inbox"))?;
+    let numbering = open.uid_validity.unwrap_or_default();
     let asked = query(search);
-    let mut found = it.uid_search(&asked).await;
+    let mut found = numbers(it, &asked).await;
     if found.is_err() && !asked.is_ascii() {
         // Not every server looks for letters beyond English ones.
         let plain = |text: &str| {
@@ -198,12 +228,13 @@ async fn list_in(it: &mut Mailbox, search: &Search) -> Result<Vec<Head>, String>
             ..search.clone()
         };
         if less.text.is_empty() && less.from.is_empty() {
-            return Err("The mail server cannot search for those letters. Try another word.".into());
+            return Err(
+                "The mail server cannot search for those letters. Try another word.".into(),
+            );
         }
-        found = it.uid_search(query(&less)).await;
+        found = numbers(it, &query(&less)).await;
     }
-    let found: HashSet<u32> = found.map_err(failed("search"))?;
-    let mut found: Vec<u32> = found.into_iter().collect();
+    let mut found = found?;
     found.sort_unstable_by(|a, b| b.cmp(a));
     // Lists and machines are taken out below.
     found.truncate(MOST * if search.waiting { 4 } else { 1 });
@@ -218,7 +249,13 @@ async fn list_in(it: &mut Mailbox, search: &Search) -> Result<Vec<Head>, String>
         .try_collect()
         .await
         .map_err(failed("list the mail"))?;
-    let mut heads: Vec<Head> = mails.iter().filter_map(|it| head(it, archived)).collect();
+    if mails.is_empty() {
+        return Err(failed("list the mail")(()));
+    }
+    let mut heads: Vec<Head> = mails
+        .iter()
+        .filter_map(|it| head(it, archived, numbering))
+        .collect();
     heads.sort_by_key(|it| std::cmp::Reverse((it.at, it.uid)));
     if search.waiting {
         heads.retain(|it| it.person);
@@ -227,7 +264,7 @@ async fn list_in(it: &mut Mailbox, search: &Search) -> Result<Vec<Head>, String>
     Ok(heads)
 }
 
-fn head(it: &Fetch, archived: bool) -> Option<Head> {
+fn head(it: &Fetch, archived: bool, numbering: u32) -> Option<Head> {
     let bytes = it.header()?;
     let mail = MessageParser::default().parse(bytes)?;
     let sender = mail.from().and_then(Address::first);
@@ -242,6 +279,7 @@ fn head(it: &Fetch, archived: bool) -> Option<Head> {
         || has("Auto-Submitted").is_some_and(|it| it != "no");
     Some(Head {
         uid: it.uid?,
+        numbering,
         archived,
         from: sender
             .map(|it| one(it.name(), it.address()))
@@ -277,25 +315,31 @@ fn many(it: Option<&Address<'_>>) -> String {
 pub(super) async fn read(
     account: &Account,
     password: &str,
-    uid: u32,
-    archived: bool,
+    (archived, numbering, uid): (bool, u32, u32),
 ) -> Result<Mail, String> {
     patient(async {
         let mut it = open(account, password).await?;
-        let out = read_in(&mut it, uid, archived).await;
+        let out = read_in(&mut it, (archived, numbering, uid)).await;
         let _ = it.logout().await;
         out
     })
     .await
 }
 
-async fn read_in(it: &mut Mailbox, uid: u32, archived: bool) -> Result<Mail, String> {
+async fn read_in(
+    it: &mut Mailbox,
+    (archived, numbering, uid): (bool, u32, u32),
+) -> Result<Mail, String> {
+    // The same number is another mail in another folder.
+    let gone = "That mail is not there any more. Look it up again.";
     let place = match archived {
-        true => folder(it, &NameAttribute::All).await,
-        false => None,
+        true => folder(it, &NameAttribute::All).await.ok_or(gone)?,
+        false => "INBOX".to_owned(),
     };
-    let place = place.unwrap_or_else(|| "INBOX".to_owned());
-    it.examine(&place).await.map_err(failed("open the inbox"))?;
+    let open = it.examine(&place).await.map_err(failed("open the inbox"))?;
+    if open.uid_validity.unwrap_or_default() != numbering {
+        return Err(gone.to_owned());
+    }
     let what = format!("(UID BODY.PEEK[]<0.{MAX_BYTES}>)");
     let mails: Vec<Fetch> = it
         .uid_fetch(uid.to_string(), what)
@@ -304,8 +348,8 @@ async fn read_in(it: &mut Mailbox, uid: u32, archived: bool) -> Result<Mail, Str
         .try_collect()
         .await
         .map_err(failed("open that mail"))?;
-    let bytes = mails.iter().find_map(Fetch::body);
-    let bytes = bytes.ok_or("That mail is not there any more.")?;
+    let bytes = mails.iter().find(|it| it.uid == Some(uid));
+    let bytes = bytes.and_then(Fetch::body).ok_or(gone)?;
     full(bytes).ok_or_else(|| "Noyce cannot read that mail.".to_owned())
 }
 
@@ -377,6 +421,8 @@ pub(super) async fn try_sending(account: &Account, password: &str) -> Result<(),
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct Thread {
+    /// The account it is sent with.
+    pub(super) account: String,
     pub(super) answers: String,
     pub(super) references: Vec<String>,
 }
@@ -431,20 +477,26 @@ pub(super) async fn send(account: &Account, password: &str, mail: Message) -> Re
     })?;
     // Google keeps one itself.
     if !account.smtp.contains("gmail.com") {
-        let keep = patient(async {
-            let mut it = open(account, password).await?;
-            if let Some(place) = folder(&mut it, &NameAttribute::Sent).await {
-                let kept = it.append(&place, Some("(\\Seen)"), None, &bytes).await;
-                kept.map_err(failed("keep a copy"))?;
-            }
-            let _ = it.logout().await;
-            Ok(())
-        });
-        if keep.await.is_err() {
-            tracing::warn!("a mail was sent, but no copy could be kept in Sent");
-        }
+        // It is sent, whatever becomes of the copy.
+        let (account, password) = (account.clone(), password.to_owned());
+        tokio::spawn(keep(account, password, bytes));
     }
     Ok(())
+}
+
+async fn keep(account: Account, password: String, bytes: Vec<u8>) {
+    let keep = patient(async {
+        let mut it = open(&account, &password).await?;
+        if let Some(place) = folder(&mut it, &NameAttribute::Sent).await {
+            let kept = it.append(&place, Some("(\\Seen)"), None, &bytes).await;
+            kept.map_err(failed("keep a copy"))?;
+        }
+        let _ = it.logout().await;
+        Ok(())
+    });
+    if keep.await.is_err() {
+        tracing::warn!("a mail was sent, but no copy could be kept in Sent");
+    }
 }
 
 /// Looks in all mailboxes at once: what was found with the account's id, newest first, and what

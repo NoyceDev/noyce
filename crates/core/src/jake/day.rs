@@ -174,9 +174,15 @@ pub fn read_event(text: &str) -> Option<EventDraft> {
     };
     for line in lines {
         if let Some(place) = line.strip_prefix("Where:") {
+            if !event.place.is_empty() {
+                return None;
+            }
             place.trim().clone_into(&mut event.place);
         } else {
             let guests = line.strip_prefix("Guests:")?.split(',');
+            if !event.guests.is_empty() {
+                return None;
+            }
             let guests = guests.map(|it| it.trim().to_owned());
             event.guests = guests.filter(|it| !it.is_empty()).collect();
         }
@@ -237,6 +243,10 @@ pub fn read_letter(text: &str) -> Option<Letter> {
             "Subject" => &mut it.subject,
             _ => return None,
         };
+        // Said twice, it is unclear which one counts.
+        if !slot.is_empty() {
+            return None;
+        }
         value.trim().clone_into(slot);
     }
     let whole = !it.from.is_empty() && !it.to.is_empty() && !it.text.is_empty();
@@ -427,6 +437,10 @@ mod tests {
             None
         );
         assert_eq!(read_letter("From: k@b.c\nSubject: x\n\nHi"), None);
+        assert_eq!(
+            read_letter("From: k@b.c\nTo: a@b.c\nTo: d@e.f\nSubject: x\n\nHi"),
+            None
+        );
         assert_eq!(read_letter("From: k@b.c\nTo: a@b.c\nSubject: x"), None);
     }
 

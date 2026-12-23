@@ -590,7 +590,7 @@ impl Outbox {
         if let Some(item) = unsure {
             let why = match item.kind {
                 TrustedAction::Mail => {
-                    "Noyce stopped while it sent the mail. Look in your Sent folder before you send it again."
+                    "Noyce stopped while it sent the mail, so it may be out already. Your Sent folder can show it, but not always. Send it again only if you are sure."
                 }
                 _ => {
                     "Noyce stopped while it sent the comment. Look whether it is on the ticket before you send it again."

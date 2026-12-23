@@ -41,6 +41,8 @@ pub(super) struct Account {
     pub(super) caldav: String,
     /// Host of a calendar link.
     pub(super) link: String,
+    /// Tells one link from another without saying it.
+    pub(super) mark: String,
     pub(super) calendars: Vec<Calendar>,
 }
 
@@ -128,7 +130,7 @@ pub(super) async fn forget(id: &str) -> Result<(), String> {
     vault(move || delete_profile_secret(DEFAULT_PROFILE_ID, &key)).await
 }
 
-/// Connects an account after trying it. One with the same name is replaced.
+/// Connects an account after trying it. The same one again is replaced.
 pub(super) async fn add(db: &Arc<Mutex<Database>>, request: &Value) -> Result<(), String> {
     let word = |key: &str| {
         let it = request[key].as_str().unwrap_or_default().trim();
@@ -141,20 +143,40 @@ pub(super) async fn add(db: &Arc<Mutex<Database>>, request: &Value) -> Result<()
         with_link(&link, &word("name")).await?
     };
     let accounts = store(db, all).await?;
-    let old = accounts.iter().find(|it| it.user == account.user);
+    let same = |it: &&Account| match account.mark.is_empty() {
+        true => it.mark.is_empty() && it.user.eq_ignore_ascii_case(&account.user),
+        false => it.mark == account.mark,
+    };
+    let old = accounts.iter().find(same);
     if old.is_none() && accounts.len() >= MOST {
         return Err(format!("Jake looks after up to {MOST} accounts."));
     }
-    let id = old.map_or_else(new_id, |it| it.id.clone());
-    let key = secret_key(&id);
+    // A password never meets a server it was not given for: other servers are another account, and
+    // what waits for a yes does not go there.
+    let servers = |it: &Account| (it.imap.clone(), it.smtp.clone(), it.caldav.clone());
+    let kept = old.filter(|it| servers(it) == servers(&account));
+    let id = kept.map_or_else(new_id, |it| it.id.clone());
+    let replaced = old.map(|it| it.id.clone()).filter(|it| *it != id);
+    let (key, new) = (secret_key(&id), id.clone());
     vault(move || save_profile_secret(DEFAULT_PROFILE_ID, &key, &secret)).await?;
-    store(db, move |db| {
+    let old = replaced.clone();
+    let done = store(db, move |db| {
         let mut accounts = all(db)?;
-        accounts.retain(|it| it.id != id);
+        accounts.retain(|it| it.id != id && old.as_ref() != Some(&it.id));
         accounts.push(Account { id, ..account });
         save(db, &accounts)
     })
-    .await
+    .await;
+    // What no account uses is not kept.
+    let unused = if done.is_ok() {
+        replaced
+    } else {
+        kept.is_none().then_some(new)
+    };
+    if let Some(id) = unused {
+        forget(&id).await?;
+    }
+    done
 }
 
 async fn with_link(link: &str, name: &str) -> Result<(Account, String), String> {
@@ -162,9 +184,15 @@ async fn with_link(link: &str, name: &str) -> Result<(Account, String), String> 
         Some(rest) => format!("https://{rest}"),
         None => link.to_owned(),
     };
-    calendar::read_link(&link).await?;
+    let text = calendar::read_link(&link).await?;
     let host = host_of(&link);
-    let name = if name.is_empty() { &host } else { name };
+    let own = text.lines().find_map(|it| it.strip_prefix("X-WR-CALNAME:"));
+    let own = own.map(str::trim).filter(|it| !it.is_empty());
+    let name = if name.is_empty() {
+        own.unwrap_or(&host)
+    } else {
+        name
+    };
     let account = Account {
         user: name.to_owned(),
         calendars: vec![Calendar {
@@ -172,7 +200,8 @@ async fn with_link(link: &str, name: &str) -> Result<(Account, String), String> 
             url: String::new(),
             writable: false,
         }],
-        link: host,
+        mark: print(&link),
+        link: host.clone(),
         ..Account::default()
     };
     Ok((account, link))

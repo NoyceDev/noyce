@@ -3,7 +3,7 @@
 //! down like a finished task and waits for the person's yes.
 
 use super::accounts::{self, Account};
-use super::calendar::{self, Found, Place, REPEATS};
+use super::calendar::{self, Found, NO_VERSION, Place, REPEATS};
 use super::engine::tell;
 use super::mail::{self, Search, Thread};
 use super::tools::{MAX_PAGE, text as said, word};
@@ -141,7 +141,7 @@ fn time(args: &Value, key: &str) -> Result<Option<(NaiveDateTime, bool)>, String
 fn unread(failed: &[String]) -> String {
     match failed {
         [] => String::new(),
-        failed => format!("\nCould not be read: {}", failed.join("; ")),
+        failed => format!("Could not be read: {}", failed.join("; ")),
     }
 }
 
@@ -177,10 +177,10 @@ async fn calendar(
                         it.calendar
                     );
                 }
-                if out.is_empty() {
+                if out.is_empty() && failed.is_empty() {
                     out.push_str("Nothing is on.");
                 }
-                return Ok(out.trim_end().to_owned() + &unread(&failed));
+                return Ok((out + &unread(&failed)).trim().to_owned());
             }
             let least = args["minutes"].as_i64().unwrap_or(30).clamp(5, 24 * 60);
             let events: Vec<DayEvent> = found.into_iter().map(|it| it.event).collect();
@@ -198,10 +198,10 @@ async fn calendar(
                     );
                 }
             }
-            if out.is_empty() {
+            if out.is_empty() && failed.is_empty() {
                 out.push_str("No time is free.");
             }
-            Ok(out.trim_end().to_owned() + &unread(&failed))
+            Ok((out + &unread(&failed)).trim().to_owned())
         }
         "add" => {
             let title = word(args, "title").ok_or("Pass title.")?;
@@ -245,6 +245,9 @@ async fn calendar(
             }
             if found.event.repeats {
                 return Err(REPEATS.to_owned());
+            }
+            if found.place.etag.is_empty() {
+                return Err(NO_VERSION.to_owned());
             }
             let mut event = found.event.clone();
             if op == "remove" {
@@ -334,6 +337,15 @@ fn names(can: &[(&Account, &accounts::Calendar)]) -> String {
     format!("Pass calendar, one of: {}.", all.join(", "))
 }
 
+/// An event starts and ends when the clocks say so once.
+fn clear(event: &DayEvent) -> Result<(), String> {
+    if event.all_day {
+        return Ok(());
+    }
+    calendar::real(&Local, event.start)?;
+    calendar::real(&Local, event.end)
+}
+
 async fn plan(
     db: &Arc<Mutex<Database>>,
     what: EventDo,
@@ -341,6 +353,9 @@ async fn plan(
     event: DayEvent,
     place: &Place,
 ) -> Result<String, String> {
+    if what != EventDo::Remove {
+        clear(&event)?;
+    }
     let title = format!("\u{201c}{}\u{201d} in your calendar", event.title);
     let body = write_event(&EventDraft {
         what,
@@ -351,13 +366,15 @@ async fn plan(
     draft(db, TrustedAction::Event, &title, body, target).await
 }
 
-/// The parts of a mail's id: its account, whether it is in the folder with everything, its number.
-fn mail_id<'a>(all: &'a [Account], id: &str) -> Result<(&'a Account, bool, u32), String> {
+/// The parts of a mail's id: its account, and whether it is in the folder with everything, which
+/// numbering the server uses there and its number.
+fn mail_id<'a>(all: &'a [Account], id: &str) -> Result<(&'a Account, (bool, u32, u32)), String> {
     let mut parts = id.split('/');
     let found = (|| {
-        let (account, place, uid) = (parts.next()?, parts.next()?, parts.next()?);
+        let (account, place) = (parts.next()?, parts.next()?);
+        let (numbering, uid) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
         let account = all.iter().find(|it| it.id == account)?;
-        Some((account, place == "all", uid.parse().ok()?))
+        Some((account, (place == "all", numbering, uid)))
     })();
     found.ok_or_else(|| "There is no such mail. Pass an id from list or search.".to_owned())
 }
@@ -396,27 +413,28 @@ async fn mail(
                 });
                 let _ = writeln!(
                     out,
-                    "[{account}/{place}/{}] {} {}: {}",
+                    "[{account}/{place}/{}/{}] {} {}: {}",
+                    it.numbering,
                     it.uid,
                     at.unwrap_or_default(),
                     it.from,
                     it.subject
                 );
             }
-            if out.is_empty() {
+            if out.is_empty() && failed.is_empty() {
                 out.push_str(if op == "list" {
                     "No unread mail from people."
                 } else {
                     "Nothing found."
                 });
             }
-            Ok(out.trim_end().to_owned() + &unread(&failed))
+            Ok((out + &unread(&failed)).trim().to_owned())
         }
         "read" => {
             let id = word(args, "mail").ok_or("Pass mail: its id.")?;
-            let (account, archived, uid) = mail_id(&all, id)?;
+            let (account, which) = mail_id(&all, id)?;
             let secret = accounts::secret(&account.id).await?;
-            let it = mail::read(account, &secret, uid, archived).await?;
+            let it = mail::read(account, &secret, which).await?;
             let mut out = format!("From: {}\nTo: {}\n", it.from, it.to);
             if !it.cc.is_empty() {
                 let _ = writeln!(out, "Cc: {}", it.cc);
@@ -452,9 +470,9 @@ async fn send(db: &Arc<Mutex<Database>>, args: &Value, all: &[Account]) -> Resul
             .to_owned(),
     };
     let account = if let Some(id) = word(args, "answers") {
-        let (account, archived, uid) = mail_id(all, id)?;
+        let (account, which) = mail_id(all, id)?;
         let secret = accounts::secret(&account.id).await?;
-        let it = mail::read(account, &secret, uid, archived).await?;
+        let it = mail::read(account, &secret, which).await?;
         if letter.to.is_empty() {
             letter.to = it.answer_to;
         }
@@ -465,6 +483,7 @@ async fn send(db: &Arc<Mutex<Database>>, args: &Value, all: &[Account]) -> Resul
         thread = Thread {
             answers: it.id,
             references: it.references,
+            ..thread
         };
         account
     } else {
@@ -480,6 +499,7 @@ async fn send(db: &Arc<Mutex<Database>>, args: &Value, all: &[Account]) -> Resul
         }
     };
     account.user.clone_into(&mut letter.from);
+    account.id.clone_into(&mut thread.account);
     if letter.to.is_empty() || letter.subject.is_empty() {
         return Err("Pass to and subject.".to_owned());
     }
@@ -574,11 +594,12 @@ async fn draft(
 }
 
 /// Whether it may go without a yes. A mail never does: Jake reads what strangers write, and
-/// must not be talked into answering. An event only when it is the person's alone.
+/// must not be talked into answering. An event only when it is new and the person's alone: then the
+/// worst is one too many in their calendar.
 pub(super) fn may_go(item: &OutboxRow, settings: &JakeSettings) -> bool {
     let alone = || {
         read_event(&item.body)
-            .is_some_and(|it| it.what != EventDo::Remove && it.event.guests.is_empty())
+            .is_some_and(|it| it.what == EventDo::Add && it.event.guests.is_empty())
     };
     item.kind == TrustedAction::Event && settings.trusts(item.kind) && alone()
 }
@@ -603,7 +624,7 @@ pub(super) fn may_say(item: &OutboxRow, new: &str) -> Result<(), String> {
                 && (old.what == EventDo::Add || old.event.guests == new.event.guests)
                 && (old.what != EventDo::Remove || old.event == new.event);
             if same {
-                Ok(())
+                clear(&new.event)
             } else {
                 Err("Only the name, the time and the place can be changed here.".to_owned())
             }
@@ -620,11 +641,9 @@ pub(super) async fn deliver(db: &Arc<Mutex<Database>>, item: &OutboxRow) -> Resu
     let id = format!("noyce-{}", &accounts::print(&item.id)[..24]);
     if item.kind == TrustedAction::Mail {
         let letter = read_letter(&item.body).ok_or("That is no whole mail.")?;
-        let account = all
-            .iter()
-            .find(|it| it.user == letter.from && !it.smtp.is_empty());
-        let account = account.ok_or_else(gone)?;
         let thread: Thread = serde_json::from_str(&item.target).unwrap_or_default();
+        let mine = |it: &&Account| it.id == thread.account && it.user == letter.from;
+        let account = all.iter().find(mine).ok_or_else(gone)?;
         let mail = mail::compose(account, &letter, &thread, &id)?;
         let secret = accounts::secret(&account.id).await?;
         return mail::send(account, &secret, mail).await;
