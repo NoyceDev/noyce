@@ -405,13 +405,13 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "Slack",
             &["slack.com", "hooks.slack.com"],
-            "Project, agent and event names, with a pull request link. Never chat text.",
+            "Project, agent and event names, with a pull request link. Chat text only when you link Jake there: then what you and he write in that direct message.",
             Use::from(setup.slack),
         ),
         entry(
             "Discord",
             &["discord.com", "gateway.discord.gg"],
-            "Bot requests, replies and Approve or Deny clicks, with the bot token you saved.",
+            "Bot requests, replies and Approve or Deny clicks, and your direct messages with Jake when you link him there, with the bot token you saved.",
             Use::from(setup.discord),
         ),
         entry(
