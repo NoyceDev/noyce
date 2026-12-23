@@ -20,7 +20,7 @@ function Cmd({ name, children }: { name: string; children: ReactNode }) {
 export default function Page() {
   return (
     <DocPage
-      path="/docs/cli-reference" updated="2026-12-20"
+      path="/docs/cli-reference" updated="2026-12-24"
       published="2026-12-05"
       title="Noyce CLI Reference"
       answer="The noyce command starts the app and its local daemon, reports usage and limits, sets up integrations, and scripts chats, worktrees and workers. Run noyce --help or noyce COMMAND --help for the same text. With no command, noyce opens the local console on port 41738."
@@ -65,6 +65,7 @@ export default function Page() {
         <Cmd name="noyce session"><p>{"list; launch --agent AGENT --repo PATH with optional --model, --profile and --worktree; resume --session ID; export ID prints a whole chat as Markdown for a manual handoff (--out FILE writes it to a file, --brief keeps only the handoff brief)."}</p></Cmd>
         <Cmd name="noyce worker"><p>{"Orchestration plans. list; create --title --repo --agent --prompt with optional --model, --effort, --session-id (lead chat) and --max-concurrency 1 to 8 (default 2); run --plan ID and cancel --plan ID, which need --yes."}</p></Cmd>
         <Cmd name="noyce schedule"><p>{"list --session ID lists a chat's scheduled messages. create --session ID --prompt TEXT --delay-seconds N (default 60, up to one year) schedules one and prints its ID. cancel --id ID needs --yes and finds the chat from the ID; --session is optional."}</p></Cmd>
+        <Cmd name="noyce jake"><p>{"Jake, the assistant. status says what he is doing and what waits for you; on and off turn his work on tickets on and off; pause and resume hold new work back. start, cancel, approve and discard act on one task: approve sends its pull request and ticket comment. computer lists, adds, allows and removes the other computers he can run on."}</p></Cmd>
         <Cmd name="noyce target"><p>{"workspaces lists the folders you can open as a workspace: your home folder's, or those in --path. profiles lists account profiles, and tasks lists GitHub or Linear issues (--provider github or linear, --session ID)."}</p></Cmd>
         <Cmd name="noyce browser ACTION"><p>{"Asks the browser pane of a chat open in the desktop app to open (--url), list, text or screenshot (--tab). --session ID picks the chat. The app has up to 30 seconds to answer, and the command waits 35 seconds by default."}</p></Cmd>
       </section>
@@ -72,6 +73,8 @@ export default function Page() {
         <h2>{"Headless host (daemon)"}</h2>
         <Cmd name="noyce account"><p>{"For a machine without the desktop app. login prints a GitHub sign-in link: open it on any device, sign in, and paste the code the page shows back into the terminal. The code works once; paste it within 5 minutes of opening the link. login --email ADDRESS signs in with a password instead, asked for without showing it in a terminal (in Git Bash on Windows, run it through winpty). logout signs out and turns phone access off. Both need the daemon running."}</p></Cmd>
         <Cmd name="noyce sign-in-code"><p>{"Prints this machine's sign-in sync code, for a VM or server you reach over SSH. Type it on the computer that approves this machine, under Settings > Machines > Sign-in sync. Says so when sign-in sync is off here or the machine has not synced with your account yet."}</p></Cmd>
+        <Cmd name="noyce remote pair"><p>{"Prints the address of the web console and a QR code in the terminal, to open this machine on a phone or in a browser."}</p></Cmd>
+        <Cmd name="noyce profile"><p>{"export writes a profile, its settings and its sign-ins to a file encrypted with a passphrase; import reads one on another machine."}</p></Cmd>
         <Cmd name="noyce host"><p>{"For a machine without the desktop app. status shows the host's identity, capabilities and paired devices. enroll --confirm turns on account Remote access; it needs a signed-in Noyce account on that machine, and says to run noyce account login or sign in from the Noyce app under Settings > Account when there is none. revoke removes all devices and turns Remote off, or --device ID removes one."}</p></Cmd>
       </section>
       <section>

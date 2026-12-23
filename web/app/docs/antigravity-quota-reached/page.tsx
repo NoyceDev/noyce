@@ -6,7 +6,7 @@ const path = "/docs/antigravity-quota-reached";
 export const metadata = pageMetadata(
   path,
   "Antigravity Quota Reached? What to Do Next | Noyce",
-  "Antigravity quota reached? Check which model pool is out and when it resets, or hand the task to Claude Code or Codex with a short briefing in Noyce.",
+  "Antigravity quota reached? Check which model pool is out and when it resets, or hand the task to Claude Code or Codex with a brief of the work in Noyce.",
 );
 
 const faq = [

@@ -2,7 +2,7 @@
 
 Noyce is an open-source (Apache-2.0), local-first Agentic Development Environment for Claude Code, Codex and Antigravity. Release builds are available for Windows, macOS, Linux and Android (signed APK), and the CLI installs with `npm install -g @noycedev/cli`.
 
-## Current features (v1.5.0)
+## Current features (v2.5)
 - Workspace: instance-based panes, dockable Overview, saved layout presets in a grid of up to 9x9, and an embedded browser pane with a persistent profile.
 - Git pane with staging, stash, commit, push and pull request; branch picker; cross-worktree conflict prediction; per-worktree dev ports and preview links.
 - Pull request loop on GitHub, GitLab and Bitbucket: checks, review fixes, draft state, stacked pull requests, CI watch, approve, remove approval, mark ready, convert to draft.
@@ -14,7 +14,9 @@ Noyce is an open-source (Apache-2.0), local-first Agentic Development Environmen
 - Device pane: a live Android phone or emulator (USB or Wi-Fi) or an iOS Simulator (macOS) beside the chat; agents use it through the noyce_device MCP tool (UI tree, screenshot, tap, type, logs, crash check), and install, launch, stop and clear data act only on the bound app.
 - Compare mode runs two agents on one request in separate Git worktrees; you keep one result.
 - Automatic switching when a limit runs out (ask first, automatic or never), with a chosen model per agent.
-- Phone: Android app and browser, push notifications, reconnect with a stated reason, optional keep-awake for the phone.
+- Jake: an assistant you text, on the computer, the phone, or from Slack or Discord with your own bot. He uses one of your agents to think and your agents to work: tickets, reviews, questions, reminders, lists, calendar and mail. One text can use several agents on several of your computers, in order; the code goes along without being pushed or merged. He asks before he pushes, merges, deletes, comments or sends, unless you allowed that kind of action; mail always asks. One of your computers has to be on.
+- Select text, or an area of a picture or PDF page, in any open file and send it to the agent with the file's name and lines.
+- Phone: Android app and browser, push notifications whose text is encrypted for the phone, quiet hours, an optional Stay connected notification on Android, optional keep-awake for the computer.
 
 ## Architectural Principles & Invariants
 1. Local-First & Privacy: Redacted conversation history is stored strictly on the local machine in SQLite. Unencrypted chat content is never sent to cloud sync. Unrelated file contents and tool outputs are filtered prior to persistence.
@@ -22,18 +24,18 @@ Noyce is an open-source (Apache-2.0), local-first Agentic Development Environmen
 3. Fail-Open: Hooks and integrations timeout within 50 ms and never block developer agent workflows if Noyce is unreachable.
 4. Zero Telemetry: No analytics or user tracking. Only opt-in pricing refreshes, opt-out update manifest checks, and opt-in encrypted remote pairing exist.
 5. Loopback Security: The local daemon binds strictly to 127.0.0.1 with bearer token authorization and Host/Origin validation.
-6. Declared Trust Levels: All numerical metrics state their accuracy: `exact`, `estimated`, `api`, or `unknown`.
+6. Declared Trust Levels: Every number is kept with how it was measured (`exact`, `estimated`, `api` or `unknown`). The app says it in plain words when a number is not exact, and never shows a missing reading as zero.
 7. Non-Escalation: Auto-resume, automatic switches, crash restarts, scheduled tasks and bot runs never pass a skip flag (`--dangerously-skip-permissions` or `--dangerously-bypass-approvals-and-sandbox`). Only a project the person set to Skip all permissions, after a warning, passes one to the chats and workers they start there.
 
 ## Model Handoff Architecture
 When switching models mid-task (e.g. from Claude Code to Codex, or Codex to Antigravity):
-1. Noyce inspects git diffs and untracked files in the active workspace.
-2. It extracts recent prompt objectives and conversation milestones from the local redaction store.
-3. It packages this state into a compact briefing prompt.
-4. It launches the target agent CLI with the compiled handoff.
-5. Original conversation history in the previous agent remains preserved in local storage.
+1. While a chat runs, Noyce keeps a local record of it: requests, rules, decisions, changed files, and commands and tests with their result. No file contents or full output.
+2. A chat of up to about 32,000 characters is handed over whole. A longer one becomes a brief of what is open, decided, changed and failing, plus the latest conversation, within a token budget.
+3. You can read and edit the brief first, say what to do next, or have the outgoing agent add a summary.
+4. Noyce launches the target agent CLI with it. The agent can look up more with the noyce_context tool.
+5. The original conversation stays in local storage.
 
-Coming in Noyce 2.5 (not released yet): the briefing is written from a local record of the chat (open requests, rules, failing tests, decisions, changed files) and can be read and edited before a switch. In a replay of 53 real chats at 304 points, names used in the next turns were in the briefing 91.4% of the time, against 85.1% for the 2.4 briefing. Details and limits of the test: https://noyce.dev/docs/handoff-brief
+In a replay of 53 real chats at 304 points, names used in the next turns were in the brief 91.4% of the time, against 85.1% for the brief of version 2.4. Details and limits of the test: https://noyce.dev/docs/handoff-brief
 
 ## Remote Companion Protocol
 - Key Derivation: Uses X25519 elliptic-curve Diffie-Hellman key exchange.

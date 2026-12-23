@@ -21,7 +21,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
-      updated="2026-12-19"
+      updated="2026-12-24"
       published="2026-12-18"
       title="A Vibe Kanban alternative that is open source and local"
       answer="Vibe Kanban still exists. Its maker, bloop, closed in April 2026 and said the project would live on as community-maintained open source. If you are looking for another open-source tool that runs Claude Code, Codex and other agents in parallel on your own machine, Noyce is a desktop app for Windows, macOS and Linux. The facts about Vibe Kanban below were checked on 18 December 2026."
@@ -46,7 +46,7 @@ export default function Page() {
       <section>
         <h2>What Noyce does differently</h2>
         <ul>
-          <li>It shows each agent&apos;s remaining usage limit and can hand a task to another agent with a short briefing when one runs out. The receiving agent spends its own tokens.</li>
+          <li>It shows each agent&apos;s remaining usage limit and can hand a task to another agent with a brief of the work when one runs out. The receiving agent spends its own tokens.</li>
           <li>It reads the history Claude Code, Codex and Antigravity keep on your machine, so chats started outside Noyce are searchable too.</li>
           <li>A phone reaches the desktop through an encrypted relay once both are signed in to a Noyce account, with no tunnel to set up.</li>
         </ul>

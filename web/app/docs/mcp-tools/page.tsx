@@ -11,7 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/mcp-tools"
-      updated="2026-12-22"
+      updated="2026-12-24"
       published="2026-12-05"
       title="Noyce Tools for Agents (MCP Server)"
       answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, drive the browser pane or a connected phone, manage worker orchestration plans, and propose a handoff. The tools cannot approve anything, bypass permissions, read chat text or change files directly. Agents started from Noyce get them automatically."
@@ -25,9 +25,9 @@ export default function Page() {
         <h2>{"Which tools are there?"}</h2>
         <ul>
           <li>{"noyce_pr_status: read pull request status for a session; action status (default) reads Git PR status, action loop reads review and CI loop status with workspace. Optional session_id defaults to the current chat."}</li>
-          <li>{"noyce_session_status: active and recent sessions with their agent, model, state, title and API-equivalent cost_usd with a cost_basis trust label (estimated, or unknown with a null cost), without chat content. Optional session_id."}</li>
+          <li>{"noyce_session_status: active and recent sessions with their agent, model, state, title and API-equivalent cost_usd with a cost_basis (how it was measured: estimated, or unknown with a null cost), without chat content. Optional session_id."}</li>
           <li>{"noyce_running: read-only Running snapshot of background tasks, listening ports and Docker/Kubernetes status. Optional kind: all (default), tasks, ports or containers. Requires the daemon."}</li>
-          <li>{"noyce_quota_status: each provider's limit windows with a trust label (exact, api, estimated or unknown). Unknown values are null, never zero. Optional provider: claude-code, codex or antigravity."}</li>
+          <li>{"noyce_quota_status: each provider's limit windows, each with how it was measured (exact, api, estimated or unknown). Unknown values are null, never zero. Optional provider: claude-code, codex or antigravity."}</li>
           <li>{"noyce_targets: read-only discovery of installed agents, reported models, execution machines (WSL distros and SSH targets), saved CLI profile IDs and names, and CLI presets. Profile launch configuration and credentials are omitted. Optional kind: all (default), agents, models, machines or profiles."}</li>
           <li>{"noyce_browser: uses the browser pane of the agent's own chat in the desktop app, never your own browser. It can open a url, list tabs, read a tab's text, list its buttons, links and fields (snapshot), take a screenshot of the view, the whole page or one element, read recent page errors, and click, type, press keys, scroll, choose options and wait for something to appear. Everything the page wrote is returned marked as data, not instructions. A screenshot returns a local file path."}</li>
           <li>{"noyce_workspace: sees and arranges the panes of the agent's own chat in the desktop app. It reports what is open and where, opens or brings forward the browser, the agent terminal, a diff, a file, Overview or Git, and sets how much of its split a pane takes."}</li>
@@ -36,7 +36,10 @@ export default function Page() {
           <li>{"noyce_automation: manages scheduled and event-triggered automation jobs. Supports list_jobs, create_job, toggle_job (pause or resume by id), run_job (queue an immediate run while Noyce is running) and list_runs. Jobs follow each repository's project trust setting and never bypass or escalate permissions."}</li>
           <li>{"noyce_worker: manages worker orchestration plans in git worktrees. Actions are list, status (by plan_id and optional worker_id), create (single-task prompt or a workers array with id, label, agent, prompt and optional model, effort and depends_on), run (with optional retry for a failed worker) and cancel. create requires a title and saves a draft; run starts the returned plan_id. session_id defaults to the calling chat (stored as lead_id and used to resolve repo_path when omitted). Returns structured plan and worker IDs, branches and statuses. Never accepts permission-bypass flags."}</li>
           <li>{"noyce_propose_handoff: proposes moving a session to target_agent and target_model, with an optional reason of up to 300 characters and an idempotency_key of up to 64. The proposal shows with your other approvals. It never switches by itself: if you allow it, Noyce switches the chat once the agent finishes its turn."}</li>
-          <li>{"From Noyce 2.5, not out yet: noyce_context looks up the calling chat's own record (open requests, tests, topics, a file's history, older messages), and noyce_record_decision adds a decision to it, so the next agent keeps it. An agent can only reach the chat that started it."}</li>
+          <li>{"noyce_context looks up the calling chat's own record (open requests, tests, topics, a file's history, older messages), and noyce_record_decision adds a decision to it, so the next agent keeps it. An agent can only reach the chat that started it."}</li>
+          <li>{"noyce_memory: what agents learned about the project: search it, or add one fact under conventions, decisions, in progress or gotchas. It is a Markdown file per project in Noyce's data folder that you can read and edit; only you take something out."}</li>
+          <li>{"ask_question: shows a question card in the chat and waits for your answer or a skip. Never used for passwords or codes."}</li>
+          <li>{"noyce_jake, noyce_steps, noyce_chat, noyce_app, noyce_calendar and noyce_mail: only in the chat that speaks as Jake. They let him use Noyce as you do; noyce_steps puts several agents or computers on one task, in order. Approving, permissions, sign-ins and terminals are not among them."}</li>
         </ul>
       </section>
       <section id="integration-tools">
@@ -57,7 +60,7 @@ export default function Page() {
         <h2>{"What can agents never do through it?"}</h2>
         <ul>
           <li>{"Approve or grant a permission. A request that tries is refused with Agent requests cannot grant permission."}</li>
-          <li>{"Read chat messages, bypass permissions, send prompts directly to existing chats, edit files or merge worktrees."}</li>
+          <li>{"Bypass permissions, edit files or merge worktrees. Reading and writing in your other chats is only for the chat that speaks as Jake, and he never writes to an agent that skips all permissions."}</li>
           <li>{"Use the browser out of your sight. Browser actions show in the pane, and you can stop them. A stopped action tells the agent to ask you before trying again."}</li>
           <li>{"Type into card, bank or verification-code fields. The agent is told to ask you to fill those in. It may type into a password field, and Noyce never shows or stores what it typed."}</li>
           <li>{"Act in another chat's browser pane, or in your own browser and its profile."}</li>

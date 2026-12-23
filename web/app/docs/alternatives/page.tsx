@@ -15,7 +15,7 @@ const tools: Array<{ name: string; href: string; platforms: string; phone: strin
     href: "https://github.com/NoyceDev/noyce",
     platforms: "Windows, macOS and Linux. Apache-2.0.",
     phone: "Android app or a phone browser, included. It needs a Noyce account, and the desktop must be online.",
-    handoff: "A briefing built on your machine. You start it, or Noyce suggests or makes the switch when a limit runs out.",
+    handoff: "A brief built on your machine; a short chat goes over whole. You start it, or Noyce suggests or makes the switch when a limit runs out.",
   },
   {
     name: "Paradev (formerly Superset)",
