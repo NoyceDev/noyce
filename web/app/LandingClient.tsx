@@ -53,7 +53,7 @@ const privacy = [
   { title: "No tracking", body: `${NAME} has no analytics and reports nothing back about you.` },
   { title: "No account to start", body: "Sign in only when you want your phone to reach your desk." },
   { title: "You set the limits", body: `Your agents keep asking before they act. ${NAME} never switches that off by itself.` },
-  { title: "Open source", body: "Anyone can read the code, change it and use it for free." },
+  { title: "Open source", body: "Anyone can read the code, change it and use it at no cost." },
 ];
 
 export default function LandingPage() {
@@ -69,7 +69,7 @@ export default function LandingPage() {
       <section className="nl-hero" aria-labelledby="hero-title">
         <h1 id="hero-title">You pay for all&nbsp;of&nbsp;them. <span>Use all of them.</span></h1>
         <div className="nl-hero-copy">
-          <p>Claude Code, Codex, Antigravity and more in one free app. When one runs out, switch to the next. When you leave your desk, carry on from your phone.</p>
+          <p>Claude Code, Codex, Antigravity and more in one app. When one runs out, switch to the next. When you leave your desk, carry on from your phone.</p>
           <div className="nl-ctas">
             <Link className="pm-btn pm-btn-primary pm-btn-lg" href="/downloads">{downloadLabel}</Link>
             <a className="pm-btn pm-btn-ghost pm-btn-lg" href="#demo">Try it here</a>

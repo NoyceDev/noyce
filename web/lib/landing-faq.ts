@@ -7,7 +7,7 @@ const NAME = branding.productName;
 
 // Only what the page has not already answered. The rest is in /docs/faq.
 export const landingFaq = [
-  { question: "Is it really free?", answer: `Yes. ${NAME} is open source, and you don't need an account to use it on your computer. You only pay for the Claude, ChatGPT or Google plans you already have.` },
+  { question: "What does it cost?", answer: `Nothing. ${NAME} is open source, and you don't need an account to use it on your computer. You only pay for the Claude, ChatGPT or Google plans you already have.` },
   { question: "Do I need API keys?", answer: `No. ${NAME} runs the official Claude Code, Codex and Antigravity apps with the sign-ins you already use.` },
   { question: "What does the next agent know when I switch?", answer: "Your goal, the files that changed and what happened recently. The original chat stays where it is. The one thing it doesn't get is the first agent's private reasoning." },
   { question: "Does my computer have to stay on?", answer: "Yes, to carry on from your phone. The agents run on your computer, and your phone is the way in. You can also run them on another machine that's always on." },

@@ -6,7 +6,7 @@ import { landingFaq } from "../lib/landing-faq";
 export const metadata = pageMetadata(
   "",
   branding.description,
-  `${branding.description}. Use Claude Code, Codex and Antigravity in one free app, and switch when one runs out.`
+  `${branding.description}. Use Claude Code, Codex and Antigravity in one app, and switch when one runs out.`
 );
 
 const softwareApp = buildSoftwareAppJsonLd();
