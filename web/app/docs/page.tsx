@@ -323,7 +323,7 @@ export default function DocsPage() {
                   <span className="text-foreground font-semibold">/api/v1/pricing/refresh</span>
                 </div>
                 <div className="text-muted text-[11px]">
-                  Explicitly refreshes the local rate catalog from the upstream registry. This request is opt-in.
+                  Downloads the public model price list now instead of waiting for the daily check.
                 </div>
               </div>
             </div>
@@ -345,7 +345,7 @@ export default function DocsPage() {
               <div><strong>From the provider</strong><p>Reported directly by an opted-in provider API. Shown as the plain number.</p></div>
               <div><strong>Missing</strong><p>A limit with no reliable reading says Not reported or No reading; it is never replaced with zero. A cost with no known price says Cost not known.</p></div>
             </div>
-            <p>API-equivalent cost estimates public model rates; it is not a subscription invoice. A model with no known rate gets no price; its usage is left out of the cost rather than guessed. Any remote pricing refresh is opt-in; normal local collection does not contact the pricing registry.</p>
+            <p>API-equivalent cost estimates public model rates; it is not a subscription invoice. A model with no known rate gets no price; its usage is left out of the cost rather than guessed. Each turn keeps the price of the day it ran. Noyce downloads the public price list once a day; turn that off in Settings &gt; Advanced.</p>
           </section>
           {/* Section 7: FAQ */}
           <section id="faq" className="mb-14 scroll-mt-24">

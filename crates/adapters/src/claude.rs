@@ -715,7 +715,7 @@ fn build_usage_record(
         cache_write_5m_tokens: w5m,
         cache_write_1h_tokens: w1h,
     };
-    let eval = calculate_cost(model, &breakdown);
+    let eval = calculate_cost(model, &breakdown, timestamp);
     let context_tokens = input_tokens
         .saturating_add(cache_read_tokens)
         .saturating_add(w5m)
@@ -737,7 +737,7 @@ fn build_usage_record(
         cost_usd: eval.cost_usd,
         cache_savings_usd: eval.cache_savings_usd,
         cost_basis: eval.cost_basis,
-        pricing_version: eval.pricing_version.to_owned(),
+        pricing_version: eval.pricing_version,
     }
 }
 

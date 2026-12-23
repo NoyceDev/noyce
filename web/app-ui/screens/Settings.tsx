@@ -101,7 +101,7 @@ const SECTION_TERMS: Record<Section, string> = {
   'Devices and phone': 'remote phone pair paired devices use this desktop from your phone',
   Account: 'sign in sign out github email publish usage back up history keep awake export delete data',
   Security: 'app lock passcode lock this device',
-  Advanced: 'plans price subscription export usage csv re-read agent logs chat attachments data',
+  Advanced: 'plans model prices price subscription export usage csv re-read agent logs chat attachments data',
   Diagnostics: 'doctor checks problems handoff evals',
   'Report a problem': 'bug feedback logs support',
   About: 'release notes docs documentation licence license source code github version updates update automatically check for updates timing latency remote',
@@ -1341,6 +1341,7 @@ function Advanced({ api }: { api: DesktopApi }) {
           {plan('openai_plan_usd', 'ChatGPT plan')}
           {plan('google_plan_usd', 'Google AI plan')}
         </Group>
+        <ModelPrices api={api} />
         <ChatAttachments api={api} />
         <Group title="Diagnostics">
           <Row title="Re-read agent logs" desc="Use if numbers look stale.">
@@ -1349,6 +1350,36 @@ function Advanced({ api }: { api: DesktopApi }) {
         </Group>
       </AdvancedArea>
     </>
+  );
+}
+
+interface PriceSettings {
+  updated: string;
+  enabled: boolean;
+  allowed: boolean;
+}
+
+/** The public list of model prices behind every cost in Insights. */
+function ModelPrices({ api }: { api: DesktopApi }) {
+  const list = useSetting<PriceSettings>(api, 'settings/prices');
+  const [busy, setBusy] = useState(false);
+  if (list.value === null) return <LoadingState loading={!list.error} error={list.loadReason} what="model prices" onRetry={list.reload} skeleton={<SkSettings rows={2} />} />;
+  const { updated, enabled, allowed } = list.value;
+  const day = new Date(updated).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+  return (
+    <Group title="Model prices">
+      {list.error && <p className="error small" role="alert">{list.error}</p>}
+      <Row title="Price list" desc={`Last changed on ${day}. Each turn keeps the price of the day it ran.`}>
+        <button type="button" className="btn outline" disabled={busy} onClick={async () => {
+          setBusy(true);
+          await list.save(() => api.post('pricing/refresh'));
+          setBusy(false);
+        }}>{busy ? 'Checking...' : 'Check now'}</button>
+      </Row>
+      <Row title="Update prices every day" desc={allowed ? 'Downloads the public list. Nothing about you or your usage is sent.' : 'Turned off by NOYCE_AUTO_UPDATE=0 on this computer.'}>
+        <Switch label="Update prices every day" on={enabled} disabled={!allowed} onChange={(on) => list.save(() => api.post('settings/prices', { enabled: on }))} />
+      </Row>
+    </Group>
   );
 }
 

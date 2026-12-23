@@ -90,6 +90,8 @@ mod playwright_preset;
 mod plugins;
 pub mod pr_loop;
 mod pr_review;
+/// Keeps the model price list up to date.
+pub mod prices;
 pub mod pro;
 mod profiles;
 mod project_dir;

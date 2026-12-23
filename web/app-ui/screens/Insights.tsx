@@ -2,8 +2,8 @@
 // not stat tiles; the heatmap and tables carry the detail.
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { heatSlice, type Span } from '../ui/heat';
-import type { Insights as Data, ProviderLimits, Range, Source } from '../data/source';
-import { compact, costTotal, money, usedTone, when } from '../ui/format';
+import type { Cost, Insights as Data, ProviderLimits, Range, Source } from '../data/source';
+import { compact, costTotal, money, unpricedNote, usedTone, when } from '../ui/format';
 import { Segmented } from './Settings';
 import { LoadingState, SkInsights, SkLimits } from '../ui/Skeleton';
 import { SpendingRules } from './automations/SpendingRules';
@@ -68,6 +68,12 @@ function Limits({ limits, error, onRetry, onOpenLimitsSettings, children }: { li
 /** Share of a limit used, 0-100: the meter fills as the limit is used, like the status bar. */
 const usedPct = (leftPct: number) => Math.round(Math.max(0, Math.min(100, 100 - leftPct)));
 
+/** A cost whose asterisk says on hover how many turns are unpriced. */
+function Spend({ cost }: { cost: Cost }) {
+  const note = unpricedNote(cost);
+  return <span title={note}>{costTotal(cost)}{note && <span className="sr-only"> {note}</span>}</span>;
+}
+
 export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLimitsSettings }: { source: Source; limits: ProviderLimits[] | null; limitsError?: string; onRetryLimits?: () => void; onOpenLimitsSettings?: () => void }) {
   const [range, setRange] = useState<Range>(() => {
     try { const v = localStorage.getItem('noyce-app-range'); return (RANGES.some(([r]) => r === v) ? v : '30d') as Range; } catch { return '30d'; }
@@ -115,7 +121,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
               {RANGE_TEXT[range]} your agents used <b>{compact(data.tokens)} tokens</b>
               {data.costUsd == null
                 ? <>. Their cost is not known, because none of it has a known price</>
-                : <>, worth <b>{money(data.costUsd, data.basis)}</b> at API prices{data.basis === 'unknown' && ', not counting usage with no known price'}</>}
+                : <>, worth <b><Spend cost={data} /></b> at API prices</>}
               {data.cacheSavedUsd > 0 && <>. Caching saved another <b>{money(data.cacheSavedUsd, 'estimated')}</b></>}.
             </p>
 
@@ -145,7 +151,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
                 <tbody>
                   {data.agents.length === 0 && <tr><td colSpan={4} className="faint">No agent usage in this period.</td></tr>}
                   {data.agents.map((a) => (
-                    <tr key={a.name}><td>{a.name}</td><td>{costTotal(a.costUsd, a.basis)}</td><td>{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td>{a.multiplier ? `${a.multiplier < 10 ? a.multiplier.toFixed(1) : Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
+                    <tr key={a.name}><td>{a.name}</td><td><Spend cost={a} /></td><td>{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td>{a.multiplier ? `${a.multiplier < 10 ? a.multiplier.toFixed(1) : Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
                   ))}
                 </tbody>
               </table>
@@ -160,7 +166,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
                 <table className="table">
                   <thead><tr><th scope="col">Project</th><th scope="col">Chats</th><th scope="col">Tokens</th><th scope="col">Spend</th></tr></thead>
                   <tbody>
-                    {data.projects.map((p) => <tr key={p.name}><td>{p.name}</td><td>{p.chats}</td><td>{compact(p.tokens)}</td><td>{costTotal(p.costUsd, p.basis)}</td></tr>)}
+                    {data.projects.map((p) => <tr key={p.name}><td>{p.name}</td><td>{p.chats}</td><td>{compact(p.tokens)}</td><td><Spend cost={p} /></td></tr>)}
                   </tbody>
                 </table>
                 </div>

@@ -1085,7 +1085,11 @@ mod tests {
             fallback_cwd: Some("/workspace".into()),
             ..FileCtx::default()
         };
-        let batch = AntigravityAdapter::new().parse(&context, bytes);
+        let mut batch = AntigravityAdapter::new().parse(&context, bytes);
+        for usage in &mut batch.usage_records {
+            // The price list changes on its own.
+            usage.pricing_version.clear();
+        }
         assert_eq!(batch.parse_errors, 0);
         assert_eq!(batch.sessions[0].surface, noyce_core::Surface::Cli);
         assert_eq!(batch.chat_events.len(), 1);
