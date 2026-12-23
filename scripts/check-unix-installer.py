@@ -2,6 +2,7 @@
 """Exercise the real Unix updater against local release assets and a corrupt manifest."""
 import hashlib
 import http.server
+import json
 import os
 import platform
 import subprocess
@@ -15,6 +16,12 @@ assets = root / 'web/public/downloads'
 os_name = 'darwin' if platform.system() == 'Darwin' else 'linux'
 arch = 'aarch64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
 version = re.search(r'\[workspace\.package\][\s\S]*?\nversion\s*=\s*"([^"]+)"', (root / 'Cargo.toml').read_text()).group(1)
+
+# During a pre-release install.sh keeps serving the last stable release (web/platform-versions.json).
+served = json.loads((root / 'web/platform-versions.json').read_text())['unix']
+installer = (root / 'scripts/install.sh').read_text()
+assert f'\nVERSION="{served}"\n' in installer, 'install.sh and web/platform-versions.json name different versions'
+installer = installer.replace(f'\nVERSION="{served}"\n', f'\nVERSION="{version}"\n')
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     corrupt = False
@@ -40,7 +47,7 @@ try:
         install_dir = stage / 'bin'
         install_dir.mkdir()
         script = stage / 'install.sh'
-        script.write_text((root / 'scripts/install.sh').read_text().replace(
+        script.write_text(installer.replace(
             'https://noyce.dev/downloads', f'http://127.0.0.1:{server.server_port}'))
         env = dict(os.environ, NOYCE_INSTALL_DIR=str(install_dir), HOME=str(stage))
         (stage / '.noyce').mkdir()
