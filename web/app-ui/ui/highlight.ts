@@ -66,6 +66,27 @@ function pattern(family: Family): RegExp {
   }
 }
 
+/** The color a token gets, from the kind that matched and what it says. */
+function kindOf(match: RegExpMatchArray, text: string, keywords: Set<string>, sqlCase: boolean): string | undefined {
+  const g = match.groups || {};
+  if (g.c) return 'c';
+  if (g.s) return 's';
+  if (g.n) return 'n';
+  if (g.p) return 'p';
+  if (g.v) return 'v';
+  if (g.k) return 'k';
+  const word = g.i;
+  if (!word) return undefined;
+  const end = (match.index ?? 0) + word.length;
+  const after = text.slice(end, end + 2);
+  if (keywords.has(sqlCase ? word.toLowerCase() : word)) return 'k';
+  if (LITERALS.has(word)) return 'l';
+  if (/^[A-Z][A-Z0-9_]{2,}$/.test(word)) return 'const';
+  if (/^\s*\(/.test(after) || after.startsWith('!(')) return 'f';
+  if (/^[A-Z][a-z0-9]/.test(word)) return 't';
+  return undefined;
+}
+
 /** Highlights `code`, returning escaped HTML for each line (spans never cross a line). */
 export function highlightLines(code: string, language = '', path = ''): string[] {
   const { family, keywords } = detect(language, path);
@@ -88,24 +109,8 @@ export function highlightLines(code: string, language = '', path = ''): string[]
   for (const match of text.matchAll(re)) {
     const at = match.index ?? 0;
     if (at > last) emit(text.slice(last, at));
-    const g = match.groups || {};
     const value = match[0];
-    let cls: string | undefined;
-    if (g.c) cls = 'c';
-    else if (g.s) cls = 's';
-    else if (g.n) cls = 'n';
-    else if (g.p) cls = 'p';
-    else if (g.v) cls = 'v';
-    else if (g.k) cls = 'k';
-    else if (g.i) {
-      const word = g.i;
-      const after = text.slice(at + value.length, at + value.length + 2);
-      if (keywords.has(sqlCase ? word.toLowerCase() : word)) cls = 'k';
-      else if (LITERALS.has(word)) cls = 'l';
-      else if (/^[A-Z][A-Z0-9_]{2,}$/.test(word)) cls = 'const';
-      else if (/^\s*\(/.test(after) || after.startsWith('!(')) cls = 'f';
-      else if (/^[A-Z][a-z0-9]/.test(word)) cls = 't';
-    }
+    const cls = kindOf(match, text, keywords, sqlCase);
     emit(value, cls);
     last = at + value.length;
   }
@@ -116,4 +121,52 @@ export function highlightLines(code: string, language = '', path = ''): string[]
 /** Whether a file is worth coloring (code or config), by language or extension. */
 export function isCode(language: string, path: string): boolean {
   return detect(language, path).family !== 'plain';
+}
+
+/** What can go on over the end of a line, with how it ends and its color. */
+const RUNS: Partial<Record<Family, [start: string, end: string, cls: string][]>> = {
+  c: [['/*', '*/', 'c'], ['`', '`', 's']],
+  python: [['"""', '"""', 's'], ["'''", "'''", 's']],
+  css: [['/*', '*/', 'c']],
+  html: [['<!--', '-->', 'c']],
+  sql: [['/*', '*/', 'c']],
+};
+
+/** Where a comment or string that is already open stops in `text`, or -1 when it goes on after it. */
+function stops(end: string, text: string): number {
+  if (end !== '`') return text.includes(end) ? text.indexOf(end) + end.length : -1;
+  const inside = text.match(/^(?:[^`\\]|\\.)*/)![0].length;
+  return inside === text.length ? -1 : inside + (text[inside] === '`' ? 1 : 0);
+}
+
+/**
+ * The colors of `highlightLines` for one line at a time, for the editor, which colors again only
+ * what changed. `open` is what the line before left open ('' for nothing) and is given back for the next.
+ */
+export function lineColors(language: string, path: string): (line: string, open: string) => { tokens: { at: number; cls: string }[]; open: string } {
+  const { family, keywords } = detect(language, path);
+  const runs = RUNS[family] ?? [];
+  const re = pattern(family);
+  return (line, open) => {
+    const tokens: { at: number; cls: string }[] = [];
+    let last = 0;
+    const going = runs.find(([start]) => start === open);
+    if (going) {
+      tokens.push({ at: 0, cls: going[2] });
+      last = stops(going[1], line);
+      if (last < 0) return { tokens, open };
+    }
+    const from = last;
+    const rest = line.slice(from);
+    for (const match of rest.matchAll(re)) {
+      const at = from + (match.index ?? 0);
+      if (at > last) tokens.push({ at: last, cls: '' });
+      tokens.push({ at, cls: kindOf(match, rest, keywords, family === 'sql') ?? '' });
+      last = at + match[0].length;
+      const begun = last === line.length && runs.find(([start]) => match[0].startsWith(start));
+      if (begun && stops(begun[1], match[0].slice(begun[0].length)) < 0) return { tokens, open: begun[0] };
+    }
+    if (last < line.length) tokens.push({ at: last, cls: '' });
+    return { tokens, open: '' };
+  };
 }

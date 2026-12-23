@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
 import { monacoTheme, readTextSize, watchEffectiveTheme } from '../../lib/theme';
 import type { EditorPick } from './SendToAgent';
+import { isCode, lineColors } from './highlight';
 import editorCss from '../../node_modules/monaco-editor/min/vs/editor/editor.main.css';
 
 type MonacoApi = typeof import('monaco-editor/editor/editor.api');
@@ -28,19 +29,42 @@ function prepareMonaco(): void {
   };
 }
 
-/** Names the editor theme for the look on screen. Dark is VS Code's dark on the app's own surfaces. */
+/** The editor's name for a file's language, colored as the read view colors it. */
+function editorLanguage(monaco: MonacoApi, language: string, path: string): string | undefined {
+  if (!isCode(language, path)) return undefined;
+  const id = `noyce-${language}-${path.split('.').pop()}`.toLowerCase();
+  if (!monaco.languages.getLanguages().some((it) => it.id === id)) {
+    const colors = lineColors(language, path);
+    const state = (open: string) => ({ open, clone: () => state(open), equals: (other: unknown) => (other as { open?: string }).open === open });
+    monaco.languages.register({ id });
+    monaco.languages.setTokensProvider(id, {
+      getInitialState: () => state(''),
+      tokenize: (line, before) => {
+        const { tokens, open } = colors(line, (before as ReturnType<typeof state>).open);
+        return { tokens: tokens.map(({ at, cls }) => ({ startIndex: at, scopes: cls && `tk-${cls}` })), endState: state(open) };
+      },
+    });
+  }
+  return id;
+}
+
+/** Names the editor theme for the look on screen: the code colors of the read view, and dark on the app's own surfaces. */
 function editorTheme(monaco: MonacoApi) {
-  const theme = monacoTheme();
-  if (theme === 'noyce-black') {
-    const style = getComputedStyle(document.documentElement);
-    const of = (token: string) => style.getPropertyValue(`--${token}`).trim();
-    monaco.editor.defineTheme(theme, { base: 'vs-dark', inherit: true, rules: [], colors: {
+  const look = monacoTheme();
+  const theme = look === 'noyce-black' ? look : `noyce-${look}`;
+  const style = getComputedStyle(document.documentElement);
+  const of = (token: string) => style.getPropertyValue(`--${token}`).trim();
+  monaco.editor.defineTheme(theme, {
+    base: look === 'noyce-black' ? 'vs-dark' : look,
+    inherit: true,
+    rules: ['k', 's', 'n', 'c', 'f', 't', 'const', 'l', 'p', 'v'].map((kind) => ({ token: `tk-${kind}`, foreground: of(`tk-${kind}`).slice(1), fontStyle: kind === 'c' ? 'italic' : '' })),
+    colors: look !== 'noyce-black' ? {} : {
       'editor.background': of('panel'), 'editorGutter.background': of('panel'), 'editor.lineHighlightBorder': of('line'),
       'editorWidget.background': of('raised'), 'editorHoverWidget.background': of('raised'), 'editorSuggestWidget.background': of('raised'),
       'editorSuggestWidget.selectedBackground': of('selected'), 'menu.background': of('raised'), 'input.background': of('hover'),
       'editorWidget.border': of('line-strong'), 'editorOverviewRuler.border': of('line'),
-    } });
-  }
+    },
+  });
   return theme;
 }
 
@@ -67,7 +91,7 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
     if (!host.current || !monacoRuntime) return;
     prepareMonaco();
     const monaco = monacoRuntime;
-    const model = monaco.editor.createModel(value, language || undefined, monaco.Uri.parse(`file:///${path.replace(/\\/g, '/')}`));
+    const model = monaco.editor.createModel(value, editorLanguage(monaco, language, path), monaco.Uri.parse(`file:///${path.replace(/\\/g, '/')}`));
     const instance = monaco.editor.create(host.current, {
       model,
       ariaLabel: `Edit ${path.split('/').pop() || path}`,

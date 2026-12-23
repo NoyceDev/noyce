@@ -67,6 +67,8 @@
 
 ### Fixes
 
+- A file keeps its code colors while you edit it. The editor showed everything in one color.
+- On a new computer, a chat you start shows its first answer at once. It waited until Noyce had read all of your old chats.
 - PDFs open in Noyce. They showed as an empty box before.
 - On a phone the end of an open file is no longer below the edge of the screen.
 - Jake answers on a computer where Codex has MCP servers of its own; Codex did not start for him there.
