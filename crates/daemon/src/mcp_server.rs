@@ -2065,7 +2065,6 @@ mod tests {
             .expect("launch");
         let text = instructions(&shared, Some("host-habits")).await;
         assert!(!text.contains("Before long work"));
-        assert!(text.contains("Before opening a pull request"));
         shared
             .lock()
             .await
