@@ -77,7 +77,7 @@ test('Claude effort is sent with the launch and resets when its model changes', 
   await page.getByRole('button', { name: /^Thinking effort: / }).click();
   await page.getByRole('combobox', { name: 'Thinking effort', exact: true }).click();
   await page.getByRole('option', { name: 'Light', exact: true }).click();
-  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Thinking effort' })).toBeHidden();
   await page.getByPlaceholder('Write a message').fill('Fixture message');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   expect(await page.evaluate(() => (window as any).fixtureSends)).toEqual([

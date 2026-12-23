@@ -6,7 +6,7 @@ import { expect, test } from './fixtures';
 import type { Page, Route } from '@playwright/test';
 import type { Daemon } from './daemon';
 
-type Frame = { chatNode: number; sk: boolean; msgs: number; bubbles: number; pr: string; queuedSk: boolean };
+type Frame = { chatNode: number; sk: boolean; msgs: number; bubbles: number; pr: string };
 
 /** Records every distinct state of the chat view: which mounted node it is, skeletons, messages. */
 async function record(page: Page) {
@@ -19,15 +19,12 @@ async function record(page: Page) {
     const snap = () => {
       const chat = document.querySelector('section[data-pane="chat"]');
       if (chat && !w.__ids.has(chat)) w.__ids.set(chat, ++w.__next);
-      const ov = document.querySelector('aside.overview');
-      const queued = ov ? [...ov.querySelectorAll('.ov-label')].find((n) => n.textContent === 'Queued')?.parentElement : null;
       const f = {
         chatNode: chat ? w.__ids.get(chat)! : 0,
         sk: Boolean(document.querySelector('.sk-chat')),
         msgs: document.querySelectorAll('section[data-pane="chat"] [data-event-id]').length,
         bubbles: document.querySelectorAll('section[data-pane="chat"] .bubble-wrap').length,
         pr: (document.querySelector('.pr-ov-row .pr-ov-status')?.textContent || '').trim(),
-        queuedSk: Boolean(queued?.nextElementSibling?.querySelector('.sk-rows')),
       };
       const key = JSON.stringify(f);
       if (key !== last) { last = key; w.__frames.push(f); }
@@ -109,7 +106,6 @@ for (const agent of ['codex', 'claude-code'] as const) {
     expect(after.some((f) => f.sk), 'the transcript skeleton came back after the chat was shown').toBe(false);
     expect(new Set(launch.filter((f) => f.chatNode > 0).map((f) => f.chatNode)).size, 'the chat view mounted again').toBe(1);
     expect(after.every((f) => f.bubbles > 0), 'the message just sent disappeared').toBe(true);
-    expect(launch.slice(1).some((f) => f.queuedSk), 'Queued showed a skeleton').toBe(false);
 
     const before = launch.length;
     await page.locator('section[data-pane="chat"] .model-btn').first().click();

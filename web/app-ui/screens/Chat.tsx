@@ -1031,7 +1031,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           <HabitNotice source={source} chatId={chat.id} />
           {!watchOnly && <ResumeOnReset key={`resume-${conversationKey(chat)}`} source={source} sessionId={chat.id} offer={agentLimits?.headline?.leftPct === 0} />}
           {/* Last, whatever the agent says meanwhile: they are said after it. */}
-          {!watchOnly && messages !== null && <QueuedMessages key={`queued-${conversationKey(chat)}`} source={source} chat={chat} bubble={(text) => {
+          {messages !== null && <QueuedMessages key={`queued-${conversationKey(chat)}`} source={source} chat={chat} bubble={(text) => {
             const split = splitAttachments(text);
             return <>{split.body.trim() && <ClampedBubble text={split.body} />}{split.files.length > 0 && <Attachments source={source} chat={chat} files={split.files} onOpen={openPreview} />}</>;
           }} onSent={(text) => {

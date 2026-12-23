@@ -25,7 +25,7 @@ type Place = { id: string; name: string };
 
 const TICKETS: [id: string, name: string, key: string][] = [['linear', 'Linear', 'Team, such as NOY'], ['github', 'GitHub', 'owner/repo'], ['gitlab', 'GitLab', 'gitlab.com/group/app'], ['jira', 'Jira', 'Project, such as SHOP']];
 export const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['gitlab', 'GitLab', 'Issues and reviews waiting for you'], ['bitbucket', 'Bitbucket', 'Reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
-const HOW: [string, string][] = [['fix', 'Do it, then check'], ['implement_only', 'Do it'], ['investigate_only', 'Look into it']];
+const HOW: [string, string][] = [['implement_only', 'Do it'], ['fix', 'Do it, then have another agent check it'], ['investigate_only', 'Look into it']];
 const SENDS: [id: string, name: string][] = [
   ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['event', 'Put things in my calendar'],
 ];
@@ -117,7 +117,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       <Group title="Tickets and projects">
         {value.mappings.map((it) => (
           <Row key={`${it.source} ${it.key}`} title={it.key} desc={`${nameOf(it.source)}, in ${place(it.project_id)}`}>
-            <Select aria-label={`What to do with ${it.key}`} value={value.templates[it.project_id] ?? 'fix'} onValueChange={(how) => void set({ templates: { ...value.templates, [it.project_id]: how } })}>
+            <Select aria-label={`What to do with ${it.key}`} value={value.templates[it.project_id] ?? 'implement_only'} onValueChange={(how) => void set({ templates: { ...value.templates, [it.project_id]: how } })}>
               {HOW.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
             </Select>
             <Remove name={it.key} onClick={() => void set({ mappings: value.mappings.filter((other) => other !== it) })} />

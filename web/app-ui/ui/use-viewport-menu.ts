@@ -3,7 +3,8 @@ import { useLayoutEffect, useRef } from 'react';
 /**
  * Keeps an absolutely positioned dropdown fully inside the viewport. When the menu would run past the
  * bottom edge it flips above its anchor (the parent element); when neither side fits it is clamped to
- * the roomier side and scrolls. It switches to fixed coordinates so no neighbouring pane can cover it. Fixed sheets (phone) are left to their own CSS.
+ * the roomier side and scrolls. It is drawn in the top layer at fixed coordinates, so no pane covers it
+ * and no list it sits in clips it or fades it. Fixed sheets (phone) are left to their own CSS.
  */
 export function useViewportMenu<T extends HTMLElement>(open: boolean, align: 'start' | 'end' = 'end') {
   const ref = useRef<T>(null);
@@ -20,7 +21,7 @@ export function useViewportMenu<T extends HTMLElement>(open: boolean, align: 'st
       const natural = menu.scrollHeight + 2;
       const below = window.innerHeight - a.bottom - gap - margin;
       const above = a.top - gap - margin;
-      // Fixed coordinates escape sibling panes that stack above the toolbar.
+      if (!menu.popover) { menu.popover = 'manual'; menu.showPopover?.(); }
       s.position = 'fixed'; s.zIndex = '70';
       if (align === 'start') {
         s.right = 'auto'; s.left = `${Math.max(margin, Math.min(a.left, window.innerWidth - margin - menu.offsetWidth))}px`;
@@ -33,7 +34,7 @@ export function useViewportMenu<T extends HTMLElement>(open: boolean, align: 'st
     };
     place();
     window.addEventListener('resize', place);
-    return () => window.removeEventListener('resize', place);
+    return () => { window.removeEventListener('resize', place); menu.removeAttribute('popover'); };
   }, [open, align]);
   return ref;
 }

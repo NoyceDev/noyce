@@ -455,12 +455,12 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::remote::dispatch_with_origin;
     use noyce_core::jake::Template;
 
-    async fn jake() -> Arc<Mutex<Database>> {
+    pub(crate) async fn jake() -> Arc<Mutex<Database>> {
         let db = Database::open_in_memory().unwrap();
         let now = Utc::now();
         db.jake_save_task(&JakeTask {

@@ -1033,3 +1033,26 @@ async fn a_failed_run_is_told_unless_it_is_his_own_or_old() {
         .collect();
     assert_eq!(failed, ["nightly"]);
 }
+
+#[tokio::test]
+async fn what_an_agent_of_the_persons_own_chat_asks_is_not_his_to_tell() {
+    let db = super::control::tests::jake().await;
+    db.lock()
+        .await
+        .jake_add_session("asks-his", Some("linear:NOY-42"), "step", "codex")
+        .unwrap();
+    let registry = crate::approvals::global();
+    for session in ["asks-his", "asks-mine"] {
+        registry
+            .create("codex", session, "Edit", "Desktop/notes.md", 60)
+            .unwrap();
+    }
+    let polled = local::poll(&db).await.unwrap();
+    let told: Vec<_> = polled
+        .states
+        .iter()
+        .filter(|it| it.event.kind == EventKind::ApprovalWaiting)
+        .map(|it| (it.event.external_id.as_str(), it.event.title.as_str()))
+        .collect();
+    assert_eq!(told, [("chat:asks-his", "The login button does nothing")]);
+}

@@ -246,7 +246,7 @@ mod tests {
             ("yearly", "yearly"),
             ("every Monday, Thursday", "mon,thu"),
         ] {
-            let repeat = Repeat::parse(said).unwrap_or_else(|| panic!("{said}"));
+            let repeat = Repeat::parse(said).expect(said);
             assert_eq!(repeat.to_string(), kept);
             assert_eq!(Repeat::parse(kept), Some(repeat));
         }

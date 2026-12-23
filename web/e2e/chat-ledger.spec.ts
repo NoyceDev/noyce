@@ -87,6 +87,24 @@ test('the menu of marks closes with Escape and works on a phone', async ({ page,
   await expect(open).toBeFocused();
 });
 
+test('nothing cuts off or covers the menu of marks', async ({ page, openApp }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const row = page.locator('.chat-scroll .bubble-wrap').last();
+  await expect(row).toBeVisible();
+  await row.hover();
+  await row.locator('.message-marks > summary').click();
+  const menu = row.getByRole('group', { name: 'Mark this message' });
+  await expect(menu).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('marks-desktop.png') });
+  for (const item of await menu.getByRole('button').all()) await item.click({ trial: true });
+  // The list fades at its edge and clips what is drawn in it, so the menu is drawn above the page.
+  expect(await menu.evaluate((el) => el.matches(':popover-open'))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+});
+
 test('a chat that was handed over says so, with the brief it was given', async ({ page, openApp }) => {
   await page.route('**/api/v1/command', (route) => route.request().postDataJSON().type === 'chat_handoff'
     ? route.fulfill({ json: { type: 'chat_handoff', handoff: { from: 'Claude Code', to: 'Codex', at: '2020-01-01T00:00:00Z', tasks: 2, requests: 1, files: 0, approx_tokens: 900, brief: 'BRIEF TEXT' } } })

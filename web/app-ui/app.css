@@ -521,6 +521,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 
 /* Menus */
 .menu { position: absolute; z-index: 20; background: var(--surface-floating); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 6px; box-shadow: var(--shadow-float); min-width: 300px; }
+/* In the top layer (use-viewport-menu.ts), without what the browser gives a popover. */
+.menu[popover] { inset: auto; margin: 0; color: inherit; }
 .menu .label { padding: 8px 12px 6px; color: var(--faint); font-size: var(--t-small); }
 .menu-item { width: 100%; min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border: 0; border-radius: var(--r-sm); background: transparent; text-align: left; white-space: normal; }
 .menu-item:hover, .menu-item[data-active='true'] { background: var(--selected); }

@@ -5,11 +5,9 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use noyce_core::ledger::{LedgerView, Mark, MarkKind, Origin, RequestState};
-use noyce_store::{Database, PendingHandoff};
+use noyce_store::Database;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
-
-use crate::handoff_brief::Handoff;
 
 const READ: &str = "Noyce could not read this chat's record. Try again.";
 const GONE: &str = "That is no longer in this chat. Reload it and try again.";
@@ -18,11 +16,13 @@ fn error(message: &str) -> Value {
     json!({ "type": "error", "message": message })
 }
 
-fn read(db: &Database, id: &str) -> Result<LedgerView, noyce_store::Error> {
-    let hosted = noyce_pty::list_active_sessions();
-    let mut handoff = Handoff::read(db, id, &hosted, "")?;
-    handoff.pending = PendingHandoff::default();
-    Ok(handoff.view())
+fn read(
+    db: &Database,
+    id: &str,
+    hosted: &[noyce_pty::SessionRecord],
+) -> Result<LedgerView, noyce_store::Error> {
+    let chat = crate::chat_export::collect_readonly(db, id, hosted)?;
+    Ok(crate::handoff_brief::view(&chat))
 }
 
 /// Answers `chat_state`, `chat_handoff` (the last handoff alone) and `chat_state_mark`.
@@ -41,8 +41,14 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
     if request["type"] == "chat_handoff" {
         return json!({ "type": "chat_handoff", "session_id": id, "handoff": handoff });
     }
+    // An agent Noyce runs is bound to its chat first: that is a write, and the read cannot.
+    crate::remote::sync_bindings(db).await;
     let chat = id.clone();
-    let view = match crate::reads::read(db, move |guard| read(guard, &chat)).await {
+    let view = match crate::reads::read(db, move |guard| {
+        read(guard, &chat, &noyce_pty::list_active_sessions())
+    })
+    .await
+    {
         Some(Ok(view)) => view,
         _ => return error(READ),
     };
@@ -150,6 +156,7 @@ fn mark(db: &Database, id: &str, view: &LedgerView, request: &Value) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handoff_brief::Handoff;
     use crate::handoff_brief::tests::{CHAT, chat};
 
     async fn ask(db: &Arc<Mutex<Database>>, request: Value) -> Value {
@@ -180,6 +187,32 @@ mod tests {
         assert_eq!(state["files"][0]["path"], "src/tax.rs");
         assert_eq!(state["topics"][0]["id"], "e1");
         assert!(state.get("messages").is_none());
+    }
+
+    /// The panel is read on a connection that cannot write, also while Noyce runs the agent.
+    #[test]
+    fn a_chat_that_runs_is_read_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        drop(crate::handoff_brief::tests::chat_in(
+            Database::open(&path).unwrap(),
+        ));
+        let running = noyce_pty::SessionRecord {
+            session_id: "host".into(),
+            agent: "claude-code".into(),
+            repo_path: "/nowhere/shop".into(),
+            model: None,
+            host_pid: std::process::id(),
+            child_pid: std::process::id(),
+            port: 1,
+            token: "t".into(),
+            started_at: Utc::now().to_rfc3339(),
+            native_id: Some(CHAT.into()),
+            first_input_at: None,
+        };
+        let db = Database::open_read_only(&path).unwrap();
+        let view = read(&db, CHAT, &[running]).unwrap();
+        assert_eq!(view.files[0].path, "src/tax.rs");
     }
 
     #[tokio::test]

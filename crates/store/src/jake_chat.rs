@@ -401,6 +401,29 @@ impl Database {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The chats that work for him now, by each id they are known by, with what they work on: the
+    /// agents on his tasks, and the person's chats he waits for an answer from.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_working_chats(&self) -> Result<std::collections::HashMap<String, String>, Error> {
+        let mut query = self.conn.prepare_cached(
+            "WITH on_it(id, title) AS (
+                SELECT j.run_id, t.title FROM jake_session j JOIN jake_task t ON t.id = j.task_id
+                UNION SELECT substr(e.external_id, 6), e.title FROM jake_brief_item b
+                    JOIN jake_event e ON e.id = b.event_id
+                    WHERE b.kind = 'working' AND b.dismissed_at IS NULL
+                        AND e.external_id LIKE 'chat:%')
+             SELECT id, title FROM on_it
+             UNION SELECT m.host_id, title FROM on_it JOIN conversation_member m
+                ON id IN (m.conversation_id, m.host_id, m.native_id)
+             UNION SELECT m.native_id, title FROM on_it JOIN conversation_member m
+                ON id IN (m.conversation_id, m.host_id, m.native_id) WHERE m.native_id IS NOT NULL",
+        )?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Whether this session speaks as Jake now. One he spoke in before does not.
     ///
     /// # Errors

@@ -295,7 +295,6 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [effortChoice, setEffortChoice] = useState<{ agent: string; model: string; value: string }>();
   const [effortError, setEffortError] = useState('');
   const [effortSaving, setEffortSaving] = useState(false);
-  const effortTrigger = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -459,7 +458,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const chooseEffort = async (value: string) => {
     if (!model) return;
     setEffortError('');
-    if (!effortChat) { setEffortChoice(value ? { agent, model, value } : undefined); return; }
+    // A level that was taken closes the menu; one that was not says why in it.
+    if (!effortChat) { setEffortChoice(value ? { agent, model, value } : undefined); setMenu(null); return; }
     setEffortSaving(true);
     try {
       const reply = await source.command(
@@ -467,6 +467,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         'chat_effort_ack',
       );
       setEffortChoice(typeof reply.effort === 'string' ? { agent, model, value: reply.effort } : undefined);
+      setMenu(null);
     } catch (cause) {
       setEffortError(cause instanceof Error ? cause.message : 'Could not save thinking effort.');
     } finally {
@@ -1289,7 +1290,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {compactAvailable && <button type="button" className={`icon-btn${foldExtras}`} ref={compactTrigger}
             aria-label="Compact context" title={compactReason || 'Compact context'} disabled={compactBlocked}
             onClick={() => setCompactConfirm(true)}><Icon name="compact" size={17} /></button>}
-          {levels.length > 0 && <button type="button" className="model-btn effort-btn bar-extra" ref={effortTrigger}
+          {levels.length > 0 && <button type="button" className="model-btn effort-btn bar-extra"
             aria-label={`Thinking effort: ${effortShown}`}
             title={effort || !effortDefault ? `Thinking effort: ${effort ? effortShown : "the model's default"}` : `Thinking effort: ${effortShown}, the model's default, unless the agent's own settings choose another`}
             aria-haspopup="dialog" aria-expanded={menu === 'effort'} onClick={() => setMenu(menu === 'effort' ? null : 'effort')}>
@@ -1306,7 +1307,6 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </label>
             {effortChat && <p className="faint small">Applies the next time this chat resumes.</p>}
             {effortError && <p className="error" role="alert">{effortError}</p>}
-            <button type="button" className="btn" disabled={effortSaving} onClick={() => { setMenu(null); effortTrigger.current?.focus(); }}>Done</button>
           </div>}
           {menu === 'profile' && chips && <div data-popover role="dialog" aria-label="Account profile"
             className="menu effort-menu profile-pop" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)' }}>
