@@ -29,6 +29,11 @@
 - You can text Jake from Slack or Discord, in a direct message with your own bot. Link it with a code from Settings > Jake; nobody else who writes to the bot reaches him.
 - Jake knows your calendar and mail once you connect them in Settings > Jake: a mail address with an app password (iCloud, Fastmail, Yahoo, GMX, mailbox.org, Gmail's mail and others, or your own server), or a calendar's private link, which also covers Google and Outlook calendars. Ask what is on, when you are free or who wrote; his good morning has both. He writes answers and events for you, and nothing is sent or changed before you say yes. He never marks mail as read and never deletes it. Passwords stay in this computer's secret store.
 - The tray icon is Jake, whether he takes on tickets or not. He works while an agent works, looks up when something needs you and rests otherwise. It no longer shows a number. The menu has a part for him.
+- Notifications say what happened: the name of the chat and the start of what the agent said, and Jake's messages in his own words with his picture. For your phone they are encrypted on this computer, so nobody in between can read them. A tap opens that chat.
+- Settings > Notifications: choose what you hear about, with quiet hours.
+- Tell Jake how you want it done and he passes it on: what to leave alone, who does it, and whether another agent checks it. He adds no steps of his own.
+- Jake can use nearly every command of the app, change his own settings and your notifications when you tell him to, and repeat a reminder at any interval or on any days.
+- Tell Jake which tickets may start without asking ("start everything labelled bug in shop by yourself").
 - Agents remember projects. What they learn about conventions, decisions and pitfalls is kept in a Markdown file per project that you can read and edit (`noyce_memory`).
 - In a project you trust, Codex uses Noyce's own tools without asking first, as Claude Code does. Writes to connected services still ask.
 
@@ -36,6 +41,8 @@
 
 - Sharing a chat with your phone is a switch in its Overview, Show on phone, instead of an item in the three-dot menu. If Remote is off on this computer, or it is signed out, it says so there and lets you fix it.
 - Pictures opened from Sources, Files, Artifacts and Quick open show in the same popup as pictures in the chat, with Open in pane in it.
+- Messages that wait for the agent are in the chat now, at its end, as lighter bubbles, instead of in the Overview. Point at one or tap it to send it now, edit or remove it. Once sent it takes its place in the conversation.
+- Picking a thinking effort closes its menu; the Done button is gone.
 - The button that marks a message shows for the message you tap or point at, not on every message. Marking, plan mode and Report a problem each have their own icon.
 - The new chat box names the agent's model and no longer shows a limit; limits are in the menu it opens.
 
@@ -56,7 +63,11 @@
 - Chat history is read after every start. Before, a start while the database was busy could leave it unread until the next one.
 - A yes given after a minute or more counts in every agent. OpenCode and Antigravity gave up on a waiting GitHub, Slack or other request before you answered. A request also goes away when the agent that made it has stopped.
 - Buttons on the phone and on noyce.dev/console no longer have a thick outline.
-- On a phone the menu that marks a message is no longer hidden behind the message box.
+- The menu that marks a message is no longer cut off at the edge of the chat or hidden behind the message box.
+- An agent that never answers no longer shows as typing without end, in any chat and with any agent. It says what went wrong, such as an expired sign-in.
+- State opens for a chat whose agent is running. It said it could not read the chat's record.
+- Jake tells you about questions of the agents that work for him, and no longer about those in your own chats.
+- A limit is named in full in notifications, for example "Antigravity's limit has reset".
 
 ## 2.4.3 - 2026-12-22
 

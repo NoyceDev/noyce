@@ -246,9 +246,12 @@ test.describe('after a day with him', () => {
     await form.getByLabel('Mail address').fill('kim@gmail.com');
     await expect(form.getByRole('link', { name: 'Make one' })).toBeVisible();
     await page.unroute('**/api/v1/command');
+    // Once connected he is asked again and again how it stands, and has the mailbox then too.
+    let connected = false;
     await page.route('**/api/v1/command', async (route) => {
-      const asked = route.request().postDataJSON() as { op?: string };
-      if (asked.op !== 'connect') return route.fallback();
+      const asked = route.request().postDataJSON() as { type?: string; op?: string };
+      connected ||= asked.op === 'connect';
+      if (asked.op !== 'connect' && !(connected && asked.type === 'jake' && asked.op === 'state')) return route.fallback();
       const real = await (await askJake('state', {})).json() as Record<string, unknown>;
       return route.fulfill({ json: { ...real, accounts: [{ id: '1', name: 'kim@gmail.com', mail: true, calendars: [], read_only: true }] } });
     });

@@ -52,8 +52,8 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Send, queue and stop"}</h2>
-        <p>{"Press Enter to send and Shift+Enter for a new line. While the agent works, the send button becomes Queue message: your message waits in Overview > Queued and goes out when the turn ends. With an empty box, the button stops the agent."}</p>
-        <p>{"In Queued, Send now stops the current turn and sends that message next, Edit changes its text or time, and Remove deletes it."}</p>
+        <p>{"Press Enter to send and Shift+Enter for a new line. While the agent works, the send button becomes Queue message: your message waits at the end of the chat as a lighter bubble and goes out when the turn ends. With an empty box, the button stops the agent."}</p>
+        <p>{"Point at a waiting message or tap it: Send now adds it to the running turn or sends it as soon as the agent is ready, and asks before it stops anything; Edit changes its text or time, and Remove deletes it."}</p>
       </section>
       <section>
         <h2>{"Quote and ask in side chat"}</h2>

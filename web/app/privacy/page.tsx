@@ -100,10 +100,12 @@ export default function Page() {
         <p>
           If you turn on notifications, Noyce saves your device&apos;s push address under your account. When an
           agent needs you, your desktop tells the Noyce website which kind of event happened, for which agent and
-          conversation. The website sends a fixed message such as &ldquo;Claude Code needs approval&rdquo; through
+          conversation. The website sends a fixed message such as &ldquo;Claude Code needs your approval&rdquo; through
           your device&apos;s push service: Google Firebase Cloud Messaging on Android, or the push service of your
-          browser (Google, Apple, Mozilla or Microsoft). The message never contains chat text, tool output or file
-          paths; its link includes the conversation&apos;s identifier. Delivery records are deleted after a day.
+          browser (Google, Apple, Mozilla or Microsoft). That message has no chat text, tool output or file
+          paths; its link includes the conversation&apos;s identifier. A device you use with Remote can show more: the
+          chat&apos;s name and the start of what the agent said, or what Jake wrote to you. Your computer encrypts those
+          words with a key only it and that device have, so neither our service nor the push service can read them. Delivery records are deleted after a day.
           Turn notifications off in Settings, or sign out on that device, to remove its push address.
         </p>
       </section>
