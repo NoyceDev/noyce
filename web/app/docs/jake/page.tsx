@@ -4,7 +4,7 @@ import { buildFaqJsonLd, pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/jake",
   "Jake: Text an Assistant That Runs Your Coding Agents | Noyce",
-  "Text Jake what you need and he gets it done with the coding agents you already have. What he can do, what always waits for your yes, and how to set him up."
+  "Text Jake what you need and he gets it done with the coding agents you already have. What he can do, what waits for your yes, and how to set him up."
 );
 
 const questions = [
