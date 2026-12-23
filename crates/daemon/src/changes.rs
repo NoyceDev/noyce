@@ -5,8 +5,8 @@
 //! or an app restart. A notice says what kind of data changed, never the data itself.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
@@ -565,6 +565,26 @@ fn percent_decode(value: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+tokio::task_local! {
+    /// Whether whoever made the request that is answered here has left.
+    static GONE: Arc<AtomicBool>;
+}
+
+struct LeftOnDrop(Arc<AtomicBool>);
+
+impl Drop for LeftOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether nobody waits for the answer to this request any more. What was begun is finished, but
+/// nothing more is asked for it.
+pub(crate) fn caller_left() -> bool {
+    GONE.try_with(|gone| gone.load(Ordering::Relaxed))
+        .unwrap_or(false)
+}
+
 /// Announces every successful local API change once its answer is ready. A change runs in its
 /// own task, so a window that reloads or closes while the save waits for the database does not
 /// cancel the write.
@@ -574,15 +594,18 @@ pub(crate) async fn track(request: Request, next: Next) -> Response {
     if matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return next.run(request).await;
     }
-    tokio::spawn(async move {
+    let gone = Arc::new(AtomicBool::new(false));
+    let _left = LeftOnDrop(Arc::clone(&gone));
+    let work = async move {
         let response = next.run(request).await;
         if response.status().is_success() {
             notify(http_topics(&method, &path), http_deleted(&method, &path));
         }
         response
-    })
-    .await
-    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    };
+    tokio::spawn(GONE.scope(gone, work))
+        .await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// How often an idle stream sends a comment, so a link that died is noticed and reopened.

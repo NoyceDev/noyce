@@ -298,12 +298,18 @@ impl Approvals {
             let notified = self.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            match self.book().state(id, now()) {
+            // The lock is let go before the arms below take it again.
+            let state = self.book().state(id, now());
+            match state {
                 Some(ApprovalState::Allowed) => return Outcome::Allow,
                 Some(ApprovalState::AllowedForProviderSession) => {
                     return Outcome::AllowForProviderSession;
                 }
                 Some(ApprovalState::Denied) => return Outcome::Deny,
+                Some(ApprovalState::Pending) if crate::changes::caller_left() => {
+                    self.cancel(id);
+                    return Outcome::NoDecision;
+                }
                 Some(ApprovalState::Pending) => {}
                 _ => return Outcome::NoDecision,
             }
@@ -1280,6 +1286,48 @@ mod tests {
             let _ = axum::serve(listener, router).await;
         });
         Endpoint { port, token }
+    }
+
+    #[tokio::test]
+    async fn a_question_goes_away_with_whoever_asked_it() {
+        async fn ask() -> &'static str {
+            let card = global()
+                .create("Codex", "left-chat", "left_test", "May I?", 60)
+                .expect("card");
+            match global().wait(&card.id).await {
+                Outcome::Allow => "allow",
+                _ => "none",
+            }
+        }
+        let waiting = || {
+            let all = global().pending();
+            all.iter().filter(|it| it.tool == "left_test").count()
+        };
+        let router = axum::Router::new()
+            .route("/ask", axum::routing::post(ask))
+            .layer(axum::middleware::from_fn(crate::changes::track));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}/ask", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let caller = tokio::spawn(reqwest::Client::new().post(url).send());
+        for _ in 0..100 {
+            if waiting() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(waiting(), 1);
+        caller.abort();
+        for _ in 0..100 {
+            if waiting() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting(), 0);
+        server.abort();
     }
 
     #[tokio::test]

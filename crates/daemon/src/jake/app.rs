@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 /// Longest answer, in characters.
 const MOST: usize = 9_000;
 /// How long the person has to say yes, and how long a clone may take before he goes on.
-const HOLD_SECS: u64 = 300;
+const HOLD_SECS: u64 = crate::integration_tools::WRITE_HOLD_SECS;
 
 /// A command: its name, its fields (`!` marks a needed one) and, when it needs a yes, what the
 /// person is asked.
@@ -179,14 +179,24 @@ pub(super) async fn work(
         _ => command.2,
     };
     if let Some(asked) = asked {
-        let mut detail = format!("{asked}{about}\n");
-        for (key, value) in with.iter().filter(|it| it.0 != "session_id") {
+        let mut detail = String::new();
+        for (key, value) in with
+            .iter()
+            .filter(|it| !matches!(it.0.as_str(), "session_id" | "action"))
+        {
             let value = value
                 .as_str()
                 .map_or_else(|| value.to_string(), str::to_owned);
-            let _ = write!(detail, "\n{key}: {value}");
+            let _ = writeln!(detail, "{key}: {value}");
         }
-        yes(db, host, &format!("{asked}{about}"), &detail).await?;
+        if detail.is_empty() {
+            detail.push_str(if asked == DELETE {
+                "An agent still working there is stopped first. The agent's own history stays."
+            } else {
+                "It happens in that chat's project."
+            });
+        }
+        yes(db, host, &format!("{asked}{about}?"), detail.trim_end()).await?;
     }
     let id = with.get("session_id").and_then(Value::as_str);
     let id = id.unwrap_or_default().to_owned();

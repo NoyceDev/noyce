@@ -62,6 +62,7 @@ const TICK: Duration = Duration::from_secs(15);
 /// Runs Jake for as long as Noyce runs. He does nothing until the person turns him on.
 pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     let engine = engine::Engine::new(db.clone());
+    std::sync::LazyLock::force(&chat::SINCE);
     // What was written just before Noyce closed.
     chat::spawn(&db);
     tokio::spawn(remind::serve(db.clone()));

@@ -724,6 +724,10 @@ pub(super) fn title(what: &str) -> String {
     };
     let thought = last(&[". ", "; "]).or_else(|| last(&[": ", ", ", " and ", " so "]));
     let cut = thought.or_else(|| line.rfind(' ')).unwrap_or(most);
+    let cut = match line[..cut].rfind('(') {
+        Some(open) if !line[open..cut].contains(')') && open > 0 => open,
+        _ => cut,
+    };
     line[..cut]
         .trim_end_matches([',', '.', ';', ':', ' '])
         .to_owned()
@@ -911,6 +915,10 @@ mod tests {
         assert_eq!(
             long("Review the current diff of acme/shop for bugs and missing tests"),
             "Review the current diff of acme/shop for bugs and missing tests"
+        );
+        assert_eq!(
+            long("Write README.md containing exactly one line: Notes (plain text. No heading)"),
+            "Write README.md containing exactly one line: Notes"
         );
         assert_eq!(super::title(&"word ".repeat(30)), ["word"; 16].join(" "));
     }

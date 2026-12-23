@@ -227,7 +227,7 @@ function Ask({ ask, onAnswer }: { ask: Approval; onAnswer: (yes: boolean) => Pro
   return (
     <div className="jake-row" data-first data-last data-new role="group" aria-label="Jake asks">
       <div className="jake-bubble">{ask.summary}</div>
-      {ask.detail && <details className="jake-card" open><summary><Icon name="quote" size={16} /><span className="jake-card-text"><strong>What goes out</strong></span><Icon name="chevronRight" size={14} /></summary><p className="jake-card-body jake-words">{ask.detail}</p></details>}
+      {ask.detail && <details className="jake-card" open><summary><Icon name="quote" size={16} /><span className="jake-card-text"><strong>In full</strong></span><Icon name="chevronRight" size={14} /></summary><p className="jake-card-body jake-words">{ask.detail}</p></details>}
       <div className="jake-replies">
         <button type="button" className="jake-reply" data-main disabled={busy} onClick={() => say(true)}><Icon name="check" size={16} />Yes</button>
         <button type="button" className="jake-reply" disabled={busy} aria-label="No" title="No" onClick={() => say(false)}><Icon name="close" size={16} /></button>

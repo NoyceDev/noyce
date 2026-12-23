@@ -576,7 +576,11 @@ async fn call_tool(
             });
             // The running Noyce holds Jake's cards and writes his files.
             let reply = match daemon() {
-                Some(endpoint) => call_daemon_command(&endpoint, &payload, "Jake's").await,
+                // He may ask the person first.
+                Some(endpoint) => {
+                    let secs = crate::integration_tools::WRITE_HOLD_SECS + 60;
+                    call_daemon_within(&endpoint, &payload, "Jake's", secs).await
+                }
                 None => json!({"message": "Noyce is not running. Ask the person to open it."}),
             };
             let text = reply["text"].as_str().map(str::to_owned);
@@ -1168,10 +1172,15 @@ async fn worker_tool(
 }
 
 async fn call_daemon_command(endpoint: &Endpoint, payload: &Value, label: &str) -> Value {
+    call_daemon_within(endpoint, payload, label, 35).await
+}
+
+/// [`call_daemon_command`] for a call that may wait `secs` for the person.
+async fn call_daemon_within(endpoint: &Endpoint, payload: &Value, label: &str, secs: u64) -> Value {
     let Ok(client) = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(35))
+        .timeout(std::time::Duration::from_secs(secs))
         .build()
     else {
         return json!({"type":"error","message":"Could not build local HTTP client."});

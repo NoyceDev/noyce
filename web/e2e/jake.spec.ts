@@ -293,6 +293,19 @@ test.describe('after a day with him', () => {
     expect(answered).toBe('allow');
   });
 
+  test('what he may only do with a yes is asked in the conversation', async ({ page }) => {
+    await open(page);
+    const asks = { items: [{ id: 'a2', session_id: SESSION, agent: 'Jake', tool: 'noyce_app', summary: 'Delete the chat \u201cOld notes\u201d', detail: 'Delete the chat \u201cOld notes\u201d\n\naction: delete' }] };
+    let answered = '';
+    await page.route('**/api/v1/approvals', (route) => route.fulfill({ json: answered ? { items: [] } : asks }));
+    await page.route('**/api/v1/approvals/a2/decision', (route) => { answered = String((route.request().postDataJSON() as { decision: string }).decision); return route.fulfill({ json: { ok: true } }); });
+    const card = page.getByRole('group', { name: 'Jake asks' });
+    await expect(card).toContainText('Old notes');
+    await card.getByRole('button', { name: 'No' }).click();
+    await expect(card).toHaveCount(0);
+    expect(answered).toBe('deny');
+  });
+
   test('a mail and a change to the calendar stand there whole before the yes', async ({ page }) => {
     const db = day(daemon.home);
     const at = new Date().toISOString();

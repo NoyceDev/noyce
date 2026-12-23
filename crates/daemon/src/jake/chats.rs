@@ -10,10 +10,13 @@ use noyce_core::jake::{BriefKind, EventKind, EventSource};
 use noyce_core::redact::redact_chat_content;
 use noyce_store::Database;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use tokio::sync::Mutex;
 
+/// How long the person has to answer an agent's question about its folder.
+const HOLD_SECS: u64 = 24 * 60 * 60;
 /// What marks news about a chat, before its id.
 const CHAT: &str = "chat:";
 /// Most chats in one list.
@@ -244,7 +247,7 @@ async fn open(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
     let agent = crate::commit_writer::agent_name(&*db.lock().await, &slug);
     follow(db, &id, &title, &agent).await?;
     Ok(format!(
-        "Opened (id {id}). The person is told that {agent} is on it, with a button to the chat, and gets the answer when it is there."
+        "Opened (id {id}). They already see that {agent} is on it, with a button to the chat, and get the answer when it is there. Do not say that again."
     ))
 }
 
@@ -334,24 +337,98 @@ pub(super) fn chat_of(external_id: &str) -> Option<String> {
     external_id.strip_prefix(CHAT).map(str::to_owned)
 }
 
-/// Tells the answers that came in the chats he wrote to.
+/// Tells the answers that came in the chats he wrote to, and what an agent there waits for.
 pub(super) async fn look(db: &Arc<Mutex<Database>>) -> Result<(), String> {
-    let answers = store(db, |db| {
-        let mut answers = Vec::new();
+    let (answers, waiting) = store(db, |db| {
+        let (mut answers, mut waiting) = (Vec::new(), Vec::new());
         for it in db.jake_brief_items(false)? {
             let chat = chat_of(&it.event.external_id).filter(|_| it.kind == BriefKind::Working);
             let Some(chat) = chat else { continue };
             let answer = db.finished_answer(&chat, it.created_at)?;
-            if answer.is_some() || Utc::now() - it.created_at > TOO_LATE {
+            let late = Utc::now() - it.created_at > TOO_LATE;
+            if answer.is_some() || late {
                 db.jake_dismiss_brief_item(it.id, Utc::now())?;
+            } else {
+                waiting.push((chat.clone(), it.event.title.clone()));
             }
             answers.extend(answer.map(|text| (chat, it.event.title, text)));
         }
-        Ok(answers)
+        Ok((answers, waiting))
     })
     .await?;
     for (chat, title, text) in answers {
         note(db, &chat, &title, BriefKind::Sent, &text).await?;
     }
+    for (chat, title) in waiting {
+        let setup = crate::session_setup::status(db, &chat).await;
+        let agent = setup["agent"].as_str().unwrap_or("The agent");
+        let known = asked().contains_key(&chat);
+        match setup["blocker"].as_str() {
+            Some("trust_folder") if !known => {
+                let folder = setup["folder"].as_str().unwrap_or("this folder");
+                trust(db, chat, agent, folder).await?;
+            }
+            Some("setup") if !known => {
+                asked().insert(chat.clone(), String::new());
+                let what = format!("{agent} wants to be set up first. Open its chat to do that.");
+                note(db, &chat, &title, BriefKind::ApprovalWaiting, &what).await?;
+            }
+            // Answered in the chat itself.
+            None if known => {
+                let card = asked().remove(&chat);
+                crate::approvals::global().cancel(&card.unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The chats whose agent's question was brought to the person, each with its card.
+fn asked() -> MutexGuard<'static, BTreeMap<String, String>> {
+    static ASKED: StdMutex<BTreeMap<String, String>> = StdMutex::new(BTreeMap::new());
+    ASKED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Brings an agent's question whether it may work in a folder to the person. Only they answer it.
+async fn trust(
+    db: &Arc<Mutex<Database>>,
+    chat: String,
+    agent: &str,
+    folder: &str,
+) -> Result<(), String> {
+    let Some(his) = store(db, Database::jake_chat).await? else {
+        return Ok(());
+    };
+    let registry = crate::approvals::global();
+    let summary = format!("{agent} asks: may it work in {folder}?");
+    let detail = "It can then read, change and run files there, within the project's permissions.";
+    let card = registry
+        .create_detailed(
+            "Jake",
+            &his.session_id,
+            "trust_folder",
+            &summary,
+            detail,
+            HOLD_SECS,
+        )
+        .map_err(|_| "too many requests wait for the person already")?;
+    asked().insert(chat.clone(), card.id.clone());
+    crate::changes::notify(&["approvals"], Vec::new());
+    let db = Arc::clone(db);
+    tokio::spawn(async move {
+        crate::automation::notify_held_approval(&db, "Jake", &his.session_id).await;
+        let yes = matches!(
+            registry.wait(&card.id).await,
+            crate::approvals::Outcome::Allow | crate::approvals::Outcome::AllowForProviderSession
+        );
+        if yes
+            && crate::session_setup::trust_folder(&db, &chat)
+                .await
+                .is_err()
+        {
+            tracing::warn!("the agent of a chat Jake opened could not be told its folder is fine");
+        }
+    });
     Ok(())
 }
