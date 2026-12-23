@@ -79,6 +79,13 @@ The server exposes eleven Noyce tools, plus one typed tool for each connected se
 - `noyce_jake`: Only in the chat that speaks as Jake: his tasks and drafts, the user's lists,
   reminders and timers, reading a file or picture the user sent him, and reacting to a message. It
   cannot approve or send anything.
+- `noyce_steps`: Only in the chat that speaks as Jake: a task for several agents or computers, one
+  after the other. `start` takes the `project` or `ticket`, `what` the user said and the `steps`; each
+  step has its own words (`what`), whether it may edit (`changes`) and, when the user named them, the
+  `agent`, `model`, `effort` and computer (`on`). `checks` is the number of the step it checks, and
+  `from_chat` a chat whose plan or answer it needs. `again` and `anyway` pass on the user's answer about
+  a check that wanted changes twice; `hand` gives a step to somebody else the user named. No field
+  sets permissions: a step gets what Jake's steps may do on the computer it runs on, never Skip all.
 - `noyce_chat`: Only in the chat that speaks as Jake: `list`, `read`, `open`, `write`, `stop` and
   `switch` for the user's chats, with every agent. `open` takes the project, the agent and, when the
   user names one, the computer or WSL (`on`). An agent it starts or wakes never gets Skip all

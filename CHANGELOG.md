@@ -37,6 +37,9 @@
 - Settings > Notifications: choose what you hear about, with quiet hours.
 - Tell Jake how you want it done and he passes it on: what to leave alone, who does it, and whether another agent checks it. He adds no steps of his own.
 - Jake can use nearly every command of the app, change his own settings and your notifications when you tell him to, and repeat a reminder at any interval or on any days.
+- One text can put several agents on several of your computers to work, in order: "Get Codex to check the plan, then have Antigravity build it on the Mac mini." Another computer with Noyce on Jake's list works, and so does an SSH machine without Noyce. The code goes along without being pushed or merged. One message shows who does what, where, and how it stands, and a tap opens that chat.
+- A check Jake has made can send the work back to the agent who did it. After two rounds he asks you: one more, go on anyway, or stop.
+- When a computer does not answer for ten minutes Jake tells you, and you can wait or name another one. If a computer, agent, project or plan is missing he says so and says what would work; he never swaps by himself.
 - Tell Jake which tickets may start without asking ("start everything labelled bug in shop by yourself").
 - Agents remember projects. What they learn about conventions, decisions and pitfalls is kept in a Markdown file per project that you can read and edit (`noyce_memory`).
 - In a project you trust, Codex uses Noyce's own tools without asking first, as Claude Code does. Writes to connected services still ask.
