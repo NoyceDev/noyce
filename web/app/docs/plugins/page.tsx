@@ -37,7 +37,7 @@ export default function Page() {
       <section>
         <h2>{"What can a plugin add?"}</h2>
         <ul>
-          <li>{"Colour themes. Pick one in Settings > Appearance under Plugin themes. A plugin theme replaces a custom accent colour, and High contrast keeps Noyce's own colours. Petrol & Copper stays the default."}</li>
+          <li>{"Colour themes. Pick one in Settings > Appearance as the preset of the Light theme, the Dark theme or both. You can still change its background, foreground and accent. High contrast keeps Noyce's own colours. Noyce's own look stays the default."}</li>
           <li>{"Prompts. Type / in the message box to see them under Commands, for any agent. Picking one puts its text in the box to edit and send. For agents that run in a terminal, the Prompts button beside Open agent terminal sends one to the agent."}</li>
           <li>{"Agents. A plugin agent appears under From plugins in the agent picker of a new chat and runs in a terminal, like a terminal agent profile. It is shown as Not installed until its program is on your PATH."}</li>
           <li>{"Panels. Open one beside a chat with Add pane, under Plugin panels. Panels open in Noyce on your desktop."}</li>

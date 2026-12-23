@@ -49,7 +49,7 @@ test('theme colours reach the page only as plain colour values', () => {
   assert.equal(colors.accent, '#b83800');
   assert.equal(colors.text, '#f5eee5');
   assert.equal(colors.surface, 'rgb(23, 18, 26)');
-  assert.equal(colors.line, '#15282e');
+  assert.equal(colors.line, '#1c1c1c');
   const script = annotateScript(colors, 'start()');
   assert.ok(script.includes('attachShadow({ mode: \'closed\' })'));
   assert.equal(/require\(|exports\./.test(script), false, 'the page script is self-contained');

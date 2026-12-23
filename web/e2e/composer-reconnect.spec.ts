@@ -37,8 +37,11 @@ for (const width of [1440, 390]) {
       else expect(await picker.locator('.ellipsis').first().evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true);
     }
     if (width === 390) {
-      await page.getByRole('button', { name: 'More actions', exact: true }).click();
-      await page.getByRole('menuitem', { name: 'Thinking effort', exact: true }).click();
+      // One three-dot button by Send: a new chat's Options holds what a narrow box folds away.
+      const bar = page.locator('.composer .bar');
+      await expect(bar.getByRole('button', { name: 'More actions' })).toHaveCount(0);
+      await bar.getByRole('button', { name: /^Options/ }).click();
+      await page.getByRole('dialog', { name: 'Options' }).getByRole('button', { name: 'Thinking effort', exact: true }).click();
     } else await page.getByRole('button', { name: /^Thinking effort: / }).click();
     await page.getByRole('combobox', { name: 'Thinking effort', exact: true }).click();
     await page.getByRole('option', { name: 'Light', exact: true }).click();

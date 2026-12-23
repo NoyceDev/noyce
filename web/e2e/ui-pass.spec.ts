@@ -46,7 +46,7 @@ test('a switch that is on is not the copper call to action, and a disabled prima
 
 // Petrol & Copper: the light ground is the approved warm paper, not the old cream or a stark white.
 test('the light theme is the warm paper ground with dark petrol text', async ({ page, openApp }) => {
-  await page.emulateMedia({ colorScheme: 'light' });
+  await page.addInitScript(() => localStorage.setItem('noyce-theme', 'light'));
   await openApp('');
   const [canvas, text] = await page.evaluate(() => ['--canvas', '--text'].map((v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim().toUpperCase()));
   expect(canvas).toBe('#F5EEE5');

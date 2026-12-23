@@ -36,50 +36,65 @@ const DUSK = {
   light: { canvas: '#e9ecf3', panel: '#f7f8fb', text: '#1a2033', accent: '#3456c4' },
 };
 
-test('a plugin theme paints its colours for the current mode and comes off again', () => {
+test('a plugin theme is a preset of Light and Dark, and comes off again', () => {
   root.dataset.theme = 'dark';
-  store.set('noyce-accent', '#ff0000');
-  theme.applyPluginTheme(DUSK);
+  theme.applyLook('dark', { preset: DUSK });
   assert.equal(props.get('--canvas'), '#0b0e14');
   assert.equal(props.get('--text'), '#e6e9f2');
   assert.equal(root.dataset.pluginTheme, 'dusk-theme/dusk');
-  assert.equal(store.get('noyce-accent'), undefined, 'a plugin theme replaces a custom accent');
-  assert.equal(theme.readPluginTheme().key, 'dusk-theme/dusk');
+  assert.equal(theme.readLook('dark').preset.key, 'dusk-theme/dusk');
 
   theme.applyThemeMode('light');
-  assert.equal(props.get('--canvas'), '#e9ecf3', 'switching mode repaints with the light colours');
+  assert.equal(props.get('--canvas'), undefined, 'Light has its own preset');
+  theme.applyLook('light', { preset: DUSK });
+  assert.equal(props.get('--canvas'), '#e9ecf3');
 
   root.dataset.contrast = 'high';
-  theme.applyAccent(null);
+  theme.paintLook();
   assert.equal(props.get('--canvas'), undefined, 'high contrast keeps Noyce colours');
   delete root.dataset.contrast;
 
-  theme.applyAccent('#2563eb');
-  assert.equal(theme.readPluginTheme(), null, 'choosing an accent turns the plugin theme off');
-  assert.equal(root.dataset.pluginTheme, undefined);
+  theme.applyLook('light', { preset: DUSK, accent: '#7a1fa2' });
+  assert.equal(props.get('--accent'), '#7a1fa2', 'an accent goes on top of the preset');
+  assert.equal(props.get('--canvas'), '#e9ecf3');
 
-  theme.applyPluginTheme(DUSK);
-  theme.applyPluginTheme(null);
+  theme.applyLook('light', {});
   assert.equal(props.get('--canvas'), undefined);
-  assert.equal(props.get('--text'), undefined);
-  assert.equal(theme.readPluginTheme(), null);
+  assert.equal(root.dataset.pluginTheme, undefined);
 });
 
-test('a theme with only dark colours switches the app to dark', () => {
-  root.dataset.theme = 'light';
-  theme.applyPluginTheme({ key: 'night/only', label: 'Night', dark: DUSK.dark });
-  assert.equal(root.dataset.theme, 'dark');
-  assert.equal(props.get('--panel'), '#11151f');
-  theme.applyPluginTheme(null);
+test('a plugin theme chosen before Light and Dark were separate stays on both', () => {
+  store.delete('noyce-look-light'); store.delete('noyce-look-dark');
+  store.set('noyce-plugin-theme', JSON.stringify(DUSK));
+  assert.equal(theme.readLook('light').preset.key, DUSK.key);
+  assert.equal(theme.readLook('dark').preset.key, DUSK.key);
+  store.set('noyce-plugin-theme', JSON.stringify({ key: 'night/only', label: 'Night', dark: DUSK.dark }));
+  assert.equal(theme.readLook('light').preset, undefined, 'it has no light colours');
+  assert.equal(theme.readLook('dark').preset.key, 'night/only');
+  store.delete('noyce-plugin-theme');
+});
+
+test('presets follow their plugin: new colours apply, a removed one goes', () => {
+  root.dataset.theme = 'dark';
+  theme.applyLook('dark', { preset: DUSK, accent: '#ff0000' });
+  theme.applyLook('light', { preset: DUSK });
+  theme.syncPresets([{ ...DUSK, dark: { ...DUSK.dark, canvas: '#111111' } }]);
+  assert.equal(props.get('--canvas'), '#111111');
+  assert.equal(theme.readLook('dark').accent, '#ff0000');
+  theme.syncPresets([]);
+  assert.equal(theme.readLook('dark').preset, undefined);
+  assert.equal(theme.readLook('light').preset, undefined);
+  assert.equal(props.get('--text'), undefined);
+  theme.applyLook('dark', {});
 });
 
 test('theme colours cannot carry anything but known tokens with hex values', () => {
   assert.deepEqual(theme.cleanThemeColors({ text: '#ABCDEF', canvas: 'red; } body { display:none', 'x-evil': '#000000', accent: 'url(https://evil)' }), { text: '#abcdef' });
   assert.equal(theme.cleanPluginTheme({ key: '../../x', label: 'X', dark: { text: '#000000' } }), null);
   assert.equal(theme.cleanPluginTheme({ key: 'a-b/c-d', label: 'X', dark: { text: 'blue' } }), null);
-  store.set('noyce-plugin-theme', JSON.stringify({ key: 'dusk-theme/dusk', label: 'Dusk', dark: { canvas: 'expression(alert(1))' } }));
-  assert.equal(theme.readPluginTheme(), null, 'a tampered stored theme is ignored');
-  store.delete('noyce-plugin-theme');
+  store.set('noyce-look-dark', JSON.stringify({ preset: { key: 'dusk-theme/dusk', label: 'Dusk', dark: { canvas: 'expression(alert(1))' } } }));
+  assert.deepEqual(theme.readLook('dark'), {}, 'a tampered stored theme is ignored');
+  store.delete('noyce-look-dark');
 });
 
 const ctx = {

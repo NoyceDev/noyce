@@ -1,26 +1,26 @@
 export type ThemeMode = "system" | "light" | "dark";
 
+/** The saved choice. With none the app is Dark; System is a choice of its own. */
 export function readThemeMode(): ThemeMode {
   try {
     const stored = localStorage.getItem("noyce-theme");
-    return stored === "light" || stored === "dark" ? stored : "system";
+    return stored === "light" || stored === "system" ? stored : "dark";
   } catch {
-    return "system";
+    return "dark";
   }
 }
 
-export function applyThemeMode(mode: ThemeMode) {
+/** Shows the saved mode without saving anything. */
+export function showThemeMode(mode: ThemeMode = readThemeMode()) {
   if (mode === "system") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = mode;
-
-  try {
-    if (mode === "system") localStorage.removeItem("noyce-theme");
-    else localStorage.setItem("noyce-theme", mode);
-  } catch {
-    // Keep the current page theme even if browser storage is unavailable.
-  }
-  applyAccent(readAccent());
+  paintLook();
   syncNativeBars();
+}
+
+export function applyThemeMode(mode: ThemeMode) {
+  try { localStorage.setItem("noyce-theme", mode); } catch { /* storage unavailable: it still applies until reload */ }
+  showThemeMode(mode);
 }
 
 type BarsBridge = { setSystemBars(options: { color: string; dark: boolean; navColor?: string; navDark?: boolean }): Promise<void> };
@@ -67,11 +67,7 @@ if (typeof window !== "undefined") {
   window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", syncNativeBars);
 }
 
-export function nextThemeMode(mode: ThemeMode): ThemeMode {
-  return mode === "system" ? "light" : mode === "light" ? "dark" : "system";
-}
-
-/* ---------- Contrast and accent (app Appearance settings) ---------- */
+/* ---------- Contrast and text size (Settings > Appearance) ---------- */
 
 export type Contrast = "standard" | "high";
 
@@ -87,13 +83,27 @@ export function applyContrast(contrast: Contrast) {
     if (contrast === "high") localStorage.setItem("noyce-contrast", "high");
     else localStorage.removeItem("noyce-contrast");
   } catch { /* storage unavailable */ }
-  applyAccent(readAccent());
+  paintLook();
   syncNativeBars();
 }
 
-export function readAccent(): string | null {
-  try { const v = localStorage.getItem("noyce-accent"); return v && /^#[0-9a-f]{6}$/i.test(v) ? v : null; } catch { return null; }
+/** Text sizes the person can pick, as a multiple of the normal size. */
+export const TEXT_SIZES = [["0.93", "Small"], ["1", "Default"], ["1.1", "Large"], ["1.2", "Extra large"]] as const;
+
+export function readTextSize(): string {
+  try { const v = localStorage.getItem("noyce-text-size"); return TEXT_SIZES.some(([size]) => size === v) ? v! : "1"; } catch { return "1"; }
 }
+
+export function applyTextSize(size: string) {
+  if (size === "1") document.documentElement.style.removeProperty("--text-scale");
+  else document.documentElement.style.setProperty("--text-scale", size);
+  try {
+    if (size === "1") localStorage.removeItem("noyce-text-size");
+    else localStorage.setItem("noyce-text-size", size);
+  } catch { /* storage unavailable */ }
+}
+
+/* ---------- The colours of Light and Dark ---------- */
 
 type Rgb = [number, number, number];
 const toRgb = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb;
@@ -111,58 +121,13 @@ function isDark(): boolean {
   return t === "dark" || (t !== "light" && !window.matchMedia?.("(prefers-color-scheme: light)").matches);
 }
 
-/**
- * Applies a chosen accent so that nothing it touches can become unreadable: the accent is
- * moved toward white (dark themes) or black (light themes) until it reads at 4.5:1 or better
- * on the panel, text on an accent fill is whichever of black or white reads better, and the
- * selected-row tint stays faint enough that body text keeps its contrast.
- */
-export function applyAccent(hex: string | null) {
-  const root = document.documentElement.style;
-  try {
-    if (hex) localStorage.setItem("noyce-accent", hex); else localStorage.removeItem("noyce-accent");
-  } catch { /* storage unavailable */ }
-  const derived = ["--accent", "--on-accent", "--selected", "--accent-tint", "--canvas", "--panel", "--raised", "--hover", "--line", "--line-strong", "--code-bg"];
-  derived.forEach((p) => root.removeProperty(p));
-  // An accent and a plugin theme both recolour the app, so choosing one turns the other off.
-  if (hex) {
-    try { localStorage.removeItem(PLUGIN_THEME_KEY); } catch { /* storage unavailable */ }
-  }
-  paintPluginTheme(hex ? null : readPluginTheme());
-  if (!hex) return;
-  const dark = isDark();
-  const high = document.documentElement.dataset.contrast === "high";
-  const panel: Rgb = high ? (dark ? [0, 0, 0] : [255, 255, 255]) : dark ? mix([14, 14, 16], toRgb(hex), 0.045) : mix([251, 251, 250], toRgb(hex), 0.02);
-  const toward: Rgb = dark ? [255, 255, 255] : [0, 0, 0];
-  const need = high ? 7 : 4.5;
-  let accent = toRgb(hex);
-  for (let t = 0.05; contrastRatio(accent, panel) < need && t <= 1; t += 0.05) accent = mix(toRgb(hex), toward, t);
-  const on: Rgb = contrastRatio([0, 0, 0], accent) >= contrastRatio([255, 255, 255], accent) ? [0, 0, 0] : [255, 255, 255];
-  root.setProperty("--accent", toHex(accent));
-  // The app takes on the accent: neutral surfaces with a little of its hue mixed in, more on
-  // lines than on backgrounds. High contrast stays pure black or white.
-  if (!high) {
-    const base: Record<string, [Rgb, number]> = dark
-      ? { "--canvas": [[7, 7, 8], 0.04], "--panel": [[14, 14, 16], 0.045], "--raised": [[20, 20, 22], 0.05], "--hover": [[25, 25, 28], 0.06], "--code-bg": [[25, 25, 28], 0.06], "--line": [[33, 33, 37], 0.09], "--line-strong": [[44, 44, 49], 0.1] }
-      : { "--canvas": [[236, 236, 234], 0.03], "--panel": [[251, 251, 250], 0.02], "--raised": [[255, 255, 255], 0.015], "--hover": [[240, 240, 238], 0.04], "--code-bg": [[239, 239, 237], 0.04], "--line": [[224, 224, 220], 0.07], "--line-strong": [[207, 207, 202], 0.09] };
-    for (const [prop, [rgb, amount]] of Object.entries(base)) root.setProperty(prop, toHex(mix(rgb, toRgb(hex), amount)));
-  }
-  root.setProperty("--on-accent", toHex(on));
-  // The tint behind selected rows: as much accent as the faintest text on it allows.
-  const faint = toRgb(getComputedStyle(document.documentElement).getPropertyValue("--faint").trim() || (dark ? "#8a93a3" : "#5b616d"));
-  let t = dark ? 0.14 : 0.1;
-  while (t > 0.02 && contrastRatio(faint, mix(panel, accent, t)) < 4.6) t -= 0.01;
-  root.setProperty("--accent-tint", toHex(mix(panel, accent, t)));
-  if (!high) root.setProperty("--selected", toHex(mix(panel, accent, t)));
-  else root.removeProperty("--selected");
-}
+export type Side = "light" | "dark";
 
-if (typeof window !== "undefined") {
-  // Re-derive the accent when the light or dark scheme changes underneath it.
-  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => applyAccent(readAccent()));
-}
-
-/* ---------- Plugin themes (Settings > Plugins, chosen in Appearance) ---------- */
+/** Noyce's own colours that a look builds on. They are the values in app-ui/app.css (a test compares them). */
+export const NOYCE_COLORS: Record<Side, Record<string, string>> = {
+  dark: { canvas: "#000000", panel: "#050505", raised: "#0d0d0d", hover: "#151515", selected: "#1b1b1b", line: "#1c1c1c", "line-strong": "#2c2c2c", "code-bg": "#111111", text: "#f5eee5", "text-2": "#ddd6cc", muted: "#aba49b", faint: "#9c958c", accent: "#8fb7be", "on-accent": "#050505", ok: "#bcd1c1", warn: "#e3b65e", danger: "#ff7a8f", code: "#e8a47c" },
+  light: { canvas: "#f5eee5", panel: "#fbf8f3", raised: "#fffcf8", hover: "#ece5da", selected: "#dce6dd", line: "#e2d9cd", "line-strong": "#b9ae9f", "code-bg": "#ece4d8", text: "#07171d", "text-2": "#1d3138", muted: "#4a5c61", faint: "#55676b", accent: "#103c46", "on-accent": "#ffffff", ok: "#2f6b4a", warn: "#8a5300", danger: "#b0123a", code: "#8a3f17" },
+};
 
 /** Colour tokens a plugin theme may set: the app's own CSS variables, without "--". */
 export const PLUGIN_THEME_TOKENS = ["canvas", "panel", "raised", "hover", "selected", "line", "line-strong", "text", "text-2", "muted", "faint", "accent", "on-accent", "attention", "on-attention", "brand-mark", "ok", "warn", "warn-bg", "warn-line", "warn-text", "danger", "code-bg", "code"] as const;
@@ -170,7 +135,10 @@ export const PLUGIN_THEME_TOKENS = ["canvas", "panel", "raised", "hover", "selec
 /** A plugin theme as the app keeps it: its key ("plugin/theme"), label and colours per mode. */
 export interface PluginThemeChoice { key: string; label: string; dark?: Record<string, string>; light?: Record<string, string> }
 
-const PLUGIN_THEME_KEY = "noyce-plugin-theme";
+/** What the person chose for Light or for Dark: a preset, and colours of their own on top of it. */
+export interface Look { preset?: PluginThemeChoice; background?: string; foreground?: string; accent?: string }
+
+const isHex = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
 
 /** Only known tokens with #rrggbb values survive, so a theme can never inject other CSS. */
 export function cleanThemeColors(colors: unknown): Record<string, string> | undefined {
@@ -178,7 +146,7 @@ export function cleanThemeColors(colors: unknown): Record<string, string> | unde
   const out: Record<string, string> = {};
   for (const token of PLUGIN_THEME_TOKENS) {
     const value = (colors as Record<string, unknown>)[token];
-    if (typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value)) out[token] = value.toLowerCase();
+    if (isHex(value)) out[token] = value.toLowerCase();
   }
   return Object.keys(out).length ? out : undefined;
 }
@@ -194,44 +162,149 @@ export function cleanPluginTheme(raw: unknown): PluginThemeChoice | null {
   return { key: t.key, label: t.label.slice(0, 40), ...(dark ? { dark } : {}), ...(light ? { light } : {}) };
 }
 
-export function readPluginTheme(): PluginThemeChoice | null {
-  try { return cleanPluginTheme(JSON.parse(localStorage.getItem(PLUGIN_THEME_KEY) || "null")); } catch { return null; }
+function cleanLook(raw: unknown, side: Side): Look {
+  const from = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const look: Look = {};
+  const preset = cleanPluginTheme(from.preset);
+  if (preset?.[side]) look.preset = preset;
+  for (const part of ["background", "foreground", "accent"] as const) { const v = from[part]; if (isHex(v)) look[part] = v.toLowerCase(); }
+  return look;
 }
 
-/** Paints a plugin theme's colours for the current mode. High contrast keeps Noyce's own colours. */
-function paintPluginTheme(theme: PluginThemeChoice | null) {
-  if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  for (const token of PLUGIN_THEME_TOKENS) root.style.removeProperty(`--${token}`);
-  const colors = theme && root.dataset.contrast !== "high" ? (isDark() ? theme.dark : theme.light) : undefined;
-  if (!theme || !colors) { delete root.dataset.pluginTheme; return; }
-  root.dataset.pluginTheme = theme.key;
-  for (const [token, value] of Object.entries(colors)) root.style.setProperty(`--${token}`, value);
+const stored = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
+const parsed = (text: string | null): unknown => { try { return JSON.parse(text || "null"); } catch { return null; } };
+// One accent or plugin theme for both, as builds before 2.5.0 kept it.
+const SHARED = ["noyce-accent", "noyce-plugin-theme"];
+
+export function readLook(side: Side): Look {
+  const own = stored(`noyce-look-${side}`);
+  return cleanLook(own ? parsed(own) : { accent: stored(SHARED[0]), preset: parsed(stored(SHARED[1])) }, side);
 }
 
-/**
- * Chooses a plugin theme (null for Noyce's own). It replaces a custom accent, and when the theme
- * has colours only for light or only for dark, the app switches to that mode.
- */
-export function applyPluginTheme(theme: PluginThemeChoice | null) {
-  const clean = cleanPluginTheme(theme);
+export function applyLook(side: Side, look: Look) {
   try {
-    if (clean) {
-      localStorage.setItem(PLUGIN_THEME_KEY, JSON.stringify(clean));
-      localStorage.removeItem("noyce-accent");
-    } else localStorage.removeItem(PLUGIN_THEME_KEY);
-  } catch { /* storage unavailable: the theme still applies until reload */ }
-  if (clean && !(isDark() ? clean.dark : clean.light)) {
-    applyThemeMode(clean.dark ? "dark" : "light");
-    paintPluginTheme(clean);
-    return;
-  }
-  applyAccent(clean ? null : readAccent());
-  paintPluginTheme(clean);
+    const other: Side = side === "dark" ? "light" : "dark";
+    if (SHARED.some((key) => stored(key))) localStorage.setItem(`noyce-look-${other}`, JSON.stringify(readLook(other)));
+    localStorage.setItem(`noyce-look-${side}`, JSON.stringify(cleanLook(look, side)));
+    SHARED.forEach((key) => localStorage.removeItem(key));
+  } catch { /* storage unavailable */ }
+  paintLook();
   syncNativeBars();
 }
 
-if (typeof window !== "undefined" && !readAccent()) paintPluginTheme(readPluginTheme());
+/** The three colours the settings show for a look: the person's own, else the preset's, else Noyce's. */
+export function lookFields(look: Look, side: Side) {
+  const base = { ...NOYCE_COLORS[side], ...look.preset?.[side] };
+  return { background: look.background ?? base.canvas, foreground: look.foreground ?? base.text, accent: look.accent ?? base.accent };
+}
+
+/** Moves a colour toward white or black until it reads on `ground`. */
+function readable(color: Rgb, ground: Rgb, need: number, toward: Rgb): Rgb {
+  let out = color;
+  for (let t = 0.02; contrastRatio(toRgb(toHex(out)), ground) < need && t <= 1.001; t += 0.02) out = mix(color, toward, Math.min(t, 1));
+  return out;
+}
+
+const WHITE: Rgb = [255, 255, 255];
+const BLACK: Rgb = [0, 0, 0];
+// How far each surface steps away from the background, toward white in Dark and toward black (or,
+// for panels, white) in Light. On black these are exactly the values in app.css.
+const STEPS: Record<Side, Record<string, [Rgb, number]>> = {
+  dark: { panel: [WHITE, 5 / 255], raised: [WHITE, 13 / 255], hover: [WHITE, 21 / 255], selected: [WHITE, 27 / 255], line: [WHITE, 28 / 255], "line-strong": [WHITE, 44 / 255], "code-bg": [WHITE, 17 / 255] },
+  light: { panel: [WHITE, 0.6], raised: [WHITE, 0.85], hover: [BLACK, 0.04], selected: [BLACK, 0.07], line: [BLACK, 0.09], "line-strong": [BLACK, 0.25], "code-bg": [BLACK, 0.04] },
+};
+// With an accent, neutral surfaces take on a little of its hue, more on lines than on backgrounds.
+// Dark stays black: its background takes none.
+const TINTS: Record<Side, Record<string, [Rgb, number]>> = {
+  dark: { panel: [[5, 5, 5], 0.02], raised: [[13, 13, 13], 0.03], hover: [[21, 21, 21], 0.045], "code-bg": [[17, 17, 17], 0.04], line: [[28, 28, 28], 0.08], "line-strong": [[44, 44, 44], 0.1] },
+  light: { canvas: [[236, 236, 234], 0.03], panel: [[251, 251, 250], 0.02], raised: [[255, 255, 255], 0.015], hover: [[240, 240, 238], 0.04], "code-bg": [[239, 239, 237], 0.04], line: [[224, 224, 220], 0.07], "line-strong": [[207, 207, 202], 0.09] },
+};
+
+/**
+ * The colour tokens a look changes. Nothing chosen can make the app unreadable: a background is
+ * moved toward black (Dark) or white (Light) until warnings and quiet text read on it, text and the
+ * accent are moved the other way until they do, text on an accent fill is whichever of black or
+ * white reads better, and the selected-row tint stays faint. High contrast takes only the accent.
+ */
+export function lookColors(look: Look, side: Side, high = false): Record<string, string> {
+  const toward = side === "dark" ? WHITE : BLACK;
+  const own = high ? { ...NOYCE_COLORS[side], panel: side === "dark" ? "#000000" : "#ffffff", faint: side === "dark" ? "#cccccc" : "#303030" } : NOYCE_COLORS[side];
+  const out: Record<string, string> = high ? {} : { ...look.preset?.[side] };
+  const at = (token: string) => toRgb(out[token] ?? own[token]);
+  if (!high && look.background) {
+    const surfaces = (ground: Rgb) => Object.entries(STEPS[side]).map(([token, [end, t]]) => [token, toHex(mix(ground, end, t))] as const);
+    const away = side === "dark" ? BLACK : WHITE;
+    let ground = toRgb(look.background);
+    for (let t = 0.02; t <= 1.001; t += 0.02) {
+      const hover = toRgb(Object.fromEntries(surfaces(ground)).hover);
+      if (["ok", "warn", "danger", "faint"].every((token) => contrastRatio(at(token), hover) >= 4.5)) break;
+      ground = mix(toRgb(look.background), away, Math.min(t, 1));
+    }
+    out.canvas = toHex(ground);
+    for (const [token, value] of surfaces(ground)) out[token] = value;
+  } else if (!high && look.accent && !look.preset) {
+    for (const [token, [rgb, amount]] of Object.entries(TINTS[side])) out[token] = toHex(mix(rgb, toRgb(look.accent), amount));
+  }
+  if (!high && look.foreground) {
+    const text = readable(toRgb(look.foreground), at("hover"), 7, toward);
+    out.text = toHex(text);
+    for (const [token, t] of [["text-2", 0.1], ["muted", 0.28], ["faint", 0.36]] as const) out[token] = toHex(mix(text, at("panel"), t));
+  }
+  if (!high && (look.background || look.foreground)) {
+    for (const token of ["text", "text-2", "muted", "faint"]) for (const surface of ["hover", "selected"]) out[token] = toHex(readable(at(token), at(surface), 4.5, toward));
+  }
+  if (look.accent || (!high && look.background)) {
+    const panel = at("panel");
+    // The surface an accent reads worst on: the lightest one in Dark, the background in Light.
+    const ground = high ? panel : at(side === "dark" ? "raised" : "canvas");
+    const accent = readable(look.accent ? toRgb(look.accent) : at("accent"), ground, high ? 7 : 4.5, toward);
+    out.accent = toHex(accent);
+    out["on-accent"] = contrastRatio(BLACK, accent) >= contrastRatio(WHITE, accent) ? "#000000" : "#ffffff";
+    if (look.accent) {
+      // The tint behind selected rows: as much accent as the faintest text on it allows.
+      let t = side === "dark" ? 0.14 : 0.1;
+      while (t > 0.02 && contrastRatio(at("faint"), mix(panel, accent, t)) < 4.6) t -= 0.01;
+      out["accent-tint"] = toHex(mix(panel, accent, t));
+      if (!high) out.selected = out["accent-tint"];
+    }
+  }
+  return out;
+}
+
+/** Paints the look of the side on screen. High contrast keeps Noyce's own colours. */
+export function paintLook() {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  const side: Side = isDark() ? "dark" : "light";
+  const high = root.dataset.contrast === "high";
+  const look = readLook(side);
+  const colors = lookColors(look, side, high);
+  for (const token of [...PLUGIN_THEME_TOKENS, "accent-tint"]) root.style.removeProperty(`--${token}`);
+  for (const [token, value] of Object.entries(colors)) root.style.setProperty(`--${token}`, value);
+  if (look.preset && !high) root.dataset.pluginTheme = look.preset.key;
+  else delete root.dataset.pluginTheme;
+  // The next start opens on this background, before the app runs (theme-init.js).
+  try {
+    if (colors.canvas) localStorage.setItem(`noyce-ground-${side}`, colors.canvas);
+    else localStorage.removeItem(`noyce-ground-${side}`);
+  } catch { /* storage unavailable */ }
+}
+
+/** Keeps chosen presets in step with the plugins: new colours apply, a preset whose plugin is gone goes. */
+export function syncPresets(themes: PluginThemeChoice[]) {
+  for (const side of ["light", "dark"] as const) {
+    const look = readLook(side);
+    if (!look.preset) continue;
+    const now = cleanPluginTheme(themes.find((t) => t.key === look.preset?.key));
+    if (JSON.stringify(now) !== JSON.stringify(look.preset)) applyLook(side, { ...look, preset: now ?? undefined });
+  }
+}
+
+if (typeof window !== "undefined") {
+  paintLook();
+  // Light and Dark have their own colours: change over with the computer while Appearance is System.
+  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", paintLook);
+}
 
 /** Whether the console currently shows the light theme: an explicit choice, else the OS. */
 export function effectiveLight(): boolean {
@@ -241,20 +314,20 @@ export function effectiveLight(): boolean {
   return Boolean(window.matchMedia?.("(prefers-color-scheme: light)").matches);
 }
 
-/** The Monaco theme that matches the console, high contrast included. */
-export function monacoTheme(): "vs" | "vs-dark" | "hc-light" | "hc-black" {
+/** The Monaco theme that matches the console, high contrast included. MonacoEditor defines noyce-black. */
+export function monacoTheme(): "vs" | "noyce-black" | "hc-light" | "hc-black" {
   const high = document.documentElement.dataset.contrast === "high";
   const light = effectiveLight();
-  return high ? (light ? "hc-light" : "hc-black") : light ? "vs" : "vs-dark";
+  return high ? (light ? "hc-light" : "hc-black") : light ? "vs" : "noyce-black";
 }
 
 /**
- * Calls `onChange` whenever the effective theme can have changed: the Appearance choice, high
- * contrast, or the OS switching between light and dark while Appearance is System.
+ * Calls `onChange` whenever the effective theme can have changed: the Appearance choice, its
+ * colours, high contrast, or the OS switching between light and dark while Appearance is System.
  */
 export function watchEffectiveTheme(onChange: () => void): () => void {
   const observer = new MutationObserver(onChange);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-contrast"] });
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-contrast", "style"] });
   const media = window.matchMedia?.("(prefers-color-scheme: light)");
   media?.addEventListener?.("change", onChange);
   return () => {

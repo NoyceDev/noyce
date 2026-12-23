@@ -1,5 +1,5 @@
 /* Canonical visual tokens shared by the daemon console, web app, Remote and site.
-   World: Petrol & Copper. Green-black (dark) and warm paper (light) grounds; petrol carries
+   World: Petrol & Copper. True black (dark) and warm paper (light) grounds; petrol carries
    controls and focus, copper is the call to action and the brand mark, warm copper marks what needs you. Names are stable; values define the world. */
 @font-face { font-family: Inter; src: url('/fonts/inter-variable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
 @font-face { font-family: Geist; src: url('/fonts/geist-variable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
@@ -8,20 +8,20 @@
   color-scheme: dark;
   --sp-control-radius: 8px;
   --sp-control-height: 44px;
-  --sp-bg: #040d11;
-  --sp-surface: #07171d;
-  --sp-surface-2: #0b1c22;
-  --sp-surface-raised: #0b1c22;
-  --sp-surface-overlay: #0f2127;
-  --sp-border: #15282e;
-  --sp-border-strong: #26393f;
+  --sp-bg: #000000;
+  --sp-surface: #050505;
+  --sp-surface-2: #0d0d0d;
+  --sp-surface-raised: #0d0d0d;
+  --sp-surface-overlay: #151515;
+  --sp-border: #1c1c1c;
+  --sp-border-strong: #2c2c2c;
   --sp-text: #f5eee5;
   --sp-text-2: #ddd6cc;
   --sp-text-3: #aba49b;
   /* Petrol: controls and focus. Copper: calls to action. Warm copper: attention (needs you). */
   --sp-primary: #8fb7be;
   --sp-primary-text: #8fb7be;
-  --sp-on-primary: #07171d;
+  --sp-on-primary: #050505;
   --sp-accent: #8fb7be;
   --sp-accent-soft: rgb(143 183 190 / .14);
   --sp-cta-bg: #b85a2a;
@@ -32,13 +32,13 @@
   --sp-selected: rgb(143 183 190 / .16);
   --sp-focus: #8fb7be;
   --sp-knob: #f5eee5;
-  --sp-scrim: rgb(4 13 17 / .7);
+  --sp-scrim: rgb(0 0 0 / .7);
   --sp-font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --sp-font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
   --sp-font-display: Geist, Inter, -apple-system, "Segoe UI", sans-serif;
   --sp-font-features: "cv05", "cv08", "calt";
   --sp-attention: #e39a6e;
-  --sp-on-attention: #07171d;
+  --sp-on-attention: #050505;
   --sp-brand-mark: #dd9064;
 
   /* layout */
@@ -72,7 +72,7 @@
   /* elevation: flat at rest, one shadow for floating layers */
   --sp-card-shadow: none;
   --sp-shadow-popover: 0 12px 32px rgb(0 0 0 / .6), 0 2px 6px rgb(0 0 0 / .4);
-  --sp-card-hover-border: #26393f;
+  --sp-card-hover-border: #2c2c2c;
 
   /* state colors */
   --sp-ok: #bcd1c1;
@@ -88,8 +88,8 @@
   --sp-exhausted-soft: rgb(255 122 143 / .14);
   --sp-danger-soft: rgb(255 122 143 / .14);
 
-  /* activity heat ramp, level 0..4: petrol ground into copper */
-  --sp-heat-0: #0b1c22;
+  /* activity heat ramp, level 0..4: dark ground into copper */
+  --sp-heat-0: #0d0d0d;
   --sp-heat-1: #2a2a22;
   --sp-heat-2: #5e3a22;
   --sp-heat-3: #a9552a;

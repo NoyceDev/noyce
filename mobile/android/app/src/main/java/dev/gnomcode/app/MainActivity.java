@@ -12,7 +12,7 @@ import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
-    private static final int DEFAULT_BACKGROUND = 0xFF0D1015;
+    private static final int DEFAULT_BACKGROUND = 0xFF000000;
     private static final String AUTH_PAGE = "https://noyce.dev/auth";
 
     @Override

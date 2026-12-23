@@ -61,7 +61,7 @@ export function captureRect(rect: Rect, viewport: Size, zoom: number, pad = 0): 
 
 /** Colours for the note box and pins, taken from the app's own theme. Anything that is not a plain colour falls back. */
 export interface AnnotateColors { accent: string; onAccent: string; surface: string; text: string; muted: string; line: string }
-const FALLBACK: AnnotateColors = { accent: '#dd9064', onAccent: '#07171d', surface: '#0b1c22', text: '#f5eee5', muted: '#aba49b', line: '#15282e' };
+const FALLBACK: AnnotateColors = { accent: '#dd9064', onAccent: '#050505', surface: '#0d0d0d', text: '#f5eee5', muted: '#aba49b', line: '#1c1c1c' };
 export function annotateColors(raw: unknown): AnnotateColors {
   const input = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
   const out = { ...FALLBACK };
