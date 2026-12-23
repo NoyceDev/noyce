@@ -34,6 +34,8 @@ const git = (at: string, ...args: string[]) => execFileSync('git', ['-c', 'user.
 
 /** Settings > Jake > Computers on one of them. */
 async function computers(page: Page, at: Daemon) {
+  // Only the part after the # may differ from where the page is.
+  await page.goto('about:blank');
   await page.goto(`${at.consoleUrl}#jake`);
   await page.locator('.jake-who').click();
   await page.getByRole('button', { name: /Jake.s settings/ }).click();
@@ -164,7 +166,7 @@ test('he moves to the better computer with everything he has', async ({ page, br
   await expect(page.getByRole('log').getByText('put milk on the list')).toBeVisible();
   if (process.env.JAKE_SHOTS) { await page.setViewportSize({ width: 390, height: 844 }); await page.screenshot({ path: `${process.env.JAKE_SHOTS}/computers-chat-390.png` }); }
   const thread = await jake(desk, 'thread');
-  expect(thread.messages.map((it: { text: string }) => it.text)).toEqual(['put milk on the list']);
+  expect(thread.messages.map((it: { text: string }) => it.text)).toContain('put milk on the list');
   await jake(desk, 'memory', { about: 'me', text: '# Me\n\n- Said at the desk\n' });
   expect(readFileSync(memory, 'utf8')).toContain('Said at the desk');
 

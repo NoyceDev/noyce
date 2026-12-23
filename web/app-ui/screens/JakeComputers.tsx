@@ -57,11 +57,6 @@ export function JakeComputers({ source, phone, machines, stay, onState }: { sour
       ))}
       {several && <Row title={`Stay on ${list[0].name}`} desc="He waits while it is off."><Switch label={`Stay on ${list[0].name}`} on={stay} disabled={busy} onChange={(yes) => void ask('settings', { settings: { stay: yes } })} /></Row>}
       {trouble && several && <p className="set-row set-desc" role="status">{trouble}</p>}
-      {adding && found && (found.remote ? found.computers : []).map((it) => (
-        <Row key={it.id} title={it.name} desc={!it.remote ? 'Turn on Remote there first.' : it.online ? 'Online' : 'Off right now. It is asked when it is back.'}>
-          <button type="button" className="btn sm outline" aria-label={`Add ${it.name}`} disabled={busy || !it.remote} onClick={() => void ask('add_computer', { computer: it.id })}>Add</button>
-        </Row>
-      ))}
       {adding ? (
         <Row title={found || error ? (found?.remote === false ? 'Remote is off here' : found?.computers.length ? 'Your other computers' : error ? 'Could not look' : 'No other computer yet') : 'Looking'} desc={<span role={error ? 'alert' : 'status'}>{error || (!found ? 'For your other computers.' : !found.remote ? 'Jake\u2019s computers talk through it, encrypted. Turn it on in Devices and phone.' : 'Any computer where you are signed in to Noyce with the same account.')}</span>}>
           {(error || found) && <button type="button" className="btn sm outline" onClick={look}>Look again</button>}
@@ -72,6 +67,11 @@ export function JakeComputers({ source, phone, machines, stay, onState }: { sour
           {!phone && <button type="button" className="btn sm outline" aria-label="Add a computer" onClick={() => setAdding(true)}><Icon name="computer" size={14} />Add</button>}
         </Row>
       )}
+      {adding && found && (found.remote ? found.computers : []).map((it) => (
+        <Row key={it.id} title={it.name} desc={!it.remote ? 'Turn on Remote there first.' : it.online ? 'Online' : 'Off right now. It is asked when it is back.'}>
+          <button type="button" className="btn sm outline" aria-label={`Add ${it.name}`} disabled={busy || !it.remote} onClick={() => void ask('add_computer', { computer: it.id })}>Add</button>
+        </Row>
+      ))}
       {asked && <Confirm tone={asked.danger ? 'danger' : 'primary'} title={asked.title} body={asked.body} action={asked.action} onCancel={() => setAsked(null)} onConfirm={async () => { await ask(asked.op, asked.more); setAsked(null); }} />}
     </Group>
   );

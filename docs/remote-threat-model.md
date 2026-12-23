@@ -32,6 +32,16 @@ Sign-in sync (Settings > Machines, off by default) copies agent sign-ins between
 - **WSL distros (Windows):** the same scripts run inside each distro the person turns on, through `wsl.exe -d <distro> --exec sh -lc`, with none of this computer's environment passed in (`WSLENV` is cleared), the same backup rule and the same never-sign-back-in rule. Only a running distro is synced; Noyce never starts one for this. A distro runs as the same Windows user, so it is inside the same trust boundary as this computer.
 - **Local writes:** invariant 2 holds because turning sync on is the explicit request. The first write keeps the file it replaced as `<name>.noyce-backup` and later writes never overwrite that copy; each write accepts only a complete JSON file within 64 KiB, and never logs or displays sign-in content.
 
+## Jake on several computers
+
+One computer at a time runs Jake; the others hold a copy of what is his: messages, lists, reminders, tasks, settings, what he learned, files the user sent him, his calendar and mail accounts with their passwords, and unfinished work as a Git bundle.
+
+- **Channel:** a computer reaches another through that one's Remote room, as an account-linked device, so everything above about admission, keys and revocation applies. Removing the device "Jake on ..." in Settings cuts the computer off.
+- **Membership:** the computer where the first other one is added makes a random 256-bit secret. It is given over the encrypted channel, and used only after the user said yes on the other computer. Every request carries an HMAC of that secret bound to the room key of this connection, and the asking side checks the same of the answering side before it sends anything. A phone, or a device without the secret, gets nothing of this. As with phones, the first exchange trusts the account's list of devices.
+- **Who has him:** a lease at the relay, under a name derived from the secret. The relay learns that some computers share a lease and which made-up id holds it. It cannot read or change what is sent. A relay that lies about the lease can keep Jake from running or have him run on two computers; drafts still need the user's yes there.
+- **At rest:** the secret is in an owner-only file, passwords are in each computer's secret store.
+- **Leaving:** a computer taken off the list deletes its copy and its passwords when it hears of it. One that is off hears of it later, from the computer that has him. Change passwords and remove the device from the account when a computer is lost.
+
 ## Verification required before enabling
 
 Tests must cover both peers, transcript mismatch, wrong proof, replay and reordering, tampering, nonce uniqueness, expired pairing, disconnect and reconnect, revocation, oversized frames, and forbidden actions. An independent security review must assess the complete protocol and implementation. The app must show the real connection state rather than assume a link is up.
