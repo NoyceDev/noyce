@@ -1505,6 +1505,14 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     if (p.kind === 'image' && p.dataUrl) setLightbox(p);
     else openFilePane(p);
   };
+  // The picture shown can be another than the one opened: it goes in as itself, under its own path.
+  const paneFromLightbox = (opened: Preview, shown: { name: string; dataUrl: string; gallery?: ImageGallery }) => {
+    const [, from, path] = /^(source|artifact):(.+)$/.exec(shown.gallery?.items[shown.gallery.index]?.focusKey ?? '') ?? [];
+    const picture: Preview = { path: path ?? shown.name, name: shown.name, kind: 'image', language: '', truncated: false, chatGallery: opened.chatGallery, dataUrl: shown.dataUrl, gallery: shown.gallery };
+    if (opened.inRepo != null && (path ? path === opened.path : shown.dataUrl === opened.dataUrl)) openFilePane({ ...opened, gallery: shown.gallery });
+    else if (from === 'source') void openWorkspaceFile(source, chat.hostedId || chat.id, picture.path).then((file) => openFilePane({ ...file, gallery: shown.gallery }), () => openFilePane(picture));
+    else openFilePane(picture);
+  };
   const updatePreview = (p: Preview) => {
     setLightbox((shown) => (shown?.path === p.path ? p : shown));
     setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : items);
@@ -2340,7 +2348,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         </>
       )}
       {lightbox?.dataUrl && <Lightbox image={{ name: lightbox.name, dataUrl: lightbox.dataUrl, gallery: lightbox.gallery, chatGallery: lightbox.chatGallery }} onClose={() => setLightbox(null)}
-        onOpenInPane={(shown) => openFilePane({ ...(shown.dataUrl === lightbox.dataUrl && lightbox.inRepo != null ? lightbox : { path: shown.name, name: shown.name, kind: 'image', language: '', truncated: false, chatGallery: lightbox.chatGallery }), dataUrl: shown.dataUrl, gallery: shown.gallery })} />}
+        onOpenInPane={(shown) => paneFromLightbox(lightbox, shown)} />}
       <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={closePane} />
       <DockTargets layout={layout} />
     </div>
