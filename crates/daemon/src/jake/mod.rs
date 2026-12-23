@@ -17,7 +17,7 @@ mod intake;
 mod jira;
 mod limits;
 mod linear;
-mod link;
+pub(crate) mod link;
 mod local;
 mod mail;
 mod memory;
