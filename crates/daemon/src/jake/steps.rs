@@ -24,7 +24,7 @@ pub(super) fn definition() -> Value {
     json!({
         "name": "noyce_steps",
         "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
-        "description": "A task for several agents or computers, one after the other. start (project or ticket, what, steps): one step for each thing they asked for, in their order; add none. Each gets the code and the last report. A check that wants changes goes back to who made it, twice at most, then the person is asked. again (one more round), anyway (go on without it): their answer. hand (task, step, agent or on): a step to somebody else, only when they say who. To stop it, cancel in noyce_jake.",
+        "description": "A task for several agents or computers, one after the other. start (project or ticket, title, what, steps): one step for each thing they asked for, in their order; add none. Each gets the code and the last report. A check that wants changes goes back to who made it, twice at most, then the person is asked. again (one more round), anyway (go on without it): their answer. hand (task, step, agent or on): a step to somebody else, only when they say who. To stop it, cancel in noyce_jake.",
         "inputSchema": {
             "type": "object",
             "required": ["op"],

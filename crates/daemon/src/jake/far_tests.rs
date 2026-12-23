@@ -420,6 +420,29 @@ async fn a_check_that_fails_twice_goes_back_to_the_same_chat_there() {
 }
 
 #[tokio::test]
+async fn what_is_ready_is_told_in_the_words_of_who_did_it_last() {
+    let steps = vec![
+        on("codex", None, false, None),
+        on("antigravity", Some("Mac mini"), true, None),
+    ];
+    let two = two("told", &host(ALL), steps).await;
+    two.ends(&two.here, "The plan is fine.", None).await;
+    two.ends(&two.mini, "The export is built.", Some("built"))
+        .await;
+    two.tick().await;
+    let mut told = String::new();
+    for _ in 0..200 {
+        let items = two.here.lock().await.jake_brief_items(false).unwrap();
+        if let Some(it) = items.iter().find(|it| it.kind == BriefKind::DraftReady) {
+            told.clone_from(&it.event.payload_redacted);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(told.contains("The export is built."), "{told}");
+}
+
+#[tokio::test]
 async fn a_failure_there_names_that_computer() {
     let steps = vec![on("antigravity", Some("Mac mini"), true, None)];
     let two = two("failed", &host(ALL), steps).await;
@@ -598,6 +621,16 @@ async fn a_chat_on_another_computer_is_read_over_the_link_and_only_that_one() {
     ] {
         assert!(ask(request.clone()).await.is_err(), "{request}");
     }
+    // Refused before anything is looked up or sent.
+    let far = json!({"type":"jake","op":"step_chat","step":"none","request":{"type":"launch"}});
+    let no = crate::remote::dispatch(&two.here, far).await;
+    assert!(
+        no["message"]
+            .as_str()
+            .unwrap()
+            .contains("the computer the chat is on"),
+        "{no}"
+    );
     // Only chats of Jake's steps, by the step.
     let other = super::guest::Ask::Chat {
         id: run.session_id.clone(),

@@ -326,10 +326,11 @@ impl Outbox {
     ) -> Result<DraftFacts, String> {
         let run_of =
             |step: &JakeStepRow| all.iter().find(|it| Some(&it.id) == step.run_id.as_ref());
-        let report = steps.iter().rev().filter_map(run_of);
-        let report = report
-            .filter_map(|it| it.output.clone())
-            .find(|it| !it.trim().is_empty());
+        // A step on another computer has no run here, and its report in the list.
+        let report = steps.iter().rev().find_map(|it| {
+            let said = it.report.clone().or_else(|| run_of(it)?.output.clone());
+            said.filter(|it| !it.trim().is_empty())
+        });
         let sessions: Vec<String> = steps
             .iter()
             .filter_map(run_of)
