@@ -4,6 +4,9 @@ import type { Locator, Page } from '@playwright/test';
 import { SELECTS } from '../app-ui/ui/send-to-agent';
 import { test, expect } from './fixtures';
 
+// A new chat has no message box on a computer without an agent, as the CI machines are.
+test.use({ claudeInstalled: true });
+
 // Select to agent: every kind of file Noyce shows can be selected from, and what is selected lands
 // in the chat's message box with the file's path and its lines, page or area. The samples below
 // must cover every kind in SELECTS, so a new viewer without this fails here.
