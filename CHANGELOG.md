@@ -46,6 +46,7 @@
 - The phone shows one small pill when the computer cannot be reached, instead of several banners, and only after a moment. A connection that drops or was in the background comes back quietly, one that still works is kept, and while the app starts it shows loading instead of an empty list or "offline".
 - A chat in WSL says so also when its agent has stopped, with the limits and models of that distribution, and this computer has one name in the overview and the status bar.
 - Chat history is read after every start. Before, a start while the database was busy could leave it unread until the next one.
+- A yes given after a minute or more counts in every agent. OpenCode and Antigravity gave up on a waiting GitHub, Slack or other request before you answered. A request also goes away when the agent that made it has stopped.
 
 ## 2.4.3 - 2026-12-22
 

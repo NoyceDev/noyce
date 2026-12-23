@@ -104,9 +104,10 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_discord",
 ];
 
-/// Seconds Codex waits for one Noyce tool call. Its default (60) is shorter than an integration
-/// write waits for the person to approve it (five minutes), so the call would fail first.
-pub const CODEX_TOOL_TIMEOUT_SECS: u64 = 400;
+/// Seconds an agent waits for one Noyce tool call. The defaults of Codex and OpenCode (60) and
+/// Antigravity (180) are shorter than a call waits for the person to approve it (five minutes),
+/// so the call would fail first. Claude Code waits for hours on its own.
+pub const TOOL_TIMEOUT_SECS: u64 = 400;
 
 /// Whether `agent` loads MCP tools lazily: it lists servers by name and leaves each tool's
 /// schema in a file the model must read first, so models that skip that step report the server
@@ -222,6 +223,8 @@ impl ToolServer {
             "command": [self.command, "mcp-server"],
             "environment": env,
             "enabled": true,
+            // OpenCode gives up after a minute on its own; a tool may wait for the person.
+            "timeout": TOOL_TIMEOUT_SECS * 1000,
         }}})
     }
 }
@@ -389,7 +392,7 @@ impl ToolServer {
             "-c".into(),
             format!("mcp_servers.{MCP_KEY}.env={{{env}}}"),
             "-c".into(),
-            format!("mcp_servers.{MCP_KEY}.tool_timeout_sec={CODEX_TOOL_TIMEOUT_SECS}"),
+            format!("mcp_servers.{MCP_KEY}.tool_timeout_sec={TOOL_TIMEOUT_SECS}"),
         ]
     }
 
@@ -632,15 +635,20 @@ pub fn edit_antigravity_config(
             let Some(entry) = servers.get_mut(MCP_KEY) else {
                 return Ok(None);
             };
-            if entry["command"] == command {
+            // A limit the person set stays.
+            let limited = entry.get("timeoutSeconds").is_some();
+            if entry["command"] == command && limited {
                 return Ok(None);
             }
             entry["command"] = json!(command);
+            if !limited {
+                entry["timeoutSeconds"] = json!(TOOL_TIMEOUT_SECS);
+            }
         }
         (Some(command), None) => {
             servers.insert(
                 MCP_KEY.to_owned(),
-                json!({"command": command, "args": ["mcp-server"]}),
+                json!({"command": command, "args": ["mcp-server"], "timeoutSeconds": TOOL_TIMEOUT_SECS}),
             );
         }
     }
@@ -1134,6 +1142,7 @@ mod tests {
         assert_eq!(entry["type"], "local");
         assert_eq!(entry["command"][1], "mcp-server");
         assert_eq!(entry["environment"][SESSION_ENV], "host-1");
+        assert_eq!(entry["timeout"], 400_000, "long enough for a yes");
         assert_eq!(env[0].1, "NOYCE_HOST_SESSION_ID:OPENCODE_CONFIG_CONTENT");
         let mut plain = Vec::new();
         add_opencode_env(&mut plain, false, &server(false).opencode_config());
@@ -1477,7 +1486,9 @@ mod tests {
             let value: Value = serde_json::from_str(&out).expect("json");
             assert_eq!(
                 value,
-                json!({"mcpServers": {"noyce": {"command": HOOK, "args": ["mcp-server"]}}})
+                json!({"mcpServers": {"noyce": {
+                    "command": HOOK, "args": ["mcp-server"], "timeoutSeconds": 400
+                }}})
             );
         }
     }
@@ -1516,6 +1527,9 @@ mod tests {
             value["mcpServers"]["noyce"]["disabled"], true,
             "the person's choice stays"
         );
+        assert_eq!(value["mcpServers"]["noyce"]["timeoutSeconds"], 400);
+        let own = moved.replace("400", "-1");
+        assert_eq!(edit_antigravity_config(&own, Some(HOOK)), Ok(None));
         let foreign = r#"{"mcpServers":{"noyce":{"command":"node","args":["mine.js"]}}}"#;
         assert_eq!(edit_antigravity_config(foreign, Some(HOOK)), Ok(None));
         assert_eq!(edit_antigravity_config(foreign, None), Ok(None));
