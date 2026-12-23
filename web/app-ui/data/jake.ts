@@ -23,7 +23,14 @@ export type JakeDraft = {
   id: string; kind: string; target: string; body: string; external_ref: string | null; error: string | null;
   state: 'draft' | 'approved' | 'publishing' | 'published' | 'failed' | 'discarded';
 };
+/** A step of a task for several agents. `machine` is one of his other computers. */
+export type JakeStep = {
+  place: number; what: string; agent: string | null; who: string; on: string; machine: string | null; step: string | null; chat: string | null; round: number;
+  how: 'next' | 'waits' | 'sending' | 'working' | 'back' | 'done' | 'changes' | 'asks' | 'stopped';
+};
 export type JakeTask = {
+  /** Its steps, when the person asked for several. */
+  rows?: JakeStep[];
   task: { id: string; source: string; ticket_key: string; title: string; status: string; url: string | null; wait: { reason: string } | null; updated_at: string };
   steps: { id: string; kind: string; agent: string | null; run_id: string | null; finished_at: string | null; verdict: string | null }[];
   outbox: JakeDraft[];
@@ -96,7 +103,7 @@ export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: Ja
   // Answered once the project is chosen: then the item is gone.
   if (message.about === 'unmapped') return item ? ['settings', ...link] : [];
   if (!message.task_id) return link;
-  if (message.about === 'working') return state.tasks.some((it) => it.task.id === message.task_id && it.steps.some((step) => step.run_id)) ? ['open-chat'] : [];
+  if (message.about === 'working') return state.tasks.some((it) => it.task.id === message.task_id && it.rows?.length) ? [] : state.tasks.some((it) => it.task.id === message.task_id && it.steps.some((step) => step.run_id)) ? ['open-chat'] : [];
   if (thread.findLast((it) => it.task_id === message.task_id)?.id !== message.id) return [];
   const about = state.tasks.find((it) => it.task.id === message.task_id);
   if (!about) return [];
