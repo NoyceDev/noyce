@@ -58,6 +58,10 @@ async fn answer(
         // Here too when he works elsewhere: this computer also tells what he writes.
         crate::automation::store(db, move |db| db.jake_read(at.min(Utc::now()))).await?;
     }
+    if op == "step_chat" {
+        // Before it goes from one computer to the next.
+        super::chats::may_ask(&request["request"])?;
+    }
     // The person sits at the computer it is about.
     match op.as_str() {
         "computers" => return super::hop::choices(db).await,

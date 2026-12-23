@@ -22,6 +22,7 @@ const THERE: Record<string, Reply> = {
 class StepLink extends RemoteLink {
   private readonly here: Source;
   private readonly step: string;
+  private open = 0;
 
   constructor(here: Source, step: string) {
     super();
@@ -32,15 +33,16 @@ class StepLink extends RemoteLink {
 
   start() { /* The line is between the computers. */ }
 
-  /** That computer tells of no changes, so it is asked again. */
-  look() { this.changeListeners.forEach((fn) => fn({ topics: ['chats', 'messages'], deleted: [] })); }
+  /** That computer tells of no changes, so it is asked again once it answered. */
+  look() { if (!this.open) this.changeListeners.forEach((fn) => fn({ topics: ['chats', 'messages'], deleted: [] })); }
 
   reconnect() { /* Each request makes its own way. */ }
 
   protected async dispatch(request: Record<string, unknown>): Promise<Reply> {
     const there = THERE[String(request.type)];
     if (there) return there;
-    return (await askJake<{ reply: Reply }>(this.here, 'step_chat', { step: this.step, request })).reply;
+    this.open += 1;
+    try { return (await askJake<{ reply: Reply }>(this.here, 'step_chat', { step: this.step, request })).reply; } finally { this.open -= 1; }
   }
 }
 

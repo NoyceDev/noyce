@@ -195,9 +195,11 @@ export function useJakeThread(source: Source) {
     setSent((all) => all.filter((it) => !next.messages.some((m) => m.id === it.id)));
   }, []);
   const asked = useRef(0);
+  const answered = useRef(0);
   const load = useCallback(async () => {
     const mine = ++asked.current;
     try { take(mine, await askJake<JakeThread>(source, 'thread', { since: since.current })); } catch (e) { setError((e as Error).message); }
+    answered.current = Math.max(answered.current, mine);
   }, [source, take]);
   useEffect(() => { void load(); }, [load]);
   useDataChanged(source, ['jake', 'messages'], () => void load(), 120);
@@ -205,7 +207,7 @@ export function useJakeThread(source: Source) {
   useEffect(() => {
     // What he is doing shows as it happens; otherwise the change feed is enough.
     if (!typing) return undefined;
-    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 1200);
+    const timer = window.setInterval(() => { if (!document.hidden && answered.current === asked.current) void load(); }, 1200);
     return () => window.clearInterval(timer);
   }, [typing, load]);
   // What was read needs no notification, on any device.

@@ -123,3 +123,21 @@ test('the chat of a step on another computer opens as any other chat, to read an
   await page.goBack();
   await expect(page.getByRole('list', { name: 'Steps' })).toBeVisible();
 });
+
+test('a slow line is not asked again before it answered', async ({ page }) => {
+  let now = 0, most = 0;
+  await page.route('**/api/v1/command', async (route) => {
+    const request = route.request().postDataJSON() as { type?: string; op?: string };
+    if (request.type !== 'jake' || request.op !== 'thread') return route.fallback();
+    most = Math.max(most, ++now);
+    const reply = await route.fetch();
+    const thread = await reply.json();
+    await new Promise((done) => setTimeout(done, 3000));
+    now -= 1;
+    return route.fulfill({ response: reply, json: { ...thread, typing: true } });
+  });
+  await open(page);
+  most = now;
+  await page.waitForTimeout(7000);
+  expect(most).toBeLessThan(3);
+});

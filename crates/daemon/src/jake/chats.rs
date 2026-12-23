@@ -330,22 +330,25 @@ const ASKED: [&str; 14] = [
     "chat_queue_delete",
 ];
 
+const NOT_ASKED: &str = "That can only be done on the computer the chat is on.";
+
+pub(super) fn may_ask(request: &Value) -> Result<(), String> {
+    let kind = request["type"].as_str().unwrap_or_default();
+    ASKED.contains(&kind).then_some(()).ok_or(NOT_ASKED.into())
+}
+
 /// Answers `request` of a chat screen elsewhere, about the chat `id` and no other.
 pub(super) async fn over(
     db: &Arc<Mutex<Database>>,
     id: &str,
     mut request: Value,
 ) -> Result<Value, String> {
-    const NO: &str = "That can only be done on the computer the chat is on.";
-    let kind = request["type"].as_str().unwrap_or_default().to_owned();
-    let asked = request.as_object_mut().ok_or(NO)?;
-    if !ASKED.contains(&kind.as_str()) {
-        return Err(NO.to_owned());
-    }
+    may_ask(&request)?;
+    let list = request["type"] == "sessions";
+    let asked = request.as_object_mut().ok_or(NOT_ASKED)?;
     // The whole list, of which one stays, and words only.
     asked.remove("since");
     asked.remove("shell");
-    let list = kind == "sessions";
     let of = store(db, {
         let (id, request) = (id.to_owned(), request.clone());
         move |db| {
@@ -372,7 +375,7 @@ pub(super) async fn over(
         }
     })
     .await?;
-    let root = of.ok_or(NO)?;
+    let root = of.ok_or(NOT_ASKED)?;
     let mut reply = said(dispatch(db, request).await)?;
     if list {
         let rows = reply["sessions"].as_array_mut().map(std::mem::take);
