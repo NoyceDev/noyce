@@ -80,6 +80,8 @@ test('the menu of marks closes with Escape and works on a phone', async ({ page,
   expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
   expect(bounds.y).toBeGreaterThanOrEqual(0);
   await page.screenshot({ path: testInfo.outputPath('marks-phone.png') });
+  // Nothing may cover the sheet: a trial click fails when another element would get the tap.
+  for (const item of await menu.getByRole('button').all()) await item.click({ trial: true });
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   await expect(open).toBeFocused();
@@ -95,4 +97,37 @@ test('a chat that was handed over says so, with the brief it was given', async (
   await expect(notice).toBeVisible();
   await page.getByText('View brief').click();
   await expect(page.getByText('BRIEF TEXT')).toBeVisible();
+});
+
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('the mark button shows for the message you tap, and every option can be reached', async ({ page, openApp }, testInfo) => {
+    await openApp();
+    await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
+    await page.locator('.chat-row:visible').first().tap();
+    const bubble = page.locator('.chat-scroll .bubble-wrap').first();
+    const marks = bubble.locator('.message-marks');
+    await bubble.scrollIntoViewIfNeeded();
+    await expect(marks).toHaveCSS('opacity', '0');
+    await bubble.locator('.bubble').tap();
+    await expect(marks).toHaveCSS('opacity', '1');
+    await expect(page.locator('.chat-scroll .reply .message-marks').first()).toHaveCSS('opacity', '0');
+    await page.screenshot({ path: testInfo.outputPath('tapped.png') });
+
+    await marks.locator('summary').tap();
+    const menu = page.getByRole('group', { name: 'Mark this message' });
+    await expect(menu).toBeVisible();
+    await menu.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    await page.screenshot({ path: testInfo.outputPath('sheet.png') });
+    // A trial tap fails when something else covers the option.
+    for (const item of await menu.getByRole('button').all()) await item.tap({ trial: true });
+    // The rest of the screen is a backdrop that closes the sheet.
+    const sheet = (await menu.boundingBox())!;
+    await page.touchscreen.tap(195, Math.round(sheet.y / 2));
+    await expect(menu).toBeHidden();
+
+    await bubble.locator('.bubble').tap();
+    await expect(marks).toHaveCSS('opacity', '0');
+  });
 });

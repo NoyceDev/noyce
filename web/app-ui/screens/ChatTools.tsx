@@ -144,7 +144,7 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
           .catch((e: Error) => onError(`Could not ${on ? 'turn off' : 'turn on'} plan mode: ${e.message}`))
           .finally(() => setBusy(false));
       }}>
-      <Icon name="flag" size={15} /><span className="sr-only">{label}</span>
+      <Icon name="plan" size={15} /><span className="sr-only">{label}</span>
     </button>
   );
 }

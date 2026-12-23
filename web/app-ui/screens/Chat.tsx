@@ -244,7 +244,7 @@ function queuedNow(chat: string, id: string, text: string, due_at?: number) {
 }
 
 /** Your message, with files attached in Noyce shown under it. */
-function UserMessage({ source, chat, m, his, onOpen, onImageLoaded, buildGallery, onToast }: { onToast: (text: string) => void; source: Source; chat: ChatT; m: Message; /** Jake wrote it. */ his?: boolean; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
+function UserMessage({ source, chat, m, his, tapped, onOpen, onImageLoaded, buildGallery, onToast }: { /** Shows its mark button. */ tapped: boolean; onToast: (text: string) => void; source: Source; chat: ChatT; m: Message; /** Jake wrote it. */ his?: boolean; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
   const { body, files, images, names, side } = useMemo(() => {
     // A side chat's first message: the brief the desktop sent with it folds into a chip.
     const side = splitSideContext(m.text);
@@ -264,7 +264,7 @@ function UserMessage({ source, chat, m, his, onOpen, onImageLoaded, buildGallery
     return { ...split, body: lines.join('\n'), images: names.length, names, side: side?.context ?? null };
   }, [m.text]);
   return (
-    <div className="bubble-wrap" data-ask={m.id} data-event-id={m.id}>
+    <div className="bubble-wrap" data-ask={m.id} data-event-id={m.id} data-tapped={tapped || undefined}>
       {his && <span className="said-by-jake"><JakeMark size={16} />Jake</span>}
       {side && <SideContextChip context={side}><ReplyMarkdown text={side.brief} /></SideContextChip>}
       {images > 0 && <HistoryImages source={source} chatId={chat.id} eventId={m.id} count={images} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} names={names} label={`Pasted image, ${clock(m.at)}`} />}
@@ -885,6 +885,14 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
     unseen,
   } = conv;
+  // A tap on a message shows its mark button, and a second tap hides it. Controls, links and
+  // selecting text keep their own meaning.
+  const [tapped, setTapped] = useState<string | null>(null);
+  const tapMessage = (target: HTMLElement) => {
+    if (target.closest('a, button, summary, details, input, textarea, select') || !window.getSelection()?.isCollapsed) return;
+    const id = target.closest<HTMLElement>('.bubble-wrap, .reply')?.dataset.eventId ?? null;
+    setTapped((was) => (was === id ? null : id));
+  };
   // A problem and a routine note share the place over the box: the newer one shows, and a problem
   // comes back when a later note fades.
   const [noteNewer, setNoteNewer] = useState(false);
@@ -932,7 +940,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         if (el.scrollTop < 400) loadOlder();
       }}>
-        <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast, onChoose: (name, paths, open) => setFileChoice({ name, paths, open }) }); }}>
+        <div className="chat-column" onClick={(e) => { tapMessage(e.target as HTMLElement); if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast, onChoose: (name, paths, open) => setFileChoice({ name, paths, open }) }); }}>
           <LoadingState loading={messages === null} error={messages === null ? loadError : ''} what="the conversation" onRetry={() => load()} skeleton={<SkChat />} />
           {more && messages !== null && !isOffline && <p className="older-note">Earlier messages load as you scroll up. <button type="button" className="btn sm" onClick={loadOlder}>Load earlier messages</button></p>}
           {more && messages !== null && linkDown && <p className="older-note" role="status">Earlier messages are on your desktop.</p>}
@@ -951,6 +959,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               source={source}
               chat={chat}
               m={b.m}
+              tapped={tapped === b.m.id}
               his={chat.byJake && !more && b.m === messages?.find((it) => it.role === 'user')}
               onOpen={openPreview}
               onImageLoaded={onImageLoaded}
@@ -959,12 +968,12 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             />
             </Fragment>
           ) : (
-            <div key={b.m.id} className="reply" data-event-id={b.m.id}>
+            <div key={b.m.id} className="reply" data-event-id={b.m.id} data-tapped={tapped === b.m.id || undefined}>
               <ReplyMarkdown text={b.m.text} />
               <div className="reply-meta">
                 <CopyButton text={b.m.text} label="Copy reply" />
-                <MessageMarks source={source} chatId={chat.id} eventId={b.m.id} onToast={setToast} />
                 <span title={new Date(b.m.at).toLocaleString()}>{stamp(b.m.at)}</span>
+                <MessageMarks source={source} chatId={chat.id} eventId={b.m.id} onToast={setToast} />
               </div>
             </div>
           ))}
