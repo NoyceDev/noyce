@@ -11,7 +11,7 @@
   {"id": "schedule", "says": ["Monday, 9 AM."], "tests": ["work_that_is_due_goes_to_his_agent", "it_comes_back_at_the_same_local_time"]},
   {"id": "timer", "says": ["Post it in 20 minutes."], "tests": ["it_is_said_once_and_again_when_it_repeats", "his_agent_sets_lists_and_cancels_them"]},
   {"id": "lists", "says": ["Lists"], "tests": ["a_list_is_kept_and_ticked_off_by_what_is_on_it"]},
-  {"id": "nudge", "says": ["You said you'd review #142."], "tests": ["what_the_person_promised_and_who_waits_for_them_is_brought_up_once", "only_a_promise_is_one"]},
+  {"id": "nudge", "says": ["You said you'd review #142."], "tests": ["what_the_person_promised_and_who_waits_for_them_is_brought_up_once", "what_a_comment_of_the_person_left_open_is_for_his_agent_to_judge"]},
   {"id": "calendar-mail", "says": ["What does Thursday look like?"], "tests": ["free_is_what_no_event_takes", "mail_is_read_without_a_trace_and_answered_after_a_yes", "an_event_is_added_changed_and_removed_after_a_yes"]},
   {"id": "memory", "says": ["Teach him once.", "Remembers your rules"], "tests": ["what_an_agent_learns_is_there_for_the_next_one", "adding_keeps_every_line_and_says_who_wrote_it"]},
   {"id": "trust", "says": ["You decide what needs a yes.", "Open draft pull requests", "Open pull requests for review", "Comment on pull requests", "Comment on tickets", "Put things in your calendar"], "tests": ["trust_has_to_be_confirmed_and_can_be_taken_back", "what_the_person_trusts_goes_without_a_card", "trust_covers_only_what_is_the_persons_alone", "a_review_becomes_a_comment_on_the_pull_request_after_the_yes", "a_trusted_comment_on_a_pull_request_goes_without_a_card", "an_early_draft_opens_only_when_trusted_and_the_rest_still_waits"]},

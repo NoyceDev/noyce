@@ -240,6 +240,7 @@ impl Outbox {
             title: task.title.clone(),
             body: String::new(),
             url: task.url.clone(),
+            ..Ticket::default()
         };
         let mut items = Vec::new();
         let changes = steps.iter().any(|it| it.kind == StepKind::Implement);

@@ -317,7 +317,7 @@ mod tests {
         vec![
             JakeAction::ProposeTask {
                 project_id: "p".into(),
-                template: Template::Fix,
+                template: Template::ImplementOnly,
             },
             JakeAction::BriefItem { kind: why },
         ]
@@ -344,7 +344,7 @@ mod tests {
     fn a_matching_label_starts_the_task() {
         let start = vec![JakeAction::StartTask {
             project_id: "p".into(),
-            template: Template::Fix,
+            template: Template::ImplementOnly,
         }];
         let ticket = event(EventKind::Assigned);
         assert_eq!(
@@ -501,7 +501,7 @@ mod tests {
         let change = event(EventKind::Updated);
         let start = [JakeAction::StartTask {
             project_id: "p".into(),
-            template: Template::Fix,
+            template: Template::ImplementOnly,
         }];
         let offered = with_task(TaskStatus::Proposed);
         let update = [JakeAction::UpdateTask {

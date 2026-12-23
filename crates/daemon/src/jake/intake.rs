@@ -1,8 +1,8 @@
 //! Turns events into brief items and tasks, as the rules say.
 
 use noyce_core::jake::{
-    BriefKind, EventKind, EventSource, JakeAction, JakeEvent, JakeSettings, ProjectRepo, Seen,
-    TOO_OLD, TaskStatus, Template, WAITS, branch_for, decide, map_project,
+    BriefKind, DUE, EventKind, EventSource, JakeAction, JakeEvent, JakeSettings, LOOK, ProjectRepo,
+    Seen, TOO_OLD, TaskStatus, Template, WAITS, branch_for, decide, map_project,
 };
 use noyce_store::{Database, Error, JakeTask};
 use std::collections::HashSet;
@@ -78,6 +78,10 @@ fn act(
                     db.jake_save_task(&task)?;
                 }
             }
+            // Whether that still waits for something is for his agent to say.
+            JakeAction::BriefItem {
+                kind: BriefKind::Promised,
+            } => db.jake_add_own(&format!("{LOOK}{}", event.id), DUE, &look(event), now)?,
             JakeAction::BriefItem { kind } => {
                 db.jake_add_brief_item(event.id, kind, task_id.as_deref(), now)?;
             }
@@ -85,6 +89,19 @@ fn act(
         }
     }
     Ok(())
+}
+
+/// What his agent is asked about the person's own last comment somewhere.
+fn look(event: &JakeEvent) -> String {
+    let said: String = event.payload_redacted.chars().take(1_000).collect();
+    format!(
+        "Two days ago or longer the person wrote this on \u{201c}{}\u{201d} ({}), and nothing came \
+         after it:\n> {}\nIf it leaves something for them to do, remind them in a sentence and \
+         offer to help. If not, there is nothing to tell them.",
+        event.title,
+        event.url.as_deref().unwrap_or(&event.external_id),
+        said.trim().replace('\n', "\n> ")
+    )
 }
 
 /// Takes up the tickets whose project was not known and is now. Answers how many.

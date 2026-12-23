@@ -288,6 +288,12 @@ impl Done {
             runs::save_one(&*self.db.lock().await, &run).unwrap();
             agents.push(run.request.agent);
             engine.tick().await.unwrap();
+            // A check only where the person wants it.
+            let id = &run.request.source_id;
+            let task = self.db.lock().await.jake_task(id).unwrap().unwrap();
+            if task.template != Template::Fix {
+                return;
+            }
         }
         assert_ne!(agents[0], agents[1], "another agent checks");
     }

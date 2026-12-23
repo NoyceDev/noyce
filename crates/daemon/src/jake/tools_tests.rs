@@ -234,6 +234,103 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
     assert!(db.lock().await.jake_settings().unwrap().enabled);
     app(alone(false)).await.unwrap();
     assert!(rules().await.is_empty());
+
+    // Settings: what widens what he does asks, who reaches him is not his to change.
+    let set =
+        |command: &str, change: Value| app(json!({"command":command,"with":{"change":change}}));
+    set(
+        "jake_settings",
+        json!({"morning_at":"08:00:00","nudges":false}),
+    )
+    .await
+    .unwrap();
+    let (said, card) = tokio::join!(
+        set("jake_settings", json!({"concurrency":2})),
+        answer(Decision::Deny)
+    );
+    assert!(said.is_err() && card.contains("settings"), "{card}");
+    for theirs in ["on_phone", "machines", "talks_in", "trusted"] {
+        let why = set("jake_settings", json!({theirs: true}))
+            .await
+            .unwrap_err();
+        assert!(why.contains("The person changes that"), "{why}");
+    }
+    let now = db.lock().await.jake_settings().unwrap();
+    assert!(!now.nudges && now.morning_at.is_some() && now.concurrency == 1);
+    let all = app(json!({"command":"notification_settings"}))
+        .await
+        .unwrap();
+    assert!(all.contains("quiet"), "{all}");
+    set("notification_settings", json!({"turn_finished":false}))
+        .await
+        .unwrap();
+    let now = db.lock().await.get_notification_settings().unwrap();
+    assert!(!now.turn_finished);
+    set("notification_settings", json!({"nope":1}))
+        .await
+        .unwrap_err();
+}
+
+/// Whatever the app can do he can do, unless it is written down here why not.
+#[test]
+fn every_command_of_the_app_is_his_or_kept_for_the_person() {
+    const OTHER_TOOLS: &str = "prompt interrupt launch switch sessions chat approvals handoff_prepare \
+        jake jira_issues tasks task_preview automation_jobs_list automation_job_run \
+        automation_job_pause automation_runs_list automation_run_action models repo_prepare \
+        running local_ports schedule worktree_open_pr \
+        orchestration_run workers_start ssh_launch ssh_reattach continue_here restart_agent \
+        repo_prep_status repo_prep_retry repo_prep_cancel save_repo_file git_apply_selection \
+        chat_handoff spotify upload_attachment";
+    // Permissions, sign-ins, keys, terminals, devices, code that runs in Noyce, and what only
+    // makes sense on the screen.
+    const THEIRS: &str = "\
+        agent_tool_policy agent_tool_policy_set project_trust set_project_trust trust_folder \
+        end_approval_session remote_toggle_get remote_toggle_set set_chat_remote setup \
+        profiles delete_profile credential_sync integrations jira_link ssh_target_delete \
+        ssh_always_on_finish_signin ssh_always_on_plan ssh_always_on_status ssh_always_on_teardown \
+        spending_limit_hits spending_limit_resume \
+        discord_app_id_save discord_settings discord_test bot_connector_delete bot_connectors_list \
+        bot_defaults_save bot_memory_export bot_memory_get bot_memory_save \
+        agent_exit reopen_in_terminal ssh_machine_terminal ssh_machine_terminal_close ssh_session \
+        terminal_input terminal_screen terminal_shell_default terminal_shells terminal_subscribe \
+        terminal_unsubscribe workspace_terminal workspace_terminals close_workspace_terminal \
+        android_action android_devices device_binding device_stop_agent ios_action ios_simulators \
+        plugin_cancel plugin_contributions plugin_enable plugin_install plugin_remove \
+        plugin_update quick_actions generic_clis workers_auto_merge workers_settings \
+        workers_settings_save \
+        agent_commands agent_graph_session background browser_library browser_poll browser_reply \
+        browser_waiting chat_controls chat_image chat_mcp_servers conflict_notify \
+        dictation_configure dictation_status dictation_transcribe folder_place habit_notice_dismiss \
+        habit_notices lsp_cancel lsp_diagnostics pr_loop_draft review_drafts side_chat_info \
+        switch_target";
+    let mut left = Vec::new();
+    let mut folders = vec![std::path::PathBuf::from("../../web/app-ui")];
+    while let Some(folder) = folders.pop() {
+        for it in std::fs::read_dir(folder).unwrap() {
+            let path = it.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|it| it == "ts" || it == "tsx") {
+                let code = std::fs::read_to_string(&path).unwrap();
+                for part in code.split("command({ type: '").skip(1) {
+                    let name = part.split('\'').next().unwrap();
+                    let known = OTHER_TOOLS
+                        .split_whitespace()
+                        .chain(THEIRS.split_whitespace());
+                    if !known.chain(super::app::names()).any(|it| it == name) {
+                        left.push(name.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    left.sort_unstable();
+    left.dedup();
+    assert!(
+        left.is_empty(),
+        "Give Jake these, or say above why not: {}",
+        left.join(" ")
+    );
 }
 
 #[tokio::test]
@@ -464,12 +561,17 @@ async fn work_starts_from_a_ticket_or_from_words() {
     assert!(which.contains("shop-docs"), "{which}");
     let mut there = ticket;
     there["project"] = json!("shop");
+    there["what"] = json!("Leave the API alone.");
     let said = start(there.clone()).await.unwrap();
     assert!(
         said.contains("NOY-51: Dates are a day off (queued)"),
         "{said}"
     );
     assert!(said.contains("off or paused"));
+    // More to say about work that is on goes to whoever does it.
+    let again = start(there.clone()).await.unwrap_err();
+    assert!(again.contains("Write to its chat"), "{again}");
+    there.as_object_mut().unwrap().remove("what");
     let again = start(there).await.unwrap();
     assert!(again.starts_with("It is on already."), "{again}");
 
@@ -484,6 +586,10 @@ async fn work_starts_from_a_ticket_or_from_words() {
     let mut keys: Vec<_> = tasks.iter().map(|it| it.ticket_key.as_str()).collect();
     keys.sort_unstable();
     assert_eq!(keys, ["NOY-51", "add-a-dark-mode"]);
+    // What they said about a ticket goes to the agent as theirs.
+    let ticket = tasks.iter().find(|it| it.ticket_key == "NOY-51").unwrap();
+    let said = ticket.wanted.as_ref().and_then(|it| it.said.as_deref());
+    assert_eq!(said, Some("Leave the API alone."));
     start(json!({"op":"cancel","task":"noy-51"})).await.unwrap();
     assert_eq!(db.lock().await.jake_tasks(true).unwrap().len(), 1);
 }
@@ -531,8 +637,21 @@ async fn the_person_can_name_who_does_the_work() {
         tasks.iter().any(|it| it.title == cut),
         "cut after a thought"
     );
-    let kept = serde_json::to_value(task.wanted.take()).unwrap();
+    let mut kept = serde_json::to_value(task.wanted.take()).unwrap();
+    let said = kept.as_object_mut().unwrap().remove("said");
+    assert_eq!(said, Some(json!("Add a dark mode")));
     assert_eq!(kept, who);
+    // Nobody checks it unless they want that.
+    assert_eq!(task.template, noyce_core::jake::Template::ImplementOnly);
+    start(json!({"what":"Fix the login","check":"nobody I know"}))
+        .await
+        .unwrap_err();
+    let checked = json!({"what":"Fix the login","agent":"codex","check":"claude"});
+    let said = start(checked).await.unwrap();
+    assert!(said.contains("by codex; checked by claude-code"), "{said}");
+    let tasks = db.lock().await.jake_tasks(true).unwrap();
+    let task = tasks.iter().find(|it| it.title == "Fix the login").unwrap();
+    assert_eq!(task.template, noyce_core::jake::Template::Fix);
 }
 
 #[tokio::test]

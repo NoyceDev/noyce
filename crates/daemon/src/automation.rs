@@ -13,6 +13,7 @@ pub(crate) async fn store<T: Send + 'static>(
     tokio::task::spawn_blocking(move || action(&guard))
         .await
         .map_err(|_| "Local storage worker stopped".to_owned())?
+        .inspect_err(|error| tracing::warn!("local storage: {error}"))
         .map_err(|_| "Could not access local automation storage".to_owned())
 }
 

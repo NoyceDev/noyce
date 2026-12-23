@@ -272,7 +272,7 @@ impl Database {
     /// Returns an error if the metadata cannot be read.
     pub fn conversation_launch(&self, id: &str) -> Result<Option<ConversationLaunch>, Error> {
         let root = self.conversation_id(id)?;
-        Ok(self.conn.query_row("SELECT agent,repo,requested_model FROM conversation_member WHERE conversation_id=?1 AND agent IS NOT NULL ORDER BY position DESC LIMIT 1",[root],|row| Ok(ConversationLaunch {agent:row.get(0)?,repo:row.get(1)?,model:row.get(2)?})).optional()?)
+        Ok(self.conn.query_row("SELECT agent,repo,requested_model FROM conversation_member WHERE conversation_id=?1 AND agent IS NOT NULL AND repo IS NOT NULL ORDER BY position DESC LIMIT 1",[root],|row| Ok(ConversationLaunch {agent:row.get(0)?,repo:row.get(1)?,model:row.get(2)?})).optional()?)
     }
 
     /// The model a chat shows ([`noyce_core::model_display::shown_model`]): its latest pick, or

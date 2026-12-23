@@ -558,7 +558,7 @@ impl Database {
                 id,
                 it.text,
                 it.first_local,
-                it.repeat.as_str(),
+                it.repeat.to_string(),
                 it.act,
                 it.due_at,
                 now
