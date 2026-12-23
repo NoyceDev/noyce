@@ -1,10 +1,11 @@
 //! Turns events into brief items and tasks, as the rules say.
 
 use noyce_core::jake::{
-    JakeAction, JakeEvent, JakeSettings, ProjectRepo, TaskStatus, Template, branch_for, decide,
-    map_project,
+    BriefKind, EventKind, EventSource, JakeAction, JakeEvent, JakeSettings, ProjectRepo, Seen,
+    TOO_OLD, TaskStatus, Template, WAITS, branch_for, decide, map_project,
 };
 use noyce_store::{Database, Error, JakeTask};
+use std::collections::HashSet;
 
 type Time = chrono::DateTime<chrono::Utc>;
 
@@ -74,12 +75,40 @@ pub(super) fn apply(
     Ok(changed)
 }
 
-/// The projects, with the GitHub repository each is of.
+/// Reviews asked of the person a day ago or longer that still wait. Each is told once.
+pub(super) fn still_asked(
+    db: &Database,
+    seen: &Seen,
+    source: EventSource,
+    now: Time,
+) -> Result<Vec<JakeEvent>, Error> {
+    let mut known = HashSet::new();
+    let asked = db.jake_brief_items(true)?.into_iter().filter(|it| {
+        it.kind == BriefKind::ReviewRequested
+            && it.event.source == source
+            // The newest comes first: asked again, it waits from then.
+            && known.insert(it.event.external_id.clone())
+            && (WAITS..TOO_OLD).contains(&(now - it.created_at))
+            && seen.names(&format!("review:{}", it.event.external_id))
+    });
+    Ok(asked
+        .map(|it| JakeEvent {
+            id: 0,
+            kind: EventKind::ReviewWaiting,
+            updated_at: it.created_at,
+            seen_at: now,
+            ..it.event
+        })
+        .collect())
+}
+
+/// The projects, with the repository each is of.
 pub(super) fn repos(db: &Database) -> Result<Vec<ProjectRepo>, Error> {
     let repo = |project: noyce_core::Project| ProjectRepo {
         slug: project
             .canonical_key
             .strip_prefix("github.com/")
+            .or(Some(project.canonical_key.as_str()))
             .map(str::to_owned),
         project_id: project.id,
     };

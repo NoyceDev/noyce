@@ -18,12 +18,12 @@ export type JakeSettings = {
   enabled: boolean; on_phone: boolean; sources: string[]; mappings: Mapping[]; auto_start: Rule[]; templates: Record<string, string>;
   chat_agent: string | null; agent_order: string[]; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
   task_cap_input_tokens: number | null; day_cap_input_tokens: number | null; alerts: { scope: string; input_tokens: number | null; cost_usd: number | null }[];
-  trusted: Record<string, string>;
+  trusted: Record<string, string>; nudges: boolean; /** HH:MM:SS. */ morning_at: string | null; talks_in: { place: string }[];
 };
 type Place = { id: string; name: string };
 
-const TICKETS: [id: string, name: string, key: string][] = [['linear', 'Linear', 'Team, such as NOY'], ['github', 'GitHub', 'owner/repo'], ['jira', 'Jira', 'Project, such as SHOP']];
-export const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
+const TICKETS: [id: string, name: string, key: string][] = [['linear', 'Linear', 'Team, such as NOY'], ['github', 'GitHub', 'owner/repo'], ['gitlab', 'GitLab', 'gitlab.com/group/app'], ['jira', 'Jira', 'Project, such as SHOP']];
+export const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['gitlab', 'GitLab', 'Issues and reviews waiting for you'], ['bitbucket', 'Bitbucket', 'Reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
 const HOW: [string, string][] = [['fix', 'Do it, then check'], ['implement_only', 'Do it'], ['investigate_only', 'Look into it']];
 const SENDS: [id: string, name: string, warning?: string][] = [
   ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['message', 'Send messages'],
@@ -33,7 +33,7 @@ const SENDS: [id: string, name: string, warning?: string][] = [
 const AGENTS = ['codex', 'antigravity', 'opencode', 'claude-code'];
 const nameOf = (id: string) => TICKETS.find(([it]) => it === id)?.[1] ?? id;
 
-export function JakeSettings({ source, connected, onOpen, onMeet }: { source: Source; /** Shows his introduction again. */ onMeet: () => void; /** Whether each service is signed in, by its page here. */ connected: Record<string, string | undefined>; onOpen: (section: 'Linear' | 'GitHub' | 'Jira') => void }) {
+export function JakeSettings({ source, connected, onOpen, onMeet }: { source: Source; /** Shows his introduction again. */ onMeet: () => void; /** Whether each service is signed in, by its page here. */ connected: Record<string, string | undefined>; onOpen: (section: 'Linear' | 'GitHub' | 'GitLab' | 'Bitbucket' | 'Jira' | 'Slack' | 'Discord') => void }) {
   const [value, setValue] = useState<JakeSettings | null>(null);
   const [places, setPlaces] = useState<Place[]>([]);
   const [error, setError] = useState('');
@@ -68,6 +68,18 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
             {AGENTS.map((it) => <SelectOption key={it} value={it}>{agentName(it)}</SelectOption>)}
           </Select>
         </Row>
+      </Group>
+
+      <Group title="Speaks up">
+        <Row title="Good morning" desc="What the day has and what waits for you.">
+          <Switch label="Good morning" on={value.morning_at !== null} onChange={(on) => void set({ morning_at: on ? '08:30:00' : null })} />
+        </Row>
+        {value.morning_at && <Row title="At"><Clock label="Good morning at" value={value.morning_at.slice(0, 5)} onSave={(it) => void set({ morning_at: `${it}:00` })} /></Row>}
+        <Row title="Things you may have forgotten" desc="Reviews and questions waiting for you, and what you said you’d do."><Switch label="Things you may have forgotten" on={value.nudges} onChange={(nudges) => void set({ nudges })} /></Row>
+      </Group>
+
+      <Group title="Text him from">
+        {(['Slack', 'Discord'] as const).map((name) => <TalkPlace key={name} name={name} source={source} phone={phone} on={value.talks_in.some((it) => it.place === name.toLowerCase())} missing={connected[name] === 'Not connected'} onOpen={() => onOpen(name)} onRemove={() => void ask('unlink', { place: name.toLowerCase() })} />)}
       </Group>
 
       <Group title="Watches">
@@ -130,8 +142,33 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   );
 }
 
+/** Slack or Discord: linked with a code the person sends their bot, so nobody else gets through. */
+function TalkPlace({ name, source, phone, on, missing, onOpen, onRemove }: { name: string; source: Source; phone: boolean; on: boolean; missing: boolean; onOpen: () => void; onRemove: () => void }) {
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => { if (on) setCode(''); }, [on]);
+  const link = () => { setError(''); askJake<{ code: string }>(source, 'link', { place: name.toLowerCase() }).then((it) => setCode(it.code), (e: Error) => setError(e.message)); };
+  const desc = error || (on ? 'Linked to you alone.' : code ? `Send your ${name} bot this in a direct message, within ten minutes.` : missing ? 'Needs your own bot there first.' : phone ? 'Linked at your computer.' : 'In a direct message with your bot.');
+  return (
+    <Row title={name} desc={<span role="status">{desc}</span>}>
+      {on ? <Remove name={name} onClick={onRemove} />
+        : code ? <output className="jake-code" aria-label={`Code for ${name}`}>jake {code}</output>
+          : missing ? <button type="button" className="btn sm outline" aria-label={`Set up ${name}`} onClick={onOpen}>Set up</button>
+            : !phone && <button type="button" className="btn sm outline" aria-label={`Link ${name}`} onClick={link}>Link</button>}
+    </Row>
+  );
+}
+
 function Remove({ name, onClick }: { name: string; onClick: () => void }) {
   return <button type="button" className="icon-btn" aria-label={`Remove ${name}`} title="Remove" onClick={onClick}><Icon name="close" size={15} /></button>;
+}
+
+/** A time of day, saved when the person leaves it: half of a typed one is a time too. */
+function Clock({ label, value, onSave }: { label: string; value: string; onSave: (value: string) => void }) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  const save = () => { if (!text) setText(value); else if (text !== value) onSave(text); };
+  return <input className="auto-time" type="time" aria-label={label} value={text} onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') save(); }} />;
 }
 
 /** A number, saved when the person leaves it. */

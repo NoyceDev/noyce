@@ -220,6 +220,22 @@ test.describe('after a day with him', () => {
     await settings.getByRole('button', { name: 'Add' }).last().click();
     await expect(settings.getByText('Every tickets')).toHaveCount(0);
     await expect(settings.getByText('All tickets')).toBeVisible();
+    // When he speaks first, and where else he is reached.
+    await expect(settings.getByLabel('Good morning at')).toHaveCount(0);
+    await settings.getByRole('switch', { name: 'Good morning' }).click();
+    await settings.getByLabel('Good morning at').fill('07:45');
+    await settings.getByLabel('Good morning at').press('Enter');
+    await expect(settings.getByRole('switch', { name: 'Things you may have forgotten' })).toHaveAttribute('aria-checked', 'true');
+    await page.route('**/api/v1/command', async (route) => {
+      const asked = route.request().postDataJSON() as { op?: string };
+      return asked.op === 'link' ? route.fulfill({ json: { type: 'jake', code: '123456' } }) : route.fallback();
+    });
+    const link = settings.getByRole('button', { name: 'Link Discord' }).or(settings.getByRole('button', { name: 'Set up Discord' }));
+    await expect(link).toBeVisible();
+    if (await settings.getByRole('button', { name: 'Link Discord' }).count()) {
+      await link.click();
+      await expect(settings.getByLabel('Code for Discord')).toHaveText('jake 123456');
+    }
     await settings.getByText('Advanced', { exact: true }).last().click();
     const cap = settings.getByRole('spinbutton', { name: 'Stop the day at' });
     await expect(cap).toHaveValue('');
@@ -232,6 +248,7 @@ test.describe('after a day with him', () => {
     await page.getByRole('button', { name: /Jake.s settings/ }).click();
     await expect(merge).toHaveAttribute('aria-checked', 'true');
     await expect(settings.getByText('All tickets')).toBeVisible();
+    await expect(settings.getByLabel('Good morning at')).toHaveValue('07:45');
     await page.setViewportSize({ width: 390, height: 844 });
     if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/settings-390.png` });
     const found = await new AxeBuilder({ page }).include('.settings').analyze();

@@ -4,7 +4,7 @@
 use super::tools::{one, text, word};
 use crate::automation::store;
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, Utc};
-use noyce_core::jake::{DUE, REMINDER, Repeat, next_due};
+use noyce_core::jake::{DUE, MORNING, Morning, REMINDER, Repeat, TaskStatus, morning, next_due};
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, Error, Reminder};
 use serde_json::Value;
@@ -15,13 +15,21 @@ use tokio::sync::Mutex;
 
 /// Reminders one person can have. An agent that loops stops here.
 const MOST: usize = 200;
+/// A computer that was asleep still says good morning this long after.
+const STILL_MORNING: chrono::Duration = chrono::Duration::hours(3);
 /// Later than this it says when it was meant for.
 const LATE: chrono::Duration = chrono::Duration::minutes(5);
 
 /// Keeps the time for as long as Noyce runs.
 pub(super) async fn serve(db: Arc<Mutex<Database>>) {
     loop {
-        let next = match store(&db, |db| ring(db, Local::now())).await {
+        let due = store(&db, |db| {
+            let now = Local::now();
+            let greeted = greet(db, &now)?;
+            let (rang, next) = ring(db, now)?;
+            Ok((rang || greeted, next))
+        });
+        let next = match due.await {
             Ok((rang, next)) => {
                 if rang {
                     crate::changes::notify(&["jake"], Vec::new());
@@ -39,6 +47,48 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>) {
         let wait = left.unwrap_or(Duration::MAX);
         tokio::time::sleep(wait.clamp(Duration::from_millis(200), Duration::from_secs(15))).await;
     }
+}
+
+/// Says good morning, once a day, when the person asked for it.
+fn greet<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>) -> Result<bool, Error> {
+    let Some(at) = db.jake_settings()?.morning_at else {
+        return Ok(false);
+    };
+    let local = now.naive_local();
+    let late = local - local.date().and_time(at);
+    let id = format!("{MORNING}-{}", local.date());
+    if late < chrono::Duration::zero() || late > STILL_MORNING || db.jake_message_exists(&id)? {
+        return Ok(false);
+    }
+    let utc = now.to_utc();
+    let said = morning(&day(db, now)?);
+    db.jake_add_own(&id, MORNING, &said, utc)?;
+    db.automation_notice(&id, "", &said)?;
+    Ok(true)
+}
+
+/// What the person's day looks like.
+fn day<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>) -> Result<Morning, Error> {
+    let zone = now.timezone();
+    let utc = now.to_utc();
+    let mut day = Morning::default();
+    for task in db.jake_tasks(true)? {
+        match task.status {
+            TaskStatus::Drafted => day.finished.push(task.ticket_key),
+            TaskStatus::Proposed => day.offered.push(task.ticket_key),
+            _ => {}
+        }
+    }
+    let news = db.jake_brief_items(false)?.into_iter();
+    let news = news.filter(|it| utc - it.created_at < chrono::Duration::days(1));
+    day.news = news.map(|it| (it.kind, it.event.title)).collect();
+    for it in db.jake_reminders()? {
+        let at = it.due_at.with_timezone(&zone).naive_local();
+        if at.date() == now.naive_local().date() {
+            day.today.push((at.format("%H:%M").to_string(), it.text));
+        }
+    }
+    Ok(day)
 }
 
 /// Says or hands over all that is due at `now`. Answers whether anything was, and when the next is.
@@ -205,6 +255,47 @@ mod tests {
             due_at: first.to_utc(),
         };
         db.jake_save_reminder(&it, first.to_utc()).unwrap();
+    }
+
+    #[test]
+    fn he_says_good_morning_once_and_only_when_asked_to() {
+        let db = Database::open_in_memory().unwrap();
+        let greet = |now: &str| super::greet(&db, &at(now)).unwrap();
+        assert!(
+            !greet("2026-12-23T08:30:00+05:00"),
+            "off until they turn it on"
+        );
+        let mut settings = db.jake_settings().unwrap();
+        settings.morning_at = Some("08:30".parse().unwrap());
+        db.jake_set_settings(&settings).unwrap();
+        set(
+            &db,
+            "Call the bank",
+            "2026-12-23T15:00:00+05:00",
+            Repeat::Never,
+            false,
+        );
+        set(
+            &db,
+            "Tomorrow",
+            "2026-12-24T15:00:00+05:00",
+            Repeat::Never,
+            false,
+        );
+        assert!(!greet("2026-12-23T08:29:00+05:00"));
+        assert!(greet("2026-12-23T08:30:10+05:00"));
+        assert!(!greet("2026-12-23T08:31:00+05:00"), "once a day");
+        assert!(!greet("2026-12-24T11:31:00+05:00"), "the morning is over");
+        assert!(
+            greet("2026-12-25T11:00:00+05:00"),
+            "the computer was asleep"
+        );
+        let said = db.jake_messages(DateTime::UNIX_EPOCH).unwrap();
+        assert_eq!(said[0].text, "Good morning.\n15:00: Call the bank");
+        assert!(
+            db.jake_unanswered().unwrap().is_empty(),
+            "no agent reads it"
+        );
     }
 
     #[test]

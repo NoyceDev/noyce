@@ -16,6 +16,9 @@
 - Jake introduces himself. Drag through an example night and see it follow what you choose: what he watches, which agents do the work and what he may do without asking. Nothing is watched or started before you turn him on. Noyce's own setup has the same look and ends with him.
 - The chats Jake starts are in the list like any other, with his icon, and what he asked the agent is marked as his.
 - Settings > Jake: what he watches, which tickets go to which project, what he starts or sends without asking, and how much he may use.
+- Jake watches GitLab and Bitbucket too, and the checks of all three code services: issues and reviews on GitLab, your own server included, and reviews on Bitbucket. Draft comments go to GitLab issues the same way.
+- Jake can say good morning at a time you choose, with what waits for you and what the day has. He also brings up reviews that waited for a day, questions to you nobody answered, and what you wrote you would do and did not come back to. He says each once; both are in Settings > Jake.
+- You can text Jake from Slack or Discord, in a direct message with your own bot. Link it with a code from Settings > Jake; nobody else who writes to the bot reaches him.
 - The tray icon is Jake, whether he takes on tickets or not. He works while an agent works, looks up when something needs you and rests otherwise. It no longer shows a number. The menu has a part for him.
 - Agents remember projects. What they learn about conventions, decisions and pitfalls is kept in a Markdown file per project that you can read and edit (`noyce_memory`).
 - In a project you trust, Codex uses Noyce's own tools without asking first, as Claude Code does. Writes to connected services still ask.

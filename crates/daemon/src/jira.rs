@@ -865,11 +865,36 @@ impl JiraClient {
         jql: &str,
         max_results: u32,
     ) -> Result<Vec<JiraIssue>, JiraError> {
+        const FIELDS: [&str; 9] = [
+            "summary",
+            "description",
+            "status",
+            "project",
+            "issuetype",
+            "assignee",
+            "priority",
+            "updated",
+            "labels",
+        ];
+        let issues = self.search(jql, max_results, &FIELDS).await?;
+        Ok(issues
+            .iter()
+            .filter_map(|item| parse_issue(item, &self.browse_url))
+            .collect())
+    }
+
+    /// Searches issues and answers with these fields as Jira gives them.
+    pub(crate) async fn search(
+        &self,
+        jql: &str,
+        max_results: u32,
+        fields: &[&str],
+    ) -> Result<Vec<Value>, JiraError> {
         let url = format!("{}/rest/api/3/search/jql", self.site_url);
         let payload = json!({
             "jql": jql,
             "maxResults": max_results.clamp(1, 100),
-            "fields": ["summary", "description", "status", "project", "issuetype", "assignee", "priority", "updated", "labels"]
+            "fields": fields
         });
         let resp = self
             .http
@@ -887,15 +912,11 @@ impl JiraClient {
         }
         let value: Value = serde_json::from_str(&text)
             .map_err(|_| JiraError::site_unreachable("invalid JSON from Jira search"))?;
-        let issues = value
+        Ok(value
             .get("issues")
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_default();
-        Ok(issues
-            .iter()
-            .filter_map(|item| parse_issue(item, &self.browse_url))
-            .collect())
+            .unwrap_or_default())
     }
 
     /// Lists available transitions for an issue via `GET /rest/api/3/issue/{key}/transitions`.

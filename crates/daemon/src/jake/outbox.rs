@@ -546,6 +546,12 @@ impl Outbox {
                 let args = json!({"action":"comment", "repo":repo, "number":number, "body":body});
                 (Tool::Github, args)
             }
+            EventSource::Gitlab => {
+                let (project, iid) = task.external_id.split_once('#').unwrap_or_default();
+                let iid: u64 = iid.parse().map_err(|_| "That is no GitLab issue.")?;
+                let args = json!({"action":"comment", "project":project, "iid":iid, "issue":true, "body":body});
+                (Tool::Gitlab, args)
+            }
             EventSource::Linear => (
                 Tool::Linear,
                 json!({"action":"comment", "id":task.external_id, "body":body}),

@@ -174,18 +174,19 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
             })
         }),
         discord: db.is_some_and(|db| {
-            crate::bots::all_profile_ids(db).into_iter().any(|pid| {
-                crate::bots::load_json_for_profile::<crate::bots::BotConnector>(
-                    db,
-                    &pid,
-                    crate::bots::CONNECTORS_KEY,
-                )
-                .unwrap_or_default()
-                .iter()
-                .any(|bot| {
-                    bot.kind == crate::bots::ConnectorKind::Discord && bot.enabled && bot.intake
+            crate::jake::listens(db).contains(&crate::bots::ConnectorKind::Discord)
+                || crate::bots::all_profile_ids(db).into_iter().any(|pid| {
+                    crate::bots::load_json_for_profile::<crate::bots::BotConnector>(
+                        db,
+                        &pid,
+                        crate::bots::CONNECTORS_KEY,
+                    )
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|bot| {
+                        bot.kind == crate::bots::ConnectorKind::Discord && bot.enabled && bot.intake
+                    })
                 })
-            })
         }),
         sign_in_service: Provider::ALL
             .into_iter()
@@ -211,6 +212,12 @@ fn watched_hosts(sources: &[EventSource]) -> Vec<&'static str> {
     let mut hosts = Vec::new();
     if on(EventSource::Github) || on(EventSource::Ci) {
         hosts.push("api.github.com");
+    }
+    if on(EventSource::Gitlab) || on(EventSource::Ci) {
+        hosts.push("gitlab.com or your GitLab server");
+    }
+    if on(EventSource::Bitbucket) || on(EventSource::Ci) {
+        hosts.push("api.bitbucket.org");
     }
     if on(EventSource::Linear) {
         hosts.push("api.linear.app");
@@ -398,13 +405,13 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "Slack",
             &["slack.com", "hooks.slack.com"],
-            "Project, agent and event names, with a pull request link. Never chat text.",
+            "Project, agent and event names, with a pull request link. Chat text only when you link Jake there: then what you and he write in that direct message.",
             Use::from(setup.slack),
         ),
         entry(
             "Discord",
             &["discord.com", "gateway.discord.gg"],
-            "Bot requests, replies and Approve or Deny clicks, with the bot token you saved.",
+            "Bot requests, replies and Approve or Deny clicks, and your direct messages with Jake when you link him there, with the bot token you saved.",
             Use::from(setup.discord),
         ),
         entry(
@@ -653,7 +660,13 @@ mod tests {
         jake.sources.extend([EventSource::Ci, EventSource::Linear]);
         let on = row(&jake);
         assert_eq!(on.state, Use::On);
-        assert_eq!(on.hosts, ["api.github.com", "api.linear.app"]);
+        let checks = [
+            "api.github.com",
+            "gitlab.com or your GitLab server",
+            "api.bitbucket.org",
+        ];
+        assert_eq!(on.hosts[..3], checks);
+        assert_eq!(on.hosts[3..], ["api.linear.app"]);
         jake.paused = true;
         assert_eq!(row(&jake).state, Use::Off);
     }

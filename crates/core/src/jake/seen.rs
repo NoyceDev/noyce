@@ -3,7 +3,7 @@
 use super::{EventKind, EventSource, JakeEvent};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A ticket as last seen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +22,9 @@ pub struct Seen {
     tickets: BTreeMap<String, SeenTicket>,
     /// State by key, for things that are news when their state changes.
     states: BTreeMap<String, String>,
+    /// Keys the source itself named this time, as opposed to kept ones.
+    #[serde(skip)]
+    named: BTreeSet<String>,
 }
 
 /// Something with a state, such as the checks of a pull request.
@@ -96,9 +99,16 @@ impl Seen {
         self.states.get(key).map(String::as_str)
     }
 
+    /// Whether the source named it just now.
+    #[must_use]
+    pub fn names(&self, key: &str) -> bool {
+        self.named.contains(key)
+    }
+
     /// Events for everything whose state changed since last time. What is not in `now` is
     /// forgotten, unless the answer was not `complete`.
     pub fn states(&mut self, now: Vec<StateNow>, complete: bool) -> Vec<JakeEvent> {
+        self.named.clear();
         let mut before = std::mem::take(&mut self.states);
         let mut news = Vec::new();
         for item in now {
@@ -109,6 +119,7 @@ impl Seen {
             if known.as_ref() != Some(&state) {
                 news.push(item.event);
             }
+            self.named.insert(item.key.clone());
             self.states.insert(item.key, state);
         }
         if !complete {
