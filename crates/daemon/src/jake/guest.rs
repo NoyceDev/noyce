@@ -276,6 +276,15 @@ async fn repo(db: &Arc<Mutex<Database>>, id: &str, name: &str) -> Result<PathBuf
     })
 }
 
+/// A reason from the computer `name`, for somebody at another one.
+pub(super) fn told_of(name: &str, why: &str) -> String {
+    if why.contains("this computer") {
+        why.replace("this computer", name)
+    } else {
+        format!("On {name}: {why}")
+    }
+}
+
 /// Who of `who` can do it here now.
 pub(super) async fn check(
     db: &Arc<Mutex<Database>>,
@@ -296,7 +305,7 @@ pub(super) async fn check(
     }
     if able.is_empty() {
         let why = missing.unwrap_or_else(|| "No agent for that step was named.".to_owned());
-        return Err(format!("On {}: {why}", host.name));
+        return Err(told_of(&host.name, &why));
     }
     let look = Arc::clone(&host.look);
     let load = tokio::task::spawn_blocking(move || look().load);

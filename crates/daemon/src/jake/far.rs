@@ -3,7 +3,7 @@
 //! goes on from there.
 
 use super::engine::{Engine, LOST, budget, tell, worktree};
-use super::guest::{Ask, Order, Said, Stand};
+use super::guest::{Ask, Order, Said, Stand, told_of};
 use super::work::{self, Pack};
 use crate::automation::store;
 use crate::automation_runs::RunRequest;
@@ -170,11 +170,12 @@ impl Engine {
             }
             Stand::Failed { why } => {
                 self.keep(&step).await?;
-                self.end(&step, &why).await?;
+                self.end(&step, &told_of(&machine.name, &why)).await?;
                 return self.again(task).await;
             }
             Stand::Stuck { why } => {
                 self.keep(&step).await?;
+                let why = told_of(&machine.name, &why);
                 return self.stuck(task, &step, &why).await;
             }
             Stand::Done { report } => report,

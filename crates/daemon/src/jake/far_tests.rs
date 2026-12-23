@@ -420,6 +420,24 @@ async fn a_check_that_fails_twice_goes_back_to_the_same_chat_there() {
 }
 
 #[tokio::test]
+async fn a_failure_there_names_that_computer() {
+    let steps = vec![on("antigravity", Some("Mac mini"), true, None)];
+    let two = two("failed", &host(ALL), steps).await;
+    for _ in 0..4 {
+        if !two.asked().await.is_empty() {
+            break;
+        }
+        let mut run = queued(&two.mini).await;
+        run.status = RunStatus::Failed;
+        run.error = Some("Antigravity is signed out on this computer. Sign in.".into());
+        runs::save_one(&*two.mini.lock().await, &run).unwrap();
+        two.tick().await;
+    }
+    let asked = two.asked().await;
+    assert!(asked[0].contains("signed out on Mac mini"), "{asked:?}");
+}
+
+#[tokio::test]
 async fn a_used_up_plan_there_is_waited_for_and_said_with_its_time() {
     let steps = vec![
         on("codex", None, false, None),
