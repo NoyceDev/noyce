@@ -106,16 +106,26 @@ const RECORD: &str = r#"since=$1/.noyce/automation/REPORT.md
 [ -e "$since" ] || exit 0
 file=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" "${CODEX_HOME:-$HOME/.codex}/sessions" "$HOME/.gemini/antigravity-cli/brain" -type f -name '*.jsonl' -newer "$since" ! -path '*/subagents/*' -exec grep -lF -- "$1" {} + 2>/dev/null | tr '\n' '\0' | xargs -0 ls -t 2>/dev/null | head -n 1)
 [ -n "$file" ] && [ -f "$file" ] || exit 0
+date -r "$since" +%s
 printf '%s\n' "$file"
 tail -c 4194304 "$file""#;
 
-/// The last thing an agent said in `folder` on `target`. One that may only read has no other way
-/// to hand in what it found.
-pub(crate) async fn last_answer(target: &SshTarget, agent: &str, folder: &str) -> Option<String> {
+/// What an agent said last, and whether its turn is over.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Last {
+    pub text: String,
+    pub over: bool,
+}
+
+/// The last thing an agent said in `folder` on `target` since its run began, by the clock there.
+/// One that may only read has no other way to hand in what it found.
+pub(crate) async fn last_answer(target: &SshTarget, agent: &str, folder: &str) -> Option<Last> {
     let ran = run_raw(target, RECORD, &[folder], None, Duration::from_secs(60)).await;
     let out = ran.ok().filter(|it| it.code == 0)?.stdout;
-    let end = out.iter().position(|it| *it == b'\n')?;
-    let (path, record) = (String::from_utf8_lossy(&out[..end]), &out[end + 1..]);
+    let mut parts = out.splitn(3, |it| *it == b'\n');
+    let since: i64 = String::from_utf8_lossy(parts.next()?).trim().parse().ok()?;
+    let path = String::from_utf8_lossy(parts.next()?);
+    let record = parts.next()?;
     let mut adapter: Box<dyn SourceAdapter + Send> = match agent {
         "codex" => Box::new(noyce_adapters::codex::CodexAdapter::new()),
         "antigravity" => Box::new(noyce_adapters::antigravity::AntigravityAdapter::new()),
@@ -127,10 +137,14 @@ pub(crate) async fn last_answer(target: &SshTarget, agent: &str, folder: &str) -
         fallback_cwd: Some(folder.to_owned()),
         ..FileCtx::default()
     };
-    let said = adapter.parse(&file, record).chat_events;
+    let read = adapter.parse(&file, record);
+    let over = read.sessions.last()?.state == noyce_core::SessionState::Idle;
     let is = |it: &&noyce_core::ChatEvent| {
         it.role == ChatRole::Assistant && !it.content.trim().is_empty()
     };
-    let last = &said.iter().rfind(is)?.content;
-    Some(noyce_core::redact::redact_chat_content(last.trim()))
+    let last = read.chat_events.iter().rfind(is)?;
+    (last.created_at.timestamp() >= since).then(|| Last {
+        text: noyce_core::redact::redact_chat_content(last.content.trim()),
+        over,
+    })
 }

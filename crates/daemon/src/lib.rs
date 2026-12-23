@@ -927,6 +927,13 @@ pub(crate) async fn ensure_conversation_running(
                 .map_err(HandoffError::Launch)?;
         (native, agent, repo, model, (profile_id, env_overrides))
     };
+    if agent == "generic-cli" {
+        // Its command, or its way to an SSH machine, is not kept.
+        return Err(HandoffError::Command(
+            "The agent's terminal has closed, so it did not get the message. Start it again."
+                .to_owned(),
+        ));
+    }
     let saved_effort = if let Some(model) = &model {
         db.lock().await.chat_effort(id, &agent, model)?
     } else {
@@ -2331,6 +2338,19 @@ mod tests {
             super::conversation_title(&db, "codex:ide").as_deref(),
             Some("Add a unit test for the cart total")
         );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_agent_whose_terminal_closed_is_not_opened_without_its_command() {
+        let db = tokio::sync::Mutex::new(noyce_store::Database::open_in_memory().unwrap());
+        let place = "ssh://box/work/shop";
+        db.lock()
+            .await
+            .save_conversation_launch("ssh-1", "generic-cli", place, None)
+            .unwrap();
+        let why = super::ensure_conversation_running(&db, "ssh-1").await;
+        let why = why.unwrap_err().to_string();
+        assert!(why.contains("terminal has closed"), "{why}");
     }
 
     #[test]

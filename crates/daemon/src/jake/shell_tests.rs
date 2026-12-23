@@ -214,19 +214,25 @@ async fn a_step_that_only_read_on_an_ssh_machine_says_what_it_found() {
     let folder = home().join("work");
     std::fs::create_dir_all(folder.join(".noyce/automation")).unwrap();
     std::fs::write(folder.join(runs::MACHINE_REPORT), "").unwrap();
-    let day = home().join(".codex/sessions/2026/12/24");
+    let day = home().join(".codex/sessions/2026/12/20");
     std::fs::create_dir_all(&day).unwrap();
-    let write = |file: &str, cwd: &Path, said: &str| {
-        let lines = [
-            json!({"timestamp": "2026-12-24T10:00:00Z", "type": "session_meta",
-                "payload": {"id": file, "cwd": cwd, "timestamp": "2026-12-24T10:00:00Z"}}),
-            json!({"timestamp": "2026-12-24T10:00:05Z", "type": "response_item",
+    let write = |file: &str, cwd: &Path, said: &str, over: bool| {
+        let mut lines = vec![
+            json!({"timestamp": "2026-12-20T10:00:00Z", "type": "session_meta",
+                "payload": {"id": file, "cwd": cwd, "timestamp": "2026-12-20T10:00:00Z"}}),
+            json!({"timestamp": "2026-12-20T10:00:05Z", "type": "response_item",
                 "payload": {"type": "message", "role": "assistant",
                     "content": [{"type": "output_text", "text": "I look at it."}]}}),
-            json!({"timestamp": "2026-12-24T10:00:09Z", "type": "response_item",
+            json!({"timestamp": "2026-12-20T10:00:09Z", "type": "response_item",
                 "payload": {"type": "message", "role": "assistant",
                     "content": [{"type": "output_text", "text": said}]}}),
         ];
+        if over {
+            lines.push(
+                json!({"timestamp": "2026-12-20T10:00:10Z", "type": "event_msg",
+                "payload": {"type": "task_complete", "last_agent_message": said}}),
+            );
+        }
         let text: String = lines.iter().map(|it| format!("{it}\n")).collect();
         let file = day.join(format!("rollout-{file}.jsonl"));
         std::fs::write(&file, text).unwrap();
@@ -237,10 +243,28 @@ async fn a_step_that_only_read_on_an_ssh_machine_says_what_it_found() {
             .unwrap();
     };
     let last = async || shell::last_answer(&target, "codex", &folder.to_string_lossy()).await;
+    let began = |at: &str| {
+        let at: chrono::DateTime<chrono::Utc> = at.parse().unwrap();
+        let report = std::fs::File::options()
+            .write(true)
+            .open(folder.join(runs::MACHINE_REPORT))
+            .unwrap();
+        report.set_modified(at.into()).unwrap();
+    };
+    began("2026-12-20T09:59:00Z");
     assert_eq!(last().await, None);
-    write("a", &folder, "All good.\nVERDICT: ok");
-    write("b", Path::new("/somewhere/else"), "Not this one.");
-    assert_eq!(last().await.as_deref(), Some("All good.\nVERDICT: ok"));
+    let said = |over| {
+        let text = "All good.\nVERDICT: ok".to_owned();
+        Some(shell::Last { text, over })
+    };
+    write("b", Path::new("/somewhere/else"), "Not this one.", true);
+    write("a", &folder, "All good.\nVERDICT: ok", false);
+    assert_eq!(last().await, said(false), "it still works");
+    write("a", &folder, "All good.\nVERDICT: ok", true);
+    assert_eq!(last().await, said(true));
+    // The same chat goes on with the next step: what it said before is no answer to that.
+    began("2026-12-20T10:05:00Z");
+    assert_eq!(last().await, None);
 }
 
 #[test]
