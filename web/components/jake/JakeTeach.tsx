@@ -16,15 +16,14 @@ export function JakeTeach() {
   </div>;
 }
 
-type Kind = { id: string; label: string; note?: string };
+type Kind = { id: string; label: string };
 
 const KINDS: Kind[] = [
-  { id: "draft", label: "Open a draft pull request" },
-  { id: "comment", label: "Comment on a pull request" },
-  { id: "issue", label: "Reply on an issue" },
-  { id: "message", label: "Message a teammate" },
-  { id: "merge", label: "Merge", note: "Trusted, but only when you ask for a merge." },
-  { id: "deploy", label: "Deploy", note: "Trusted, but only when you ask for a deploy." },
+  { id: "draft", label: "Open draft pull requests" },
+  { id: "ready", label: "Open pull requests for review" },
+  { id: "comment", label: "Comment on pull requests" },
+  { id: "issue", label: "Comment on tickets" },
+  { id: "event", label: "Put things in your calendar" },
 ];
 
 /** You decide what needs a yes: one switch per kind of action, all off until you turn one on. */
@@ -36,7 +35,7 @@ export function JakeTrust() {
       <label>
         <span className="jk-trust-text">
           <span className="jk-trust-label">{kind.label}</span>
-          <span className={`jk-trust-state${on && kind.note ? " is-caveat" : ""}`}>{on ? kind.note ?? "Trusted. He does it without asking." : "Asks you first"}</span>
+          <span className="jk-trust-state">{on ? "Trusted. He does it without asking." : "Asks you first"}</span>
         </span>
         <input type="checkbox" role="switch" checked={on} onChange={() => setTrusted((t) => ({ ...t, [kind.id]: !on }))} />
       </label>

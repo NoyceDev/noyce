@@ -19,7 +19,7 @@ Anthropic Claude Code, OpenAI Codex and Google Antigravity are first-class: Noyc
 
 ## Next: Jake
 
-Jake is an always-on assistant for Noyce that is not released yet. It will watch your tickets, CI and agent limits without running a model, build a fix on one agent and have another verify it, and hold every pull request, comment and message for your approval. Waitlist and design: https://noyce.dev/jake
+Jake is an always-on assistant for Noyce that is not released yet. It will watch your tickets and CI without running a model, build a fix on one agent and have another check it, keep reminders and lists, read your calendar and mail when you connect them, go on from another computer of yours when one is off, and hold every pull request, comment and mail for your approval. Waitlist and details: https://noyce.dev/jake
 
 ## Platforms and install
 

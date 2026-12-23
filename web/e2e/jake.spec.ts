@@ -206,15 +206,15 @@ test.describe('after a day with him', () => {
     await page.locator('.jake-who').click();
     await page.getByRole('button', { name: /Jake.s settings/ }).click();
     const settings = page.getByRole('dialog', { name: 'Jake' });
-    const merge = settings.getByRole('switch', { name: 'Merge', exact: true });
-    await merge.click();
-    const sure = page.getByRole('alertdialog', { name: 'Merge: without asking?' });
-    await expect(sure).toContainText('before you have seen it');
+    const ready = settings.getByRole('switch', { name: 'Open pull requests for review' });
+    await ready.click();
+    const sure = page.getByRole('alertdialog', { name: 'Open pull requests for review: without asking?' });
+    await expect(sure).toContainText('tell you afterwards');
     await sure.getByRole('button', { name: 'Cancel' }).click();
-    await expect(merge).toHaveAttribute('aria-checked', 'false');
-    await merge.click();
+    await expect(ready).toHaveAttribute('aria-checked', 'false');
+    await ready.click();
     await sure.getByRole('button', { name: 'Trust Jake' }).click();
-    await expect(merge).toHaveAttribute('aria-checked', 'true');
+    await expect(ready).toHaveAttribute('aria-checked', 'true');
     // A team goes to a project, and what is his to start.
     await settings.getByRole('textbox', { name: 'Team, such as NOY' }).fill('SHOP');
     await settings.getByRole('button', { name: 'Add' }).last().click();
@@ -265,7 +265,7 @@ test.describe('after a day with him', () => {
     await page.reload();
     await page.locator('.jake-who').click();
     await page.getByRole('button', { name: /Jake.s settings/ }).click();
-    await expect(merge).toHaveAttribute('aria-checked', 'true');
+    await expect(ready).toHaveAttribute('aria-checked', 'true');
     await expect(settings.getByText('All tickets')).toBeVisible();
     await expect(settings.getByLabel('Good morning at')).toHaveValue('07:45');
     await page.setViewportSize({ width: 390, height: 844 });
