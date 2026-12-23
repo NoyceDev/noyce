@@ -34,6 +34,7 @@
 
 - Sharing a chat with your phone is a switch in its Overview, Show on phone, instead of an item in the three-dot menu. If Remote is off on this computer, or it is signed out, it says so there and lets you fix it.
 - Pictures opened from Sources, Files, Artifacts and Quick open show in the same popup as pictures in the chat, with Open in pane in it.
+- The button that marks a message shows for the message you tap or point at, not on every message. Marking, plan mode and Report a problem each have their own icon.
 - The new chat box names the agent's model and no longer shows a limit; limits are in the menu it opens.
 
 ### Removed
@@ -47,6 +48,8 @@
 - A chat in WSL says so also when its agent has stopped, with the limits and models of that distribution, and this computer has one name in the overview and the status bar.
 - Chat history is read after every start. Before, a start while the database was busy could leave it unread until the next one.
 - A yes given after a minute or more counts in every agent. OpenCode and Antigravity gave up on a waiting GitHub, Slack or other request before you answered. A request also goes away when the agent that made it has stopped.
+- Buttons on the phone and on noyce.dev/console no longer have a thick outline.
+- On a phone the menu that marks a message is no longer hidden behind the message box.
 
 ## 2.4.3 - 2026-12-22
 

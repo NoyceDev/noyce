@@ -3,6 +3,9 @@ module.exports = {
   content: [
     "./app/**/*.{js,ts,jsx,tsx,mdx}",
   ],
+  // The console (app-ui) runs on this site and has its own classes with these names. Tailwind makes
+  // a utility from any word in the site's source; "outline" drew a thick ring around phone buttons.
+  blocklist: ['outline', 'table', 'inline', 'filter'],
   theme: {
     extend: {
       colors: {
