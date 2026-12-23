@@ -1606,6 +1606,7 @@ pub async fn run_pty_host_with_env(
                 session_id,
                 agent,
                 repo,
+                agent_tools::only_noyce(env_overrides),
             );
             if let Some((distro, cwd)) = wsl::target(repo) {
                 let wrapped = wsl::wrap_with_env(&distro, &cwd, &launch, env_overrides)?;
@@ -1709,6 +1710,7 @@ pub async fn run_pty_host_with_env(
                 session_id,
                 agent,
                 repo,
+                agent_tools::only_noyce(env_overrides),
             );
             // By absolute path, as on Windows: a CLI found only in an install folder (a desktop
             // app started from the Dock or a launcher has a short PATH) still starts.

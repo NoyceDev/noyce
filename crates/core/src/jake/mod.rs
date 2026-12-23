@@ -2,22 +2,28 @@
 //! sources report, what to do about it, and how a task moves through its steps. Pure rules; the
 //! daemon does the watching and the work.
 
+mod chat;
 mod draft;
 mod load;
+mod memory;
 mod picker;
 mod pipeline;
 mod poll;
 mod prompt;
+mod reminder;
 mod rules;
 mod seen;
 mod types;
 
+pub use chat::*;
 pub use draft::*;
 pub use load::*;
+pub use memory::*;
 pub use picker::*;
 pub use pipeline::*;
 pub use poll::*;
 pub use prompt::*;
+pub use reminder::*;
 pub use rules::*;
 pub use seen::*;
 pub use types::*;

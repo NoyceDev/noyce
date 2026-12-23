@@ -683,6 +683,20 @@ pub fn own_servers(agent: &str, repo: &Path, home: &Path) -> Vec<(String, Transp
                 parse_gemini(&text, "", "", &mut scan);
             }
         }
+        "opencode" => {
+            let mut files = locations.opencode.clone();
+            for folder in &folders {
+                for name in ["opencode.json", "opencode.jsonc"] {
+                    files.push(Path::new(folder).join(name));
+                }
+            }
+            for text in files
+                .iter()
+                .filter_map(|it| std::fs::read_to_string(it).ok())
+            {
+                parse_opencode(&text, "", None, &mut scan);
+            }
+        }
         _ => {}
     }
     scan.servers

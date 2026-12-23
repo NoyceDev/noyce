@@ -52,6 +52,8 @@ word_enum! {
         ApprovalWaiting => "approval_waiting",
         /// Finished work the person can read and approve.
         DraftReady => "draft_ready",
+        /// A result of his that went out.
+        Sent => "sent",
         /// An agent can be used again.
         QuotaReset => "quota_reset",
         /// An unattended run failed.

@@ -255,6 +255,9 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     ),
     ("jake_cursor", "one row per source Jake watches"),
     ("jake_event", "expired by age in expire_automation_records"),
+    ("jake_list_item", "one row per thing on the person's lists"),
+    ("jake_message", "one row per message the person sent Jake"),
+    ("jake_reminder", "one row per reminder the person set"),
     (
         "jake_outbox",
         "a few rows per task: what Jake sent or was told not to",
@@ -346,4 +349,16 @@ fn every_table_says_how_it_stops_growing() {
         gone.is_empty(),
         "TABLE_GROWTH lists tables that no longer exist: {gone:?}"
     );
+}
+
+#[test]
+fn one_more_connection_opens_while_another_one_writes() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("state.db");
+    let first = Database::open(&path).expect("first");
+    first.conn.execute_batch("BEGIN IMMEDIATE;").expect("write");
+    let started = std::time::Instant::now();
+    let second = Database::open_migrated(&path).expect("second");
+    assert!(second.data_version().is_ok());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }

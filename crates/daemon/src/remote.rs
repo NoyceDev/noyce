@@ -2577,6 +2577,10 @@ async fn dispatch_request(
         ) => crate::worktree_api::remote_command(db, &request).await,
         Some("running") => crate::running::command(db, &request).await,
         Some("jake") => crate::jake::command(db, &request, origin).await,
+        // Agents run on this computer.
+        Some("jake_agent") if origin == CommandOrigin::Local => {
+            crate::jake::call(db, &request).await
+        }
         Some("running_container_stop") => crate::running::stop_container(db, &request).await,
         Some("conflicts" | "conflict_notify") => {
             crate::conflicts::remote_command(db, &request).await

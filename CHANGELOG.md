@@ -11,6 +11,9 @@
 - New MCP tools: `noyce_context` looks things up in the calling chat's record, and `noyce_record_decision` adds a decision to it.
 - Settings > General has a brief size, and long chats can switch right away without asking.
 - Jake can take tickets off your hands. Tell him which Linear, GitHub, Jira or CI sources to watch; he has one agent do the work in its own worktree and another check it, then shows you the pull request and the ticket comment before anything is sent. He is off until you turn him on (`noyce jake on`), and `noyce jake status` says what he is doing.
+- You can talk to Jake: ask him things, have him keep lists, set reminders and timers, do something later or every week, and start or change work on a ticket. He uses one of your agents with Noyce's tools only, so nothing goes through apps your agent account is connected to.
+- Agents remember projects. What they learn about conventions, decisions and pitfalls is kept in a Markdown file per project that you can read and edit (`noyce_memory`).
+- In a project you trust, Codex uses Noyce's own tools without asking first, as Claude Code does. Writes to connected services still ask.
 
 ## 2.4.3 - 2026-12-22
 

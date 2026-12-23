@@ -48,6 +48,17 @@ async fn answer(
     }
     match op.as_str() {
         "state" => {}
+        "thread" => return super::chat::show(db).await,
+        "wake" => {
+            super::chat::wake(db);
+            return Ok(json!({"type": "jake"}));
+        }
+        "say" => {
+            let (id, text) = (word("id"), word("text"));
+            let (id, text) = id.zip(text).ok_or("Say something.")?;
+            super::chat::say(db, id, text).await?;
+            return super::chat::show(db).await;
+        }
         "start" | "cancel" | "approve" | "discard" => {
             let name = word("task").ok_or("Say which task.")?.to_owned();
             let id = find(&*db.lock().await, &name)?.id;
@@ -60,7 +71,7 @@ async fn answer(
                     // Goes on when the person closes the app halfway.
                     tokio::spawn(async move {
                         if send {
-                            outbox.publish(&id, None).await
+                            outbox.publish(&id, None, None).await
                         } else {
                             outbox.discard(&id).await
                         }
@@ -138,22 +149,30 @@ fn update(
 }
 
 /// A task by its id or, as a person says it, by its ticket ("NOY-42"): the newest one.
-fn find(db: &Database, name: &str) -> Result<JakeTask, String> {
+pub(super) fn find(db: &Database, name: &str) -> Result<JakeTask, String> {
+    find_named(db, name)?.ok_or_else(|| format!("Jake has no task called {name}."))
+}
+
+pub(super) fn find_named(db: &Database, name: &str) -> Result<Option<JakeTask>, String> {
     let tasks = db.jake_tasks(false).map_err(|error| error.to_string())?;
     let named = |it: &&JakeTask| it.id == name || it.ticket_key.eq_ignore_ascii_case(name);
     let found = tasks.iter().filter(named);
-    found
+    Ok(found
         .max_by_key(|it| (it.status.is_active(), it.updated_at))
-        .cloned()
-        .ok_or_else(|| format!("Jake has no task called {name}."))
+        .cloned())
+}
+
+/// Whether a task is still shown.
+pub(super) fn listed(task: &JakeTask, now: chrono::DateTime<Utc>) -> bool {
+    task.status.is_active() || now - task.updated_at <= LISTED
 }
 
 /// Everything Jake's screen shows.
-fn state(db: &Database) -> Result<Value, noyce_store::Error> {
+pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
     let now = Utc::now();
     let mut tasks = Vec::new();
     for task in db.jake_tasks(false)? {
-        if !task.status.is_active() && now - task.updated_at > LISTED {
+        if !listed(&task, now) {
             continue;
         }
         let from = task.started_at.unwrap_or(task.created_at);

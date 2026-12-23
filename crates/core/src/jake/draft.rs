@@ -27,7 +27,7 @@ pub struct DraftFacts {
 #[must_use]
 pub fn pr_title(source: EventSource, ticket: &Ticket) -> String {
     let title = line(&ticket.title);
-    let mut title = if source == EventSource::Ci {
+    let mut title = if matches!(source, EventSource::Ci | EventSource::Local) {
         title
     } else {
         format!("{}: {title}", line(&ticket.key))

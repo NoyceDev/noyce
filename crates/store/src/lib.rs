@@ -32,6 +32,7 @@ pub use graph::{ConversationMemberRow, GraphMark};
 mod idle_cost_tests;
 mod ingest;
 mod jake;
+mod jake_chat;
 mod ledger;
 mod pricing;
 mod profiles;
@@ -55,6 +56,7 @@ pub use conversation::ConversationLaunch;
 
 pub use ingest::*;
 pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow};
+pub use jake_chat::{JakeChat, ListItem, Reminder};
 pub use pricing::*;
 pub use projects::*;
 pub use proof::*;
@@ -136,15 +138,24 @@ impl Database {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::Migration(e.to_string()))?;
         }
-        let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-
-        let mut db = Self { conn };
+        let mut db = Self::open_migrated(path)?;
         db.migrate()?;
         Ok(db)
+    }
+
+    /// Opens one more connection to a database this process has already opened with
+    /// [`Self::open`]. It runs no migrations, which write: a second connection that wrote while
+    /// it opened could find the database busy, fail, and leave its owner without one.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the file cannot be opened.
+    pub fn open_migrated(path: &Path) -> Result<Self, Error> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        Ok(Self { conn })
     }
 
     /// Opens an existing database read-only, for reads that must not queue behind the shared

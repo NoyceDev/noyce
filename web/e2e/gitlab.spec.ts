@@ -159,7 +159,11 @@ test('GitLab settings form fits a 390px phone viewport without horizontal overfl
   await openApp('#/');
   await page.getByRole('button', { name: /Settings/i }).first().click();
   await page.getByRole('button', { name: 'GitLab', exact: true }).click();
-  await expect(page.getByLabel('GitLab host')).toBeVisible();
+  // It closes when the answer that sign-in is offered comes in, which can be after the first look.
+  await expect(async () => {
+    await openTokenForm(page);
+    await expect(page.getByLabel('GitLab host')).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 10_000 });
   await page.getByLabel('GitLab host').fill('git.example.com');
   // A saved token never moves to a new host: the token is needed again before saving.
   await expect(page.getByRole('button', { name: 'Save token' })).toBeDisabled();

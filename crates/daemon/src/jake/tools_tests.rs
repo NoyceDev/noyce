@@ -1,0 +1,272 @@
+use super::engine_tests::log;
+use super::outbox::Outbox;
+use super::tests::serve;
+use super::tools::{definitions, work};
+use super::{call, memory};
+use crate::connections::{Endpoints, Provider, connect_for_test};
+use crate::integration_tools::Apis;
+use chrono::Utc;
+use noyce_core::jake::{OutboxState, TaskStatus, TrustedAction};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
+use noyce_store::{Database, OutboxRow};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+type Db = Arc<Mutex<Database>>;
+
+/// Two projects, a chat of Jake's (`his`) and one of an agent (`other`) in the first.
+fn home(dir: &tempfile::TempDir) -> Db {
+    let mut db = Database::open_in_memory().unwrap();
+    for name in ["shop", "shop-docs"] {
+        let folder = dir.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.to_string_lossy();
+        let project = noyce_core::Project {
+            // What a chat in the folder is counted to.
+            id: if name == "shop" {
+                memory::project_of(&folder)
+            } else {
+                name.into()
+            },
+            canonical_key: format!("github.com/acme/{name}"),
+            repo_root: folder.to_string(),
+            name: name.into(),
+            git_branch: None,
+        };
+        db.commit_batch(&[project], &[], &[], &[], &[], &log(name))
+            .unwrap();
+        if name == "shop" {
+            db.save_conversation_launch("other", "codex", &folder, None)
+                .unwrap();
+        }
+    }
+    db.jake_add_session("his", None, "chat", "codex").unwrap();
+    Arc::new(Mutex::new(db))
+}
+
+async fn ask(db: &Db, chat: &str, tool: &str, args: Value) -> Result<String, String> {
+    let request = json!({"type":"jake_agent","session_id":chat,"tool":tool,"args":args});
+    let reply = call(db, &request).await;
+    match reply["text"].as_str() {
+        Some(text) => Ok(text.to_owned()),
+        None => Err(reply["message"].as_str().unwrap().to_owned()),
+    }
+}
+
+#[test]
+fn the_tools_are_short_to_read() {
+    for tool in definitions() {
+        let size = tool.to_string().len();
+        assert!(size < 1_800, "{}: {size}", tool["name"]);
+    }
+}
+
+#[tokio::test]
+async fn only_jake_works_for_the_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let status = json!({"op":"status"});
+    let seen = ask(&db, "his", "noyce_jake", status.clone()).await.unwrap();
+    assert!(
+        seen.contains("off; the person turns it on") && seen.contains("- shop-docs: "),
+        "{seen}"
+    );
+    for chat in ["other", "", "nobody"] {
+        ask(&db, chat, "noyce_jake", status.clone())
+            .await
+            .unwrap_err();
+    }
+    let me = json!({"op":"search","about":"person"});
+    ask(&db, "other", "noyce_memory", me).await.unwrap_err();
+    // A chat he spoke in before is an ordinary one.
+    db.lock()
+        .await
+        .jake_add_session("his-next", None, "chat", "codex")
+        .unwrap();
+    assert!(
+        ask(&db, "his-next", "noyce_jake", status.clone())
+            .await
+            .is_ok()
+    );
+    assert!(ask(&db, "his", "noyce_jake", status).await.is_err());
+}
+
+#[tokio::test]
+async fn what_an_agent_learns_is_there_for_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let add = json!({"op":"add","section":"gotchas","text":"Prices are in cents."});
+    let said = ask(&db, "other", "noyce_memory", add.clone())
+        .await
+        .unwrap();
+    assert_eq!(said, "Noted: Prices are in cents.");
+    let said = ask(&db, "other", "noyce_memory", add).await.unwrap();
+    assert_eq!(said, "That is remembered already.");
+    let look = |project: &str| json!({"op":"search","project":project,"query":"prices"});
+    let found = ask(&db, "his", "noyce_memory", look("shop")).await.unwrap();
+    assert_eq!(found, "- Codex noted: \u{201c}Prices are in cents.\u{201d}");
+    let none = ask(&db, "his", "noyce_memory", look("shop-docs"))
+        .await
+        .unwrap();
+    assert_eq!(none, "Nothing is remembered about that.");
+    let id = memory::project_of(&dir.path().join("shop").to_string_lossy());
+    assert!(memory::digest(&id).contains("Prices are in cents."));
+    let forget = json!({"op":"forget","project":"shop","text":"cents"});
+    ask(&db, "other", "noyce_memory", forget.clone())
+        .await
+        .unwrap_err();
+    ask(&db, "his", "noyce_memory", forget).await.unwrap();
+    assert!(!memory::digest(&id).contains("cents"));
+}
+
+#[tokio::test]
+async fn a_list_is_kept_and_ticked_off_by_what_is_on_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let jake = async |args: Value| ask(&db, "his", "noyce_jake", args).await;
+    jake(json!({"op":"add","text":"Renew the certificate"}))
+        .await
+        .unwrap();
+    jake(json!({"op":"add","text":"Write the notes","list":"Release"}))
+        .await
+        .unwrap();
+    jake(json!({"op":"done","text":"certificate"}))
+        .await
+        .unwrap();
+    let all = jake(json!({"op":"list"})).await.unwrap();
+    assert_eq!(
+        all,
+        "release:\n- [ ] Write the notes\nto-do:\n- [x] Renew the certificate\n"
+    );
+    let wrong = jake(json!({"op":"done","text":"milk"})).await.unwrap_err();
+    assert!(wrong.contains("Write the notes"), "{wrong}");
+}
+
+#[tokio::test]
+async fn work_starts_from_a_ticket_or_from_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let (linear, url) = serve().await;
+    linear.answers(json!({"data":{"issue":{
+        "identifier":"NOY-51","title":"Dates are a day off","description":"In exports.",
+        "url":"https://linear.app/acme/issue/NOY-51","updatedAt":"2026-12-23T08:00:00Z",
+        "state":{"name":"Todo"},"team":{"key":"NOY"},"assignee":null,"comments":{"nodes":[]}
+    }}}));
+    connect_for_test(
+        &*db.lock().await,
+        DEFAULT_PROFILE_ID,
+        Provider::Linear,
+        "key",
+        "me",
+        None,
+    );
+    let conn = Endpoints {
+        linear_api: url,
+        ..Endpoints::live()
+    };
+    let apis = Apis {
+        conn,
+        ..Apis::live()
+    };
+    let start = async |args: Value| work(&db, &args, &apis).await;
+
+    // The ticket does not say which project it is of.
+    let ticket = json!({"op":"start","ticket":"https://linear.app/acme/issue/NOY-51/dates"});
+    let which = start(ticket.clone()).await.unwrap_err();
+    assert!(which.contains("shop-docs"), "{which}");
+    let mut there = ticket;
+    there["project"] = json!("shop");
+    let said = start(there.clone()).await.unwrap();
+    assert!(
+        said.contains("NOY-51: Dates are a day off (queued)"),
+        "{said}"
+    );
+    assert!(said.contains("off or paused"));
+    let again = start(there).await.unwrap();
+    assert!(again.starts_with("It is on already."), "{again}");
+
+    let words =
+        json!({"op":"start","project":"shop","what":"Add a dark mode","how":"implement_only"});
+    start(words.clone()).await.unwrap();
+    start(words).await.unwrap_err();
+    start(json!({"op":"start","what":"Add a dark mode"}))
+        .await
+        .unwrap_err();
+    let tasks = db.lock().await.jake_tasks(true).unwrap();
+    let mut keys: Vec<_> = tasks.iter().map(|it| it.ticket_key.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["NOY-51", "add-a-dark-mode"]);
+    start(json!({"op":"cancel","task":"noy-51"})).await.unwrap();
+    assert_eq!(db.lock().await.jake_tasks(true).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_draft_gets_other_words_but_an_old_yes_does_not_send_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let words = json!({"op":"start","project":"shop","what":"Fix the login"});
+    work(&db, &words, &Apis::live()).await.unwrap();
+    let mut task = db.lock().await.jake_tasks(true).unwrap().remove(0);
+    task.status = TaskStatus::Drafted;
+    let draft = OutboxRow {
+        id: "o1".into(),
+        task_id: task.id.clone(),
+        seq: 1,
+        kind: TrustedAction::PrReady,
+        target: "jake/fix-the-login".into(),
+        body: "Old words".into(),
+        state: OutboxState::Draft,
+        commit: None,
+        external_ref: None,
+        error: None,
+        created_at: Utc::now(),
+        approved_at: None,
+        published_at: None,
+    };
+    {
+        let db = db.lock().await;
+        db.jake_save_task(&task).unwrap();
+        db.jake_add_outbox(&draft).unwrap();
+    }
+    let edit = json!({"op":"edit","task":"fix-the-login","text":"New words"});
+    ask(&db, "his", "noyce_jake", edit).await.unwrap();
+    let seen = ask(
+        &db,
+        "his",
+        "noyce_jake",
+        json!({"op":"task","task":"fix-the-login"}),
+    )
+    .await;
+    assert!(seen.unwrap().contains("[pr_ready, draft]\nNew words"));
+    let outbox = Outbox::new(Arc::clone(&db), "no-gh", Apis::live());
+    let old = outbox.publish(&task.id, None, Some(&[draft])).await;
+    assert!(old.unwrap_err().contains("Read the new version"));
+    let state = db.lock().await.jake_outbox(&task.id).unwrap()[0].state;
+    assert_eq!(state, OutboxState::Draft);
+}
+
+/// A finished task that waits for the person.
+pub(super) fn drafted(db: &Database, key: &str) {
+    let now = Utc::now();
+    db.jake_save_task(&noyce_store::JakeTask {
+        id: key.into(),
+        source: noyce_core::jake::EventSource::Linear,
+        external_id: key.into(),
+        project_id: "p".into(),
+        repo: None,
+        ticket_key: key.into(),
+        title: "Fix it".into(),
+        body: String::new(),
+        url: None,
+        template: noyce_core::jake::Template::Fix,
+        status: TaskStatus::Drafted,
+        wait: None,
+        branch: None,
+        auto_started_at: None,
+        started_at: None,
+        created_at: now,
+        updated_at: now,
+    })
+    .unwrap();
+}

@@ -80,6 +80,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_propose_handoff",
     "noyce_context",
     "noyce_record_decision",
+    "noyce_memory",
+    "noyce_jake",
     "noyce_proof_add",
     "noyce_proof_list",
     "noyce_browser",
@@ -225,9 +227,12 @@ impl ToolServer {
 /// Adds OpenCode's inline config with Noyce's server to `env` for a launch in `repo`, unless the
 /// person already sets that variable. A WSL agent also gets it in `WSLENV`.
 pub(crate) fn extend_opencode_env(env: &mut Vec<(String, String)>, session_id: &str, repo: &Path) {
-    if env.iter().any(|(key, _)| key == OPENCODE_CONFIG_ENV)
-        || std::env::var_os(OPENCODE_CONFIG_ENV).is_some()
-    {
+    let only = only_noyce(env);
+    let given = env.iter().find(|(key, _)| key == OPENCODE_CONFIG_ENV);
+    let given = given
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var(OPENCODE_CONFIG_ENV).ok());
+    if given.is_some() && !only {
         tracing::warn!(
             "Noyce tools not attached to OpenCode: OPENCODE_CONFIG_CONTENT is already set"
         );
@@ -236,18 +241,35 @@ pub(crate) fn extend_opencode_env(env: &mut Vec<(String, String)>, session_id: &
     let Some(server) = current_server(session_id, repo) else {
         return;
     };
-    add_opencode_env(env, &server);
+    let mut config = server.opencode_config();
+    if only {
+        let given = given.and_then(|it| serde_json::from_str::<Value>(&it).ok());
+        config = only_noyce_opencode(given, config, own_names("opencode", repo));
+        env.retain(|(key, _)| key != OPENCODE_CONFIG_ENV);
+    }
+    add_opencode_env(env, &server, &config);
     crate::mcp_servers::write_record(
         session_id,
         &crate::mcp_servers::record_for("opencode", &Default::default(), true),
     );
 }
 
-fn add_opencode_env(env: &mut Vec<(String, String)>, server: &ToolServer) {
-    env.push((
-        OPENCODE_CONFIG_ENV.to_owned(),
-        server.opencode_config().to_string(),
-    ));
+/// The person's inline config (`given`) with Noyce's tools (`ours`) and every other server off.
+fn only_noyce_opencode(given: Option<Value>, ours: Value, own: Vec<String>) -> Value {
+    let mut config = given.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let inline = config["mcp"]
+        .as_object()
+        .map(|it| it.keys().cloned().collect());
+    let inline: Vec<String> = inline.unwrap_or_default();
+    config["mcp"] = ours["mcp"].clone();
+    for name in own.into_iter().chain(inline).filter(|it| it != MCP_KEY) {
+        config["mcp"][name] = json!({"enabled": false});
+    }
+    config
+}
+
+fn add_opencode_env(env: &mut Vec<(String, String)>, server: &ToolServer, config: &Value) {
+    env.push((OPENCODE_CONFIG_ENV.to_owned(), config.to_string()));
     if server.wsl {
         match env.iter_mut().rev().find(|(key, _)| key == "WSLENV") {
             Some((_, list)) => {
@@ -746,6 +768,70 @@ pub fn remove_antigravity_entry(home: &Path) {
     );
 }
 
+/// Set for an agent that works for Jake: it gets Noyce's tools and no others. The person's own MCP
+/// servers and the apps their agent account is connected to act without Noyce's yes.
+pub const ONLY_NOYCE_TOOLS_ENV: &str = "NOYCE_ONLY_NOYCE_TOOLS";
+
+/// Whether a launch with these variables gets Noyce's tools only.
+pub(crate) fn only_noyce(env: &[(String, String)]) -> bool {
+    env.iter().any(|(key, _)| key == ONLY_NOYCE_TOOLS_ENV)
+        || std::env::var_os(ONLY_NOYCE_TOOLS_ENV).is_some()
+}
+
+/// Arguments that leave out every tool that is not Noyce's; `own` are the person's MCP servers.
+/// Antigravity has no such option; it asks before each of them.
+pub(crate) fn only_noyce_args(agent: &str, own: &[String]) -> Vec<String> {
+    match agent {
+        "claude" | "claude-code" => vec!["--strict-mcp-config".into()],
+        "codex" => {
+            let mut args = Vec::new();
+            for feature in ["apps", "plugins"] {
+                args.extend(["-c".into(), format!("features.{feature}=false")]);
+            }
+            // One table: a name in the path of an override may not have quotes or dots.
+            let off: Vec<String> = own
+                .iter()
+                .filter_map(|name| serde_json::to_string(name).ok())
+                .map(|name| format!("{name}={{enabled=false}}"))
+                .collect();
+            if !off.is_empty() {
+                args.extend(["-c".into(), format!("mcp_servers={{{}}}", off.join(","))]);
+            }
+            args
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Names of the MCP servers the person set up in the agent itself, without Noyce's.
+pub(crate) fn own_names(agent: &str, repo: &Path) -> Vec<String> {
+    // An agent in WSL reads the distro's settings. Codex does not start when told to leave out
+    // a server it does not have.
+    if crate::wsl::target(repo).is_some() {
+        return Vec::new();
+    }
+    let own =
+        crate::mcp_servers::import::own_servers(agent, repo, &noyce_platform::user_home_dir())
+            .into_iter();
+    own.map(|(name, _)| name)
+        .filter(|it| it != MCP_KEY)
+        .collect()
+}
+
+/// In a project the person trusts, Codex calls Noyce's own tools without asking, as Claude Code
+/// does there (`mcp__noyce__*`). What others would see still waits for the person in Noyce.
+fn codex_tool_trust(arguments: &[String]) -> Vec<String> {
+    let trusted = ["workspace-write", "on-request"];
+    if !trusted
+        .iter()
+        .all(|it| arguments.iter().any(|arg| arg == it))
+    {
+        return Vec::new();
+    }
+    let mode = format!("mcp_servers.{MCP_KEY}.default_tools_approval_mode=\"approve\"");
+    vec!["-c".into(), mode]
+}
+
 /// Appends [`launch_args_with`] for a terminal launch of `agent` in `repo` (Noyce's tools and
 /// the managed MCP servers in scope); for Antigravity, brings its MCP config in step with the
 /// setting instead. The chat's record of what it got is written when the server list is known.
@@ -754,12 +840,23 @@ pub(crate) fn attach(
     session_id: &str,
     agent: &str,
     repo: &Path,
+    only: bool,
 ) -> crate::LaunchCommand {
-    let managed = crate::mcp_servers::current_plan(agent, repo, false);
+    let managed = if only {
+        launch
+            .arguments
+            .extend(only_noyce_args(agent, &own_names(agent, repo)));
+        Some(crate::mcp_servers::Plan::default())
+    } else {
+        crate::mcp_servers::current_plan(agent, repo, false)
+    };
     if matches!(agent, "agy" | "antigravity") {
         sync_antigravity(session_id, repo);
         if let Some(plan) = &managed {
-            sync_antigravity_managed(repo, &plan.agy_file);
+            // It cannot leave servers out, so for Jake its list stays as it is.
+            if !only {
+                sync_antigravity_managed(repo, &plan.agy_file);
+            }
             crate::mcp_servers::write_record(
                 session_id,
                 &crate::mcp_servers::record_for(agent, plan, enabled()),
@@ -776,7 +873,8 @@ pub(crate) fn attach(
     };
     if tools_agent {
         // A WSL agent reads the distro's settings, which `integrate --mcp` from Windows never writes.
-        let claude_has_it = enabled()
+        let claude_has_it = !only
+            && enabled()
             && agent != "codex"
             && crate::wsl::target(repo).is_none()
             && claude_registered();
@@ -796,6 +894,10 @@ pub(crate) fn attach(
                     reason: "Noyce could not write the agent's MCP config file in its data folder. Check that the folder is writable and there is free disk space, then start the chat again.".to_owned(),
                 });
             }
+        }
+        if agent == "codex" && server.is_some() {
+            let trusted = codex_tool_trust(&launch.arguments);
+            launch.arguments.extend(trusted);
         }
         launch.arguments.extend(args);
     }
@@ -985,7 +1087,7 @@ mod tests {
     #[test]
     fn opencode_gets_its_own_inline_config_with_the_session_env() {
         let mut env = vec![("WSLENV".to_owned(), "NOYCE_HOST_SESSION_ID".to_owned())];
-        add_opencode_env(&mut env, &server(true));
+        add_opencode_env(&mut env, &server(true), &server(true).opencode_config());
         let config: Value = serde_json::from_str(&env[1].1).expect("json");
         assert_eq!(env[1].0, OPENCODE_CONFIG_ENV);
         let entry = &config["mcp"][MCP_KEY];
@@ -994,7 +1096,7 @@ mod tests {
         assert_eq!(entry["environment"][SESSION_ENV], "host-1");
         assert_eq!(env[0].1, "NOYCE_HOST_SESSION_ID:OPENCODE_CONFIG_CONTENT");
         let mut plain = Vec::new();
-        add_opencode_env(&mut plain, &server(false));
+        add_opencode_env(&mut plain, &server(false), &server(false).opencode_config());
         assert_eq!(plain.len(), 1);
     }
 
@@ -1067,6 +1169,41 @@ mod tests {
             0,
             "no config file when off or already registered"
         );
+    }
+
+    #[test]
+    fn an_agent_of_jakes_gets_no_tools_but_noyces() {
+        assert_eq!(only_noyce_args("claude-code", &[]), ["--strict-mcp-config"]);
+        let codex = only_noyce_args("codex", &["my mail".into(), "a.b".into()]);
+        for off in [
+            "features.apps=false",
+            "features.plugins=false",
+            r#"mcp_servers={"my mail"={enabled=false},"a.b"={enabled=false}}"#,
+        ] {
+            assert!(codex.iter().any(|arg| arg == off), "{off}: {codex:?}");
+        }
+        let given = json!({"provider": {"x": {}}, "mcp": {"mail": {"type": "local"}}});
+        let ours = json!({"mcp": {"noyce": {"type": "local"}}});
+        let opencode = only_noyce_opencode(Some(given), ours, vec!["files".into()]);
+        assert_eq!(
+            opencode,
+            json!({"provider": {"x": {}}, "mcp": {
+                "noyce": {"type": "local"}, "mail": {"enabled": false}, "files": {"enabled": false}
+            }})
+        );
+        assert!(!only_noyce(&[]));
+        assert!(only_noyce(&[(ONLY_NOYCE_TOOLS_ENV.into(), "1".into())]));
+    }
+
+    #[test]
+    fn codex_asks_before_noyce_tools_unless_the_project_is_trusted() {
+        for level in ["edits", "full"] {
+            let args = codex_tool_trust(&crate::project_trust_args("codex", level));
+            assert_eq!(args.len(), 2, "{level}");
+        }
+        assert!(codex_tool_trust(&crate::project_trust_args("codex", "ask")).is_empty());
+        let unattended = crate::unattended_args("codex", "commands");
+        assert!(codex_tool_trust(&unattended).is_empty());
     }
 
     #[test]
