@@ -64,6 +64,7 @@
 
 ### Fixes
 
+- When an agent makes its own Git worktree and works there, the chat shows that worktree's branch, changes, files and pull request. It kept showing the ones of the folder the chat was opened in.
 - A file keeps its code colors while you edit it. The editor showed everything in one color.
 - On a new computer, a chat you start shows its first answer at once. It waited until Noyce had read all of your old chats.
 - PDFs open in Noyce. They showed as an empty box before.
