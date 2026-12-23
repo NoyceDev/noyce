@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { AccountSource } from "../app-ui/data/account";
 import { App } from "../app-ui/shell/App";
 import AppLockGate from "./AppLockGate";
-import { syncNativeBars } from "../lib/theme";
+import { applyTextSize, readTextSize, showThemeMode } from "../lib/theme";
 
 const MOVED_DISMISSED = "noyce-moved-notice-dismissed";
 
@@ -46,8 +46,9 @@ export default function AppUi() {
   const [source, setSource] = useState<AccountSource | null>(null);
   useEffect(() => {
     setSource(new AccountSource());
-    // Paint the Android status and navigation bars with the app background.
-    syncNativeBars();
+    // Dark unless the person chose otherwise; this also paints the Android status and navigation bars.
+    showThemeMode();
+    applyTextSize(readTextSize());
   }, []);
   return (
     <AppLockGate>

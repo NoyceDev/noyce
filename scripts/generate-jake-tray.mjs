@@ -39,7 +39,7 @@ for (const [mood, poses] of Object.entries(FRAMES)) for (const [i, pose] of pose
 
 // His head on a dark tile: who a notification is from.
 const head = await sharp(draw({}, false), { density: 300 }).resize(136, 136).png().toBuffer();
-const tile = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192"><rect width="192" height="192" rx="44" fill="#07171D"/></svg>');
+const tile = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192"><rect width="192" height="192" rx="44" fill="#000000"/></svg>');
 const picture = await sharp(tile).composite([{ input: head, top: 26, left: 28 }]).png({ palette: true }).toBuffer();
 for (const to of ['../web/public/icons/jake-192.png', '../mobile/android/app/src/main/res/drawable-nodpi/jake.png'])
   await sharp(picture).toFile(fileURLToPath(new URL(to, import.meta.url)));

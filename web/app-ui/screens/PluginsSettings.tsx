@@ -1,12 +1,11 @@
 // Settings > Plugins: the installed plugins with an on switch, Update and Remove, and "Add a
 // plugin" (folder, zip file or git address) with a review of what it adds and may access before
-// anything is turned on. Appearance lists plugin themes through PluginThemes.
+// anything is turned on. Appearance offers plugin themes as presets.
 import { EmptyState } from '../ui/Primitives';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { commandReply, type Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
-import { pluginsChanged, readZip, toBase64, usePluginContributions, type InstalledPlugin, type ManifestProblem, type PluginReview } from '../data/plugins';
-import { applyPluginTheme, readPluginTheme } from '../../lib/theme';
+import { pluginsChanged, readZip, toBase64, type InstalledPlugin, type ManifestProblem, type PluginReview } from '../data/plugins';
 import { Confirm } from '../ui/Confirm';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { Group, Row, Segmented, Switch } from './Settings';
@@ -220,7 +219,6 @@ export function PluginsPanel({ source }: { source: Source }) {
   const remove = (p: InstalledPlugin) => run(async () => {
     setRemoving(null);
     const r = await source.command({ type: 'plugin_remove', id: p.id }, 'plugin_removed', 15000);
-    if (readPluginTheme()?.key.startsWith(`${p.id}/`)) applyPluginTheme(null);
     changed(r.plugins);
     setNotice(`${p.name} was removed.`);
   }, 'Noyce could not remove the plugin. Try again.');
@@ -272,25 +270,5 @@ export function PluginsPanel({ source }: { source: Source }) {
       </Group>
       {removing && <Confirm title={`Remove ${removing.name}?`} body="Its files are deleted from this computer. Chats it started keep running." action="Remove" onConfirm={() => void remove(removing)} onCancel={() => setRemoving(null)} />}
     </>
-  );
-}
-
-/** Appearance: plugin themes, shown only when a plugin that is on adds one. */
-export function PluginThemes({ source, onPicked }: { source: Source; onPicked?: () => void }) {
-  const { themes } = usePluginContributions(source);
-  const [current, setCurrent] = useState(() => readPluginTheme()?.key ?? '');
-  if (themes.length === 0) return null;
-  const pick = (key: string) => {
-    const theme = themes.find((t) => t.key === key) ?? null;
-    applyPluginTheme(theme);
-    setCurrent(theme?.key ?? '');
-    onPicked?.();
-  };
-  return (
-    <Group title="Plugin themes">
-      <Row title="Colour theme" desc="Themes from your plugins. Picking one replaces a custom accent. High contrast keeps Noyce's own colours.">
-        <Segmented label="Colour theme" value={current} options={[['', 'Petrol & Copper (default)'], ...themes.map((t): [string, string] => [t.key, t.label])]} onChange={pick} />
-      </Row>
-    </Group>
   );
 }

@@ -21,7 +21,7 @@ import { drafts } from '../ui/drafts';
 import { BrowserPane, desktopBrowser } from '../ui/BrowserPane';
 import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
 import { playOnThisComputer } from '../ui/spotify';
-import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
+import { syncNativeBars } from '../../lib/theme';
 import { usePluginThemeSync } from '../data/plugins';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { shouldCollapseSidebar, sidebarOpenFor } from '../ui/sidebar-resize';
@@ -563,8 +563,6 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   // Activity's Open diff: which chat should open its diff, and a number that changes per request.
   const [diffRequest, setDiffRequest] = useState<{ chatId: string; seq: number } | null>(null);
   const workspaceBridgeRef = useRef<WorkspaceBridge | null>(null);
-  // A chosen accent is derived for the current light, dark or high-contrast theme.
-  useEffect(() => { applyAccent(readAccent()); }, []);
   usePluginThemeSync(source);
   // The phone's status and navigation bars take the colors at the top and bottom of what is on screen.
   useEffect(() => { syncNativeBars(); }, [route.view, route.chatId, settingsOpen, sidebarOpen, link]);

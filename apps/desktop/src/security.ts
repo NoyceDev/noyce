@@ -89,8 +89,8 @@ export function isAllowedSpotifyUri(input: unknown): input is string {
   return input === 'spotify:' || /^spotify:(track|album|playlist|artist|episode|show):[A-Za-z0-9]{1,64}$/.test(input);
 }
 
-export function windowChrome(platform: string, dark: boolean): Pick<Electron.BrowserWindowConstructorOptions, 'titleBarStyle' | 'titleBarOverlay' | 'autoHideMenuBar'> {
-  return {autoHideMenuBar:true,titleBarStyle:platform === 'darwin' ? 'hiddenInset' : 'hidden',
+export function windowChrome(platform: string, dark: boolean): Pick<Electron.BrowserWindowConstructorOptions, 'titleBarStyle' | 'titleBarOverlay' | 'autoHideMenuBar' | 'backgroundColor'> {
+  return {autoHideMenuBar:true,backgroundColor:dark ? '#000000' : '#f5eee5',titleBarStyle:platform === 'darwin' ? 'hiddenInset' : 'hidden',
     ...(platform === 'darwin' ? {} : {titleBarOverlay:{color:'#00000000',symbolColor:dark ? '#f5eee5' : '#07171d',height:52}})};
 }
 

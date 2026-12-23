@@ -412,7 +412,7 @@ En el primer uso, Noyce comprueba cada CLI de agente y muestra el comando que ar
 - **Los agentes ordenan paneles.** Los agentes pueden ver, abrir, dividir y cambiar de tamaño los paneles del espacio de trabajo de su propio chat.
 - **Copiar y pegar en la terminal.** Ctrl+C copia la selección y, si no hay, interrumpe; Ctrl+V o Shift+Insert pegan, y el clic derecho copia o pega.
 - **Versiones de los modelos de Claude.** El menú de modelos nombra los modelos de Claude por la versión con la que se ejecutaron tus chats, como Opus 5.5.
-- **Petrol & Copper.** Un tema oscuro verde casi negro y un tema claro cálido con acentos cobre. Las insignias muestran un icono, con las palabras en un tooltip.
+- **Petrol & Copper.** Un tema oscuro negro puro y un tema claro cálido con acentos cobre. Las insignias muestran un icono, con las palabras en un tooltip.
 - **Hábitos de los agentes.** Pide a todos los agentes que revisen sus límites antes de un trabajo largo y que adjunten pruebas antes de una pull request, en general o por proyecto.
 - **Límites exactos para cada proveedor.** Un interruptor para cada uno, Claude, Codex y Antigravity, en la tarjeta de cada agente en Settings > Agents.
 - **Selector de shell.** Abre una terminal del espacio de trabajo en PowerShell, Símbolo del sistema, Git Bash, una distro de WSL o cualquier shell de `/etc/shells`.

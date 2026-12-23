@@ -2,7 +2,7 @@
 // that answers a sandboxed plugin panel's postMessage calls, and reading a plugin zip file.
 import { useEffect, useState } from 'react';
 import type { Change, Source } from './source';
-import { applyPluginTheme, readPluginTheme } from '../../lib/theme';
+import { readLook, syncPresets } from '../../lib/theme';
 
 export interface PluginThemeEntry { key: string; plugin: string; plugin_name: string; label: string; dark?: Record<string, string>; light?: Record<string, string> }
 export interface PluginCommandEntry { plugin: string; name: string; description: string; prompt: string }
@@ -58,20 +58,16 @@ export function usePluginContributions(source: Source): PluginContributions {
 }
 
 /**
- * Keeps the chosen plugin theme in step with the desktop: a theme whose plugin was turned off or
+ * Keeps chosen presets in step with the desktop: a theme whose plugin was turned off or
  * removed goes back to Noyce's own colours, and an updated plugin's new colours apply.
  */
 export function usePluginThemeSync(source: Source): void {
   useEffect(() => {
     let live = true;
     const sync = () => {
-      const chosen = readPluginTheme();
-      if (!chosen) return;
+      if (!readLook('light').preset && !readLook('dark').preset) return;
       loadContributions(source).then(({ themes }) => {
-        if (!live) return;
-        const now = themes.find((t) => t.key === chosen.key);
-        if (!now) applyPluginTheme(null);
-        else if (JSON.stringify([now.dark, now.light]) !== JSON.stringify([chosen.dark, chosen.light])) applyPluginTheme(now);
+        if (live) syncPresets(themes);
       }).catch(() => undefined);
     };
     sync();

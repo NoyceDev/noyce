@@ -1136,7 +1136,7 @@ fn page(title: &str, body: &str) -> String {
             .replace('"', "&quot;")
     };
     format!(
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{t} - Noyce</title><style>body{{font-family:system-ui,sans-serif;background:#07171D;color:#F5EEE5;display:grid;place-items:center;min-height:100vh;margin:0}}main{{max-width:28rem;padding:2rem}}h1{{font-size:1.4rem}}p{{color:#ABA49B;line-height:1.5}}</style></head><body><main><h1>{t}</h1><p>{b}</p></main></body></html>",
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{t} - Noyce</title><style>body{{font-family:system-ui,sans-serif;background:#000000;color:#F5EEE5;display:grid;place-items:center;min-height:100vh;margin:0}}main{{max-width:28rem;padding:2rem}}h1{{font-size:1.4rem}}p{{color:#ABA49B;line-height:1.5}}</style></head><body><main><h1>{t}</h1><p>{b}</p></main></body></html>",
         t = escape(title),
         b = escape(body)
     )

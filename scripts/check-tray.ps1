@@ -16,8 +16,8 @@ $notifyIcon=New-Object System.Windows.Forms.NotifyIcon
 $baseIcon=New-Object System.Drawing.Icon((Join-Path $PSScriptRoot '../scripts/noyce.ico'),32,32)
 $baseBitmap=$baseIcon.ToBitmap()
 $corner=$baseBitmap.GetPixel(0,0)
-# Petrol & Copper: an opaque #07171d canvas with the copper (#dd9064) mark.
-if ($corner.R -ne 7 -or $corner.G -ne 23 -or $corner.B -ne 29 -or $corner.A -ne 255) { throw 'Windows icon must have an opaque petrol (#07171d) canvas' }
+# Petrol & Copper: an opaque black canvas with the copper (#dd9064) mark.
+if ($corner.R -ne 0 -or $corner.G -ne 0 -or $corner.B -ne 0 -or $corner.A -ne 255) { throw 'Windows icon must have an opaque black canvas' }
 $markPixels=@(for ($y=0;$y -lt 32;$y++) { for ($x=0;$x -lt 32;$x++) { $pixel=$baseBitmap.GetPixel($x,$y); if ($pixel.R -gt 200 -and $pixel.G -lt 170 -and $pixel.B -lt 125) { [pscustomobject]@{X=$x;Y=$y} } } })
 $boundsX=$markPixels | Measure-Object X -Minimum -Maximum
 $boundsY=$markPixels | Measure-Object Y -Minimum -Maximum

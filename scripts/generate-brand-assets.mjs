@@ -8,9 +8,9 @@ const require = createRequire(process.env.SHARP_FROM
   ? pathToFileURL(`${process.env.SHARP_FROM}/package.json`)
   : new URL('../web/package.json', import.meta.url));
 const sharp = require('sharp');
-// Petrol & Copper: copper mark on petrol-black tiles; splash screens use the app canvas.
-const TILE = '#07171D';
-const CANVAS = '#040D11';
+// Petrol & Copper: copper mark on black tiles; splash screens use the app canvas.
+const TILE = '#000000';
+const CANVAS = '#000000';
 const root = new URL('../', import.meta.url);
 const lanes = await readFile(new URL('web/public/noyce-mark.svg', root));
 // The lanes blur when the mark is drawn smaller than this; below it every asset uses the solid cut.
@@ -102,7 +102,7 @@ icns.writeUInt32BE(8 + chunks.reduce((sum, chunk) => sum + chunk.length, 0), 4);
 await writeFile(new URL('noyce.icns', directory), Buffer.concat([icns, ...chunks]));
 
 // Android: launcher icons, adaptive-icon foregrounds and splash screens, each at the size the
-// existing file has. Icons sit on the petrol-black tile; splash screens on the app canvas.
+// existing file has. Icons sit on the black tile; splash screens on the app canvas.
 const BLACK = TILE;
 const res = new URL('mobile/android/app/src/main/res/', root);
 const markAt = (size) => sharp(markSource(size)).resize(size, size).png().toBuffer();

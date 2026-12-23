@@ -413,7 +413,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Agents arrange panes.** Agents can see, open, split and resize the workspace panes in their own chat.
 - **Terminal copy and paste.** Ctrl+C copies a selection and otherwise interrupts, Ctrl+V or Shift+Insert pastes, and right-click copies or pastes.
 - **Claude model versions.** The model menu names Claude models by the version your chats ran, such as Opus 5.5.
-- **Petrol & Copper.** A green-black dark theme and a warm light theme with copper accents. Badges show an icon, with the words in a tooltip.
+- **Petrol & Copper.** A true black dark theme and a warm light theme with copper accents. Light and Dark each take their own background, text and accent color. Badges show an icon, with the words in a tooltip.
 - **Agent habits.** Ask every agent to check its limits before long work, globally or per project.
 - **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity, on that agent's card in Settings > Agents.
 - **Shell picker.** Open a workspace terminal in PowerShell, Command Prompt, Git Bash, a WSL distro or any shell in `/etc/shells`.

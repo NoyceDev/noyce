@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures';
+import { expect, setTheme, test } from './fixtures';
 
 test('Settings > Slack connects, searches channels, toggles events, and sends a test message', async ({ page, openApp }) => {
   let state = {
@@ -380,7 +380,7 @@ test('Settings > Slack guided setup creates the app from a manifest and tests ea
 
   // Fits a phone in both themes.
   for (const theme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme: theme });
+    await setTheme(page, theme);
     const overflow = await guide.evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBeLessThanOrEqual(1);
     const shots = process.env.NOYCE_BOTS_QA_DIR;

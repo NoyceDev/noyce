@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures';
+import { expect, setTheme, test } from './fixtures';
 
 // Settings > Discord against a scripted daemon: the token is only ever "Set", which computer runs
 // the bot is shown with a takeover, and notifications save. The real commands are covered by the
@@ -137,7 +137,7 @@ test('Settings > Discord guides the setup, builds the invite link from the Appli
   await expect(page.getByRole('alert')).toContainText('The bot token belongs to application 999999999999999999');
 
   for (const theme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme: theme });
+    await setTheme(page, theme);
     const overflow = await page.locator('.guide-steps').evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBeLessThanOrEqual(1);
     const shots = process.env.NOYCE_BOTS_QA_DIR;

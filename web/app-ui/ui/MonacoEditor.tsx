@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import { monacoTheme, watchEffectiveTheme } from '../../lib/theme';
+import { monacoTheme, readTextSize, watchEffectiveTheme } from '../../lib/theme';
 import editorCss from '../../node_modules/monaco-editor/min/vs/editor/editor.main.css';
 
 type MonacoApi = typeof import('monaco-editor/editor/editor.api');
@@ -25,6 +25,22 @@ function prepareMonaco(): void {
   (globalThis as typeof globalThis & { MonacoEnvironment?: { getWorker: () => Worker } }).MonacoEnvironment = {
     getWorker: () => new Worker('/vendor/monaco-editor-worker.js'),
   };
+}
+
+/** Names the editor theme for the look on screen. Dark is VS Code's dark on the app's own surfaces. */
+function editorTheme(monaco: MonacoApi) {
+  const theme = monacoTheme();
+  if (theme === 'noyce-black') {
+    const style = getComputedStyle(document.documentElement);
+    const of = (token: string) => style.getPropertyValue(`--${token}`).trim();
+    monaco.editor.defineTheme(theme, { base: 'vs-dark', inherit: true, rules: [], colors: {
+      'editor.background': of('panel'), 'editorGutter.background': of('panel'), 'editor.lineHighlightBorder': of('line'),
+      'editorWidget.background': of('raised'), 'editorHoverWidget.background': of('raised'), 'editorSuggestWidget.background': of('raised'),
+      'editorSuggestWidget.selectedBackground': of('selected'), 'menu.background': of('raised'), 'input.background': of('hover'),
+      'editorWidget.border': of('line-strong'), 'editorOverviewRuler.border': of('line'),
+    } });
+  }
+  return theme;
 }
 
 export function MonacoEditor({ value, language, path, readOnly, diagnostics = [], onChange, onSave }: {
@@ -54,11 +70,11 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
       ariaLabel: `Edit ${path.split('/').pop() || path}`,
       automaticLayout: true,
       fontFamily: "'JetBrains Mono', ui-monospace, monospace",
-      fontSize: 13,
+      fontSize: 13 * Number(readTextSize()),
       minimap: { enabled: false },
       readOnly,
       scrollBeyondLastLine: false,
-      theme: monacoTheme(),
+      theme: editorTheme(monaco),
     });
     editor.current = instance;
     lastEmitted.current = null;
@@ -69,7 +85,7 @@ export function MonacoEditor({ value, language, path, readOnly, diagnostics = []
     });
     instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => save.current());
     // System follows the OS, light or dark, and high contrast, live (it used to stay dark).
-    const stopTheme = watchEffectiveTheme(() => monaco.editor.setTheme(monacoTheme()));
+    const stopTheme = watchEffectiveTheme(() => monaco.editor.setTheme(editorTheme(monaco)));
     return () => {
       stopTheme();
       content.dispose();

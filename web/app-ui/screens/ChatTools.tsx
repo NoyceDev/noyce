@@ -28,6 +28,7 @@ import { Icon } from '../ui/Icon';
 import { ImageViewer } from '../ui/ImageViewer';
 import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
 import { saveToDevice } from '../ui/save';
+import { readTextSize, watchEffectiveTheme } from '../../lib/theme';
 import { LoadError, LoadingState, SkRows } from '../ui/Skeleton';
 import { unwrapWholePaste } from '../ui/side-chat';
 import { conversationKey } from '../data/snapshot-chats';
@@ -152,7 +153,7 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
 
 /* ---------- Agent terminal ---------- */
 
-type XTerm = { open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean };
+type XTerm = { options: { theme?: Record<string, string> }; open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean };
   attachCustomKeyEventHandler: (fn: (e: KeyboardEvent) => boolean) => void; getSelection: () => string; hasSelection: () => boolean; clearSelection: () => void; paste: (text: string) => void;
   input: (data: string) => void; textarea?: HTMLTextAreaElement };
 
@@ -221,6 +222,7 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
   useEffect(() => {
     let alive = true;
     let term: XTerm | null = null;
+    let stopTheme = () => {};
     let fit: TerminalFit | null = null;
     let transport: ReturnType<typeof startTerminalTransport> | null = null;
     let onContextMenu: ((e: MouseEvent) => void) | null = null;
@@ -282,9 +284,9 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
     };
     loadXterm().then((x) => {
       if (!alive || !host.current) return;
-      const colors = getComputedStyle(host.current);
-      const foreground = colors.color;
-      term = new x.Terminal({ fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: { background: colors.backgroundColor, foreground, cursor: foreground } });
+      const colors = () => { const { color, backgroundColor } = getComputedStyle(host.current!); return { background: backgroundColor, foreground: color, cursor: color }; };
+      term = new x.Terminal({ fontSize: 13 * Number(readTextSize()), fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: colors() });
+      stopTheme = watchEffectiveTheme(() => { if (term && host.current) term.options.theme = colors(); });
       if (x.FitAddon) { fit = new x.FitAddon.FitAddon(); term.loadAddon(fit); }
       term.open(host.current);
       const pane = host.current.closest('[data-pane]');
@@ -362,7 +364,7 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
         transport?.reattach();
       };
     }).catch((e: Error) => setError(e.message));
-    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; transport?.stop(); observer.disconnect(); paneObserver.disconnect(); if (onContextMenu) hostEl?.removeEventListener('contextmenu', onContextMenu); term?.dispose(); };
+    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; transport?.stop(); observer.disconnect(); paneObserver.disconnect(); stopTheme(); if (onContextMenu) hostEl?.removeEventListener('contextmenu', onContextMenu); term?.dispose(); };
   }, [source, terminalId, pushReady]);
   // An SSH chat reattached from its chat card: connect again without another tap.
   useEffect(() => {
