@@ -11,7 +11,7 @@ import { test as base, type Locator, type Page } from '@playwright/test';
 export const BASE = process.env.NOYCE_README_URL || 'http://127.0.0.1:3000';
 const FROZEN = new Date('2026-12-05T10:30:00');
 
-export type Shape = { width: number; height: number };
+export type Shape = { width: number; height: number; scale?: number };
 
 // A real daemon on a scratch home, started only by clips that ask for it (NOYCE_README_SCRATCH holds
 // the throwaway home and repos). Never the owner's ~/.noyce.
@@ -35,8 +35,8 @@ export const test = base.extend<{ shape: Shape }, { daemon: Daemon; fresh: Daemo
   shape: [{ width: 1280, height: 800 }, { option: true }],
   page: async ({ browser, shape }, use, testInfo) => {
     const context = await browser.newContext({
-      viewport: shape,
-      deviceScaleFactor: 1,
+      viewport: { width: shape.width, height: shape.height },
+      deviceScaleFactor: shape.scale ?? 1,
       colorScheme: 'dark',
       hasTouch: shape.width < 700,
     });

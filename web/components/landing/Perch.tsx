@@ -29,7 +29,7 @@ function Thing({ className, children }: { className: string; children: ReactNode
 export default function Perch({ left, active }: { left: Record<AgentId, number>; active: AgentId }) {
   return <div className="nl-perch" aria-hidden="true">
     <Thing className="is-jake"><JakeMascot decorative mood={left["claude-code"] < 10 && active === "claude-code" ? "waiting" : "watching"} /></Thing>
-    {(Object.keys(left) as AgentId[]).map((id) => <Thing key={id} className={`nl-tank is-${id}${id === active ? " is-on" : ""}${left[id] < 10 ? " is-out" : ""}`}>
+    {(Object.keys(left) as AgentId[]).map((id) => <Thing key={id} className={`nl-tank is-${id}${id === active ? " is-on" : ""}`}>
       <i style={{ scale: `1 ${left[id] / 100}` }} /><Mark id={id} size={64} /><b>{left[id]}% left</b>
     </Thing>)}
   </div>;

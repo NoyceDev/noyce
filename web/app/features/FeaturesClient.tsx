@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import FeatureShowcase from "../FeatureShowcase";
+import "../../components/jake/jake-page.css";
 import "../../components/landing/landing-scenes.css";
 import "../landing.css";
 

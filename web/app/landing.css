@@ -64,8 +64,15 @@
 .pm-show-frame { position: absolute; inset: 0; opacity: 0; transition: opacity .6s var(--pm-ease); }
 .pm-show-frame.is-active { opacity: 1; }
 .pm-show-frame img, .pm-show-frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
-/* The phone clip is portrait: show all of it, centered, rather than crop it. */
-.pm-show-frame.is-contain img, .pm-show-frame.is-contain video { object-fit: contain; object-position: center; }
+/* The phone clip plays on a phone. It takes the laptop's place and is as tall, so the page does not move. */
+.pm-show-stage { display: grid; container-type: inline-size; }
+.pm-show-stage > * { grid-area: 1 / 1; min-width: 0; transition: opacity .6s var(--pm-ease), translate .6s var(--pm-ease), visibility .6s; }
+.pm-show-phone { --s: tan(atan2(calc(58.2cqw - 16px), 852px)); --w: 0px; height: 0; }
+.pm-show-phone .ap { background: #000; }
+.pm-show-phone .ap-status { flex: none; }
+.pm-show-phone .pm-show-media { margin-bottom: 22px; }
+.pm-show-stage:not([data-phone]) > .pm-show-phone, .pm-show-stage[data-phone] > .nl-device { opacity: 0; visibility: hidden; }
+.pm-show-stage:not([data-phone]) > .pm-show-phone { translate: 0 24px; }
 .pm-show-blank { position: absolute; inset: 0; display: grid; place-items: center; background: var(--pm-surface); }
 .pm-show-blank span { font: 500 clamp(22px, 3vw, 36px)/1.1 var(--pm-display); letter-spacing: -.03em; color: var(--pm-text-3); }
 .pm-show-caption { display: grid; justify-items: center; gap: 10px; min-height: 176px; margin: 44px auto 0; text-align: center; align-content: start; }
@@ -104,7 +111,7 @@
     }
   }
 }
-@media (prefers-reduced-motion: reduce) { .pm-show-frame { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .pm-show-frame, .pm-show-stage > * { transition: none; } }
 
 /* ---------- responsive ---------- */
 @media (max-width: 960px) {
@@ -115,6 +122,9 @@
   .pm-specs { grid-template-columns: minmax(0, 1fr); gap: 32px; }
   .pm-rows > div { grid-template-columns: minmax(0, 1fr); }
   .pm-marquee { gap: 20px; }
+  /* The laptop is small here: the phone keeps a size one can read and runs out at the bottom. */
+  .pm-show-stage { min-height: 320px; align-items: end; }
+  .pm-show-phone { --s: .66; height: 320px; overflow: hidden; padding-top: 2px; -webkit-mask-image: linear-gradient(#000 78%, transparent); mask-image: linear-gradient(#000 78%, transparent); }
 }
 @media (prefers-reduced-motion: reduce) {
   .pm-marquee li, .pm-marquee li img { transition: none; }
