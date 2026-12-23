@@ -311,6 +311,28 @@ pub(super) async fn act(
     said(crate::project_trust::unwatched_chat(db, id, dispatch(db, request)).await)
 }
 
+/// The newest messages of a chat, after the person's `text` was sent to it.
+pub(super) async fn talk(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    text: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    if let Some(text) = text.map(str::trim).filter(|it| !it.is_empty()) {
+        send(db, id, text).await?;
+    }
+    let request = json!({"type": "chat", "session_id": id, "limit": 400});
+    let mut page = said(dispatch(db, request).await)?;
+    let events = page["events"].as_array_mut().map(std::mem::take);
+    let said = events.unwrap_or_default().into_iter().filter(|it| {
+        let text = it["content"].as_str().unwrap_or_default();
+        matches!(it["role"].as_str(), Some("user" | "assistant")) && !text.trim().is_empty()
+    });
+    let said = said.map(|it| {
+        json!({"id": it["event_id"], "mine": it["role"] == "user", "text": it["content"], "at": it["created_at"]})
+    });
+    Ok(said.collect())
+}
+
 async fn send(db: &Arc<Mutex<Database>>, id: &str, text: &str) -> Result<String, String> {
     let request = json!({
         "type": "prompt",

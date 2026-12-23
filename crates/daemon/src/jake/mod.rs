@@ -46,7 +46,8 @@ mod far_tests;
 mod guest_tests;
 #[cfg(test)]
 mod outbox_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod shell_tests;
 #[cfg(test)]
 mod tests;

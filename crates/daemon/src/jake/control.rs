@@ -91,6 +91,11 @@ async fn answer(
             super::chat::wake(db);
             return Ok(json!({"type": "jake"}));
         }
+        "step_chat" => {
+            let step = word("step").ok_or("Say which step.")?;
+            let reach = super::hop::reach(db);
+            return super::steps::chat(db, &reach, step, word("text")).await;
+        }
         "say" => {
             let (id, text) = (word("id"), word("text"));
             let (id, text) = id.zip(text).ok_or("Say something.")?;
@@ -430,8 +435,10 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
             at: task.updated_at,
         });
         let from = task.started_at.unwrap_or(task.created_at);
+        let steps = db.jake_steps(&task.id)?;
         tasks.push(json!({
-            "steps": db.jake_steps(&task.id)?,
+            "rows": super::steps::shown(db, &task, &steps),
+            "steps": steps,
             "outbox": db.jake_outbox(&task.id)?,
             "usage": db.jake_usage(Some(&task.id), from)?,
             "task": task,

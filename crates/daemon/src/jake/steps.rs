@@ -3,9 +3,12 @@
 
 use super::control::find;
 use super::engine::{self, Next};
+use super::guest::{Ask, Said};
 use super::tools::{text, word};
 use chrono::Utc;
-use noyce_core::jake::{WantedStep, list_trouble};
+use noyce_core::jake::{
+    Answer, StepState, TaskStatus, WaitReason, WantedStep, answer_of, list_trouble,
+};
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, JakeStepRow, JakeTask};
 use serde_json::{Value, json};
@@ -138,6 +141,114 @@ pub(super) async fn work(
     let task = guard.jake_task(&task.id).map_err(text)?.unwrap_or(task);
     let steps = guard.jake_steps(&task.id).map_err(text)?;
     Ok(format!("It goes on.{}", told(&guard, &task, &steps)))
+}
+
+/// The list as the message in the conversation shows it: who, where, and how each step stands.
+pub(super) fn shown(db: &Database, task: &JakeTask, steps: &[JakeStepRow]) -> Vec<Value> {
+    let list = engine::list(task);
+    if list.is_empty() {
+        return Vec::new();
+    }
+    let me = super::hop::own_id();
+    let known = db.jake_settings().unwrap_or_default().machines;
+    let own = known.iter().find(|it| it.id == me);
+    let own = own.map_or_else(crate::bot_lease::machine_name, |it| it.name.clone());
+    let next = engine::next(task, steps);
+    let rows = list.iter().zip(1..).map(|(step, place)| {
+        let row = steps.iter().rfind(|it| it.place == Some(place));
+        let agent = row.and_then(|it| it.agent.as_ref()).or(step.agent.as_ref());
+        let machine = row.and_then(|it| it.machine_id.as_ref());
+        json!({
+            "place": place,
+            "what": step.what,
+            "agent": agent,
+            "who": agent.map_or_else(
+                || "An agent".to_owned(),
+                |it| crate::commit_writer::agent_name(db, it),
+            ),
+            "on": step.on.as_ref().unwrap_or(&own),
+            "machine": machine.filter(|it| known.iter().any(|one| one.id == **it)),
+            "step": row.map(|it| &it.id),
+            "chat": row.and_then(|it| it.chat.as_ref().or(it.run_id.as_ref())),
+            "round": row.map_or(1, |it| it.round),
+            "how": how(task, row, &next, place),
+        })
+    });
+    rows.collect()
+}
+
+fn how(task: &JakeTask, row: Option<&JakeStepRow>, next: &Next, place: u32) -> &'static str {
+    match row {
+        _ if *next == (Next::Ask { place }) => return "asks",
+        Some(row) if row.finished_at.is_none() => {
+            return match row.state {
+                StepState::Sending => "sending",
+                StepState::Back => "back",
+                _ => "working",
+            };
+        }
+        Some(row) if engine::is_done(row) => {
+            let check = list_step(task, place).is_some_and(|it| it.checks.is_some());
+            let said = row.report.as_deref().map(answer_of);
+            return if check && said == Some(Answer::Changes) {
+                "changes"
+            } else {
+                "done"
+            };
+        }
+        _ => {}
+    }
+    let turn = matches!(next, Next::Step { place: Some(it), .. } if *it == place);
+    match task.status {
+        TaskStatus::Cancelled | TaskStatus::Failed | TaskStatus::Discarded => "stopped",
+        TaskStatus::Waiting if turn && task.wait == Some(WaitReason::Approval) => "asks",
+        TaskStatus::Waiting if turn => "waits",
+        _ => "next",
+    }
+}
+
+fn list_step(task: &JakeTask, place: u32) -> Option<&WantedStep> {
+    engine::list(task).get(place as usize - 1)
+}
+
+/// The chat of a step, wherever it is: what was said, after the person's `text` was sent to it.
+pub(super) async fn chat(
+    db: &Arc<Mutex<Database>>,
+    reach: &super::far::Reach,
+    id: &str,
+    text: Option<&str>,
+) -> Result<Value, String> {
+    let (step, settings) = {
+        let db = db.lock().await;
+        let mut found = None;
+        for task in db.jake_tasks(false).map_err(self::text)? {
+            let steps = db.jake_steps(&task.id).map_err(self::text)?;
+            found = found.or_else(|| steps.into_iter().find(|it| it.id == id));
+        }
+        let step = found.ok_or("That step is gone.")?;
+        (step, db.jake_settings().map_err(self::text)?)
+    };
+    let machine = step.machine_id.as_ref();
+    let machine = machine.and_then(|id| settings.machines.iter().find(|it| it.id == *id));
+    let (on, messages, busy) = match machine {
+        Some(machine) => {
+            let ask = Ask::Chat {
+                id: step.id,
+                text: text.map(str::to_owned),
+            };
+            match reach(machine.clone(), ask).await? {
+                Said::Chat { messages, busy } => (Some(&machine.name), messages, busy),
+                Said::No { why } => return Err(why),
+                _ => return Err(format!("{} does not have that chat.", machine.name)),
+            }
+        }
+        None => {
+            let chat = step.chat.or(step.run_id).ok_or("It has no chat yet.")?;
+            let messages = super::chats::talk(db, &chat, text).await?;
+            (None, messages, step.finished_at.is_none())
+        }
+    };
+    Ok(json!({"type": "jake", "on": on, "messages": messages, "busy": busy}))
 }
 
 /// The list with how each step stands, for his agent.

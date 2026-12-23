@@ -127,8 +127,10 @@ pub(crate) async fn last_answer(target: &SshTarget, agent: &str, folder: &str) -
         fallback_cwd: Some(folder.to_owned()),
         ..FileCtx::default()
     };
-    let said = adapter.parse(&file, record).chat_events.into_iter();
-    let said = said.filter(|it| it.role == ChatRole::Assistant && !it.content.trim().is_empty());
-    let last = said.last()?.content;
+    let said = adapter.parse(&file, record).chat_events;
+    let is = |it: &&noyce_core::ChatEvent| {
+        it.role == ChatRole::Assistant && !it.content.trim().is_empty()
+    };
+    let last = &said.iter().rfind(is)?.content;
     Some(noyce_core::redact::redact_chat_content(last.trim()))
 }

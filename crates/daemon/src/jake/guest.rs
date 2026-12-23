@@ -71,9 +71,20 @@ pub(super) struct Order {
 pub(super) enum Ask {
     Check(Who),
     Start(Box<Order>),
-    Look { id: String },
-    Take { id: String },
-    Stop { id: String },
+    Look {
+        id: String,
+    },
+    Take {
+        id: String,
+    },
+    Stop {
+        id: String,
+    },
+    /// What was said in its chat, after `text` was sent to it.
+    Chat {
+        id: String,
+        text: Option<String>,
+    },
 }
 
 /// How a step stands.
@@ -119,6 +130,10 @@ pub(super) enum Said {
     },
     Work {
         pack: Box<Pack>,
+    },
+    Chat {
+        messages: Vec<Value>,
+        busy: bool,
     },
 }
 
@@ -210,6 +225,12 @@ pub(super) async fn answer(
             let pack = work::pack_tree(&run.request.event_key, tree, "", |_| false).await?;
             let pack = Box::new(pack.ok_or("There is no work to take.")?);
             Ok(Said::Work { pack })
+        }
+        Ask::Chat { id, text } => {
+            let run = find(db, &id).await?.ok_or("That step is not here.")?;
+            let messages = super::chats::talk(db, &run.session_id, text.as_deref()).await?;
+            let busy = run.status.active();
+            Ok(Said::Chat { messages, busy })
         }
         Ask::Stop { id } => match find(db, &id).await? {
             Some(run) => {
@@ -324,7 +345,7 @@ async fn start(
     };
     let run = {
         let db = db.lock().await;
-        let run = runs::enqueue(
+        runs::enqueue(
             &db,
             RunRequest {
                 source: runs::GUEST.into(),
@@ -344,8 +365,7 @@ async fn start(
                 ..RunRequest::default()
             },
             None,
-        )?;
-        run
+        )?
     };
     if run.status == RunStatus::AwaitingApproval && preparing().insert(run.id.clone()) {
         let (db, run, pack) = (Arc::clone(db), run.clone(), order.pack);

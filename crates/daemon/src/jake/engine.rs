@@ -1298,7 +1298,7 @@ fn same(tree: &WorktreeRecord, repo: &Path) -> bool {
     of(Path::new(&tree.repo)) == of(repo)
 }
 
-fn is_done(step: &JakeStepRow) -> bool {
+pub(super) fn is_done(step: &JakeStepRow) -> bool {
     step.verdict.as_deref() == Some(DONE)
 }
 

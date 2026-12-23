@@ -491,3 +491,79 @@ async fn what_is_missing_anywhere_is_said_before_the_first_step() {
     );
     assert!(all(&two.here).await.is_empty());
 }
+
+impl Two {
+    /// The rows of the message: who, where, how it stands.
+    async fn rows(&self) -> Vec<[String; 3]> {
+        let task = self.task().await;
+        let steps = self.steps().await;
+        let rows = super::steps::shown(&*self.here.lock().await, &task, &steps);
+        let part = |it: &serde_json::Value, key: &str| it[key].as_str().unwrap().to_owned();
+        rows.iter()
+            .map(|it| [part(it, "who"), part(it, "on"), part(it, "how")])
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn the_message_says_who_where_and_how_each_step_stands() {
+    let steps = vec![
+        on("codex", None, false, None),
+        on("antigravity", Some("Mac mini"), true, None),
+        on("codex", None, false, Some(2)),
+    ];
+    let two = two("rows", &host(ALL), steps).await;
+    let me = crate::bot_lease::machine_name();
+    let row = |who: &str, on: &str, how: &str| [who.to_owned(), on.to_owned(), how.to_owned()];
+    let rows = |how: [&str; 3]| {
+        [
+            row("Codex", &me, how[0]),
+            row("Antigravity", "Mac mini", how[1]),
+            row("Codex", &me, how[2]),
+        ]
+    };
+    assert_eq!(two.rows().await, rows(["working", "next", "next"]));
+    two.ends(&two.here, "It forgets empty carts.", None).await;
+    assert_eq!(two.rows().await, rows(["done", "working", "next"]));
+    two.ends(&two.mini, "Built.", None).await;
+    two.tick().await;
+    assert_eq!(two.rows().await, rows(["done", "done", "working"]));
+    two.ends(&two.here, NO, None).await;
+    two.tick().await;
+    assert_eq!(two.rows().await, rows(["done", "working", "changes"]));
+    two.ends(&two.mini, "Fixed.", None).await;
+    two.tick().await;
+    two.ends(&two.here, NO, None).await;
+    assert_eq!(two.rows().await, rows(["done", "done", "asks"]));
+}
+
+#[tokio::test]
+async fn a_chat_on_another_computer_is_read_over_the_link_and_only_that_one() {
+    let steps = vec![on("codex", Some("Mac mini"), true, None)];
+    let two = two("chat", &host(ALL), steps).await;
+    let run = queued(&two.mini).await;
+    two.tick().await;
+    let step = two.steps().await.pop().unwrap();
+    super::engine_tests::wrote(
+        &mut *two.mini.lock().await,
+        &run,
+        "I build it now.",
+        noyce_core::SessionState::Thinking,
+    );
+    let reach = two.engine.reach();
+    let read = super::steps::chat(&two.here, &reach, &step.id, None).await;
+    let read = read.unwrap();
+    assert_eq!(read["on"], "Mac mini");
+    assert_eq!(read["messages"][0]["text"], "I build it now.");
+    assert_eq!(read["messages"][0]["mine"], false);
+    // Only chats of Jake's steps, by the step.
+    let other = super::guest::Ask::Chat {
+        id: run.session_id.clone(),
+        text: None,
+    };
+    let said = guest::asked(&two.mini, &host(ALL), &sent(&other)).await;
+    assert!(matches!(said, guest::Said::No { .. }));
+    two.line(DOWN);
+    let away = super::steps::chat(&two.here, &reach, &step.id, Some("Hurry")).await;
+    assert!(away.unwrap_err().contains("Mac mini"));
+}

@@ -105,6 +105,11 @@ impl Engine {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn reach(&self) -> Reach {
+        Arc::clone(&self.far.reach)
+    }
+
     /// Waits until nothing is asked of another computer.
     #[cfg(test)]
     #[allow(clippy::panic)]
