@@ -32,7 +32,9 @@ for (const width of [1440, 390]) {
       }
       const picker = page.locator('.composer .bar > .model-btn[aria-haspopup="menu"]');
       await expect(picker).toContainText(name);
-      expect(await picker.locator('.ellipsis').first().evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true);
+      // A phone has room for a short model name only: a longer one ends in an ellipsis, and the button still says it in full.
+      if (width === 390) await expect(picker).toHaveAccessibleName(`${name}: ${name} model 2`);
+      else expect(await picker.locator('.ellipsis').first().evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true);
     }
     if (width === 390) {
       await page.getByRole('button', { name: 'More actions', exact: true }).click();

@@ -43,8 +43,8 @@ function matchModelWindow(p: ProviderLimits, model?: string | null) {
   }) ?? p.headline;
 }
 
-function leftText(p: ProviderLimits, model?: string | null): string | null {
-  const w = matchModelWindow(p, model);
+function leftText(p: ProviderLimits): string | null {
+  const w = p.headline;
   return w?.leftPct == null ? p.note : leftWithWindow(w.label, w.leftPct);
 }
 
@@ -307,8 +307,6 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const currentLeftPct = currentWindow?.leftPct ?? null;
   const limitTone = leftTone(currentLeftPct);
   const limitLow = currentLeftPct != null && currentLeftPct < 30;
-  // A machine over SSH without a reading (limits off, or never reached): say nothing in the chip.
-  const currentLeft = current ? leftText(current, model) : agentCard && !target?.ssh ? noLimitsText(agentCard.name, runWhere) : null;
   // One agent row per provider; extra accounts show only in the limits popover.
   const agentCards = agentRows(limits, target?.ssh ? null : catalogAgents);
   // Only agents whose CLI is where the chat runs; an existing chat keeps its own, disabled with the reason.
@@ -367,6 +365,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const modelLabel = (m: Model) => (m.agent === 'claude-code' ? claudeAliasLabel(m.id, m.name) : m.name);
   const agentDisplayName = agentCard?.name || agentCards.find((c) => c.provider === agent)?.name || pluginAgents.find((a) => a.agent === agent)?.label || genericClis?.find((g) => terminalId(g) === agent)?.label || 'Choose an agent';
   const modelDisplayName = (currentModel ? modelLabel(currentModel) : '') || claudeModelName(model) || model || '';
+  const modelUnpicked = !compact && !modelDisplayName && models.some((m) => m.agent === agent);
   const connectionRevision = useConnectionRevision(source.connection);
   // A profile added or removed anywhere shows in the picker at once.
   const [profilesHeard, setProfilesHeard] = useState(0);
@@ -1279,27 +1278,14 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         <input className="control-file" ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.log,.json,.csv,.pdf" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
         <div className="bar">
           <button type="button" className="icon-btn attach-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
-          {compact ? (
-            <button
-              type="button"
-              className="model-btn"
-              aria-haspopup="menu"
-              aria-expanded={menu === 'agent'}
-              aria-label={modelDisplayName ? `${agentDisplayName}: ${modelDisplayName}` : agentDisplayName}
-              onClick={() => setMenu(menu === 'agent' ? null : 'agent')}
-            >
-              <AgentMark agent={agent} name={agentDisplayName} size={16} />
-              <span className="ellipsis">{shortModelName(modelDisplayName) || agentDisplayName}</span>
-              <Icon name="chevronDown" size={14} />
-            </button>
-          ) : (
-            <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'} onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
-              <AgentMark agent={agent} name={agentDisplayName} size={15} />
-              <span className="ellipsis">{agentDisplayName}{modelDisplayName && <span className="sub"> {modelDisplayName}</span>}</span>
-              {currentLeft && <span className="sub ellipsis" data-testid="agent-limit">· {currentLeft}</span>}
-              <Icon name="chevronDown" size={14} />
-            </button>
-          )}
+          {/* Logo and model only; limits are in the menu it opens. No agent says which model its default is. */}
+          <button type="button" className="model-btn" aria-haspopup="menu" aria-expanded={menu === 'agent'}
+            aria-label={modelDisplayName ? `${agentDisplayName}: ${modelDisplayName}` : `${agentDisplayName}${modelUnpicked ? ', default model' : ''}`}
+            onClick={() => setMenu(menu === 'agent' ? null : 'agent')}>
+            <AgentMark agent={agent} name={agentDisplayName} size={16} />
+            <span className="ellipsis">{shortModelName(modelDisplayName) || agentDisplayName}{modelUnpicked && <span className="sub"> Default model</span>}</span>
+            <Icon name="chevronDown" size={14} />
+          </button>
           {compactAvailable && <button type="button" className={`icon-btn${foldExtras}`} ref={compactTrigger}
             aria-label="Compact context" title={compactReason || 'Compact context'} disabled={compactBlocked}
             onClick={() => setCompactConfirm(true)}><Icon name="compact" size={17} /></button>}

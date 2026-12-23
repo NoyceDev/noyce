@@ -1382,6 +1382,7 @@ span.diff-ln { cursor: default; }
 .tree { overflow-x: hidden; }
 @media (max-width: 760px) {
   /* Touch targets: 44 px minimum on phones (Apple HIG). */
+  .overview .ov-note .link-btn { min-height: 44px; margin-block: -12px; }
   .ov-row, .ov-file, .menu-item, .chat-row, .nav-row, .folder, .chip, .model-btn { min-height: 44px; }
   .icon-btn, .folder-actions .icon-btn, .row-actions .btn { min-width: 44px; min-height: 44px; }
   .search-tab, .search-chip { min-height: 44px; }
@@ -4582,6 +4583,12 @@ html[data-resizing='true'] body { user-select: none; }
 .stash-noyce { display: inline-flex; align-items: center; }
 /* The Overview's machine row: the name, then a dot for its connection (words in the tooltip). */
 .overview .ov-machine > .machine-name { display: flex; align-items: center; gap: 8px; padding-block: 0; min-width: 0; }
+/* The Overview's Remote row, and the note under it about what stops it working. */
+.overview .ov-remote { cursor: default; }
+.overview .ov-remote:hover { background: transparent; }
+.overview .ov-note { margin: 0 10px 8px 36px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 13px; color: var(--muted); }
+.overview .ov-note .link-btn { color: var(--text); }
+.overview .ov-note.error { color: var(--danger); }
 .machine-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .machine-dot[data-state='online'] { background: var(--ok); }
 .machine-dot[data-state='offline'] { background: var(--danger); }

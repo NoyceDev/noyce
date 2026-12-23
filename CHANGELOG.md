@@ -24,6 +24,12 @@
 - Agents remember projects. What they learn about conventions, decisions and pitfalls is kept in a Markdown file per project that you can read and edit (`noyce_memory`).
 - In a project you trust, Codex uses Noyce's own tools without asking first, as Claude Code does. Writes to connected services still ask.
 
+### Changed
+
+- Sharing a chat with your phone is a switch in its Overview, Show on phone, instead of an item in the three-dot menu. If Remote is off on this computer, or it is signed out, it says so there and lets you fix it.
+- Pictures opened from Sources, Files, Artifacts and Quick open show in the same popup as pictures in the chat, with Open in pane in it.
+- The new chat box names the agent's model and no longer shows a limit; limits are in the menu it opens.
+
 ### Removed
 
 - Proof is gone: the `noyce_proof_add` and `noyce_proof_list` tools, the `noyce proof` command, and the two habits that asked agents for it. Files attached before stay in the `proof` folder of the Noyce data folder; delete them there if you do not want them.

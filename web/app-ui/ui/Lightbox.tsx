@@ -24,8 +24,11 @@ export function Lightbox({ image, onClose, onOpenInPane }: {
 }) {
   const [scope, setScope] = useState<'reply' | 'chat'>('reply');
   const gallery = scope === 'chat' ? image.chatGallery : image.gallery;
-  const [index, setIndex] = useState(() => image.gallery?.index ?? 0);
+  // The shown picture by its key, not its place: a gallery grows on both sides while its pictures load.
+  const [key, setKey] = useState(() => image.gallery?.items[image.gallery.index]?.focusKey);
   const items = gallery?.items ?? [];
+  const placeOf = (wanted: string | undefined) => Math.max(0, items.findIndex((item) => item.focusKey === wanted));
+  const index = placeOf(key);
   const shown = items[index] ?? { name: image.name, dataUrl: image.dataUrl, focusKey: '' };
   const invoker = useRef<Element | null>(document.activeElement);
   const dialog = useRef<HTMLDivElement>(null);
@@ -52,12 +55,11 @@ export function Lightbox({ image, onClose, onOpenInPane }: {
     if (event.key === 'Escape') { event.stopPropagation(); close(); }
   };
 
-  const move = (by: number) => setIndex((at) => lightboxStep(at, by, items.length));
+  const move = (by: number) => setKey((at) => items[lightboxStep(placeOf(at), by, items.length)]?.focusKey);
   const switchScope = (next: 'reply' | 'chat') => {
     const target = next === 'chat' ? image.chatGallery : image.gallery;
-    const keep = target?.items.findIndex((item) => item.focusKey === shown.focusKey) ?? -1;
     setScope(next);
-    setIndex(keep >= 0 ? keep : target?.index ?? 0);
+    if (!target?.items.some((item) => item.focusKey === shown.focusKey)) setKey(target?.items[target.index]?.focusKey);
   };
   const canWiden = Boolean(image.chatGallery && image.chatGallery.items.length > (image.gallery?.items.length ?? 0));
 

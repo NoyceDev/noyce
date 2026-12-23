@@ -61,7 +61,7 @@ export function emptyChatListText(unshared: number, failed = false): string {
   if (failed) return 'Could not load the chat list from your computer. It did not answer in time.';
   if (unshared > 0) {
     const count = unshared === 1 ? '1 chat on your computer is' : `${unshared} chats on your computer are`;
-    return `No chats are shared with Remote yet. ${count} not shared. To open one here, open its menu in Noyce on the computer and choose Share with Remote.`;
+    return `No chats are shared with Remote yet. ${count} not shared. To open one here, open it in Noyce on the computer and turn on Show on phone in its Overview.`;
   }
   return 'No chats yet. Start one with New chat.';
 }

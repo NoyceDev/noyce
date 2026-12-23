@@ -128,7 +128,7 @@ test('a phone with only unshared chats explains how to share one', () => {
   assert.equal(emptyChatListText(0), 'No chats yet. Start one with New chat.');
   assert.match(emptyChatListText(1), /1 chat on your computer is not shared/);
   assert.match(emptyChatListText(4), /4 chats on your computer are not shared/);
-  assert.match(emptyChatListText(4), /Share with Remote/);
+  assert.match(emptyChatListText(4), /turn on Show on phone in its Overview/);
   assert.match(emptyChatListText(0, true), /Could not load the chat list/);
   assert.doesNotMatch(emptyChatListText(3, true), /No chats yet/);
 });

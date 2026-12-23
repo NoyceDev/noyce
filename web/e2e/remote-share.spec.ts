@@ -1,39 +1,76 @@
+import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 
-// Against the real daemon: desktop GET /api/v1/sessions must include remote_exposed so a shared
-// chat shows its Remote badge, survives reload, offers "Remove from Remote", and toggles back.
-test('sharing a chat with Remote shows the badge, persists across reload, and can be removed', async ({ page, openApp }) => {
+const SWITCH = 'Show this chat on your phone';
+
+/** Opens the first listed chat and returns its row and Overview. */
+async function openFirstChat(page: Page) {
+  const row = page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row-wrap').first();
+  await expect(row).toBeVisible();
+  const title = (await row.locator('.chat-row .title').textContent())?.trim() || '';
+  await row.locator('.chat-row').click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await expect(overview).toBeVisible();
+  return { row, title, overview };
+}
+
+// Against the real daemon, which is signed out in tests: the switch in Overview shares the chat, the
+// sidebar badge follows, both survive a reload, and the reason a phone cannot open it yet is said.
+test('the Overview shares a chat with Remote, says what is in the way, and stops sharing', async ({ page, openApp }) => {
   await openApp();
-  const sidebar = page.getByRole('navigation', { name: 'Projects and chats' });
-  const target = sidebar.locator('.chat-row-wrap').first();
-  await expect(target).toBeVisible();
-  const title = (await target.locator('.chat-row .title').textContent())?.trim() || '';
-  expect(title.length).toBeGreaterThan(0);
+  const { row, title, overview } = await openFirstChat(page);
+  const remote = overview.getByRole('switch', { name: SWITCH });
+  await expect(remote).toHaveAttribute('aria-checked', 'false');
+  await expect(row.locator('.remote-chat-badge')).toHaveCount(0);
+  await expect(overview.locator('.ov-note')).toHaveCount(0);
 
-  // Initially unshared.
-  await expect(target.locator('.remote-chat-badge')).toHaveCount(0);
+  await remote.click();
+  await expect(remote).toHaveAttribute('aria-checked', 'true');
+  await expect(row.locator('.remote-chat-badge')).toHaveAttribute('title', 'Shared with Remote');
+  await expect(overview.locator('.ov-note')).toContainText('This computer is signed out');
 
-  // Share with Remote.
-  await target.hover();
-  await target.getByLabel(`Actions for ${title}`, { exact: true }).click();
-  await target.getByRole('button', { name: 'Share with Remote', exact: true }).click();
-  await expect(target.locator('.remote-chat-badge')).toBeVisible();
-  await expect(target.locator('.remote-chat-badge')).toHaveAttribute('title', 'Shared with Remote');
-
-  // Reload to verify the real daemon returns remote_exposed: true in GET /api/v1/sessions.
   await page.reload();
-  const reloadedTarget = sidebar.locator('.chat-row-wrap').filter({ hasText: title }).first();
-  await expect(reloadedTarget).toBeVisible();
-  await expect(reloadedTarget.locator('.remote-chat-badge')).toBeVisible();
+  await expect(remote).toHaveAttribute('aria-checked', 'true');
+  await expect(row.locator('.remote-chat-badge')).toBeVisible();
+  await overview.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Account' }).first()).toBeVisible();
+  await page.keyboard.press('Escape');
 
-  // Remove from Remote.
-  await reloadedTarget.hover();
-  await reloadedTarget.getByLabel(`Actions for ${title}`, { exact: true }).click();
-  await reloadedTarget.getByRole('button', { name: 'Remove from Remote', exact: true }).click();
-  await expect(reloadedTarget.locator('.remote-chat-badge')).toHaveCount(0);
+  await remote.click();
+  await expect(remote).toHaveAttribute('aria-checked', 'false');
+  await expect(row.locator('.remote-chat-badge')).toHaveCount(0);
+  await expect(overview.locator('.ov-note')).toHaveCount(0);
 
-  // Menu toggles back to Share with Remote.
-  await reloadedTarget.hover();
-  await reloadedTarget.getByLabel(`Actions for ${title}`, { exact: true }).click();
-  await expect(reloadedTarget.getByRole('button', { name: 'Share with Remote', exact: true })).toBeVisible();
+  // The three-dot menu no longer has it.
+  await row.hover();
+  await row.getByLabel(`Actions for ${title}`, { exact: true }).click();
+  await expect(row.getByRole('button', { name: 'Archive', exact: true })).toBeVisible();
+  await expect(row.getByRole('button', { name: /Remote/ })).toHaveCount(0);
+});
+
+test('with Remote off on this computer, a shared chat says so and turns it on', async ({ page, openApp }) => {
+  let enabled = false;
+  let refuse = true;
+  await page.route('**/api/v1/auth/session', (route) => route.fulfill({ json: { paired: true, email: null } }));
+  await page.route('**/api/v1/remote/toggle', (route) => {
+    if (route.request().method() === 'POST') {
+      if (refuse) { refuse = false; return route.fulfill({ status: 502, json: { error: 'Phone access was not turned on.' } }); }
+      enabled = true;
+    }
+    return route.fulfill({ json: { enabled, auto_on_lock: false, screen_locked: false, effective_enabled: enabled, headless: false, host_name: 'LAPTOP' } });
+  });
+  await openApp();
+  const { overview } = await openFirstChat(page);
+  await overview.getByRole('switch', { name: SWITCH }).click();
+  await expect(overview.locator('.ov-note')).toContainText('Remote is off on this computer');
+  // A refused change keeps the note and says why.
+  await overview.getByRole('button', { name: 'Turn on Remote' }).click();
+  await expect(overview.getByRole('alert')).toContainText('Phone access was not turned on');
+  await expect(overview.getByRole('button', { name: 'Turn on Remote' })).toBeVisible();
+  await overview.getByRole('button', { name: 'Turn on Remote' }).click();
+  await expect(overview.locator('.ov-note')).toHaveCount(0);
+  await expect(overview.getByRole('switch', { name: SWITCH })).toHaveAttribute('aria-checked', 'true');
+  // Left as it was found: the daemon is shared by the tests of a worker.
+  await overview.getByRole('switch', { name: SWITCH }).click();
+  await expect(overview.getByRole('switch', { name: SWITCH })).toHaveAttribute('aria-checked', 'false');
 });

@@ -119,11 +119,11 @@ pub(crate) fn chat_visible_to_remote(db: &Database, conversation_or_session_id: 
 }
 
 /// Said to a phone that names a chat the computer has not shared.
-pub(crate) const NOT_SHARED: &str = "This chat is not shared with Remote. To open it here, share it from Noyce on your computer: open the chat there and turn on Share with Remote.";
+pub(crate) const NOT_SHARED: &str = "This chat is not shared with Remote. To open it here, share it from Noyce on your computer: open the chat there and turn on Show on phone in its Overview.";
 /// Said to a phone that tries to turn Remote access on or off.
 pub(crate) const TOGGLE_FROM_REMOTE: &str = "Remote access can only be turned on or off on the computer. In Noyce there, use Settings > Devices and phone > Use this desktop from your phone.";
 /// Said to a phone that tries to share a chat.
-pub(crate) const SHARE_FROM_REMOTE: &str = "Chats can only be shared from Noyce on the computer. Open the chat there and turn on Share with Remote.";
+pub(crate) const SHARE_FROM_REMOTE: &str = "Chats can only be shared from Noyce on the computer. Open the chat there and turn on Show on phone in its Overview.";
 
 /// Said to a phone that tries to change sign-in sync on a computer someone sits at.
 pub(crate) const SIGN_IN_SYNC_FROM_REMOTE: &str = "Sign-in sync on a computer is changed in Noyce on that computer. From a phone you can change it only on a VM or server that runs Noyce without a screen.";

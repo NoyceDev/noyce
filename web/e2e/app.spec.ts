@@ -1270,8 +1270,15 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
 
   // Sources gallery.
   await page.getByRole('button', { name: /Sources/ }).click();
+  // The second one first: its neighbour loads after it and takes the place before it.
+  await page.locator('[data-thumb-key="source:docs/b.png"]').click();
+  const popup = page.getByRole('dialog', { name: 'b.png', exact: true });
+  await expect(popup.locator('.img-position')).toHaveText('2 of 2');
+  await page.keyboard.press('Escape');
   await page.locator('[data-thumb-key="source:docs/a.png"]').click();
-  await expect(page.locator('.img-position')).toHaveText('1 of 2');
+  await expect(page.getByRole('dialog', { name: 'a.png', exact: true }).locator('.img-position')).toHaveText('1 of 2');
+  // A picture opens over the chat, not in a pane.
+  await expect(page.getByRole('region', { name: /^File / })).toHaveCount(0);
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('.img-position')).toHaveText('2 of 2');
   await page.keyboard.press('Escape');
@@ -1280,7 +1287,7 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
   // Artifacts gallery.
   await page.getByRole('button', { name: /Artifacts/ }).click();
   await page.locator('[data-thumb-key="artifact:out/one.png"]').click();
-  await expect(page.locator('.img-position')).toHaveText('1 of 2');
+  await expect(page.getByRole('dialog').locator('.img-position')).toHaveText('1 of 2');
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('.img-position')).toHaveText('2 of 2');
   await page.keyboard.press('Escape');
@@ -3203,7 +3210,7 @@ test('dictation stays hidden while the daemon has no local speech engine', async
 });
 
 for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-  test(`the limit beside the agent follows the chosen environment at ${size.width}px`, async ({ page, openApp }) => {
+  test(`the limit in the agent menu follows the chosen environment, and the button names no limit, at ${size.width}px`, async ({ page, openApp }) => {
     const window_ = (pct: number) => ({ label: 'Session', remaining_pct: pct, resets_at: null, stale: false, basis: 'official' });
     const card = (provider: string, name: string, pct: number, origins?: string[]) => ({ provider, display_name: name, plan: null, windows: [window_(pct)], headline_window: 0, enable_hint: null, ...(origins ? { account: `${name} account`, origins } : {}) });
     await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: [
@@ -3219,9 +3226,13 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
     await page.setViewportSize(size);
     await openApp();
     await page.getByRole('button', { name: /^Claude Code|^Choose an agent/ }).first().waitFor();
-    const limit = page.getByTestId('agent-limit');
-    await page.locator('.model-btn').first().click();
-    await page.keyboard.press('Escape');
+    const button = page.locator('.model-btn').first();
+    const limitIs = async (text: string) => {
+      await expect(button).not.toContainText(/left|limits/);
+      await button.click();
+      await expect(page.getByRole('menuitemradio', { name: /^Claude Code/ })).toContainText(text);
+      await page.keyboard.press('Escape');
+    };
     // Pick the claude agent, then compare environments.
     const pick = async (label: string) => {
       await page.getByRole('button', { name: /^Folder: / }).click();
@@ -3230,13 +3241,13 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
     await page.locator('.model-btn').first().click();
     await page.getByRole('menuitemradio', { name: /^Claude Code/ }).click();
     await page.keyboard.press('Escape');
-    await expect(limit).toContainText('0% left');
+    await limitIs('0% left');
     await pick('WSL: Ubuntu-22.04');
-    await expect(limit).toContainText('64% left');
+    await limitIs('64% left');
     await pick('WSL: Debian');
-    await expect(limit).toContainText('No Claude Code limits reported from WSL: Debian yet');
+    await limitIs('No reading yet');
     await pick('This computer');
-    await expect(limit).toContainText('0% left');
+    await limitIs('0% left');
   });
 }
 
@@ -3445,6 +3456,22 @@ for (const phone of [
     await expect(page.getByRole('menu', { name: 'Agent' })).toBeVisible();
   });
 }
+
+test('the new chat box names the model you picked, or says it is the default, and never a limit', async ({ page, openApp }) => {
+  await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: [
+    { provider: 'claude-code', display_name: 'Claude Code', plan: 'Max', windows: [{ label: 'Weekly', remaining_pct: 62, resets_at: null, stale: false, basis: 'official' }], headline_window: 0, enable_hint: null },
+  ] }));
+  await page.route('**/api/v1/model-catalog*', (route) => route.fulfill({ json: { providers: [
+    { agent: 'claude-code', models: [{ model: 'claude-sonnet-4-5', display_name: 'Claude Sonnet 4.5', reasoning_effort: null }] },
+  ] } }));
+  await openApp();
+  const button = page.locator('.home .composer .bar .model-btn').first();
+  await expect(button).toHaveText('Claude Code Default model');
+  await button.click();
+  await page.getByRole('menuitemradio', { name: 'Claude Sonnet 4.5' }).click();
+  await expect(button).toHaveText('Sonnet 4.5');
+  await expect(button).toHaveAccessibleName('Claude Code: Claude Sonnet 4.5');
+});
 
 test('on desktop an open chat puts Approval settings inside the composer with logo + short model name and low-limit warning', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1440, height: 900 });

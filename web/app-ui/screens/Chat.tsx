@@ -1,7 +1,7 @@
 import { ResumeOnReset } from '../ui/ResumeOnReset';
 import { planWorkspaceShells, workspaceShellFailure } from './workspace-shell';
 import { MetaState } from '../ui/MetaState';
-import { Lightbox, type LightboxImage } from '../ui/Lightbox';
+import { Lightbox } from '../ui/Lightbox';
 import { LiveActivityPill } from '../ui/LiveActivityPill';
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
@@ -72,6 +72,7 @@ import { quoteIntoBox, SideChatBanner, SideChatStatus, SideContextChip, useSideC
 import { McpSection } from '../shell/McpSection';
 import { DeviceSection } from '../shell/DeviceSection';
 import { MachineRow } from '../shell/MachineRow';
+import { RemoteRow } from '../shell/RemoteRow';
 import { useMachines } from '../data/use-machines';
 import { chatMachine } from '../data/machines';
 import { WorkerOfBanner } from '../shell/WorkersSection';
@@ -897,12 +898,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   const setupShown = Boolean(setup) && !(approvals.length > 0 && (setup?.blocker === 'permission' || setup?.blocker === 'setup'));
   // What says why Send is off: the offline banner, or the setup step.
   const blockedId = useId();
-  // Images open in a lightbox over the chat; Open in pane hands the same picture to a pane.
-  const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
-  const openPreview = (p: Preview) => {
-    if (p.kind === 'image' && p.dataUrl) setLightbox({ name: p.name, dataUrl: p.dataUrl, gallery: p.gallery, chatGallery: p.chatGallery });
-    else onOpenPreview(p);
-  };
+  const openPreview = onOpenPreview;
   const pluginPrompts = usePluginContributions(source).commands;
   const openBrowser = onOpenBrowser;
   const openTerminal = () => onOpenTerminal();
@@ -1042,8 +1038,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             reloadSetup();
           });
         }} />}
-      {lightbox && <Lightbox image={lightbox} onClose={() => setLightbox(null)}
-        onOpenInPane={(shown) => onOpenPreview({ path: shown.name, name: shown.name, kind: 'image', language: '', dataUrl: shown.dataUrl, truncated: false, gallery: shown.gallery, chatGallery: lightbox.chatGallery })} />}
       {/* Typing in the box means the person has moved on from a problem shown above it. */}
       <div className="chat-composer" onInput={error ? () => setError('') : undefined}>
         {/* Both float above the box, so neither moves the transcript; the newer takes the place of the other.
@@ -1303,7 +1297,7 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenMachineSettings, onOpenSpotifySettings, spotifyConnected, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null, onInitialLaunchConsumed }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenMachineSettings, onOpenAccountSettings, onOpenSpotifySettings, spotifyConnected, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null, onInitialLaunchConsumed }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
@@ -1313,6 +1307,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   onOpenJiraSettings?: () => void;
   /** Opens Settings > Machines; absent where that page is not offered. */
   onOpenMachineSettings?: () => void;
+  onOpenAccountSettings?: () => void;
   onOpenSpotifySettings?: () => void;
   spotifyConnected: boolean;
   panelOpen: boolean;
@@ -1497,13 +1492,21 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     if (!c) { setOpenDiffState(null); return; }
     withRoom('diff', 'the diff', () => { setOpenDiffState(c); setActiveTool('diff'); activatePane('diff'); });
   };
-  const openPreview = (p: Preview) => withRoom(`file:${p.path}`, p.name || 'the file', () => {
+  const openFilePane = (p: Preview) => withRoom(`file:${p.path}`, p.name || 'the file', () => {
     setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : [...items, p]);
     setActivePreviewPath(p.path);
     setActiveTool('file');
     activatePane(`file:${p.path}`);
   });
+  // Every picture a person opens here (chat, Sources, Files, Artifacts, Quick open) shows in a lightbox
+  // over the workspace; Open in pane hands the same picture to a pane.
+  const [lightbox, setLightbox] = useState<Preview | null>(null);
+  const openPreview = (p: Preview) => {
+    if (p.kind === 'image' && p.dataUrl) setLightbox(p);
+    else openFilePane(p);
+  };
   const updatePreview = (p: Preview) => {
+    setLightbox((shown) => (shown?.path === p.path ? p : shown));
     setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : items);
   };
   const closePreview = (path: string) => {
@@ -1733,7 +1736,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       openTerminal('agent');
     } else if (name === 'git') openGitPane();
     else if (name === 'overview') { if (!paneState.current.panelOpen) onOpenPanel?.(); activatePane('overview'); }
-    else if (name === 'files') openPreview(await openWorkspaceFile(source, chat.hostedId || chat.id, request.path ?? ''));
+    else if (name === 'files') openFilePane(await openWorkspaceFile(source, chat.hostedId || chat.id, request.path ?? ''));
     else if (name === 'diff') {
       const reply = await source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000);
       const first = changesFromReply(reply)[0];
@@ -2137,7 +2140,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
               } else if (tab.startsWith('file:')) {
                 const filePath = tab.slice(5).trim();
                 if (filePath) {
-                  void openWorkspaceFile(source, chat.hostedId || chat.id, filePath).then(openPreview).catch(() => undefined);
+                  void openWorkspaceFile(source, chat.hostedId || chat.id, filePath).then(openFilePane).catch(() => undefined);
                 }
               }
             }
@@ -2333,9 +2336,11 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} terminalDisabled={conv.isOffline} onToast={setToast} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} onOpenDevice={openDevicePane} deviceOpen={devicePaneOpen} onOpenMachines={onOpenMachineSettings} />
+          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} terminalDisabled={conv.isOffline} onToast={setToast} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} onOpenDevice={openDevicePane} deviceOpen={devicePaneOpen} onOpenMachines={onOpenMachineSettings} onOpenAccount={onOpenAccountSettings} />
         </>
       )}
+      {lightbox?.dataUrl && <Lightbox image={{ name: lightbox.name, dataUrl: lightbox.dataUrl, gallery: lightbox.gallery, chatGallery: lightbox.chatGallery }} onClose={() => setLightbox(null)}
+        onOpenInPane={(shown) => openFilePane({ ...(shown.dataUrl === lightbox.dataUrl && lightbox.inRepo != null ? lightbox : { path: shown.name, name: shown.name, kind: 'image', language: '', truncated: false, chatGallery: lightbox.chatGallery }), dataUrl: shown.dataUrl, gallery: shown.gallery })} />}
       <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={closePane} />
       <DockTargets layout={layout} />
     </div>
@@ -2370,7 +2375,7 @@ function changesFromReply(r: Record<string, unknown>): Change[] {
   return parsed.length === 0 && typeof r.status === 'string' ? changesFromStatus(r.status) : parsed;
 }
 
-function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onUpdatePreview, onBrowser, onTerminal, agentTerminalOpen, workspaceTerminalOpen, terminalDisabled, onToast, onOpenPr, onOpenWorkers, onOpenGraph, browserHidden, onOpenDevice, deviceOpen, onOpenMachines }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onUpdatePreview?: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; agentTerminalOpen: boolean; workspaceTerminalOpen: boolean; terminalDisabled?: boolean; onToast: (m: string) => void; onOpenPr: (target: number | 'new') => void; onOpenWorkers: () => void; onOpenGraph: () => void; browserHidden: boolean; onOpenDevice: () => void; deviceOpen: boolean; onOpenMachines?: () => void }) {
+function Overview({ source, chat, messages, refreshKey = 0, position, layout, onOpenChat, openFile, onOpenFile, onChanges, onBranchInfo, onPreview, onUpdatePreview, onBrowser, onTerminal, agentTerminalOpen, workspaceTerminalOpen, terminalDisabled, onToast, onOpenPr, onOpenWorkers, onOpenGraph, browserHidden, onOpenDevice, deviceOpen, onOpenMachines, onOpenAccount }: { source: Source; chat: ChatT; messages: Message[] | null; refreshKey?: number; position?: CSSProperties; layout: ReturnType<typeof useWorkspaceLayout>; onOpenChat: (id: string) => void; openFile: string | null; onOpenFile: (c: Change) => void; onChanges?: (c: Change[]) => void; onBranchInfo?: (b: GitBranch | null, wt: string | null, origin?: boolean) => void; onPreview: (p: Preview) => void; onUpdatePreview?: (p: Preview) => void; onBrowser: (url?: string) => void; onTerminal: (kind: 'agent' | 'workspace') => void; agentTerminalOpen: boolean; workspaceTerminalOpen: boolean; terminalDisabled?: boolean; onToast: (m: string) => void; onOpenPr: (target: number | 'new') => void; onOpenWorkers: () => void; onOpenGraph: () => void; browserHidden: boolean; onOpenDevice: () => void; deviceOpen: boolean; onOpenMachines?: () => void; onOpenAccount?: () => void }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [changesError, setChangesError] = useState('');
   // The agent runs on an SSH target: its dev server preview is on that machine, so it is not offered.
@@ -2433,6 +2438,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
     <aside className="panel overview" data-pane="overview" style={position} aria-label="Overview">
       <OverviewLayout layout={layout} />
       <MachineRow source={source} chat={chat} onManage={onOpenMachines} />
+      <RemoteRow source={source} chat={chat} onSignIn={onOpenAccount} />
       <button type="button" className="ov-row" disabled={terminalDisabled} aria-pressed={agentTerminalOpen} title="Opens the agent's own terminal in a pane" onClick={() => onTerminal('agent')}><Icon name="terminal" /><span className="grow">Agent terminal</span>{agentTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
       <button type="button" className="ov-row" disabled={terminalDisabled} aria-pressed={workspaceTerminalOpen} title={remote ? 'Shows shells in the chat folder on the remote host, or starts one' : 'Shows your workspace shells in a pane, or starts one'} onClick={() => onTerminal('workspace')}><Icon name="terminal" /><span className="grow">Workspace terminal</span>{workspaceTerminalOpen && <span className="meta">Open</span>}<Icon name="forward" size={14} /></button>
       <button type="button" className="ov-row" aria-expanded={showFiles} title={changesError && !noFolder ? `Could not read changes: ${changesError}` : noFolder ? 'This chat has no project folder' : undefined} onClick={() => setShowFiles((v) => !v)}>
