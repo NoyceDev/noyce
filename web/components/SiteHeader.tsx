@@ -17,10 +17,10 @@ export default function SiteHeader() {
   const pathname = usePathname() ?? "/";
   const [section, setSection] = useState<string | null>(null);
 
-  // On the home page, Product and Agents mark themselves while their section is on screen.
+  // On the home page, Agents marks itself while its section is on screen.
   useEffect(() => {
     if (pathname !== "/" || typeof IntersectionObserver === "undefined") { setSection(null); return; }
-    const ids = ["features", "agents"];
+    const ids = ["agents"];
     const seen = new Set<string>();
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) { if (entry.isIntersecting) seen.add(entry.target.id); else seen.delete(entry.target.id); }
@@ -51,7 +51,7 @@ export default function SiteHeader() {
     <div className="pm-header-inner">
       <Link className="pm-brand" href="/" aria-label={`${NAME} home`}><BrandMark /><span>{NAME}</span></Link>
       <nav id="site-navigation" className={open ? "pm-nav is-open" : "pm-nav"} aria-label="Main navigation" onClick={() => setOpen(false)}>
-        <Link href="/#features" aria-current={current("/#features")}>Product</Link>
+        <Link href="/features" aria-current={current("/features")}>Product</Link>
         <Link href="/#agents" aria-current={current("/#agents")}>Agents</Link>
         <Link className="pm-nav-jake" href="/jake" aria-current={current("/jake")}><JakeFace size={20} bare />Jake</Link>
         <Link href="/docs" aria-current={current("/docs")}>Docs</Link>

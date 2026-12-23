@@ -5,6 +5,6 @@ import SiteFooter from "./SiteFooter";
 
 export default function FooterWrapper() {
   const pathname = usePathname();
-  if (pathname === "/" || pathname.startsWith("/console") || pathname.startsWith("/auth") || pathname.startsWith("/demo")) return null;
+  if (pathname === "/" || pathname === "/jake" || pathname.startsWith("/console") || pathname.startsWith("/auth") || pathname.startsWith("/demo")) return null;
   return <SiteFooter />;
 }
