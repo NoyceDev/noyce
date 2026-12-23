@@ -3,8 +3,8 @@ import JakeClient from "./JakeClient";
 
 export const metadata = pageMetadata(
   "/jake",
-  "Jake: Always-on assistant for Claude Code and Codex | Noyce",
-  "Join the Jake waitlist. Jake will watch CI, turn tickets into pull requests with Claude Code and Codex, keep your reminders, and wait for your yes.",
+  "Meet Jake, your open-source dev sidekick | Noyce",
+  "Touch grass. Jake's got the code. Text him what you need: he puts your coding agents on it, and nothing goes out until you say yes. Free in Noyce.",
 );
 
 export default function JakePage() {

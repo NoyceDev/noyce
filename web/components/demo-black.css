@@ -1,0 +1,15 @@
+/* The demo in true black (/demo?theme=black), as the site shows it. Only the app's own colour tokens change. The
+   !important is needed because the app writes a saved accent or plugin theme straight onto <html> as it opens. */
+:root[data-black] {
+  --canvas: #000000 !important;
+  --panel: #050505 !important;
+  --raised: #0d0d0d !important;
+  --hover: #151515 !important;
+  --selected: #1b1b1b !important;
+  --line: #1c1c1c !important;
+  --line-strong: #2c2c2c !important;
+  --code-bg: #111111 !important;
+  --on-accent: #050505 !important;
+  --on-attention: #050505 !important;
+  --warn-bg: #17130a !important;
+}

@@ -1,30 +1,7 @@
-/* Homepage sections. Shared marketing tokens, header, footer and buttons live in site.css.
-   Restraint is the point: no icon chips, no card washes, no per-section reveals. Motion lives in the
-   hero load, the hero tilt and the agents carousel only. */
-
-/* ---------- hero ---------- */
-.pm-hero { position: relative; padding-top: clamp(136px, 18vh, 184px); text-align: center; }
-.pm-hero-copy { display: flex; flex-direction: column; align-items: center; }
-.pm-hero h1 { font: 500 clamp(46px, 7.2vw, 96px)/1.0 var(--pm-display); letter-spacing: -.048em; color: var(--pm-text); padding-bottom: .04em; text-wrap: balance; animation: pm-rise .9s var(--pm-ease) both; }
-.pm-hero-copy > p:not(.pm-hero-note) { max-width: 600px; margin-top: 24px; font-size: clamp(17px, 1.45vw, 20px); line-height: 1.6; color: var(--pm-text-2); text-wrap: pretty; animation: pm-rise .9s var(--pm-ease) .08s both; }
-.pm-ctas { margin-top: 36px; display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; animation: pm-rise .9s var(--pm-ease) .16s both; }
-.pm-hero-note { margin-top: 20px; font-size: 13.5px; color: var(--pm-text-3); animation: pm-rise .9s var(--pm-ease) .2s both; }
-.pm-hero-shot { position: relative; margin-top: clamp(64px, 8vw, 96px); animation: pm-rise 1.2s var(--pm-ease) .28s both; }
-.pm-hero-shot .pm-window { position: relative; transform-origin: 50% 0; }
-@supports (animation-timeline: view()) {
-  .pm-hero-shot .pm-window { animation: pm-tilt linear both; animation-timeline: view(); animation-range: entry 0% cover 45%; }
-  @keyframes pm-tilt { from { transform: perspective(1800px) rotateX(12deg) scale(.95); } to { transform: none; } }
-}
-.pm-glow { position: absolute; z-index: 0; left: 50%; top: 6%; width: min(1000px, 100%); aspect-ratio: 16 / 9; translate: -50% 0; background: radial-gradient(closest-side, rgb(184 90 42 / .2), rgb(16 60 70 / .55) 50%, transparent 80%); filter: blur(48px); pointer-events: none; }
-@keyframes pm-rise { from { opacity: 0; transform: translateY(12px); } }
+/* Parts of the homepage and /features. The homepage scenes are in components/landing/landing-scenes.css;
+   shared tokens, header, footer and buttons live in site.css. */
 
 /* ---------- agents ---------- */
-.pm-agents { padding-block: clamp(104px, 12vw, 160px) clamp(80px, 9vw, 120px); overflow: hidden; }
-.pm-agents-head > * { max-width: 640px; }
-.pm-agents h2 { font: 500 clamp(24px, 2.2vw, 30px)/1.25 var(--pm-display); letter-spacing: -.03em; color: var(--pm-text); }
-.pm-agents-head p { margin-top: 12px; color: var(--pm-text-2); font-size: 16.5px; line-height: 1.6; text-wrap: pretty; }
-.pm-agents-head p a { color: var(--pm-text); text-decoration: underline; text-decoration-color: rgb(143 183 190 / .55); text-underline-offset: 3px; transition: text-decoration-color .2s var(--pm-ease), color .2s var(--pm-ease); }
-.pm-agents-head p a:hover { color: var(--pm-accent); text-decoration-color: var(--pm-accent); }
 .pm-marquee { margin-top: 48px; padding-block: 18px; display: grid; gap: 28px; -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); }
 .pm-marquee-row { display: flex; width: max-content; animation: pm-scroll 60s linear infinite; }
 .pm-marquee-row.r2 { animation-duration: 75s; animation-direction: reverse; }
@@ -39,19 +16,11 @@
 .pm-marquee:has(li:hover) li:hover img { transform: scale(1.12); }
 @keyframes pm-scroll { to { transform: translateX(-50%); } }
 
-/* ---------- features ---------- */
-.pm-feature { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(40px, 6vw, 96px); align-items: center; padding-block: clamp(72px, 9vw, 120px); }
-.pm-feature.is-flipped .pm-feature-copy { order: 2; }
-.pm-feature.has-phone { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.pm-feature h2 { font: 500 clamp(30px, 3.4vw, 46px)/1.08 var(--pm-display); letter-spacing: -.04em; color: var(--pm-text); text-wrap: balance; }
-.pm-feature-copy > p { margin-top: 20px; font-size: 17px; line-height: 1.65; color: var(--pm-text-2); text-wrap: pretty; }
-.pm-feature-copy ul { margin-top: 28px; display: grid; gap: 10px; }
-.pm-feature-copy li { font-size: 15px; line-height: 1.5; color: var(--pm-text-3); }
-.pm-phone { justify-self: center; width: min(320px, 80%); border-radius: 40px; padding: 8px; background: var(--pm-surface-2); box-shadow: 0 0 0 1px var(--pm-line-2), 0 40px 80px -40px rgb(0 0 0 / .8); }
-.pm-phone img { display: block; width: 100%; height: auto; border-radius: 32px; }
-
 /* ---------- section heads on the homepage read left, like the feature copy ---------- */
 .pm-home .pm-section-head { max-width: 640px; margin-inline: 0; text-align: left; }
+.pm-features .pm-showcase { padding-top: clamp(112px, 15svh, 160px); }
+.pm-features .pm-showcase .pm-section-head { max-width: none; text-align: center; }
+.pm-features h1 { font-size: clamp(42px, 7vw, 100px); line-height: .98; letter-spacing: -.05em; }
 
 /* ---------- capabilities: a plain spec grid ---------- */
 .pm-capabilities { padding-block: clamp(88px, 10vw, 144px); }
@@ -60,11 +29,6 @@
 .pm-specs dt { font: 500 18px/1.3 var(--pm-display); letter-spacing: -.02em; color: var(--pm-text); }
 .pm-specs dd { margin: 10px 0 0; font-size: 15px; line-height: 1.65; color: var(--pm-text-2); text-wrap: pretty; }
 
-/* ---------- demo ---------- */
-.pm-demo { padding-block: clamp(72px, 9vw, 120px); }
-.pm-demo-frame { margin-top: 48px; height: clamp(640px, 78vh, 860px); }
-.pm-hero-shot .pm-demo-frame { margin-top: 0; height: auto; min-height: 560px; aspect-ratio: 16 / 9; }
-.pm-demo-frame iframe { display: block; width: 100%; height: 100%; border: 0; }
 
 /* ---------- privacy and FAQ: heading left, content right ---------- */
 .pm-privacy, .pm-faq { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 40px clamp(40px, 6vw, 96px); align-items: start; padding-block: clamp(80px, 9vw, 128px); }
@@ -80,24 +44,23 @@
 .pm-downloads { padding-block: clamp(72px, 9vw, 120px); }
 .pm-downloads .pm-picker { margin-top: 40px; }
 
-/* ---------- final call ---------- */
-.pm-final { padding-block: clamp(40px, 9svh, 160px); text-align: center; border-top: 1px solid var(--pm-line); }
-.pm-final h2 { font: 500 clamp(40px, 5.6vw, 72px)/1.02 var(--pm-display); letter-spacing: -.045em; color: var(--pm-text); }
-.pm-final p { margin-top: 18px; font-size: 18px; color: var(--pm-text-2); }
-.pm-final .pm-ctas { animation: none; }
-
-
 /* ---------- showcase: tabs with progress, one stage that crossfades ---------- */
 .pm-showcase { padding-block: clamp(72px, 9vw, 120px); }
-.pm-show { margin-top: 48px; display: grid; grid-template-columns: minmax(220px, 3fr) minmax(0, 9fr); gap: clamp(24px, 3vw, 48px); align-items: start; }
-.pm-show-tabs { display: grid; }
-.pm-show-tabs button { position: relative; display: block; width: 100%; text-align: left; padding: 14px 4px 15px; background: none; border: 0; color: var(--pm-text-3); font: 500 15px/1.3 var(--pm-display); letter-spacing: -.01em; cursor: pointer; transition: color .2s var(--pm-ease); }
-.pm-show-tabs button:hover, .pm-show-tabs button.is-active { color: var(--pm-text); }
+.pm-show { margin-top: 44px; }
+.pm-show-tabs { display: flex; justify-content: center; gap: clamp(20px, 2.6vw, 38px); }
+.pm-show-tabs button { position: relative; flex: none; min-height: 44px; padding: 10px 0 12px; background: none; border: 0; color: var(--pm-text-3); font: 550 clamp(16px, 1.4vw, 19px)/1.2 var(--pm-display); letter-spacing: -.02em; white-space: nowrap; cursor: pointer; transition: color .25s var(--pm-ease); }
+.pm-show-tabs button:hover, .pm-show-tabs button.is-active { color: #fff; }
 .pm-show-tabs button:focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 2px; border-radius: 4px; }
+.pm-show-tabs button:not(.is-active) .pm-show-bar { opacity: 0; }
 .pm-show-bar { position: absolute; inset: auto 0 0 0; height: 2px; background: var(--pm-line-2); }
 .pm-show-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--pm-copper-fill), var(--pm-copper)); transition: width .1s linear; }
 .pm-show-tabs button:not(.is-active) .pm-show-bar i { transition: none; }
-.pm-show-media { aspect-ratio: 16 / 10; }
+.pm-show-stage { max-width: 1060px; margin: 34px auto 0; }
+.pm-show-media { position: relative; flex: 1; }
+.pm-features .nl-lid { width: 90%; padding: 1.5% 1.3% 2.1%; border-radius: clamp(10px, 2.4vw, 26px) clamp(10px, 2.4vw, 26px) 4px 4px; background: #000; box-shadow: inset 0 0 0 1.5px #6d6b68, inset 0 0 0 3px #161616; }
+.pm-features .nl-screen { height: auto; padding: 0; aspect-ratio: 16 / 10; border-radius: 9px 9px 2px 2px; }
+.pm-features .nl-base { display: block; }
+.pm-features .nl-notch { display: none; }
 .pm-show-frame { position: absolute; inset: 0; opacity: 0; transition: opacity .6s var(--pm-ease); }
 .pm-show-frame.is-active { opacity: 1; }
 .pm-show-frame img, .pm-show-frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
@@ -105,12 +68,11 @@
 .pm-show-frame.is-contain img, .pm-show-frame.is-contain video { object-fit: contain; object-position: center; }
 .pm-show-blank { position: absolute; inset: 0; display: grid; place-items: center; background: var(--pm-surface); }
 .pm-show-blank span { font: 500 clamp(22px, 3vw, 36px)/1.1 var(--pm-display); letter-spacing: -.03em; color: var(--pm-text-3); }
-.pm-show-rail { display: flex; flex-direction: column; }
-.pm-show-caption { margin-top: 20px; display: flex; flex-direction: column; gap: 14px; align-items: flex-start; min-height: 0; }
-.pm-show-caption h3 { font: 500 clamp(20px, 1.8vw, 24px)/1.2 var(--pm-display); letter-spacing: -.03em; color: var(--pm-text); }
-.pm-show-caption p { margin-top: 8px; max-width: none; font-size: 15px; line-height: 1.55; color: var(--pm-text-2); text-wrap: pretty; }
-.pm-show-play { flex: none; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--pm-line-2); background: none; color: var(--pm-text); font: 500 14px/1 var(--pm-display); cursor: pointer; }
-.pm-show-play:hover { border-color: var(--pm-accent); }
+.pm-show-caption { display: grid; justify-items: center; gap: 10px; min-height: 176px; margin: 44px auto 0; text-align: center; align-content: start; }
+.pm-show-caption h2 { font: 600 clamp(24px, 2.6vw, 34px)/1.12 var(--pm-display); letter-spacing: -.035em; color: #fff; text-wrap: balance; }
+.pm-show-caption p { max-width: 60ch; margin: 12px auto 0; font-size: 16.5px; line-height: 1.58; color: var(--pm-text-2); text-wrap: pretty; }
+.pm-show-play { min-height: 44px; padding: 0 12px; border: 0; background: none; color: var(--pm-text-3); font: 500 14px/1 var(--pm-sans); cursor: pointer; }
+.pm-show-play:hover { color: var(--pm-text); }
 .pm-show-play:focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 2px; }
 
 @property --tab-fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
@@ -126,10 +88,9 @@
 .pm-chips span { font-size: 14.5px; line-height: 1.5; color: var(--pm-text-3); }
 
 @media (max-width: 960px) {
-  .pm-show { grid-template-columns: minmax(0, 1fr); }
   /* A scrollbar here is drawn over the copper progress underline on phones, so it is hidden on every
      pointer; touch, wheel and arrow keys still scroll, and an edge fade shows there is more. */
-  .pm-show-tabs { display: flex; overflow-x: auto; overflow-y: hidden; gap: 20px; scrollbar-width: none; overscroll-behavior-x: contain; --tab-fade: 32px; scroll-padding-inline: var(--tab-fade); }
+  .pm-show-tabs { justify-content: flex-start; overflow-x: auto; overflow-y: hidden; gap: 20px; scrollbar-width: none; overscroll-behavior-x: contain; --tab-fade: 32px; scroll-padding-inline: var(--tab-fade); }
   .pm-show-tabs::-webkit-scrollbar { display: none; width: 0; height: 0; }
   @supports (animation-timeline: scroll()) {
     .pm-show-tabs {
@@ -142,24 +103,17 @@
       animation-range: 0 var(--tab-fade), calc(100% - var(--tab-fade)) 100%;
     }
   }
-  .pm-show-tabs button { width: auto; white-space: nowrap; min-height: 44px; }
-  .pm-show-caption { flex-direction: column; min-height: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .pm-show-frame { transition: none; } }
 
 /* ---------- responsive ---------- */
 @media (max-width: 960px) {
-  .pm-feature, .pm-feature.has-phone, .pm-privacy, .pm-faq { grid-template-columns: minmax(0, 1fr); }
-  .pm-feature.is-flipped .pm-feature-copy { order: 0; }
+  .pm-privacy, .pm-faq { grid-template-columns: minmax(0, 1fr); }
   .pm-specs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
-  .pm-hero-shot .pm-demo-frame { height: 640px; aspect-ratio: auto; }
-  .pm-hero h1 br { display: none; }
-  .pm-ctas .pm-btn { flex: 1 1 100%; }
   .pm-specs { grid-template-columns: minmax(0, 1fr); gap: 32px; }
   .pm-rows > div { grid-template-columns: minmax(0, 1fr); }
-  .pm-demo-frame { height: 640px; }
   .pm-marquee { gap: 20px; }
 }
 @media (prefers-reduced-motion: reduce) {

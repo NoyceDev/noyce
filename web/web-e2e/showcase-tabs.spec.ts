@@ -6,7 +6,7 @@ const { defaultBrowserType: _browser, ...phone } = devices['Pixel 7'];
 test.use({ ...phone });
 
 test('phone feature tabs scroll without a scrollbar over the active underline', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/features');
   const strip = page.getByRole('tablist', { name: 'Features' });
   await strip.scrollIntoViewIfNeeded();
   const last = strip.getByRole('tab', { name: 'Workers' });

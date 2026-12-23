@@ -17,9 +17,9 @@ Anthropic Claude Code, OpenAI Codex and Google Antigravity are first-class: Noyc
 - **Search every chat.** Local full-text search across Claude Code, Codex and Antigravity history.
 - **Usage, quota and cost.** Tokens, estimated API-equivalent spend and quota per agent, with each number labelled exact, estimated, api or unknown, and the monthly plan value.
 
-## Next: Jake
+## Jake
 
-Jake is an always-on assistant for Noyce that is not released yet. It will watch your tickets and CI without running a model, build a fix on one agent and have another check it, keep reminders and lists, read your calendar and mail when you connect them, go on from another computer of yours when one is off, and hold every pull request, comment and mail for your approval. Waitlist and details: https://noyce.dev/jake
+Jake is the assistant inside Noyce. You text him in plain words and he does it in Noyce with the coding agents you already have: fix a bug, look into a question, review a teammate's work, open a chat, set a reminder, keep a list, read your calendar and mail. You choose the agent, the computer and whether another agent checks the work. He starts tickets on his own only when they match a rule you set, moves to another of your computers when one is off, and holds everything other people would see until you approve it or have allowed that kind of action. Mail always asks. Details: https://noyce.dev/jake
 
 ## Platforms and install
 
