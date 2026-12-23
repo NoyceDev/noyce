@@ -58,7 +58,7 @@ async fn answer(
         }
         "allow_computer" => {
             let yes = flag("on").ok_or("Say yes or no.")?;
-            super::hop::allow(db, yes).await?;
+            super::hop::allow(db, word("code").unwrap_or_default(), yes).await?;
             crate::changes::notify(&["jake"], Vec::new());
             return crate::automation::store(db, state).await;
         }
