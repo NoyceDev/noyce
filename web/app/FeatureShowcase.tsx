@@ -1,16 +1,17 @@
 "use client";
 
+import { IPhone } from "../components/jake/JakePhone";
 import Device from "../components/landing/Device";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 // Each clip lives at /media/features/<id>.mp4 with a poster at /media/features/<id>.jpg, recorded
 // by web/readme-record. A missing file falls back to a plain frame.
-type Item = { id: string; tab: string; title: string; body: string; fit?: "contain" };
+type Item = { id: string; tab: string; title: string; body: string; phone?: boolean };
 
 export const showcaseItems: Item[] = [
   { id: "workspace", tab: "Workspace", title: "A grid for everything you are running.", body: "Chats, terminals, files and the editor tile into a grid up to nine by nine. Quick Open jumps to any file, layouts save, and agents can open, split and resize panes too." },
   { id: "devices", tab: "Devices", title: "Your agent tests on a real phone.", body: "The Device pane shows an Android phone (USB or Wi-Fi) or an iOS Simulator on a Mac live beside the chat. Through the noyce_device tool the agent reads the screen layout, taps, types, and checks logs and crashes. It installs and launches only the app you bound, and you see every step and can stop it." },
-  { id: "phone", tab: "Phone remote", title: "Your desk, in your pocket.", body: "Follow chats, send instructions, answer approvals and questions, and use terminals from the Android app or any phone browser, over an end-to-end encrypted connection. Recent chats stay readable while the desktop is off.", fit: "contain" },
+  { id: "phone", tab: "Phone remote", title: "Your desk, in your pocket.", body: "Follow chats, send instructions, answer approvals and questions, and use terminals from the Android app or any phone browser, over an end-to-end encrypted connection. Recent chats stay readable while the desktop is off.", phone: true },
   { id: "workers", tab: "Workers", title: "Plan once, let workers run.", body: "The lead chat plans the work and starts other agents as workers, each in its own worktree, with dependencies and a cap on how many run at once." },
   { id: "review", tab: "Review", title: "Comment on a line, and the agent fixes it.", body: "Read every change as an inline or side-by-side diff. Line comments go back to the agent as its next instruction." },
   { id: "limits", tab: "Limits and handoff", title: "See the limit before you hit it.", body: "When an agent is about to run out, hand the work to another agent or model. A short chat goes over whole. A longer one goes as a brief of your open requests, decisions, changed files and failing tests, which you can read and edit first." },
@@ -32,9 +33,9 @@ function Frame({ item, active, near, playing }: { item: Item; active: boolean; n
     if (!v) return;
     if (active && playing) v.play().catch(() => undefined); else v.pause();
   }, [active, playing, videoOk]);
-  return <div className={`pm-show-frame${active ? " is-active" : ""}${item.fit === "contain" ? " is-contain" : ""}`} aria-hidden={!active}>
+  return <div className={`pm-show-frame${active ? " is-active" : ""}`} aria-hidden={!active}>
     {posterOk
-      ? <img ref={iref} src={near ? poster : undefined} alt="" width={1280} height={800} decoding="async" onError={() => setPosterOk(false)} />
+      ? <img ref={iref} src={near ? poster : undefined} alt="" width={item.phone ? 786 : 1280} height={item.phone ? 1544 : 800} decoding="async" onError={() => setPosterOk(false)} />
       : <div className="pm-show-blank"><span>{item.tab}</span></div>}
     {near && videoOk && posterOk && <video ref={vref} muted loop playsInline preload={active ? "auto" : "none"} poster={poster} onError={() => setVideoOk(false)}>
       <source src={`/media/features/${item.id}.mp4`} type="video/mp4" onError={() => setVideoOk(false)} />
@@ -97,6 +98,10 @@ export default function FeatureShowcase() {
   const cur = showcaseItems[index];
   const pct = running || elapsed ? Math.min(100, (elapsed / DURATION) * 100) : 0;
 
+  const frames = (phone: boolean) => <div className="pm-show-media">
+    {showcaseItems.map((item, i) => Boolean(item.phone) === phone && <Frame key={item.id} item={item} active={i === index} near={i === index || i === (index + 1) % showcaseItems.length || visible && touched.current} playing={running && !reduced} />)}
+  </div>;
+
   return <div className="pm-show" ref={root}>
       <div className="pm-show-tabs" role="tablist" aria-label="Features" aria-orientation="horizontal" onKeyDown={onKey}>
         {showcaseItems.map((item, i) => <button key={item.id} type="button" role="tab" id={`show-tab-${item.id}`} aria-selected={i === index} aria-controls="show-panel" tabIndex={i === index ? 0 : -1} className={i === index ? "is-active" : ""} onClick={() => jump(i)}>
@@ -104,10 +109,9 @@ export default function FeatureShowcase() {
           <span className="pm-show-bar" aria-hidden="true"><i style={{ width: i === index ? `${pct}%` : i < index ? "100%" : "0%" }} /></span>
         </button>)}
       </div>
-    <div className="pm-show-stage" id="show-panel" role="tabpanel" aria-labelledby={`show-tab-${cur.id}`}>
-      <Device><div className="pm-show-media">
-        {showcaseItems.map((item, i) => <Frame key={item.id} item={item} active={i === index} near={i === index || i === (index + 1) % showcaseItems.length || visible && touched.current} playing={running && !reduced} />)}
-      </div></Device>
+    <div className="pm-show-stage" id="show-panel" data-phone={cur.phone} role="tabpanel" aria-labelledby={`show-tab-${cur.id}`}>
+      <Device>{frames(false)}</Device>
+      <div className="pm-show-phone"><IPhone>{frames(true)}<span className="ap-home" aria-hidden="true" /></IPhone></div>
     </div>
       <div className="pm-show-caption">
         <div>
