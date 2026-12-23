@@ -20,7 +20,8 @@ import { HandoffNotice, MessageMarks, StateSection, useHandoff } from '../ui/Cha
 import { ago, agentName, stamp, when, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
 import { Icon } from '../ui/Icon';
-import { cachedChatBanner } from '../ui/link-status';
+import { JakeMark } from '../ui/jake/JakeFace';
+import { linkTone } from '../ui/link-status';
 import { Confirm } from '../ui/Confirm';
 import { CopyButton, copyText } from '../ui/Copy';
 import { ExportChatMenu } from '../ui/ExportChat';
@@ -236,7 +237,7 @@ function ClampedBubble({ text }: { text: string }) {
 }
 
 /** Your message, with files attached in Noyce shown under it. */
-function UserMessage({ source, chat, m, onOpen, onImageLoaded, buildGallery, onToast }: { onToast: (text: string) => void; source: Source; chat: ChatT; m: Message; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
+function UserMessage({ source, chat, m, his, onOpen, onImageLoaded, buildGallery, onToast }: { onToast: (text: string) => void; source: Source; chat: ChatT; m: Message; /** Jake wrote it. */ his?: boolean; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
   const { body, files, images, names, side } = useMemo(() => {
     // A side chat's first message: the brief the desktop sent with it folds into a chip.
     const side = splitSideContext(m.text);
@@ -257,6 +258,7 @@ function UserMessage({ source, chat, m, onOpen, onImageLoaded, buildGallery, onT
   }, [m.text]);
   return (
     <div className="bubble-wrap" data-ask={m.id} data-event-id={m.id}>
+      {his && <span className="said-by-jake"><JakeMark size={16} />Jake</span>}
       {side && <SideContextChip context={side}><ReplyMarkdown text={side.brief} /></SideContextChip>}
       {images > 0 && <HistoryImages source={source} chatId={chat.id} eventId={m.id} count={images} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} names={names} label={`Pasted image, ${clock(m.at)}`} />}
       {body.trim() && <ClampedBubble text={body} />}
@@ -888,9 +890,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   }, [handoff, messages]);
   useLayoutEffect(() => { if (toast) setNoteNewer(true); }, [toast]);
   useLayoutEffect(() => { if (error) setNoteNewer(false); }, [error]);
-  const offlineAt = isOffline ? source.dataAsOf?.(chat.id) : undefined;
-  const offlineStamp = offlineAt ? stamp(offlineAt) : '';
-  const offlineCopy = cachedChatBanner(linkState, offlineStamp);
+  // The box stays open for typing while the link comes back; only sending waits for it.
+  const linkDown = isOffline && linkTone(linkState) !== 'pending';
   const offlineSaveProblem = source.offlineSaveProblem?.(chat.id);
   // A card above answers the agent here, so a banner sending you to its terminal would ask twice.
   const setupShown = Boolean(setup) && !(approvals.length > 0 && (setup?.blocker === 'permission' || setup?.blocker === 'setup'));
@@ -932,7 +933,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         <div className="chat-column" onClick={(e) => { if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast, onChoose: (name, paths, open) => setFileChoice({ name, paths, open }) }); }}>
           <LoadingState loading={messages === null} error={messages === null ? loadError : ''} what="the conversation" onRetry={() => load()} skeleton={<SkChat />} />
           {more && messages !== null && !isOffline && <p className="older-note">Earlier messages load as you scroll up. <button type="button" className="btn sm" onClick={loadOlder}>Load earlier messages</button></p>}
-          {more && messages !== null && isOffline && <p className="older-note" role="status">Older messages are not on this phone; connect to the desktop or view them there.</p>}
+          {more && messages !== null && linkDown && <p className="older-note" role="status">Earlier messages are on your desktop.</p>}
           {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={() => load()}>Retry</button></p>}
           {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">{isRemoteChat(chat) ? 'This agent runs in its terminal on another machine: its replies show in the agent terminal, and you can type there.' : 'No messages yet. Say what you want to build.'}</p>}
           {view.map((b, i) => b.kind === 'tools' ? (
@@ -948,6 +949,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               source={source}
               chat={chat}
               m={b.m}
+              his={chat.byJake && !more && b.m === messages?.find((it) => it.role === 'user')}
               onOpen={openPreview}
               onImageLoaded={onImageLoaded}
               buildGallery={buildGallery}
@@ -1071,12 +1073,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             </button>}
           </div>
         )}
-        {isOffline && (
-          <div id={blockedId} className="offline-chat-banner" role="status">
-            <span className="offline-badge">{offlineCopy.badge}</span>
-            <span className="grow">{offlineCopy.text}</span>
-          </div>
-        )}
         {!isOffline && offlineSaveProblem && (
           <div className="offline-chat-banner" role="status">
             <span className="grow">{offlineSaveProblem}</span>
@@ -1124,7 +1120,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           project={chat.project}
           chips={false}
           onOpenTerminal={(chat.hostedId || chat.managed) && !isOffline ? () => openTerminal() : undefined}
-          disabled={isOffline}
+          disabled={linkDown}
           compact
           approvals={!watchOnly && chat.agent !== 'generic-cli' ? {
             managed: chat.managed,
@@ -1134,11 +1130,11 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           planModeControl={!watchOnly && setup?.planMode != null ? (
             <PlanModeToggle source={source} chat={chat} on={setup.planMode} onChanged={reloadSetup} onError={setError} />
           ) : undefined}
-          placeholder={isOffline ? offlineCopy.placeholder : 'Reply, @ to mention files, / for commands'}
+          placeholder={linkDown ? 'Offline. You can read, not send.' : 'Reply, @ to mention files, / for commands'}
           running={((chat.state === 'running' && !settled) || Boolean(setup?.busy)) && !setup?.blocker && !setup?.limitMessage}
           hasQueued={Boolean(chat.queuedCount) && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || isOffline}
-          sendBlockedBy={isOffline || (setup?.blocker && setupShown) ? blockedId : undefined}
+          sendBlockedBy={isOffline ? 'link-pill' : setup?.blocker && setupShown ? blockedId : undefined}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt').finally(reloadSetup)}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}

@@ -1,5 +1,5 @@
 // One reading of the link to the desktop for everything that shows it: the header dot, the
-// computer sheet and the banner all start from the same state, so they cannot disagree.
+// computer sheet and the pill all start from the same state, so they cannot disagree.
 
 export type LinkTone = 'online' | 'pending' | 'offline';
 
@@ -10,7 +10,7 @@ export function linkTone(link: string): LinkTone {
   return 'offline';
 }
 
-/** The word for the dot, matching the banner under the header. */
+/** The word for the dot, matching the pill under the header. */
 export function linkWord(link: string, remoteOff = false): string {
   switch (linkTone(link)) {
     case 'online': return 'Connected';
@@ -24,41 +24,33 @@ export function hostOfflineStatus(remoteEnabled?: boolean): string {
   return remoteEnabled === false ? 'Offline (Remote Off)' : 'Offline';
 }
 
-/** One stepped banner while connecting; offline copy only after a real failure. */
-export function linkBannerText(link: string, desktopName = '', step: 1 | 2 | 3 = 1, reason = ''): string {
+/** The word or two on the pill. */
+export function linkPillWord(link: string): string {
+  switch (link) {
+    case 'approving': return 'Accept on your computer';
+    case 'no-desktop': return 'No computer yet';
+    case 'offline': return 'Offline';
+    default: return 'Connecting';
+  }
+}
+
+/** What the pill says when it is pressed. */
+export function linkBannerText(link: string, desktopName = '', reason = ''): string {
   const target = desktopName.trim() || 'your desktop';
   switch (link) {
     case 'finding':
-      return `Connecting to ${target}: step 1 of 3`;
     case 'connecting':
-      return `Connecting to ${target}: step ${step === 3 ? 3 : 2} of 3`;
+      return `Connecting to ${target}.`;
     case 'approving':
       return `Waiting for ${target} to accept this device. Keep Noyce open on it.`;
     case 'offline':
       if (reason === 'remote_off') return `${desktopName.trim() || 'Desktop'} Offline (Remote Off)`;
-      return reason ? `Showing the last numbers it shared. ${reason}` : 'Your desktop is offline. Showing the last numbers it shared.';
+      return reason || 'Your desktop is offline.';
     case 'no-desktop':
       return 'No desktop is shared with this account yet. On your desktop, open Settings, Devices and phone.';
     default:
       return '';
   }
-}
-
-/** Read-only banner copy for a cached chat while the link is connecting or offline. */
-export function cachedChatBanner(link: string, offlineStamp = ''): { badge: string; text: string; placeholder: string } {
-  const age = offlineStamp ? `, as of ${offlineStamp === 'now' ? 'just now' : offlineStamp}` : '';
-  if (link === 'offline') {
-    return {
-      badge: `Offline${age}`,
-      text: 'Read-only while your desktop is off.',
-      placeholder: 'Offline, read-only while your desktop is off',
-    };
-  }
-  return {
-    badge: `Saved copy${age}`,
-    text: 'Saved copy. Connecting...',
-    placeholder: 'Saved copy. Connecting...',
-  };
 }
 
 /**

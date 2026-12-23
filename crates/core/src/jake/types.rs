@@ -296,6 +296,8 @@ const GIB: u64 = 1024 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JakeSettings {
+    /// Whether he has introduced himself.
+    pub met: bool,
     /// Off until the person turns him on.
     pub enabled: bool,
     /// Stops new steps and watching.
@@ -364,6 +366,7 @@ fn confirmed_only<'de, D: Deserializer<'de>>(
 impl Default for JakeSettings {
     fn default() -> Self {
         Self {
+            met: false,
             enabled: false,
             paused: false,
             on_phone: false,

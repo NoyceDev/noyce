@@ -52,7 +52,7 @@ export function ResumeOnReset({ source, sessionId, offer = false }: { source: So
   const armed = feedback?.state === 'waiting' || feedback?.state === 'checking';
   return <div className="notice" aria-label="Resume on reset">
     <div className="grow" role="status">
-      {offline ? 'Desktop disconnected. Resume status may be out of date.' : !loaded ? 'Loading resume status...' : feedback?.message || (supported ? 'Resume when it resets sends one continuation after quota is available. Continue opens the chat now.' : 'Automatic resume is not available for this chat. Send a message after the limit resets.')}
+      {offline ? 'This may be out of date.' : !loaded ? 'Loading resume status...' : feedback?.message || (supported ? 'Resume when it resets sends one continuation after quota is available. Continue opens the chat now.' : 'Automatic resume is not available for this chat. Send a message after the limit resets.')}
       {feedback?.eligible_after && <span> Reset time: {new Date(feedback.eligible_after).toLocaleString()}.</span>}
       {error && <p role="alert">{error}</p>}
     </div>

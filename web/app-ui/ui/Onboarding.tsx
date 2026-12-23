@@ -1,11 +1,12 @@
 // First-run setup and the Home checklist that keeps whatever was skipped or unfinished. Three
 // short steps, each skippable; progress is kept by the desktop so it resumes. Every Done shown
 // here comes from a live check; where Noyce cannot check something it says so.
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { type CSSProperties, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import type { Project, Source } from '../data/source';
 import { isHiddenProject } from '../data/source';
 import { DEMO_SETUP_NOTE, type OnboardingBackend } from '../data/onboarding';
 import { Icon } from './Icon';
+import { JakeFace } from './jake/JakeFace';
 import { CopyButton } from './Copy';
 import { reason } from './format';
 import { stepAction, stepState } from './setup-steps';
@@ -138,7 +139,7 @@ function AgentSteps({ provider }: { provider: ProviderStatus }) {
   );
 }
 
-export function SetupWizard({ backend, source, state, onChange, onClose, onFinish, onOpenSettings, saveError = '' }: {
+export function SetupWizard({ backend, source, state, onChange, onClose, onFinish, onOpenSettings, onMeetJake, saveError = '' }: {
   backend: OnboardingBackend;
   /** Why progress could not be saved, if it could not. */
   saveError?: string;
@@ -151,6 +152,8 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
   onFinish: (result: { agent: string | null; project: { folder: string; name: string } | null }) => void;
   /** Leaves setup for a Settings section; setup comes back when Settings closes. */
   onOpenSettings: (section: 'Account' | 'Agents') => void;
+  /** The end, with Jake's introduction next. */
+  onMeetJake: () => void;
 }) {
   const dialog = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -295,7 +298,9 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
   return (
     <div className="modal-backdrop setup-backdrop">
       <div className="modal setup" role="dialog" aria-modal="true" aria-labelledby="setup-title" aria-describedby="setup-step-title" ref={dialog} onKeyDown={trapTab}>
-        <div className="setup-top">
+        <div className="setup-top" style={{ '--night': at / STEPS.length + .1 } as CSSProperties}>
+          <i className="meet-dawn" aria-hidden="true" /><i className="meet-stars" aria-hidden="true" /><i className="meet-moon" aria-hidden="true" />
+          <JakeFace mood={checking ? 'working' : last ? 'done' : 'watching'} size={52} follow />
           <h1 id="setup-title" className="setup-title">Set up Noyce</h1>
           <button type="button" className="btn" onClick={close} aria-label="Close setup. Your progress is saved.">Close</button>
         </div>
@@ -308,7 +313,7 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
             </li>
           ))}
         </ol>
-        <div className="setup-body">
+        <div className="setup-body" key={step}>
           {backend.demo && <p className="setup-demo" role="note"><Icon name="info" size={14} /><span>{DEMO_SETUP_NOTE}</span></p>}
           {step === 'agents' && (
             <section data-setup-step="agents" aria-labelledby="setup-step-title">
@@ -376,6 +381,12 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
           )}
           {step === 'project' && <ProjectStep source={source} state={state} onChange={onChange} heading={heading} />}
           {step === 'phone' && <PhoneStep backend={backend} heading={heading} onSignIn={() => onOpenSettings('Account')} />}
+          {last && (
+            <div className="setup-jake">
+              <span className="grow"><strong>One more: Jake</strong><span className="set-desc">Text him what is left to do. He has your agents do it, and tells you in the morning.</span></span>
+              <button type="button" className="btn outline" onClick={() => { onChange({ ...state, finished: true, closed: false }); onMeetJake(); }}>Meet Jake</button>
+            </div>
+          )}
         </div>
         <div className="setup-foot">
           {saveError && <p className="error small" role="alert">{saveError}</p>}

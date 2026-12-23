@@ -43,6 +43,14 @@ function seedDay(home: string): void {
   task.run('t1', 'x1', 'SHOP-41', 'Cart loses items on reload', 'drafted', ago(200), ago(40));
   task.run('t2', 'x2', 'SHOP-52', 'Prices show the wrong currency for visitors from Switzerland', 'proposed', ago(12), ago(12));
   db.prepare("INSERT INTO jake_outbox(id, task_id, seq, kind, target, body_redacted, state, created_at) VALUES ('o1', 't1', 1, 'draft_pr_early', '{}', ?, 'draft', ?)").run(PR, ago(40));
+  // The chat of the agent he had fix it.
+  db.prepare("INSERT INTO session(id, agent, surface, project_id, title, state, started_at, last_event_at) VALUES ('codex:run', 'codex', 'cli', 'demo', 'SHOP-41: Cart loses items on reload', 'idle', ?, ?)").run(ago(200), ago(60));
+  db.prepare("INSERT INTO jake_session(run_id, task_id, kind, agent, started_at) VALUES ('run-1', 't1', 'step', 'codex', ?)").run(ago(200));
+  db.prepare("INSERT INTO conversation_member(host_id, conversation_id, native_id, position, agent) VALUES ('run-1', 'run-1', 'codex:run', 0, 'codex')").run();
+  chatEvent.run('w1', 'codex:run', 1, 'user', 'Fix SHOP-41: items leave the cart when the page is loaded again. Add a test that fails first.', ago(200));
+  chatEvent.run('w2', 'codex:run', 2, 'assistant', 'The cart was read before it was saved. I fixed the order and added a test.', ago(180));
+  chatEvent.run('w3', 'codex:run', 3, 'user', 'thanks, also try it with two tabs open', ago(170));
+  chatEvent.run('w4', 'codex:run', 4, 'assistant', 'Works with two tabs as well.', ago(160));
   const event = db.prepare("INSERT INTO jake_event(id, source, kind, external_id, title, labels_json, payload_redacted, updated_at, seen_at) VALUES (?, 'linear', 'assigned', ?, ?, '[]', ?, ?, ?)");
   const news = db.prepare('INSERT INTO jake_brief_item(id, event_id, kind, task_id, created_at) VALUES (?, ?, ?, ?, ?)');
   event.run(1, 'x1', 'SHOP-41: Cart loses items on reload', 'Items stay in the cart now. A second agent checked it and all 214 tests pass.', ago(40), ago(40));
@@ -58,8 +66,13 @@ function seedDay(home: string): void {
 }
 
 let daemon: Daemon;
-test.beforeAll(async () => { daemon = await startDaemon({ noAgents: true }); });
+test.beforeAll(async () => {
+  daemon = await startDaemon({ noAgents: true });
+  await askJake('meet', { on: false });
+});
 test.afterAll(async () => { await daemon.stop(); });
+
+const askJake = (op: string, more: Record<string, unknown>) => fetch(`${daemon.base}/api/v1/command`, { method: 'POST', headers: { Authorization: `Bearer ${daemon.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'jake', op, ...more }) });
 
 const open = async (page: Page) => {
   await page.goto(`${daemon.consoleUrl}#jake`);
@@ -68,7 +81,7 @@ const open = async (page: Page) => {
 
 test('an empty conversation says hello and offers a start', async ({ page }) => {
   await open(page);
-  await expect(page.getByRole('heading', { name: /I.m Jake/ })).toBeVisible();
+  await expect(page.getByRole('log', { name: 'Messages' }).getByText(/Hey, I.m Jake/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remind me in 20 minutes to stretch' })).toBeVisible();
   if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/empty.png` });
 });
@@ -92,6 +105,26 @@ test.describe('after a day with him', () => {
     await page.goto(`${daemon.consoleUrl}#home`);
     await expect(page.locator('.chat-row').first()).toBeVisible();
     await expect(page.getByText('What Jake was told')).toHaveCount(0);
+  });
+
+  test('the chats of the agents he starts are open to the person, and his words are marked as his', async ({ page }) => {
+    await page.goto(`${daemon.consoleUrl}#home`);
+    const row = page.locator('.chat-row').filter({ hasText: 'SHOP-41' });
+    await expect(row.getByText('Started by Jake')).toBeAttached();
+    await expect(page.locator('.chat-row').filter({ hasNotText: 'SHOP-41' }).getByText('Started by Jake')).toHaveCount(0);
+    await row.click();
+    const asked = page.locator('.bubble-wrap');
+    await expect(asked).toHaveCount(2);
+    await expect(asked.first()).toContainText('Fix SHOP-41');
+    await expect(asked.first().locator('.said-by-jake')).toHaveText('Jake');
+    // What the person writes there is their own.
+    await expect(asked.nth(1).locator('.said-by-jake')).toHaveCount(0);
+    if (process.env.JAKE_SHOTS) for (const [name, width, height] of [['run-wide', 1280, 800], ['run-phone', 390, 844]] as const) {
+      await page.setViewportSize({ width, height });
+      const back = page.getByRole('button', { name: 'Back to chat', exact: true });
+      if (await back.isVisible()) await back.click();
+      await page.screenshot({ path: `${process.env.JAKE_SHOTS}/${name}.png` });
+    }
   });
 
   test('a draft opens in its message, and only what was shown is sent', async ({ page }) => {

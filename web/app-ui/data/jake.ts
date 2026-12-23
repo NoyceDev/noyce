@@ -30,7 +30,7 @@ export type JakeReminder = { id: number; text: string; repeat: string; act: bool
 export type JakeListItem = { id: number; list: string; text: string; done_at: string | null };
 export type JakeState = {
   mood: JakeMood; line: string; chats: string[];
-  settings: Record<string, unknown> & { enabled: boolean; paused: boolean };
+  settings: Record<string, unknown> & { met: boolean; enabled: boolean; paused: boolean };
   tasks: JakeTask[];
   brief: { id: number; kind: string; task_id: string | null; event: { url: string | null } }[];
   reminders: JakeReminder[]; lists: JakeListItem[];

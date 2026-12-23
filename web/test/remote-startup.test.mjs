@@ -4,7 +4,7 @@ import test, { mock } from 'node:test';
 import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
-const { RemoteLink, FIRST_RETRY_MS, FIRST_HANDSHAKE_MS } = await import(new URL('../app-ui/data/remote.ts', import.meta.url));
+const { RemoteLink, FIRST_RETRY_MS, FIRST_HANDSHAKE_MS, QUIET_MS, STILL_THERE_MS } = await import(new URL('../app-ui/data/remote.ts', import.meta.url));
 
 const ROOM = 'room_0123456789abcdef';
 const KEY = 'a'.repeat(64);
@@ -257,5 +257,76 @@ test('a desktop the account refuses to remove stays listed and says why', async 
     link.hosts = [{ id: 'd2', name: 'Desktop d3e7', lastSeenAt: '', online: false, remoteEnabled: false, accepting: null }];
     await assert.rejects(link.forgetHost('d2'), /refused/);
     assert.equal(link.hosts.length, 1);
+  } finally { teardown(); }
+});
+
+/** Every state the link says from here on, without repeats. */
+function said(link) {
+  const states = [];
+  link.onChange(() => { if (states.at(-1) !== link.state) states.push(link.state); });
+  return states;
+}
+async function readyLink() {
+  const { link } = build();
+  link.reconnect();
+  await tick(60);
+  await FakeSocket.all[0].handshake();
+  await tick(20);
+  assert.equal(link.state, 'ready');
+  return link;
+}
+
+test('a link that drops for a moment comes back without ever saying offline', async () => {
+  setup();
+  try {
+    const link = await readyLink();
+    const states = said(link);
+    FakeSocket.all.at(-1).close();
+    await tick(40);
+    mock.timers.tick(FIRST_RETRY_MS);
+    await tick(80);
+    await FakeSocket.all.at(-1).handshake();
+    assert.equal(link.state, 'ready');
+    assert.ok(!states.includes('offline'), states.join(' '));
+  } finally { teardown(); }
+});
+
+test('a computer that stays away is said once, not again with every try', async () => {
+  setup();
+  try {
+    const link = await readyLink();
+    const states = said(link);
+    for (let i = 0; i < 12; i++) {
+      FakeSocket.all.at(-1).close();
+      await tick(40);
+      mock.timers.tick(QUIET_MS);
+      await tick(80);
+    }
+    assert.deepEqual(states, ['connecting', 'offline']);
+    // Asking for it by hand shows that something happens.
+    link.reconnect();
+    await tick(5);
+    assert.equal(link.state, 'connecting');
+  } finally { teardown(); }
+});
+
+test('coming back to the app keeps a link that still answers and rebuilds one that does not', async () => {
+  setup();
+  try {
+    const link = await readyLink();
+    const socket = FakeSocket.all.at(-1);
+    const states = said(link);
+    link.cameBack(60_000);
+    await tick(20);
+    await socket.answer({ type: 'changed', topics: ['chats'], deleted: [] });
+    mock.timers.tick(STILL_THERE_MS);
+    await tick(40);
+    assert.equal(socket.closed, false);
+    assert.deepEqual(states, []);
+    link.cameBack(60_000);
+    mock.timers.tick(STILL_THERE_MS);
+    await tick(80);
+    assert.equal(socket.closed, true);
+    assert.ok(!states.includes('offline'));
   } finally { teardown(); }
 });

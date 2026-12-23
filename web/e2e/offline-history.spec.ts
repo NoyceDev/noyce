@@ -38,19 +38,36 @@ test('phone (390px): reads saved chats offline with disabled composer, missing a
   await expect(page.locator('.md')).toContainText('I checked the token refresh flow and fixed the race.');
   await expect(page.locator('.attach-thumb img')).toBeVisible();
 
-  // Desktop goes offline.
-  await page.evaluate(() => {
-    (window as unknown as { __setOfflineLinkState: (s: string) => void }).__setOfflineLinkState('offline');
-  });
+  const link = (state: string) => page.evaluate((s) => {
+    (window as unknown as { __setOfflineLinkState: (s: string) => void }).__setOfflineLinkState(s);
+  }, state);
 
-  // Read-only banner marked "Offline, as of <time>" and composer disabled.
-  await expect(page.locator('.offline-chat-banner')).toContainText('Offline, as of');
-  await expect(page.locator('.offline-chat-banner')).toContainText('Read-only while your desktop is off.');
+  // A link that is coming back: nothing is said at first, then a small pill; typing goes on, sending waits.
+  await link('connecting');
+  await page.locator('#composer-input').fill('Keep this');
+  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await expect(page.locator('.link-pill')).toHaveCount(0);
+  const pill = page.locator('.link-pill-word');
+  await expect(pill).toHaveText('Connecting');
+  await link('ready');
+  await expect(pill).toHaveCount(0);
+  await expect(page.locator('#composer-input')).toHaveValue('Keep this');
+
+  // Desktop goes offline: one word, the reason when pressed, and composer disabled.
+  await link('offline');
+  await expect(pill).toHaveText('Offline');
+  if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/link-offline.png` });
+  expect((await pill.boundingBox())!.height).toBeLessThan(28);
+  await pill.click();
+  await expect(page.locator('.link-why')).toContainText('Your desktop is offline.');
+  if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/link-why.png` });
+  await pill.click();
+  await expect(page.locator('.link-why')).toHaveCount(0);
   await expect(page.locator('#composer-input')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
 
   // Older messages notice explains desktop is needed when offline.
-  await expect(page.locator('.older-note')).toContainText('Older messages are not on this phone; connect to the desktop or view them there.');
+  await expect(page.locator('.older-note')).toContainText('Earlier messages are on your desktop.');
 
   // Cached attachment stays visible; uncached attachment shows placeholder and desktop notice on tap.
   await expect(page.locator('.attach-thumb img')).toBeVisible();

@@ -114,6 +114,8 @@ export interface Chat {
   subagentDescription?: string;
   /** True when this chat belongs to a one-task worker or orchestration plan worker. */
   isWorker?: boolean;
+  /** Jake started this chat's agent: the first message is his. */
+  byJake?: boolean;
   /** Short worker label preferred over a truncated plan title or prompt. */
   workerLabel?: string;
   costUsd?: number;
@@ -523,7 +525,6 @@ export interface Connection {
   readonly state: 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
   readonly desktopName: string;
   readonly desktopId?: string;
-  readonly connectStep?: 1 | 2 | 3;
   readonly hosts?: PairedHost[];
   readonly capabilities?: HostCapabilities | null;
   /** Why the link is not ready, in plain words (empty when it is, or when nothing is known). */

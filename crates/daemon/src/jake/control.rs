@@ -140,6 +140,24 @@ async fn answer(
                 .jake_dismiss_brief_item(item, Utc::now())
                 .map_err(|error| error.to_string())?;
         }
+        "meet" => {
+            let on = flag("on").ok_or("Say on or off.")?;
+            let db = db.lock().await;
+            update(&db, |settings| {
+                settings.met = true;
+                settings.enabled |= on;
+                Ok(())
+            })?;
+            let settings = db.jake_settings().map_err(|error| error.to_string())?;
+            // Met again, he does not say it twice.
+            db.jake_add_own(
+                noyce_core::jake::HELLO,
+                noyce_core::jake::HELLO,
+                &noyce_core::jake::hello(&settings),
+                Utc::now(),
+            )
+            .map_err(|error| error.to_string())?;
+        }
         "settings" => {
             let change = request.get("settings").and_then(Value::as_object);
             let change = change.ok_or("Say what to change.")?;
@@ -362,6 +380,29 @@ mod tests {
         }
         let settings = db.lock().await.jake_settings().unwrap();
         assert!(settings.paused && settings.trusted.is_empty());
+    }
+
+    #[tokio::test]
+    async fn he_introduces_himself_once_and_starts_nothing_by_that() {
+        let db = jake().await;
+        let here = CommandOrigin::Local;
+        let state = ask(&db, here, json!({"op": "state"})).await;
+        assert_eq!(state["settings"]["met"], false);
+        let state = ask(&db, here, json!({"op": "meet", "on": false})).await;
+        assert_eq!(state["settings"]["met"], true);
+        assert_eq!(
+            state["settings"]["enabled"], false,
+            "skipping leaves him off"
+        );
+        let watch =
+            json!({"op": "settings", "settings": {"sources": ["linear", "ci"], "met": false}});
+        ask(&db, here, watch).await;
+        let state = ask(&db, here, json!({"op": "meet", "on": true})).await;
+        assert_eq!(state["settings"]["enabled"], true);
+        let settings = db.lock().await.jake_settings().unwrap();
+        assert!(noyce_core::jake::hello(&settings).contains("Linear and your checks"));
+        let said = db.lock().await.jake_messages(Utc::now() - LISTED).unwrap();
+        assert_eq!(said.len(), 1, "one hello: {said:?}");
     }
 
     #[tokio::test]

@@ -916,6 +916,7 @@ fn hosted_session_rows_readonly(
 ) -> Result<serde_json::Value, StatusCode> {
     let bindings = crate::remote::session_bindings(sessions, hosted);
     let worker_labels = crate::workers::chat_labels(db);
+    let by_jake = db.jake_runs().unwrap_or_default();
     let records: Vec<serde_json::Value> = hosted
         .iter()
         .filter(|record| {
@@ -975,6 +976,7 @@ fn hosted_session_rows_readonly(
                 "agent": r.agent,
                 "title": title,
                 "is_worker": worker_label.is_some(),
+                "by_jake": by_jake.contains(&root) || alias_ids.iter().any(|id| by_jake.contains(id)),
                 "worker_label": worker_label,
                 "archived": db.chat_presentation(&root).is_ok_and(|(_, archived)| archived),
                 "repo_path": r.repo_path,
@@ -1480,6 +1482,7 @@ fn list_session_rows(
     let host = noyce_platform::hostname();
     let hibernated = crate::hibernation::load_hibernated(db);
     let worker_labels = crate::workers::chat_labels(db);
+    let by_jake = db.jake_runs().unwrap_or_default();
     for s in &mut sessions {
         s.title = crate::conversation_title(db, &s.id)
             .or_else(|| noyce_core::chat_title::clean_title(s.title.as_deref()));
@@ -1500,12 +1503,18 @@ fn list_session_rows(
                 })
         })
         .map(|s| {
+            let launch = db.conversation_launch(&s.id).ok().flatten();
             let managed = crate::remote::chat_is_managed(
                 live_hosted.contains(&s.id),
-                db.conversation_launch(&s.id).ok().flatten().is_some(),
+                launch.is_some(),
                 &s.surface,
             );
             let mut row = serde_json::to_value(&s).unwrap_or_default();
+            // Where the chat runs, also when its agent has stopped: it names the computer (a WSL
+            // distribution is part of the path) and decides whose limits and models are shown.
+            if s.repo_path.is_none() {
+                row["repo_path"] = serde_json::json!(launch.map(|launch| launch.repo));
+            }
             // Grouped by the project the chat runs in, never by its attachment folder (some
             // agents report that folder as their working folder).
             if let Some((project, repo)) =
@@ -1537,6 +1546,9 @@ fn list_session_rows(
             } else {
                 Vec::new()
             };
+            if by_jake.contains(&root) || aliases.iter().any(|id| by_jake.contains(id)) {
+                row["by_jake"] = serde_json::json!(true);
+            }
             if let Some(label) =
                 crate::workers::label_for_conversation(&worker_labels, &root, &s.id, &aliases)
             {

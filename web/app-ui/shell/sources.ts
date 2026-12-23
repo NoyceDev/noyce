@@ -105,12 +105,12 @@ export function splitAttachmentsText(raw: string): { body: string; files: string
 }
 
 /** Extracts unique attached workspace paths from conversation user messages. */
-export function collectSessionSources(messages: { role: string; text: string }[]): SessionSourceItem[] {
+export function collectSessionSources(messages: { role: string; text: string }[], known: string[] = []): SessionSourceItem[] {
   const seen = new Set<string>();
   const items: SessionSourceItem[] = [];
-  for (const message of messages) {
-    if (message.role !== 'user') continue;
-    for (const path of splitAttachmentsText(message.text).files) {
+  // `known`: those of the whole conversation, from the desktop; the messages here are its last page.
+  for (const files of [known, ...messages.filter((it) => it.role === 'user').map((it) => splitAttachmentsText(it.text).files)]) {
+    for (const path of files) {
       if (seen.has(path)) continue;
       seen.add(path);
       const name = path.split(/[\\/]/).pop() || path;

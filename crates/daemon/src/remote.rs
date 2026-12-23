@@ -2402,6 +2402,7 @@ async fn dispatch_request(
         }
         Some("changes") => crate::session_changes::remote_command(db, &request).await,
         Some("artifacts") => crate::session_artifacts::remote_command(db, &request).await,
+        Some("chat_sources") => crate::session_artifacts::sources_command(db, &request).await,
         Some("upload_attachment") => {
             match crate::ssh_host::attachment_command(db, &request).await {
                 Some(reply) => reply,
@@ -3516,7 +3517,9 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
         // kill or host exit) is not ongoing even if its raw state still reflects the last step.
         let live_not_running = matches!(row["live"]["state"].as_str(), Some("idle" | "stopped"));
         // An unhosted child under an ended or stopped parent cannot still be executing.
-        let parent_ended = ended_parents.contains(parent) && row["hosted"] != true;
+        // Neither can one of an agent the chat went on from.
+        let parent_ended =
+            (ended_parents.contains(parent) || row["parent_left"] == true) && row["hosted"] != true;
         let ongoing = state_running && !live_not_running && !parent_ended;
         let child_state = if (parent_ended || live_not_running) && state_running {
             json!("idle")
@@ -3539,9 +3542,16 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
         }));
     }
     for row in rows.iter_mut() {
-        let Some(mut nested) = row["id"].as_str().and_then(|id| children.remove(id)) else {
+        // The chat went on with another agent or session: those of the ones before are still its own.
+        let before = row["alias_ids"].as_array().into_iter().flatten();
+        let mut nested: Vec<Value> = std::iter::once(&row["id"])
+            .chain(before)
+            .filter_map(|id| children.remove(id.as_str()?))
+            .flatten()
+            .collect();
+        if nested.is_empty() {
             continue;
-        };
+        }
         // Ordinals follow start order so `Subagent N` stays stable as new children appear.
         nested.sort_by(|a, b| {
             a["started_at"]
@@ -3895,6 +3905,8 @@ fn conversation_sessions_inner(
     let hidden = db.hidden_conversations()?;
     let remote_exposed = db.list_remote_exposed_conversations()?;
     let worker_labels = crate::workers::chat_labels(db);
+    let by_jake = db.jake_runs()?;
+    let left = db.left_members()?;
     // Every lookup by id goes through a map: a scan per row made 1,440 chats take 40 s.
     let by_id: std::collections::HashMap<&str, &Session> = sessions
         .iter()
@@ -4083,12 +4095,19 @@ fn conversation_sessions_inner(
         row["conversation_id"] = json!(root);
         // Other names this conversation answers to (hosts and native sessions), so a phone
         // holding an older id can still find it.
+        let member_ids = db.conversation_member_ids(&root)?;
         row["alias_ids"] = json!(
-            db.conversation_member_ids(&root)?
-                .into_iter()
-                .filter(|alias| *alias != root)
+            member_ids
+                .iter()
+                .filter(|alias| **alias != root)
                 .collect::<Vec<_>>()
         );
+        if row["parent_session_id"]
+            .as_str()
+            .is_some_and(|parent| left.contains(parent))
+        {
+            row["parent_left"] = json!(true);
+        }
         if let Some(record) = worktrees.get(&root).or_else(|| worktrees.get(id))
             && let (Value::Object(fields), Value::Object(extra)) =
                 (&mut row, crate::worktree_api::fields(record))
@@ -4236,8 +4255,10 @@ fn conversation_sessions_inner(
         if let Some(title) = crate::conversation_title(db, &root) {
             row["title"] = json!(title);
         }
-        if !worker_labels.is_empty() {
-            let member_ids = db.conversation_member_ids(&root).unwrap_or_default();
+        if !worker_labels.is_empty() || !by_jake.is_empty() {
+            if by_jake.contains(&root) || member_ids.iter().any(|id| by_jake.contains(id)) {
+                row["by_jake"] = json!(true);
+            }
             if let Some(label) =
                 crate::workers::label_for_conversation(&worker_labels, &root, native, &member_ids)
             {
@@ -6630,6 +6651,24 @@ mod tests {
             response["message"],
             "Could not prepare model switch. Check the selected agent and workspace on your desktop."
         );
+    }
+
+    #[test]
+    fn subagents_stay_when_the_chat_goes_on_with_another_agent() {
+        let mut rows = vec![
+            json!({"id":"new","agent":"antigravity","state":"idle","alias_ids":["old","host"],"parent_session_id":null}),
+            json!({"id":"a","agent":"codex","state":"idle","title":"Look at tests","parent_left":true,"parent_session_id":"old","started_at":"1","last_event_at":"1"}),
+            json!({"id":"b","agent":"antigravity","state":"tool","live":{"state":"working"},"title":"Cut off","parent_left":true,"parent_session_id":"old","started_at":"2","last_event_at":"2"}),
+            json!({"id":"c","agent":"antigravity","state":"idle","title":"New one","parent_session_id":"new","started_at":"3","last_event_at":"3"}),
+        ];
+        nest_subagents(&mut rows);
+        assert_eq!(rows[0]["subagent_count"], 3);
+        assert_eq!(rows[0]["subagents_ongoing"], 0);
+        assert_eq!(rows[0]["state"], "idle");
+        // Also when the chat came back to the same agent since.
+        let cut_off = &rows[0]["subagents"][1];
+        assert_eq!(cut_off["id"], "b");
+        assert_eq!(cut_off["live"]["state"], "stopped");
     }
 
     #[test]

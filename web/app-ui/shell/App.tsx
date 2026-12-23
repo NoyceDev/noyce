@@ -53,7 +53,8 @@ import { OPEN_SETUP_EVENT, SetupChecklist, SetupWizard, focusWhenShown, useSetup
 import { demoBackend, desktopBackend } from '../data/onboarding';
 import { installLinkClicks } from '../ui/links';
 import { legacyLink } from '../ui/deep-link';
-import { linkBannerText, linkTone, linkWord } from '../ui/link-status';
+import { linkTone, linkWord } from '../ui/link-status';
+import { LinkPill } from '../ui/LinkPill';
 import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 import { ProfileSwitcher } from '../ui/ProfileSwitcher';
@@ -366,7 +367,6 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   const [hostSnap, setHostSnap] = useState(() => ({
     name: source.connection?.desktopName || '',
     id: source.connection?.desktopId || '',
-    step: source.connection?.connectStep ?? 1,
     hosts: source.connection?.hosts || [],
     caps: source.connection?.capabilities || null,
   }));
@@ -375,7 +375,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     if (!c) return;
     const sync = () => {
       setLink(c.state);
-      setHostSnap({ name: c.desktopName, id: c.desktopId || '', step: c.connectStep ?? 1, hosts: c.hosts || [], caps: c.capabilities || null });
+      setHostSnap({ name: c.desktopName, id: c.desktopId || '', hosts: c.hosts || [], caps: c.capabilities || null });
     };
     sync();
     return c.onChange(sync);
@@ -792,9 +792,11 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   const jake = useJakeState(source, link === 'ready');
   // The sessions Jake speaks in are his; the person talks to him on his own screen.
   const ownChats = useMemo(() => {
+    // Nothing to show while the link is being made is loading, not an empty list.
+    if (!chats?.length && linkTone(link) === 'pending') return null;
     const his = new Set(jake.state?.chats);
     return his.size ? chats?.filter((c) => !his.has(c.id) && !his.has(c.hostedId ?? '')) ?? null : chats;
-  }, [chats, jake.state?.chats]);
+  }, [chats, link, jake.state?.chats]);
   const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => chatMatches(c, route.chatId!)) : null;
   // A list read over a wobbly connection can briefly leave out the open chat; keep showing it
   // rather than blanking the screen. A chat that is really gone disappears on the next good read.
@@ -1049,19 +1051,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         </section>
       )}
       {link === 'ready' && <ApprovalBar source={source} chats={chats} his={jake.state?.chats} activeChat={route.view === 'jake' ? 'jake' : route.chatId} onOpen={(id) => (id === 'jake' ? go('jake') : go('chat', id))} />}
-      {(() => {
-        const banner = link !== 'ready' ? linkBannerText(link, hostSnap.name, hostSnap.step, source.connection?.reason) : '';
-        if (!banner) return null;
-        const at = source.dataAsOf?.();
-        const rel = at ? ago(at) : '';
-        const age = rel ? (rel === 'now' ? ' Last updated just now.' : ` Last updated ${rel} ago.`) : '';
-        return (
-          <div className="link-bar" role="status">
-            <span className="grow">{banner}{age}</span>
-            {source.connection?.reconnect && <button type="button" className="btn" onClick={() => source.connection!.reconnect!()}>Reconnect</button>}
-          </div>
-        );
-      })()}
+      {source.connection && <LinkPill id="link-pill" connection={source.connection} link={link} asOf={source.dataAsOf?.()} />}
       <div className="body" data-sidebar-open={sidebarOpen}>
         <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen && !sidebarPeek} data-peek={!sidebarOpen && sidebarPeek ? 'true' : undefined}
           style={{ '--sidebar-width': sidebarWidth + 'px' } as CSSProperties}
@@ -1126,7 +1116,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
             onRemoteToggleUpdated={setRemoteToggle}
           />
         )}
-        {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={limitsError || undefined} onRetryLimits={refresh} onOpenLimitsSettings={source.kind === 'local' ? () => openSettings('Agents') : undefined} />}
+        {route.view === 'insights' && <Insights source={source} limits={limits} limitsError={(linkTone(link) !== 'pending' && limitsError) || undefined} onRetryLimits={refresh} onOpenLimitsSettings={source.kind === 'local' ? () => openSettings('Agents') : undefined} />}
         {route.view === 'automations' && <Automations source={source} />}
         {route.view === 'jake' && <Jake source={source} bar={jakeBar} onOpenChat={(id) => go('chat', id)} onOpenSettings={() => openSettings('Jake')} />}
         {route.view === 'running' && <Running source={source} onOpenChat={(id) => go('chat', id)} />}
@@ -1173,11 +1163,12 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         <button type="button" className="tab" aria-current={tab === 'hosts' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
         <button type="button" className="tab" aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
-      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
+      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenJake={() => { closeSettings(); go('jake'); }} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       <ProjectTrustHost source={source} chats={chats} />
       {setupBackend && setup.open && !settingsOpen && (
         <SetupWizard backend={setupBackend} source={source} state={setup.state ?? freshSetupState()} onChange={setup.update} saveError={setup.saveError}
           onClose={() => setSetupOpen(false)}
+          onMeetJake={() => { setSetupOpen(false); go('jake'); }}
           onOpenSettings={(section) => { setSetupOpen(false); setSetupPaused(true); openSettings(section); }}
           onFinish={({ agent: picked, project }) => {
             setSetupOpen(false);
