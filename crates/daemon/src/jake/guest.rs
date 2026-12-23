@@ -227,6 +227,7 @@ pub(super) async fn answer(
         }
         Ask::Chat { id, request } => {
             let run = find(db, &id).await?.ok_or("That step is not here.")?;
+            super::chats::shared(db, &run.session_id).await?;
             let reply = super::chats::over(db, &run.session_id, request).await?;
             Ok(Said::Chat { reply })
         }

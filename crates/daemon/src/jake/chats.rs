@@ -337,6 +337,13 @@ pub(super) fn may_ask(request: &Value) -> Result<(), String> {
     ASKED.contains(&kind).then_some(()).ok_or(NOT_ASKED.into())
 }
 
+/// Refuses a chat that the person does not show on their other devices.
+pub(super) async fn shared(db: &Arc<Mutex<Database>>, id: &str) -> Result<(), String> {
+    let open = crate::remote_scope::chat_visible_to_remote(&*db.lock().await, id);
+    open.then_some(())
+        .ok_or_else(|| crate::remote_scope::NOT_SHARED.to_owned())
+}
+
 /// Answers `request` of a chat screen elsewhere, about the chat `id` and no other.
 pub(super) async fn over(
     db: &Arc<Mutex<Database>>,

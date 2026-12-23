@@ -217,6 +217,7 @@ pub(super) async fn chat(
     reach: &super::far::Reach,
     id: &str,
     request: Value,
+    phone: bool,
 ) -> Result<Value, String> {
     let (step, settings) = {
         let db = db.lock().await;
@@ -239,6 +240,9 @@ pub(super) async fn chat(
         }
     } else {
         let chat = step.chat.or(step.run_id).ok_or("It has no chat yet.")?;
+        if phone {
+            super::chats::shared(db, &chat).await?;
+        }
         super::chats::over(db, &chat, request).await?
     };
     Ok(json!({"type": "jake", "reply": reply}))

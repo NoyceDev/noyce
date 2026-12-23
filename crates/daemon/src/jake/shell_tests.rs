@@ -264,6 +264,18 @@ async fn a_step_that_only_read_on_an_ssh_machine_says_what_it_found() {
     assert_eq!(last().await, said(false), "it still works");
     write("a", &folder, "All good.\nVERDICT: ok", true);
     assert_eq!(last().await, said(true));
+    // Long work: more of it than is read, with the chat's own line far before the answer.
+    let file = day.join("rollout-a.jsonl");
+    let short = std::fs::read_to_string(&file).unwrap();
+    let (first, rest) = short.split_once('\n').unwrap();
+    let noise = json!({"timestamp": "2026-12-20T10:00:01Z", "type": "event_msg",
+        "payload": {"type": "agent_reasoning", "text": "x".repeat(1_000)}});
+    let long = format!("{first}\n{}{rest}", format!("{noise}\n").repeat(5_000));
+    std::fs::write(&file, long).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let open = std::fs::File::options().write(true).open(&file).unwrap();
+    open.set_modified(later).unwrap();
+    assert_eq!(last().await, said(true));
     // The same chat goes on with the next step: what it said before is no answer to that.
     began("2026-12-20T10:05:00Z");
     assert_eq!(last().await, None);

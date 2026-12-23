@@ -583,6 +583,26 @@ async fn the_message_says_who_where_and_how_each_step_stands() {
 }
 
 #[tokio::test]
+async fn a_phone_does_not_read_the_chat_of_a_step_that_is_not_shared() {
+    let two = two("phone", &host(ALL), vec![on("codex", None, true, None)]).await;
+    let run = queued(&two.here).await;
+    let step = two.steps().await.pop().unwrap();
+    let reach = two.engine.reach();
+    let ask = async |phone: bool| {
+        let request = json!({"type": "sessions"});
+        super::steps::chat(&two.here, &reach, &step.id, request, phone).await
+    };
+    let no = ask(true).await.unwrap_err();
+    assert!(no.contains("not shared"), "{no}");
+    assert!(ask(false).await.is_ok(), "the person sits at it");
+    let db = two.here.lock().await;
+    db.set_conversation_remote_exposed(&run.session_id, true)
+        .unwrap();
+    drop(db);
+    assert!(ask(true).await.is_ok());
+}
+
+#[tokio::test]
 async fn a_chat_on_another_computer_is_read_over_the_link_and_only_that_one() {
     let steps = vec![on("codex", Some("Mac mini"), true, None)];
     let two = two("chat", &host(ALL), steps).await;
@@ -602,9 +622,16 @@ async fn a_chat_on_another_computer_is_read_over_the_link_and_only_that_one() {
     };
     let idle = noyce_core::SessionState::Idle;
     super::engine_tests::wrote(&mut *two.mini.lock().await, &mine, "Mine", idle);
+    // As the run loop does when the agent starts.
+    let show = async |on: bool| {
+        let db = two.mini.lock().await;
+        db.set_conversation_remote_exposed(&run.session_id, on)
+            .unwrap();
+    };
+    show(true).await;
     let reach = two.engine.reach();
     let ask = async |request: Value| {
-        let reply = super::steps::chat(&two.here, &reach, &step.id, request).await;
+        let reply = super::steps::chat(&two.here, &reach, &step.id, request, false).await;
         reply.map(|it| it["reply"].clone())
     };
     // What the app's own chat screen asks for, about that chat.
@@ -641,6 +668,18 @@ async fn a_chat_on_another_computer_is_read_over_the_link_and_only_that_one() {
     };
     let said = guest::asked(&two.mini, &host(ALL), &sent(&other)).await;
     assert!(matches!(said, guest::Said::No { .. }));
+    // Taken off Remote on its own computer, it stays there.
+    show(false).await;
+    for request in [
+        json!({"type": "sessions"}),
+        json!({"type": "chat", "session_id": id}),
+        json!({"type": "prompt", "session_id": id, "text": "Go on"}),
+    ] {
+        let no = ask(request).await.unwrap_err();
+        assert!(no.contains("not shared"), "{no}");
+    }
+    show(true).await;
+    assert!(ask(json!({"type": "sessions"})).await.is_ok());
     two.line(DOWN);
     let away = ask(json!({"type": "sessions"})).await;
     assert!(away.unwrap_err().contains("Mac mini"));

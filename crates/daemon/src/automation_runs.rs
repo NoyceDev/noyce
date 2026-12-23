@@ -69,6 +69,11 @@ impl RunRequest {
         matches!(self.source.as_str(), "jake" | GUEST)
     }
 
+    /// Asked for from a phone or a messenger, so its chat can be opened there too.
+    fn opens_on_phone(&self) -> bool {
+        self.source == "bot" || self.jakes()
+    }
+
     /// Its agent ends with it. A bot's stays for the next request in the thread.
     fn ends_agent(&self) -> bool {
         self.source == "job" || self.jakes()
@@ -553,8 +558,7 @@ async fn launch_on_machine(
     // erase a fast agent's finished report.
     let renamed = {
         let guard = db.lock().await;
-        // A bot's chat is shared with Remote, as on this computer.
-        if run.request.source == "bot" {
+        if run.request.opens_on_phone() {
             crate::remote::share_ssh_launch(&guard, &reply);
         }
         guard.rename_chat(id, &run.request.name)
@@ -640,8 +644,7 @@ async fn start_agent(
                 if let Some(pid) = bound_profile_id.as_deref() {
                     guard.save_conversation_profile(&record.session_id, pid)?;
                 }
-                // Asked for from a phone or a messenger, so it can be opened there too.
-                if run.request.source == "bot" || run.request.jakes() {
+                if run.request.opens_on_phone() {
                     guard.set_conversation_remote_exposed(&record.session_id, true)?;
                 }
                 Ok(())
@@ -1859,6 +1862,15 @@ mod tests {
             continues: None,
             channel_only: false,
             ..RunRequest::default()
+        }
+    }
+
+    #[test]
+    fn what_a_bot_or_jake_starts_opens_on_the_phone_wherever_it_runs() {
+        for (source, opens) in [("bot", true), ("jake", true), (GUEST, true), ("job", false)] {
+            let mut run = request();
+            run.source = source.into();
+            assert_eq!(run.opens_on_phone(), opens, "{source}");
         }
     }
 
