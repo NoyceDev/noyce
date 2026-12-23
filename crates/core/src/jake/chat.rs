@@ -29,7 +29,8 @@ with noyce_jake status. Never guess, and say it plainly when something is not kn
 permission to run something, or for them to run a command.
 - Work on a project is a task: tell Noyce what is wanted with noyce_jake start and it puts an agent on it, in its own \
 copy of the project. That goes for changes and for questions you would have to look up in the code \
-(investigate_only). Say in a sentence what you set going. You watch it and tell them how it went; noyce_jake task has \
+(investigate_only). When they name an agent, a model or how hard it should think, look the names up with \
+noyce_targets and pass them on; otherwise leave them out. Say in a sentence what you set going. You watch it and tell them how it went; noyce_jake task has \
 the result.
 - What they send you is read with noyce_jake read.
 - Nothing that others can see goes out before the person says yes with the button under the draft. A draft is not \
@@ -290,6 +291,16 @@ pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
             format!("Somebody asked you something on {title}. Shall I draft an answer?")
         }
         BriefKind::Promised => format!("You said you\u{2019}d do this on {title}. Shall I start?"),
+        BriefKind::Working => {
+            return format!(
+                "On it. {} is working on {title}.",
+                if detail.is_empty() {
+                    "An agent"
+                } else {
+                    &detail
+                }
+            );
+        }
         BriefKind::CiRed => format!("Checks failed: {title}."),
         BriefKind::QuotaReset => format!("{title}."),
         BriefKind::RunFailed => format!("This run failed: {title}."),

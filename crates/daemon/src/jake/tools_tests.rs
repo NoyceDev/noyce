@@ -235,6 +235,50 @@ async fn work_starts_from_a_ticket_or_from_words() {
 }
 
 #[tokio::test]
+async fn the_person_can_name_who_does_the_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let start = async |more: Value| {
+        let mut args = json!({"op":"start","project":"shop","what":"Add a dark mode"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        work(&db, &args, &Apis::live()).await
+    };
+    for (wrong, says) in [
+        (json!({"model":"claude-opus-5-6"}), "Pass agent too"),
+        (json!({"agent":"someone"}), "claude-code"),
+        (
+            json!({"agent":"claude-code","effort":"enormous"}),
+            "Claude Code does not take",
+        ),
+        (
+            json!({"agent":"antigravity","effort":"high"}),
+            "Antigravity does not take",
+        ),
+    ] {
+        let said = start(wrong).await.unwrap_err();
+        assert!(said.contains(says), "{said}");
+    }
+    assert!(db.lock().await.jake_tasks(true).unwrap().is_empty());
+    let who = json!({"agent":"claude-code","model":"claude-opus-5-6","effort":"high"});
+    let said = start(who.clone()).await.unwrap();
+    assert!(
+        said.contains("by claude-code claude-opus-5-6 high"),
+        "{said}"
+    );
+    let mut task = db.lock().await.jake_tasks(true).unwrap().remove(0);
+    let long =
+        "Fix the average price crash when the cart is empty. Return 0 and add a regression test";
+    start(json!({"what":long})).await.unwrap();
+    let tasks = db.lock().await.jake_tasks(true).unwrap();
+    let cut = "Fix the average price crash when the cart is empty. Return 0 and add a";
+    assert!(tasks.iter().any(|it| it.title == cut), "cut between words");
+    let kept = serde_json::to_value(task.wanted.take()).unwrap();
+    assert_eq!(kept, who);
+}
+
+#[tokio::test]
 async fn a_draft_gets_other_words_but_an_old_yes_does_not_send_them() {
     let dir = tempfile::tempdir().unwrap();
     let db = home(&dir);
@@ -298,6 +342,7 @@ pub(super) fn drafted(db: &Database, key: &str) {
         branch: None,
         auto_started_at: None,
         started_at: None,
+        wanted: None,
         created_at: now,
         updated_at: now,
     })

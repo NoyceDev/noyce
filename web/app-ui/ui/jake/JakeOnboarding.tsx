@@ -14,7 +14,7 @@ import { MEET_STEPS, NIGHT, STEP_AT, clockAt, leftWords, listed, momentAt, night
 const STEP_KEY = 'noyce-jake-meet';
 const CLAUDE = 'claude-code';
 const ORDER = ['codex', 'antigravity', 'opencode'];
-const everywhere = ['fix', 'implement_only', 'investigate_only'].map((template) => ({ template, step: null }));
+const everywhere = ['fix', 'implement_only', 'investigate_only', 'review'].map((template) => ({ template, step: null }));
 
 const TITLE: Record<MeetStep, [title: string, text: string]> = {
   meet: ['Hi, I\u2019m Jake.', 'You sleep. I get things done. Drag through a night with me.'],

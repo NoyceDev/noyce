@@ -73,10 +73,10 @@ export type JakeMachines = {
   list?: JakeComputer[]; waiting?: JakeComputer[]; asks?: (JakeComputer & { code: string }) | null;
 };
 
-/** The other computer he is on now, by name. */
-export function elsewhere({ machines }: JakeState): string | null {
+/** The other computer he is on now. */
+export function elsewhere({ machines }: JakeState): JakeComputer | null {
   if (!machines?.on || machines.on === machines.me) return null;
-  return machines.list?.find((it) => it.id === machines.on)?.name ?? null;
+  return machines.list?.find((it) => it.id === machines.on) ?? null;
 }
 
 /** A calendar or mailbox he looks after. */
@@ -90,13 +90,17 @@ export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: Ja
   if (!message.about || !state) return [];
   const item = state.brief.find((it) => `news-${it.id}` === message.id);
   if (!message.task_id) return item?.event.url ? ['open-link'] : [];
+  if (message.about === 'working') return state.tasks.some((it) => it.task.id === message.task_id && it.steps.some((step) => step.run_id)) ? ['open-chat'] : [];
   if (thread.findLast((it) => it.task_id === message.task_id)?.id !== message.id) return [];
   const about = state.tasks.find((it) => it.task.id === message.task_id);
   if (!about) return [];
   const { status, wait } = about.task;
   if (status === 'drafted') return ['send', 'discard'];
   if (status === 'waiting' && wait?.reason === 'approval') return about.outbox.some((it) => it.state === 'draft' || it.state === 'failed') ? ['send', 'discard'] : ['open-chat'];
-  if (status === 'proposed') return message.about === 'unmapped' ? ['settings', 'later'] : ['start', 'later'];
+  if (status === 'proposed') {
+    if (message.about === 'review_requested') return item?.event.url ? ['start', 'open-link', 'later'] : ['start', 'later'];
+    return message.about === 'unmapped' ? ['settings', 'later'] : ['start', 'later'];
+  }
   return [];
 }
 

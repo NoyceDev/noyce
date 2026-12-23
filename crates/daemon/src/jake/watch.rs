@@ -326,6 +326,9 @@ pub(super) async fn save(
                 news.extend(intake::still_asked(db, &seen, source, now)?);
             }
             let changed = intake::apply(db, &settings, news, now)?;
+            if source.has_repos() {
+                intake::withdraw(db, &seen, source, now)?;
+            }
             let last = before.and_then(|it| it.last_change_at);
             db.jake_save_cursor(&JakeCursor {
                 source,

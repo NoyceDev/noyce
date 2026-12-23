@@ -9,8 +9,8 @@ use crate::pr_loop::pr_number_from_url;
 use crate::worktree_session::{self as worktrees, WorktreeRecord};
 use chrono::Utc;
 use noyce_core::jake::{
-    BriefKind, DraftFacts, EventSource, JakeSettings, OutboxState, StepKind, TaskStatus, Ticket,
-    TrustedAction, WaitReason, issue_update, pr_body, pr_title,
+    BriefKind, DraftFacts, EventSource, JakeSettings, OutboxState, StepKind, TaskStatus, Template,
+    Ticket, TrustedAction, WaitReason, issue_update, pr_body, pr_title, review_comment,
 };
 use noyce_core::ledger::{LedgerInput, build_view};
 use noyce_core::profiles::{DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME};
@@ -63,6 +63,10 @@ impl Outbox {
         SHARED
             .get_or_init(|| Self::new(db.clone(), "gh", Apis::live()))
             .clone()
+    }
+
+    pub(super) fn apis(&self) -> &Apis {
+        &self.apis
     }
 
     fn is_sending(&self, id: &str) -> bool {
@@ -250,7 +254,11 @@ impl Outbox {
             let head = head(&tree).await?;
             items.push((TrustedAction::PrReady, tree.branch, body, Some(head), pr));
         }
-        if task.source.has_tickets() {
+        if task.template == Template::Review {
+            let text = review_comment(&facts).ok_or("The agent wrote no review.")?;
+            let target = task.ticket_key.clone();
+            items.push((TrustedAction::PrComment, target, text, None, None));
+        } else if task.source.has_tickets() {
             let text = issue_update(&facts, changes.then_some(PR_LINK));
             items.push((
                 TrustedAction::IssueComment,
@@ -313,6 +321,8 @@ impl Outbox {
             .filter_map(run_of)
             .map(|it| it.session_id.clone())
             .collect();
+        let mut reviews = steps.iter().filter_map(run_of);
+        let reviewed = reviews.find_map(|it| Some(it.request.review.as_ref()?.commit.clone()));
         let steps: Vec<(StepKind, String)> = steps
             .iter()
             .filter_map(|it| Some((it.kind, it.agent.clone()?)))
@@ -341,6 +351,7 @@ impl Outbox {
                     .into_iter()
                     .map(|(kind, agent)| (kind, crate::commit_writer::agent_name(db, &agent)))
                     .collect(),
+                reviewed,
             })
         })
         .await
@@ -432,7 +443,9 @@ impl Outbox {
                 .await?;
             let sent = match item.kind {
                 TrustedAction::PrReady => self.pull_request(task, item, false).await.map(Some),
-                TrustedAction::IssueComment => self.comment(task, item).await.map(Some),
+                TrustedAction::IssueComment | TrustedAction::PrComment => {
+                    self.comment(task, item).await.map(Some)
+                }
                 TrustedAction::Mail | TrustedAction::Event => {
                     super::desk::deliver(&self.db, item).await.map(|()| None)
                 }
@@ -546,6 +559,11 @@ impl Outbox {
         let link = link.and_then(|it| it.external_ref).unwrap_or_default();
         let body = item.body.replace(PR_LINK, &link);
         let (tool, args) = match task.source {
+            _ if item.kind == TrustedAction::PrComment => {
+                let (tool, mut args, _) = super::review::place(task.source, &task.external_id)?;
+                (args["action"], args["body"]) = (json!("comment"), json!(body));
+                (tool, args)
+            }
             EventSource::Github => {
                 let (repo, number) = task.external_id.split_once('#').unwrap_or_default();
                 let number: u64 = number.parse().map_err(|_| "That is no GitHub issue.")?;
@@ -596,7 +614,7 @@ impl Outbox {
                     "Noyce stopped while it sent the mail, so it may be out already. Your Sent folder can show it, but not always. Send it again only if you are sure."
                 }
                 _ => {
-                    "Noyce stopped while it sent the comment. Look whether it is on the ticket before you send it again."
+                    "Noyce stopped while it sent the comment. Look whether it is there before you send it again."
                 }
             };
             return ask(&self.db, task, why).await;

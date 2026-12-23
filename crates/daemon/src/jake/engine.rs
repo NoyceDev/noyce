@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 
 pub(super) const CLAUDE: &str = "claude-code";
 /// Agents he may use, by Noyce's name and their program's.
-const AGENTS: [(&str, &str); 4] = [
+pub(super) const AGENTS: [(&str, &str); 4] = [
     ("codex", "codex"),
     ("antigravity", "agy"),
     ("opencode", "opencode"),
@@ -35,6 +35,12 @@ const LOST: &str = "Noyce lost track of this step.";
 const CAP: &str = "Stopped at the token cap you set.";
 const NOT_SET_UP: &str =
     "The agent has a question only you can answer, such as a sign-in. Open it once yourself.";
+
+const NO_ANSWER: &str =
+    "The agent finished, but Noyce could not read its answer. Open its chat to see it.";
+
+/// How long the last message of a finished agent is waited for.
+const ANSWER_WAIT: chrono::Duration = chrono::Duration::minutes(10);
 
 /// How long an agent that needs setting up is waited for before another one is asked.
 const SETUP_WAIT: chrono::Duration = chrono::Duration::minutes(2);
@@ -163,6 +169,20 @@ impl Engine {
         };
         match run.status {
             RunStatus::Completed => {
+                if step.kind.only_reads() && run.output.is_none() {
+                    // Its last message is the result, and is read a moment after it ends.
+                    let ended = run.finished_at.as_deref();
+                    let ended = ended.and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+                    if self.keep_answer(run).await? {
+                        return Ok(Some(run.id.clone()));
+                    }
+                    if ended.is_some_and(|at| Utc::now() - at.to_utc() < ANSWER_WAIT) {
+                        return Ok(Some(run.id.clone()));
+                    }
+                    self.end(step, NO_ANSWER).await?;
+                    self.ask(task, NO_ANSWER).await?;
+                    return Ok(None);
+                }
                 self.end(step, DONE).await?;
                 self.learn(task, step).await;
                 self.move_on(task, &steps).await?;
@@ -187,8 +207,11 @@ impl Engine {
                 self.set(task, TaskStatus::Queued, None).await?;
                 Ok(None)
             }
-            RunStatus::WaitingForAgent
-                if run.needs_you.is_some() && Utc::now() - step.started_at > SETUP_WAIT =>
+            // It may have taken its text already; what it asks before any work is about itself.
+            RunStatus::WaitingForAgent | RunStatus::Running
+                if run.needs_you.is_some()
+                    && !run.saw_busy
+                    && Utc::now() - step.started_at > SETUP_WAIT =>
             {
                 self.end(step, NOT_SET_UP).await?;
                 self.set(task, TaskStatus::Queued, None).await?;
@@ -203,6 +226,31 @@ impl Engine {
                 Ok(None)
             }
         }
+    }
+
+    /// Keeps the last message of a finished agent as what its run found. `false` when it is not
+    /// in the record yet.
+    async fn keep_answer(&self, run: &AutomationRun) -> Result<bool, String> {
+        let mut run = run.clone();
+        store(&self.db, move |db| {
+            let native = match &run.native_id {
+                Some(native) => Some(native.clone()),
+                None => db.host_native_id(&run.session_id)?,
+            };
+            let Some(native) = native else {
+                return Ok(false);
+            };
+            let Some(text) = db.finished_answer(&native)? else {
+                return Ok(false);
+            };
+            run.output = Some(noyce_core::redact::redact_chat_content(&text));
+            if let Err(error) = runs::save_one(db, &run) {
+                tracing::warn!(%error, "could not keep what an agent found");
+                return Ok(false);
+            }
+            Ok(true)
+        })
+        .await
     }
 
     /// Compares what was used with the caps the person set. Started again, a task counts anew.
@@ -301,7 +349,7 @@ impl Engine {
         let last = steps.last().map(|step| step.kind);
         let mut done = finished(steps);
         done.extend(last);
-        if last == Some(StepKind::Investigate)
+        if last.is_some_and(StepKind::only_reads)
             && let Some(tree) = worktree(steps)
         {
             // An agent that saved something all the same keeps its branch.
@@ -330,7 +378,9 @@ impl Engine {
         let mut computer = tokio::task::spawn_blocking(move || {
             let mut computer = look();
             let trees = worktrees::record_index(&worktrees::managed_root());
-            let his = trees.values().filter(|it| it.branch.starts_with("jake/"));
+            let his = trees
+                .values()
+                .filter(|it| it.branch.starts_with("jake/") && is_there(it));
             computer.load.jake_worktrees = u32::try_from(his.count()).unwrap_or(u32::MAX);
             computer
         })
@@ -441,27 +491,37 @@ impl Engine {
                 it.agent.as_deref() == Some(agent) && it.verdict.as_deref() != Some(LIMIT)
             })
         };
-        let claude = settings.claude_allowed(task.template, kind);
+        // Whoever the person named does the work. A check is worth more by another agent.
+        let wanted = task.wanted.clone().filter(|_| kind != StepKind::Verify);
+        let named = wanted.as_ref().map(|it| it.agent.as_str());
+        let claude = settings.claude_allowed(task.template, kind) || named == Some(CLAUDE);
         let usable: Vec<&str> = computer
             .agents
             .iter()
             .copied()
+            .filter(|agent| named.is_none_or(|it| it == *agent))
             .filter(|agent| *agent != CLAUDE || claude)
-            // The others have no way to be held to reading.
-            .filter(|agent| kind != StepKind::Investigate || ["codex", CLAUDE].contains(agent))
             .filter(|agent| !failed(agent))
             .collect();
         if usable.is_empty() {
-            let why = tried.last().and_then(|it| it.verdict.as_deref()).unwrap_or(
-                "No agent Jake may use is installed on this computer. Install one, or let him use Claude Code in his settings.",
-            );
-            self.ask(task, why).await?;
+            let missing = match named {
+                Some(it) => format!(
+                    "{} cannot do this on this computer. Name another agent, or install it and sign in.",
+                    noyce_core::effort::agent_name(it)
+                ),
+                None => "No agent Jake may use is installed on this computer. Install one, or let him use Claude Code in his settings.".to_owned(),
+            };
+            let why = tried.last().and_then(|it| it.verdict.clone());
+            self.ask(task, &why.unwrap_or(missing)).await?;
             return Ok(false);
         }
+        let (model, effort) = wanted
+            .as_ref()
+            .map_or((None, None), |it| (it.model.clone(), it.effort.clone()));
         let candidates: Vec<(&str, &str)> = usable
             .into_iter()
             .filter(|agent| !limited(agent))
-            .map(|agent| (agent, "@default"))
+            .map(|agent| (agent, model.as_deref().unwrap_or("@default")))
             .collect();
         let wrote = steps
             .iter()
@@ -498,22 +558,49 @@ impl Engine {
             Some(run) if kind == StepKind::Verify => self.brief(run, &agent).await,
             _ => None,
         };
-        let ticket = Ticket {
+        let mut ticket = Ticket {
             key: task.ticket_key.clone(),
             title: task.title.clone(),
             body: task.body.clone(),
             url: task.url.clone(),
         };
+        let mut review = None;
+        if kind == StepKind::Review {
+            let apis = self.outbox.apis();
+            match super::review::look_up(&self.db, apis, task.source, &task.external_id).await {
+                Ok((now, it)) => {
+                    (ticket.title, ticket.body) = (now.title, now.payload_redacted);
+                    review = Some(it);
+                }
+                Err(why) => {
+                    self.ask(task, &why).await?;
+                    return Ok(false);
+                }
+            }
+        }
         let project = task.project_id.clone();
         let known = tokio::task::spawn_blocking(move || memory::digest(&project))
             .await
             .unwrap_or_default();
         let seq = steps.last().map_or(1, |step| step.seq + 1);
-        let access = if kind == StepKind::Investigate {
+        let access = if kind.only_reads() {
             "read"
         } else {
             "commands"
         };
+        let mut prompt = step_prompt(
+            kind,
+            &ticket,
+            &known,
+            brief.as_deref(),
+            runs::MACHINE_REPORT,
+        );
+        // Its screen does not say when it is done, so it hands the report in as a file.
+        if kind.only_reads() && !runs::reads_screen(&agent) {
+            prompt.push_str(" Write the same to ");
+            prompt.push_str(runs::MACHINE_REPORT);
+            prompt.push_str(", the only file you may write.");
+        }
         let request = RunRequest {
             source: "jake".into(),
             source_id: task.id.clone(),
@@ -526,13 +613,9 @@ impl Engine {
             name: task.name(),
             repo: folder.to_string_lossy().into_owned(),
             agent: agent.clone(),
-            prompt: step_prompt(
-                kind,
-                &ticket,
-                &known,
-                brief.as_deref(),
-                runs::MACHINE_REPORT,
-            ),
+            model: model.clone(),
+            effort,
+            prompt,
             branch: Some(
                 task.branch
                     .clone()
@@ -540,9 +623,35 @@ impl Engine {
             ),
             access: Some(access.into()),
             worktree_of: tree.map(|tree| tree.session_id),
+            review,
             ..RunRequest::default()
         };
-        self.launch(task, kind, seq, request).await
+        let begun = self.launch(task, kind, seq, request).await?;
+        if begun && seq == 1 {
+            self.on_it(task, &agent).await?;
+        }
+        Ok(begun)
+    }
+
+    /// Tells the person who works on a task. It is news only for the conversation: nothing waits
+    /// for them, so it is put away at once.
+    async fn on_it(&self, task: &JakeTask, agent: &str) -> Result<(), String> {
+        let (id, agent) = (task.id.clone(), agent.to_owned());
+        let who = store(&self.db, move |db| {
+            Ok(crate::commit_writer::agent_name(db, &agent))
+        })
+        .await?;
+        tell(&self.db, task, BriefKind::Working, &who).await?;
+        store(&self.db, move |db| {
+            let mine = |it: &&noyce_store::BriefItemRow| {
+                it.kind == BriefKind::Working && it.task_id.as_ref() == Some(&id)
+            };
+            for it in db.jake_brief_items(false)?.iter().filter(mine) {
+                db.jake_dismiss_brief_item(it.id, Utc::now())?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Hands the step to the runs, unless the task changed while it was prepared.
@@ -562,6 +671,7 @@ impl Engine {
             return Ok(false);
         }
         let (id, agent) = (request.event_key.clone(), request.agent.clone());
+        let model = request.model.clone();
         // If Noyce stops before the task is saved, the run belongs to nothing and is stopped.
         let run = runs::enqueue(&db, request, None)?;
         runs::start_without_approval(&db, &run.id)?;
@@ -573,7 +683,7 @@ impl Engine {
             kind,
             seq,
             agent: Some(agent),
-            model: None,
+            model,
             run_id: Some(run.id.clone()),
             machine_id: None,
             started_at: Utc::now(),
@@ -745,10 +855,12 @@ fn finished(steps: &[JakeStepRow]) -> Vec<StepKind> {
 pub(super) fn worktree(steps: &[JakeStepRow]) -> Option<WorktreeRecord> {
     let root = worktrees::managed_root();
     let of = |step: &JakeStepRow| worktrees::load_record(&root, step.run_id.as_deref()?);
-    steps
-        .iter()
-        .filter_map(of)
-        .find(|tree| !tree.archived && Path::new(&tree.path).is_dir())
+    steps.iter().filter_map(of).find(is_there)
+}
+
+/// One that was put away, or deleted by hand, takes no room.
+pub(super) fn is_there(tree: &WorktreeRecord) -> bool {
+    !tree.archived && Path::new(&tree.path).is_dir()
 }
 
 /// Makes the folder for a task, on `branch` or the next free name after it. It starts from the

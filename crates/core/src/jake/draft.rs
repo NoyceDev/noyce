@@ -21,6 +21,8 @@ pub struct DraftFacts {
     pub checks: Vec<(String, TestState)>,
     /// Steps in order, each with the name of its agent.
     pub steps: Vec<(StepKind, String)>,
+    /// The commit that was reviewed.
+    pub reviewed: Option<String>,
 }
 
 /// The pull request's title.
@@ -81,6 +83,13 @@ pub fn issue_update(facts: &DraftFacts, pr_url: Option<&str>) -> String {
     }
 }
 
+/// The comment on a pull request he reviewed. `None` when his agent wrote nothing.
+#[must_use]
+pub fn review_comment(facts: &DraftFacts) -> Option<String> {
+    let said = report(facts);
+    (!said.is_empty()).then(|| said + &who(facts))
+}
+
 fn report(facts: &DraftFacts) -> String {
     let mut text = clean(facts.report.trim());
     if text.is_empty() {
@@ -106,9 +115,15 @@ fn who(facts: &DraftFacts) -> String {
         }
         (Some(made), Some(checked)) => format!("Made by {made}, checked by {checked}."),
         (Some(made), None) => format!("Made by {made}, not checked by another agent."),
-        _ => {
-            by(StepKind::Investigate).map_or_else(String::new, |by| format!("Looked into by {by}."))
-        }
+        _ => match (by(StepKind::Investigate), by(StepKind::Review)) {
+            (Some(by), _) => format!("Looked into by {by}."),
+            (_, Some(by)) => {
+                let commit = facts.reviewed.as_deref().and_then(|it| it.get(..7));
+                let at = commit.map_or_else(String::new, |it| format!(" at {it}"));
+                format!("Reviewed by {by}{at}.")
+            }
+            _ => String::new(),
+        },
     };
     format!("{work} Prepared by Jake in Noyce.")
         .trim_start()
@@ -151,6 +166,7 @@ mod tests {
                 (StepKind::Implement, "Claude Code".into()),
                 (StepKind::Verify, "Codex".into()),
             ],
+            reviewed: None,
         }
     }
 
@@ -179,6 +195,23 @@ mod tests {
 {who}"
             )
         );
+    }
+
+    #[test]
+    fn a_review_says_who_read_what_and_hides_secrets() {
+        let facts = DraftFacts {
+            steps: vec![(StepKind::Review, "Codex".into())],
+            reviewed: Some("0123456789abcdef".into()),
+            ..facts()
+        };
+        assert_eq!(
+            review_comment(&facts).as_deref(),
+            Some(
+                "Empty rows give an empty file.\nToken [hidden]\n\n\
+                 Reviewed by Codex at 0123456. Prepared by Jake in Noyce."
+            )
+        );
+        assert_eq!(review_comment(&DraftFacts::default()), None);
     }
 
     #[test]

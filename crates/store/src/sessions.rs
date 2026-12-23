@@ -184,10 +184,30 @@ impl Database {
         Ok(())
     }
 
+    /// The last thing the agent of a session said, once that session is idle.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn finished_answer(&self, id: &str) -> Result<Option<String>, Error> {
+        // While it works, its newest message is only what it said on the way.
+        if self.session_state(id)? != Some(SessionState::Idle) {
+            return Ok(None);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT content FROM chat_event WHERE session_id=?1 AND role='assistant'
+                    AND trim(content) <> '' ORDER BY turn_index DESC LIMIT 1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Reads the last observed activity for incremental parsing.
     ///
     /// # Errors
-    /// Returns an error if the state cannot be read.
+    /// Returns [`Error`] if the query fails.
     pub fn session_state(&self, id: &str) -> Result<Option<SessionState>, Error> {
         let state: Option<String> = self
             .conn

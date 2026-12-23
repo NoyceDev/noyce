@@ -52,6 +52,8 @@ word_enum! {
         Unanswered => "unanswered",
         /// The person said they would do it.
         Promised => "promised",
+        /// An agent began on a task of his. Said once, and nothing waits for the person.
+        Working => "working",
         /// Checks fail.
         CiRed => "ci_red",
         /// A chat waits for an approval.
@@ -165,7 +167,20 @@ pub fn decide(
         _ => None,
     };
     if let Some(kind) = needs_the_person {
-        return vec![brief(kind)];
+        let key = (event.source, event.external_id.clone());
+        let on_it = state.tasks_by_source.get(&key);
+        let on_it = on_it.is_some_and(|task| task.status.is_active());
+        return match project_id {
+            // He can read it first. Start rules are about tickets, so this one is only offered.
+            Some(project_id) if event.kind == EventKind::ReviewRequested && !on_it => vec![
+                JakeAction::ProposeTask {
+                    project_id: project_id.to_owned(),
+                    template: Template::Review,
+                },
+                brief(kind),
+            ],
+            _ => vec![brief(kind)],
+        };
     }
 
     // What is left is about a ticket.
@@ -404,6 +419,44 @@ mod tests {
         assert_eq!(
             decide(&ticket, Some("p"), &capped, &state),
             proposed(BriefKind::DayCapReached)
+        );
+    }
+
+    #[test]
+    fn a_review_asked_of_the_person_is_offered_and_never_starts_by_a_rule() {
+        let mut asked = event(EventKind::ReviewRequested);
+        let told = JakeAction::BriefItem {
+            kind: BriefKind::ReviewRequested,
+        };
+        let mut settings = auto();
+        settings.auto_start[0].label = None;
+        let none = JakeState::default();
+        let offered = [
+            JakeAction::ProposeTask {
+                project_id: "p".into(),
+                template: Template::Review,
+            },
+            told.clone(),
+        ];
+        assert_eq!(decide(&asked, Some("p"), &settings, &none), offered);
+        // Without a project there is nothing to read it in.
+        assert_eq!(
+            decide(&asked, None, &settings, &none),
+            std::slice::from_ref(&told)
+        );
+        let on_it = with_task(TaskStatus::Running);
+        assert_eq!(
+            decide(&asked, Some("p"), &settings, &on_it),
+            std::slice::from_ref(&told)
+        );
+        let done = with_task(TaskStatus::Published);
+        assert_eq!(decide(&asked, Some("p"), &settings, &done), offered);
+        asked.kind = EventKind::ReviewWaiting;
+        assert_eq!(
+            decide(&asked, Some("p"), &settings, &none),
+            [JakeAction::BriefItem {
+                kind: BriefKind::ReviewWaiting
+            }]
         );
     }
 

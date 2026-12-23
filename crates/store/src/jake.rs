@@ -3,7 +3,7 @@
 use super::*;
 use noyce_core::jake::{
     BriefKind, EventKind, EventSource, JakeEvent, JakeSettings, JakeState, OutboxState, StepKind,
-    TaskRef, TaskStatus, Template, TrustedAction, WaitReason,
+    TaskRef, TaskStatus, Template, TrustedAction, WaitReason, Wanted,
 };
 use rusqlite::Row;
 
@@ -52,6 +52,8 @@ pub struct JakeTask {
     pub wait: Option<WaitReason>,
     /// Branch the work is on.
     pub branch: Option<String>,
+    /// Who does it, when the person said so. Another agent still checks a change.
+    pub wanted: Option<Wanted>,
     /// When a rule started it without asking.
     pub auto_started_at: Option<DateTime<Utc>>,
     /// When a rule or the person last said go.
@@ -259,6 +261,25 @@ pub(crate) fn migrate_v25(conn: &mut Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Applies schema v28: who the person wants for a task.
+pub(crate) fn migrate_v28(conn: &mut Connection) -> Result<(), Error> {
+    let has: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jake_task') WHERE name='wanted_json')",
+        [],
+        |row| row.get(0),
+    )?;
+    let tx = conn.transaction()?;
+    if !has {
+        tx.execute_batch("ALTER TABLE jake_task ADD COLUMN wanted_json TEXT;")?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (28, datetime('now'))",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Forgets events seen before `cutoff`, and their place in the brief. Tasks stay.
 pub(crate) fn expire(conn: &Connection, cutoff: DateTime<Utc>) -> Result<(), Error> {
     conn.execute(
@@ -294,10 +315,11 @@ fn json<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite
 
 const TASK_COLUMNS: &str = "id, source, external_id, project_id, repo, ticket_key, title, \
     body_redacted, url, template, status, wait_json, branch, auto_started_at, started_at, \
-    created_at, updated_at";
+    created_at, updated_at, wanted_json";
 
 fn task_row(row: &Row<'_>) -> rusqlite::Result<JakeTask> {
-    let waits = row.get_ref(11)?.data_type() != rusqlite::types::Type::Null;
+    let has =
+        |at| Ok::<_, rusqlite::Error>(row.get_ref(at)?.data_type() != rusqlite::types::Type::Null);
     Ok(JakeTask {
         id: row.get(0)?,
         source: word(row, 1, EventSource::parse)?,
@@ -310,12 +332,13 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<JakeTask> {
         url: row.get(8)?,
         template: word(row, 9, Template::parse)?,
         status: word(row, 10, TaskStatus::parse)?,
-        wait: if waits { Some(json(row, 11)?) } else { None },
+        wait: if has(11)? { Some(json(row, 11)?) } else { None },
         branch: row.get(12)?,
         auto_started_at: row.get(13)?,
         started_at: row.get(14)?,
         created_at: row.get(15)?,
         updated_at: row.get(16)?,
+        wanted: if has(17)? { Some(json(row, 17)?) } else { None },
     })
 }
 
@@ -497,17 +520,23 @@ impl Database {
     /// Returns [`Error`] if persistence fails, also when its ticket already has another task.
     pub fn jake_save_task(&self, task: &JakeTask) -> Result<(), Error> {
         let wait = task.wait.as_ref().map(serde_json::to_string).transpose()?;
+        let wanted = task
+            .wanted
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         self.conn.execute(
             "INSERT INTO jake_task(id, source, external_id, project_id, repo, ticket_key, title,
                 body_redacted, url, template, status, wait_json, branch, auto_started_at,
-                started_at, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+                started_at, created_at, updated_at, wanted_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
              ON CONFLICT(id) DO UPDATE SET source=excluded.source,
                 external_id=excluded.external_id, project_id=excluded.project_id,
                 repo=excluded.repo, ticket_key=excluded.ticket_key, title=excluded.title,
                 body_redacted=excluded.body_redacted, url=excluded.url, template=excluded.template, status=excluded.status, wait_json=excluded.wait_json,
                 branch=excluded.branch, auto_started_at=excluded.auto_started_at,
-                started_at=excluded.started_at, updated_at=excluded.updated_at",
+                started_at=excluded.started_at, updated_at=excluded.updated_at,
+                wanted_json=excluded.wanted_json",
             params![
                 task.id,
                 task.source.as_str(),
@@ -526,6 +555,7 @@ impl Database {
                 task.started_at,
                 task.created_at,
                 task.updated_at,
+                wanted,
             ],
         )?;
         Ok(())
@@ -908,6 +938,7 @@ mod tests {
             branch: Some("jake/noy-42".into()),
             auto_started_at: None,
             started_at: None,
+            wanted: None,
             created_at: at(5),
             updated_at: at(5),
         }

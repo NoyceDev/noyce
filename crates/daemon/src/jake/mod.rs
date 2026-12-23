@@ -21,6 +21,7 @@ mod memory;
 mod outbox;
 mod places;
 mod remind;
+mod review;
 mod talks;
 mod tools;
 mod watch;
@@ -44,6 +45,7 @@ pub(crate) use engine::{new_worktree, working};
 pub(crate) use hop::answer;
 pub(crate) use outbox::CARD;
 pub(crate) use places::{listens, receive};
+pub(crate) use review::{Review, worktree as review_worktree};
 pub(crate) use tools::{call, definitions, needs, only_his};
 
 use noyce_store::Database;

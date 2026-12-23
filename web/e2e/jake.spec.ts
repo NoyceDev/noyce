@@ -322,6 +322,56 @@ test.describe('after a day with him', () => {
     await expect(mail.getByRole('button', { name: 'Send it' })).toHaveCount(0);
   });
 
+  test('a review is offered with its page, and its comment is read before it goes out', async ({ page }) => {
+    const db = day(daemon.home);
+    const at = new Date().toISOString();
+    const task = db.prepare("INSERT INTO jake_task(id, source, external_id, project_id, ticket_key, title, body_redacted, url, template, status, created_at, updated_at) VALUES (?, 'github', ?, 'demo', ?, ?, '', ?, 'review', ?, ?, ?)");
+    const event = db.prepare("INSERT INTO jake_event(id, source, kind, external_id, title, url, labels_json, payload_redacted, updated_at, seen_at) VALUES (?, 'github', ?, ?, ?, ?, '[]', '', ?, ?)");
+    const news = db.prepare('INSERT INTO jake_brief_item(id, event_id, kind, task_id, created_at) VALUES (?, ?, ?, ?, ?)');
+    ([[80, 30, 'Faster cart', 'proposed', 'review_requested', 'review_requested'], [81, 31, 'New totals', 'drafted', 'approval_waiting', 'draft_ready']] as const).forEach(([id, number, title, status, kind, about]) => {
+      const key = `acme/shop#${number}`;
+      const url = `https://github.com/acme/shop/pull/${number}`;
+      task.run(`github:${key}`, key, key, title, url, status, at, at);
+      event.run(id, kind, key, title, url, at, at);
+      news.run(id, id, about, `github:${key}`, at);
+    });
+    db.prepare("INSERT INTO jake_outbox(id, task_id, seq, kind, target, body_redacted, state, created_at) VALUES ('review/1', 'github:acme/shop#31', 1, 'pr_comment', 'acme/shop#31', ?, 'draft', ?)").run('`src/total.rs:14`: an empty cart divides by zero, so the page fails for every new visitor.\n\nReviewed by Codex at 0123456. Prepared by Jake in Noyce.', at);
+    db.close();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page);
+    const offer = page.locator('.jake-row').filter({ hasText: 'Your review is wanted on Faster cart' });
+    await expect(offer).toContainText('Shall I read it first?');
+    await expect(offer.getByRole('button', { name: 'Open', exact: true })).toBeVisible();
+    const comment = page.locator('.jake-row').filter({ hasText: 'New totals' });
+    await comment.locator('summary').click();
+    await expect(comment.getByText('Comment on the pull request')).toBeVisible();
+    await expect(comment.locator('summary')).toContainText('src/total.rs:14: an empty cart');
+    await expect(comment.locator('.jake-card-body')).toContainText('Reviewed by Codex at 0123456.');
+    await expect(comment.getByRole('button', { name: 'Send it' })).toBeVisible();
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/review-390.png` });
+    await comment.getByRole('button', { name: 'Throw it away' }).click();
+    await expect(comment.getByRole('button', { name: 'Send it' })).toHaveCount(0);
+    await offer.getByRole('button', { name: 'Start on it' }).click();
+    await expect(offer.getByRole('button', { name: 'Start on it' })).toHaveCount(0);
+  });
+
+  test('he says who is on it, and a tap opens that chat', async ({ page }) => {
+    const db = day(daemon.home);
+    const at = new Date().toISOString();
+    db.prepare("INSERT INTO jake_task(id, source, external_id, project_id, ticket_key, title, body_redacted, template, status, created_at, updated_at) VALUES ('t9', 'linear', 'x9', 'demo', 'SHOP-60', 'Round the totals', '', 'fix', 'running', ?, ?)").run(at, at);
+    db.prepare("INSERT INTO jake_step(id, task_id, kind, seq, agent, run_id, started_at) VALUES ('t9/1', 't9', 'implement', 1, 'codex', 'run-1', ?)").run(at);
+    db.prepare("INSERT INTO jake_event(id, source, kind, external_id, title, labels_json, payload_redacted, updated_at, seen_at) VALUES (90, 'local', 'approval_waiting', 't9', 'SHOP-60: Round the totals', '[]', 'Codex', ?, ?)").run(at, at);
+    db.prepare("INSERT INTO jake_brief_item(id, event_id, kind, task_id, created_at, dismissed_at) VALUES (90, 90, 'working', 't9', ?, ?)").run(at, at);
+    db.close();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page);
+    const said = page.locator('.jake-row').filter({ hasText: 'On it. Codex is working on SHOP-60: Round the totals.' });
+    await expect(said).toBeVisible();
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/on-it-390.png` });
+    await said.getByRole('button', { name: 'Open its chat' }).click();
+    await expect(page.getByText('I fixed the order and added a test.')).toBeVisible();
+  });
+
   for (const theme of ['dark', 'light']) {
     test(`it fits every width and passes the accessibility checks (${theme})`, async ({ page }) => {
       await open(page);

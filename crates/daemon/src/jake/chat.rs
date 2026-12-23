@@ -9,8 +9,8 @@ use crate::HandoffError;
 use crate::automation::store;
 use chrono::{DateTime, Local, Utc};
 use noyce_core::jake::{
-    DUE, JakeSettings, Pick, PickPolicy, Quote, SAID, TaskStatus, ThreadMessage, chat_prompt,
-    is_emoji, memory_digest, news_line, pick_agent, says_send, thread,
+    BriefKind, DUE, JakeSettings, Pick, PickPolicy, Quote, SAID, TaskStatus, ThreadMessage,
+    chat_prompt, is_emoji, memory_digest, news_line, pick_agent, says_send, thread,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, Error, JakeChat};
@@ -473,7 +473,12 @@ pub(super) fn read_from(
     let news = news.map(|it| ThreadMessage {
         id: format!("news-{}", it.id),
         mine: false,
-        text: news_line(it.kind, &it.event.title, &it.event.payload_redacted),
+        text: {
+            let said = news_line(it.kind, &it.event.title, &it.event.payload_redacted);
+            // Only where he has the project.
+            let can = it.kind == BriefKind::ReviewRequested && it.task_id.is_some();
+            said + if can { " Shall I read it first?" } else { "" }
+        },
         at: it.created_at,
         about: Some(it.kind.as_str().to_owned()),
         task_id: it.task_id,

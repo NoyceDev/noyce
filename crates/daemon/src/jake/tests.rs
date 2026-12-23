@@ -7,7 +7,7 @@ use axum::response::IntoResponse;
 use axum::{Json, Router, routing::post};
 use noyce_core::jake::{
     AutoStartRule, BriefKind, EventKind, EventSource, JakeEvent, JakeSettings, SourceMapping,
-    StateNow, TaskStatus,
+    StateNow, TaskStatus, Template,
 };
 use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::Database;
@@ -278,6 +278,36 @@ async fn nothing_is_asked_while_he_is_off_paused_or_not_signed_in() {
         jira::poll(&db, true).await,
         Err(WatchError::NotSignedIn)
     ));
+}
+
+#[test]
+fn his_code_names_no_address_but_the_services_he_works_with() {
+    let known = [
+        "bitbucket.org",
+        "git.acme.dev",
+        "github.com",
+        "gitlab.com",
+        "linear.app",
+    ];
+    let mail = include_str!("../../../core/src/jake/day.rs");
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/jake");
+    for file in std::fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        if path.to_string_lossy().ends_with("tests.rs") {
+            continue;
+        }
+        let code = std::fs::read_to_string(&path).unwrap();
+        for part in code.split("https://").skip(1) {
+            let end = part.find(|c: char| !c.is_ascii_alphanumeric() && !".-".contains(c));
+            let host = &part[..end.unwrap_or(part.len())];
+            let real = host.contains(|c: char| c.is_ascii_alphabetic());
+            assert!(
+                !real || known.contains(&host) || mail.contains(host),
+                "{host} in {}",
+                path.display()
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -729,6 +759,43 @@ async fn a_review_that_waits_for_a_day_is_brought_up_once_and_not_after_it_is_do
         .jake_add_brief_item(id, BriefKind::ReviewRequested, None, now)
         .unwrap();
     assert_eq!(still(&seen), 0);
+}
+
+#[tokio::test]
+async fn a_review_is_offered_and_taken_back_when_nobody_asks_for_it_any_more() {
+    let settings = settings(&[EventSource::Github]);
+    let db = database(&settings);
+    let now = chrono::Utc::now();
+    let kind = EventKind::ReviewRequested;
+    let mut asked = super::watch::event(EventSource::Github, kind, "acme/shop#30", "Cart", now);
+    asked.repo = Some("acme/shop".into());
+    let state = StateNow {
+        key: "review:acme/shop#30".into(),
+        state: Some("asked"),
+        event: asked,
+    };
+    let look = async |now: Vec<StateNow>, complete: bool| {
+        let news = move |seen: &mut noyce_core::jake::Seen| seen.states(now, complete);
+        save(&db, EventSource::Github, settings.clone(), news)
+            .await
+            .unwrap();
+        let task = db.lock().await.jake_tasks(false).unwrap().remove(0);
+        (task.template, task.status)
+    };
+    let offered = (Template::Review, TaskStatus::Proposed);
+    assert_eq!(look(vec![state], true).await, offered);
+    let (said, _) = super::chat::read_from(&*db.lock().await, false, now).unwrap();
+    assert_eq!(
+        said[0].text,
+        "Your review is wanted on Cart. Shall I read it first?"
+    );
+    assert_eq!(
+        look(Vec::new(), false).await,
+        offered,
+        "an answer cut short"
+    );
+    let gone = (Template::Review, TaskStatus::Cancelled);
+    assert_eq!(look(Vec::new(), true).await, gone);
 }
 
 #[tokio::test]

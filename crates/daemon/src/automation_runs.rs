@@ -19,6 +19,9 @@ pub(crate) struct RunRequest {
     pub agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// How hard the agent thinks, when Jake was told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,6 +47,9 @@ pub(crate) struct RunRequest {
     /// The earlier run whose worktree this one works in, with an agent of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_of: Option<String>,
+    /// The pull request Jake reads in this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<crate::jake::Review>,
 }
 
 impl RunRequest {
@@ -460,7 +466,11 @@ async fn launch(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Result<()
         return start_agent(db, run, Path::new(&tree.cwd)).await;
     }
     let isolated = if let Some(branch) = &run.request.branch {
-        Some(crate::jake::new_worktree(repo, &run.session_id, branch).await?)
+        let session = &run.session_id;
+        Some(match &run.request.review {
+            Some(review) => crate::jake::review_worktree(repo, session, branch, review).await?,
+            None => crate::jake::new_worktree(repo, session, branch).await?,
+        })
     } else {
         let branch = format!("automation/{}", run.id);
         crate::worktree_api::prepare_launch(repo, &run.session_id, true, Some(&branch))
@@ -568,7 +578,7 @@ async fn start_agent(
         let (model, effort) = if run.request.source == "bot" {
             crate::bots::run_model_checked(db, run).await
         } else {
-            (run.request.model.clone(), None)
+            (run.request.model.clone(), run.request.effort.clone())
         };
         crate::project_trust::note_unattended(&run.session_id, &run.request.agent, &env);
         let record = noyce_pty::launch_session_with_env(
@@ -603,7 +613,8 @@ async fn start_agent(
                 if let Some(pid) = bound_profile_id.as_deref() {
                     guard.save_conversation_profile(&record.session_id, pid)?;
                 }
-                if run.request.source == "bot" {
+                // Asked for from a phone or a messenger, so it can be opened there too.
+                if matches!(run.request.source.as_str(), "bot" | "jake") {
                     guard.set_conversation_remote_exposed(&record.session_id, true)?;
                 }
                 Ok(())
@@ -806,7 +817,7 @@ async fn continue_chat(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Re
     let (model, effort) = if run.request.source == "bot" {
         crate::bots::run_model_checked(db, run).await
     } else {
-        (run.request.model.clone(), None)
+        (run.request.model.clone(), run.request.effort.clone())
     };
     crate::project_trust::note_unattended(&run.id, &run.request.agent, &env);
     let record = noyce_pty::resume_session_with_env(
@@ -1006,10 +1017,18 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                 Ok(record) if noyce_pty::host_is_running(&run.session_id).unwrap_or(false) => {
                     let busy = noyce_pty::turn_busy(&record).await;
                     let screen = noyce_pty::setup_blocker(&record).await;
-                    // Some agents ask about the folder only once they have the prompt.
-                    if screen == Some(noyce_pty::SetupBlocker::TrustFolder)
-                        && hold_for_screen(db, &mut run).await
-                    {
+                    // Some agents ask about the folder or its hooks only once they have the prompt.
+                    let answered = match screen {
+                        Some(noyce_pty::SetupBlocker::TrustFolder) => {
+                            hold_for_screen(db, &mut run).await
+                        }
+                        Some(noyce_pty::SetupBlocker::Setup) => {
+                            run.request.unattended()
+                                && noyce_pty::skip_hooks(&record).await.unwrap_or(false)
+                        }
+                        _ => false,
+                    };
+                    if answered {
                         run.needs_you = None;
                         save_one(&*db.lock().await, &run)?;
                         continue;
@@ -1338,7 +1357,7 @@ fn report_due(id: &str) -> bool {
 }
 
 /// Whether Noyce can read turn/prompt state directly from this agent's terminal screen.
-fn reads_screen(agent: &str) -> bool {
+pub(crate) fn reads_screen(agent: &str) -> bool {
     matches!(
         noyce_core::canonical_agent(agent),
         "claude-code" | "codex" | "antigravity"
@@ -1559,7 +1578,8 @@ fn waiting_message(screen: Option<noyce_pty::SetupBlocker>) -> String {
 
 /// A scheduled task's agent asking a start-up question nobody is there to answer. The folder
 /// trust question is answered here: the owner chose this project for the task, and the run
-/// works in a copy of it. Anything else (a sign-in, a choice) waits for the owner, who is told.
+/// works in a copy of it. Hooks the owner has not looked at stay off: Codex goes on without
+/// them. Anything else (a sign-in, a choice) waits for the owner, who is told.
 async fn hold_for_screen(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> bool {
     if !run.request.unattended() {
         return false;
@@ -1571,6 +1591,11 @@ async fn hold_for_screen(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> 
         None => false,
         Some(noyce_pty::SetupBlocker::TrustFolder) => {
             let _ = noyce_pty::confirm_trust(&record).await;
+            true
+        }
+        Some(noyce_pty::SetupBlocker::Setup)
+            if noyce_pty::skip_hooks(&record).await.unwrap_or(false) =>
+        {
             true
         }
         Some(screen) => {
@@ -2102,6 +2127,18 @@ mod tests {
                 axum::http::StatusCode::OK
             }),
         );
+        let asked = health.clone();
+        let app = app.route(
+            "/skip-hooks",
+            axum::routing::post(move || async move {
+                let mut health = asked.lock().expect("health");
+                if health["hooks"] != true {
+                    return axum::http::StatusCode::CONFLICT;
+                }
+                *health = json!({"busy": true, "setup": null});
+                axum::http::StatusCode::OK
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("listener");
@@ -2146,6 +2183,11 @@ mod tests {
         // Codex 0.179 asks about the folder only after it took the prompt.
         *health.lock().expect("health") = json!({"busy": null, "setup": "trust_folder"});
         tick(&db).await.expect("trust");
+        assert!(current(db.clone()).await.needs_you.is_none());
+        assert_eq!(health.lock().expect("health")["setup"], Value::Null);
+        // Then about hooks nobody has looked at: it goes on without them.
+        *health.lock().expect("health") = json!({"busy": null, "setup": "setup", "hooks": true});
+        tick(&db).await.expect("hooks");
         assert!(current(db.clone()).await.needs_you.is_none());
         assert_eq!(health.lock().expect("health")["setup"], Value::Null);
         assert!(

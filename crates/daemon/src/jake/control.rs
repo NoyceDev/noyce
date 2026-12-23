@@ -467,6 +467,7 @@ mod tests {
             branch: None,
             auto_started_at: None,
             started_at: None,
+            wanted: None,
             created_at: now,
             updated_at: now,
         })
