@@ -738,10 +738,11 @@ pub(crate) fn worktree_key(runs: &[AutomationRun], run: &AutomationRun) -> Strin
         };
         root = earlier;
     }
-    root.id.clone()
+    let tree = root.request.worktree_of.as_ref();
+    tree.unwrap_or(&root.id).clone()
 }
 
-/// Points a bot follow-up at the chat of the run it continues, in that run's worktree. When
+/// Points a follow-up of a bot or of Jake's at the chat of the run it continues, in that run's worktree. When
 /// that agent has ended, its own session is resumed there with the same unattended access.
 async fn continue_chat(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Result<(), String> {
     let gone = "The earlier work in this thread was merged or discarded, so this follow-up could not continue it. Ask again and the bot starts fresh.";
@@ -758,6 +759,8 @@ async fn continue_chat(db: &Arc<Mutex<Database>>, run: &mut AutomationRun) -> Re
     )
     .filter(|record| !record.archived)
     .ok_or(gone)?;
+    // What it reported the last time is no answer to this.
+    prepare_report(Path::new(&worktree.cwd)).await?;
     run.native_id.clone_from(&previous.native_id);
     if noyce_pty::host_is_running(&previous.session_id).unwrap_or(false) {
         run.session_id.clone_from(&previous.session_id);
@@ -2449,6 +2452,10 @@ mod tests {
         follow_req.agent = "codex".into();
         follow_req.repo = work.path().to_string_lossy().into_owned();
         follow_req.continues = Some(first.id.clone());
+        let stale = work.path().join(MACHINE_REPORT);
+        std::fs::create_dir_all(stale.parent().expect("folder")).expect("report folder");
+        std::fs::write(&stale, "What the first request found").expect("old report");
+        assert!(local_report(work.path()).is_some());
         let mut follow = enqueue(&*db.lock().await, follow_req, None).expect("enqueue follow");
 
         let err = continue_chat(&db, &mut follow)
@@ -2457,6 +2464,10 @@ mod tests {
         assert!(
             err.to_lowercase().contains("signed out") && err.contains("codex login"),
             "expected signed-out recovery error, got: {err}"
+        );
+        assert!(
+            local_report(work.path()).is_none(),
+            "an old report would end the follow-up at once"
         );
     }
 
