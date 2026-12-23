@@ -724,3 +724,76 @@ pub(super) fn drafted(db: &Database, key: &str) {
     })
     .unwrap();
 }
+
+#[tokio::test]
+async fn several_agents_in_order_are_one_task_and_its_steps_can_be_given_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let jake = async |args: Value| work(&db, &args, &Apis::live()).await;
+    let start = |steps: Value| json!({"op":"start","project":"shop","what":"Codex checks the plan, then Antigravity builds it","steps":steps});
+    for (wrong, says) in [
+        (json!([]), "at least one"),
+        (json!([{"what":"Build it"}]), "Step 1: pass changes"),
+        (
+            json!([{"what":"Build it","changes":true,"agent":"someone"}]),
+            "Step 1: The agent is one of",
+        ),
+        (
+            json!([{"what":"Check it","changes":false,"checks":1}]),
+            "step 1",
+        ),
+        (
+            json!([{"what":"Look","changes":false,"from_chat":"no such chat"}]),
+            "Step 1:",
+        ),
+    ] {
+        let said = jake(start(wrong)).await.unwrap_err();
+        assert!(said.contains(says), "{said}");
+    }
+    assert!(db.lock().await.jake_tasks(true).unwrap().is_empty());
+    // Who does it is said per step, not twice.
+    let mut both = start(json!([{"what":"Build it","changes":true}]));
+    both["agent"] = json!("codex");
+    assert!(jake(both).await.unwrap_err().contains("steps"));
+
+    jake(start(json!([
+        {"what":"Check the plan","agent":"codex","changes":false},
+        {"what":"Build it","agent":"antigravity","changes":true}
+    ])))
+    .await
+    .unwrap();
+    let task = db.lock().await.jake_tasks(true).unwrap().remove(0);
+    let steps = task.wanted.unwrap().steps;
+    let who: Vec<_> = steps
+        .iter()
+        .map(|it| (it.agent.as_deref().unwrap(), it.changes))
+        .collect();
+    assert_eq!(who, [("codex", false), ("antigravity", true)]);
+    let name = task.ticket_key;
+    let seen = jake(json!({"op":"task","task":name})).await.unwrap();
+    assert!(
+        seen.contains("1. Check the plan (Codex): not begun"),
+        "{seen}"
+    );
+
+    let hand = |more: Value| {
+        let mut args = json!({"op":"hand","task":name});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        args
+    };
+    assert!(
+        jake(hand(json!({})))
+            .await
+            .unwrap_err()
+            .contains("Pass agent or on")
+    );
+    jake(hand(json!({"step":9,"agent":"codex"})))
+        .await
+        .unwrap_err();
+    let seen = jake(hand(json!({"step":2,"agent":"codex"}))).await.unwrap();
+    assert!(seen.contains("2. Build it (Codex)"), "{seen}");
+    let none = jake(json!({"op":"again","task":name})).await.unwrap_err();
+    assert!(none.contains("No check"), "{none}");
+}

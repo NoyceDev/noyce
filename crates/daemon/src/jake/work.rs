@@ -382,8 +382,7 @@ mod tests {
             run_id: Some(run.clone()),
             machine_id: None,
             started_at: now,
-            finished_at: None,
-            verdict: None,
+            ..JakeStepRow::default()
         };
         let steps = [step];
         let mut packed = pack(&task, &steps, "here").await.unwrap().unwrap();

@@ -27,6 +27,7 @@ mod places;
 mod remind;
 mod review;
 mod spot;
+mod steps;
 mod talks;
 mod tools;
 mod watch;

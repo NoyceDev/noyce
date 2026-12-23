@@ -185,6 +185,8 @@ async fn done(name: &str, settings: JakeSettings, template: Template) -> Done {
             started_at: now,
             finished_at: Some(now),
             verdict: Some("Finished.".into()),
+            state: noyce_core::jake::StepState::Done,
+            ..JakeStepRow::default()
         })
         .unwrap();
         first.get_or_insert(run.id.clone());

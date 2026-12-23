@@ -1,0 +1,167 @@
+//! A task as a list of steps, as Jake's agent writes it down from what the person said, and what
+//! it can do with one that is on.
+
+use super::control::find;
+use super::engine::{self, Next};
+use super::tools::{text, word};
+use chrono::Utc;
+use noyce_core::jake::{WantedStep, list_trouble};
+use noyce_core::redact::redact_chat_content;
+use noyce_store::{Database, JakeStepRow, JakeTask};
+use serde_json::{Value, json};
+use std::fmt::Write as _;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+/// Longest part of one report in an answer, in characters.
+const MAX_REPORT: usize = 2_500;
+
+pub(super) fn definition() -> Value {
+    let word = json!({ "type": "string" });
+    json!({
+        "name": "noyce_steps",
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
+        "description": "A task for several agents or computers, one after the other. start (project or ticket, what, steps): one step for each thing they asked for, in their order; add none. Each gets the code and the last report. A check that wants changes goes back to who made it, twice at most, then the person is asked. again (one more round), anyway (go on without it): their answer. hand (task, step, agent or on): a step to somebody else, only when they say who. To stop it, cancel in noyce_jake.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["op"],
+            "properties": {
+                "op": { "type": "string", "enum": ["start", "again", "anyway", "hand"] },
+                "project": word, "ticket": word, "task": word,
+                "what": { "type": "string", "description": "All they said, in their words." },
+                "steps": { "type": "array", "items": {
+                    "type": "object",
+                    "required": ["what", "changes"],
+                    "properties": {
+                        "what": word, "agent": word, "model": word, "effort": word,
+                        "on": { "type": "string", "description": "Computer they named" },
+                        "changes": { "type": "boolean", "description": "false: only reads" },
+                        "checks": { "type": "integer", "description": "Number of the step it checks" },
+                        "from_chat": { "type": "string", "description": "Chat with the plan or answer it needs" }
+                    }
+                } },
+                "step": { "type": "integer" },
+                "agent": word, "model": word, "effort": word, "on": word
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
+/// The steps in `args`, checked against what is there. None when there are none.
+pub(super) async fn read(
+    db: &Arc<Mutex<Database>>,
+    args: &Value,
+) -> Result<Vec<WantedStep>, String> {
+    let given = match &args["steps"] {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(all) if !all.is_empty() => all,
+        _ => return Err("Pass steps as a list with at least one step.".to_owned()),
+    };
+    let mut list = Vec::new();
+    for (step, number) in given.iter().zip(1..) {
+        let of = |why: String| format!("Step {number}: {why}");
+        let who = super::tools::wanted(step).await.map_err(of)?;
+        let who = who.unwrap_or_default();
+        let from_chat = match word(step, "from_chat") {
+            Some(chat) => {
+                let chat = super::chats::find(db, &json!({"chat": chat})).await;
+                chat.map_err(of)?["id"].as_str().map(str::to_owned)
+            }
+            None => None,
+        };
+        let changes = step["changes"].as_bool();
+        list.push(WantedStep {
+            what: redact_chat_content(word(step, "what").unwrap_or_default()),
+            agent: who.agent,
+            model: who.model,
+            effort: who.effort,
+            on: word(step, "on").map(str::to_owned),
+            changes: changes.ok_or_else(|| {
+                of("pass changes: true when it may edit, false when it only reads.".to_owned())
+            })?,
+            checks: step["checks"]
+                .as_u64()
+                .map(|it| u32::try_from(it).unwrap_or(u32::MAX)),
+            from_chat,
+            ..WantedStep::default()
+        });
+    }
+    match list_trouble(&list) {
+        Some(why) => Err(why),
+        None => Ok(list),
+    }
+}
+
+/// `again` and `anyway`: the person's answer about a check. `hand`: a step to somebody else.
+pub(super) async fn work(
+    db: &Arc<Mutex<Database>>,
+    op: &str,
+    args: &Value,
+) -> Result<String, String> {
+    let name = word(args, "task").ok_or("Pass task: which one.")?;
+    let other = if op == "hand" {
+        let who = super::tools::wanted(args).await?.unwrap_or_default();
+        let other = WantedStep {
+            agent: who.agent,
+            model: who.model,
+            effort: who.effort,
+            on: word(args, "on").map(str::to_owned),
+            ..WantedStep::default()
+        };
+        if other.agent.is_none() && other.on.is_none() {
+            return Err("Pass agent or on: who does it, or where.".to_owned());
+        }
+        Some(other)
+    } else {
+        None
+    };
+    let guard = db.lock().await;
+    let task = find(&guard, name)?;
+    let now = Utc::now();
+    match &other {
+        Some(other) => {
+            let step = args["step"].as_u64().and_then(|it| u32::try_from(it).ok());
+            engine::name_another(&guard, &task.id, step, other, now)?;
+        }
+        None => engine::go_on(&guard, &task.id, op == "again", now)?,
+    }
+    let task = guard.jake_task(&task.id).map_err(text)?.unwrap_or(task);
+    let steps = guard.jake_steps(&task.id).map_err(text)?;
+    Ok(format!("It goes on.{}", told(&guard, &task, &steps)))
+}
+
+/// The list with how each step stands, for his agent.
+pub(super) fn told(db: &Database, task: &JakeTask, steps: &[JakeStepRow]) -> String {
+    let mut out = String::new();
+    let next = engine::next(task, steps);
+    for (step, place) in engine::list(task).iter().zip(1..) {
+        let row = steps.iter().rfind(|it| it.place == Some(place));
+        let agent = row.and_then(|it| it.agent.as_ref()).or(step.agent.as_ref());
+        let agent = agent.map_or_else(
+            || "any agent".to_owned(),
+            |it| crate::commit_writer::agent_name(db, it),
+        );
+        let on = step.on.as_ref().map(|it| format!(" on {it}"));
+        let how = match row {
+            _ if next == (Next::Ask { place }) => "waits for the person's answer",
+            Some(it) => it.verdict.as_deref().unwrap_or("running"),
+            None => "not begun",
+        };
+        let round = row.filter(|it| it.round > 1);
+        let round = round.map(|it| format!(", round {}", it.round));
+        let _ = write!(
+            out,
+            "\n{place}. {} ({agent}{}): {how}{}",
+            step.what,
+            on.unwrap_or_default(),
+            round.unwrap_or_default()
+        );
+    }
+    let last = steps.iter().rfind(|it| it.report.is_some());
+    if let Some((place, report)) = last.and_then(|it| Some((it.place?, it.report.as_ref()?))) {
+        let report: String = report.chars().take(MAX_REPORT).collect();
+        let _ = write!(out, "\n\n[step {place} reported]\n{report}");
+    }
+    out
+}

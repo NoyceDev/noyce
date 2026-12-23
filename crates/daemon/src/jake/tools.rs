@@ -81,6 +81,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             }
         }),
     ];
+    all.push(super::steps::definition());
     all.push(super::chats::definition());
     all.push(super::app::definition());
     all.extend(super::desk::definitions());
@@ -91,7 +92,7 @@ pub(crate) fn definitions() -> Vec<Value> {
 pub(crate) fn only_his(tool: &str) -> bool {
     matches!(
         tool,
-        "noyce_jake" | "noyce_chat" | "noyce_app" | "noyce_calendar" | "noyce_mail"
+        "noyce_jake" | "noyce_steps" | "noyce_chat" | "noyce_app" | "noyce_calendar" | "noyce_mail"
     )
 }
 
@@ -147,7 +148,7 @@ pub(super) async fn run(
         super::chats::work(db, args).await?
     } else if his && tool == "noyce_app" {
         super::app::work(db, host, args).await?
-    } else if his && tool != "noyce_jake" {
+    } else if his && !matches!(tool, "noyce_jake" | "noyce_steps") {
         super::desk::work(db, tool, args).await?
     } else if his {
         work(db, args, &Apis::live()).await?
@@ -310,12 +311,14 @@ pub(super) async fn work(
             let found = steps.iter().rev().find(|it| it.kind.only_reads());
             let found = found
                 .and_then(|it| it.run_id.clone())
-                .filter(|_| items.is_empty());
+                .filter(|_| items.is_empty() && super::engine::list(&task).is_empty());
             let found = found.and_then(|id| {
                 let runs = crate::automation_runs::load(&guard).unwrap_or_default();
                 runs.into_iter().find(|it| it.id == id)?.output
             });
-            for step in steps {
+            let own = super::engine::list(&task).is_empty();
+            out.push_str(&super::steps::told(&guard, &task, &steps));
+            for step in steps.into_iter().filter(|_| own) {
                 let agent = step.agent.unwrap_or_default();
                 let agent = crate::commit_writer::agent_name(&guard, &agent);
                 let how = step.verdict.unwrap_or_else(|| "running".to_owned());
@@ -334,6 +337,7 @@ pub(super) async fn work(
             Ok(out)
         }
         "start" => start(db, args, apis).await,
+        op @ ("again" | "anyway" | "hand") => super::steps::work(db, op, args).await,
         "belongs" => belongs(&*db.lock().await, args),
         "cancel" => {
             let guard = db.lock().await;
@@ -657,6 +661,20 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
         ))
     };
     let mut wanted = wanted(args).await?;
+    let steps = super::steps::read(db, args).await?;
+    if !steps.is_empty() {
+        let twice = ["agent", "check", "on", "how"];
+        if twice.iter().any(|key| word(args, key).is_some()) {
+            return Err("With steps, who does it and where goes into each step. Leave agent, check, on and how out.".to_owned());
+        }
+        let changes = steps.iter().any(|it| it.changes);
+        how = Some(if changes {
+            Template::ImplementOnly
+        } else {
+            Template::InvestigateOnly
+        });
+        wanted.get_or_insert_default().steps = steps;
+    }
     if let Some(by) = word(args, "check") {
         if matches!(how, Some(Template::InvestigateOnly | Template::Review)) {
             return Err("Only work that changes something is checked. Leave check out.".to_owned());

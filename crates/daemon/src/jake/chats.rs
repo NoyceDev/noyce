@@ -212,6 +212,29 @@ async fn read(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
     ))
 }
 
+/// The newest that the agent of a chat said, for a step that needs its plan or answer.
+pub(super) async fn last_words(db: &Arc<Mutex<Database>>, chat: &str) -> Result<String, String> {
+    let request = json!({"type": "chat", "session_id": chat, "limit": 400});
+    let page = said(dispatch(db, request).await)?;
+    let events = page["events"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut parts = Vec::new();
+    let mut size = 0;
+    for it in events.iter().rev().filter(|it| it["role"] == "assistant") {
+        let text = it["content"].as_str().unwrap_or_default().trim();
+        size += text.chars().count();
+        // The newest whole, and what came before it while there is room.
+        if text.is_empty() || !parts.is_empty() && size > MAX_READ {
+            continue;
+        }
+        parts.push(text.to_owned());
+    }
+    if parts.is_empty() {
+        return Err("The chat this needs has no answer in it yet, or is gone. Name another chat, or say what it is about.".to_owned());
+    }
+    parts.reverse();
+    Ok(parts.join("\n\n"))
+}
+
 async fn open(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String> {
     let text = word(args, "text").ok_or("Pass text: what to ask the agent.")?;
     let who = super::tools::wanted(args).await?;

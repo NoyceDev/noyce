@@ -113,11 +113,14 @@ async fn answer(
             let text = word("text").unwrap_or_default();
             return super::chat::search(db, text, flag("starred") == Some(true)).await;
         }
-        "start" | "cancel" | "approve" | "discard" => {
+        "start" | "again" | "anyway" | "cancel" | "approve" | "discard" => {
             let name = word("task").ok_or("Say which task.")?.to_owned();
             let id = find(&*db.lock().await, &name)?.id;
             match op.as_str() {
                 "start" => start_task(&*db.lock().await, &id, Utc::now())?,
+                "again" | "anyway" => {
+                    super::engine::go_on(&*db.lock().await, &id, op == "again", Utc::now())?;
+                }
                 "cancel" => cancel_task(&*db.lock().await, &id, Utc::now())?,
                 _ => {
                     let outbox = Outbox::shared(db);
