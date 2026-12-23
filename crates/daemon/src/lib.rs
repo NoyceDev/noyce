@@ -93,7 +93,6 @@ pub mod pro;
 mod profiles;
 mod project_dir;
 mod project_trust;
-pub mod proof;
 mod quick_actions;
 pub(crate) mod reads;
 pub mod remote;

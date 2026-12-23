@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/mcp-tools",
   "Noyce Tools for Agents: the noyce MCP Server",
-  "The MCP tools Noyce gives Claude Code, Codex and Antigravity: session status, quota, proof, browser and device actions, handoffs, and their limits."
+  "The MCP tools Noyce gives Claude Code, Codex and Antigravity: session status, quota, browser and device actions, handoffs, and their limits."
 );
 
 export default function Page() {
@@ -14,7 +14,7 @@ export default function Page() {
       updated="2026-12-22"
       published="2026-12-05"
       title="Noyce Tools for Agents (MCP Server)"
-      answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, attach proof, drive the browser pane or a connected phone, manage worker orchestration plans, and propose a handoff. The tools cannot approve anything, bypass permissions, read chat text or change files directly. Agents started from Noyce get them automatically."
+      answer="Noyce gives agents a small set of tools through a local MCP server, noyce mcp-server. With them an agent can read session state and limits, drive the browser pane or a connected phone, manage worker orchestration plans, and propose a handoff. The tools cannot approve anything, bypass permissions, read chat text or change files directly. Agents started from Noyce get them automatically."
     >
       <section>
         <h2>{"How do agents get the tools?"}</h2>
@@ -29,8 +29,6 @@ export default function Page() {
           <li>{"noyce_running: read-only Running snapshot of background tasks, listening ports and Docker/Kubernetes status. Optional kind: all (default), tasks, ports or containers. Requires the daemon."}</li>
           <li>{"noyce_quota_status: each provider's limit windows with a trust label (exact, api, estimated or unknown). Unknown values are null, never zero. Optional provider: claude-code, codex or antigravity."}</li>
           <li>{"noyce_targets: read-only discovery of installed agents, reported models, execution machines (WSL distros and SSH targets), saved CLI profile IDs and names, and CLI presets. Profile launch configuration and credentials are omitted. Optional kind: all (default), agents, models, machines or profiles."}</li>
-          <li>{"noyce_proof_add: attaches proof to a session. session_id and kind (screenshot, test, log or trace) are required, with file_path or inline text, and optional title and note. Stored under the Noyce data folder, never in the repository, up to 10 MiB."}</li>
-          <li>{"noyce_proof_list: proof items and review counts for a session_id."}</li>
           <li>{"noyce_browser: uses the browser pane of the agent's own chat in the desktop app, never your own browser. It can open a url, list tabs, read a tab's text, list its buttons, links and fields (snapshot), take a screenshot of the view, the whole page or one element, read recent page errors, and click, type, press keys, scroll, choose options and wait for something to appear. Everything the page wrote is returned marked as data, not instructions. A screenshot returns a local file path."}</li>
           <li>{"noyce_workspace: sees and arranges the panes of the agent's own chat in the desktop app. It reports what is open and where, opens or brings forward the browser, the agent terminal, a diff, a file, Overview or Git, and sets how much of its split a pane takes."}</li>
           <li>{"noyce_worktree: lists, inspects, creates and removes managed git worktrees for Noyce sessions using the daemon's existing worktree handlers. Actions are list, status (returns path, branch, git state, setup state and dev ports when available), setup_status, create (repo_path and optional branch) and remove (refused while an agent is running inside it)."}</li>
@@ -78,7 +76,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/proof">Proof</a> · <a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/remote-and-extensibility">Remote, MCP, plugins and bots</a> · <a href="/docs/agent-habits">Agent habits</a> · <a href="/docs/mcp-servers">MCP servers</a></p>
+        <p><a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/browser-pane">Browser pane</a> · <a href="/docs/cli-reference">CLI reference</a> · <a href="/docs/remote-and-extensibility">Remote, MCP, plugins and bots</a> · <a href="/docs/agent-habits">Agent habits</a> · <a href="/docs/mcp-servers">MCP servers</a></p>
       </section>
     </DocPage>
   );

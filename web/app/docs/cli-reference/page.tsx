@@ -5,7 +5,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/cli-reference",
   "Noyce CLI Reference: Every noyce Command",
-  "Every noyce command with its options: console, daemon, status, report, limits, integrate, worktree, session, worker, proof, host, doctor and more."
+  "Every noyce command with its options: console, daemon, status, report, limits, integrate, worktree, session, worker, host, doctor and more."
 );
 
 function Cmd({ name, children }: { name: string; children: ReactNode }) {
@@ -57,11 +57,6 @@ export default function Page() {
         <Cmd name="noyce integrate claude"><p>{"Adds Noyce's hooks to Claude Code's settings.json: the guardrail, the limits status line, and phone and console approvals. It backs the file up once to settings.json.noyce.bak. --no-approvals skips the approval hooks, --remove takes Noyce's hooks out and leaves others. --mcp also adds (or with --remove, removes) the Noyce tools server in Claude Code's user config, ~/.claude.json, and says whether it was added or already there; agents Noyce starts get it without this. If you already have your own status line, Noyce keeps it and Claude limits stay unavailable."}</p></Cmd>
         <Cmd name="noyce protocol-approvals ACTION AGENT"><p>{"ACTION is enable, disable or status; AGENT is codex or antigravity. When enabled, new launches of that agent send approvals to the console and phone instead of the terminal. Off by default."}</p></Cmd>
         <Cmd name="noyce mcp-server"><p>{"Runs the Noyce tools for agents over stdio. Agents start it; you do not run it by hand. See Noyce tools for agents."}</p></Cmd>
-      </section>
-      <section>
-        <h2>{"Proof"}</h2>
-        <Cmd name="noyce proof add FILE"><p>{"Attaches a file as proof. --kind screenshot, test, log or trace (default log), --session ID (default NOYCE_SESSION_ID or the most recent active session), --title, --note, --json. Up to 10 MiB."}</p></Cmd>
-        <Cmd name="noyce proof list and noyce proof review ID"><p>{"list shows a session's proof and a summary (--session, --json). review sets --state unreviewed, looks_good or needs_work, with an optional --note."}</p></Cmd>
       </section>
       <section>
         <h2>{"Scripting chats, worktrees and workers (daemon)"}</h2>

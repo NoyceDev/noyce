@@ -9,7 +9,7 @@ import { useEffect, useRef } from 'react';
  * changes were missed).
  */
 export type DataTopic =
-  | 'chats' | 'projects' | 'activity' | 'approvals' | 'worktrees' | 'git' | 'graph' | 'proof'
+  | 'chats' | 'projects' | 'activity' | 'approvals' | 'worktrees' | 'git' | 'graph'
   | 'settings' | 'devices' | 'mcp' | 'plugins' | 'ssh' | 'profiles' | 'cloud' | 'limits'
   | 'workers' | 'orchestration' | 'tasks' | 'automations' | 'bots' | 'messages' | 'jake' | '*';
 

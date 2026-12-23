@@ -287,10 +287,6 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     ("profiles", "profiles the person made"),
     ("project", "one row per project folder"),
     (
-        "proof_attachments",
-        "evidence the person or an agent attached; removed with its chat",
-    ),
-    (
         "queued_message",
         "messages waiting to be sent; removed once sent",
     ),

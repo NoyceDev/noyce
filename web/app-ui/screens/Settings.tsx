@@ -85,7 +85,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
   Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees sign-in sync credentials login token copy',
-  'Agent habits': 'instructions check limits attach proof pull request project overrides',
+  'Agent habits': 'instructions check limits project overrides',
   'Quick actions': 'saved prompts slash commands review',
   'MCP servers': 'mcp tools servers',
   Plugins: 'add plugin extensions install update remove',
@@ -786,7 +786,7 @@ function Agents({ api }: { api: DesktopApi }) {
         </Group>
       )}
       <Group>
-        <Row title="Give agents Noyce tools" desc="Agents started from Noyce can check limits, propose a handoff, attach proof and use the browser pane. Their own settings files are not changed.">
+        <Row title="Give agents Noyce tools" desc="Agents started from Noyce can check limits, propose a handoff and use the browser pane. Their own settings files are not changed.">
           <Switch label="Give agents Noyce tools" disabled={features.value === null} on={features.value?.agent_tools_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_tools_enabled: on }))} />
         </Row>
         <Row title="Let agents use the web" desc={<>
@@ -828,8 +828,6 @@ function Agents({ api }: { api: DesktopApi }) {
 type Habits = {
   check_limits: boolean;
   enforce_check_limits?: boolean;
-  attach_proof: boolean;
-  enforce_attach_proof?: boolean;
   enforce_forbidden_commands?: boolean;
   forbidden_commands?: string[];
   enforce_protected_files?: boolean;
@@ -894,12 +892,6 @@ function AgentHabits({ api }: { api: DesktopApi }) {
       </Row>
       <Row title="Flag when limits are not checked" desc="Show a note in chat after a long turn that did not check provider limits.">
         <Switch label="Flag when limits are not checked" on={current?.enforce_check_limits === true} disabled={disabled || current?.check_limits !== true} onChange={(on) => updateHabits({ enforce_check_limits: on })} />
-      </Row>
-      <Row title="Attach proof before a pull request" desc="Ask agents to attach tests, screenshots, logs or traces for you to review before opening a pull request.">
-        <Switch label="Attach proof before a pull request" on={current?.attach_proof === true} disabled={disabled} onChange={(on) => updateHabits({ attach_proof: on })} />
-      </Row>
-      <Row title="Flag when PR lacks proof" desc="Show a note in chat if a turn opens a pull request without attached proof.">
-        <Switch label="Flag when PR lacks proof" on={current?.enforce_attach_proof === true} disabled={disabled || current?.attach_proof !== true} onChange={(on) => updateHabits({ enforce_attach_proof: on })} />
       </Row>
       <Row title="Flag forbidden commands" desc={<>
         <span className="desc-line">Show a note in chat if a turn runs a matching command (comma-separated).</span>

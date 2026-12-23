@@ -103,7 +103,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/git-pane">Git pane</a> · <a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/gitlab-integration">GitLab integration</a> · <a href="/docs/bitbucket-integration">Bitbucket integration</a> · <a href="/docs/proof">Proof</a></p>
+        <p><a href="/docs/git-pane">Git pane</a> · <a href="/docs/github-integration">GitHub integration</a> · <a href="/docs/gitlab-integration">GitLab integration</a> · <a href="/docs/bitbucket-integration">Bitbucket integration</a></p>
       </section>
     </DocPage>
   );

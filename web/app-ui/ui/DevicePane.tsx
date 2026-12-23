@@ -458,7 +458,7 @@ export function DevicePane({
     }
   };
 
-  const saveScreenshotToProof = async () => {
+  const captureScreenshot = async () => {
     if (!deviceId) return;
     try {
       const res = kind === 'android'
@@ -847,7 +847,7 @@ export function DevicePane({
                 <span className="device-dock-sep" aria-hidden="true" />
               </>
             )}
-            <button type="button" className="icon-btn" aria-label="Screenshot" title="Save screenshot" disabled={!deviceId} onClick={() => { void saveScreenshotToProof(); }}>
+            <button type="button" className="icon-btn" aria-label="Screenshot" title="Screenshot" disabled={!deviceId} onClick={() => { void captureScreenshot(); }}>
               <Icon name="camera" size={14} />
             </button>
             {!isRemote && (

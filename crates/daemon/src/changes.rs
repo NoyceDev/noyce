@@ -42,7 +42,6 @@ const WORKERS: &[&str] = &["workers", "orchestration", "chats"];
 const TASKS: &[&str] = &["tasks", "chats", "worktrees"];
 const GIT: &[&str] = &["git"];
 const JAKE: &[&str] = &["jake"];
-const PROOF: &[&str] = &["proof"];
 const NOTHING: &[&str] = &[];
 
 /// One announced change.
@@ -440,7 +439,6 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         "cloud_env_provision" | "cloud_env_teardown" | "cloud_env_reconcile" => CLOUD,
         "dictation_configure" | "playwright_configure" | "notification_settings" => SETTINGS,
         "remove_device" => DEVICES,
-        "proof_changed" => PROOF,
         "git_stage"
         | "git_unstage"
         | "git_commit"
@@ -496,7 +494,6 @@ pub(crate) fn http_topics(method: &Method, path: &str) -> &'static [&'static str
         ["sessions", "launch"] => CHATS,
         ["sessions", _] if method == Method::DELETE => DELETED_CHAT,
         ["sessions", _, "worktree", ..] => WORKTREES,
-        ["sessions", _, "proof", ..] => PROOF,
         [
             "sessions",
             _,
@@ -695,7 +692,6 @@ mod tests {
         assert_eq!(command_topics("worktree_merge"), WORKTREES);
         assert_eq!(command_topics("automation_job_pause"), AUTOMATIONS);
         assert_eq!(command_topics("plugin_remove"), PLUGINS);
-        assert_eq!(command_topics("proof_changed"), PROOF);
     }
 
     #[tokio::test]

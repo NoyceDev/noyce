@@ -92,6 +92,3 @@ The server exposes eleven Noyce tools, plus one typed tool for each connected se
   the user approves it, Noyce switches the chat once the agent finishes its turn and leaves a
   notice with the outcome. Agent requests cannot grant permission. When Noyce is not running,
   the tool returns an error asking the user to open the Noyce app.
-- `noyce_proof_add`: Attaches proof (screenshot, test output, log, trace) to a session from a
-  file path or inline text. Stored under `~/.noyce/proof`, never in the repo.
-- `noyce_proof_list`: Lists a session's proof attachments with a count by review state.

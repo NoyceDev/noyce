@@ -96,7 +96,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/workspace-layout">Workspace layout</a> · <a href="/docs/git-pane">Git pane</a> · <a href="/docs/proof">Proof</a> · <a href="/docs/composer">The message box</a></p>
+        <p><a href="/docs/workspace-layout">Workspace layout</a> · <a href="/docs/git-pane">Git pane</a> · <a href="/docs/composer">The message box</a></p>
       </section>
     </DocPage>
   );

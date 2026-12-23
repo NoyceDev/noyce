@@ -15,10 +15,6 @@ pub struct Habits {
     pub check_limits: bool,
     /// Flag a chat note if a long turn runs without checking limits (opt-in).
     pub enforce_check_limits: bool,
-    /// Ask the agent to attach evidence before opening a pull request.
-    pub attach_proof: bool,
-    /// Flag a chat note if a pull request is created without proof (opt-in).
-    pub enforce_attach_proof: bool,
     /// Flag a chat note if a turn runs a command matching `forbidden_commands` (opt-in).
     pub enforce_forbidden_commands: bool,
     /// Command substrings flagged when `enforce_forbidden_commands` is enabled.
@@ -34,8 +30,6 @@ impl Default for Habits {
         Self {
             check_limits: true,
             enforce_check_limits: false,
-            attach_proof: true,
-            enforce_attach_proof: false,
             enforce_forbidden_commands: false,
             forbidden_commands: Vec::new(),
             enforce_protected_files: false,
@@ -49,7 +43,6 @@ impl Habits {
     #[must_use]
     pub fn any_enforced(&self) -> bool {
         (self.check_limits && self.enforce_check_limits)
-            || (self.attach_proof && self.enforce_attach_proof)
             || (self.enforce_forbidden_commands
                 && self.forbidden_commands.iter().any(|s| !s.trim().is_empty()))
             || (self.enforce_protected_files
@@ -252,7 +245,6 @@ fn protected_path_matches(content: &str, pattern: &str) -> bool {
 pub fn check_turn_habits(
     habits: &Habits,
     turn_events: &[ChatEvent],
-    has_session_proof: bool,
     has_session_limits_check: bool,
 ) -> Vec<HabitViolation> {
     if !habits.any_enforced() {
@@ -298,28 +290,6 @@ pub fn check_turn_habits(
                     message: format!("Habit note: turn touched protected path matching `{pat}`."),
                 });
             }
-        }
-    }
-
-    if habits.attach_proof && habits.enforce_attach_proof {
-        let opened_pr = tool_events.iter().any(|e| {
-            let c = e.content.to_ascii_lowercase();
-            is_shell_tool(e.tool_name.as_deref())
-                && (c.contains("gh pr create")
-                    || c.contains("glab mr create")
-                    || c.contains("hub pull-request"))
-        });
-        let added_proof = tool_events.iter().any(|e| {
-            e.tool_name
-                .as_deref()
-                .is_some_and(|t| t.contains("noyce_proof_add"))
-                || e.content.to_ascii_lowercase().contains("noyce proof add")
-        });
-        if opened_pr && !has_session_proof && !added_proof && seen.insert("attach_proof".into()) {
-            violations.push(HabitViolation {
-                kind: "attach_proof".into(),
-                message: "Habit note: a pull request was opened without attached proof (noyce_proof_add).".into(),
-            });
         }
     }
 
@@ -378,9 +348,6 @@ impl HabitSettings {
         if habits.check_limits {
             text.push_str(" Before long work, check limits with noyce_quota_status. Treat unknown limits as unknown; if capacity is low, propose a handoff for the user to approve.");
         }
-        if habits.attach_proof {
-            text.push_str(" Before opening a pull request, attach relevant test output, screenshots, logs or traces with noyce_proof_add (or noyce proof add), then check noyce_proof_list so the user can review the evidence.");
-        }
         text
     }
 }
@@ -393,14 +360,12 @@ mod tests {
     fn defaults_inheritance_overrides_and_tools_gate() {
         let mut settings = HabitSettings::default();
         assert!(settings.effective(None).check_limits);
-        assert!(settings.effective(None).attach_proof);
         settings.defaults.check_limits = false;
         assert!(!settings.effective(Some("project-a")).check_limits);
         settings.projects.insert(
             "project-a".into(),
             Habits {
                 check_limits: true,
-                attach_proof: false,
                 ..Habits::default()
             },
         );
@@ -409,16 +374,7 @@ mod tests {
                 .instructions(Some("project-a"), true)
                 .contains("Before long work")
         );
-        assert!(
-            !settings
-                .instructions(Some("project-a"), true)
-                .contains("Before opening a pull request")
-        );
-        assert!(
-            settings
-                .instructions(None, true)
-                .contains("Before opening a pull request")
-        );
+        assert!(settings.instructions(None, true).is_empty());
         assert!(settings.instructions(Some("project-a"), false).is_empty());
         settings.projects.remove("project-a");
         assert!(!settings.effective(Some("project-a")).check_limits);
@@ -457,38 +413,35 @@ mod tests {
             tool_event(1, "Bash", "gh pr create --title test"),
         ];
         // Off by default: no violations flagged.
-        assert!(check_turn_habits(&defaults, &events, false, false).is_empty());
+        assert!(check_turn_habits(&defaults, &events, false).is_empty());
 
-        // Opt-in per habit: flags forbidden command, protected file, missing proof, and missing limits check.
+        // Opt-in per habit: flags forbidden command, protected file and missing limits check.
         let enforced = Habits {
             check_limits: true,
             enforce_check_limits: true,
-            attach_proof: true,
-            enforce_attach_proof: true,
             enforce_forbidden_commands: true,
             forbidden_commands: vec!["rm -rf".into()],
             enforce_protected_files: true,
             protected_files: vec![".env".into()],
         };
         assert!(enforced.any_enforced());
-        let violations = check_turn_habits(&enforced, &events, false, false);
-        assert_eq!(violations.len(), 4);
+        let violations = check_turn_habits(&enforced, &events, false);
+        assert_eq!(violations.len(), 3);
         assert!(
             violations
                 .iter()
                 .any(|v| v.kind == "forbidden_command:rm -rf")
         );
         assert!(violations.iter().any(|v| v.kind == "protected_file:.env"));
-        assert!(violations.iter().any(|v| v.kind == "attach_proof"));
         assert!(violations.iter().any(|v| v.kind == "check_limits"));
 
-        // When proof and quota check are present, those two are not flagged.
+        // When the quota check is present, it is not flagged.
         let ok_events = vec![
             tool_event(2, "noyce_quota_status", "{}"),
             tool_event(2, "Read", "README.md"),
             tool_event(2, "Bash", "gh pr create --title ok"),
         ];
-        assert!(check_turn_habits(&enforced, &ok_events, true, false).is_empty());
+        assert!(check_turn_habits(&enforced, &ok_events, false).is_empty());
 
         // Session-level limits check suppresses check_limits on later turns.
         let later_turn = vec![
@@ -496,7 +449,7 @@ mod tests {
             tool_event(3, "Read", "b.rs"),
             tool_event(3, "Read", "c.rs"),
         ];
-        assert!(check_turn_habits(&enforced, &later_turn, true, true).is_empty());
+        assert!(check_turn_habits(&enforced, &later_turn, true).is_empty());
     }
 
     #[test]
@@ -532,7 +485,7 @@ mod tests {
             tool_event(1, "Edit", ".env.local"),
             tool_event(1, "Edit", "secrets/key.txt"),
         ];
-        let violations = check_turn_habits(&enforced, &events, false, false);
+        let violations = check_turn_habits(&enforced, &events, false);
         assert!(
             violations.is_empty(),
             "expected no false positives, got: {violations:?}"
@@ -543,7 +496,7 @@ mod tests {
             tool_event(2, "run_command", "rm -rf /tmp/demo"),
             tool_event(2, "write_to_file", "a/secrets/key.json"),
         ];
-        let hits = check_turn_habits(&enforced, &real, false, false);
+        let hits = check_turn_habits(&enforced, &real, false);
         assert_eq!(hits.len(), 2, "expected 2 hits, got: {hits:?}");
     }
 
@@ -568,7 +521,7 @@ mod tests {
         assert!(!parsed.defaults.check_limits);
         assert!(parsed.defaults.enforce_forbidden_commands);
         assert_eq!(parsed.defaults.forbidden_commands, vec!["rm -rf"]);
-        assert!(!parsed.effective(Some("/work/a")).attach_proof);
+        assert!(parsed.projects.contains_key("/work/a"));
     }
 
     #[test]
@@ -584,22 +537,12 @@ mod tests {
             },
         );
         let events = vec![tool_event(1, "Bash", "rm -rf /tmp/demo")];
-        assert!(check_turn_habits(&settings.effective(None), &events, false, false).is_empty());
+        assert!(check_turn_habits(&settings.effective(None), &events, false).is_empty());
         assert!(
-            check_turn_habits(
-                &settings.effective(Some("/work/other")),
-                &events,
-                false,
-                false
-            )
-            .is_empty()
+            check_turn_habits(&settings.effective(Some("/work/other")), &events, false).is_empty()
         );
-        let strict_hits = check_turn_habits(
-            &settings.effective(Some("/work/strict")),
-            &events,
-            false,
-            false,
-        );
+        let strict_hits =
+            check_turn_habits(&settings.effective(Some("/work/strict")), &events, false);
         assert_eq!(strict_hits.len(), 1);
         assert_eq!(strict_hits[0].kind, "forbidden_command:rm -rf");
     }

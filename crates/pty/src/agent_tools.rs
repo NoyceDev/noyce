@@ -36,7 +36,7 @@ fn enabled() -> bool {
 pub const SESSION_ENV: &str = "NOYCE_HOST_SESSION_ID";
 
 /// Environment for an agent launched for the chat host `session_id`, so `noyce` commands it runs
-/// (`noyce proof add`, `noyce browser`) know which chat started it. A WSL agent also gets the
+/// (`noyce browser`) know which chat started it. A WSL agent also gets the
 /// variable in `WSLENV`, appended to `forwarded` (the inherited list), so the Windows engine it
 /// runs through interop sees it too.
 #[must_use]
@@ -84,8 +84,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_jake",
     "noyce_calendar",
     "noyce_mail",
-    "noyce_proof_add",
-    "noyce_proof_list",
     "noyce_browser",
     "noyce_workspace",
     "noyce_worktree",

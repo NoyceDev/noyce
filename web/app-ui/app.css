@@ -2682,7 +2682,6 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   }
 }
 
-/* ---------- Proof attachments ---------- */
 /* Lead chat workers (ADR 0070) */
 .wk-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); padding: 2px 4px var(--s3); min-width: 0; }
 .wk-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--raised); min-width: 0; }

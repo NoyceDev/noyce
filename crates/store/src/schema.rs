@@ -410,23 +410,6 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_activity_dismissal_batch ON activity_dismissal(batch);",
         )?;
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS queued_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL);")?;
-        self.conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS proof_attachments (
-                id TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                title TEXT NOT NULL,
-                relative_path TEXT NOT NULL,
-                mime_type TEXT NOT NULL,
-                byte_size INTEGER NOT NULL,
-                source TEXT NOT NULL,
-                review_state TEXT NOT NULL DEFAULT 'unreviewed',
-                review_note TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_proof_session ON proof_attachments(session_id, created_at);",
-        )?;
         self.conn.execute_batch(r#"
             DELETE FROM usage_record
             WHERE session_id IN (

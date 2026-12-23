@@ -6,9 +6,6 @@
 export type Agent = 'claude-code' | 'codex' | 'antigravity' | string;
 export type ChatState = 'running' | 'waiting' | 'idle';
 export type Trust = 'exact' | 'api' | 'estimated' | 'unknown';
-export type ProofKind = 'screenshot' | 'test' | 'log' | 'trace';
-export type ProofReviewState = 'unreviewed' | 'looks_good' | 'needs_work';
-export type ProofSource = 'agent' | 'terminal' | 'user';
 
 export type HandoffSummaryMode = 'ask' | 'ai' | 'noyce';
 
@@ -43,44 +40,6 @@ export type HandoffSummaryResult = {
   fallback: boolean;
   note: string | null;
 };
-
-export interface ProofAttachment {
-  id: string;
-  session_id: string;
-  kind: ProofKind;
-  title: string;
-  relative_path: string;
-  mime_type: string;
-  byte_size: number;
-  source: ProofSource;
-  review_state: ProofReviewState;
-  review_note: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface ProofSummary {
-  total: number;
-  unreviewed: number;
-  looks_good: number;
-  needs_work: number;
-}
-
-export interface ProofListResponse {
-  session_id: string;
-  summary: ProofSummary;
-  items: ProofAttachment[];
-}
-
-export interface AddProofInput {
-  kind: ProofKind;
-  title?: string;
-  note?: string;
-  source?: ProofSource;
-  text?: string;
-  data_base64?: string;
-  filename?: string;
-}
 
 export interface Chat {
   archived?: boolean;
@@ -635,12 +594,6 @@ export interface Source {
   /** `refresh` checks again for CLIs installed since the last look. */
   modelCatalog?(origin?: string, refresh?: boolean): Promise<ModelCatalog>;
   changes(chatId: string): Promise<Change[]>;
-  proofList?(chatId: string): Promise<ProofListResponse>;
-  proofAdd?(chatId: string, input: AddProofInput): Promise<{ item: ProofAttachment; summary: ProofSummary }>;
-  proofReview?(chatId: string, proofId: string, state: ProofReviewState, note?: string): Promise<{ item: ProofAttachment; summary: ProofSummary }>;
-  proofDelete?(chatId: string, proofId: string): Promise<{ deleted: boolean; summary: ProofSummary }>;
-  proofContentBlobUrl?(chatId: string, proofId: string): Promise<string>;
-  proofContentText?(chatId: string, proofId: string): Promise<string>;
   queue(chatId: string): Promise<{ id: string; text: string }[]>;
   approvals(): Promise<Approval[]>;
   activityFeed?(query?: ActivityFeedQuery): Promise<ActivityFeedPage>;

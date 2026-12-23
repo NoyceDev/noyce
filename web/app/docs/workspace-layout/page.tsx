@@ -60,7 +60,7 @@ export default function Page() {
           <li>{"Changes lists changed files with Git letters, line counts and how many commits are to push or pull."}</li>
           <li>{"Merge conflicts predicts conflicts with other worktrees: No conflicts, or how many files clash. When the check could not run it says Not checked; point at it to read why. A chat without a project folder has no Merge conflicts or Workers row."}</li>
           <li>{"Files is the folder tree. Sources lists files attached to the chat. Artifacts, shown once an agent reply links a file, lists those files."}</li>
-          <li>{"Proof, Tasks, Pull request and Workers each have their own guide. Pull request and Workers open in a pane; Workers holds both one-task workers and plans that split a job into several workers."}</li>
+          <li>{"Tasks, Pull request and Workers each have their own guide. Pull request and Workers open in a pane; Workers holds both one-task workers and plans that split a job into several workers."}</li>
           <li>{"Browser opens the browser pane you used last and shows what is open there, or how many notes are waiting to be sent. After you close the browser its tabs wait in the background and the row says Hidden with the number of tabs; select it to bring them back. See the browser pane guide for Annotate."}</li>
           <li>{"Devices lets agents test on phones, simulators, windows and remote machines."}</li>
           <li>{"Queued holds messages waiting to be sent, and Actions has resume and worktree actions."}</li>

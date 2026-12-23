@@ -1565,7 +1565,7 @@ pub async fn run_pty_host_with_env(
         .as_ref()
         .map_or(env_overrides, |launch| launch.env.as_slice())
         .to_vec();
-    // `noyce` commands the agent runs (`noyce proof add`) know which chat started it.
+    // `noyce` commands the agent runs (`noyce browser`) know which chat started it.
     child_env.extend(agent_tools::launch_env_for(session_id, repo));
     // OpenCode takes Noyce's tools as inline config in its environment.
     if custom.is_none() && override_command.is_none() && agent == "opencode" {

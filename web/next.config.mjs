@@ -13,6 +13,7 @@ const nextConfig = {
         destination: "https://noyce.dev/:path*",
         permanent: true,
       },
+      { source: "/docs/proof", destination: "/docs/pull-requests", permanent: true },
       { source: "/pricing", destination: "/docs/getting-started", permanent: true },
       // One app address. The old names stay as permanent redirects because installed phones, home-screen
       // apps, notifications and bookmarks still open them.
