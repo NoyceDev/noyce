@@ -12,7 +12,7 @@ import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
-    private static final int DEFAULT_BACKGROUND = 0xFF0D1015;
+    private static final int DEFAULT_BACKGROUND = 0xFF000000;
     private static final String AUTH_PAGE = "https://noyce.dev/auth";
     /** The page, while there is one: a push can ask it to fetch what is new. */
     private static java.lang.ref.WeakReference<MainActivity> open = new java.lang.ref.WeakReference<>(null);

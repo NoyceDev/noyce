@@ -3,6 +3,7 @@ import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AccountSource } from './data/account';
 import { LocalSource } from './data/local';
+import { applyTextSize, readTextSize, showThemeMode } from '../lib/theme';
 import { App } from './shell/App';
 
 // Saved layout, theme and panel state lived under gnomcode-* keys; copy them to
@@ -38,6 +39,8 @@ function BootRoot({ source }: { source: AccountSource | LocalSource }) {
 
 function mount(): void {
   carryOverOlderState();
+  showThemeMode();
+  applyTextSize(readTextSize());
   installTooltipGuard();
   const root = document.getElementById('noyce-app');
   if (!root) return;

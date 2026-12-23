@@ -23,7 +23,7 @@ try{
     const panel=page.getByRole('tabpanel');
     for(const [platform,{first}] of Object.entries(platforms)){
       await page.getByRole('tab',{name:platform,exact:true}).click();
-      await panel.getByRole('heading',{name:platform,exact:true}).waitFor();
+      await page.getByRole('tabpanel',{name:platform,exact:true}).locator('summary').click();
       const hrefs=await panel.locator('a.pm-dl').evaluateAll(links=>links.map(link=>link.getAttribute('href')));
       assert.ok(hrefs.length>0,`${platform} offers a download`);
       assert.match(hrefs[0],first,`${platform} leads with its main package`);
@@ -31,7 +31,8 @@ try{
       assert.match(await panel.getByRole('link',{name:'SHA-256 checksums'}).getAttribute('href'),/^\/downloads\/SHA256SUMS-v[\d.]+\.txt$/);
     }
     await page.getByRole('tab',{name:'Windows',exact:true}).click();
-    assert.match(await page.getByRole('link',{name:/^Download ZIP/}).getAttribute('href'),/^\/downloads\/Noyce-v[\d.]+-windows-x64.zip$/);
+    await panel.locator('summary').click();
+    assert.match(await page.getByRole('link',{name:'Windows command line',exact:true}).getAttribute('href'),/^\/downloads\/Noyce-v[\d.]+-windows-x64.zip$/);
     const legal=page.getByText('By downloading, you agree to the',{exact:false});
     assert.equal(await legal.evaluate(node=>getComputedStyle(node).display),'block','legal text keeps ordinary inline flow');
     assert.equal(await fits(page),true);
@@ -46,6 +47,6 @@ try{
   }
   await page.goto(`${site}/docs`);
   await page.getByRole('tab',{name:'Windows',exact:true}).click();
-  assert.equal(await page.getByRole('link',{name:/Download Windows installer/}).getAttribute('href'),'/downloads/Noyce-Setup.exe');
+  assert.equal(await page.getByRole('link',{name:/^Download for Windows$/}).getAttribute('href'),'/downloads/Noyce-Setup.exe');
   console.log('PASS: downloads for every platform, inline legal text and themed responsive HTTP 404 recovery');
 }finally{await browser.close();}

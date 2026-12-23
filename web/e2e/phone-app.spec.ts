@@ -1,5 +1,7 @@
 // The page as the Android app runs it: signed in, over the relay to a real desktop, with a stand-in
 // for the app's own side. What a push has it do, and what its status notification says.
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { expect, type Page, test } from '@playwright/test';
 import { type Away, startCloud, startComputer } from './machines';
 import { type Daemon, seed } from './daemon';
@@ -18,6 +20,17 @@ test.beforeAll(async () => {
   expect(on.ok).toBe(true);
 });
 test.afterAll(async () => { await desk?.stop(); cloud?.stop(); });
+
+/** Shares every chat on the computer with the phone, once there are `count`. */
+async function share(count: number): Promise<void> {
+  const headers = { Authorization: `Bearer ${desk.token}`, 'Content-Type': 'application/json' };
+  const ids = async () => ((await (await fetch(`${desk.base}/api/v1/sessions?limit=50`, { headers })).json()) as { sessions?: { id: string }[] }).sessions?.map((it) => it.id) ?? [];
+  await expect.poll(async () => (await ids()).length, { timeout: 20_000 }).toBe(count);
+  for (const id of await ids()) {
+    const on = await fetch(`${desk.base}/api/v1/sessions/${encodeURIComponent(id)}/remote`, { method: 'POST', headers, body: JSON.stringify({ remote_exposed: true }) });
+    expect(on.ok).toBe(true);
+  }
+}
 
 type Phone = { told: (null | { title: string; chip: string; face: string })[]; woke: number; opened: string[]; allowed: boolean };
 const phone = (page: Page) => page.evaluate(() => (window as unknown as { phone: Phone }).phone);
@@ -56,6 +69,7 @@ async function openPhone(page: Page): Promise<void> {
       Capacitor: { isNativePlatform: () => true, Plugins: {
         WidgetBridge: {
           setStatus: async ({ json }: { json: string | null }) => { it.told.push(json ? JSON.parse(json) : null); return { on: Boolean(json) }; },
+          setSystemBars: async () => undefined, setPushKey: async () => undefined, setSnapshot: async () => undefined,
           woke: async () => { it.woke += 1; },
           liveUpdates: async () => ({ blocked: true }),
           openSettings: async ({ page: which }: { page: string }) => { it.opened.push(which); },
@@ -71,17 +85,22 @@ async function openPhone(page: Page): Promise<void> {
 }
 
 test('a push has the page make its link again and says when it is up to date', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('noyce-offline-history-enabled', '1'));
-  // Nothing of the desktop is on the phone yet: it could not be reached.
-  cloud.cut(true);
+  await share(2);
   await openPhone(page);
-  await page.waitForTimeout(500);
-  expect(await savedChats(page)).toBe(0);
+  await expect.poll(() => savedChats(page), { timeout: 15_000 }).toBe(2);
+  // The phone sleeps and its link breaks; meanwhile an agent starts another chat on the computer.
+  cloud.cut(true);
+  const day = path.join(desk.home, 'codex', 'sessions', '2026', '11', '06');
+  const id = '44444444-4444-4444-8444-444444444444';
+  const [first] = (await readdir(day)).filter((it) => it.endsWith('.jsonl'));
+  await writeFile(path.join(day, `rollout-2026-11-06T11-00-00-${id}.jsonl`), (await readFile(path.join(day, first), 'utf8')).replaceAll('id_0003', id));
+  await share(3);
+  expect(await savedChats(page)).toBe(2);
   cloud.cut(false);
   await page.evaluate(() => (window as unknown as { noyceWake(): void }).noyceWake());
-  // By the time it says so, and Android may stop the app, the chats are on the phone.
+  // By the time it says so, and Android may stop the app, the new chat is on the phone.
   await page.waitForFunction(() => (window as unknown as { phone: Phone }).phone.woke === 1, undefined, { timeout: 12_000 });
-  expect(await savedChats(page)).toBeGreaterThan(0);
+  expect(await savedChats(page)).toBe(3);
 });
 
 test('Stay connected is off until it is chosen, and says what it costs', async ({ page }) => {
@@ -92,6 +111,8 @@ test('Stay connected is off until it is chosen, and says what it costs', async (
   const choice = settings.getByRole('radiogroup', { name: 'Stay connected' });
   await expect(choice.getByRole('radio', { name: 'Off' })).toBeChecked();
   await expect(settings.getByText('It uses more battery.')).toBeVisible();
+  // The page was opened before the computer answered; it fills in by itself.
+  await expect(settings.getByRole('switch', { name: 'Only chats started in Noyce' })).toBeVisible();
   expect((await phone(page)).told).toEqual([]);
 
   await page.evaluate(() => { (window as unknown as { phone: Phone }).phone.allowed = false; });

@@ -421,7 +421,8 @@ export class AccountSource implements Source {
       void offlineChatStore.saveTopic(scope, 'sessions', chats, this.sessionsCursor || undefined).catch(() => undefined);
     }
     remoteTiming.markFirstData();
-    this.saving = this.reconcileAndSyncOffline(chats);
+    // A read that comes while one is being saved must not hide that one from `wake`.
+    this.saving = Promise.all([this.saving, this.reconcileAndSyncOffline(chats)]).then(() => undefined);
     return chats;
   }
 

@@ -1,95 +1,101 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import branding from "../../branding.json";
-import { JakeFace } from "../../components/jake/JakeChat";
-import JakeMascot from "../../components/jake/JakeMascot";
-import JakeMorning from "../../components/jake/JakeMorning";
-import JakeScenes from "../../components/jake/JakeScenes";
-import { JakeTeach, JakeTrust } from "../../components/jake/JakeTeach";
-import JakeWaitlist from "../../components/jake/JakeWaitlist";
+import { JakeAnything } from "../../components/jake/JakeAsk";
+import JakeCrew from "../../components/jake/JakeCrew";
+import JakeDoor from "../../components/jake/JakeDoor";
+import JakeStage from "../../components/jake/JakeStage";
+import JakeWall from "../../components/jake/JakeWall";
+import { useEntrances } from "../../components/jake/hooks";
+import SiteFooter from "../../components/SiteFooter";
+import JakeEveryone from "../../components/jake/JakeEveryone";
 import "../../components/jake/jake.css";
+import "../../components/jake/jake-page.css";
 
 const NEVER = [
-  "He never skips permissions.",
   "He does nothing until you turn him on.",
-  "He stops when the same check fails three times, and tells you why.",
-  "He uses your own agents and plans, with no API keys and no second bill.",
-  "He runs on your machine, with no telemetry, open source.",
+  "He never skips permissions.",
+  "When he gets stuck, he stops and tells you why.",
+  "He uses the agents and plans you already have. No second bill.",
+  "He lives on your computer. No tracking, and open source.",
 ];
 
+function TextJake({ onText }: { onText: () => void }) {
+  return <button type="button" className="pm-btn pm-btn-primary pm-btn-lg jk-try" onClick={onText}>Text Jake</button>;
+}
+
 export default function JakeClient() {
-  const [joined, setJoined] = useState(false);
-  return <div className="pm-site jk-page">
-    <section className="jk-hero" aria-labelledby="jake-title">
-      <div className="jk-hero-glow" aria-hidden="true" />
-      <JakeMascot mood={joined ? "done" : "watching"} className="jk-hero-jake" />
-      <div className="jk-hero-copy pm-width">
-        <h1 id="jake-title">Meet Jake.</h1>
-        <p className="jk-lede">He keeps working when you stop. Jake watches your tickets, CI and agent limits, does the work on the coding agents you already use, and waits for your OK. Text him about the rest of your day too. He is not out yet, so get on the list.</p>
-        <JakeWaitlist onJoined={() => setJoined(true)} />
+  const [texting, setTexting] = useState(false);
+  const page = useRef<HTMLDivElement>(null);
+  const text = () => {
+    page.current?.querySelector<HTMLElement>(".jk-top")?.removeAttribute("data-enter");
+    setTexting(true);
+    window.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+  const close = useCallback(() => {
+    setTexting(false);
+    requestAnimationFrame(() => page.current?.querySelector<HTMLElement>(".jk-top .jk-try")?.focus({ preventScroll: true }));
+  }, []);
+  useEntrances(page, ".jk-sec-head, .jk-crew, .jk-any, .jk-tile, .jk-door, .jk-never, .jk-end-copy, .jk-end-name");
+  return <div ref={page} className="pm-site jk-page">
+    <section className="jk-top" data-enter="now" data-texting={texting || undefined} aria-labelledby="jake-title">
+      <div className="jk-top-copy pm-width">
+        <p className="jk-meet">Meet Jake, your open-source dev sidekick.</p>
+        <h1 id="jake-title">Touch grass. <span className="jk-keep">Jake&apos;s got the code.</span></h1>
+        <p>Text him what you need. He puts your coding agents on it, and nothing goes out until you say yes.</p>
+        <TextJake onText={text} />
+        <p className="jk-fine">Windows, Mac, Linux and Android.<span className="jk-fine-more"> Free and open source.</span> <Link href="/downloads">Download</Link></p>
       </div>
-      <a className="jk-scroll" href="#morning"><span className="jk-scroll-mouse" aria-hidden="true" />See what he does</a>
+      <JakeStage texting={texting} onClose={close} />
     </section>
 
-    <section id="morning" className="jk-section pm-width" aria-labelledby="morning-title">
-      <div className="jk-split">
-        <div className="jk-head">
-          <h2 id="morning-title">Good morning.</h2>
-          <p>One message at the time you pick: what broke, what got done, and what needs you. In {branding.productName}, on your phone, or in Slack or Discord.</p>
-          <p className="jk-hint">Try the buttons.</p>
-        </div>
-        <JakeMorning />
+    <section className="jk-sec pm-width" aria-labelledby="crew-title">
+      <div className="jk-sec-head">
+        <h2 id="crew-title">One agent or five. Jake runs them.</h2>
+        <p>Throw him a job. He can keep up to three going at once.</p>
       </div>
+      <JakeCrew />
     </section>
 
-    <section className="jk-section pm-width" aria-labelledby="scenes-title">
-      <div className="jk-head">
-        <h2 id="scenes-title">While you&apos;re away.</h2>
-        <p>A week with Jake. The names and numbers are examples.</p>
+    <section className="jk-sec pm-width" aria-labelledby="wall-title">
+      <div className="jk-sec-head">
+        <h2 id="wall-title">What he does while you&apos;re out.</h2>
       </div>
-      <JakeScenes />
+      <JakeWall />
     </section>
 
-    <section className="jk-section pm-width" aria-labelledby="teach-title">
-      <div className="jk-split">
-        <div className="jk-head">
-          <h2 id="teach-title">Teach him once.</h2>
-          <p>Tell Jake how you work, in plain words. He keeps it as a memory you can read and edit, and follows it next time.</p>
-        </div>
-        <JakeTeach />
+    <section className="jk-sec pm-width" aria-labelledby="door-title">
+      <div className="jk-sec-head">
+        <h2 id="door-title">Nothing gets past him without your yes.</h2>
+        <p>Wave through what you trust, one thing at a time. Change your mind whenever you like. Mail always asks.</p>
       </div>
+      <JakeDoor />
+      <ul className="jk-never">{NEVER.map((line) => <li key={line}>{line}</li>)}</ul>
     </section>
 
-    <section className="jk-section pm-width" aria-labelledby="trust-title">
-      <div className="jk-split">
-        <div className="jk-head">
-          <h2 id="trust-title">You decide what needs a yes.</h2>
-          <p>Everything waits for your OK until you say otherwise. Trust one kind of action at a time, and take it back whenever you like. A mail always waits.</p>
-          <ul className="jk-never">{NEVER.map((line) => <li key={line}>{line}</li>)}</ul>
-        </div>
-        <JakeTrust />
+    <section className="jk-sec pm-width" aria-labelledby="any-title">
+      <div className="jk-sec-head">
+        <h2 id="any-title">He does more than code.</h2>
+        <p>Your day, your lists, your inbox, and anything you can do in {branding.productName}.</p>
       </div>
+      <JakeAnything />
     </section>
 
-    <section className="jk-final" aria-labelledby="final-title">
-      <div className="pm-width">
-        <div className="jk-final-copy">
-          <h2 id="final-title">He&apos;s almost ready.</h2>
-          <p>Get one email when Jake is out. Until then, {branding.productName} runs your agents side by side today.</p>
-          <p className="jk-final-links"><Link href="/downloads">Download {branding.productName}</Link><a href={branding.sourceRepository} rel="noopener">Follow on GitHub</a></p>
-        </div>
-        <div className="jk-perch">
-          <JakeMascot mood="waiting" className="jk-perch-jake" followPointer={false} />
-          <div className="jk-perch-card">
-            <p className="jk-env-from" aria-hidden="true">From Jake, at {branding.productName}</p>
-            <span className="jk-stamp" aria-hidden="true"><JakeFace size={40} /></span>
-            <span className="jk-postmark" aria-hidden="true"><b>Jake</b><small>Not out yet</small></span>
-            <JakeWaitlist />
-          </div>
-        </div>
+    {/* The question, his name and the footer share the last screen. */}
+    <div className="jk-last">
+    <section className="jk-end" aria-labelledby="end-title">
+      <div className="jk-end-copy pm-width">
+        <h2 id="end-title">So, what do you need?</h2>
+        <TextJake onText={text} />
       </div>
+      <div className="jk-end-room"><div className="jk-end-fit"><div className="jk-end-name" aria-hidden="true">
+        {[..."JAKE"].map((letter) => <span key={letter}>{letter}</span>)}
+        <JakeEveryone />
+      </div></div></div>
     </section>
+    <SiteFooter />
+    </div>
   </div>;
 }

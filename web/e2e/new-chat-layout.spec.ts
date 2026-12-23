@@ -349,9 +349,10 @@ test('in a short window the Folder menu opens past the panel up to the title bar
   await folderChip(page).click();
   const menu = page.getByRole('menu', { name: 'Folder' });
   await expect(menu).toBeVisible();
-  const [m, panel, bar, composer] = await Promise.all([box(page.locator('.menu.folder-menu-pop')), box(page.locator('main.home')), box(page.locator('.titlebar')), box(page.locator('.home .composer'))]);
-  // Not cut at the top of the panel around the box, and never over the title bar's window controls.
-  expect(m.y).toBeLessThan(panel.y);
+  await page.locator('.menu.folder-menu-pop').evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  const [m, bar, composer] = await Promise.all([box(page.locator('.menu.folder-menu-pop')), box(page.locator('.titlebar')), box(page.locator('.home .composer'))]);
+  // Up to the title bar with its 8px gap, not cut lower down, and never over the window controls.
+  expect(m.y - (bar.y + bar.height)).toBeLessThanOrEqual(9);
   expect(m.y).toBeGreaterThanOrEqual(bar.y + bar.height);
   expect(m.height).toBeGreaterThanOrEqual(180);
   // The box stays whole in the window.

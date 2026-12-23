@@ -4,6 +4,10 @@
 
 ### New
 
+- True black is the default look. The dark theme is now black instead of green-black, in the app, the Android app, the icons and the installer, and the app opens in it until you choose otherwise. A saved Light or Dark choice stays; if you use System, choose it once more.
+- Settings > Appearance is new: Light and Dark each have their own preset, background, foreground and accent, with a code preview and a reset, and there is a font size.
+- The "This desktop is signed out" banner is gone. Being signed out only stops phone access, so the Remote button in the title bar says it, with Sign in one click away.
+- On a phone or in a narrow window a new chat's message box has one three-dot button instead of two: Thinking effort and Dictate are in Options.
 - A chat now keeps a record of the work: commands and whether they succeeded, changed files, test results, tasks, requests and decisions, for Claude Code, Codex, Antigravity and OpenCode. It stays on this computer, holds no file contents or full output, and is deleted with the chat.
 - Switching agents sends a new brief built from that record. A chat of up to about 32,000 characters goes over whole; a longer one keeps what is open, decided, changed and failing, plus the latest conversation. Read or edit it first, say what to do next, or add a summary from the outgoing agent.
 - Overview > State shows that record. Tick requests off, remove what is wrong, rename the topic, or mark any message as a decision, a request or a rule.

@@ -5,7 +5,7 @@ import branding from "../branding.json";
 import { SITE_UPDATED, lastUpdatedIn } from "../lib/site";
 
 const pages: Array<[string, number]> = [
-  ["", 1], ["/jake", 0.9], ["/downloads", 0.9], ["/docs", 0.8], ["/docs/getting-started", 0.8], ["/docs/faq", 0.8],
+  ["", 1], ["/jake", 0.9], ["/features", 0.8], ["/downloads", 0.9], ["/docs", 0.8], ["/docs/getting-started", 0.8], ["/docs/faq", 0.8],
   ["/docs/switch-when-limit-reached", 0.8], ["/docs/approve-from-phone", 0.7], ["/docs/project-trust", 0.7], ["/docs/android-app", 0.7],
   ["/docs/compare-ai-coding-agents", 0.7], ["/docs/search-ai-coding-history", 0.7],
   ["/docs/supported-agents", 0.7], ["/docs/model-switching", 0.7], ["/docs/claude-code-vs-codex", 0.7],

@@ -9,16 +9,19 @@ const browser = await chromium.launch({headless:true, executablePath:process.env
 const base = process.argv[2] || 'http://127.0.0.1:43929';
 await mkdir('.tmp/marketing', {recursive:true});
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-try {
+// Three independent parts, each in its own page, run together.
+async function homepage() {
   const page = await browser.newPage({reducedMotion:'reduce'});
   for (const width of [390, 768, 1440]) {
     await page.setViewportSize({width, height:1000});
     await page.goto(base, {waitUntil:'load'});
     assert.ok(await page.locator('#hero-title').isVisible(), 'hero headline shows');
-    const demo = page.frameLocator('.pm-hero-shot iframe');
-    await expect(demo.getByRole('button', { name: 'Switch to Codex', exact: true })).toBeVisible();
-    assert.equal(await page.locator('iframe[title="Noyce live demo"]').count(), 1, 'only the hero contains the live demo');
-    assert.ok((await page.locator('.pm-hero-shot iframe').boundingBox()).height >= 400, 'demo has enough height to use');
+    await expect(page.locator('.nl-switch .nl-lid'), `the switch scene shows at ${width}px`).toBeVisible();
+    await expect(page.frameLocator('.nl-switch iframe').getByRole('button', { name: 'Switch to Codex', exact: true })).toBeVisible({timeout:20000});
+    await page.locator('#demo').scrollIntoViewIfNeeded();
+    await expect(page.frameLocator('#demo iframe').locator('textarea').first()).toBeVisible({timeout:20000});
+    assert.equal(await page.locator('#demo iframe').count(), 1, 'the side by side section has one live app');
+    assert.ok((await page.locator('#demo iframe').boundingBox()).height >= 400, 'demo has enough height to use');
     assert.equal(await page.locator('#content > section#agents').count(), 1, 'agents carousel is its own section');
     const marks = page.locator('.pm-marquee img');
     assert.ok(await marks.count() >= 17, 'every agent in the carousel has a logo');
@@ -36,14 +39,19 @@ try {
     }
     await page.screenshot({path:`.tmp/marketing/home-${width}.png`});
   }
-  for (const route of ['/docs', '/docs/getting-started', '/downloads', '/changelog', '/privacy', '/no-such-page']) for (const width of [390, 1440]) {
+}
+async function routes() {
+  const page = await browser.newPage({reducedMotion:'reduce'});
+  for (const route of ['/features', '/docs', '/docs/getting-started', '/downloads', '/changelog', '/privacy', '/no-such-page']) for (const width of [390, 1440]) {
     await page.setViewportSize({width, height:900});
     await page.goto(base + route, {waitUntil:'load'});
     assert.equal(await page.locator('header.pm-header').count(), 1, `${route} has the site header`);
     assert.equal(await page.locator('footer.pm-footer').count(), 1, `${route} has the site footer`);
     assert.ok(await fits(page), `${route} fits ${width}px`);
   }
-  await page.emulateMedia({reducedMotion:'no-preference'});
+}
+async function motionAndAccount() {
+  const page = await browser.newPage({reducedMotion:'no-preference'});
   await page.setViewportSize({width:1440, height:900});
   await page.goto(base, {waitUntil:'load'});
   const row = '.pm-marquee-row.r1';
@@ -84,5 +92,8 @@ try {
     }
     await context.close();
   }
-  console.log('PASS: hero, agent logos, shared header and footer on 6 routes, phone menu, carousel motion and pause, reduced motion.');
+}
+try {
+  await Promise.all([homepage(), routes(), motionAndAccount()]);
+  console.log('PASS: hero, agent logos, shared header and footer on 7 routes, phone menu, carousel motion and pause, reduced motion.');
 } finally { await browser.close(); }

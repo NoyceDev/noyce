@@ -18,14 +18,13 @@ test('Settings.tsx fixes About comment, 760px breakpoint, blank-pane guard, Adva
   assert.doesNotMatch(adv, /\{user\.error && <p className="error">/, 'duplicate user.error at bottom removed');
 });
 
-test('Settings CSS fixes sticky head, card overflow, form button selector, compact .btn.sm, accent row, and --mono', () => {
+test('Settings CSS fixes sticky head, card overflow, form button selector, compact .btn.sm, and --mono', () => {
   const css = readUi('app-ui/app.css');
   assert.match(css, /\.set-head\s*\{[^}]*position:\s*sticky/, '.set-head is sticky');
   assert.doesNotMatch(css, /\.set-card\s*\{[^}]*overflow:\s*hidden/, '.set-card does not clip ChannelPicker or segmented');
   assert.match(css, /\.set-form\s*>\s*button\s*\{/, '.set-form > button targets direct children only');
   assert.doesNotMatch(css, /\.set-form\s+button\s*\{/, 'descendant .set-form button rule removed');
   assert.match(css, /\.btn\.sm\s*\{[^}]*height:\s*var\(--h-sm\)/, '.btn.sm keeps compact --h-sm height inside modals');
-  assert.match(css, /\.accent-row\s*\{[^}]*border-bottom:\s*0/, 'accent-row removes misplaced divider');
   assert.doesNotMatch(css, /var\(--font-mono\)/, 'undefined --font-mono replaced with --mono');
 });
 

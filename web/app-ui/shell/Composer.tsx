@@ -762,6 +762,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const showSchedule = Boolean(canSchedule && (compact || text.trim()));
   // In a narrow composer the less used controls fold into one More menu, so Send always fits.
   const foldExtras = ' bar-extra';
+  // A new chat has an Options button already: on a narrow box what folds away goes in there, so
+  // there is one three-dot button, not two.
+  const optionsHere = !!chips && !!(options || accountChoice);
+  const foldedItems = <>
+      {compactAvailable && <button type="button" role={optionsHere ? undefined : 'menuitem'} className="menu-item" disabled={compactBlocked} title={compactReason || undefined}
+        onClick={() => { setMenu(null); setCompactConfirm(true); }}><Icon name="compact" size={16} /><span className="grow">Compact context</span></button>}
+      {dictAvailable && <button type="button" role={optionsHere ? undefined : 'menuitem'} className="menu-item" onClick={() => setMenu('dictate')}><Icon name="mic" size={16} /><span className="grow">Dictate</span></button>}
+      {showSchedule && <button type="button" role={optionsHere ? undefined : 'menuitem'} className="menu-item" onClick={() => setMenu('later')}><Icon name="clock" size={16} /><span className="grow">Send later</span></button>}
+      {levels.length > 0 && <button type="button" role={optionsHere ? undefined : 'menuitem'} className="menu-item" onClick={() => setMenu('effort')}><Icon name="effort" size={16} /><span className="grow">Thinking effort</span></button>}
+  </>;
   const canSendNow = Boolean(sessionId && source.sendWithReceipt && (running || hasQueued) && (text.trim() || files.length) && !/^[!/$]/.test(text.trimStart()));
   const send = async (dueAt?: number, sendNow = false) => {
     if (busy || sending || abortRef.current || disabled || (sendBlocked && !dueAt)) return;
@@ -1401,19 +1411,15 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               {(trust?.level === 'edits' || trust?.level === 'full') && <span className="trust-dot" aria-hidden="true" />}
             </button>
           )}
-          {foldExtras && <button type="button" className="icon-btn bar-more" ref={moreTrigger} aria-label="More actions"
+          {!optionsHere && <button type="button" className="icon-btn bar-more" ref={moreTrigger} aria-label="More actions"
             aria-haspopup="menu" aria-expanded={menu === 'more'} onClick={() => setMenu(menu === 'more' ? null : 'more')}><Icon name="more" size={17} /></button>}
           {menu === 'more' && <div data-popover role="menu" aria-label="More actions" className="menu" style={{ right: 0, left: 'auto', bottom: 'calc(100% + 8px)', width: 220, maxWidth: 'calc(100vw - 32px)' }}>
-            {compactAvailable && <button type="button" role="menuitem" className="menu-item" disabled={compactBlocked} title={compactReason || undefined}
-              onClick={() => { setMenu(null); setCompactConfirm(true); }}><Icon name="compact" size={16} /><span className="grow">Compact context</span></button>}
-            {dictAvailable && <button type="button" role="menuitem" className="menu-item" onClick={() => setMenu('dictate')}><Icon name="mic" size={16} /><span className="grow">Dictate</span></button>}
-            {showSchedule && <button type="button" role="menuitem" className="menu-item" onClick={() => setMenu('later')}><Icon name="clock" size={16} /><span className="grow">Send later</span></button>}
-            {levels.length > 0 && <button type="button" role="menuitem" className="menu-item" onClick={() => setMenu('effort')}><Icon name="effort" size={16} /><span className="grow">Thinking effort</span></button>}
+            {foldedItems}
           </div>}
           {showSchedule && (
             <button type="button" className={`icon-btn schedule-btn${foldExtras}`} aria-label="Send later" aria-haspopup="dialog" aria-expanded={menu === 'later'} onClick={() => setMenu(menu === 'later' ? null : 'later')}><Icon name="clock" size={17} /></button>
           )}
-          {chips && (options || accountChoice) && <button type="button" className="btn sm profile-btn options-btn" ref={profileTrigger}
+          {optionsHere && <button type="button" className="btn sm profile-btn options-btn" ref={profileTrigger}
             aria-label={optionsSummary ? `Options: ${optionsSummary}` : 'Options'} data-active={optionsSummary ? 'true' : undefined}
             aria-haspopup="dialog" aria-expanded={menu === 'options' || menu === 'profile'} onClick={() => setMenu(menu === 'options' ? null : 'options')}>
             <Icon name="more" size={16} /><span className="profile-label ellipsis">{optionsSummary || 'Options'}</span>
@@ -1424,6 +1430,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             {accountChoice && <button type="button" className="menu-item" aria-haspopup="dialog" onClick={() => setMenu('profile')}>
               <Icon name="user" size={16} /><span className="grow">Account</span><span className="sub ellipsis">{selectedProfile ? selectedProfile.label : 'Default sign-in'}</span><Icon name="chevronRight" size={14} />
             </button>}
+            <div className="options-folded">{foldedItems}</div>
           </div>}
           {canSendNow && (
             <button type="button" className="icon-btn send-now-btn" aria-keyshortcuts="Alt+Enter" aria-label="Send now" title="Send now (Alt+Enter): jumps the queue and may interrupt the current turn."
@@ -1446,7 +1453,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         body="Ask the agent to summarize its context. This can use your agent quota. Noyce keeps your conversation history."
         action="Compact now" disabled={compactBlocked}
         onConfirm={compactContext}
-        onCancel={() => { setCompactConfirm(false); (compactTrigger.current?.checkVisibility() ? compactTrigger : moreTrigger).current?.focus(); }} />}
+        onCancel={() => { setCompactConfirm(false); (compactTrigger.current?.checkVisibility() ? compactTrigger : optionsHere ? profileTrigger : moreTrigger).current?.focus(); }} />}
     </div>
   );
 }

@@ -10,7 +10,7 @@ test('the media bar and its setting are hidden on a Remote source', () => {
   const bar = src('shell/StatusBar.tsx');
   assert.match(bar, /const mediaOn = mediaPref && source\.kind !== 'account'/);
   assert.match(bar, /\{mediaOn && <MediaPlayer /);
-  assert.match(src('screens/Settings.tsx'), /source\?\.kind !== 'account' && <Group title="Status bar">/);
+  assert.match(src('screens/AppearanceSettings.tsx'), /source\.kind !== 'account' && <Group title="Status bar">/);
 });
 
 // Live test: with the phone keyboard open the bottom tabs sat above it and covered the composer's

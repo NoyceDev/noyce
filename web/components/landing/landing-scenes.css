@@ -1,0 +1,182 @@
+/* The homepage. Same type and movement as Jake's page, but calmer: the app is what moves. */
+.nl { --app: #050505; --app-2: #0d0d0d; --app-line: rgb(255 255 255 / .1); --soft: #aeb9b9; --low: #ff8a76; --warm: #e6b35a; }
+.nl h1, .nl .nl-head h2 { font-family: var(--pm-display); font-weight: 600; letter-spacing: -.04em; color: #fff; text-wrap: balance; }
+.nl-kicker { font-size: clamp(14.5px, 1.15vw, 16.5px); font-weight: 550; line-height: 1.4; color: #e9a27b; text-wrap: balance; }
+.nl-fine { font-size: 14px; line-height: 1.5; color: var(--pm-text-3); }
+.nl-fine a { color: var(--pm-text); text-decoration: underline; text-underline-offset: 4px; }
+
+/* ---------- opening: big words, and the laptop running off the page ---------- */
+.nl-hero { --tilt: -5deg; --edge: max(var(--pm-gutter), (100vw - 1200px) / 2); position: relative; display: grid; grid-template-rows: auto 1fr; height: 100svh; min-height: 640px; max-height: 1060px; padding: clamp(92px, 13.5svh, 146px) var(--edge) 0; overflow: clip; }
+.nl-hero::after { content: ""; position: absolute; z-index: 3; inset: auto 0 0; height: 120px; background: linear-gradient(transparent, var(--pm-bg)); pointer-events: none; }
+.nl h1 { position: relative; z-index: 1; pointer-events: none; font-size: clamp(46px, min(7.5vw, 13.4svh), 112px); line-height: .95; letter-spacing: -.052em; text-wrap: initial; }
+.nl h1 span { display: block; white-space: nowrap; }
+.nl-hero-copy { position: relative; z-index: 4; width: 372px; margin-top: clamp(20px, 3.6svh, 40px); }
+.nl-hero-copy > p:not(.nl-fine) { font-size: clamp(16px, 1.3vw, 18.5px); line-height: 1.5; color: var(--pm-text-2); text-wrap: pretty; }
+.nl-ctas { display: flex; flex-wrap: wrap; gap: 10px; margin-top: clamp(18px, 3.2svh, 30px); }
+.nl .pm-btn-lg { border-radius: 999px; padding-inline: 26px; }
+.nl-hero-copy .nl-fine { margin-top: 18px; }
+.nl-tilt { position: absolute; left: calc(var(--edge) + 412px); top: calc(clamp(92px, 13.5svh, 146px) + min(7.5vw, 13.4svh, 112px) * 1.9 + 7svh); width: calc(100vw - var(--edge) - 412px - 14px); max-width: 1080px; font-size: clamp(15px, 1.2vw, 17px); rotate: var(--tilt); transform-origin: 0 0; }
+.nl-switch .nl-lid { width: 100%; }
+.nl-switch .nl-base { width: 112%; margin-left: -6%; }
+.nl-switch > .nl-control { z-index: 5; left: calc(var(--edge) - 10px); right: auto; top: auto; bottom: 20px; }
+
+/* what stands on the laptop */
+.nl-perch { --thing: clamp(78px, min(7.6vw, 15svh), 124px); position: absolute; z-index: 2; right: 1%; bottom: 100%; display: flex; align-items: flex-end; gap: calc(var(--thing) * .1); }
+.nl-thing { position: relative; flex: none; cursor: grab; touch-action: pan-y; user-select: none; transition: translate .7s cubic-bezier(.3, 1.6, .5, 1), rotate .7s cubic-bezier(.3, 1.8, .5, 1), filter .6s; }
+.nl-thing[data-held] { z-index: 3; cursor: grabbing; transition: none; }
+.nl-thing img { pointer-events: none; }
+.nl-thing.is-jake { width: calc(var(--thing) * 1.18); margin-bottom: calc(var(--thing) * -.13); }
+.nl-thing.is-jake svg > ellipse { display: none; }
+.nl-tank { --fill: #8fb7be; display: grid; place-items: center; align-content: center; gap: 7%; width: var(--thing); height: var(--thing); overflow: hidden; border-radius: 27%; background: #131313; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .14), inset 0 1px 0 rgb(255 255 255 / .16); }
+.nl-tank.is-claude-code { --fill: #b85a2a; }
+.nl-tank.is-codex { --fill: #4a55c9; }
+.nl-tank.is-antigravity { --fill: #1f7f78; }
+.nl-tank i { position: absolute; inset: 0; background: color-mix(in oklab, var(--fill) 62%, #131313); transform-origin: 0 100%; transition: scale 1.6s var(--pm-ease); }
+.nl-tank img { position: relative; width: 44%; height: 44%; }
+.nl-tank b { position: relative; font: 600 calc(var(--thing) * .118)/1 var(--pm-sans); font-variant-numeric: tabular-nums; color: #fff; }
+.nl-tank.is-out img { filter: grayscale(1) brightness(.75); }
+
+/* ---------- the laptop it runs on ---------- */
+.nl-device { position: relative; isolation: isolate; color: #f5eee5; font-size: 15.5px; line-height: 1.5; }
+.nl-lid { position: relative; width: 90%; margin-inline: auto; padding: 1.5% 1.3% 2.1%; border-radius: clamp(14px, 2.4cqw, 26px) clamp(14px, 2.4cqw, 26px) 4px 4px; background: #000; box-shadow: inset 0 0 0 1.5px #6d6b68, inset 0 0 0 3px #161616; }
+.nl-screen { position: relative; display: flex; flex-direction: column; aspect-ratio: 16 / 10; overflow: hidden; border-radius: 9px 9px 2px 2px; background: #000; }
+/* Always the same screen, 1040 wide on a laptop and 393 on a phone, made as small as the device around it. */
+.nl-frame { --screen: 1040px; position: relative; flex: 1; min-height: 0; overflow: hidden; container-type: size; }
+.nl-frame :is(img, iframe) { position: absolute; max-width: none; left: 0; top: 0; width: var(--screen); height: calc(100cqh / tan(atan2(100cqw, var(--screen)))); border: 0; scale: tan(atan2(100cqw, var(--screen))); transform-origin: 0 0; }
+.nl-frame img { object-fit: cover; object-position: 0 0; }
+.nl-frame iframe { opacity: 0; }
+.nl-frame iframe[data-shown] { opacity: 1; }
+.nl-phone .nl-frame { --screen: 393px; margin-bottom: 22px; }
+.nl-notch { position: absolute; z-index: 3; left: 50%; top: 3px; width: 11%; height: 2.6%; min-height: 9px; border-radius: 0 0 8px 8px; background: #000; translate: -50% 0; }
+.nl-base { position: relative; height: clamp(12px, 1.9vw, 24px); border-radius: 3px 3px 40px 40px / 3px 3px 18px 18px; background: linear-gradient(#cfccc7, #a3a09b 22%, #7c7975 62%, #3d3b39); box-shadow: 0 44px 60px -26px #000; }
+.nl-base::before { content: ""; position: absolute; left: 50%; top: 0; width: 15%; height: 42%; border-radius: 0 0 10px 10px; background: linear-gradient(90deg, #7a7773, #a5a29d 14%, #a5a29d 86%, #7a7773); translate: -50% 0; }
+
+/* ---------- the app, drawn once and used by every scene ---------- */
+.nl-app { position: relative; display: flex; flex-direction: column; border-radius: 24px; background: #0b0e0f; color: #f5eee5; font-size: 15.5px; line-height: 1.5; box-shadow: 0 0 0 1px rgb(255 255 255 / .1), 0 50px 110px -40px #000; }
+.nl-app button:active { scale: .97; }
+.nl-control { position: absolute; right: 8px; top: calc(100% + 4px); min-height: 32px; padding: 4px 10px; border: 0; border-radius: 8px; background: none; color: var(--pm-text-3); font: 500 13px/1 var(--pm-sans); cursor: pointer; }
+.nl-control:hover { color: var(--pm-text); }
+
+/* ---------- sections ---------- */
+.nl-sec { padding-block: clamp(84px, 11vw, 168px); }
+.nl-head { max-width: 640px; }
+.nl .nl-head h2 { font-size: clamp(34px, 4.6vw, 62px); line-height: 1.03; }
+.nl-head > p:not(.nl-kicker) { margin-top: 18px; font-size: clamp(16.5px, 1.35vw, 19px); line-height: 1.58; color: var(--pm-text-2); text-wrap: pretty; }
+.nl-head .nl-kicker { margin-bottom: 12px; }
+.nl-head .pm-btn { margin-top: 28px; }
+.nl-head.is-center { max-width: 760px; margin-inline: auto; text-align: center; }
+.nl-stage { position: relative; margin-top: clamp(40px, 5vw, 68px); }
+
+/* desk and phone */
+.nl-away > .nl-control { left: 0; right: auto; }
+.nl-away { position: relative; padding-right: 15%; }
+.nl-desk .nl-screen { transition: filter 1.2s var(--pm-ease); }
+.nl-away[data-away] .nl-desk .nl-screen { filter: brightness(.34) saturate(.5); }
+.nl-phone { --s: .74; --w: 0px; position: absolute; z-index: 2; right: 0; top: 50%; translate: 0 -46%; transition: translate 1.1s var(--pm-ease); }
+.nl-away[data-away] .nl-phone { translate: -22px -50%; }
+.nl-phone .ap { background: #000; }
+.nl-phone .ap-status { flex: none; }
+
+/* all of them */
+.nl-all { overflow: clip; }
+.nl-all .nl-fine { margin-top: 20px; text-align: center; }
+
+/* review */
+.nl-split { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: clamp(36px, 5vw, 84px); align-items: center; }
+.nl-split .nl-stage { margin-top: 0; }
+.nl-file { display: flex; gap: 12px; align-items: center; height: 54px; padding: 0 22px; border-bottom: 1px solid var(--app-line); font-size: 14px; }
+.nl-file b { flex: 1; font-weight: 600; }
+.nl-file span { color: #9ed3ae; }
+.nl-file em { font-style: normal; color: var(--low); }
+.nl-code { min-height: 372px; padding-block: 14px 18px; }
+.nl-code > p { display: grid; grid-template-columns: 56px 1fr; font: 14px/30px var(--pm-mono); }
+.nl-code > p span { padding-right: 18px; text-align: right; color: #8a9a9b; }
+.nl-code > .is-new span { color: #dfe9ea; }
+.nl-code code { overflow: hidden; font: inherit; text-overflow: ellipsis; white-space: pre; }
+.nl-code .is-add { background: rgb(143 211 174 / .09); }
+.nl-code .is-new { background: rgb(143 183 190 / .3); }
+.nl-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 18px; margin: 10px 18px 12px 56px; padding: 14px 14px 14px 18px; border-radius: 18px; background: #191c1d; box-shadow: inset 0 0 0 1px rgb(143 183 190 / .26); }
+.nl-note p { flex: 1 1 220px; }
+.nl-note button { height: 44px; padding: 0 18px; border: 0; border-radius: 999px; background: #8fb7be; color: #07171d; font: 600 14.5px/1 var(--pm-sans); cursor: pointer; }
+.nl-note button:hover { background: #a9d0d7; }
+.nl-note span { display: flex; align-items: center; gap: 8px; min-height: 44px; padding-right: 6px; font-size: 14px; font-weight: 550; color: #cfe6ea; }
+
+/* Jake */
+.nl-jake { background: radial-gradient(46% 42% at 50% 62%, rgb(184 90 42 / .24), transparent); overflow: clip; }
+.nl-crew { position: relative; width: min(1180px, 100% - 24px); aspect-ratio: 1180 / 190; margin: clamp(48px, 6vw, 84px) auto 0; }
+
+.nl .pm-downloads { padding-block: clamp(72px, 9vw, 120px) clamp(88px, 10vw, 140px); }
+
+@media (max-width: 1100px) {
+  .nl-perch { right: 3%; }
+  .nl-phone { --s: .62; }
+}
+@media (max-width: 960px) {
+  .nl-phone { --s: .47; }
+  .nl-lid { width: 96%; }
+  .nl-split { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .nl-ctas .pm-btn { flex: 1; padding-inline: 16px; }
+  /* On a phone the app is shown on a phone. */
+  .nl-lid { width: min(100%, 350px); padding: 11px; border-radius: 50px; background: #000; box-shadow: inset 0 0 0 2px #77736d, inset 0 0 0 4px #1b1a19; }
+  .nl-screen { height: 640px; padding-top: 44px; aspect-ratio: auto; border-radius: 40px; }
+  .nl-notch { top: 21px; width: 104px; height: 29px; border-radius: 15px; background: #000; }
+  .nl-base { display: none; }
+  .nl-frame { --screen: 393px; }
+  .nl-away { display: grid; justify-items: center; padding: 0; }
+  .nl-desk { display: none; }
+  .nl-phone, .nl-away[data-away] .nl-phone { --s: .8; position: relative; right: auto; top: auto; translate: none; }
+  .nl-code { min-height: 420px; }
+  .nl-code > p { grid-template-columns: 38px 1fr; font-size: 12.5px; }
+  .nl-code > p span { padding-right: 12px; }
+  .nl-note { margin-inline: 12px; }
+  .nl-crew { width: calc(100% - 8px); }
+}
+
+@media (max-width: 960px) {
+  .nl-hero { height: auto; max-height: none; padding-top: 104px; }
+  .nl h1 { font-size: clamp(44px, 12.5vw, 104px); }
+  .nl-hero-copy { width: auto; max-width: 480px; }
+  .nl-switch { height: 560px; margin-top: 200px; }
+  .nl-tilt { position: relative; left: auto; top: auto; width: 100%; max-width: 620px; margin-inline: auto; }
+  .nl-perch { --thing: min(19vw, 124px); right: 3%; }
+}
+@media (max-width: 700px) {
+  .nl-hero { --tilt: -4deg; padding-top: 94px; }
+  .nl-switch { height: 470px; margin-top: 132px; }
+  .nl-switch .nl-lid { width: min(100%, 340px); margin-inline: auto; }
+  .nl-perch { right: 50%; translate: 50% 6px; }
+}
+@media (max-width: 385px) { .nl-phone, .nl-away[data-away] .nl-phone { --s: .73; } }
+
+/* ---------- movement ---------- */
+@media (prefers-reduced-motion: no-preference) {
+  .nl-hero h1 { animation: nl-up 1s var(--pm-ease) backwards; }
+  .nl-hero-copy { animation: nl-up 1s var(--pm-ease) .12s backwards; }
+  .nl-tilt { animation: nl-lap 1.3s var(--pm-ease) .1s backwards; }
+  .nl-thing { animation: nl-land 1s backwards; }
+  .nl-thing:nth-child(1) { animation-delay: 1.5s; }
+  .nl-thing:nth-child(2) { animation-delay: .75s; }
+  .nl-thing:nth-child(3) { animation-delay: .95s; }
+  .nl-thing:nth-child(4) { animation-delay: 1.12s; }
+  .nl-tank.is-codex.is-on { animation: nl-hop .8s var(--pm-ease); }
+  .nl-note { animation: nl-say .55s var(--pm-ease) backwards; }
+  .nl-code .is-new { animation: nl-fixed 1.8s var(--pm-ease); }
+  .nl [data-enter="wait"] { opacity: 0; }
+  .nl [data-enter="now"] { animation: nl-up 1s var(--pm-ease) backwards; }
+  .nl .nl-stage[data-enter="now"] { animation: nl-app 1.2s var(--pm-ease) backwards; }
+}
+@keyframes nl-up { from { opacity: 0; transform: translateY(26px); } }
+@keyframes nl-app { from { opacity: 0; transform: translateY(54px) scale(.965); } }
+@keyframes nl-say { from { opacity: 0; transform: translateY(14px); } }
+@keyframes nl-fixed { from { background: rgb(143 211 174 / .7); } }
+@keyframes nl-lap { from { opacity: 0; transform: translateY(46vh) rotate(9deg); } }
+@keyframes nl-land {
+  0% { transform: translateY(-90vh) rotate(-26deg); animation-timing-function: cubic-bezier(.5, 0, .9, .6); }
+  46% { transform: none; animation-timing-function: ease-out; }
+  52% { transform: scale(1.09, .88) translateY(6%); animation-timing-function: ease-out; }
+  70% { transform: translateY(-15%) rotate(4deg); animation-timing-function: ease-in; }
+  86% { transform: scale(1.03, .96) translateY(2%); }
+}
+@keyframes nl-hop { 0% { transform: none; } 18% { transform: scale(1.08, .88) translateY(6%); } 48% { transform: translateY(-34%) rotate(-7deg); } 78% { transform: scale(1.06, .92) translateY(4%); } }

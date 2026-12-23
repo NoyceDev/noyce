@@ -15,7 +15,6 @@ import { Icon } from '../ui/Icon';
 import { PasswordInput } from '../ui/PasswordInput';
 import { LoadingState, SkInline, SkRows, SkSettings } from '../ui/Skeleton';
 import { BrandIcon } from '../ui/BrandIcon';
-import { applyAccent, applyContrast, applyThemeMode, readAccent, readContrast, readThemeMode, type Contrast, type ThemeMode } from '../../lib/theme';
 import { usePref } from '../ui/prefs';
 import { AppLockSettings } from '../../components/AppLockGate';
 import {
@@ -38,7 +37,8 @@ import { checkRank, checkStatus, codeSegments, limitsRow, limitsStatus, placeLin
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
 import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
-import { PluginsPanel, PluginThemes } from './PluginsSettings';
+import { Appearance } from './AppearanceSettings';
+import { PluginsPanel } from './PluginsSettings';
 import { WorkersSettings } from './WorkersSettings';
 import { MachinesSettings } from './MachinesSettings';
 import { SignInSync } from './SignInSync';
@@ -82,7 +82,7 @@ const SECTION_TERMS: Record<Section, string> = {
   General: 'phone model models limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary brief size long chats switching agents ai summary tokens',
   Jake: 'assistant tickets linear github jira ci watch start automatically trust without asking merge deploy claude code token cap alert phone',
   Profiles: 'profile workspace identity color rules repo folder isolate shared copy wizard unlink credentials browser partition',
-  Appearance: 'theme mode light dark system high contrast accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
+  Appearance: 'theme mode light dark system high contrast font text size preset background foreground hex accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
   Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce jake quiet hours stay connected background battery status bar live update',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
   Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees sign-in sync credentials login token copy',
@@ -130,10 +130,10 @@ export function Switch({ on, label, onChange, disabled }: { on: boolean; label: 
   return <button type="button" role="switch" aria-checked={on} aria-label={label} className="switch" disabled={disabled} onClick={() => onChange(!on)}><span /></button>;
 }
 
-export function Segmented<T extends string>({ value, options, label, onChange, disabled }: { value: T; options: [T, string][]; label: string; onChange: (v: T) => void; disabled?: boolean }) {
+export function Segmented<T extends string>({ value, options, label, onChange, disabled }: { value: T; options: readonly (readonly [T, string, string?])[]; label: string; onChange: (v: T) => void; disabled?: boolean }) {
   return (
-    <div role="radiogroup" aria-label={label} className={`segmented${options.reduce((n, [, text]) => n + text.length, 0) > 28 ? ' segmented-long' : ''}`} onKeyDown={(e) => onRovingKey(e, (i) => onChange(options[i][0]))}>
-      {options.map(([v, text]) => <button key={v} type="button" className="segment-btn" role="radio" aria-checked={value === v} tabIndex={value === v || !options.some(([o]) => o === value) ? 0 : -1} disabled={disabled} onClick={() => onChange(v)}>{text}</button>)}
+    <div role="radiogroup" aria-label={label} className={`segmented${options.reduce((n, [, text]) => n + text.length, 0) > 28 ? ' segmented-long' : options.length <= 3 && options.every(([, text, icon]) => icon || text.length <= 8) ? ' segmented-short' : ''}`} onKeyDown={(e) => onRovingKey(e, (i) => onChange(options[i][0]))}>
+      {options.map(([v, text, icon]) => <button key={v} type="button" className="segment-btn" role="radio" aria-label={icon && text} title={icon && text} aria-checked={value === v} tabIndex={value === v || !options.some(([o]) => o === value) ? 0 : -1} disabled={disabled} onClick={() => onChange(v)}>{icon ? <Icon name={icon} /> : text}</button>)}
     </div>
   );
 }
@@ -1028,6 +1028,8 @@ function Notifications({ source }: { source: Source }) {
     source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as NotifySettings) || {})).catch((e: Error) => setError(e.message || 'the desktop did not answer'));
   }, [source]);
   useEffect(load, [load]);
+  // Opened before the desktop answered: it fills in when the link is there.
+  useDataChanged(source, [], load);
   const set = (patch: NotifySettings) => {
     if (!value) return;
     const previous = value;
@@ -1294,66 +1296,6 @@ function Account({ api }: { api: DesktopApi }) {
         </form>
       </Group>
       {(note || session.error) && <p className={session.error ? 'error' : 'set-desc'}>{session.error || note}</p>}
-    </>
-  );
-}
-
-const ACCENTS: [string, string][] = [['#8FB7BE', 'Petrol'], ['#E08A57', 'Copper'], ['#bdaee0', 'Lavender'], ['#a78bfa', 'Violet'], ['#f472b6', 'Pink'], ['#f87171', 'Red'], ['#facc15', 'Yellow'], ['#4ade80', 'Green'], ['#2dd4bf', 'Teal'], ['#38bdf8', 'Sky']];
-
-function Appearance({ source }: { source?: Source }) {
-  const [mode, setMode] = useState<ThemeMode>(readThemeMode);
-  const [contrast, setContrast] = useState<Contrast>(readContrast);
-  const [accent, setAccent] = useState<string | null>(readAccent);
-  const [showTemp, setShowTemp] = usePref('show-temp-folders', false);
-  const [showArchived, setShowArchived] = usePref('show-archived-projects', false);
-  const [media, setMedia] = usePref('media-controls', true);
-  const pickAccent = (hex: string | null) => { setAccent(hex); applyAccent(hex); };
-  return (
-    <>
-      <Group title="Theme">
-        <Row title="Mode" desc="System follows your computer's light or dark setting.">
-          <Segmented label="Mode" value={mode} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} onChange={(m) => { setMode(m); applyThemeMode(m); }} />
-        </Row>
-        <Row title="High contrast" desc="Pure black or white, stronger borders and brighter text. Works with light and dark.">
-          <Switch label="High contrast" on={contrast === 'high'} onChange={(on) => { const c: Contrast = on ? 'high' : 'standard'; setContrast(c); applyContrast(c); }} />
-        </Row>
-      </Group>
-      {source && <PluginThemes key={accent ?? 'none'} source={source} onPicked={() => setAccent(null)} />}
-      <Group title="Accent color">
-        <div className="set-row accent-row">
-          <div className="grow">
-            <div>Accent</div>
-            <div className="set-desc">Used for buttons, selection and highlights. Noyce adjusts it so text on it stays readable.</div>
-          </div>
-        </div>
-        <div className="accent-swatches" role="radiogroup" aria-label="Accent color">
-          <button type="button" role="radio" aria-checked={!accent} className="swatch default" aria-label="Default" title="Default" onClick={() => pickAccent(null)}><span /></button>
-          {ACCENTS.slice(1).map(([hex, name]) => (
-            <button key={hex} type="button" role="radio" aria-checked={accent === hex} className="swatch" aria-label={name} title={name} style={{ ['--sw' as string]: hex }} onClick={() => pickAccent(hex)}><span /></button>
-          ))}
-          <label className="swatch custom" title="Custom color" data-on={accent && !ACCENTS.some(([h]) => h === accent) ? true : undefined}>
-            <input className="control-color" type="color" aria-label="Custom accent color" value={accent || '#8FB7BE'} onChange={(e) => pickAccent(e.target.value)} />
-          </label>
-        </div>
-        <div className="accent-preview" aria-hidden="true">
-          <span className="btn primary">Send</span>
-          <span className="nav-row" aria-current="page" style={{ width: 'auto' }}>Selected chat</span>
-          <span className="accent-text">Link text</span>
-        </div>
-      </Group>
-      <Group title="Sidebar">
-        <Row title="Show scratch, temp and agent folders" desc="Off keeps the sidebar to your projects. You can also change this from the filter menu.">
-          <Switch label="Show scratch, temp and agent folders" on={showTemp} onChange={setShowTemp} />
-        </Row>
-        <Row title="Show archived projects">
-          <Switch label="Show archived projects" on={showArchived} onChange={setShowArchived} />
-        </Row>
-      </Group>
-      {source?.kind !== 'account' && <Group title="Status bar">
-        <Row title="Show what is playing" desc="Song, artist and play controls from your computer's media controls, when something is playing. Nothing is saved or sent anywhere.">
-          <Switch label="Show what is playing" on={media} onChange={setMedia} />
-        </Row>
-      </Group>}
     </>
   );
 }
