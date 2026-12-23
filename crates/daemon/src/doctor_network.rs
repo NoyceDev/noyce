@@ -86,6 +86,8 @@ impl Endpoints {
 pub struct Setup {
     /// The update check is on.
     pub update_check: bool,
+    /// The daily model price download is on.
+    pub price_list: bool,
     /// The desktop is signed in to an account.
     pub signed_in: bool,
     /// Use this desktop from your phone (Remote) is on, or an older pairing is saved.
@@ -149,6 +151,7 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
     Setup {
         update_check: noyce_core::env::var("AUTO_UPDATE").as_deref() != Ok("0")
             && db.is_none_or(|db| db.get_auto_update_enabled().unwrap_or(true)),
+        price_list: db.map_or_else(crate::prices::allowed, crate::prices::enabled),
         signed_in,
         remote: (signed_in && account_access) || home.join("remote-device.json").exists(),
         desktop_summary: signed_in && toggles.account_sync_enabled,
@@ -339,9 +342,9 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         ),
         entry(
             "Price list",
-            &["raw.githubusercontent.com"],
-            "Downloads a public model price file when you refresh prices.",
-            Use::OnRequest,
+            &[&website, "raw.githubusercontent.com"],
+            "Once a day, downloads the public list of model prices. Nothing about you or your usage is sent. Turn it off in Settings or with NOYCE_AUTO_UPDATE=0.",
+            Use::from(setup.price_list),
         ),
         entry(
             "Wi-Fi Android debugging",
@@ -535,6 +538,7 @@ mod tests {
         let off = destinations(&endpoints(), &Setup::default());
         for name in [
             "Update check",
+            "Price list",
             "Account",
             "Remote relay",
             "Desktop summary",
@@ -542,7 +546,6 @@ mod tests {
         ] {
             assert_eq!(state(&off, name), Use::Off, "{name}");
         }
-        assert_eq!(state(&off, "Price list"), Use::OnRequest);
         // Contacted only when you connect an account, then to renew that sign-in.
         assert_eq!(state(&off, "Sign-in service"), Use::OnRequest);
         let connected = Setup {
@@ -603,10 +606,11 @@ mod tests {
             read_setup(home.path(), Some(&db)),
             Setup {
                 update_check: read_setup(home.path(), None).update_check,
+                price_list: read_setup(home.path(), None).price_list,
                 linear: read_setup(home.path(), None).linear,
                 ..Setup::default()
             },
-            "a fresh install contacts nothing beyond the update check"
+            "a fresh install contacts nothing beyond the update check and the price list"
         );
         let owner = "80000000-0000-0000-0000-000000000008";
         std::fs::write(

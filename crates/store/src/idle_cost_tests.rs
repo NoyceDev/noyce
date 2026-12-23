@@ -243,6 +243,7 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     ),
     ("conversation_presentation", "one row per chat"),
     ("custom_model_pricing", "prices the person entered"),
+    ("price_list", "a single row: the model prices in use"),
     (
         "deleted_chat_event",
         "tombstones of deleted chat messages, so a re-read log does not restore them",

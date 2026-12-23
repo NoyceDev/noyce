@@ -161,11 +161,8 @@ export interface ProviderLimits {
   enabled?: boolean;
 }
 
-export interface Today {
+export interface Today extends Cost {
   tokens: number;
-  /** Null when none of today's usage has a known price. */
-  costUsd: number | null;
-  basis: Trust;
 }
 
 /** How many events one page of a chat holds; older pages load as the reader scrolls up. */
@@ -452,17 +449,17 @@ export interface Project {
 
 export type Range = 'today' | '7d' | '30d' | 'all';
 
-/** Cost totals are null when none of their usage has a known price; an `unknown` basis means some of it has none. */
-export interface Insights {
+/** A cost total: null when none of its usage has a known price, with how many turns have none. */
+export interface Cost { costUsd: number | null; basis: Trust; unpriced?: number }
+
+export interface Insights extends Cost {
   tokens: number;
-  costUsd: number | null;
-  basis: Trust;
   cacheSavedUsd: number;
   days: { date: string; tokens: number; level: number }[];
   activeDays: number;
   streak: number;
-  agents: { name: string; costUsd: number | null; basis: Trust; planUsd: number; multiplier: number | null }[];
-  projects: { name: string; chats: number; tokens: number; costUsd: number | null; basis: Trust }[];
+  agents: (Cost & { name: string; planUsd: number; multiplier: number | null })[];
+  projects: (Cost & { name: string; chats: number; tokens: number })[];
 }
 
 /** The desktop's settings API. Local on the desktop; relayed over encrypted Remote elsewhere. */
@@ -664,10 +661,10 @@ export interface ProjectReportRow { name: string; sessions: number; total_tokens
 /** A cost total as the daemon counted it: null when none of its usage has a known price, so it is never shown as zero.
  * Exact only when the daemon says every call was priced exactly (`basis`). A desktop too old to send the counts
  * gives no way to tell a real zero from usage with no price, so a zero from it is not known either. */
-export function reportCost(usd: number | null | undefined, priced?: number, unpriced?: number, basis?: string): { costUsd: number | null; basis: Trust } {
+export function reportCost(usd: number | null | undefined, priced?: number, unpriced?: number, basis?: string): Cost {
   if (priced == null && unpriced == null) return usd ? { costUsd: usd, basis: 'estimated' } : { costUsd: null, basis: 'unknown' };
   const missing = unpriced ?? 0;
-  if (missing > 0) return { costUsd: (priced ?? 0) === 0 ? null : usd ?? 0, basis: 'unknown' };
+  if (missing > 0) return { costUsd: (priced ?? 0) === 0 ? null : usd ?? 0, basis: 'unknown', unpriced: missing };
   return { costUsd: usd ?? 0, basis: basis === 'exact' ? 'exact' : 'estimated' };
 }
 

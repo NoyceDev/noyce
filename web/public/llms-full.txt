@@ -20,7 +20,7 @@ Noyce is an open-source (Apache-2.0), local-first Agentic Development Environmen
 1. Local-First & Privacy: Redacted conversation history is stored strictly on the local machine in SQLite. Unencrypted chat content is never sent to cloud sync. Unrelated file contents and tool outputs are filtered prior to persistence.
 2. Read-Only by Default: Only explicit user commands modify agent configuration; backups are created automatically.
 3. Fail-Open: Hooks and integrations timeout within 50 ms and never block developer agent workflows if Noyce is unreachable.
-4. Zero Telemetry: No analytics or user tracking. Only opt-in pricing refreshes, opt-out update manifest checks, and opt-in encrypted remote pairing exist.
+4. Zero Telemetry: No analytics or user tracking. Only opt-out update manifest checks, an opt-out daily download of public model prices, and opt-in encrypted remote pairing exist.
 5. Loopback Security: The local daemon binds strictly to 127.0.0.1 with bearer token authorization and Host/Origin validation.
 6. Declared Trust Levels: All numerical metrics state their accuracy: `exact`, `estimated`, `api`, or `unknown`.
 7. Non-Escalation: Auto-resume, automatic switches, crash restarts, scheduled tasks and bot runs never pass a skip flag (`--dangerously-skip-permissions` or `--dangerously-bypass-approvals-and-sandbox`). Only a project the person set to Skip all permissions, after a warning, passes one to the chats and workers they start there.

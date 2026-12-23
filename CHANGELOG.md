@@ -51,6 +51,7 @@
 
 ### Changed
 
+- Costs use a public list of dated model prices that Noyce downloads once a day. Each turn is priced at what the model cost on the day it ran, and your history is priced again once. Turn the download off in Settings > Advanced > Model prices, or with `NOYCE_AUTO_UPDATE=0`. An asterisk marks a cost with turns that have no known price.
 - Sharing a chat with your phone is a switch in its Overview, Show on phone, instead of an item in the three-dot menu. If Remote is off on this computer, or it is signed out, it says so there and lets you fix it.
 - Pictures opened from Sources, Files, Artifacts and Quick open show in the same popup as pictures in the chat, with Open in pane in it.
 - Messages that wait for the agent are in the chat now, at its end, as lighter bubbles, instead of in the Overview. Point at one or tap it to send it now, edit or remove it. Once sent it takes its place in the conversation.
@@ -64,6 +65,7 @@
 
 ### Fixes
 
+- New models no longer show without a price in Insights, or at the higher price of an older one.
 - When an agent makes its own Git worktree and works there, the chat shows that worktree's branch, changes, files and pull request. It kept showing the ones of the folder the chat was opened in.
 - A file keeps its code colors while you edit it. The editor showed everything in one color.
 - On a new computer, a chat you start shows its first answer at once. It waited until Noyce had read all of your old chats.

@@ -474,6 +474,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/pricing/models", get(pricing_models_handler))
         .route("/api/v1/pricing/refresh", post(pricing_refresh_handler))
         .route(
+            "/api/v1/settings/prices",
+            get(price_settings_get_handler).post(price_settings_post_handler),
+        )
+        .route(
             "/api/v1/auth/session",
             get(auth_session_get_handler)
                 .post(auth_session_post_handler)

@@ -739,7 +739,6 @@ fn build_codex_usage(
         .get("cache_write_input_tokens")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    let uncached_input = total_input.saturating_sub(cache_read);
     let output_tokens = last
         .get("output_tokens")
         .and_then(Value::as_u64)
@@ -749,15 +748,17 @@ fn build_codex_usage(
         .and_then(Value::as_u64)
         .unwrap_or(0);
 
+    // Codex counts cached tokens inside its input; each token is billed once.
     let breakdown = TokenBreakdown {
-        input_tokens: uncached_input,
+        input_tokens: total_input,
         output_tokens,
         reasoning_tokens,
         cache_read_tokens: cache_read,
         cache_write_5m_tokens: cache_write,
         cache_write_1h_tokens: 0,
-    };
-    let eval = calculate_cost(model, &breakdown);
+    }
+    .without_cached_input();
+    let eval = calculate_cost(model, &breakdown, timestamp);
 
     UsageRecord {
         dedup_key,
@@ -781,7 +782,7 @@ fn build_codex_usage(
         cost_usd: eval.cost_usd,
         cache_savings_usd: eval.cache_savings_usd,
         cost_basis: eval.cost_basis,
-        pricing_version: eval.pricing_version.to_owned(),
+        pricing_version: eval.pricing_version,
     }
 }
 
