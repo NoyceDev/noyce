@@ -408,21 +408,20 @@ mod tests {
         let tree = worktrees::load_record(&root, &packed.run).unwrap();
         let folder = PathBuf::from(&tree.path);
         assert_eq!(tree.branch, "jake/noy-1");
+        // Git on Windows may write its own line endings.
+        let text = || {
+            let text = std::fs::read_to_string(folder.join("a")).unwrap();
+            text.trim_end().to_owned()
+        };
         assert_eq!(sh(&folder, &["log", "--format=%s"]), "second\nfirst");
         assert_eq!(sh(&folder, &["status", "--porcelain"]), before);
-        assert_eq!(
-            std::fs::read_to_string(folder.join("a")).unwrap(),
-            "three\n"
-        );
+        assert_eq!(text(), "three");
         assert!(!folder.join("secret").exists(), "ignored files stay");
 
         // It comes back later over an older state of the same folder, which is saved first.
         std::fs::write(folder.join("a"), "mine\n").unwrap();
         unpack(&packed, &at("there"), Some(tree)).await.unwrap();
-        assert_eq!(
-            std::fs::read_to_string(folder.join("a")).unwrap(),
-            "three\n"
-        );
+        assert_eq!(text(), "three");
         let saved = format!("refs/noyce/jake/{}-before:a", slug(&run));
         assert_eq!(sh(&folder, &["show", &saved]), "mine");
 
