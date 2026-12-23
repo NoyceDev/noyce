@@ -42,9 +42,9 @@ test('back leaves a settings page for the list, the list for the app, and any ot
   await tabs.getByRole('button', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog');
   await settings.getByRole('button', { name: 'Appearance' }).click();
-  await expect(settings.getByRole('heading', { name: 'Appearance' })).toBeVisible();
+  await expect(settings.getByRole('heading', { name: 'Appearance', level: 1 })).toBeVisible();
   expect(await back(page)).toBe(true);
-  await expect(settings.getByRole('heading', { name: 'Appearance' })).toHaveCount(0);
+  await expect(settings.getByRole('heading', { name: 'Appearance', level: 1 })).toHaveCount(0);
   await expect(settings).toBeVisible();
   expect(await back(page)).toBe(true);
   await expect(settings).toHaveCount(0);
