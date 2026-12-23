@@ -62,6 +62,9 @@ async fn stored_for_profile(profile_id: &str, name: &'static str) -> bool {
 pub(super) struct SetupQuery {
     #[serde(default)]
     profile_id: Option<String>,
+    /// Slack's own screen: it does not wait for the GitHub CLI to say whether it is signed in.
+    #[serde(default)]
+    slack: bool,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -180,7 +183,11 @@ pub(super) async fn bot_setup_handler(
         },
         "github": {
             "token_saved": stored_for_profile(&profile_id, GITHUB_TOKEN_KEY).await,
-            "gh_signed_in": is_default && crate::github_bot::gh_cli_token().await.is_some(),
+            "gh_signed_in": if query.slack {
+                Value::Null
+            } else {
+                json!(is_default && crate::github_bot::gh_cli_token().await.is_some())
+            },
         },
         "discord": {
             "token_saved": stored_for_profile(&profile_id, DISCORD_TOKEN_KEY).await,

@@ -11,7 +11,10 @@ use std::path::Path;
 use std::time::Duration;
 
 /// How long a sign-in check may take before the run starts anyway.
-const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+///
+/// A stand-in agent of a test can take longer to start on a busy machine, and a check that ran out
+/// of time lets the run start.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 20 });
 
 /// What a sign-in check found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
