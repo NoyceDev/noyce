@@ -9,7 +9,8 @@ test('app controls use the shared dropdown and checkbox styles', () => {
   sources.push(['AppLockGate.tsx', readFileSync(new URL('../components/AppLockGate.tsx', import.meta.url), 'utf8')]);
   const violations = [];
   for (const [file, source] of sources) {
-    if (/<(?:select|datalist)\b/.test(source)) violations.push(`${file}: browser dropdown`);
+    // A colour picker is the system's own window: a list there only fills its swatches.
+    if (/<select\b|<input\b(?=[^>]*\slist=)(?![^>]*type="color")/.test(source)) violations.push(`${file}: browser dropdown`);
     if (/<input\b(?=[^>]*type="checkbox")(?![^>]*className="control-check")/.test(source)) violations.push(`${file}: unstyled checkbox`);
   }
   assert.deepEqual(violations, []);
