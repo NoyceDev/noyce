@@ -4586,7 +4586,7 @@ html[data-resizing='true'] body { user-select: none; }
 /* The Overview's Remote row, and the note under it about what stops it working. */
 .overview .ov-remote { cursor: default; }
 .overview .ov-remote:hover { background: transparent; }
-.overview .ov-note { margin: 0 10px 8px 36px; display: flex; flex-wrap: wrap; gap: 0 10px; font-size: 13px; color: var(--muted); }
+.overview .ov-note { margin: 0 10px 8px 36px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 13px; color: var(--muted); }
 .overview .ov-note .link-btn { color: var(--text); }
 .overview .ov-note.error { color: var(--danger); }
 .machine-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }

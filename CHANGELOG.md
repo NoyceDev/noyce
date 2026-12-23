@@ -26,7 +26,7 @@
 
 ### Changed
 
-- Remote for a chat is a switch in its Overview instead of an item in the three-dot menu. If Remote is off or you are signed out, it says so there and lets you fix it.
+- Sharing a chat with your phone is a switch in its Overview, Show on phone, instead of an item in the three-dot menu. If Remote is off on this computer, or it is signed out, it says so there and lets you fix it.
 - The new chat box names the agent's model and no longer shows a limit; limits are in the menu it opens.
 
 ### Removed

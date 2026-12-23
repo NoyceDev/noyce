@@ -17,10 +17,10 @@ export const REMOTE_SWITCH_PLACE = `Settings > Devices and phone > ${REMOTE_SWIT
  * can be, or while this computer has not said.
  */
 export function remoteBlock(toggle: RemoteToggleState | null, signedIn: boolean | null): { text: string; fix: 'sign-in' | 'turn-on' } | null {
-  if (signedIn === false) return { text: 'You are signed out', fix: 'sign-in' };
+  if (signedIn === false) return { text: 'This computer is signed out', fix: 'sign-in' };
   if (!toggle || toggle.effective_enabled) return null;
-  if (toggle.auto_on_lock) return { text: 'Only while locked', fix: 'turn-on' };
-  return { text: 'Remote is off', fix: 'turn-on' };
+  if (toggle.auto_on_lock) return { text: 'Remote is on only while this computer is locked', fix: 'turn-on' };
+  return { text: 'Remote is off on this computer', fix: 'turn-on' };
 }
 
 /** What went wrong changing Remote access, and how to recover. */

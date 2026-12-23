@@ -85,7 +85,7 @@ test('a shared chat says what stops a phone opening it, and only when something 
   const state = (patch) => ({ enabled: false, auto_on_lock: false, screen_locked: false, effective_enabled: false, headless: false, host_name: 'LAPTOP', ...patch });
   assert.equal(remoteBlock(state({ enabled: true, effective_enabled: true }), true), null);
   assert.equal(remoteBlock(null, null), null, 'nothing is claimed before the computer has said');
-  assert.deepEqual(remoteBlock(state(), true), { text: 'Remote is off', fix: 'turn-on' });
-  assert.match(remoteBlock(state({ auto_on_lock: true }), true).text, /Only while locked/);
+  assert.deepEqual(remoteBlock(state(), true), { text: 'Remote is off on this computer', fix: 'turn-on' });
+  assert.match(remoteBlock(state({ auto_on_lock: true }), true).text, /only while this computer is locked/);
   assert.equal(remoteBlock(state(), false).fix, 'sign-in');
 });

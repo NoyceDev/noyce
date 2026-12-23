@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 
-const SWITCH = 'Open this chat from your phone';
+const SWITCH = 'Show this chat on your phone';
 
 /** Opens the first listed chat and returns its row and Overview. */
 async function openFirstChat(page: Page) {
@@ -27,7 +27,7 @@ test('the Overview shares a chat with Remote, says what is in the way, and stops
   await remote.click();
   await expect(remote).toHaveAttribute('aria-checked', 'true');
   await expect(row.locator('.remote-chat-badge')).toHaveAttribute('title', 'Shared with Remote');
-  await expect(overview.locator('.ov-note')).toContainText('You are signed out');
+  await expect(overview.locator('.ov-note')).toContainText('This computer is signed out');
 
   await page.reload();
   await expect(remote).toHaveAttribute('aria-checked', 'true');
@@ -62,7 +62,7 @@ test('with Remote off on this computer, a shared chat says so and turns it on', 
   await openApp();
   const { overview } = await openFirstChat(page);
   await overview.getByRole('switch', { name: SWITCH }).click();
-  await expect(overview.locator('.ov-note')).toContainText('Remote is off');
+  await expect(overview.locator('.ov-note')).toContainText('Remote is off on this computer');
   // A refused change keeps the note and says why.
   await overview.getByRole('button', { name: 'Turn on Remote' }).click();
   await expect(overview.getByRole('alert')).toContainText('Phone access was not turned on');

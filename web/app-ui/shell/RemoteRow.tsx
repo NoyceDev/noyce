@@ -1,5 +1,5 @@
-// The Overview's Remote row: shares this chat with your phone, and says so when Remote itself is
-// not letting a phone in, with the button that fixes it.
+// The Overview's Show on phone row: shares this one chat with Remote. Remote for the whole computer is
+// a separate switch, so a line under the row names the computer when that one is in the way, and fixes it.
 import { useCallback, useEffect, useState } from 'react';
 import type { Chat, RemoteToggleState, Source } from '../data/source';
 import { announceChange, useDataChanged } from '../data/changes';
@@ -50,13 +50,14 @@ export function RemoteRow({ source, chat, onSignIn }: { source: Source; chat: Ch
   const block = local && shared ? remoteBlock(toggle, signedIn) : null;
   return (
     <>
-      <div className="ov-row ov-remote" role="group" aria-label="Remote">
-        <Icon name={block ? 'cloud-off' : 'cloud'} />
-        <span className="grow" title="Lets you open this chat from your phone">Remote</span>
-        <Switch label="Open this chat from your phone" on={shared} disabled={busy} onChange={(on) => { if (local) void share(on); else setConfirming(true); }} />
+      <div className="ov-row ov-remote" role="group" aria-label="Show on phone">
+        <Icon name="cloud" />
+        <span className="grow" title="Shares only this chat with your phone">Show on phone</span>
+        <Switch label="Show this chat on your phone" on={shared} disabled={busy} onChange={(on) => { if (local) void share(on); else setConfirming(true); }} />
       </div>
       {block && (
         <div className="ov-note" role="status">
+          <Icon name="computer" size={14} />
           <span>{block.text}</span>
           {block.fix === 'turn-on'
             ? <button type="button" className="link-btn" aria-label="Turn on Remote" disabled={busy} onClick={() => void turnOn()}>Turn on</button>
@@ -64,7 +65,7 @@ export function RemoteRow({ source, chat, onSignIn }: { source: Source; chat: Ch
         </div>
       )}
       {error && <p className="error ov-note" role="alert">{error}</p>}
-      {confirming && <Confirm title="Stop sharing this chat?" body="It leaves this phone. To open it here again, turn on Remote in its Overview in Noyce on the computer." action="Stop sharing"
+      {confirming && <Confirm title="Stop sharing this chat?" body="It leaves this phone. To open it here again, turn on Show on phone in its Overview in Noyce on the computer." action="Stop sharing"
         onCancel={() => setConfirming(false)} onConfirm={() => { setConfirming(false); void share(false); }} />}
     </>
   );
