@@ -366,6 +366,7 @@ export class DemoSource implements Source {
     list.push({ id: `u${list.length}`, role: 'user', text, tool: null, at: new Date().toISOString() });
     const c = this.list.find((x) => x.id === chatId);
     // Answering a waiting chat resolves its Activity item, as on a real desktop.
+    const answers = chatId === 'pipeline' && c?.state === 'waiting';
     if (c?.state === 'waiting') { c.state = 'idle'; c.lastAt = new Date().toISOString(); }
     // The device chat plays one agent turn that drives the demo emulator through noyce_device.
     if (c && chatId === 'device' && this.device.play(list, () => this.announce(chatId), () => { c.state = 'idle'; c.lastAt = new Date().toISOString(); this.announce(chatId); })) {
@@ -374,9 +375,13 @@ export class DemoSource implements Source {
       this.announce(chatId);
       return;
     }
+    this.announce(chatId);
+    // The one question an agent asks in the demo gets a real answer; everything else says what this is.
+    const said = answers ? 'Done. Production now waits for the staging smoke test and for your approval.' : `On it. (${DEMO_NOTE})`;
     setTimeout(() => {
-      list.push({ id: `a${list.length}`, role: 'assistant', text: `On it. (${DEMO_NOTE})`, tool: null, at: new Date().toISOString() });
+      list.push({ id: `a${list.length}`, role: 'assistant', text: said, tool: null, at: new Date().toISOString() });
       if (c) c.lastAt = new Date().toISOString();
+      this.announce(chatId);
     }, 900);
   }
 
