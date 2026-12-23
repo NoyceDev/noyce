@@ -33,12 +33,18 @@ pub struct WantedStep {
     /// A chat whose plan or answer it needs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_chat: Option<String>,
+    /// How often this check may run, once the person allowed more than [`ROUNDS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u32>,
+    /// The person said to go on, whatever this check says.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub go_on: bool,
 }
 
 /// What a check said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
-    /// Nothing has to change, or the person said to go on.
+    /// Nothing has to change.
     Ok,
     /// Its report has the points.
     Changes,
@@ -80,9 +86,9 @@ fn at(list: &[WantedStep], place: u32) -> Option<&WantedStep> {
     list.get(usize::try_from(place).ok()?.checked_sub(1)?)
 }
 
-/// Whose turn it is after `done`, oldest first. `rounds` is how often a check may run.
+/// Whose turn it is after `done`, oldest first.
 #[must_use]
-pub fn turn(list: &[WantedStep], done: &[Did], rounds: u32) -> Turn {
+pub fn turn(list: &[WantedStep], done: &[Did]) -> Turn {
     let from = |place| match at(list, place) {
         Some(_) => Turn::Run { place, round: 1 },
         None => Turn::End,
@@ -90,8 +96,12 @@ pub fn turn(list: &[WantedStep], done: &[Did], rounds: u32) -> Turn {
     let Some(last) = done.last() else {
         return from(1);
     };
-    let checked = at(list, last.place).and_then(|it| it.checks);
-    match (checked, last.answer) {
+    let step = at(list, last.place);
+    if step.is_some_and(|it| it.go_on) {
+        return from(last.place + 1);
+    }
+    let rounds = step.and_then(|it| it.rounds).unwrap_or(ROUNDS);
+    match (step.and_then(|it| it.checks), last.answer) {
         (None, _) if last.round > 1 => {
             // Sent back by a check, which now looks again.
             let check = done.iter().rfind(|it| it.answer == Some(Answer::Changes));
@@ -177,10 +187,10 @@ mod tests {
     #[test]
     fn steps_run_in_the_order_they_were_said() {
         let list = [step(false, None), step(true, None)];
-        assert_eq!(turn(&list, &[], ROUNDS), run(1, 1));
-        assert_eq!(turn(&list, &[did(1, 1, None)], ROUNDS), run(2, 1));
+        assert_eq!(turn(&list, &[]), run(1, 1));
+        assert_eq!(turn(&list, &[did(1, 1, None)]), run(2, 1));
         let all = [did(1, 1, None), did(2, 1, None)];
-        assert_eq!(turn(&list, &all, ROUNDS), Turn::End);
+        assert_eq!(turn(&list, &all), Turn::End);
     }
 
     #[test]
@@ -189,27 +199,30 @@ mod tests {
         let list = [step(true, None), step(true, None), step(false, Some(1))];
         let mut done = vec![did(1, 1, None), did(2, 1, None)];
         done.push(did(3, 1, Some(Answer::Changes)));
-        assert_eq!(turn(&list, &done, ROUNDS), run(1, 2));
+        assert_eq!(turn(&list, &done), run(1, 2));
         done.push(did(1, 2, None));
-        assert_eq!(turn(&list, &done, ROUNDS), run(3, 2));
+        assert_eq!(turn(&list, &done), run(3, 2));
         done.push(did(3, 2, Some(Answer::Ok)));
-        assert_eq!(turn(&list, &done, ROUNDS), Turn::End);
+        assert_eq!(turn(&list, &done), Turn::End);
     }
 
     #[test]
     fn after_two_rounds_he_asks_and_one_more_is_one_more() {
-        let list = [step(true, None), step(false, Some(1)), step(true, None)];
+        let mut list = [step(true, None), step(false, Some(1)), step(true, None)];
         let mut done = vec![
             did(1, 1, None),
             did(2, 1, Some(Answer::Changes)),
             did(1, 2, None),
             did(2, 2, Some(Answer::Changes)),
         ];
-        assert_eq!(turn(&list, &done, ROUNDS), Turn::Ask { place: 2 });
-        assert_eq!(turn(&list, &done, ROUNDS + 1), run(1, 3));
-        // Gone on with anyway.
-        done[3].answer = Some(Answer::Ok);
-        assert_eq!(turn(&list, &done, ROUNDS), run(3, 1));
+        assert_eq!(turn(&list, &done), Turn::Ask { place: 2 });
+        let mut anyway = list.clone();
+        anyway[1].go_on = true;
+        assert_eq!(turn(&anyway, &done), run(3, 1));
+        list[1].rounds = Some(3);
+        assert_eq!(turn(&list, &done), run(1, 3));
+        done.extend([did(1, 3, None), did(2, 3, Some(Answer::Changes))]);
+        assert_eq!(turn(&list, &done), Turn::Ask { place: 2 });
     }
 
     #[test]
@@ -217,7 +230,10 @@ mod tests {
         let list = [step(true, None), step(false, Some(1))];
         for answer in [None, Some(Answer::Unclear)] {
             let done = [did(1, 1, None), did(2, 1, answer)];
-            assert_eq!(turn(&list, &done, ROUNDS), Turn::Ask { place: 2 });
+            assert_eq!(turn(&list, &done), Turn::Ask { place: 2 });
+            let mut anyway = list.clone();
+            anyway[1].go_on = true;
+            assert_eq!(turn(&anyway, &done), Turn::End);
         }
     }
 

@@ -129,8 +129,10 @@ word_enum! {
 
 word_enum! {
     /// One step of a task.
+    #[derive(Default)]
     StepKind {
         /// Write the change.
+        #[default]
         Implement => "implement",
         /// Check it and fix what is small.
         Verify => "verify",
@@ -148,6 +150,22 @@ impl StepKind {
     #[must_use]
     pub const fn only_reads(self) -> bool {
         matches!(self, Self::Investigate | Self::Review)
+    }
+}
+
+word_enum! {
+    /// Where a step is, seen from the computer Jake is on.
+    #[derive(Default)]
+    StepState {
+        /// Its computer has not said yet that it has it.
+        Sending => "sending",
+        /// Its agent is at it.
+        #[default]
+        Running => "running",
+        /// It ended, and what it made is not here yet.
+        Back => "back",
+        /// It is over.
+        Done => "done",
     }
 }
 
@@ -625,6 +643,7 @@ mod tests {
             EventKind,
             Template,
             StepKind,
+            StepState,
             TaskStatus,
             TrustedAction,
             AlertScope
