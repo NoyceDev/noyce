@@ -126,6 +126,19 @@ test('diagnostic and rarely changed rows sit inside a collapsed Advanced area pe
   await expect(dialog.getByRole('heading', { name: 'Chat attachments', exact: true })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Re-read', exact: true })).toBeVisible();
 
+  // The daily model price download can be turned off, and says how old the list is.
+  await expect(dialog.getByText(/^Last changed on .*\d{4}\. Each turn keeps the price of the day it ran\.$/)).toBeVisible();
+  const daily = dialog.getByRole('switch', { name: 'Update prices every day' });
+  const before = await daily.getAttribute('aria-checked');
+  if (await daily.isEnabled()) {
+    await daily.click();
+    await expect(daily).toHaveAttribute('aria-checked', before === 'true' ? 'false' : 'true');
+    await daily.click();
+    await expect(daily).toHaveAttribute('aria-checked', before!);
+  } else {
+    await expect(dialog.getByText('Turned off by NOYCE_AUTO_UPDATE=0 on this computer.')).toBeVisible();
+  }
+
   // Searching for a row inside Advanced opens the collapsed Advanced area on that page.
   const search = nav.getByRole('searchbox', { name: 'Search settings' });
   await search.fill('hibernation');

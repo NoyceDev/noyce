@@ -1,5 +1,5 @@
 // Display formatting only. All numbers come from Rust; this never computes them.
-import type { Trust } from '../data/source';
+import type { Cost, Trust } from '../data/source';
 
 export function ago(iso: string, now = Date.now()): string {
   const t = Date.parse(iso);
@@ -55,10 +55,11 @@ export function money(usd: number, basis: Trust): string {
   return basis === 'exact' ? text : `~${text}`;
 }
 
-/** A cost total in a few words: "Cost not known" when none of it has a price, "~$1.20 + unpriced" when part has none. */
-export function costTotal(usd: number | null, basis: Trust): string {
-  if (usd == null) return 'Cost not known';
-  return basis === 'unknown' ? `${money(usd, basis)} + unpriced` : money(usd, basis);
+/** A cost total in a few words: "Cost not known" when none of it has a price, "~$1.20, without 3 turns that have no known price" when part has none. */
+export function costTotal({ costUsd, basis, unpriced }: Cost): string {
+  if (costUsd == null) return 'Cost not known';
+  const missing = unpriced ? `, without ${unpriced.toLocaleString('en-US')} ${unpriced === 1 ? 'turn that has' : 'turns that have'} no known price` : '';
+  return money(costUsd, basis) + missing;
 }
 
 /** "Sat 09:00", "16:10" today, or "in 4d 17h" when further out. */

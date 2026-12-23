@@ -957,8 +957,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           />
         )}
         {today && (() => {
-          const cost = costTotal(today.costUsd, today.basis);
-          const said = `Today: ${cost}, ${compact(today.tokens)} tokens`;
+          const cost = costTotal({ ...today, unpriced: 0 });
+          const said = `Today: ${costTotal(today)}, ${compact(today.tokens)} tokens`;
           return <span className="today" title={said} data-testid="today-cost"><Icon name="insights" size={14} /><span aria-hidden="true">{cost}</span><span className="sr-only">{said}</span></span>;
         })()}
         <span id="titlebar-workspace-actions" className="titlebar-workspace-actions" />

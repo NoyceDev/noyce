@@ -22,15 +22,15 @@ test('project totals add same-name folders and hide scratch folders', () => {
 });
 
 test('a cost with no known price is never a zero, and a partly priced one says so', () => {
-  assert.deepEqual(source.reportCost(0, 0, 3), { costUsd: null, basis: 'unknown' });
-  assert.deepEqual(source.reportCost(1.2, 2, 1), { costUsd: 1.2, basis: 'unknown' });
+  assert.deepEqual(source.reportCost(0, 0, 3), { costUsd: null, basis: 'unknown', unpriced: 3 });
+  assert.deepEqual(source.reportCost(1.2, 2, 1), { costUsd: 1.2, basis: 'unknown', unpriced: 1 });
   assert.deepEqual(source.reportCost(1.2, 3, 0), { costUsd: 1.2, basis: 'estimated' });
   // No usage at all is a real zero.
   assert.deepEqual(source.reportCost(0, 0, 0), { costUsd: 0, basis: 'estimated' });
   // Exact only when the daemon says every call was priced exactly.
   assert.deepEqual(source.reportCost(1.2, 3, 0, 'exact'), { costUsd: 1.2, basis: 'exact' });
   assert.deepEqual(source.reportCost(1.2, 3, 0, 'estimated'), { costUsd: 1.2, basis: 'estimated' });
-  assert.deepEqual(source.reportCost(1.2, 2, 1, 'exact'), { costUsd: 1.2, basis: 'unknown' });
+  assert.deepEqual(source.reportCost(1.2, 2, 1, 'exact'), { costUsd: 1.2, basis: 'unknown', unpriced: 1 });
   // An older desktop sends no counts: a cost it reports is an estimate, a zero is not known.
   assert.deepEqual(source.reportCost(1.2), { costUsd: 1.2, basis: 'estimated' });
   assert.deepEqual(source.reportCost(0), { costUsd: null, basis: 'unknown' });
@@ -40,12 +40,12 @@ test('a cost with no known price is never a zero, and a partly priced one says s
     { name: 'b', sessions: 1, total_tokens: 1, cost_usd: 0.5, priced_turns: 1, unpriced_turns: 0 },
     { name: 'b', sessions: 1, total_tokens: 1, cost_usd: 0, priced_turns: 0, unpriced_turns: 1 },
   ]), [
-    { name: 'b', chats: 2, tokens: 2, costUsd: 0.5, basis: 'unknown' },
-    { name: 'a', chats: 1, tokens: 1, costUsd: null, basis: 'unknown' },
+    { name: 'b', chats: 2, tokens: 2, costUsd: 0.5, basis: 'unknown', unpriced: 1 },
+    { name: 'a', chats: 1, tokens: 1, costUsd: null, basis: 'unknown', unpriced: 2 },
   ]);
-  assert.equal(format.costTotal(null, 'unknown'), 'Cost not known');
-  assert.equal(format.costTotal(1.2, 'unknown'), '~$1.20 + unpriced');
-  assert.equal(format.costTotal(1.2, 'estimated'), '~$1.20');
+  assert.equal(format.costTotal({ costUsd: null, basis: 'unknown', unpriced: 2 }), 'Cost not known');
+  assert.equal(format.costTotal({ costUsd: 1.2, basis: 'unknown', unpriced: 1 }), '~$1.20, without 1 turn that has no known price');
+  assert.equal(format.costTotal({ costUsd: 1.2, basis: 'estimated' }), '~$1.20');
 });
 
 test('project totals keep only the twelve costliest projects', () => {

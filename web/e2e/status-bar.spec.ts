@@ -56,7 +56,7 @@ test('a cost with no known price is never shown as zero, and a partly priced one
   ] };
   await openApp('#/insights');
   await page.reload();
-  await expect(page.getByTestId('today-cost')).toHaveAttribute('title', 'Today: ~$1.20 + unpriced, 1.2K tokens');
+  await expect(page.getByTestId('today-cost')).toHaveAttribute('title', 'Today: ~$1.20, without 1 turn that has no known price, 1.2K tokens');
   await expect(page.locator('.summary')).toContainText('worth ~$1.20 at API prices, not counting usage with no known price');
   const agents = page.getByRole('region', { name: 'By agent' });
   await expect(agents.getByRole('row', { name: /Claude Code/ })).toContainText('~$1.20');

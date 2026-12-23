@@ -145,7 +145,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
                 <tbody>
                   {data.agents.length === 0 && <tr><td colSpan={4} className="faint">No agent usage in this period.</td></tr>}
                   {data.agents.map((a) => (
-                    <tr key={a.name}><td>{a.name}</td><td>{costTotal(a.costUsd, a.basis)}</td><td>{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td>{a.multiplier ? `${a.multiplier < 10 ? a.multiplier.toFixed(1) : Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
+                    <tr key={a.name}><td>{a.name}</td><td>{costTotal(a)}</td><td>{a.planUsd ? `$${Math.round(a.planUsd)}/mo` : 'Not set'}</td><td>{a.multiplier ? `${a.multiplier < 10 ? a.multiplier.toFixed(1) : Math.round(a.multiplier)}x your plan` : '-'}</td></tr>
                   ))}
                 </tbody>
               </table>
@@ -160,7 +160,7 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
                 <table className="table">
                   <thead><tr><th scope="col">Project</th><th scope="col">Chats</th><th scope="col">Tokens</th><th scope="col">Spend</th></tr></thead>
                   <tbody>
-                    {data.projects.map((p) => <tr key={p.name}><td>{p.name}</td><td>{p.chats}</td><td>{compact(p.tokens)}</td><td>{costTotal(p.costUsd, p.basis)}</td></tr>)}
+                    {data.projects.map((p) => <tr key={p.name}><td>{p.name}</td><td>{p.chats}</td><td>{compact(p.tokens)}</td><td>{costTotal(p)}</td></tr>)}
                   </tbody>
                 </table>
                 </div>
