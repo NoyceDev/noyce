@@ -61,6 +61,31 @@ impl Drop for RemoteKeyPair {
     }
 }
 
+/// What a notification for a phone is sealed for, so its key opens nothing else.
+const PUSH_CONTEXT: &[u8] = b"noyce-push-v1";
+
+/// Seals a notification with the 32-byte key a paired phone gave, in hex: `nonce`, then the text and its tag.
+/// The services that carry it cannot read it. `nonce` must be random and new each time.
+///
+/// # Errors
+/// Returns [`RemoteCryptoError`] when the text cannot be sealed.
+pub fn seal_push(
+    key_hex: &str,
+    nonce: [u8; 12],
+    text: &[u8],
+) -> Result<Vec<u8>, RemoteCryptoError> {
+    let cipher = Aes256Gcm::new_from_slice(&decode_hex(key_hex)?)
+        .map_err(|_| RemoteCryptoError::KeyDerivation)?;
+    let payload = aes_gcm::aead::Payload {
+        msg: text,
+        aad: PUSH_CONTEXT,
+    };
+    let sealed = cipher
+        .encrypt(&Nonce::from(nonce), payload)
+        .map_err(|_| RemoteCryptoError::InvalidFrame)?;
+    Ok([nonce.as_slice(), &sealed].concat())
+}
+
 /// Pairing or frame validation failure.
 #[derive(Debug, Error)]
 pub enum RemoteCryptoError {
@@ -233,4 +258,21 @@ pub(crate) fn decode_hex(input: &str) -> Result<Vec<u8>, RemoteCryptoError> {
             Ok(((hi << 4) | lo) as u8)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same bytes are opened in `web/test/push-seal.test.mjs`.
+    #[test]
+    fn a_notification_is_sealed_the_way_phones_open_it() {
+        let text = br#"{"title":"Jake","body":"Your build is red."}"#;
+        let sealed = seal_push(&"07".repeat(32), [1; 12], text).unwrap();
+        assert_eq!(
+            crate::file_preview::encode_base64(&sealed),
+            "AQEBAQEBAQEBAQEBDcP93uTTiSzr9pZAG1JSHYqZe5BhtQExAV42EEbWQ9Ku1ijZ7zP35TpcanY0kSUe44oE/QSN/hP7rjDX"
+        );
+        assert!(seal_push("07", [1; 12], text).is_err());
+    }
 }

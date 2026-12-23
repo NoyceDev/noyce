@@ -9,16 +9,17 @@ use super::outbox::Outbox;
 use crate::HandoffError;
 use crate::automation::store;
 use chrono::{DateTime, Local, Utc};
+use noyce_core::SessionState;
 use noyce_core::jake::{
     BriefKind, DUE, JakeEvent, JakeSettings, PickPolicy, Quote, SAID, TaskStatus, ThreadMessage,
     chat_prompt, is_emoji, memory_digest, news_line, news_together, says_send, thread,
 };
-use noyce_core::notifications::agent_display_name;
+use noyce_core::notifications::{agent_display_name, excerpt};
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{BriefItemRow, Database, Error, JakeChat};
+use noyce_store::{BriefItemRow, Database, Error, JakeChat, Turn};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::Mutex;
 
@@ -42,6 +43,18 @@ const READY_WITHIN: chrono::Duration = chrono::Duration::seconds(60);
 
 /// An agent that took a message has a chat for it by then.
 const BEGINS_WITHIN: chrono::Duration = chrono::Duration::seconds(120);
+
+/// An agent that ended its turn has its answer in the chat by then.
+const ANSWERS_WITHIN: chrono::Duration = chrono::Duration::seconds(20);
+
+/// An agent that has not done a thing for this long, and waits for nobody, does not go on.
+const SILENT_FOR: chrono::Duration = chrono::Duration::minutes(15);
+
+/// Somebody who wrote to him looks at the chat for about this long.
+const LOOKS_ON: chrono::Duration = chrono::Duration::seconds(30);
+
+/// When his agent last got a message. What it did before that is no answer to it.
+static GIVEN: StdMutex<Option<DateTime<Utc>>> = StdMutex::new(None);
 
 /// One message is handed over at a time, in order.
 static TALKING: Mutex<()> = Mutex::const_new(());
@@ -188,6 +201,16 @@ pub(super) fn wake(db: &Arc<Mutex<Database>>) {
 /// Stops his agent when nobody has written for a while, and says so when it quit without an answer.
 pub(super) async fn rest(db: &Arc<Mutex<Database>>) {
     let Ok(_one) = TALKING.try_lock() else { return };
+    if let Some((broke, why, next)) = broke(db).await {
+        drop(_one);
+        let quitters = vec![broke.chat.agent.clone()];
+        let next = next && others(db, &quitters).await;
+        note(db, broke.ids, if next { Ok(None) } else { Err(why) }).await;
+        if next {
+            hand_over(db, quitters).await;
+        }
+        return;
+    }
     if let Some(quit) = quit(db).await
         // One that was stopped has none.
         && noyce_pty::read_last_words(&quit.chat.host_id).is_some()
@@ -240,10 +263,11 @@ pub(super) async fn leave(db: &Arc<Mutex<Database>>) {
 /// Hands over what was not handed over yet.
 pub(super) fn spawn(db: &Arc<Mutex<Database>>) {
     let db = Arc::clone(db);
-    tokio::spawn(async move { hand_over(&db).await });
+    tokio::spawn(async move { hand_over(&db, Vec::new()).await });
 }
 
-async fn hand_over(db: &Arc<Mutex<Database>>) {
+/// `quitters` are agents that quit or failed instead of answering. The next one tries.
+async fn hand_over(db: &Arc<Mutex<Database>>, mut quitters: Vec<String>) {
     let _one = TALKING.lock().await;
     if !super::hop::here() {
         return;
@@ -251,9 +275,14 @@ async fn hand_over(db: &Arc<Mutex<Database>>) {
     let begun = Utc::now();
     let mut since = tokio::time::Instant::now();
     let mut given = None;
-    // Agents that quit instead of answering. The next one tries.
-    let mut quitters: Vec<String> = Vec::new();
     loop {
+        // One that failed at the last message does not get this one.
+        if let Some((broke, why, next)) = broke(db).await {
+            tracing::warn!(agent = broke.chat.agent, "Jake's agent did not answer");
+            quitters.push(broke.chat.agent.clone());
+            let next = next && others(db, &quitters).await;
+            note(db, broke.ids, if next { Ok(None) } else { Err(why) }).await;
+        }
         let Ok(waiting) = store(db, Database::jake_unanswered).await else {
             return;
         };
@@ -313,6 +342,18 @@ async fn note(
     ids: Vec<String>,
     result: Result<Option<String>, String>,
 ) -> bool {
+    let failed = match (&result, ids.last()) {
+        (Err(why), Some(id)) => {
+            let id = id.clone();
+            let at = store(db, move |db| {
+                Ok(db.jake_message_at(&id)?.map(|at| (id, at)))
+            });
+            let at = at.await.ok().flatten();
+            at.filter(|it| Utc::now() - it.1 > LOOKS_ON)
+                .map(|it| (it.0, why.clone()))
+        }
+        _ => None,
+    };
     let saved = store(db, move |db| {
         for id in &ids {
             match &result {
@@ -327,6 +368,11 @@ async fn note(
     crate::changes::notify(&["jake"], Vec::new());
     if let Err(error) = &saved {
         tracing::warn!("a message to Jake could not be noted: {error}");
+    }
+    // Somebody who waited longer looks elsewhere by now.
+    if let Some((id, why)) = failed {
+        let id = noyce_core::notifications::sanitize_push_id(&format!("jake-failed:{id}"));
+        crate::automation::notice(db, &id, noyce_store::JAKE, &why).await;
     }
     saved.is_ok()
 }
@@ -367,18 +413,123 @@ async fn failed(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeCh
 async fn quit(db: &Arc<Mutex<Database>>) -> Option<Quit> {
     let chat = gone(db, DateTime::UNIX_EPOCH).await?;
     let session = chat.session_id.clone();
-    let ids = store(db, move |db| no_answer(db, &session)).await.ok()?;
+    let ids = store(db, move |db| no_answer(db, &session, false))
+        .await
+        .ok()?;
     (!ids.is_empty()).then_some(Quit { chat, ids })
 }
 
 /// What a session was given and did not answer, in words or with a reaction.
-fn no_answer(db: &Database, session: &str) -> Result<Vec<String>, Error> {
-    let (thread, _) = read(db, false)?;
+/// While it is still `typing`, what it said on the way is no answer.
+fn no_answer(db: &Database, session: &str, typing: bool) -> Result<Vec<String>, Error> {
+    let (thread, _) = read(db, typing)?;
     let answered = |it: &&ThreadMessage| {
         !it.mine && it.about.is_none() || it.mine && it.reactions.iter().any(|on| !on.mine)
     };
     let last = thread.iter().rfind(answered);
     db.jake_given_since(session, last.map_or(DateTime::UNIX_EPOCH, |it| it.at))
+}
+
+/// How a turn of his agent ended without an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// A request failed: a refused sign-in, a used-up limit, a server that is down.
+    Failed,
+    /// It is done and said nothing.
+    Mute,
+    /// It does nothing any more.
+    Silent,
+}
+
+/// Whether a turn is over without an answer to what the agent got at `since`. `busy` is what its
+/// host says, where it can tell.
+fn ended(turn: &Turn, busy: Option<bool>, since: DateTime<Utc>, now: DateTime<Utc>) -> Option<End> {
+    let quiet = now - turn.at.max(since);
+    match turn.state {
+        // A host at work tries again by itself.
+        Some(SessionState::Error) if turn.at > since && busy != Some(true) => Some(End::Failed),
+        Some(SessionState::Idle)
+            if turn.at > since && busy != Some(true) && quiet >= ANSWERS_WITHIN =>
+        {
+            Some(End::Mute)
+        }
+        _ if busy == Some(false) && quiet >= BEGINS_WITHIN => Some(End::Mute),
+        _ if quiet >= SILENT_FOR => Some(End::Silent),
+        _ => None,
+    }
+}
+
+/// The agent he has runs, but its turn ended without an answer. It is stopped, and given back
+/// with why and whether another agent may try: not when this one already did something.
+async fn broke(db: &Arc<Mutex<Database>>) -> Option<(Quit, String, bool)> {
+    let chat = store(db, Database::jake_chat).await.ok()??;
+    let host = chat.host_id.clone();
+    let host = tokio::task::spawn_blocking(move || {
+        let all = noyce_pty::list_active_sessions();
+        all.into_iter().find(|it| it.session_id == host)
+    });
+    let host = host.await.ok()??;
+    let session = chat.session_id.clone();
+    let (turn, last, ids) = store(db, move |db| {
+        Ok((
+            db.jake_turn(&session)?,
+            db.jake_messages_given(&session)?.1,
+            no_answer(db, &session, true)?,
+        ))
+    })
+    .await
+    .ok()?;
+    let turn = turn.filter(|_| !ids.is_empty())?;
+    let since = last?.max(given().unwrap_or(DateTime::UNIX_EPOCH));
+    let asks = crate::approvals::global().pending();
+    if asks
+        .iter()
+        .any(|it| it.session_id == chat.session_id || it.session_id == chat.host_id)
+    {
+        return None;
+    }
+    let busy = noyce_pty::turn_busy(&host).await;
+    let end = ended(&turn, busy, since, Utc::now())?;
+    let refused = noyce_pty::auth_failed(&host).await;
+    if let Err(error) = noyce_pty::stop_session(&chat.host_id).await {
+        tracing::warn!("Jake's agent could not be stopped: {error}");
+    }
+    let why = why(&chat.agent, end, &turn, refused);
+    let next = turn.worked.is_none_or(|at| at < since);
+    Some((Quit { chat, ids }, why, next))
+}
+
+fn given() -> Option<DateTime<Utc>> {
+    *GIVEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Why there is no answer, for the person.
+fn why(agent: &str, end: End, turn: &Turn, refused: bool) -> String {
+    let name = agent_display_name(agent);
+    let failure = turn.failure.as_deref().filter(|_| end == End::Failed);
+    if end != End::Silent
+        && (refused || failure.is_some_and(noyce_pty::claude_token::is_auth_failure))
+    {
+        return crate::vendor_limits::signed_out_run(agent);
+    }
+    let again = "Try again, or choose another in my settings.";
+    match (end, failure) {
+        (End::Failed, _) if turn.limited => {
+            format!("{name}, which I think with, has used up its limit. {again}")
+        }
+        (End::Failed, Some(text)) => {
+            format!(
+                "{name}, which I think with, failed: {} {again}",
+                excerpt(text)
+            )
+        }
+        (End::Failed, None) => format!("{name}, which I think with, failed. {again}"),
+        (End::Mute, _) => format!("{name}, which I think with, ended without an answer. {again}"),
+        (End::Silent, _) => format!(
+            "{name}, which I think with, did nothing for {} minutes, so I stopped it. {again}",
+            SILENT_FOR.num_minutes()
+        ),
+    }
 }
 
 /// His agent got messages and has not even begun a chat for them: they went to a sign-in page or
@@ -392,7 +543,7 @@ fn stuck(db: &Database, now: DateTime<Utc>) -> Result<Option<Quit>, Error> {
     if early || db.conversation_member_ids(&chat.session_id)?.len() > 1 {
         return Ok(None);
     }
-    let ids = no_answer(db, &chat.session_id)?;
+    let ids = no_answer(db, &chat.session_id, false)?;
     Ok((!ids.is_empty()).then_some(Quit { chat, ids }))
 }
 
@@ -469,7 +620,10 @@ async fn give(
         return Err(Trouble::Said(why));
     }
     match crate::deliver_conversation_prompt(db, &chat.session_id, &prompt).await {
-        Ok(()) => Ok(chat.session_id),
+        Ok(()) => {
+            *GIVEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(Utc::now());
+            Ok(chat.session_id)
+        }
         Err(HandoffError::Busy | HandoffError::NotReady) => Err(Trouble::NotYet),
         Err(error) => Err(Trouble::Said(error.to_string())),
     }
@@ -742,7 +896,7 @@ pub(super) async fn search(
     Ok(json!({"type": "jake", "messages": found}))
 }
 
-/// Whether his agent is in the middle of an answer.
+/// Whether his agent is in the middle of an answer. One that failed is not: [`rest`] says so.
 pub(super) async fn is_busy(db: &Arc<Mutex<Database>>, chat: Option<&JakeChat>) -> bool {
     match chat {
         Some(chat) if matches!(noyce_pty::host_is_running(&chat.host_id), Ok(true)) => {
@@ -864,14 +1018,14 @@ mod tests {
             db.jake_add_message(id, "hi", at(minutes)).unwrap();
             db.jake_message_given(id, "jake-1").unwrap();
         }
-        assert_eq!(no_answer(&db, "jake-1").unwrap(), ["m1", "m2", "m3"]);
-        assert!(no_answer(&db, "jake-2").unwrap().is_empty());
+        assert_eq!(no_answer(&db, "jake-1", false).unwrap(), ["m1", "m2", "m3"]);
+        assert!(no_answer(&db, "jake-2", false).unwrap().is_empty());
         // News he brings on his own answers nothing.
         db.jake_add_own("r", noyce_core::jake::REMINDER, "Tea", at(1))
             .unwrap();
-        assert_eq!(no_answer(&db, "jake-1").unwrap().len(), 3);
+        assert_eq!(no_answer(&db, "jake-1", false).unwrap().len(), 3);
         db.jake_add_own("a", SAID, "Hello.", at(7)).unwrap();
-        assert_eq!(no_answer(&db, "jake-1").unwrap(), ["m2", "m3"]);
+        assert_eq!(no_answer(&db, "jake-1", false).unwrap(), ["m2", "m3"]);
 
         db.jake_message_failed("m3", "It stopped.").unwrap();
         db.jake_message_waits("m2").unwrap();
@@ -887,7 +1041,54 @@ mod tests {
         db.jake_message_given("m3", "jake-1").unwrap();
         db.jake_react("m3", false, Some("\u{1f44d}"), Utc::now())
             .unwrap();
-        assert!(no_answer(&db, "jake-1").unwrap().is_empty(), "a reaction");
+        assert!(
+            no_answer(&db, "jake-1", false).unwrap().is_empty(),
+            "a reaction"
+        );
+    }
+
+    /// Whatever the agent: he does not type forever, and says why there is no answer.
+    #[test]
+    fn a_turn_that_ends_without_an_answer_is_noticed() {
+        let now = Utc::now();
+        let ago = |seconds| now - chrono::Duration::seconds(seconds);
+        let turn = |state, at| Turn {
+            state: Some(state),
+            limited: false,
+            at,
+            failure: None,
+            worked: None,
+        };
+        let failed = turn(SessionState::Error, ago(1));
+        assert_eq!(ended(&failed, None, ago(5), now), Some(End::Failed));
+        assert_eq!(ended(&failed, Some(false), ago(5), now), Some(End::Failed));
+        assert_eq!(ended(&failed, Some(true), ago(5), now), None, "it retries");
+        assert_eq!(ended(&failed, None, now, now), None, "it failed before");
+        let idle = |at| turn(SessionState::Idle, at);
+        assert_eq!(ended(&idle(ago(5)), None, ago(9), now), None, "it is read");
+        assert_eq!(ended(&idle(ago(30)), None, ago(60), now), Some(End::Mute));
+        assert_eq!(ended(&idle(ago(60)), None, ago(30), now), None);
+        let works = |at| turn(SessionState::Thinking, at);
+        assert_eq!(ended(&works(ago(300)), Some(true), ago(300), now), None);
+        assert_eq!(ended(&works(ago(300)), None, ago(300), now), None);
+        let gone = ended(&works(ago(300)), Some(false), ago(300), now);
+        assert_eq!(gone, Some(End::Mute));
+        for busy in [None, Some(true)] {
+            let silent = ended(&works(ago(901)), busy, ago(1000), now);
+            assert_eq!(silent, Some(End::Silent), "{busy:?}");
+        }
+
+        for agent in ["claude", "codex", "antigravity", "opencode"] {
+            let said = why(agent, End::Failed, &failed, true);
+            assert!(said.contains("signed out"), "{agent}: {said}");
+        }
+        let mut told = failed.clone();
+        told.failure = Some("Login expired \u{b7} Please run /login".into());
+        assert!(why("claude", End::Failed, &told, false).contains("signed out"));
+        told.failure = Some("API Error: 529 Overloaded".into());
+        assert!(why("claude", End::Failed, &told, false).contains("529 Overloaded"));
+        told.limited = true;
+        assert!(why("codex", End::Failed, &told, false).contains("limit"));
     }
 
     #[test]

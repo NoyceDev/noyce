@@ -989,7 +989,13 @@ async fn a_phone_sees_his_card_and_notices_only_after_the_switch() {
         let notices = ask(json!({"type":"notices"})).await.to_string();
         (cards.contains(&card.id), notices.contains("Fix export"))
     };
-    crate::automation::notice(&done.db, "jake-sent:x", "", "Jake sent Fix export").await;
+    crate::automation::notice(
+        &done.db,
+        "jake-sent:x",
+        noyce_store::JAKE,
+        "I sent Fix export",
+    )
+    .await;
     assert_eq!(seen().await, (false, false));
     let approve = json!({"type":"approval","id":card.id,"decision":"approve"});
     assert_eq!(

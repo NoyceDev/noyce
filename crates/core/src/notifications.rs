@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::presence::{SessionPresence, classify_presence};
@@ -21,8 +21,10 @@ use crate::{AgentId, QuotaSnapshot, QuotaWindow, Session, SessionState, TrustLev
 pub const RATE_LIMIT_WINDOW_SECS: i64 = 300;
 /// Maximum character length of a redacted session title in notifications.
 pub const MAX_TITLE_CHARS: usize = 64;
-/// Maximum character length of a formatted desktop notification message.
-pub const MAX_DESKTOP_CHARS: usize = 240;
+/// Longest text of a notification: what a phone shows when it is opened up.
+pub const MAX_BODY_CHARS: usize = 240;
+/// Stands in for a chat without a title.
+const UNTITLED: &str = "Untitled session";
 /// Seconds a session must remain `Idle` after busy work before triggering turn-finished.
 const TURN_SETTLE_SECS: i64 = 8;
 /// Maximum age of an observation on first transition before suppressing stale startup alerts.
@@ -121,6 +123,10 @@ pub struct NotificationSettings {
     pub budget_alert: bool,
     /// Restrict conversation alerts to Noyce-managed conversations; quota alerts stay separate.
     pub managed_only: bool,
+    /// Notify when Jake writes and the person is not looking.
+    pub jake: bool,
+    /// Start and end of the hours in which only the person's own reminders are shown.
+    pub quiet: Option<(NaiveTime, NaiveTime)>,
 }
 
 impl Default for NotificationSettings {
@@ -135,11 +141,25 @@ impl Default for NotificationSettings {
             needs_attention: true,
             budget_alert: true,
             managed_only: false,
+            jake: true,
+            quiet: None,
         }
     }
 }
 
 impl NotificationSettings {
+    /// Whether `now`, on the person's clock, is in their quiet hours. They can go past midnight.
+    #[must_use]
+    pub fn is_quiet(&self, now: NaiveTime) -> bool {
+        self.quiet.is_some_and(|(from, to)| {
+            if from <= to {
+                from <= now && now < to
+            } else {
+                now >= from || now < to
+            }
+        })
+    }
+
     /// Returns whether notifications for `kind` are enabled.
     #[must_use]
     pub const fn is_enabled(&self, kind: NotificationEventKind) -> bool {
@@ -191,23 +211,15 @@ pub struct NotificationDecision {
     pub conversation_id: String,
     /// Redacted payload (`event`, `agent`, `session_title`).
     pub payload: RedactedNotificationPayload,
+    /// What is known about a limit, in words.
+    pub detail: Option<String>,
 }
 
-/// Grouped output from one evaluation tick for desktop and Web Push delivery.
+/// What one evaluation tick found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationBatch {
     /// Individual decisions included in this tick (1 or more).
     pub decisions: Vec<NotificationDecision>,
-    /// Single-line desktop notification message (`<= 240` chars, no control chars or emojis).
-    pub desktop_message: String,
-    /// Deduplication ID sent to `/api/push/send` and stored in `automation_notice`.
-    pub push_event_id: String,
-    /// Primary event kind for push rendering.
-    pub push_event: NotificationEventKind,
-    /// Agent label (or `"Agents"` on mixed burst) for push rendering.
-    pub push_agent: String,
-    /// Redacted session title (or grouped summary label like `"2 sessions"`) for push rendering.
-    pub push_session_title: String,
 }
 
 /// Returns human-readable provider/agent name without emojis.
@@ -235,11 +247,102 @@ const fn agent_id_display(agent: AgentId) -> &'static str {
     }
 }
 
-const fn quota_window_label(window: QuotaWindow) -> &'static str {
-    match window {
-        QuotaWindow::FiveHour => "5h quota",
-        QuotaWindow::Weekly => "Weekly quota",
-        QuotaWindow::Monthly => "Monthly quota",
+/// A limit by the words people use: `weekly limit`, or `weekly limit for Gemini` when the provider
+/// has one for each group of models.
+fn quota_label(quota: &QuotaSnapshot) -> String {
+    let window = match quota.window {
+        QuotaWindow::FiveHour => "5-hour limit",
+        QuotaWindow::Weekly => "weekly limit",
+        QuotaWindow::Monthly => "monthly limit",
+    };
+    // Other ids are the provider's own code names.
+    match quota.limit_id.to_ascii_lowercase().strip_suffix(" models") {
+        Some(group) => format!("{window} for {}", &quota.limit_id[..group.len()]),
+        None => window.to_owned(),
+    }
+}
+
+/// What one notification shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// The chat or limit it is about, or who writes.
+    pub title: String,
+    /// What happened, or what was said.
+    pub body: String,
+}
+
+/// The start of what somebody wrote, on one line and without Markdown, cut after a whole word.
+#[must_use]
+pub fn excerpt(text: &str) -> String {
+    let mut code = false;
+    let mut words = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("```") {
+            code = !code;
+        } else if !code {
+            let line = line.trim_start_matches(['#', '>', '-', '*', ' ']);
+            words.extend(line.split_whitespace());
+        }
+    }
+    let line = redact_chat_content(&words.join(" "))
+        .replace("**", "")
+        .replace('`', "");
+    let line: String = line.chars().filter(|it| !it.is_control()).collect();
+    if line.chars().count() <= MAX_BODY_CHARS {
+        return line;
+    }
+    let cut: String = line.chars().take(MAX_BODY_CHARS - 1).collect();
+    let whole = cut.rsplit_once(' ').map_or(cut.as_str(), |it| it.0);
+    format!("{}\u{2026}", whole.trim_end_matches([',', ';', ':', ' ']))
+}
+
+/// The words of one notification. `said` is what the agent wrote last or asks for.
+#[must_use]
+pub fn notice(payload: &RedactedNotificationPayload, said: Option<&str>) -> Notice {
+    use NotificationEventKind as Kind;
+    let (agent, about) = (&payload.agent, &payload.session_title);
+    let said = said.map(excerpt).filter(|it| !it.is_empty());
+    let named = !about.is_empty() && about != UNTITLED;
+    let limit = |what: &str, body: &str| Notice {
+        title: format!("{agent}\u{2019}s {about} {what}"),
+        body: said.clone().unwrap_or_else(|| body.to_owned()),
+    };
+    let what = match payload.event {
+        Kind::LimitReset => return limit("has reset", "You can use it again."),
+        Kind::LimitLow => return limit("is running low", "Open Noyce to see what is left."),
+        Kind::LimitRunningOut => {
+            return limit(
+                "runs out soon",
+                "You can go on with another agent in Noyce.",
+            );
+        }
+        Kind::ApprovalWaiting => match said {
+            Some(asks) if asks.ends_with('?') => format!("{agent} asks: {asks}"),
+            Some(asks) => format!("{agent} needs your approval: {asks}"),
+            None => format!("{agent} needs your approval."),
+        },
+        Kind::TurnFinished => said.unwrap_or_else(|| format!("{agent} is done.")),
+        Kind::BackgroundTaskFinished => "A background job is done.".to_owned(),
+        Kind::BackgroundTaskFailed => "A background job failed.".to_owned(),
+        Kind::SessionStopped => format!("{agent} stopped before it was done."),
+        Kind::NeedsAttention => format!("{agent} ran into a problem."),
+        Kind::BudgetWarning => "Its budget is nearly used up.".to_owned(),
+        Kind::BudgetExceeded => "Its budget is used up.".to_owned(),
+    };
+    Notice {
+        title: if named { about } else { agent }.clone(),
+        body: what,
+    }
+}
+
+/// Several at once as one, so a burst does not fill the screen.
+#[must_use]
+pub fn together(notices: &[Notice]) -> Notice {
+    let titles: Vec<&str> = notices.iter().map(|it| it.title.as_str()).collect();
+    Notice {
+        title: format!("{} things in Noyce", notices.len()),
+        body: excerpt(&titles.join(", ")),
     }
 }
 
@@ -250,7 +353,7 @@ fn sanitize_plain_text(raw: &str, max_chars: usize) -> String {
         .map(|ch| {
             if ch.is_control() {
                 ' '
-            } else if ch.is_ascii() || ch.is_alphanumeric() {
+            } else if ch.is_ascii() || ch.is_alphanumeric() || is_punctuation(ch) {
                 ch
             } else {
                 ' '
@@ -259,6 +362,11 @@ fn sanitize_plain_text(raw: &str, max_chars: usize) -> String {
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     truncate_chars(&collapsed, max_chars)
+}
+
+/// Quotes, dashes and dots outside ASCII, which are no emojis.
+const fn is_punctuation(ch: char) -> bool {
+    matches!(ch, '\u{2010}'..='\u{2027}' | '\u{a1}'..='\u{bf}')
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -277,46 +385,9 @@ pub fn redact_notification_title(raw: Option<&str>) -> String {
         .map(|value| sanitize_plain_text(&value, MAX_TITLE_CHARS))
         .unwrap_or_default();
     if cleaned.is_empty() {
-        "Untitled session".to_owned()
+        UNTITLED.to_owned()
     } else {
         cleaned
-    }
-}
-
-/// Formats one or more redacted payloads into a single-line desktop notification (`<= 240` chars).
-#[must_use]
-pub fn format_desktop_notification(payloads: &[RedactedNotificationPayload]) -> String {
-    let raw = match payloads {
-        [] => return String::new(),
-        [single] => format_single_payload(single),
-        many => {
-            let items = many
-                .iter()
-                .map(|p| {
-                    if p.session_title.is_empty() {
-                        format!("[{}] ({})", p.agent, p.event.label())
-                    } else {
-                        format!("[{}] {} ({})", p.agent, p.session_title, p.event.label())
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{} updates: {}", many.len(), items)
-        }
-    };
-    truncate_chars(&raw, MAX_DESKTOP_CHARS)
-}
-
-fn format_single_payload(payload: &RedactedNotificationPayload) -> String {
-    if payload.session_title.is_empty() {
-        format!("[{}] {}", payload.agent, payload.event.label())
-    } else {
-        format!(
-            "[{}] {}: {}",
-            payload.agent,
-            payload.session_title,
-            payload.event.label()
-        )
     }
 }
 
@@ -378,7 +449,7 @@ impl NotificationEngine {
         let mut decisions = Vec::new();
         self.evaluate_sessions(sessions, settings, now, &mut decisions);
         self.evaluate_quotas(quotas, settings, now, &mut decisions);
-        build_batch(decisions, now)
+        build_batch(decisions)
     }
 
     /// Hook point for live approval events (e.g., `PermissionRequest` / phone approvals).
@@ -421,7 +492,7 @@ impl NotificationEngine {
             },
             now,
         )?;
-        build_batch(vec![decision], now)
+        build_batch(vec![decision])
     }
 
     fn evaluate_sessions(
@@ -659,7 +730,7 @@ impl NotificationEngine {
                         RedactedNotificationPayload {
                             event: NotificationEventKind::LimitReset,
                             agent: agent_display_name(&quota.provider),
-                            session_title: quota_window_label(quota.window).to_owned(),
+                            session_title: quota_label(quota),
                         },
                         now,
                     ) {
@@ -678,17 +749,24 @@ impl NotificationEngine {
                     low_cycle = Some(cycle.clone());
                     if settings.is_enabled(NotificationEventKind::LimitLow) {
                         let dedup_id = format!("quota-low:{key}:{cycle}");
-                        if let Some(decision) = self.try_accept_decision(
+                        if let Some(mut decision) = self.try_accept_decision(
                             &key,
                             "",
                             dedup_id,
                             RedactedNotificationPayload {
                                 event: NotificationEventKind::LimitLow,
                                 agent: agent_display_name(&quota.provider),
-                                session_title: quota_window_label(quota.window).to_owned(),
+                                session_title: quota_label(quota),
                             },
                             now,
                         ) {
+                            let about = if quota.basis == TrustLevel::Exact {
+                                ""
+                            } else {
+                                "About "
+                            };
+                            let left = (100.0 - quota.used_pct).max(0.0);
+                            decision.detail = Some(format!("{about}{left:.0}% is left."));
                             out.push(decision);
                         }
                     }
@@ -709,17 +787,21 @@ impl NotificationEngine {
                 warned_run_out = Some(resets_at);
                 if settings.is_enabled(NotificationEventKind::LimitRunningOut) {
                     let dedup_id = format!("quota-run-out:{key}:{}", resets_at.to_rfc3339());
-                    if let Some(decision) = self.try_accept_decision(
+                    if let Some(mut decision) = self.try_accept_decision(
                         &key,
                         "",
                         dedup_id,
                         RedactedNotificationPayload {
                             event: NotificationEventKind::LimitRunningOut,
                             agent: agent_display_name(&quota.provider),
-                            session_title: quota_window_label(quota.window).to_owned(),
+                            session_title: quota_label(quota),
                         },
                         now,
                     ) {
+                        let minutes = (eta - now).num_minutes().max(1);
+                        decision.detail = Some(format!(
+                            "At this pace it is used up in about {minutes} min."
+                        ));
                         out.push(decision);
                     }
                 }
@@ -766,60 +848,18 @@ impl NotificationEngine {
             dedup_id,
             conversation_id: conversation_id.to_owned(),
             payload,
+            detail: None,
         })
     }
 }
 
-fn build_batch(
-    decisions: Vec<NotificationDecision>,
-    now: DateTime<Utc>,
-) -> Option<NotificationBatch> {
-    if decisions.is_empty() {
-        return None;
-    }
-    let payloads = decisions
-        .iter()
-        .map(|d| d.payload.clone())
-        .collect::<Vec<_>>();
-    let desktop_message = format_desktop_notification(&payloads);
-    if decisions.len() == 1 {
-        let first = &decisions[0];
-        return Some(NotificationBatch {
-            push_event_id: sanitize_push_id(&first.dedup_id),
-            push_event: first.payload.event,
-            push_agent: first.payload.agent.clone(),
-            push_session_title: first.payload.session_title.clone(),
-            decisions,
-            desktop_message,
-        });
-    }
-    let first_event = decisions[0].payload.event;
-    let same_agent = decisions
-        .iter()
-        .all(|d| d.payload.agent == decisions[0].payload.agent);
-    let push_agent = if same_agent {
-        decisions[0].payload.agent.clone()
-    } else {
-        "Agents".to_owned()
-    };
-    let push_event_id = sanitize_push_id(&format!(
-        "burst:{}:{}:{}",
-        now.timestamp(),
-        decisions.len(),
-        decisions[0].dedup_id
-    ));
-    let push_session_title = format!("{} updates", decisions.len());
-    Some(NotificationBatch {
-        decisions,
-        desktop_message,
-        push_event_id,
-        push_event: first_event,
-        push_agent,
-        push_session_title,
-    })
+fn build_batch(decisions: Vec<NotificationDecision>) -> Option<NotificationBatch> {
+    (!decisions.is_empty()).then_some(NotificationBatch { decisions })
 }
 
-fn sanitize_push_id(raw: &str) -> String {
+/// An id every part of the delivery accepts.
+#[must_use]
+pub fn sanitize_push_id(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .map(|ch| {
@@ -958,8 +998,10 @@ mod tests {
             .evaluate(&[at(SessionState::Ended, t1)], &[], &settings, t1)
             .expect("exit while working notifies");
         assert_eq!(batch.decisions.len(), 1);
-        assert_eq!(batch.push_event, NotificationEventKind::SessionStopped);
-        assert!(!batch.desktop_message.is_empty());
+        assert_eq!(
+            batch.decisions[0].payload.event,
+            NotificationEventKind::SessionStopped
+        );
         let t2 = t1 + Duration::seconds(10);
         assert!(
             engine
@@ -983,7 +1025,10 @@ mod tests {
                 done + Duration::seconds(10),
             )
             .expect("turn finished");
-        assert_eq!(first.push_event, NotificationEventKind::TurnFinished);
+        assert_eq!(
+            first.decisions[0].payload.event,
+            NotificationEventKind::TurnFinished
+        );
         let exit = done + Duration::seconds(11);
         assert!(
             engine
@@ -1010,7 +1055,10 @@ mod tests {
             .evaluate(&[at(SessionState::Ended, exit)], &[], &settings, exit)
             .expect("one stop");
         assert_eq!(batch.decisions.len(), 1);
-        assert_eq!(batch.push_event, NotificationEventKind::SessionStopped);
+        assert_eq!(
+            batch.decisions[0].payload.event,
+            NotificationEventKind::SessionStopped
+        );
         let later = exit + Duration::seconds(30);
         assert!(
             engine
@@ -1029,7 +1077,10 @@ mod tests {
         let batch = engine
             .evaluate(&[at(SessionState::Error, t1)], &[], &settings, t1)
             .expect("error notifies");
-        assert_eq!(batch.push_event, NotificationEventKind::NeedsAttention);
+        assert_eq!(
+            batch.decisions[0].payload.event,
+            NotificationEventKind::NeedsAttention
+        );
 
         let mut quiet = NotificationEngine::new();
         let off = NotificationSettings {
@@ -1537,11 +1588,87 @@ mod tests {
             .evaluate(&[s1, s2], &[], &settings, t0 + Duration::seconds(2))
             .expect("burst notifies");
         assert_eq!(batch.decisions.len(), 2);
-        assert!(batch.desktop_message.len() <= MAX_DESKTOP_CHARS);
-        assert!(!batch.desktop_message.contains("super-secret-value"));
-        assert!(!batch.desktop_message.contains("tok_live_1234567890abcdef"));
-        assert!(!batch.desktop_message.contains('\n'));
-        assert!(batch.desktop_message.contains("2 "));
+        let all: Vec<Notice> = batch
+            .decisions
+            .iter()
+            .map(|it| notice(&it.payload, None))
+            .collect();
+        let one = together(&all);
+        assert_eq!(one.title, "2 things in Noyce");
+        for text in all
+            .iter()
+            .chain([&one])
+            .flat_map(|it| [&it.title, &it.body])
+        {
+            assert!(text.chars().count() <= MAX_BODY_CHARS, "{text}");
+            assert!(!text.contains("super-secret-value"), "{text}");
+            assert!(!text.contains("tok_live_1234567890abcdef"), "{text}");
+            assert!(!text.contains(['\n', '[']), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_notification_names_the_chat_and_says_what_happened() {
+        use NotificationEventKind as Kind;
+        let of = |event, title: &str| RedactedNotificationPayload {
+            event,
+            agent: "Codex".into(),
+            session_title: title.into(),
+        };
+        let words = |event, title, said| {
+            let it = notice(&of(event, title), said);
+            (it.title, it.body)
+        };
+        let answer = "## Done\n\nThe **cart** keeps its items. I added a test:\n```rust\nfn t() {}\n```\n- `npm test` passes";
+        assert_eq!(
+            words(Kind::TurnFinished, "Empty carts", Some(answer)),
+            (
+                "Empty carts".into(),
+                "Done The cart keeps its items. I added a test: npm test passes".into()
+            )
+        );
+        assert_eq!(
+            redact_notification_title(Some("Don\u{2019}t lose the cart \u{2013} \u{1f680}")),
+            "Don\u{2019}t lose the cart \u{2013}"
+        );
+        assert_eq!(
+            words(Kind::TurnFinished, UNTITLED, None),
+            ("Codex".into(), "Codex is done.".into())
+        );
+        assert_eq!(
+            words(Kind::ApprovalWaiting, "Empty carts", Some("npm test")).1,
+            "Codex needs your approval: npm test"
+        );
+        assert_eq!(
+            words(Kind::LimitReset, "weekly limit for Gemini", None),
+            (
+                "Codex\u{2019}s weekly limit for Gemini has reset".into(),
+                "You can use it again.".into()
+            )
+        );
+        let long = excerpt(&"word ".repeat(100));
+        assert!(long.chars().count() <= MAX_BODY_CHARS && long.ends_with("word\u{2026}"));
+    }
+
+    #[test]
+    fn a_limit_is_called_by_its_group_and_window() {
+        let mut quota = make_quota("antigravity", 50.0, base_time(), None);
+        quota.window = QuotaWindow::Weekly;
+        assert_eq!(quota_label(&quota), "weekly limit");
+        quota.limit_id = "Gemini Models".into();
+        assert_eq!(quota_label(&quota), "weekly limit for Gemini");
+    }
+
+    #[test]
+    fn quiet_hours_can_go_past_midnight() {
+        let at = |hour| NaiveTime::from_hms_opt(hour, 0, 0).unwrap();
+        let mut settings = NotificationSettings::default();
+        assert!(!settings.is_quiet(at(3)));
+        settings.quiet = Some((at(22), at(7)));
+        let quiet: Vec<u32> = (0..24).filter(|it| settings.is_quiet(at(*it))).collect();
+        assert_eq!(quiet, [0, 1, 2, 3, 4, 5, 6, 22, 23]);
+        settings.quiet = Some((at(1), at(3)));
+        assert!(settings.is_quiet(at(1)) && !settings.is_quiet(at(3)));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use noyce_core::jake::{
     DUE, EventSource, MORNING, Morning, REMINDER, Repeat, TaskStatus, morning, next_due,
 };
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{Database, Error, JakeTask, Reminder};
+use noyce_store::{Database, Error, JAKE, JakeTask, Reminder};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -91,7 +91,7 @@ fn greet<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>, desk: Desk) -> R
     (day.mail, day.unread) = (desk.mail, desk.unread);
     let said = morning(&day);
     db.jake_add_own(&id, MORNING, &said, utc)?;
-    db.automation_notice(&id, "", &said)?;
+    db.automation_notice(&id, JAKE, &said)?;
     Ok(true)
 }
 
@@ -150,7 +150,7 @@ fn ring<Z: chrono::TimeZone>(
             db.jake_add_own(&id, DUE, &said, now)?;
         } else {
             db.jake_add_own(&id, REMINDER, &said, now)?;
-            db.automation_notice(&id, "", &said)?;
+            db.automation_notice(&id, JAKE, &said)?;
         }
         match next(&zone, it.first_local, it.repeat, local, now) {
             Some(at) => {

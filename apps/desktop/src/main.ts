@@ -12,7 +12,7 @@ import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
 import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
-import { childRunning, claimNotices, dataHome, readDaemon, daemonRequest, startDaemon } from './daemon-client';
+import { childRunning, claimNotices, dataHome, readDaemon, daemonRequest, startDaemon, type Notice } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
 import { trayMood, trayPlayer } from './tray-jake';
 import { formatTrayMenu, formatTrayTooltip, parseJake, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
@@ -45,10 +45,12 @@ function stopDaemon(): void {
   }
 }
 
-function notify(body: string): void {
+function notify({title,body,to}: Notice): void {
   if(!Notification.isSupported())return;
-  const notification=new Notification({title:'Noyce',body});
-  retainNotification(notification,retainedNotifications,showWindow,process.platform);
+  const jake=app.isPackaged?path.join(process.resourcesPath,'jake-192.png'):path.resolve(__dirname,'../../../web/public/icons/jake-192.png');
+  const notification=new Notification({title,body,...(to==='jake'?{icon:jake}:{})});
+  const open=()=>{if(to)openView(to==='jake'?'jake':`/chat/${encodeURIComponent(to)}`);else showWindow();};
+  retainNotification(notification,retainedNotifications,open,process.platform);
   notification.show();
 }
 
@@ -187,7 +189,7 @@ async function restartToUpdate(): Promise<boolean> {
   return true;
 }
 
-function openView(view: 'usage' | 'sessions' | 'settings' | 'jake'): void {
+function openView(view: 'usage' | 'sessions' | 'settings' | 'jake' | `/chat/${string}`): void {
   showWindow();
   if (!window) return;
   try {
@@ -608,7 +610,7 @@ async function start(): Promise<void> {
       }
       currentDaemonUrl = nextUrl;
       await refreshTray(nextUrl);
-      for (const body of await claimNotices(nextUrl, Notification.isSupported())) notify(body);
+      for (const notice of await claimNotices(nextUrl, Notification.isSupported())) notify(notice);
     } catch {
       currentDaemonUrl = '';
       trayStatus = jakeMood = null;

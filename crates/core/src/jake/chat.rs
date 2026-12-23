@@ -4,7 +4,7 @@ use super::BriefKind;
 use super::prompt::shorten;
 use crate::redact::strip_bypass_flags;
 use chrono::{DateTime, FixedOffset, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
 /// Who the agent is while it speaks as Jake.
@@ -101,7 +101,7 @@ pub const REMINDER: &str = "reminder";
 pub const DUE: &str = "due";
 
 /// The message another one answers, as it read then.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quote {
     /// Its id.
     pub id: String,
@@ -112,7 +112,7 @@ pub struct Quote {
 }
 
 /// One emoji on a message. Each side has at most one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reaction {
     /// True when the person reacted, false when Jake did.
     pub mine: bool,
@@ -152,7 +152,8 @@ impl Quote {
 }
 
 /// Somebody's message in the thread.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ThreadMessage {
     /// Stays the same when the thread is read again.
     pub id: String,

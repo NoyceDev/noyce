@@ -1,0 +1,78 @@
+package dev.gnomcode.app;
+
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.BitmapFactory;
+import android.os.Build;
+import android.util.Base64;
+import androidx.annotation.NonNull;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+import com.capacitorjs.plugins.pushnotifications.MessagingService;
+import com.google.firebase.messaging.RemoteMessage;
+import java.util.Map;
+import org.json.JSONObject;
+
+/**
+ * Shows the notifications the paired computer sealed for this phone. The server and Firebase carry
+ * them without being able to read them. Everything else goes to the push plugin as before.
+ */
+public class SealedMessagingService extends MessagingService {
+    private static final String PREFS = "noyce_push";
+    private static final String JAKE = "jake";
+
+    /** Keeps the key the page made; the page gives it to the computer over the encrypted link. */
+    static void keepKey(Context context, String key) {
+        context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("key", key).apply();
+    }
+
+    @Override
+    public void onMessageReceived(@NonNull RemoteMessage message) {
+        Map<String, String> data = message.getData();
+        String sealed = data.get("sealed");
+        if (sealed == null) {
+            super.onMessageReceived(message);
+            return;
+        }
+        // What can be said without the key, when it is another one by now.
+        String title = data.getOrDefault("title", "Noyce");
+        String body = data.getOrDefault("body", "");
+        try {
+            String key = getSharedPreferences(PREFS, MODE_PRIVATE).getString("key", "");
+            JSONObject words = new JSONObject(SealedPush.open(Base64.decode(sealed, Base64.DEFAULT), key));
+            title = words.getString("title");
+            body = words.getString("body");
+        } catch (Exception unreadable) {
+            android.util.Log.w("Noyce", "A notification could not be opened");
+        }
+        show(title, body, data.getOrDefault("url", "/console"), data.getOrDefault("tag", "noyce"), message.getMessageId());
+    }
+
+    private void show(String title, String body, String url, String tag, String id) {
+        boolean jake = url.endsWith("#/jake");
+        String channel = jake ? JAKE : "agents";
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(new NotificationChannel(channel, jake ? "Jake" : "Agents", NotificationManager.IMPORTANCE_HIGH));
+        }
+        // The push plugin takes a tap from these two.
+        Intent open = new Intent(this, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("google.message_id", id == null ? tag : id)
+            .putExtra("url", url);
+        NotificationCompat.Builder it = new NotificationCompat.Builder(this, channel)
+            .setSmallIcon(R.drawable.ic_stat_gnomcode)
+            .setColor(ContextCompat.getColor(this, R.color.notification_accent))
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(this, tag.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        if (jake) it.setLargeIcon(BitmapFactory.decodeResource(getResources(), R.drawable.jake));
+        manager.notify(tag, 0, it.build());
+    }
+}

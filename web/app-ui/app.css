@@ -808,7 +808,6 @@ a.btn { text-decoration: none; cursor: pointer; }
 .overview .ov-row > svg { flex: none; }
 .overview .ov-row > .meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* End Overview section bodies */
-.ov-queued { margin: 0; padding: 6px 10px; color: var(--text-2); }
 .ov-label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding-right: 10px; }
 .ov-badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); color: var(--muted); font-size: var(--t-micro); line-height: 1; }
 .grow { flex: 1; min-width: 0; }
@@ -1339,12 +1338,7 @@ span.diff-ln { cursor: default; }
 .ov-tree { max-height: 320px; overflow-y: auto; flex-shrink: 0; }
 .ov-row:disabled { opacity: 0.55; }
 .ov-row.danger { color: var(--danger); }
-.ov-queued p { margin: 0 0 4px; overflow-wrap: anywhere; }
-.ov-queued + .ov-queued { border-top: 1px solid var(--line); }
-.ov-queued .row-actions { flex-wrap: wrap; justify-content: flex-start; margin-top: var(--s2); }
-@media (pointer: coarse) { .ov-queued .row-actions .btn { min-height: 44px; min-width: 44px; } }
-.ov-edit { padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; }
-.ov-edit textarea, .ov-edit input, .set-row input:not([type="checkbox"], [type="radio"]), .set-row textarea, .browser-path input { width: 100%; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
+.set-row input:not([type="checkbox"], [type="radio"]), .set-row textarea, .browser-path input { width: 100%; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
 .row-actions { display: flex; align-items: center; gap: 4px; justify-content: flex-end; }
 .btn.ghost { color: var(--muted); }
 .btn.ghost:hover { background: var(--hover); color: var(--text); }
@@ -2009,11 +2003,30 @@ button.tool-line:hover { color: var(--text-2); }
 
 .chat-workspace[data-split-tree='true'] > .overview, .chat-workspace .overview { overflow-y: auto; }
 @media (max-width: 760px) { .chat-workspace .overview { height: auto; } }
-.bubble-wrap.queued { position: relative; }
-.queued-actions { display: none; align-items: center; gap: 4px; justify-content: flex-end; margin-top: 4px; }
-.bubble-wrap.queued:hover .queued-actions,
-.bubble-wrap.queued:focus-within .queued-actions,
-.bubble-wrap.queued.tapped .queued-actions { display: flex; }
+/* Messages that wait for the agent: yours, at the end of the chat, greyed until they are sent. */
+.queued-list { display: flex; flex-direction: column; gap: var(--s2); }
+.queued-head { display: flex; align-items: center; justify-content: flex-end; gap: var(--s1); color: var(--muted); font-size: var(--t-small); }
+.queued .queued-text { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 100%; }
+.queued .bubble { background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--muted); transition: color 140ms ease-out; }
+.queued:is(:hover, :focus-within, [data-open]) .bubble { color: var(--text-2); }
+/* The buttons come in on the line that is there anyway, so nothing moves under the pointer. */
+.queued-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); min-height: 28px; color: var(--muted); font-size: var(--t-small); }
+.queued-when { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.queued-actions { display: flex; align-items: center; opacity: 0; transition: opacity 140ms ease-out; }
+.queued:is(:hover, :focus-within, [data-open]) .queued-actions { opacity: 1; }
+.queued-note { align-self: flex-end; margin: 0; color: var(--muted); font-size: var(--t-small); }
+.queued-note[role='alert'] { color: var(--danger); }
+.queued-edit { align-self: flex-end; box-sizing: border-box; width: min(100%, 520px); padding: var(--s2); border-radius: 18px 18px 6px 18px; background: var(--selected); }
+.queued-edit textarea { field-sizing: content; max-height: 40vh; resize: none; }
+.queued-edit-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s1); margin-top: var(--s2); }
+.queued-edit-foot label { display: inline-flex; align-items: center; gap: var(--s1); margin-right: auto; color: var(--muted); font-size: var(--t-small); }
+@media (hover: none) {
+  .queued .queued-text { cursor: pointer; }
+  .queued-foot { flex-direction: column-reverse; align-items: flex-end; gap: 0; }
+  /* Out of the way of fingers until the bubble is tapped, and still there for a screen reader. */
+  .queued:not([data-open], :focus-within) .queued-actions { height: 0; overflow: hidden; pointer-events: none; }
+  .queued-actions .btn, .queued-head .btn { min-height: 44px; min-width: 44px; }
+}
 
 .img-viewer, .img-stage { contain: layout paint; }
 .workspace-pane [hidden] { display: none !important; }

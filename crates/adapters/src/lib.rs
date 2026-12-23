@@ -1363,6 +1363,7 @@ mod tests {
         let auth_err = br#"{"type":"assistant","sessionId":"s-auth","timestamp":"2026-11-13T00:00:00Z","isApiErrorMessage":true,"apiErrorStatus":401,"error":"authentication_failed","message":{"role":"assistant","content":[{"type":"text","text":"401 Unauthorized"}]}}"#;
         let b1 = ClaudeAdapter::new().parse(&FileCtx::default(), auth_err);
         assert_eq!(b1.sessions[0].state, noyce_core::SessionState::Error);
+        assert_eq!(b1.chat_events[0].status.as_deref(), Some("error"));
         assert!(b1.activity_events.iter().any(|e| {
             e.kind == noyce_core::ActivityKind::Error
                 && e.summary_redacted

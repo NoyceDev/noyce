@@ -64,15 +64,20 @@ export async function startDaemon(spawnDaemon: () => { exitedEarly: () => boolea
   return null;
 }
 
-/** Notification bodies from the daemon's claim reply: strings only, single-line, at most 512 characters. */
-export function noticeBodies(reply: unknown): string[] {
-  const messages = (reply as { messages?: unknown } | null)?.messages;
-  if (!Array.isArray(messages)) return [];
-  return messages.filter((m): m is string => typeof m === 'string')
-    // eslint-disable-next-line no-control-regex -- notification text is one plain line
-    .map(m => m.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 512))
-    .filter(Boolean)
-    .slice(0, 5);
+/** What a notification says, and the chat it is about: `jake`, a chat's id or nothing. */
+export interface Notice { title: string; body: string; to: string }
+
+/** Notices from the daemon's claim reply: plain single lines of at most 512 characters, five at most. */
+export function readNotices(reply: unknown): Notice[] {
+  const { notices, messages } = (reply ?? {}) as { notices?: unknown; messages?: unknown };
+  // eslint-disable-next-line no-control-regex -- notification text is one plain line
+  const line = (text: unknown): string => (typeof text === 'string' ? text.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 512) : '');
+  // A daemon from before 2.4.5 only has messages.
+  const all: unknown[] = Array.isArray(notices) ? notices : Array.isArray(messages) ? messages.map(body => ({ body })) : [];
+  return all.map(it => {
+    const { title, body, to } = (it ?? {}) as Record<string, unknown>;
+    return { title: line(title) || 'Noyce', body: line(body), to: typeof to === 'string' && /^[A-Za-z0-9:._-]{1,128}$/.test(to) ? to : '' };
+  }).filter(it => it.body).slice(0, 5);
 }
 
 /**
@@ -80,9 +85,9 @@ export function noticeBodies(reply: unknown): string[] {
  * system cannot show a notification (the daemon then uses its own helper), and the wait is longer
  * than a plain request's: a reply that arrives after the wait is lost.
  */
-export async function claimNotices(baseUrl: string, canShow: boolean, request: typeof daemonRequest = daemonRequest): Promise<string[]> {
+export async function claimNotices(baseUrl: string, canShow: boolean, request: typeof daemonRequest = daemonRequest): Promise<Notice[]> {
   if (!canShow) return [];
-  return noticeBodies(await request(baseUrl, 'POST', '/api/v1/notifications/claim', 15_000));
+  return readNotices(await request(baseUrl, 'POST', '/api/v1/notifications/claim', 15_000));
 }
 
 /** Authenticated request to the local daemon; resolves parsed JSON, or null on any failure (fail open). */

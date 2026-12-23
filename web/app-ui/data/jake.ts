@@ -161,6 +161,12 @@ export function useJakeState(source: Source, enabled = true) {
   return { state, error, setState, load };
 }
 
+/** How he looks in the navigation: as in the tray, he shows what goes on in all of Noyce. */
+export function moodOfAll(jake: JakeState | null, chats: { state?: string }[] | null): JakeMood {
+  if (jake?.mood === 'waiting' || chats?.some((it) => it.state === 'waiting')) return 'waiting';
+  return jake?.mood === 'working' || chats?.some((it) => it.state === 'running') ? 'working' : 'watching';
+}
+
 /** The thread, and saying something in it. */
 export function useJakeThread(source: Source) {
   const [thread, setThread] = useState<JakeThread | null>(null);
@@ -192,6 +198,20 @@ export function useJakeThread(source: Source) {
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 1200);
     return () => window.clearInterval(timer);
   }, [typing, load]);
+  // What was read needs no notification, on any device.
+  const newest = thread?.messages.findLast((it) => !it.mine)?.at;
+  const read = useRef('');
+  useEffect(() => {
+    const seen = () => {
+      if (!newest || read.current === newest || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      read.current = newest;
+      askJake(source, 'seen', { at: newest }).catch(() => { read.current = ''; });
+    };
+    seen();
+    window.addEventListener('focus', seen);
+    document.addEventListener('visibilitychange', seen);
+    return () => { window.removeEventListener('focus', seen); document.removeEventListener('visibilitychange', seen); };
+  }, [source, newest]);
   const say = useCallback(async (text: string, more: { id?: string; files?: File[]; replyTo?: JakeQuote | null } = {}) => {
     const id = more.id ?? crypto.randomUUID();
     if (more.files?.length) files.current.set(id, more.files);

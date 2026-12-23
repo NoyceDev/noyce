@@ -400,7 +400,10 @@ impl SourceAdapter for ClaudeAdapter {
                     if !(self.handed_back && has_tool_result) {
                         sess.state = SessionState::Thinking;
                     }
-                    (role, text, None)
+                    // Claude Code writes why a request failed as if the agent had said it.
+                    let failed =
+                        obj.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true);
+                    (role, text, failed.then(|| "error".to_owned()))
                 };
                 if !text.is_empty() {
                     batch.chat_events.push(ChatEvent {

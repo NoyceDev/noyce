@@ -1,13 +1,16 @@
 import {pushAccount} from '../../../../lib/push-account';
-import {notificationSubscription} from '../../../../lib/push-policy';
+import {PUSH_KEY_ID,notificationSubscription} from '../../../../lib/push-policy';
 import {FCM_ENDPOINT_PREFIX,fcmToken} from '../../../../lib/fcm';
 
 // Web push subscriptions keep their URL endpoint; the Android app registers {fcm_token}.
+// `kid` names the key the device opens its notifications with; the key itself never comes here.
 function destination(value:unknown){
+  const named=(value as {kid?:unknown} | null)?.kid;
+  const kid=typeof named==='string' && PUSH_KEY_ID.test(named)?{kid:named}:{};
   const token=fcmToken(value);
-  if(token)return {endpoint:`${FCM_ENDPOINT_PREFIX}${token}`,subscription:{fcm_token:token}};
+  if(token)return {endpoint:`${FCM_ENDPOINT_PREFIX}${token}`,subscription:{fcm_token:token,...kid}};
   const sub=notificationSubscription(value);
-  return sub?{endpoint:sub.endpoint,subscription:sub}:null;
+  return sub?{endpoint:sub.endpoint,subscription:{...sub,...kid}}:null;
 }
 
 export async function POST(request:Request){

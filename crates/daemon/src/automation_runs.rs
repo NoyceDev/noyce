@@ -2216,7 +2216,7 @@ mod tests {
         // The owner is told once, as a desktop notification.
         let notices = db.lock().await.claim_automation_notices().expect("notices");
         assert_eq!(notices.len(), 1, "{notices:?}");
-        assert!(notices[0].contains("is waiting for you"));
+        assert!(notices[0].message.contains("is waiting for you"));
         tick(&db).await.expect("still waiting");
         assert!(
             db.lock()
@@ -2237,7 +2237,7 @@ mod tests {
         assert!(done.finished_at.is_some());
         let ended = db.lock().await.claim_automation_notices().expect("notices");
         assert!(
-            ended.iter().any(|text| text.contains("finished")),
+            ended.iter().any(|it| it.message.contains("finished")),
             "{ended:?}"
         );
 
@@ -2512,7 +2512,9 @@ mod tests {
             // The owner hears it the way any failed automation is reported.
             let notices = db.lock().await.claim_automation_notices().expect("notices");
             assert!(
-                notices.iter().any(|n| n.contains("did not finish")),
+                notices
+                    .iter()
+                    .any(|it| it.message.contains("did not finish")),
                 "{notices:?}"
             );
         }

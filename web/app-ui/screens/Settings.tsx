@@ -43,7 +43,7 @@ import { MachinesSettings } from './MachinesSettings';
 import { SignInSync } from './SignInSync';
 import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
-import { JakeSettings } from './JakeSettings';
+import { Clock, JakeSettings } from './JakeSettings';
 import { SlackSettings } from './SlackSettings';
 import { DiscordSettings } from './DiscordSettings';
 import { ProfilesSettings } from './ProfilesSettings';
@@ -1015,28 +1015,30 @@ function DevicePush() {
   );
 }
 
+type NotifySettings = Record<string, boolean | number | [string, string] | null>;
+
 /** What the desktop notifies about. Same command on every platform, so the phone can change it. */
 function Notifications({ source }: { source: Source }) {
-  const [value, setValue] = useState<Record<string, boolean | number> | null>(null);
+  const [value, setValue] = useState<NotifySettings | null>(null);
   const [error, setError] = useState('');
   const load = useCallback(() => {
     setError('');
-    source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || {})).catch((e: Error) => setError(e.message || 'the desktop did not answer'));
+    source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as NotifySettings) || {})).catch((e: Error) => setError(e.message || 'the desktop did not answer'));
   }, [source]);
   useEffect(load, [load]);
-  const set = (patch: Record<string, boolean | number>) => {
+  const set = (patch: NotifySettings) => {
     if (!value) return;
     const previous = value;
     const next = { ...value, ...patch };
     setValue(next); setError('');
-    source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || next)).catch((e: Error) => {
+    source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as NotifySettings) || next)).catch((e: Error) => {
       setValue(previous);
-      const key = Object.keys(patch)[0];
-      const now = patch[key] ? 'off' : 'on';
-      setError(`Could not save: ${reason(e, 'the desktop did not answer')}. Still ${now}.`);
+      const to = Object.values(patch)[0];
+      setError(`Could not save: ${reason(e, 'the desktop did not answer')}.${typeof to === 'boolean' ? ` Still ${to ? 'off' : 'on'}.` : ''}`);
     });
   };
   const n = { value, error };
+  const quiet = Array.isArray(value?.quiet) ? value.quiet : null;
   if (!value) return <LoadingState loading={!error} error={error} what="notification settings" onRetry={load} skeleton={<SkSettings rows={4} />} />;
   return (
     <>
@@ -1047,6 +1049,18 @@ function Notifications({ source }: { source: Source }) {
           ))}
         </Group>
       ))}
+      <Group title="Jake">
+        <Row title="Messages from Jake" desc="When you are not looking at his chat. Reminders you asked for always come.">
+          <Switch label="Messages from Jake" on={n.value?.jake !== false} onChange={(on) => set({ jake: on })} />
+        </Row>
+      </Group>
+      <Group title="Quiet hours">
+        <Row title="Quiet hours" desc="Only your reminders come then. What Jake said meanwhile comes when they end.">
+          <Switch label="Quiet hours" on={quiet !== null} onChange={(on) => set({ quiet: on ? ['22:00:00', '07:00:00'] : null })} />
+        </Row>
+        {quiet && <Row title="From"><Clock label="Quiet from" value={quiet[0].slice(0, 5)} onSave={(it) => set({ quiet: [`${it}:00`, quiet[1]] })} /></Row>}
+        {quiet && <Row title="Until"><Clock label="Quiet until" value={quiet[1].slice(0, 5)} onSave={(it) => set({ quiet: [quiet[0], `${it}:00`] })} /></Row>}
+      </Group>
       <Group title="Which chats">
         <Row title="Only chats started in Noyce" desc="Ignore chats you run directly in the agents' own apps.">
           <Switch label="Only chats started in Noyce" on={Boolean(n.value?.managed_only)} onChange={(on) => set({ managed_only: on })} />

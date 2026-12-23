@@ -67,7 +67,7 @@ import { GitPane } from '../ui/GitPane';
 import { DockTargets, layoutText, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, paneTitles, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
 import { Composer } from '../shell/Composer';
 import { SelectionToolbar } from '../ui/SelectionToolbar';
-import { ownWords, quoteBlocked, sideChatTitle, splitSideContext, watchOnly as isWatchOnly } from '../ui/side-chat';
+import { isSentMessage, ownWords, quoteBlocked, sideChatTitle, splitSideContext, watchOnly as isWatchOnly } from '../ui/side-chat';
 import { quoteIntoBox, SideChatBanner, SideChatStatus, SideContextChip, useSideChats } from '../ui/SideChat';
 import { McpSection } from '../shell/McpSection';
 import { DeviceSection } from '../shell/DeviceSection';
@@ -88,8 +88,9 @@ import { WorktreeSetupPanel } from '../shell/WorktreeSetupPanel';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { sendNowReceipt } from '../ui/queue';
+import { QueuedMessages } from './QueuedMessages';
 import { buildChatGallery, cacheBounded, collectChatImageSlots, type ImageGallery } from '../data/image-gallery';
-import { Attachments, followLink, hasNoFolder, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, QueueSection, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
+import { Attachments, followLink, hasNoFolder, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 type Step = { id?: string; tool: string; text: string };
 type Block =
@@ -235,6 +236,11 @@ function ClampedBubble({ text }: { text: string }) {
       )}
     </>
   );
+}
+
+/** Shows a message that was just queued at the end of its chat. */
+function queuedNow(chat: string, id: string, text: string, due_at?: number) {
+  window.dispatchEvent(new CustomEvent('noyce:queue-changed', { detail: { chat, id, text, due_at } }));
 }
 
 /** Your message, with files attached in Noyce shown under it. */
@@ -978,8 +984,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
                     const receipt = source.sendWithReceipt ? await source.sendWithReceipt(chat.id, text, `ui-${crypto.randomUUID()}`) : (await source.send(chat.id, text), null);
                     if (receipt?.status === 'queued') {
                       setPending((list) => list.filter((p) => p.id !== local.id));
-                      setToast('Queued for the next turn.');
-                      window.dispatchEvent(new Event('noyce:queue-changed'));
+                      queuedNow(chat.id, String(receipt.id ?? local.id), text);
                     }
                   } catch (e) {
                     setPending((list) => list.filter((p) => p.id !== local.id));
@@ -1016,6 +1021,18 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           <SpendLimitNotice source={source} chatId={chat.id} />
           <HabitNotice source={source} chatId={chat.id} />
           {!watchOnly && <ResumeOnReset key={`resume-${conversationKey(chat)}`} source={source} sessionId={chat.id} offer={agentLimits?.headline?.leftPct === 0} />}
+          {/* Last, whatever the agent says meanwhile: they are said after it. */}
+          {!watchOnly && messages !== null && <QueuedMessages key={`queued-${conversationKey(chat)}`} source={source} chat={chat} bubble={(text) => {
+            const split = splitAttachments(text);
+            return <>{split.body.trim() && <ClampedBubble text={split.body} />}{split.files.length > 0 && <Attachments source={source} chat={chat} files={split.files} onOpen={openPreview} />}</>;
+          }} onSent={(text) => {
+            // Its bubble stays until the agent's own copy is there, which may be already.
+            if ((loaded || []).slice(-CHAT_TAIL).some((m) => m.role === 'user' && isSentMessage(m.text, text) && Date.parse(m.at) > Date.now() - 60000)) return;
+            const local: Message = { id: `local-${crypto.randomUUID()}`, role: 'user', text, tool: null, at: new Date().toISOString() };
+            if (loaded !== null) pendingMarks.current.set(local.id, { last: loaded.length ? loaded[loaded.length - 1].id : null, ahead: pendingNow.current.length });
+            setPending((list) => [...list, local]);
+            load(true);
+          }} />}
         </div>
       </div>
 
@@ -1144,8 +1161,10 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             return act(async () => {
               const message = shell ? text : await withAttachments(source, chat.id, text, files, signal);
               if (dueAt) {
-                await source.command({ type: 'schedule', session_id: chat.id, id: `s-${Date.now().toString(36)}`, text: message, due_at: dueAt }, 'schedule_ack');
-                setToast(`Scheduled for ${new Date(dueAt * 1000).toLocaleString()}.`);
+                const id = `s-${Date.now().toString(36)}`;
+                await source.command({ type: 'schedule', session_id: chat.id, id, text: message, due_at: dueAt }, 'schedule_ack');
+                atBottom.current = true;
+                queuedNow(chat.id, id, message, dueAt);
               } else {
                 const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: shell ? `!${message}` : message, tool: null, at: new Date().toISOString() };
                 // Sent before the chat loaded: only matching words can tell its saved copy apart.
@@ -1173,10 +1192,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
                       } catch (cause) {
                         setToast(`Message queued. Send now could not be confirmed: ${cause instanceof Error ? cause.message : 'the agent did not respond'}`);
                       }
-                    } else {
-                      setToast('Queued for the next turn.');
                     }
-                    window.dispatchEvent(new Event('noyce:queue-changed'));
+                    queuedNow(chat.id, String(receipt.id ?? messageId), message);
                   }
                 } catch (e) {
                   setPending((list) => list.filter((p) => p.id !== local.id));
@@ -2488,9 +2505,6 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       <AgentGraphRow onOpen={onOpenGraph} />
       <BrowserRow chatId={chat.id} previewUrl={previewUrl && !remote ? previewUrl : null} hidden={browserHidden} onBrowser={onBrowser} />
       <DeviceSection onOpenDevice={onOpenDevice} deviceOpen={deviceOpen} />
-
-      <div className="ov-sep" />
-      <QueueSection source={source} chat={chat} />
 
       <div className="ov-sep" />
       <ActionsSection source={source} chat={chat} branch={branch} onDone={onToast} />

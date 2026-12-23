@@ -5,7 +5,7 @@ import { sidebarChatHits } from './message-search';
 import { explainServiceError } from '../ui/service-error';
 import { gatedRefresh, newRefreshGate } from './refresh-gate';
 import { Select, SelectOption } from '../ui/Select';
-import { getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
+import { getNotificationPermission, keepPushSealed, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, DeleteChatOptions, Project, ProviderLimits, Source, Today } from '../data/source';
 import { StatusBar } from './StatusBar';
@@ -34,8 +34,8 @@ import { desktopAccountState, onDesktopAccountChanged, shouldShowSignedOutBanner
 import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Jake } from '../screens/Jake';
-import { useJakeState } from '../data/jake';
-import { JakeMark } from '../ui/jake/JakeFace';
+import { moodOfAll, useJakeState } from '../data/jake';
+import { JakeFace } from '../ui/jake/JakeFace';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
 import { ProjectTrustHost } from '../ui/ProjectTrust';
@@ -790,6 +790,10 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
 
   // A subagent opens like any chat; it is found inside its parent.
   const jake = useJakeState(source, link === 'ready');
+  // This device's key for what is shown on its lock screen, for the computer it is connected to.
+  useEffect(() => {
+    if (link === 'ready' && source.connection) keepPushSealed((request, reply) => source.command(request, reply)).catch(() => { /* an older desktop: plain sentences */ });
+  }, [link, source]);
   // The sessions Jake speaks in are his; the person talks to him on his own screen.
   const ownChats = useMemo(() => {
     // Nothing to show while the link is being made is loading, not an empty list.
@@ -797,6 +801,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     const his = new Set(jake.state?.chats);
     return his.size ? chats?.filter((c) => !his.has(c.id) && !his.has(c.hostedId ?? '')) ?? null : chats;
   }, [chats, link, jake.state?.chats]);
+  const jakeMood = moodOfAll(jake.state, chats);
   const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => chatMatches(c, route.chatId!)) : null;
   // A list read over a wobbly connection can briefly leave out the open chat; keep showing it
   // rather than blanking the screen. A chat that is really gone disappears on the next good read.
@@ -1060,7 +1065,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           onFocus={() => { if (!sidebarOpen && !phone()) schedulePeek(true, 0); }}
           onBlur={(event) => { if (!sidebarOpen && !event.currentTarget.contains(event.relatedTarget as Node | null)) schedulePeek(false, 120); }}
           onKeyDown={(event) => { if (event.key === 'Escape' && sidebarPeek && !sidebarOpen) { setPeek(false); sidebarToggleRef.current?.focus(); } }}>
-          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} onChanged={chatChanged} chats={ownChats} jakeWaits={jake.state?.mood === 'waiting'} projects={projects} searchContent={searchContent} width={sidebarWidth}
+          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} onChanged={chatChanged} chats={ownChats} jakeWaits={jake.state?.mood === 'waiting'} jakeMood={jakeMood} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))}
             onDeleteChats={(list, options) => void deleteChats(list, options)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} />
@@ -1158,7 +1163,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>
         <button type="button" className="tab" aria-current={tab === 'chats' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setPanelOpen(false); setActivityOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
-        <button type="button" className="tab" aria-current={tab === 'jake' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('jake'); }}><span className="jake-spot" data-waits={jake.state?.mood === 'waiting' || undefined}><JakeMark size={21} /></span>Jake{jake.state?.mood === 'waiting' && <span className="sr-only">, needs you</span>}</button>
+        <button type="button" className="tab" aria-current={tab === 'jake' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('jake'); }}><span className="jake-spot" data-waits={jake.state?.mood === 'waiting' || undefined}><JakeFace mood={jakeMood} size={21} close /></span>Jake{jake.state?.mood === 'waiting' && <span className="sr-only">, needs you</span>}</button>
         <button type="button" className="tab" aria-current={tab === 'tasks' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('tasks'); }}><Icon name="issue" size={21} />Tasks</button>
         <button type="button" className="tab" aria-current={tab === 'hosts' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
         <button type="button" className="tab" aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>

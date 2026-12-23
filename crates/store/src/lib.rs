@@ -50,13 +50,13 @@ mod usage_sync;
 mod worktree_ports;
 
 pub use activity::{ActivityFeedRow, ActivitySessionRow};
-pub use automation::{AutomationNotice, PendingPushNotice, ScheduledMessage};
+pub use automation::{AutomationNotice, JAKE, PendingPushNotice, PushKey, ScheduledMessage};
 
 pub use conversation::ConversationLaunch;
 
 pub use ingest::*;
 pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow};
-pub use jake_chat::{JakeChat, ListItem, Reminder};
+pub use jake_chat::{JakeChat, ListItem, Reminder, Turn};
 pub use pricing::*;
 pub use projects::*;
 pub use relay::*;

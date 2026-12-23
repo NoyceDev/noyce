@@ -797,8 +797,13 @@ fn record_notifications(
             agent: input.agent.clone(),
             session_title: String::new(),
         };
-        recorded +=
-            usize::from(db.automation_notice_with_push(&key, &input.id, kind.label(), &payload)?);
+        recorded += usize::from(db.automation_notice_with_push(
+            &key,
+            &input.id,
+            None,
+            kind.label(),
+            &payload,
+        )?);
     }
     Ok(recorded)
 }

@@ -21,6 +21,7 @@ mod link;
 mod local;
 mod mail;
 mod memory;
+mod nudge;
 mod outbox;
 mod places;
 mod remind;
@@ -68,6 +69,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     chat::spawn(&db);
     tokio::spawn(remind::serve(db.clone()));
     tokio::spawn(places::serve(db.clone()));
+    tokio::spawn(nudge::serve(db.clone()));
     tokio::spawn(hop::serve(db.clone()));
     let mut watcher = watch::Watcher::new(db.clone(), crate::connections::Endpoints::live());
     let mut ticker = tokio::time::interval(TICK);

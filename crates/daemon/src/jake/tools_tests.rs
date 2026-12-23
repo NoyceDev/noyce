@@ -218,6 +218,22 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
             .unwrap()
             .is_some()
     );
+
+    // "Start my Linear bugs on your own": said in the chat, and theirs to allow.
+    let rules = async || db.lock().await.jake_settings().unwrap().auto_start;
+    let alone = |on: bool| {
+        let with = json!({"on":on,"source":"linear","label":"bug","project":"shop-docs"});
+        json!({"command":"tickets_start_alone","with":with})
+    };
+    let (said, card) = tokio::join!(app(alone(true)), answer(Decision::Deny));
+    assert!(card.contains("without asking"), "{card}");
+    assert!(said.is_err() && rules().await.is_empty());
+    let (said, _) = tokio::join!(app(alone(true)), answer(Decision::Allow));
+    assert!(said.unwrap().contains("labelled bug, for shop-docs"));
+    assert_eq!(rules().await[0].label.as_deref(), Some("bug"));
+    assert!(db.lock().await.jake_settings().unwrap().enabled);
+    app(alone(false)).await.unwrap();
+    assert!(rules().await.is_empty());
 }
 
 #[tokio::test]

@@ -50,6 +50,13 @@ async fn answer(
             return Err(NOT_ON_PHONE.to_owned());
         }
     }
+    if op == "seen" {
+        let at: chrono::DateTime<Utc> = word("at")
+            .and_then(|it| it.parse().ok())
+            .ok_or("Say up to when.")?;
+        // Here too when he works elsewhere: this computer also tells what he writes.
+        crate::automation::store(db, move |db| db.jake_read(at.min(Utc::now()))).await?;
+    }
     // The person sits at the computer it is about.
     match op.as_str() {
         "computers" => return super::hop::choices(db).await,
@@ -79,6 +86,7 @@ async fn answer(
     match op.as_str() {
         "state" => return crate::automation::store(db, state).await,
         "thread" => return super::chat::show(db, since).await,
+        "seen" => return Ok(json!({"type": "jake"})),
         "wake" => {
             super::chat::wake(db);
             return Ok(json!({"type": "jake"}));

@@ -298,7 +298,7 @@ impl Engine {
                     format!(", about ${cost:.2} at API prices")
                 });
                 let tokens = used.input_tokens;
-                let message = format!("Jake has used {tokens} input tokens {what}{cost}.");
+                let message = format!("I have used {tokens} input tokens {what}{cost}.");
                 let key = format!(
                     "jake-usage:{}:{}:{}:{:?}:{:?}",
                     scope.as_str(),
@@ -307,7 +307,7 @@ impl Engine {
                     alert.input_tokens,
                     alert.cost_usd
                 );
-                crate::automation::notice(&self.db, &key, "", &message).await;
+                crate::automation::notice(&self.db, &key, noyce_store::JAKE, &message).await;
             }
         }
         Ok(())

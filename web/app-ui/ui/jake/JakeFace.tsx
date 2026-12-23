@@ -1,9 +1,9 @@
-// Jake himself. One moving face per view at most; everywhere else his still mark.
+// Jake himself. He moves where he talks and in the navigation; everywhere else his still mark.
 import { useEffect, useRef } from 'react';
 import type { JakeMood } from '../../data/jake';
 import { mountJake } from './motion.mjs';
 
-/** His head, still, for navigation and small places. The words next to it name him. */
+/** His head, still, for small places. The words next to it name him. */
 export function JakeMark({ size = 18 }: { size?: number }) {
   return (
     <svg className="jake-mark" viewBox="46 40 208 208" width={size} height={size} aria-hidden="true">
@@ -14,15 +14,15 @@ export function JakeMark({ size = 18 }: { size?: number }) {
   );
 }
 
-export function JakeFace({ mood, size, follow = false }: { mood: JakeMood; size: number; follow?: boolean }) {
+export function JakeFace({ mood, size, follow = false, close = false }: { mood: JakeMood; size: number; follow?: boolean; /** Only his head, as an icon. */ close?: boolean }) {
   const box = useRef<HTMLSpanElement>(null);
   const face = useRef<ReturnType<typeof mountJake> | null>(null);
   const first = useRef(mood);
   useEffect(() => {
     if (!box.current) return undefined;
-    face.current = mountJake(box.current, { mood: first.current, followPointer: follow });
+    face.current = mountJake(box.current, { mood: first.current, followPointer: follow, close });
     return () => { face.current?.destroy(); face.current = null; };
-  }, [follow]);
+  }, [follow, close]);
   useEffect(() => {
     if (face.current && face.current.mood !== mood) face.current.setMood(mood);
     first.current = mood;

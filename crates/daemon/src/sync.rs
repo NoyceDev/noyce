@@ -489,7 +489,7 @@ async fn poll_devices(
             && devices["account_access"] == true
             && devices["remote_enabled"] == true
         {
-            push_notifications(client, db, &auth).await?;
+            push_notifications(client, db, &auth, &devices).await?;
         }
     } else {
         remote.devices.disconnect().await?;
@@ -501,11 +501,12 @@ async fn push_notifications(
     client: &reqwest::Client,
     db: &Arc<Mutex<Database>>,
     auth: &CloudAuth,
+    devices: &Value,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(brand) = noyce_core::branding::branding() else {
         return Ok(());
     };
-    push_notifications_to_url(client, db, auth, &brand.base_url).await
+    push_notifications_to_url(client, db, auth, &brand.base_url, devices).await
 }
 
 async fn push_notifications_to_url(
@@ -513,20 +514,23 @@ async fn push_notifications_to_url(
     db: &Arc<Mutex<Database>>,
     auth: &CloudAuth,
     base_url: &str,
+    devices: &Value,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // A push leaves this computer through the account and the phone's push service, so it carries
-    // only what the phone needs to open the chat: never a computer, profile or chat name, and
-    // nothing about chats that are not shared with Remote.
-    let (enabled, pending) = {
+    // A push leaves this computer through the account and the phone's push service. They see only
+    // what the phone needs to open the chat; its words are sealed for the paired phones. Nothing
+    // is sent about chats that are not shared with Remote.
+    let (enabled, pending, mut keys) = {
         let shared = db.clone();
         tokio::task::spawn_blocking(move || -> Result<_, noyce_store::Error> {
             let guard = shared.blocking_lock();
             if !crate::remote_scope::effective_enabled(&guard) {
-                return Ok((false, Vec::new()));
+                return Ok((false, Vec::new(), Vec::new()));
             }
+            let jake = guard.jake_settings()?.on_phone || crate::byovm::is_headless_mode();
             let mut send = Vec::new();
             for notice in guard.pending_push_notices_with_meta()? {
                 if notice.conversation_id.is_empty()
+                    || jake && notice.conversation_id == noyce_store::JAKE
                     || crate::remote_scope::chat_visible_to_remote(&guard, &notice.conversation_id)
                 {
                     send.push(notice);
@@ -535,48 +539,72 @@ async fn push_notifications_to_url(
                     guard.mark_notice_pushed(&notice.id)?;
                 }
             }
-            Ok((true, send))
+            Ok((true, send, guard.push_keys()?))
         })
         .await??
     };
     if !enabled {
         return Ok(());
     }
+    // A phone that was removed has no say any more.
+    let paired = devices["devices"].as_array();
+    keys.retain(|key| paired.is_some_and(|all| all.iter().any(|it| it["id"] == *key.device)));
     for notice in pending {
-        let body = push_body(&notice);
         let response = client
             .post(format!("{base_url}/api/push/send"))
             .bearer_auth(&auth.access_token)
-            .json(&body)
+            .json(&push_body(&notice, &keys))
             .send()
-            .await?
-            .error_for_status()?;
-        let accepted: Value = response.json().await?;
-        if accepted["ok"] == true {
-            let shared = db.clone();
-            let id = notice.id;
-            tokio::task::spawn_blocking(move || shared.blocking_lock().mark_notice_pushed(&id))
-                .await??;
+            .await?;
+        let status = response.status();
+        // Refused for what it is: sent again it would only hold up the others.
+        let refused = matches!(status.as_u16(), 400 | 413 | 422);
+        if !refused {
+            let accepted: Value = response.error_for_status()?.json().await?;
+            if accepted["ok"] != true {
+                continue;
+            }
         }
+        let shared = db.clone();
+        let id = notice.id;
+        tokio::task::spawn_blocking(move || shared.blocking_lock().mark_notice_pushed(&id))
+            .await??;
     }
     Ok(())
 }
 
-/// The minimal push request for one notice: its id, event and agent, and the chat to open.
-fn push_body(notice: &noyce_store::PendingPushNotice) -> Value {
-    let mut body = match &notice.payload {
-        Some(payload) => json!({
-            "event_id": notice.id,
-            "kind": "agent_event",
-            "event": payload.event,
-            "agent": payload.agent,
-        }),
-        None => json!({"event_id": notice.id, "kind": "agent_event"}),
-    };
+/// The push request for one notice: its id, event and agent, the chat to open, and its words,
+/// which only the phones can read.
+fn push_body(notice: &noyce_store::PendingPushNotice, keys: &[noyce_store::PushKey]) -> Value {
+    let mut body = json!({"event_id": notice.id, "kind": "agent_event"});
+    if let Some(payload) = &notice.payload {
+        body["event"] = json!(payload.event);
+        body["agent"] = json!(payload.agent);
+    } else if notice.conversation_id == noyce_store::JAKE {
+        body["event"] = json!("jake");
+    }
     if !notice.conversation_id.is_empty() {
         body["conversation_id"] = json!(notice.conversation_id);
     }
+    let words = json!({
+        "title": notice.title,
+        "body": noyce_core::notifications::excerpt(&notice.message),
+    });
+    let sealed: serde_json::Map<String, Value> = keys
+        .iter()
+        .filter_map(|key| Some((key.kid.clone(), json!(sealed(key, &words.to_string())?))))
+        .collect();
+    if !sealed.is_empty() {
+        body["sealed"] = Value::Object(sealed);
+    }
     body
+}
+
+fn sealed(key: &noyce_store::PushKey, words: &str) -> Option<String> {
+    let mut nonce = [0; 12];
+    getrandom::fill(&mut nonce).ok()?;
+    let sealed = noyce_core::remote_crypto::seal_push(&key.key, nonce, words.as_bytes()).ok()?;
+    Some(noyce_core::file_preview::encode_base64(&sealed))
 }
 
 async fn push_snapshot(
@@ -1660,8 +1688,14 @@ mod tests {
             session_title: "Secret repo title".to_owned(),
         };
         assert!(
-            db.automation_notice_with_push("budget:p1", "sess-99", "Budget reached", &payload)
-                .expect("insert")
+            db.automation_notice_with_push(
+                "budget:p1",
+                "sess-99",
+                None,
+                "Budget reached",
+                &payload
+            )
+            .expect("insert")
         );
         db.set_conversation_remote_exposed("sess-99", true)
             .expect("share");
@@ -1716,7 +1750,7 @@ mod tests {
 
         // 1st attempt: 502 transient error -> stays pending for retry
         assert!(
-            push_notifications_to_url(&client, &shared, &auth, &auth.base_url)
+            push_notifications_to_url(&client, &shared, &auth, &auth.base_url, &json!({}))
                 .await
                 .is_err()
         );
@@ -1732,7 +1766,7 @@ mod tests {
 
         // 2nd attempt: 401 revoked pairing -> stays pending, not marked pushed
         assert!(
-            push_notifications_to_url(&client, &shared, &auth, &auth.base_url)
+            push_notifications_to_url(&client, &shared, &auth, &auth.base_url, &json!({}))
                 .await
                 .is_err()
         );
@@ -1747,7 +1781,7 @@ mod tests {
         );
 
         // 3rd attempt: 200 duplicate:true -> marked pushed
-        push_notifications_to_url(&client, &shared, &auth, &auth.base_url)
+        push_notifications_to_url(&client, &shared, &auth, &auth.base_url, &json!({}))
             .await
             .expect("ok");
         assert!(
@@ -1777,12 +1811,22 @@ mod tests {
             ("n:quota", ""),
         ] {
             assert!(
-                db.automation_notice_with_push(id, chat, "Approval waiting", &payload)
+                db.automation_notice_with_push(id, chat, None, "Approval waiting", &payload)
                     .expect("insert")
             );
         }
         db.set_conversation_remote_exposed("sess-shared", true)
             .expect("share");
+        db.automation_notice("jake-said:1", noyce_store::JAKE, "Hidden from phones")
+            .expect("his");
+        for (device, kid) in [("phone", "a1"), ("removed", "b2")] {
+            db.save_push_key(noyce_store::PushKey {
+                device: device.into(),
+                kid: kid.into(),
+                key: "07".repeat(32),
+            })
+            .expect("key");
+        }
         crate::remote_scope::save_settings(
             &db,
             &crate::remote_scope::DesktopRemoteSettings {
@@ -1818,9 +1862,15 @@ mod tests {
             base_url: format!("http://{addr}"),
             public_key: "pk".to_owned(),
         };
-        push_notifications_to_url(&reqwest::Client::new(), &shared, &auth, &auth.base_url)
-            .await
-            .expect("push");
+        push_notifications_to_url(
+            &reqwest::Client::new(),
+            &shared,
+            &auth,
+            &auth.base_url,
+            &json!({"devices": [{"id": "phone"}]}),
+        )
+        .await
+        .expect("push");
         let bodies = sent.lock().expect("sent").clone();
         let ids: Vec<&str> = bodies
             .iter()
@@ -1831,6 +1881,10 @@ mod tests {
             assert!(body.get("host_name").is_none(), "{body}");
             assert!(body.get("profile_name").is_none(), "{body}");
             assert!(body.get("session_title").is_none(), "{body}");
+            // The words are there for the paired phone only, and nobody on the way can read them.
+            let sealed = body["sealed"].as_object().expect("sealed");
+            assert_eq!(sealed.keys().collect::<Vec<_>>(), ["a1"]);
+            assert!(!body.to_string().contains("Approval waiting"), "{body}");
         }
         // The unshared notice is settled, never sent on a later pass.
         assert!(
@@ -1864,8 +1918,14 @@ mod tests {
             session_title: "Secret".to_owned(),
         };
         assert!(
-            db.automation_notice_with_push("apr:1", "sess-hidden", "Approval waiting", &payload)
-                .expect("insert")
+            db.automation_notice_with_push(
+                "apr:1",
+                "sess-hidden",
+                None,
+                "Approval waiting",
+                &payload
+            )
+            .expect("insert")
         );
         let shared = Arc::new(Mutex::new(db));
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1893,7 +1953,7 @@ mod tests {
             public_key: "pk".to_owned(),
         };
 
-        push_notifications_to_url(&client, &shared, &auth, &auth.base_url)
+        push_notifications_to_url(&client, &shared, &auth, &auth.base_url, &json!({}))
             .await
             .expect("suppressed push succeeds cleanly");
         assert_eq!(calls.load(Ordering::SeqCst), 0);

@@ -48,8 +48,11 @@ async function accessToken(account: ServiceAccount): Promise<string> {
 
 export type FcmResult = 'sent' | 'gone' | 'failed';
 
-/** Sends one notification. `tag` collapses repeats of the same event on the device. */
-export async function sendFcm(token: string, message: { title: string; body: string; tag: string; url: string }): Promise<FcmResult> {
+/**
+ * Sends one notification. `tag` collapses repeats of the same event on the device. With `sealed`
+ * the app shows it itself, as only the app can open it.
+ */
+export async function sendFcm(token: string, message: { title: string; body: string; tag: string; url: string; sealed?: string }): Promise<FcmResult> {
   const account = serviceAccount();
   if (!account) return 'failed';
   try {
@@ -60,9 +63,10 @@ export async function sendFcm(token: string, message: { title: string; body: str
       body: JSON.stringify({
         message: {
           token,
-          notification: { title: message.title, body: message.body },
-          data: { url: message.url, tag: message.tag },
-          android: { priority: 'high', ttl: '120s', collapse_key: message.tag.slice(0, 64), notification: { tag: message.tag } },
+          ...(message.sealed
+            ? { data: { url: message.url, tag: message.tag, title: message.title, body: message.body, sealed: message.sealed } }
+            : { notification: { title: message.title, body: message.body }, data: { url: message.url, tag: message.tag } }),
+          android: { priority: 'high', ttl: '120s', collapse_key: message.tag.slice(0, 64), ...(message.sealed ? {} : { notification: { tag: message.tag } }) },
         },
       }),
     });

@@ -248,7 +248,7 @@ function Remove({ name, onClick }: { name: string; onClick: () => void }) {
 }
 
 /** A time of day, saved when the person leaves it: half of a typed one is a time too. */
-function Clock({ label, value, onSave }: { label: string; value: string; onSave: (value: string) => void }) {
+export function Clock({ label, value, onSave }: { label: string; value: string; onSave: (value: string) => void }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
   const save = () => { if (!text) setText(value); else if (text !== value) onSave(text); };
