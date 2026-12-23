@@ -1,0 +1,1225 @@
+//! Jake on several machines of the person. The relay's lease says which one runs him; that one
+//! sends the others all he has, and they pass on what the person asks him there. With one machine
+//! nothing here touches the network.
+
+use super::link::{self, Link, proof};
+use super::{accounts, chat, memory, work};
+use crate::automation::store;
+use crate::bot_lease::{Answer, ask as ask_lease, default_api, machine_name};
+use crate::remote::CommandOrigin;
+use chrono::{DateTime, Utc};
+use noyce_core::jake::{
+    JakeMachine, JakeSettings, SAID, TaskStatus, better, holds, may_claim, must_stop, thread,
+};
+use noyce_store::{Database, Error};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+
+/// How often what changed is sent. The lease is looked at every third time.
+const TICK: Duration = Duration::from_secs(5);
+/// How often the work of a running step is saved for the others.
+const SAVE_WORK: Duration = Duration::from_secs(60);
+/// A machine that did not answer is left alone this long.
+const LEFT_ALONE: Duration = Duration::from_secs(60);
+/// What is sent at once, unless one thing alone is larger.
+const AT_ONCE: usize = 4 * 1024 * 1024;
+/// A place in a text for the folder of the files sent to Jake, which differs between machines.
+const HERE: &str = "{jake's folder}/";
+
+/// What makes a machine one of Jake's. Only in a private file, and never sent but to a machine
+/// the person added.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Group {
+    secret: String,
+    me: String,
+    /// Of the newest holder this machine knows. An older one is not listened to.
+    epoch: u64,
+    /// Whether the list with this machine on it has arrived.
+    joined: bool,
+    /// Machines that still have to say yes.
+    waiting: Vec<JakeMachine>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Role {
+    /// This is the only machine.
+    #[default]
+    Alone,
+    Standby,
+    /// It has the lease and unpacks what was carried here.
+    Arriving,
+    Holder,
+}
+
+/// Another machine asks to be let in.
+struct Asks {
+    machine: JakeMachine,
+    secret: String,
+}
+
+#[derive(Default)]
+struct State {
+    group: Group,
+    role: Role,
+    renewed: DateTime<Utc>,
+    free_since: Option<DateTime<Utc>>,
+    /// Who has him.
+    on: Option<String>,
+    /// Being handed over to a better machine.
+    leaving: bool,
+    /// A better machine answers, so he is on his way there.
+    better: bool,
+    asks: Option<Asks>,
+    trouble: Option<String>,
+}
+
+fn file() -> PathBuf {
+    noyce_platform::noyce_home().join("jake-machines.json")
+}
+
+static STATE: LazyLock<StdMutex<State>> = LazyLock::new(|| {
+    let kept = std::fs::read(file()).ok();
+    let group: Option<Group> = kept.and_then(|it| serde_json::from_slice(&it).ok());
+    StdMutex::new(State {
+        role: group.as_ref().map_or(Role::Alone, |_| Role::Standby),
+        group: group.unwrap_or_default(),
+        ..State::default()
+    })
+});
+
+fn state() -> MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn save(group: &Group) -> Result<(), String> {
+    let bytes = serde_json::to_vec(group).map_err(|error| error.to_string())?;
+    noyce_platform::write_private_file(&file(), &bytes)
+        .map_err(|_| "Noyce could not save the list of Jake's machines.".to_owned())
+}
+
+/// Another machine of the person.
+struct Peer {
+    link: Link,
+    /// What it has, by what it says itself. `None` until it was asked.
+    has: Mutex<Option<BTreeMap<String, String>>>,
+    /// Since it did not answer: until when it is left alone, and what was wrong.
+    away: StdMutex<Option<(Instant, String)>>,
+}
+
+impl Peer {
+    fn away(&self) -> MutexGuard<'_, Option<(Instant, String)>> {
+        self.away.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+static PEERS: LazyLock<StdMutex<HashMap<String, Arc<Peer>>>> = LazyLock::new(StdMutex::default);
+
+fn peer(machine: &JakeMachine) -> Arc<Peer> {
+    let mut peers = PEERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let new = || {
+        Arc::new(Peer {
+            link: Link::new(&machine.id, &machine.name),
+            has: Mutex::default(),
+            away: StdMutex::default(),
+        })
+    };
+    peers.entry(machine.id.clone()).or_insert_with(new).clone()
+}
+
+impl State {
+    fn here(&self, now: DateTime<Utc>) -> bool {
+        match self.role {
+            Role::Alone => true,
+            Role::Holder => !self.leaving && holds(self.renewed, now),
+            Role::Standby | Role::Arriving => false,
+        }
+    }
+}
+
+/// Whether Jake runs on this machine now.
+pub(crate) fn here() -> bool {
+    state().here(Utc::now())
+}
+
+/// Whether this is his only machine.
+pub(super) fn alone() -> bool {
+    state().role == Role::Alone
+}
+
+/// Whether he may begin something that takes long here.
+pub(super) fn may_begin() -> bool {
+    let state = state();
+    state.here(Utc::now()) && !state.better
+}
+
+/// Whether what he runs here has to end, because he is or soon will be somewhere else.
+pub(super) fn must_end() -> bool {
+    let state = state();
+    match state.role {
+        Role::Alone => false,
+        Role::Standby => true,
+        Role::Arriving => false,
+        Role::Holder => must_stop(state.renewed, Utc::now()),
+    }
+}
+
+/// Several machines, for as long as Noyce runs.
+pub(super) async fn serve(db: Arc<Mutex<Database>>) {
+    let Ok(client) = link::client() else {
+        return;
+    };
+    let mut ticker = tokio::time::interval(TICK);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut count = 0_u8;
+    let mut saved = Instant::now();
+    loop {
+        ticker.tick().await;
+        if state().role == Role::Alone {
+            continue;
+        }
+        let Ok(settings) = store(&db, Database::jake_settings).await else {
+            continue;
+        };
+        if left(&settings) {
+            leave(&db).await;
+            continue;
+        }
+        if count == 0 {
+            lease(&db, &client, &settings).await;
+        }
+        count = (count + 1) % 3;
+        if !here() {
+            continue;
+        }
+        invite(&db);
+        if saved.elapsed() >= SAVE_WORK {
+            saved = Instant::now();
+            save_work(&db).await;
+        }
+        let me = state().group.me.clone();
+        for machine in settings.machines.iter().filter(|it| it.id != me) {
+            let (db, machine, settings) = (db.clone(), machine.clone(), settings.clone());
+            tokio::spawn(async move { look_after(&db, &machine, &settings).await });
+        }
+    }
+}
+
+/// Whether this machine is no longer on the list, or the only one that is.
+fn left(settings: &JakeSettings) -> bool {
+    let state = state();
+    let group = &state.group;
+    let on_it = settings.machines.iter().any(|it| it.id == group.me);
+    let only = settings.machines.len() < 2 && group.waiting.is_empty();
+    group.joined && (!on_it || only)
+}
+
+/// Goes back to being the only machine. One that was taken off the list has him turned off.
+async fn leave(db: &Arc<Mutex<Database>>) {
+    let me = state().group.me.clone();
+    let _ = std::fs::remove_file(file());
+    *state() = State::default();
+    let done = store(db, move |db| {
+        let mut settings = db.jake_settings()?;
+        settings.enabled &= settings.machines.iter().any(|it| it.id == me);
+        settings.machines.clear();
+        settings.stay = false;
+        db.jake_set_settings(&settings)
+    });
+    if let Err(error) = done.await {
+        tracing::warn!("Jake could not leave his other machines: {error}");
+    }
+    crate::changes::notify(&["jake"], Vec::new());
+}
+
+/// Renews the lease, or looks whether it is free.
+async fn lease(db: &Arc<Mutex<Database>>, client: &reqwest::Client, settings: &JakeSettings) {
+    let (group, role) = {
+        let state = state();
+        if state.leaving {
+            return;
+        }
+        (state.group.clone(), state.role)
+    };
+    let key = proof(&group.secret, "jake lease");
+    let action = match role {
+        Role::Standby => "read",
+        _ => "renew",
+    };
+    // Counted from before the request: the relay cannot have started later.
+    let before = Utc::now();
+    let api = default_api();
+    let ask = |action| ask_lease(client, &api, &key, action, &group.me, "", group.epoch);
+    let mut answer = ask(action).await;
+    if role == Role::Standby
+        && let Answer::Lease(lease, _) = &answer
+        && claims(lease, settings, &group.me, before)
+    {
+        answer = ask("renew").await;
+    }
+    settle(db, answer, before);
+}
+
+/// Whether a standby machine takes the lease it just read.
+fn claims(lease: &Value, settings: &JakeSettings, me: &str, now: DateTime<Utc>) -> bool {
+    let mut state = state();
+    let holder = lease["holder"].as_str();
+    if holder.is_some() {
+        state.free_since = None;
+        // Its own, from before Noyce was started again.
+        return holder == Some(me);
+    }
+    let since = *state.free_since.get_or_insert(now);
+    may_claim(&settings.machines, me, settings.stay, since, now)
+}
+
+fn settle(db: &Arc<Mutex<Database>>, answer: Answer, before: DateTime<Utc>) {
+    let mut state = state();
+    let before_that = (state.role, state.on.clone(), state.trouble.is_some());
+    let lease = match answer {
+        Answer::Lease(lease, _) => lease,
+        Answer::Unreachable(why) => {
+            tracing::debug!("Jake's lease could not be read: {why}");
+            state.trouble =
+                Some("Noyce cannot ask which computer Jake is on. Check the connection.".into());
+            return;
+        }
+    };
+    state.trouble = None;
+    let holder = lease["holder"].as_str().map(str::to_owned);
+    let mine = holder.as_ref() == Some(&state.group.me);
+    state.on.clone_from(&holder);
+    let epoch = lease["epoch"].as_u64().unwrap_or(0);
+    if mine && epoch > state.group.epoch {
+        state.group.epoch = epoch;
+        if let Err(error) = save(&state.group) {
+            tracing::warn!("{error}");
+        }
+    }
+    match (mine, state.role) {
+        (true, Role::Standby) => {
+            state.role = Role::Arriving;
+            state.renewed = before;
+            state.free_since = None;
+            tokio::spawn(arrive(db.clone()));
+        }
+        (true, _) => state.renewed = before,
+        (false, Role::Holder | Role::Arriving) => state.role = Role::Standby,
+        (false, _) => {}
+    }
+    let changed = before_that != (state.role, state.on.clone(), false);
+    drop(state);
+    if changed {
+        crate::changes::notify(&["jake"], Vec::new());
+    }
+}
+
+/// Unpacks the work that was carried here, then goes on with everything.
+async fn arrive(db: Arc<Mutex<Database>>) {
+    let me = state().group.me.clone();
+    for (task, print) in work::packs() {
+        let Some(pack) = tokio::task::spawn_blocking(move || work::read(&task, &print))
+            .await
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        if let Err(error) = unpack(&db, &pack, &me).await {
+            tracing::warn!("the work of a task could not be unpacked: {error}");
+        }
+    }
+    // What was given to an agent on the other machine is not answered any more.
+    let asked = store(&db, |db| {
+        let (thread, _) = chat::read_from(db, false, Utc::now() - chrono::Duration::days(1))?;
+        match thread.last() {
+            Some(last) if last.mine && last.error.is_none() => {
+                if db.jake_unanswered()?.is_empty() {
+                    db.jake_message_failed(
+                        &last.id,
+                        "I moved to another computer before I could answer. Send it again.",
+                    )?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    });
+    if let Err(error) = asked.await {
+        tracing::warn!("Jake could not look at what was asked last: {error}");
+    }
+    let mut state = state();
+    if state.role == Role::Arriving {
+        state.role = Role::Holder;
+    }
+    drop(state);
+    chat::spawn(&db);
+    crate::changes::notify(&["jake"], Vec::new());
+}
+
+async fn unpack(db: &Arc<Mutex<Database>>, pack: &work::Pack, me: &str) -> Result<(), String> {
+    let id = pack.task.clone();
+    let (task, steps, projects) = store(db, move |db| {
+        Ok((db.jake_task(&id)?, db.jake_steps(&id)?, db.list_projects()?))
+    })
+    .await?;
+    let Some(task) = task.filter(|it| it.status.is_active()) else {
+        return Ok(());
+    };
+    let mine = super::engine::worktree(&steps);
+    if pack.is_by(me) && mine.is_some() {
+        return Ok(());
+    }
+    let repo = projects.into_iter().find(|it| it.id == task.project_id);
+    // The step says that the project is missing here.
+    let Some(repo) = repo else { return Ok(()) };
+    let repo = PathBuf::from(repo.repo_root);
+    let repo = noyce_pty::mcp_servers::main_checkout(&repo).unwrap_or(repo);
+    if let Err(error) = work::unpack(pack, &repo, mine).await {
+        let why = format!(
+            "I could not bring my work on this over from the other computer ({error}), so I start over."
+        );
+        let id = task.id.clone();
+        store(db, move |db| {
+            db.jake_clear_steps(&id)?;
+            db.jake_clear_outbox(&id)
+        })
+        .await?;
+        super::engine::set(db, &task, TaskStatus::Queued, None).await?;
+        super::engine::tell(
+            db,
+            &task,
+            noyce_core::jake::BriefKind::ApprovalWaiting,
+            &why,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Packs the work of every task for the others, and drops what no task needs.
+async fn save_work(db: &Arc<Mutex<Database>>) {
+    let me = state().group.me.clone();
+    let tasks = store(db, |db| {
+        let tasks = db.jake_tasks(true)?.into_iter();
+        let with = |it: noyce_store::JakeTask| Ok((db.jake_steps(&it.id)?, it));
+        tasks.map(with).collect::<Result<Vec<_>, Error>>()
+    });
+    let Ok(tasks) = tasks.await else { return };
+    for (steps, task) in &tasks {
+        match work::pack(task, steps, &me).await {
+            Ok(Some(pack)) => {
+                let kept = tokio::task::spawn_blocking(move || work::keep(&pack)).await;
+                if let Ok(Err(error)) = kept {
+                    tracing::warn!("{error}");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!("the work of a task could not be saved: {error}"),
+        }
+    }
+    work::drop_all_but(tasks.iter().map(|it| it.1.id.as_str()));
+}
+
+/// Sends a machine what changed, and hands him over when it is the better one.
+async fn look_after(db: &Arc<Mutex<Database>>, machine: &JakeMachine, settings: &JakeSettings) {
+    let peer = peer(machine);
+    let Ok(mut has) = peer.has.try_lock() else {
+        return;
+    };
+    if peer.away().as_ref().is_some_and(|it| it.0 > Instant::now()) {
+        return;
+    }
+    let me = state().group.me.clone();
+    let wanted = better(&settings.machines, &me);
+    let is_better = wanted.iter().any(|it| it.id == machine.id);
+    let mut sent = push(db, &peer, &mut has).await;
+    if sent.is_ok() && is_better {
+        state().better = true;
+        if idle(db).await {
+            sent = hand_over(db, &peer, &mut has).await;
+        }
+    }
+    let away = sent.err().map(|why| {
+        *has = None;
+        if is_better {
+            state().better = false;
+        }
+        (Instant::now() + LEFT_ALONE, why)
+    });
+    let changed = peer.away().is_some() != away.is_some();
+    *peer.away() = away;
+    if changed {
+        crate::changes::notify(&["jake"], Vec::new());
+    }
+}
+
+/// Whether he is between two things.
+async fn idle(db: &Arc<Mutex<Database>>) -> bool {
+    let busy = store(db, |db| {
+        let working = |it: &noyce_store::JakeTask| {
+            matches!(it.status, TaskStatus::Running | TaskStatus::Publishing)
+        };
+        let tasks = db.jake_tasks(true)?.iter().any(working);
+        Ok((tasks || !db.jake_unanswered()?.is_empty(), db.jake_chat()?))
+    });
+    match busy.await {
+        Ok((false, chat)) => !chat::is_busy(db, chat.as_ref()).await,
+        _ => false,
+    }
+}
+
+async fn hand_over(
+    db: &Arc<Mutex<Database>>,
+    peer: &Peer,
+    has: &mut Option<BTreeMap<String, String>>,
+) -> Result<(), String> {
+    state().leaving = true;
+    let done = async {
+        save_work(db).await;
+        push(db, peer, has).await?;
+        let group = state().group.clone();
+        let key = proof(&group.secret, "jake lease");
+        let client = link::client()?;
+        let api = default_api();
+        ask_lease(&client, &api, &key, "release", &group.me, "", group.epoch).await;
+        let yours = json!({"type": "jake_peer", "op": "yours"});
+        peer.link.ask(&group.secret, yours).await
+    }
+    .await;
+    let mut state = state();
+    state.leaving = false;
+    state.better = false;
+    // It did not take him: he is still here, and the lease is renewed next.
+    done?;
+    state.role = Role::Standby;
+    state.free_since = None;
+    drop(state);
+    crate::changes::notify(&["jake"], Vec::new());
+    Ok(())
+}
+
+/// Something that moves: what tells its versions apart, and where it is read when it has to go.
+enum Item {
+    Ready(Value),
+    File(PathBuf),
+    Pack(String, String),
+    Accounts,
+}
+
+fn print(value: &str) -> String {
+    accounts::print(value)[..16].to_owned()
+}
+
+/// Everything he has, by name.
+fn items(db: &Database) -> Result<BTreeMap<String, (String, Item)>, Error> {
+    let mut all = BTreeMap::new();
+    let mut add = |name: String, value: Value| {
+        let value = portable(value);
+        all.insert(name, (print(&value.to_string()), Item::Ready(value)));
+    };
+    for (key, row) in db.jake_rows()? {
+        add(format!("row/{key}"), row);
+    }
+    add("settings".into(), json!(db.jake_settings()?));
+    let said = db.jake_said(DateTime::UNIX_EPOCH)?;
+    let (said, _) = thread(Vec::new(), &said, Vec::new(), false);
+    for it in said.into_iter().chain(db.jake_said_elsewhere()?) {
+        add(
+            format!("said/{}", it.id),
+            json!({"text": it.text, "at": it.at}),
+        );
+    }
+    for (name, text) in memory::all() {
+        add(format!("memory/{name}"), json!(text));
+    }
+    let known = accounts::all(db)?;
+    all.insert(
+        "accounts".into(),
+        (print(&json!(known).to_string()), Item::Accounts),
+    );
+    for (task, print) in work::packs() {
+        all.insert(
+            format!("work/{task}"),
+            (print.clone(), Item::Pack(task, print)),
+        );
+    }
+    let files = std::fs::read_dir(chat::folder()).into_iter().flatten();
+    for file in files.flatten() {
+        let Ok(about) = file.metadata() else { continue };
+        let fits = about.is_file() && about.len() < 15 * 1024 * 1024;
+        if let Some(name) = file.file_name().to_str().filter(|_| fits) {
+            // Files get a name of their own and never change.
+            all.insert(
+                format!("file/{name}"),
+                (about.len().to_string(), Item::File(file.path())),
+            );
+        }
+    }
+    Ok(all)
+}
+
+impl Item {
+    async fn load(self, db: &Arc<Mutex<Database>>) -> Result<Value, String> {
+        let gone = "Something of Jake's could not be read.";
+        match self {
+            Self::Ready(value) => Ok(value),
+            Self::File(path) => {
+                let bytes = tokio::fs::read(path).await.map_err(|_| gone)?;
+                Ok(json!(noyce_core::file_preview::encode_base64(&bytes)))
+            }
+            Self::Pack(task, print) => {
+                let read = tokio::task::spawn_blocking(move || work::read(&task, &print));
+                Ok(json!(read.await.ok().flatten().ok_or(gone)?))
+            }
+            Self::Accounts => accounts::carry(db).await,
+        }
+    }
+}
+
+/// The same text on every machine: without the folder his files are in here.
+fn portable(value: Value) -> Value {
+    let folder = chat::folder().to_string_lossy().into_owned();
+    let (one, other) = (format!("{folder}/"), format!("{folder}\\"));
+    swap(value, &|text| {
+        text.replace(&one, HERE).replace(&other, HERE)
+    })
+}
+
+fn at_home(value: Value) -> Value {
+    let folder = chat::folder().join("");
+    swap(value, &|text| text.replace(HERE, &folder.to_string_lossy()))
+}
+
+fn swap(value: Value, with: &impl Fn(&str) -> String) -> Value {
+    match value {
+        Value::String(text) => with(&text).into(),
+        Value::Object(all) => {
+            let all = all.into_iter().map(|(key, it)| (key, swap(it, with)));
+            Value::Object(all.collect())
+        }
+        Value::Array(all) => all.into_iter().map(|it| swap(it, with)).collect(),
+        other => other,
+    }
+}
+
+/// Sends what the other machine does not have.
+async fn push(
+    db: &Arc<Mutex<Database>>,
+    peer: &Peer,
+    has: &mut Option<BTreeMap<String, String>>,
+) -> Result<(), String> {
+    let group = state().group.clone();
+    let secret = group.secret.as_str();
+    let known = |reply: &Value| -> BTreeMap<String, String> {
+        serde_json::from_value(reply["has"].clone()).unwrap_or_default()
+    };
+    if has.is_none() {
+        let what = json!({"type": "jake_peer", "op": "has"});
+        *has = Some(known(&peer.link.ask(secret, what).await?));
+    }
+    let there = has.clone().unwrap_or_default();
+    let mut mine = store(db, items).await?;
+    let gone: Vec<&String> = there.keys().filter(|it| !mine.contains_key(*it)).collect();
+    let gone = json!(gone);
+    mine.retain(|name, it| there.get(name) != Some(&it.0));
+    if mine.is_empty() && gone == json!([]) {
+        return Ok(());
+    }
+    // A row can point to a file, which is there first that way.
+    let order = |name: &str| (!name.starts_with("file/"), name == "settings");
+    let mut mine: Vec<(String, Item)> = mine.into_iter().map(|(name, it)| (name, it.1)).collect();
+    mine.sort_by_key(|it| order(&it.0));
+    let (mut some, mut size) = (Map::new(), 0);
+    let mut gone = Some(gone);
+    let mut left = mine.len();
+    for (name, item) in mine {
+        let value = item.load(db).await?;
+        size += name.len() + value.to_string().len();
+        some.insert(name, value);
+        left -= 1;
+        if left > 0 && size < AT_ONCE {
+            continue;
+        }
+        size = 0;
+        send(peer, &group, std::mem::take(&mut some), gone.take()).await?;
+    }
+    if let Some(gone) = gone.take() {
+        send(peer, &group, Map::new(), Some(gone)).await?;
+    }
+    let what = json!({"type": "jake_peer", "op": "has"});
+    *has = Some(known(&peer.link.ask(secret, what).await?));
+    Ok(())
+}
+
+async fn send(
+    peer: &Peer,
+    group: &Group,
+    items: Map<String, Value>,
+    gone: Option<Value>,
+) -> Result<(), String> {
+    let push = json!({
+        "type": "jake_peer", "op": "push", "epoch": group.epoch, "from": group.me,
+        "version": env!("CARGO_PKG_VERSION"), "items": items, "gone": gone,
+    });
+    peer.link.ask(&group.secret, push).await.map(|_| ())
+}
+
+/// Takes what the machine he runs on sent.
+async fn take(db: &Arc<Mutex<Database>>, request: &Value) -> Result<(), String> {
+    if request["version"] != env!("CARGO_PKG_VERSION") {
+        return Err(format!(
+            "{} has another version of Noyce. Update both.",
+            machine_name()
+        ));
+    }
+    let epoch = request["epoch"].as_u64().unwrap_or(0);
+    {
+        let mut state = state();
+        let older = epoch < state.group.epoch;
+        if older || state.role != Role::Standby && epoch == state.group.epoch {
+            return Err("Jake is on another computer by now.".to_owned());
+        }
+        state.role = Role::Standby;
+        state.on = request["from"].as_str().map(str::to_owned);
+        if epoch > state.group.epoch {
+            state.group.epoch = epoch;
+            save(&state.group)?;
+        }
+    }
+    let gone: Vec<String> = serde_json::from_value(request["gone"].clone()).unwrap_or_default();
+    let mut rows = Vec::new();
+    let mut rest = Vec::new();
+    for (name, value) in request["items"].as_object().into_iter().flatten() {
+        let item = (name.clone(), at_home(value.clone()));
+        let row = name.starts_with("row/") || name.starts_with("said/") || name == "settings";
+        if row { &mut rows } else { &mut rest }.push(item);
+    }
+    let (in_rows, others): (Vec<String>, Vec<String>) = gone
+        .into_iter()
+        .partition(|it| it.starts_with("row/") || it.starts_with("said/"));
+    tokio::task::spawn_blocking(move || {
+        for name in &others {
+            match name.split_once('/') {
+                Some(("memory", name)) => memory::remove(name),
+                Some(("work", task)) => work::drop_task(task),
+                Some(("file", name)) => {
+                    if let Some(file) = own_file(name) {
+                        let _ = std::fs::remove_file(file);
+                    }
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    for (name, value) in rest {
+        keep(db, &name, value).await?;
+    }
+    let joined = store(db, move |db| {
+        db.atomically(|db| {
+            for name in &in_rows {
+                match name.split_once('/') {
+                    Some(("row", key)) => db.jake_drop_row(key)?,
+                    Some((_, id)) => db.jake_unsay(id)?,
+                    None => {}
+                }
+            }
+            let mut joined = false;
+            for (name, value) in &rows {
+                match (name.split_once('/'), value) {
+                    (Some(("row", key)), Value::Object(row)) => db.jake_put_row(key, row)?,
+                    (Some(("said", id)), value) => {
+                        let at = serde_json::from_value(value["at"].clone())?;
+                        db.jake_unsay(id)?;
+                        db.jake_add_own(id, SAID, value["text"].as_str().unwrap_or_default(), at)?;
+                    }
+                    (None, value) => {
+                        db.jake_set_settings(&serde_json::from_value(value.clone())?)?;
+                        joined = true;
+                    }
+                    _ => {}
+                }
+            }
+            Ok::<_, Error>(joined)
+        })
+    })
+    .await?;
+    if joined && !state().group.joined {
+        let mut state = state();
+        state.group.joined = true;
+        save(&state.group)?;
+    }
+    crate::changes::notify(&["jake"], Vec::new());
+    Ok(())
+}
+
+/// A file someone sent to Jake, by its plain name.
+fn own_file(name: &str) -> Option<PathBuf> {
+    let plain = !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':']);
+    plain.then(|| chat::folder().join(name))
+}
+
+async fn keep(db: &Arc<Mutex<Database>>, name: &str, value: Value) -> Result<(), String> {
+    match name.split_once('/') {
+        None if name == "accounts" => accounts::settle(db, value).await,
+        Some(("memory", name)) => {
+            let (name, text) = (
+                name.to_owned(),
+                value.as_str().unwrap_or_default().to_owned(),
+            );
+            let kept = tokio::task::spawn_blocking(move || {
+                memory::change(&name, |_| Ok((Some(text), ())))
+            });
+            kept.await.map_err(|error| error.to_string())?
+        }
+        Some(("work", _)) => {
+            let pack: work::Pack = serde_json::from_value(value).map_err(|it| it.to_string())?;
+            let kept = tokio::task::spawn_blocking(move || work::keep(&pack)).await;
+            kept.map_err(|error| error.to_string())?
+        }
+        Some(("file", name)) => keep_file(name, &value).await.map(|_| ()),
+        // From a later version.
+        _ => Ok(()),
+    }
+}
+
+async fn keep_file(name: &str, value: &Value) -> Result<PathBuf, String> {
+    let file = own_file(name).ok_or("That is no file for Jake.")?;
+    let bytes = crate::attachments::decode(value.as_str().unwrap_or_default())?;
+    let to = file.clone();
+    let kept = tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(chat::folder())?;
+        std::fs::write(to, bytes)
+    });
+    let failed = "Noyce could not keep a file for Jake.";
+    kept.await.map_err(|_| failed)?.map_err(|_| failed)?;
+    Ok(file)
+}
+
+/// Answers another machine. `key` is this side's key of the room it asked in.
+pub(crate) async fn answer(db: &Arc<Mutex<Database>>, request: &Value, key: &str) -> Value {
+    match answered(db, request, key).await {
+        Ok(reply) => reply,
+        Err(message) => json!({"type": "error", "request_type": "jake_peer", "message": message}),
+    }
+}
+
+async fn answered(db: &Arc<Mutex<Database>>, request: &Value, key: &str) -> Result<Value, String> {
+    let group = state().group.clone();
+    let op = request["op"].as_str().unwrap_or_default();
+    let member = !group.secret.is_empty()
+        && request["member"] == proof(&group.secret, &format!("member:{key}"));
+    let done = || Ok(json!({"type": "jake_peer"}));
+    if op == "join" {
+        return Ok(json!({"type": "jake_peer", "joined": wants_in(request, &group, member)?}));
+    }
+    if !member {
+        return Err(format!(
+            "{} is not one of Jake's machines any more. Add it again.",
+            machine_name()
+        ));
+    }
+    match op {
+        "hello" => {
+            let nonce = request["nonce"].as_str().unwrap_or_default();
+            let proof = proof(&group.secret, &format!("{nonce}:{key}"));
+            Ok(json!({"type": "jake_peer", "proof": proof}))
+        }
+        "has" => {
+            let items = store(db, items).await?;
+            let has: BTreeMap<String, String> =
+                items.into_iter().map(|(name, it)| (name, it.0)).collect();
+            Ok(json!({"type": "jake_peer", "has": has}))
+        }
+        "push" => {
+            take(db, request).await?;
+            done()
+        }
+        "yours" => {
+            let before = Utc::now();
+            let lease = proof(&group.secret, "jake lease");
+            let client = link::client()?;
+            let api = default_api();
+            let answer =
+                ask_lease(&client, &api, &lease, "renew", &group.me, "", group.epoch).await;
+            let granted = matches!(answer, Answer::Lease(_, true));
+            settle(db, answer, before);
+            if granted {
+                done()
+            } else {
+                Err("The lease was not free.".to_owned())
+            }
+        }
+        "file" => {
+            let name = request["name"].as_str().unwrap_or_default();
+            let file = keep_file(name, &request["data"]).await?;
+            Ok(json!({"type": "jake_peer", "path": file}))
+        }
+        "ask" if here() => {
+            let origin = match request["phone"].as_bool() {
+                Some(false) => CommandOrigin::Local,
+                _ => CommandOrigin::Remote,
+            };
+            let reply = Box::pin(super::control::command(db, &request["request"], origin)).await;
+            Ok(json!({"type": "jake_peer", "reply": portable(reply)}))
+        }
+        "ask" => Err("Jake is on his way to another computer. Try again in a moment.".to_owned()),
+        _ => Err("Jake does not know that request.".to_owned()),
+    }
+}
+
+/// Another machine wants this one for Jake too: the person has to say yes here.
+fn wants_in(request: &Value, group: &Group, member: bool) -> Result<bool, String> {
+    if member {
+        return Ok(true);
+    }
+    if !group.secret.is_empty() {
+        return Err(format!(
+            "{} already shares Jake with other computers. Take it off that list first.",
+            machine_name()
+        ));
+    }
+    let word = |key: &str| request[key].as_str().unwrap_or_default().to_owned();
+    let (id, name, secret) = (word("id"), word("name"), word("secret"));
+    if !crate::account_devices::is_hex(&id, 32) || secret.len() != 64 {
+        return Err("Jake does not know that request.".to_owned());
+    }
+    let name: String = name
+        .chars()
+        .filter(|it| !it.is_control())
+        .take(60)
+        .collect();
+    let machine = JakeMachine { id, name };
+    let mut state = state();
+    let new = state.asks.as_ref().is_none_or(|it| it.machine != machine);
+    state.asks = Some(Asks { machine, secret });
+    drop(state);
+    if new {
+        crate::changes::notify(&["jake"], Vec::new());
+    }
+    Ok(false)
+}
+
+/// Asks machines the person added whether they have been let in there.
+fn invite(db: &Arc<Mutex<Database>>) {
+    let group = state().group.clone();
+    for machine in group.waiting.clone() {
+        let (db, group) = (db.clone(), group.clone());
+        tokio::spawn(async move {
+            let peer = peer(&machine);
+            let Ok(_one) = peer.has.try_lock() else {
+                return;
+            };
+            let join = json!({
+                "type": "jake_peer", "op": "join", "id": group.me, "name": machine_name(),
+                "secret": group.secret,
+            });
+            let joined = match peer.link.invite(&group.secret, join).await {
+                Ok(reply) => reply["joined"] == true,
+                Err(error) => {
+                    state().trouble = Some(error);
+                    return;
+                }
+            };
+            if !joined {
+                return;
+            }
+            if let Err(error) = add_to_list(&db, machine).await {
+                tracing::warn!("a machine could not be added for Jake: {error}");
+            }
+        });
+    }
+}
+
+async fn add_to_list(db: &Arc<Mutex<Database>>, machine: JakeMachine) -> Result<(), String> {
+    let id = machine.id.clone();
+    store(db, move |db| {
+        let mut settings = db.jake_settings()?;
+        if settings.machines.iter().all(|it| it.id != machine.id) {
+            settings.machines.push(machine);
+        }
+        db.jake_set_settings(&settings)
+    })
+    .await?;
+    let mut state = state();
+    state.group.waiting.retain(|it| it.id != id);
+    state.group.joined = true;
+    state.trouble = None;
+    save(&state.group)?;
+    drop(state);
+    crate::changes::notify(&["jake"], Vec::new());
+    Ok(())
+}
+
+/// What the settings show of the machines.
+pub(super) fn shown(settings: &JakeSettings) -> Value {
+    let state = state();
+    let on = match state.role {
+        Role::Alone => return json!({"asks": state.asks.as_ref().map(|it| &it.machine)}),
+        Role::Standby => state.on.clone(),
+        Role::Arriving | Role::Holder => Some(state.group.me.clone()),
+    };
+    let list = settings.machines.iter().map(|it| {
+        let why = match state.role {
+            Role::Holder => peer(it).away().as_ref().map(|it| it.1.clone()),
+            _ => None,
+        };
+        json!({"id": it.id, "name": it.name, "away": why})
+    });
+    let list: Vec<Value> = list.collect();
+    json!({
+        "me": state.group.me,
+        "on": on,
+        "arriving": state.role == Role::Arriving,
+        "list": list,
+        "waiting": state.group.waiting,
+        "trouble": state.trouble,
+    })
+}
+
+/// Passes a request on to the machine he runs on. `None` when he runs here.
+pub(super) async fn elsewhere(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    phone: bool,
+) -> Option<Result<Value, String>> {
+    if here() {
+        return None;
+    }
+    let machines = store(db, |db| Ok(db.jake_settings()?.machines)).await;
+    let (secret, on) = {
+        let state = state();
+        let on = state.on.clone().filter(|it| *it != state.group.me);
+        (state.group.secret.clone(), on)
+    };
+    let on = on.and_then(|on| machines.ok()?.into_iter().find(|it| it.id == on));
+    let Some(on) = on else {
+        return Some(Err(
+            "Jake is moving to another computer. That takes about two minutes.".to_owned(),
+        ));
+    };
+    Some(pass_on(&on, &secret, request, phone).await)
+}
+
+async fn pass_on(
+    on: &JakeMachine,
+    secret: &str,
+    request: &Value,
+    phone: bool,
+) -> Result<Value, String> {
+    let link = &peer(on).link;
+    let mut request = request.clone();
+    // What was attached here goes first.
+    let text = request["text"].as_str().unwrap_or_default().to_owned();
+    for path in noyce_core::file_preview::attached_files(&text) {
+        let path = PathBuf::from(path);
+        let name = path.file_name().and_then(|it| it.to_str());
+        let Some(name) = name.filter(|_| path.parent() == Some(&*chat::folder())) else {
+            continue;
+        };
+        let bytes = tokio::fs::read(&path).await;
+        let bytes = bytes.map_err(|_| "That file is not there any more.".to_owned())?;
+        let data = noyce_core::file_preview::encode_base64(&bytes);
+        let file = json!({"type": "jake_peer", "op": "file", "name": name, "data": data});
+        link.ask(secret, file).await?;
+    }
+    request["text"] = portable(request["text"].take());
+    let ask = json!({"type": "jake_peer", "op": "ask", "request": request, "phone": phone});
+    let mut reply = link.ask(secret, ask).await?;
+    Ok(at_home(reply["reply"].take()))
+}
+
+/// Which computers of the account Jake could also run on.
+pub(super) async fn choices(db: &Arc<Mutex<Database>>) -> Result<Value, String> {
+    let client = link::client()?;
+    let auth = link::auth(&client).await?;
+    let me = me(&auth.user_id).await?;
+    let query = format!(
+        "spawnt_desktops?user_id=eq.{}&select=id,name,remote_enabled,accepting,last_seen_at",
+        auth.user_id
+    );
+    let all = link::directory(&client, &auth, &query).await?;
+    let known = store(db, |db| Ok(db.jake_settings()?.machines)).await?;
+    let waiting = state().group.waiting.clone();
+    let lately = Utc::now() - chrono::Duration::minutes(3);
+    let one = |it: &Value| {
+        let id = it["id"].as_str()?;
+        let taken = known.iter().chain(&waiting).any(|it| it.id == id);
+        if id == me || taken {
+            return None;
+        }
+        let seen: Option<DateTime<Utc>> = serde_json::from_value(it["last_seen_at"].clone()).ok();
+        let on = it["remote_enabled"] == true && it["accepting"] != false;
+        Some(json!({
+            "id": id, "name": it["name"], "remote": on,
+            "online": seen.is_some_and(|it| it > lately),
+        }))
+    };
+    let found: Vec<Value> = all.iter().filter_map(one).collect();
+    let remote = all
+        .iter()
+        .any(|it| it["id"] == *me && it["remote_enabled"] == true);
+    Ok(json!({"type": "jake", "computers": found, "remote": remote}))
+}
+
+/// This machine in the account's list.
+async fn me(owner: &str) -> Result<String, String> {
+    crate::account_devices::AccountDevices::default()
+        .snapshot_desktop_id(owner)
+        .await
+        .map_err(|_| "Noyce could not read this computer's id.".to_owned())
+}
+
+/// The person adds a computer. It has to be let in there too.
+pub(super) async fn add(db: &Arc<Mutex<Database>>, name: &str) -> Result<(), String> {
+    let found = choices(db).await?;
+    if found["remote"] != true {
+        return Err(
+            "Turn on Remote on this computer first: that is how Jake's machines talk.".to_owned(),
+        );
+    }
+    let all = found["computers"].as_array().cloned().unwrap_or_default();
+    let is = |it: &&Value| {
+        let named = it["name"].as_str().unwrap_or_default();
+        it["id"] == name || named.eq_ignore_ascii_case(name)
+    };
+    let it = all.iter().find(is);
+    let it =
+        it.ok_or_else(|| format!("There is no other computer called {name} on your account."))?;
+    let word = |key: &str| it[key].as_str().unwrap_or_default().to_owned();
+    let machine = JakeMachine {
+        id: word("id"),
+        name: word("name"),
+    };
+    if it["remote"] != true {
+        return Err(format!("Turn on Remote on {} first.", machine.name));
+    }
+    let client = link::client()?;
+    let auth = link::auth(&client).await?;
+    let me = me(&auth.user_id).await?;
+    if state().role == Role::Alone {
+        let group = Group {
+            secret: link::new_secret()?,
+            me: me.clone(),
+            joined: true,
+            ..Group::default()
+        };
+        save(&group)?;
+        let this = JakeMachine {
+            id: me,
+            name: machine_name(),
+        };
+        store(db, move |db| {
+            let mut settings = db.jake_settings()?;
+            settings.machines = vec![this];
+            db.jake_set_settings(&settings)
+        })
+        .await?;
+        let mut state = state();
+        state.group = group;
+        // Nobody else knows the lease yet.
+        state.role = Role::Holder;
+        state.renewed = Utc::now();
+    }
+    let mut state = state();
+    state.group.waiting.push(machine);
+    save(&state.group)
+}
+
+/// The person lets this computer be one of Jake's, or not. What he knew here is kept in a file.
+pub(super) async fn allow(db: &Arc<Mutex<Database>>, yes: bool) -> Result<(), String> {
+    let asks = state().asks.take();
+    let asks = asks.ok_or("No computer asks for that any more.")?;
+    if !yes {
+        return Ok(());
+    }
+    let before = store(db, |db| {
+        let items = items(db)?.into_iter();
+        let ready = items.filter_map(|(name, (_, it))| match it {
+            Item::Ready(value) => Some((name, at_home(value))),
+            _ => None,
+        });
+        Ok(Value::Object(ready.collect()))
+    })
+    .await?;
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+    let kept = noyce_platform::noyce_home().join(format!("jake-before-{stamp}.json"));
+    noyce_platform::write_private_file(&kept, before.to_string().as_bytes())
+        .map_err(|_| "Noyce could not keep what Jake knew here.".to_owned())?;
+    let client = link::client()?;
+    let auth = link::auth(&client).await?;
+    let group = Group {
+        secret: asks.secret,
+        me: me(&auth.user_id).await?,
+        ..Group::default()
+    };
+    save(&group)?;
+    let mut state = state();
+    state.group = group;
+    state.on = Some(asks.machine.id);
+    state.role = Role::Standby;
+    Ok(())
+}
+
+/// Takes a computer off the list. It is told, if it can be reached.
+pub(super) async fn remove(db: &Arc<Mutex<Database>>, id: &str) -> Result<(), String> {
+    let waiting = {
+        let mut state = state();
+        let before = state.group.waiting.len();
+        state.group.waiting.retain(|it| it.id != id);
+        save_if(before != state.group.waiting.len(), &state.group)?
+    };
+    let id = id.to_owned();
+    let (machine, settings) = store(db, move |db| {
+        let mut settings = db.jake_settings()?;
+        let machine = settings.machines.iter().find(|it| it.id == id).cloned();
+        settings.machines.retain(|it| it.id != id);
+        db.jake_set_settings(&settings)?;
+        Ok((machine, settings))
+    })
+    .await?;
+    let Some(machine) = machine else {
+        return waiting
+            .then_some(())
+            .ok_or_else(|| "That computer is not on the list.".to_owned());
+    };
+    let group = state().group.clone();
+    if machine.id == group.me {
+        // The others hear it from here, then find the lease free.
+        for other in &settings.machines {
+            let peer = peer(other);
+            let mut has = peer.has.lock().await;
+            if let Err(error) = push(db, &peer, &mut has).await {
+                tracing::warn!("a machine of Jake's was not told: {error}");
+            }
+        }
+        let key = proof(&group.secret, "jake lease");
+        let client = link::client()?;
+        let api = default_api();
+        ask_lease(&client, &api, &key, "release", &group.me, "", group.epoch).await;
+        return Ok(());
+    }
+    tokio::spawn(async move {
+        let only = Map::from_iter([("settings".to_owned(), json!(settings))]);
+        let peer = peer(&machine);
+        if let Err(error) = send(&peer, &group, only, None).await {
+            tracing::warn!("a machine taken off Jake's list was not told: {error}");
+        }
+        peer.link.forget();
+    });
+    Ok(())
+}
+
+fn save_if(changed: bool, group: &Group) -> Result<bool, String> {
+    if changed {
+        save(group)?;
+    }
+    Ok(changed)
+}

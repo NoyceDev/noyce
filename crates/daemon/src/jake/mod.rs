@@ -10,9 +10,11 @@ mod desk;
 mod engine;
 mod github;
 mod gitlab;
+mod hop;
 mod intake;
 mod jira;
 mod linear;
+mod link;
 mod local;
 mod mail;
 mod memory;
@@ -22,6 +24,7 @@ mod remind;
 mod talks;
 mod tools;
 mod watch;
+mod work;
 
 #[cfg(test)]
 mod desk_tests;
@@ -38,6 +41,7 @@ pub(crate) use accounts::hosts;
 pub(crate) use chat::{HERE, folder};
 pub(crate) use control::{NOT_ON_PHONE, command};
 pub(crate) use engine::{new_worktree, working};
+pub(crate) use hop::answer;
 pub(crate) use outbox::CARD;
 pub(crate) use places::{listens, receive};
 pub(crate) use tools::{call, definitions, needs, only_his};
@@ -57,11 +61,19 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     chat::spawn(&db);
     tokio::spawn(remind::serve(db.clone()));
     tokio::spawn(places::serve(db.clone()));
+    tokio::spawn(hop::serve(db.clone()));
     let mut watcher = watch::Watcher::new(db.clone(), crate::connections::Endpoints::live());
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         ticker.tick().await;
+        if !hop::here() {
+            if hop::must_end() {
+                engine.leave().await;
+                chat::leave(&db).await;
+            }
+            continue;
+        }
         chat::rest(&db).await;
         if let Err(error) = watcher.tick().await {
             tracing::warn!("Jake could not look for news: {error}");

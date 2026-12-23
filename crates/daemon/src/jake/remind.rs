@@ -26,6 +26,10 @@ const LATE: chrono::Duration = chrono::Duration::minutes(5);
 /// Keeps the time for as long as Noyce runs.
 pub(super) async fn serve(db: Arc<Mutex<Database>>) {
     loop {
+        if !super::hop::here() {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        }
         let greets = store(&db, |db| Ok(morning_due(db, &Local::now())?.is_some()));
         let desk = match greets.await {
             Ok(true) => super::desk::today(&db).await,

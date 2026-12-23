@@ -82,6 +82,8 @@ pub fn hello(settings: &super::JakeSettings) -> String {
     }
 }
 
+/// Jake said it on another machine.
+pub const SAID: &str = "said";
 /// Jake says what he was asked to remind the person of.
 pub const REMINDER: &str = "reminder";
 /// What the person asked for earlier and that is due now. Jake's agent gets it; the thread shows

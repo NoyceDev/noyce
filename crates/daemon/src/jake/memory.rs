@@ -29,6 +29,26 @@ pub(super) fn read(name: &str) -> Result<String, String> {
     }
 }
 
+/// Every memory, by name.
+pub(super) fn all() -> Vec<(String, String)> {
+    let folder = noyce_platform::noyce_home().join("memory");
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let names = files.filter_map(|it| {
+        let name = it.file_name().into_string().ok()?;
+        name.strip_suffix(".md").map(str::to_owned)
+    });
+    names
+        .filter_map(|it| Some((it.clone(), read(&it).ok()?)))
+        .collect()
+}
+
+/// Deletes a memory.
+pub(super) fn remove(name: &str) {
+    if let Ok(file) = file(name) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
 /// Changes a memory. `work` gets what is there and gives the new text, and an answer.
 pub(super) fn change<T>(
     name: &str,

@@ -13,6 +13,7 @@ use noyce_core::jake::{BriefKind, OutboxState, TalkPlace, ThreadMessage};
 use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::{Database, Error};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -80,6 +81,13 @@ pub(super) async fn link(db: &Arc<Mutex<Database>>, place: &str) -> Result<Strin
             "Noyce has no {named} bot yet. Set one up in Settings > {named} first."
         ));
     }
+    let kind = match place {
+        "slack" => ConnectorKind::Slack,
+        _ => ConnectorKind::Discord,
+    };
+    if !crate::bot_lease::may_reply(DEFAULT_PROFILE_ID, kind) && !super::hop::alone() {
+        return Err("That bot runs on another of your computers. Link Jake there.".to_owned());
+    }
     code(place)
 }
 
@@ -137,12 +145,9 @@ pub(crate) async fn receive(
         && let Some(right) = try_code(place, code)
     {
         let said = if right {
-            let (linked, link) = (here.clone(), it.event_id.clone());
+            let link = it.event_id.clone();
+            tell_him(db, json!({"op": "linked", "to": here})).await?;
             store(db, move |db| {
-                let mut settings = db.jake_settings()?;
-                settings.talks_in.retain(|it| it.place != linked.place);
-                settings.talks_in.push(linked);
-                db.jake_set_settings(&settings)?;
                 let sent = Sent {
                     since: Utc::now(),
                     link,
@@ -175,8 +180,20 @@ pub(crate) async fn receive(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    chat::say(db, &id, &it.text, None, Some(place)).await?;
+    let said = json!({"op": "say", "id": id, "text": it.text, "from": place});
+    tell_him(db, said).await?;
     Ok(true)
+}
+
+/// Tells Jake something from here, on whichever machine he is.
+async fn tell_him(db: &Arc<Mutex<Database>>, mut request: Value) -> Result<(), String> {
+    request["type"] = json!("jake");
+    let origin = crate::remote::CommandOrigin::Local;
+    let reply = Box::pin(super::control::command(db, &request, origin)).await;
+    match reply["type"].as_str() {
+        Some("error") => Err(reply["message"].as_str().unwrap_or_default().to_owned()),
+        _ => Ok(()),
+    }
 }
 
 /// `jake 123456`, or only the number.
@@ -263,6 +280,11 @@ async fn bring(
     let place = to.place.clone();
     let new = store(db, move |db| {
         let mut sent = sent(db, &place)?;
+        if sent.since == DateTime::UNIX_EPOCH {
+            // Linked on another computer: what was said until now is there already.
+            sent.since = Utc::now();
+            save_sent(db, &place, &sent)?;
+        }
         let mut new = lately(db, busy)?;
         sent.ids.retain(|id| new.iter().any(|it| it.id == *id));
         new.retain(|it| it.at >= sent.since && !sent.ids.contains(&it.id));
