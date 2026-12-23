@@ -13,6 +13,12 @@ const STEP = 'step:';
 export const stepChatId = (step: string) => STEP + step;
 export const stepOf = (chatId: string | null) => (chatId?.startsWith(STEP) ? chatId.slice(STEP.length) : null);
 
+/** Another model and going on after a limit are for the computer the chat is on. */
+const THERE: Record<string, Reply> = {
+  models: { type: 'models', providers: [] },
+  schedules: { type: 'schedules', schedules: [], resume: null, resume_supported: false },
+};
+
 class StepLink extends RemoteLink {
   constructor(private readonly here: Source, private readonly step: string) {
     super();
@@ -27,6 +33,8 @@ class StepLink extends RemoteLink {
   reconnect() { /* Each request makes its own way. */ }
 
   protected async dispatch(request: Record<string, unknown>): Promise<Reply> {
+    const there = THERE[String(request.type)];
+    if (there) return there;
     return (await askJake<{ reply: Reply }>(this.here, 'step_chat', { step: this.step, request })).reply;
   }
 }
@@ -42,7 +50,7 @@ export function useStepChat(here: Source, step: string | null): { source: Source
   const [error, setError] = useState('');
   const load = useCallback(() => { void made?.link.request({ type: 'sessions' }, 'sessions').then((it) => {
     const row = (it.sessions as RawSession[])[0];
-    if (row) setChat(chatFromRow(row));
+    if (row) setChat({ ...chatFromRow(row), canSwitchModel: false });
     setError(row ? '' : 'The agent has not written anything yet.');
   }, (e: Error) => setError(e.message)); }, [made]);
   useDataChanged(made?.source, ['chats'], load);
