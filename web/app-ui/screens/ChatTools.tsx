@@ -7,11 +7,9 @@ import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } fr
 import { OpenExternalFile } from '../ui/OpenExternalFile';
 import { openLink } from '../ui/links';
 import { isRemoteChat } from '../shell/RemoteSession';
-import MarkdownIt from 'markdown-it';
 // Everything a chat can do beyond messages: the agent terminal, files, artifacts, the
 // queue and schedules, folder setup, resume and worktree actions. Every call goes through
 // source.command, the desktop's one protocol, so desktop, web and phone behave the same.
-import { highlightLines, isCode } from '../ui/highlight';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useViewportMenu } from '../ui/use-viewport-menu';
 import type { Chat, Reply, Source } from '../data/source';
@@ -25,7 +23,9 @@ import { GitConflicts } from '../ui/GitConflicts';
 import type { RepoState } from '../ui/git-actions';
 import { when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { FileContents } from '../ui/FileContents';
 import { ImageViewer } from '../ui/ImageViewer';
+import type { EditorPick } from '../ui/SendToAgent';
 import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
 import { saveToDevice } from '../ui/save';
 import { readTextSize, watchEffectiveTheme } from '../../lib/theme';
@@ -522,22 +522,7 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
 
 /* ---------- Files and artifacts ---------- */
 
-/** A file's text with line numbers and syntax colors, like an editor shows it. */
-function CodeView({ text, language, path }: { text: string; language: string; path: string }) {
-  const lines = useMemo(() => highlightLines(text, language, path), [text, language, path]);
-  return (
-    <div className="code-view" role="region" aria-label={`${path.split(/[\\/]/).pop() || 'File'} contents`} tabIndex={0} style={{ ['--gutter' as string]: `${String(lines.length).length + 1}ch` }}>
-      {lines.map((html, i) => <div key={i} className="cl"><span className="ln" aria-hidden="true">{i + 1}</span><code dangerouslySetInnerHTML={{ __html: html || ' ' }} /></div>)}
-    </div>
-  );
-}
-
 export interface Preview { /** Found by name before a large folder's search finished. */ searchIncomplete?: boolean; path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** Images in the opening scope, with keys that restore thumbnail focus. */ gallery?: ImageGallery; chatGallery?: ImageGallery }
-
-/** Only real web addresses become links: "AGENTS.md" and "README.md" are file names, not domains. */
-export function onlyWebLinks(md: MarkdownIt): void {
-  (md as unknown as { linkify: { set: (options: object) => void } }).linkify.set({ fuzzyLink: false, fuzzyEmail: false, fuzzyIP: false });
-}
 
 /** Opens a file in the chat's folder for the file pane; rejects when it is not there. */
 export function openWorkspaceFile(source: Source, chatId: string, path: string, lookupByName = false): Promise<Preview> {
@@ -606,13 +591,7 @@ export function toPreview(r: Reply): Preview {
   return { path: str(r.path), name: str(r.name) || str(r.title) || str(r.path).split(/[\\/]/).pop() || '', kind: str(r.kind), language: str(r.language), content: typeof r.content === 'string' ? r.content : undefined, dataUrl: typeof r.data_url === 'string' ? r.data_url : undefined, revision: typeof r.revision === 'string' ? r.revision : undefined, truncated: Boolean(r.truncated) };
 }
 
-/** Kinds with no readable text: showing their bytes as code would only be noise. */
-const cannotRender = (p: Preview) => p.kind === 'binary' || p.kind === 'pdf' || p.kind === 'image' || p.kind === 'svg';
-
 const EDITABLE = new Set(['text', 'code', 'markdown', 'json', 'csv']);
-// html: false escapes any HTML in the file, so rendering it is safe.
-const md = new MarkdownIt({ html: false, linkify: true, highlight: (code, lang) => (isCode(lang, '') ? highlightLines(code, lang).join(String.fromCharCode(10)) : '') });
-onlyWebLinks(md);
 
 export function FileView({ source, chat, preview, width, onClose, onOpenFile, onOpenUrl, onDirtyChange, tabs, layoutControl }: { source: Source; chat: Chat; preview: Preview; width: number; onClose: () => void; onOpenFile?: (p: Preview) => void; onOpenUrl?: (url: string) => void; onDirtyChange?: (dirty: boolean) => void; tabs?: React.ReactNode; layoutControl?: React.ReactNode }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -649,6 +628,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
     if (key) requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-thumb-key="${CSS.escape(key)}"]`)?.focus());
   };
   const diagnosticRequest = useRef('');
+  const editorPick = useRef<EditorPick | null>(null);
   const [source_, setSource] = useState(false);
   const draftKey = `noyce-file-draft:${chat.workspace || chat.id}:${preview.path}`;
   useEffect(() => {
@@ -745,9 +725,9 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
           </>
         ) : (
           <>
-            {preview.kind === 'markdown' && saved != null && <button type="button" className="btn" aria-pressed={source_} onClick={() => setSource((v) => !v)}>{source_ ? 'Preview' : 'Source'}</button>}
+            {(preview.kind === 'markdown' || preview.kind === 'html') && saved != null && <button type="button" className="btn" aria-pressed={source_} onClick={() => setSource((v) => !v)}>{source_ ? 'Preview' : 'Source'}</button>}
             {canEdit && <button type="button" className="btn" onClick={() => { setDraft(saved ?? ''); setNote(''); }}>Edit</button>}
-            {preview.inRepo && !isRemoteChat(chat) && <button type="button" className="btn" onClick={openIde}><Icon name="external" size={15} />Open in IDE</button>}
+            {preview.inRepo && !isRemoteChat(chat) && <button type="button" className="btn file-ide" aria-label="Open in IDE" title="Open in IDE" onClick={openIde}><Icon name="external" size={15} /><span>Open in IDE</span></button>}
             {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => {
               const name = shown?.name ?? preview.name;
               void saveToDevice(name, { dataUrl: shown?.dataUrl ?? preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file.' : r === 'shared' ? '' : `Saved ${name}.`));
@@ -767,17 +747,15 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         onCancel={() => setAsk(null)}
         onConfirm={() => { const a = ask; setAsk(null); if (a === 'overwrite') save(true); else if (a === 'reload') reload(); else { setDraft(null); setNote(''); } }}
       />}
-      {draft != null ? (
-        <MonacoEditor value={draft} language={preview.language} path={preview.path} readOnly={busy} diagnostics={diagnostics} onChange={(value) => { diagnosticRequest.current = ''; setDiagnostics([]); setDraft(value); }} onSave={() => save()} />
-      )
-        : shown && gallery ? <ImageViewer src={shown.dataUrl} alt={shown.name} autoFocus position={gallery.items.length > 1 ? `${shownIndex + 1} of ${gallery.items.length}` : undefined} onPrev={gallery.items.length > 1 ? () => step(-1) : undefined} onNext={gallery.items.length > 1 ? () => step(1) : undefined} onEscape={closeAndRefocus} />
-        : preview.dataUrl && (preview.kind === 'image' || preview.kind === 'svg') ? <ImageViewer src={preview.dataUrl} alt={preview.name} onEscape={preview.gallery ? closeAndRefocus : undefined} />
-        : preview.dataUrl && preview.kind === 'pdf' ? <iframe className="file-frame" title={preview.name} src={preview.dataUrl} sandbox="" />
-        : preview.kind === 'html' && saved != null ? <iframe className="file-frame" title={preview.name} srcDoc={saved} sandbox="" />
-        : preview.kind === 'markdown' && saved != null && !source_ ? <div className="md file-md" onClick={(e) => followLink(e, { source, chat, folder: preview.path.split('/').slice(0, -1).join('/'), onOpen: (p) => onOpenFile?.(p), onBrowser: onOpenUrl, onError: setNote })} dangerouslySetInnerHTML={{ __html: md.render(saved) }} />
-        : cannotRender(preview) ? <OpenExternalFile source={source} sessionId={chat.id} path={preview.path} remote={isRemoteChat(chat)} />
-        : saved != null ? <CodeView text={saved} language={preview.language} path={preview.path} />
-        : <OpenExternalFile source={source} sessionId={chat.id} path={preview.path} remote={isRemoteChat(chat)} />}
+      <FileContents file={preview} text={draft ?? saved} asCode={source_} editor={editorPick} note={dirty ? 'with edits not saved yet' : undefined}
+        onLink={(e) => followLink(e, { source, chat, folder: preview.path.split('/').slice(0, -1).join('/'), onOpen: (p) => onOpenFile?.(p), onBrowser: onOpenUrl, onError: setNote })}
+        onEscape={preview.gallery ? closeAndRefocus : undefined}
+        otherwise={<OpenExternalFile source={source} sessionId={chat.id} path={preview.path} remote={isRemoteChat(chat)} />}>
+        {draft != null
+          ? <MonacoEditor value={draft} language={preview.language} path={preview.path} readOnly={busy} diagnostics={diagnostics} selected={editorPick} onChange={(value) => { diagnosticRequest.current = ''; setDiagnostics([]); setDraft(value); }} onSave={() => save()} />
+          : shown && gallery ? <ImageViewer src={shown.dataUrl} alt={shown.name} path={shown.dataUrl === preview.dataUrl ? preview.path : shown.name} autoFocus position={gallery.items.length > 1 ? `${shownIndex + 1} of ${gallery.items.length}` : undefined} onPrev={gallery.items.length > 1 ? () => step(-1) : undefined} onNext={gallery.items.length > 1 ? () => step(1) : undefined} onEscape={closeAndRefocus} />
+          : undefined}
+      </FileContents>
       {preview.truncated && <p className="term-note">Showing the start of a large file. Open it in your IDE to edit it.</p>}
     </section>
   );

@@ -1,14 +1,17 @@
-// The small toolbar over text selected in a chat's history: Ask in side chat and Quote.
-// It shows once the selection is made (not while dragging), sits just above it inside the
+// The small toolbar over text selected in a chat's history or in an open file: Ask in side chat
+// and Quote. It shows once the selection is made (not while dragging), sits just above it inside the
 // viewport, and goes away on Escape, when the selection is cleared, or when it scrolls out of
 // view. Ctrl+L (Cmd+L) quotes and Ctrl+Shift+L asks in a side chat while history text is selected.
 
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
 import { NOT_HISTORY, selectionShortcut, shortcutHint, toolbarPosition, type Rect, type SelectionAction } from './side-chat';
 
-type Picked = { text: string; rect: Rect };
+export type Picked = { text: string; rect: Rect; /** Lets go of a selection this page does not hold, such as one inside a frame. */ clear?: () => void };
+
+/** Where a floating bar goes so an open dialog's focus trap and stacking keep it. */
+export const layerOf = (el: Element | null): Element => el?.closest('.lightbox, .modal-backdrop') ?? document.body;
 
 const element = (node: Node | null): Element | null => (node instanceof Element ? node : node?.parentElement ?? null);
 
@@ -27,19 +30,24 @@ function pickedIn(root: HTMLElement | null): Picked | null {
   return { text, rect: { left: r.left, right: r.right, top: Math.max(r.top, box.top), bottom: Math.min(r.bottom, box.bottom) } };
 }
 
-export function SelectionToolbar({ scroller, quoteBlocked, onQuote, onSide, onNotice }: {
-  /** The chat's scrolling history. */
-  scroller: RefObject<HTMLDivElement | null>;
+export function SelectionToolbar({ scroller, quoteBlocked, onQuote, onSide, onNotice, pick = pickedIn }: {
+  /** The chat's scrolling history, or the open file. */
+  scroller: RefObject<HTMLElement | null>;
+  /** Reads what is selected in there. A file adds its path and lines (SendToAgent.tsx). */
+  pick?: (root: HTMLElement | null) => Picked | null;
   /** Why this chat cannot take a quote (no message box), or null when it can. */
   quoteBlocked: string | null;
   onQuote: (text: string) => void;
-  onSide: (text: string) => void;
+  /** Left out where no side chat can start, such as before a chat exists. */
+  onSide?: (text: string) => void;
   /** Shows a short message, e.g. why Quote is not available here. */
   onNotice: (message: string) => void;
 }) {
   const [picked, setPicked] = useState<Picked | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; placement: 'above' | 'below' } | null>(null);
   const bar = useRef<HTMLDivElement>(null);
+  const read = useRef(pick);
+  read.current = pick;
   const dragging = useRef(false);
   // Escape hides the toolbar for this selection; a new selection brings it back.
   const dismissed = useRef<string | null>(null);
@@ -48,7 +56,7 @@ export function SelectionToolbar({ scroller, quoteBlocked, onQuote, onSide, onNo
 
   const update = useCallback(() => {
     if (dragging.current) { setPicked(null); return; }
-    const next = pickedIn(scroller.current);
+    const next = read.current(scroller.current);
     if (!next) dismissed.current = null;
     setPicked(next && dismissed.current !== next.text ? next : null);
   }, [scroller]);
@@ -56,10 +64,12 @@ export function SelectionToolbar({ scroller, quoteBlocked, onQuote, onSide, onNo
   const run = useCallback((action: SelectionAction, text: string) => {
     const { quoteBlocked: blocked, onQuote: quote, onSide: side, onNotice: notice } = latest.current;
     if (action === 'quote' && blocked) { notice(blocked); return; }
+    if (action === 'side' && !side) return;
+    read.current(scroller.current)?.clear?.();
     window.getSelection()?.removeAllRanges();
     setPicked(null);
-    if (action === 'quote') quote(text); else side(text);
-  }, []);
+    if (action === 'quote') quote(text); else side?.(text);
+  }, [scroller]);
 
   useEffect(() => {
     let frame = 0;
@@ -75,14 +85,14 @@ export function SelectionToolbar({ scroller, quoteBlocked, onQuote, onSide, onNo
     const key = (event: KeyboardEvent) => {
       const action = selectionShortcut(event);
       if (action) {
-        const now = pickedIn(scroller.current);
+        const now = read.current(scroller.current);
         if (!now) return;
         event.preventDefault();
         event.stopPropagation();
         run(action, now.text);
         return;
       }
-      const shown = pickedIn(scroller.current);
+      const shown = read.current(scroller.current);
       if (!shown || dismissed.current === shown.text) return;
       if (event.key === 'Escape') {
         event.stopPropagation();
@@ -99,7 +109,8 @@ export function SelectionToolbar({ scroller, quoteBlocked, onQuote, onSide, onNo
     };
     document.addEventListener('selectionchange', soon);
     root?.addEventListener('pointerdown', down);
-    root?.addEventListener('scroll', soon, { passive: true });
+    // Captured: an open file scrolls in a box of its own inside the root.
+    root?.addEventListener('scroll', soon, { passive: true, capture: true });
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
     window.addEventListener('resize', soon);
@@ -108,7 +119,7 @@ export function SelectionToolbar({ scroller, quoteBlocked, onQuote, onSide, onNo
       cancelAnimationFrame(frame);
       document.removeEventListener('selectionchange', soon);
       root?.removeEventListener('pointerdown', down);
-      root?.removeEventListener('scroll', soon);
+      root?.removeEventListener('scroll', soon, true);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
       window.removeEventListener('resize', soon);
@@ -119,40 +130,60 @@ export function SelectionToolbar({ scroller, quoteBlocked, onQuote, onSide, onNo
   useLayoutEffect(() => {
     if (!picked || !bar.current) { setPos(null); return; }
     const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-    setPos(toolbarPosition(picked.rect, { width: bar.current.offsetWidth, height: bar.current.offsetHeight }, { width: window.innerWidth, height: window.innerHeight }, { touch }));
+    const size = { width: bar.current.offsetWidth, height: bar.current.offsetHeight };
+    const next = toolbarPosition(picked.rect, size, { width: window.innerWidth, height: window.innerHeight }, { touch });
+    // It stays over what it belongs to: text at the left edge of a file must not put it on the side bar.
+    const own = scroller.current?.getBoundingClientRect();
+    const left = own && own.width > size.width + 16 ? Math.round(Math.min(Math.max(next.left, own.left + 8), own.right - size.width - 8)) : next.left;
+    setPos({ ...next, left });
   }, [picked, quoteBlocked]);
 
-  if (!picked || typeof document === 'undefined') return null;
+  if (!picked || typeof document === 'undefined' || (quoteBlocked && !onSide)) return null;
   const side = shortcutHint('side');
   const quote = shortcutHint('quote');
-  const keep = (event: React.MouseEvent) => event.preventDefault();
+  return createPortal(
+    <SelectionBar bar={bar} label="Selected text" pos={pos} onEscape={() => { dismissed.current = picked.text; setPicked(null); }} actions={[
+      ...(onSide ? [{ icon: 'chats', label: 'Ask in side chat', title: `Ask about this in a side chat (${side.label})`, shortcut: side, run: () => run('side', picked.text) }] : []),
+      ...(quoteBlocked ? [] : [{ icon: 'quote', label: 'Quote', title: `Quote in the message box (${quote.label})`, shortcut: quote, run: () => run('quote', picked.text) }]),
+    ]} />,
+    layerOf(scroller.current),
+  );
+}
+
+type BarAction = { icon: string; label: string; title: string; shortcut?: { label: string; aria: string }; run: () => void };
+
+/** The bar itself, for selected text and for an area of a picture. */
+export function SelectionBar({ bar, label, pos, actions, onEscape }: {
+  bar: RefObject<HTMLDivElement | null>;
+  label: string;
+  pos: { left: number; top: number; placement: 'above' | 'below' } | null;
+  actions: BarAction[];
+  onEscape: () => void;
+}) {
   const arrows = (event: React.KeyboardEvent) => {
     const buttons = Array.from(bar.current?.querySelectorAll('button') ?? []);
     const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
     if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && at >= 0) {
       event.preventDefault();
+      event.stopPropagation();
       buttons[(at + (event.key === 'ArrowRight' ? 1 : buttons.length - 1)) % buttons.length]?.focus();
     } else if (event.key === 'Escape') {
       event.stopPropagation();
-      dismissed.current = picked.text;
-      setPicked(null);
+      onEscape();
     }
   };
-  return createPortal(
-    <div ref={bar} className="side-toolbar" role="toolbar" aria-label="Selected text" aria-orientation="horizontal" data-placement={pos?.placement}
+  return (
+    <div ref={bar} className="side-toolbar" role="toolbar" aria-label={label} aria-orientation="horizontal" data-placement={pos?.placement}
       style={{ left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? 'visible' : 'hidden' }} onKeyDown={arrows}>
-      <button type="button" className="side-toolbar-btn" aria-keyshortcuts={side.aria} title={`Ask about this in a side chat (${side.label})`}
-        onMouseDown={keep} onClick={() => run('side', picked.text)}>
-        <Icon name="chats" size={15} /><span>Ask in side chat</span><kbd className="side-toolbar-key" aria-hidden="true">{side.label}</kbd>
-      </button>
-      {!quoteBlocked && <>
-        <span className="side-toolbar-divider" aria-hidden="true" />
-        <button type="button" className="side-toolbar-btn" aria-keyshortcuts={quote.aria} title={`Quote in the message box (${quote.label})`}
-          onMouseDown={keep} onClick={() => run('quote', picked.text)}>
-          <Icon name="quote" size={15} /><span>Quote</span><kbd className="side-toolbar-key" aria-hidden="true">{quote.label}</kbd>
-        </button>
-      </>}
-    </div>,
-    document.body,
+      {actions.map((action, i) => (
+        <Fragment key={action.label}>
+          {i > 0 && <span className="side-toolbar-divider" aria-hidden="true" />}
+          <button type="button" className="side-toolbar-btn" aria-keyshortcuts={action.shortcut?.aria} title={action.title}
+            onMouseDown={(event) => event.preventDefault()} onClick={action.run}>
+            <Icon name={action.icon} size={15} /><span>{action.label}</span>{action.shortcut && <kbd className="side-toolbar-key" aria-hidden="true">{action.shortcut.label}</kbd>}
+          </button>
+        </Fragment>
+      ))}
+    </div>
   );
 }

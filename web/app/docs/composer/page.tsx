@@ -64,7 +64,7 @@ export default function Page() {
         </ul>
         <p>{"Side chats work with every agent you can start a chat with: Claude Code, Codex, Antigravity, OpenCode and CLI agents picked in the message box. They use the brief rather than the agent's own fork command, because a fork would copy the main chat's whole history into the side chat. A terminal command started from Settings cannot have a side chat."}</p>
         <p>{"If the side chat cannot start, for example because the agent is not installed or not signed in, or the folder is gone, its pane says what happened and how to fix it, with Try again. When the workspace already shows 9 panes, Noyce first asks which pane to replace."}</p>
-        <p>{"Press Escape, click elsewhere or scroll the selection away to hide the toolbar. To reach it with the keyboard, press Tab while the text is selected, then use the arrow keys. The shortcuts act only on text selected in a chat's history, never in the message box, a terminal or an editor. On a phone the toolbar appears below the selection, clear of the phone's own copy menu. The website demo shows the side chat pane with a note, because it cannot start agents."}</p>
+        <p>{"Press Escape, click elsewhere or scroll the selection away to hide the toolbar. To reach it with the keyboard, press Tab while the text is selected, then use the arrow keys. The shortcuts act on text selected in a chat's history or in an open file, never in the message box or a terminal. On a phone the toolbar appears below the selection, clear of the phone's own copy menu. The website demo shows the side chat pane with a note, because it cannot start agents."}</p>
       </section>
       <section>
         <h2>{"Send later"}</h2>

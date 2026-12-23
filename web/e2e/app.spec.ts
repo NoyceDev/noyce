@@ -2295,10 +2295,10 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
   await expect(filePane.locator('.file-md script')).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
 
-  // Inspect PDF selection in isolated sandboxed iframe before send
+  // A PDF is drawn by Noyce itself, never handed to the browser in a frame; this one has no pages.
   await page.getByRole('button', { name: 'Preview spec.pdf' }).click();
-  const pdfFrame = filePane.locator('iframe.file-frame');
-  await expect(pdfFrame).toHaveAttribute('sandbox', '');
+  await expect(filePane.getByText(/the file is damaged or is not a PDF/)).toBeVisible();
+  await expect(filePane.locator('iframe')).toHaveCount(0);
 
   // Cancel in-flight upload retains draft and files
   await page.locator('#composer-input').fill('Check attached');

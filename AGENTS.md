@@ -104,6 +104,10 @@ CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: r
 - Line endings: the repo is LF (`.gitattributes`). Parsers must accept both `\n` and `\r\n`.
 - Before merging platform-touching code, run the `cross-platform-review` skill.
 
+### Everything a person can open can be selected from
+
+Any place that shows a file, a diff, a picture or a page lets a person select text, or drag over an area, and quote it, ask about it in a side chat or add it to the message. This holds for every viewer, every agent, desktop and phone, and for every viewer added later. A new kind of file goes into `SELECTS` (`web/app-ui/ui/send-to-agent.ts`) and `VIEWERS` (`web/app-ui/ui/FileContents.tsx`), and a new place that shows files wraps them in `SendToAgent` (`web/app-ui/ui/SendToAgent.tsx`). `web/test/send-to-agent.test.mjs` and `web/e2e/select-to-agent.spec.ts` fail for a kind without it.
+
 ## 8. Workflow
 
 - **Maintainer-local rules:** if `localdocs/AGENTS.local.md` exists (it is git-ignored), read it too and follow it.

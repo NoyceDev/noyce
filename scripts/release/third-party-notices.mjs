@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Write the release THIRD_PARTY_NOTICES.html: cargo-about's Rust notices (about.hbs) followed by
 // the licenses of the web files the console bundles (xterm.js, its fit addon, the chat Markdown
-// renderer and the fonts). CI runs this for every packaged build; it needs cargo-about
+// renderer, pdf.js and the fonts). CI runs this for every packaged build; it needs cargo-about
 // (`cargo install cargo-about --locked --features cli`).
 //
 // Usage: node scripts/release/third-party-notices.mjs <output.html>
@@ -29,6 +29,7 @@ export function releaseNotices(rustNotices, repoRoot = root) {
     + `<h2>xterm.js 6.0.0 (MIT)</h2><pre>${htmlEncode(read('vendor', 'XTERM-LICENSE.txt'))}</pre>`
     + `<h2>xterm addon-fit 0.11.0 (MIT)</h2><pre>${htmlEncode(read('vendor', 'XTERM-FIT-LICENSE.txt'))}</pre>`
     + `<h2>Chat Markdown renderer</h2><pre>${htmlEncode(read('vendor', 'MARKDOWN-LICENSE.txt'))}</pre>`
+    + `<h2>pdf.js (Apache-2.0)</h2><pre>${htmlEncode(read('vendor', 'PDFJS-LICENSE.txt'))}</pre>`
     + fonts.join('\n'));
 }
 

@@ -1,0 +1,101 @@
+// Select to agent: select text in any file Noyce shows, or draw a box on a picture, and put it in
+// the chat's message box or a side chat. The wording and the arithmetic live here, free of React;
+// SendToAgent.tsx draws it and FileContents.tsx shows the files.
+
+import { quoteMarkdown } from './side-chat';
+
+/** How each kind of file is selected from: its text, an area of its picture, or both. */
+export const SELECTS = {
+  text: 'text',
+  code: 'text',
+  json: 'text',
+  csv: 'text',
+  markdown: 'text',
+  html: 'text',
+  other: 'text',
+  image: 'area',
+  svg: 'area',
+  pdf: 'both',
+  // Not shown at all (Open in external app instead), so there is nothing to select.
+  binary: null,
+} as const satisfies Record<string, 'text' | 'area' | 'both' | null>;
+export type FileKind = keyof typeof SELECTS;
+
+const span = (text: string) => (text.includes('`') ? `\`\`${text}\`\`` : `\`${text}\``);
+const range = (one: string, many: string, from?: number, to = from) => (from == null ? '' : from === to ? `, ${one} ${from}` : `, ${many} ${from} to ${to}`);
+
+export interface FilePick {
+  path: string;
+  text: string;
+  /** Set for code, which is quoted exactly in a fence. Without it the text is quoted as words. */
+  language?: string;
+  from?: number;
+  to?: number;
+  page?: number;
+  toPage?: number;
+  /** Said after the lines, such as "before the change". */
+  note?: string;
+}
+
+/** Selected text of a file as Markdown: where it is from, then the text. Empty for only spaces. */
+export function fileQuote({ path, text, language, from, to, page, toPage, note }: FilePick): string {
+  if (!text.trim()) return '';
+  const head = `${span(path)}${range('page', 'pages', page, toPage)}${range('line', 'lines', from, to)}${note ? ` (${note})` : ''}:\n\n`;
+  if (language === undefined) return head + quoteMarkdown(text);
+  const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((run) => run.length + 1)));
+  return `${head}${fence}${language}\n${text.replace(/\r\n?/g, '\n').replace(/\n+$/, '')}\n${fence}\n\n`;
+}
+
+export type Point = { x: number; y: number };
+/** A box in the picture's own pixels. */
+export type Area = Point & { w: number; h: number };
+export type Size = { w: number; h: number };
+
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
+/** The pixels of the picture under a drag on the screen, or null for a click. */
+export function areaIn(a: Point, b: Point, shown: { left: number; top: number; width: number; height: number }, natural: Size): Area | null {
+  if (Math.abs(a.x - b.x) < 4 && Math.abs(a.y - b.y) < 4) return null;
+  const x = (p: Point) => clamp(Math.round(((p.x - shown.left) / shown.width) * natural.w), 0, natural.w);
+  const y = (p: Point) => clamp(Math.round(((p.y - shown.top) / shown.height) * natural.h), 0, natural.h);
+  const left = Math.min(x(a), x(b));
+  const top = Math.min(y(a), y(b));
+  const w = Math.abs(x(a) - x(b));
+  const h = Math.abs(y(a) - y(b));
+  return w && h ? { x: left, y: top, w, h } : null;
+}
+
+/** An arrow key moves the area by a fiftieth of the picture; with `resize` it moves its far corner. */
+export function moveArea(area: Area, key: string, resize: boolean, natural: Size): Area | null {
+  const step = Math.max(1, Math.round(Math.max(natural.w, natural.h) / 50));
+  const by = ({ ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] } as Record<string, [number, number]>)[key];
+  if (!by) return null;
+  const least = (side: number) => Math.min(step, side);
+  return resize
+    ? { ...area, w: clamp(area.w + by[0], least(area.w), natural.w - area.x), h: clamp(area.h + by[1], least(area.h), natural.h - area.y) }
+    : { ...area, x: clamp(area.x + by[0], 0, natural.w - area.w), y: clamp(area.y + by[1], 0, natural.h - area.h) };
+}
+
+/** The cut-out's file name: the picture's name without the id Noyce saves attachments under, and a stamp so two never clash. */
+export function areaName(path: string, stamp: string): string {
+  const base = (path.split(/[\\/]/).pop() || 'picture').replace(/^[0-9a-f]{12}-/, '').replace(/\.[^.]+$/, '') || 'picture';
+  return `${base}-area-${stamp}.png`;
+}
+
+/** Says which part of which picture is attached. */
+export function areaQuote({ path, page, area, natural, file }: { path: string; page?: number; area: Area; natural: Size; file: string }): string {
+  const where = page
+    ? `page ${page} of ${span(path)}`
+    : `${span(path)} (from ${area.x}, ${area.y} to ${area.x + area.w}, ${area.y + area.h} of ${natural.w} x ${natural.h} pixels)`;
+  return `Part of ${where}, attached as ${span(file)}:\n\n`;
+}
+
+const MOST = 2048;
+const DRAWING = 1024;
+/** The size a cut-out is saved at: never larger than agents use, and a drawing (SVG) sharp enough to read. */
+export function cropSize(area: Area, drawing: boolean): Size {
+  const long = Math.max(area.w, area.h);
+  const scale = drawing ? Math.max(1, DRAWING / long) : 1;
+  const fit = Math.min(scale, MOST / long);
+  return { w: Math.max(1, Math.round(area.w * fit)), h: Math.max(1, Math.round(area.h * fit)) };
+}

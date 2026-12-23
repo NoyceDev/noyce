@@ -198,6 +198,16 @@ test.describe('after a day with him', () => {
     await expect(mine.locator('.jake-quote')).toContainText('Milk, stamps');
     await expect(mine.getByRole('img', { name: 'chart.webp' })).toBeVisible();
     await expect(mine.getByRole('alert')).toContainText('no agent');
+    // A part of that picture goes into the next message.
+    await mine.getByRole('img', { name: 'chart.webp' }).click();
+    const popup = page.getByRole('dialog', { name: 'chart.webp' });
+    await popup.getByRole('button', { name: 'Select area' }).click();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');
+    await expect(popup).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'Message Jake' })).toHaveValue(/^Part of `\w+-chart\.webp` .*attached as `chart-area-\w+\.png`:/);
+    await expect(page.locator('.jake-write .ellipsis').getByText(/chart-area-\w+\.png/)).toBeVisible();
+    await page.getByRole('textbox', { name: 'Message Jake' }).fill('');
     if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/replied.png` });
   });
 
