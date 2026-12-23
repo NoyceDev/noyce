@@ -34,12 +34,12 @@ expression: "(batch.sessions, batch.usage_records, batch.chat_events)"
             cache_write_1h_tokens: 0,
             context_tokens: 13452,
             context_window: Some(
-                1000000,
+                1048576,
             ),
-            cost_usd: 0.0006742,
+            cost_usd: 0.010119000000000001,
             cache_savings_usd: 0.0,
             cost_basis: Estimated,
-            pricing_version: "2026-10-26",
+            pricing_version: "",
         },
     ],
     [

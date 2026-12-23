@@ -304,6 +304,10 @@ impl Database {
         }
 
         tx.commit()?;
+        if restored_records > 0 {
+            // Another computer may have priced them with an older list.
+            self.price_all_again()?;
+        }
         Ok((restored_records, restored_sessions))
     }
 }

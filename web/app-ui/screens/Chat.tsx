@@ -2437,6 +2437,8 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
   const [branch, setBranch] = useState<string | null>(null);
   const [showFiles, setShowFiles] = useState(true);
   const [gitBranch, setGitBranch] = useState<GitBranch | null>(null);
+  // The worktree the agent made itself and works in, when that is not the chat's own folder.
+  const [worksIn, setWorksIn] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   // The list is read again while the agent works and when you come back to the window, and the old list
@@ -2454,6 +2456,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
         const nextHasOrigin = typeof r.has_origin === 'boolean' ? r.has_origin : undefined;
         setBranch(nextWt);
         setGitBranch(nextGit);
+        setWorksIn(typeof r.works_in === 'string' ? r.works_in : null);
         onBranchInfo?.(nextGit, nextWt, nextHasOrigin);
       })
       .catch((e: Error) => {
@@ -2502,6 +2505,7 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
       {(gitBranch?.name || branch) && (
         <div className="ov-branch" title={gitBranch?.upstream ? `Tracks ${gitBranch.upstream}` : undefined}>
           <Icon name="branch" size={13} /><span className="ellipsis">{branch || gitBranch?.name}</span>
+          {worksIn && <span className="meta ellipsis" title="The agent works in this worktree. The changes, Git and pull request shown are the ones there.">in {worksIn}</span>}
           {gitBranch && gitBranch.ahead > 0 && <span className="meta">{gitBranch.ahead} to push</span>}
           {gitBranch && gitBranch.behind > 0 && <span className="meta">{gitBranch.behind} to pull</span>}
         </div>

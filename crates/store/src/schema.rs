@@ -110,6 +110,11 @@ impl Database {
             INSERT OR IGNORE INTO user_profile (id, username, display_name, openai_plan_usd, claude_plan_usd, google_plan_usd, other_plan_usd, updated_at)
             VALUES ('local_user', 'developer', 'Local Developer', 20.0, 20.0, 0.0, 0.0, datetime('now'));
 
+            CREATE TABLE IF NOT EXISTS price_list (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                json TEXT NOT NULL,
+                checked_at TEXT
+            );
             CREATE TABLE IF NOT EXISTS custom_model_pricing (
                 model_pattern TEXT PRIMARY KEY,
                 input_per_mtok_usd REAL NOT NULL,
@@ -517,6 +522,7 @@ impl Database {
         crate::jake::migrate_v28(&mut self.conn)?;
         crate::automation::migrate_v29(&mut self.conn)?;
         crate::jake::migrate_v30(&mut self.conn)?;
+        self.load_price_list()?;
         // Chats Noyce hosted before their Codex threads were read as terminal sessions were
         // stored as IDE chats and asked to be resumed: put back every one Noyce owns.
         self.conn.execute_batch(

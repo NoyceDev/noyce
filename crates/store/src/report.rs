@@ -1,6 +1,7 @@
 //! Usage reports, activity heatmap and database statistics.
 
 use super::*;
+use crate::pricing::CUSTOM_INPUT;
 
 /// Aggregated report row grouped by project, agent, and model (`SPEC §3.6`).
 #[derive(Debug, Clone, PartialEq)]
@@ -359,7 +360,7 @@ impl Database {
     /// # Errors
     /// Returns [`Error`] if query execution fails.
     pub fn generate_usage_report(&self) -> Result<Vec<ReportRow>, Error> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             r#"
             SELECT
                 p.name AS project_name,
@@ -371,15 +372,16 @@ impl Database {
                 SUM(CASE WHEN u.cost_basis = 'unknown' THEN 0 ELSE u.cost_usd END) AS total_cost,
                 SUM(CASE WHEN u.cost_basis = 'unknown' THEN 0 ELSE u.cache_savings_usd END) AS total_savings,
                 COUNT(u.dedup_key) AS turns,
-                SUM(CASE WHEN u.cost_basis = 'unknown' THEN 1 ELSE 0 END) AS unpriced
+                SUM(CASE WHEN u.cost_basis = 'unknown' THEN 1 ELSE 0 END) AS unpriced,
+                SUM({CUSTOM_INPUT}) AS custom_input
             FROM usage_record u
             JOIN session s ON u.session_id = s.id
             JOIN project p ON s.project_id = p.id
             WHERE s.surface <> 'cloud'
             GROUP BY p.id, s.agent, u.model
             ORDER BY total_cost DESC
-            "#,
-        )?;
+            "#
+        ))?;
 
         let rows = stmt.query_map([], |row| {
             let agent_str: String = row.get(1)?;
@@ -392,36 +394,35 @@ impl Database {
             let out_tok: i64 = row.get(5)?;
             let turn_count: i64 = row.get(8)?;
 
-            Ok(Some(ReportRow {
-                project_name: row.get(0)?,
-                agent,
-                model: row.get(2)?,
-                input_tokens: u64::try_from(in_tok.max(0)).unwrap_or(0),
-                cache_read_tokens: u64::try_from(read_tok.max(0)).unwrap_or(0),
-                output_tokens: u64::try_from(out_tok.max(0)).unwrap_or(0),
-                total_cost_usd: row.get(6)?,
-                total_cache_savings_usd: row.get(7)?,
-                turn_count: u64::try_from(turn_count.max(0)).unwrap_or(0),
-                unpriced_turns: row.get::<_, i64>(9)?.max(0) as u64,
-            }))
+            Ok(Some((
+                ReportRow {
+                    project_name: row.get(0)?,
+                    agent,
+                    model: row.get(2)?,
+                    input_tokens: u64::try_from(in_tok.max(0)).unwrap_or(0),
+                    cache_read_tokens: u64::try_from(read_tok.max(0)).unwrap_or(0),
+                    output_tokens: u64::try_from(out_tok.max(0)).unwrap_or(0),
+                    total_cost_usd: row.get(6)?,
+                    total_cache_savings_usd: row.get(7)?,
+                    turn_count: u64::try_from(turn_count.max(0)).unwrap_or(0),
+                    unpriced_turns: row.get::<_, i64>(9)?.max(0) as u64,
+                },
+                row.get::<_, i64>(10)?.max(0) as f64,
+            )))
         })?;
 
         let custom_prices = self.get_custom_model_pricings().unwrap_or_default();
         let mut out = Vec::new();
         for r in rows {
-            let Some(mut row) = r? else { continue };
-            if let Some(custom) = custom_prices.iter().find(|cp| {
-                row.model
-                    .to_lowercase()
-                    .contains(&cp.model_pattern.to_lowercase())
-            }) {
-                let mtok = 1_000_000.0_f64;
-                let in_c = (row.input_tokens as f64 / mtok) * custom.input_per_mtok_usd;
-                let out_c = (row.output_tokens as f64 / mtok) * custom.output_per_mtok_usd;
-                let read_c = (row.cache_read_tokens as f64 / mtok) * custom.cache_read_per_mtok_usd;
-                row.total_cost_usd = in_c + out_c + read_c;
-                let full_in = (row.cache_read_tokens as f64 / mtok) * custom.input_per_mtok_usd;
-                row.total_cache_savings_usd = (full_in - read_c).max(0.0);
+            let Some((mut row, custom_input)) = r? else {
+                continue;
+            };
+            if let Some(custom) = CustomModelPricing::find(&custom_prices, &row.model) {
+                (row.total_cost_usd, row.total_cache_savings_usd) = custom.cost(
+                    custom_input,
+                    row.output_tokens as f64,
+                    row.cache_read_tokens as f64,
+                );
                 row.unpriced_turns = 0;
             }
             out.push(row);
@@ -604,7 +605,7 @@ impl Database {
     ) -> Result<TimelineReport, Error> {
         let (cutoff, range_label) = report_range_start(range_kind, from_ts);
 
-        let mut stmt = self.conn.prepare(r#"
+        let mut stmt = self.conn.prepare(&format!(r#"
             SELECT
                 p.name AS project_name,
                 s.agent AS agent_str,
@@ -618,7 +619,8 @@ impl Database {
                 MIN(u.timestamp) AS earliest,
                 MAX(u.timestamp) AS latest,
                 SUM(CASE WHEN u.cost_basis = 'unknown' THEN 1 ELSE 0 END) AS unpriced,
-                SUM(CASE WHEN u.cost_basis = 'exact' THEN 1 ELSE 0 END) AS exact
+                SUM(CASE WHEN u.cost_basis = 'exact' THEN 1 ELSE 0 END) AS exact,
+                SUM({CUSTOM_INPUT}) AS custom_input
             FROM usage_record u
             JOIN session s ON u.session_id = s.id
             JOIN project p ON s.project_id = p.id
@@ -626,7 +628,7 @@ impl Database {
               AND (?2 IS NULL OR julianday(u.timestamp) <= julianday(?2))
             GROUP BY p.id, s.agent, u.model
             ORDER BY total_cost DESC
-            "#)?;
+            "#))?;
 
         let mut total_spend = 0.0;
         let mut total_savings = 0.0;
@@ -649,6 +651,7 @@ impl Database {
             turns: u64,
             unpriced: u64,
             exact: u64,
+            custom_input: f64,
         }
         let mut raw_items = Vec::new();
 
@@ -687,6 +690,7 @@ impl Database {
                     turns: turns_u,
                     unpriced: row.get::<_, i64>(11)?.max(0) as u64,
                     exact: row.get::<_, i64>(12)?.max(0) as u64,
+                    custom_input: row.get::<_, i64>(13)?.max(0) as f64,
                 },
                 earliest,
                 latest,
@@ -698,18 +702,9 @@ impl Database {
         for r in rows {
             let (mut item, e, l) = r?;
 
-            if let Some(custom) = custom_prices.iter().find(|cp| {
-                item.model
-                    .to_lowercase()
-                    .contains(&cp.model_pattern.to_lowercase())
-            }) {
-                let mtok = 1_000_000.0_f64;
-                let in_c = (item.in_tok as f64 / mtok) * custom.input_per_mtok_usd;
-                let out_c = (item.out_tok as f64 / mtok) * custom.output_per_mtok_usd;
-                let read_c = (item.read_tok as f64 / mtok) * custom.cache_read_per_mtok_usd;
-                item.cost = in_c + out_c + read_c;
-                let full_in = (item.read_tok as f64 / mtok) * custom.input_per_mtok_usd;
-                item.savings = (full_in - read_c).max(0.0);
+            if let Some(custom) = CustomModelPricing::find(&custom_prices, &item.model) {
+                (item.cost, item.savings) =
+                    custom.cost(item.custom_input, item.out_tok as f64, item.read_tok as f64);
                 item.unpriced = 0;
                 // A price the person typed in is their estimate, not what the provider billed.
                 item.exact = 0;

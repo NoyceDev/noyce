@@ -9,7 +9,7 @@ import { getNotificationPermission, keepPushSealed, requestNotificationPermissio
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, DeleteChatOptions, Project, ProviderLimits, Source, Today } from '../data/source';
 import { StatusBar } from './StatusBar';
-import { costTotal, compact, ago, reason } from '../ui/format';
+import { costTotal, unpricedNote, compact, ago, reason } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
 import { LoadingState, SkChat } from '../ui/Skeleton';
 import { Search, type WorkspaceBridge } from './Search';
@@ -961,8 +961,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           />
         )}
         {today && (() => {
-          const cost = costTotal(today.costUsd, today.basis);
-          const said = `Today: ${cost}, ${compact(today.tokens)} tokens`;
+          const cost = costTotal(today);
+          const said = ['Today: ' + cost, `${compact(today.tokens)} tokens`, unpricedNote(today)].filter(Boolean).join(', ');
           return <span className="today" title={said} data-testid="today-cost"><Icon name="insights" size={14} /><span aria-hidden="true">{cost}</span><span className="sr-only">{said}</span></span>;
         })()}
         <span id="titlebar-workspace-actions" className="titlebar-workspace-actions" />

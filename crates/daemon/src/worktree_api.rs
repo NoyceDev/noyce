@@ -580,10 +580,13 @@ async fn git_pane_workspace(
             .map_err(|error| error.to_string())?;
         return Ok((std::path::PathBuf::from(&record.repo), Some(record)));
     }
-    let guard = db.lock().await;
-    crate::workspace_files::resolve_session_workspace(&guard, id)
-        .map(|path| (path, None))
-        .map_err(str::to_owned)
+    let folder = match request.get("type").and_then(Value::as_str) {
+        Some(
+            "git_repo_state" | "git_file_diff" | "git_conflict_details" | "git_force_push_preview",
+        ) => crate::working_folder::shown(db, id).await,
+        _ => crate::working_folder::acted_on(db, id).await,
+    };
+    folder.map(|path| (path, None)).map_err(str::to_owned)
 }
 
 /// Partial staging, discard, pull, amend, force push, conflicts and agent-written messages.
@@ -670,9 +673,17 @@ async fn git_remote_command(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let folder = match kind {
+        "git_pr_status" | "git_branches" | "git_stashes" | "git_log" | "git_commit_diff" => {
+            crate::working_folder::shown(db, id).await
+        }
+        // Moves the work of the folder the chat was opened in to a worktree of its own.
+        "worktree_move" => crate::workspace_files::resolve_session_workspace(&*db.lock().await, id),
+        _ => crate::working_folder::acted_on(db, id).await,
+    };
     let (workspace, (profile_id, profile_name)) = {
         let guard = db.lock().await;
-        match crate::workspace_files::resolve_session_workspace(&guard, id) {
+        match folder {
             Ok(path) => {
                 let prof = requested_profile_id
                     .and_then(|pid| {
@@ -954,16 +965,17 @@ async fn session_changes(db: &Arc<Mutex<Database>>, request: &Value, id: &str) -
     let mut reply = crate::session_changes::remote_command(db, request).await;
     if reply["type"] == "changes" {
         reply["type"] = json!("session_changes");
-        let workspace = {
-            let guard = db.lock().await;
-            crate::workspace_files::resolve_session_workspace(&guard, id).ok()
-        };
-        if let Some(ws) = workspace {
+        // The folder those changes were just read from.
+        if let Ok(ws) = crate::working_folder::acted_on(db, id).await {
             let has_origin = wt::run("git", &ws, &["remote", "get-url", "origin"])
                 .await
                 .is_ok_and(|output| output.ok);
             reply["has_origin"] = json!(has_origin);
         }
+    }
+    // The agent works in a worktree it made itself: that one's branch is in `git_branch`.
+    if !reply["works_in"].is_null() {
+        return reply;
     }
     if let Ok(record) = find(db, &wt::managed_root(), id).await {
         reply["branch"] = json!(record.branch);

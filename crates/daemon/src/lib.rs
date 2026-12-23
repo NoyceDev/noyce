@@ -90,6 +90,8 @@ mod playwright_preset;
 mod plugins;
 pub mod pr_loop;
 mod pr_review;
+/// Keeps the model price list up to date.
+pub mod prices;
 pub mod pro;
 mod profiles;
 mod project_dir;
@@ -128,6 +130,7 @@ mod tasks;
 pub mod update;
 pub mod vendor_limits;
 mod workers;
+mod working_folder;
 pub(crate) mod workspace_files;
 mod worktree_api;
 mod worktree_ports;

@@ -477,13 +477,13 @@ impl Database {
         // A custom price prices its models here too, as it does in the timeline's totals.
         let custom = self.get_custom_model_pricings().unwrap_or_default();
         if !custom.is_empty() {
-            let mut by_model = self.conn.prepare(r#"
-                SELECT p.id, u.model, SUM(u.input_tokens), SUM(u.output_tokens), SUM(u.cache_read_tokens),
+            let mut by_model = self.conn.prepare(&format!(r#"
+                SELECT p.id, u.model, SUM({}), SUM(u.output_tokens), SUM(u.cache_read_tokens),
                     SUM(CASE WHEN u.cost_basis = 'unknown' THEN 0 ELSE u.cost_usd END), SUM(CASE WHEN u.cost_basis = 'unknown' THEN 1 ELSE 0 END)
                 FROM usage_record u JOIN session s ON s.id = u.session_id JOIN project p ON p.id = s.project_id
                 WHERE s.surface <> 'cloud' AND p.canonical_key <> '/unknown' AND julianday(u.timestamp) >= julianday(?1) AND julianday(u.timestamp) <= julianday(?2)
                 GROUP BY p.id, u.model
-            "#)?;
+            "#, crate::pricing::CUSTOM_INPUT))?;
             let models = by_model.query_map(params![earliest_at, latest_at], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -495,21 +495,13 @@ impl Database {
             })?;
             for model in models {
                 let (project, model, [input, output, read], catalog, unpriced) = model?;
-                let model = model.to_lowercase();
-                let Some(price) = custom
-                    .iter()
-                    .find(|cp| model.contains(&cp.model_pattern.to_lowercase()))
-                else {
+                let Some(price) = CustomModelPricing::find(&custom, &model) else {
                     continue;
                 };
                 let Some(row) = rows.iter_mut().find(|row| row.id == project) else {
                     continue;
                 };
-                row.cost_usd += (input * price.input_per_mtok_usd
-                    + output * price.output_per_mtok_usd
-                    + read * price.cache_read_per_mtok_usd)
-                    / 1_000_000.0
-                    - catalog;
+                row.cost_usd += price.cost(input, output, read).0 - catalog;
                 row.priced_turns += unpriced;
                 row.unpriced_turns = row.unpriced_turns.saturating_sub(unpriced);
                 if row.unpriced_turns == 0 {

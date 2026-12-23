@@ -385,10 +385,9 @@ pub(crate) async fn get_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let workspace = {
-        let db = state.db.lock().await;
-        resolve_session_workspace(&db, &session_id).map_err(|_| StatusCode::NOT_FOUND)?
-    };
+    let workspace = crate::working_folder::shown(&state.db, &session_id)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
     let changes = collect_changes(&workspace, query.path.as_deref())
         .await
         .map_err(ChangesError::status_code)?;
@@ -413,13 +412,16 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     if let Some(reply) = crate::ssh_remote::changes_for(db, session_id, request).await {
         return reply;
     }
-    let workspace = {
-        let db = db.lock().await;
-        match resolve_session_workspace(&db, session_id) {
-            Ok(path) => path,
-            Err(message) => return json!({"type": "error", "message": message}),
-        }
+    let workspace = match crate::working_folder::shown(db, session_id).await {
+        Ok(path) => path,
+        Err(message) => return json!({"type": "error", "message": message}),
     };
+    // Named when the agent works in another checkout than the one the chat was opened in.
+    let opened = resolve_session_workspace(&*db.lock().await, session_id).ok();
+    let works_in = (opened.as_ref() != Some(&workspace))
+        .then(|| workspace.file_name())
+        .flatten()
+        .map(|name| name.to_string_lossy().into_owned());
     match collect_file_changes(
         &workspace,
         request.get("path").and_then(Value::as_str),
@@ -437,6 +439,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             "truncated": changes.truncated,
             "files": changes.files,
             "git_branch": changes.git_branch,
+            "works_in": works_in,
         }),
         Err(err) => json!({"type": "error", "message": err.message()}),
     }
