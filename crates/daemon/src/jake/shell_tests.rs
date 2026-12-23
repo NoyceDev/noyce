@@ -27,6 +27,8 @@ fn apart(which: &str) -> bool {
     let bin = home.path().join(".local/bin");
     std::fs::create_dir_all(&bin).unwrap();
     program(&bin.join("codex"), "exit 0");
+    // Not every computer that runs the tests has it.
+    program(&home.path().join("tmux"), "echo tmux 3.4");
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
