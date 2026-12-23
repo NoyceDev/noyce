@@ -311,26 +311,82 @@ pub(super) async fn act(
     said(crate::project_trust::unwatched_chat(db, id, dispatch(db, request)).await)
 }
 
-/// The newest messages of a chat, after the person's `text` was sent to it.
-pub(super) async fn talk(
+/// What the app's chat screen may ask about a chat that is on another computer: to read it, write
+/// in it and stop it.
+const ASKED: [&str; 14] = [
+    "sessions",
+    "chat",
+    "chat_image",
+    "chat_sources",
+    "chat_state",
+    "agent_activity",
+    "session_changes",
+    "prompt",
+    "interrupt",
+    "upload_attachment",
+    "chat_queue_list",
+    "chat_queue_add",
+    "chat_queue_update",
+    "chat_queue_delete",
+];
+
+/// Answers `request` of a chat screen elsewhere, about the chat `id` and no other.
+pub(super) async fn over(
     db: &Arc<Mutex<Database>>,
     id: &str,
-    text: Option<&str>,
-) -> Result<Vec<Value>, String> {
-    if let Some(text) = text.map(str::trim).filter(|it| !it.is_empty()) {
-        send(db, id, text).await?;
+    mut request: Value,
+) -> Result<Value, String> {
+    const NO: &str = "That can only be done on the computer the chat is on.";
+    let kind = request["type"].as_str().unwrap_or_default().to_owned();
+    let asked = request.as_object_mut().ok_or(NO)?;
+    if !ASKED.contains(&kind.as_str()) {
+        return Err(NO.to_owned());
     }
-    let request = json!({"type": "chat", "session_id": id, "limit": 400});
-    let mut page = said(dispatch(db, request).await)?;
-    let events = page["events"].as_array_mut().map(std::mem::take);
-    let said = events.unwrap_or_default().into_iter().filter(|it| {
-        let text = it["content"].as_str().unwrap_or_default();
-        matches!(it["role"].as_str(), Some("user" | "assistant")) && !text.trim().is_empty()
-    });
-    let said = said.map(|it| {
-        json!({"id": it["event_id"], "mine": it["role"] == "user", "text": it["content"], "at": it["created_at"]})
-    });
-    Ok(said.collect())
+    // The whole list, of which one stays, and words only.
+    asked.remove("since");
+    asked.remove("shell");
+    let list = kind == "sessions";
+    let of = store(db, {
+        let (id, request) = (id.to_owned(), request.clone());
+        move |db| {
+            let mut named: Vec<String> = crate::remote_scope::CHAT_FIELDS
+                .iter()
+                .filter_map(|it| request[*it].as_str().map(str::to_owned))
+                .collect();
+            let mut about = |found: Option<String>| named.push(found.unwrap_or_default());
+            if let Some(event) = request["event_id"].as_str() {
+                about(db.chat_event_location(event)?.map(|it| it.0));
+            }
+            if let Some(queued) = request["id"].as_str().filter(|_| {
+                matches!(
+                    request["type"].as_str(),
+                    Some("chat_queue_update" | "chat_queue_delete")
+                )
+            }) {
+                about(db.queued_message_session(queued)?);
+            }
+            let root = db.conversation_id(&id)?;
+            let other = |it: &String| db.conversation_id(it).is_ok_and(|it| it != root);
+            let only = named.iter().any(other);
+            Ok((!only && (list || !named.is_empty())).then_some(root))
+        }
+    })
+    .await?;
+    let root = of.ok_or(NO)?;
+    let mut reply = said(dispatch(db, request).await)?;
+    if list {
+        let rows = reply["sessions"].as_array_mut().map(std::mem::take);
+        let rows = rows.unwrap_or_default();
+        let is = move |db: &Database| {
+            let is = |it: &Value| {
+                let id = it["id"].as_str().unwrap_or_default();
+                db.conversation_id(id).is_ok_and(|it| it == root)
+            };
+            Ok(rows.into_iter().filter(is).collect::<Vec<_>>())
+        };
+        reply = json!({"type": "sessions", "sessions": store(db, is).await?});
+    }
+    Ok(reply)
 }
 
 async fn send(db: &Arc<Mutex<Database>>, id: &str, text: &str) -> Result<String, String> {

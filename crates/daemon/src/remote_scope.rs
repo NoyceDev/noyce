@@ -129,7 +129,7 @@ pub(crate) const SHARE_FROM_REMOTE: &str = "Chats can only be shared from Noyce 
 pub(crate) const SIGN_IN_SYNC_FROM_REMOTE: &str = "Sign-in sync on a computer is changed in Noyce on that computer. From a phone you can change it only on a VM or server that runs Noyce without a screen.";
 
 /// Request fields that name a chat in Remote commands (`lead_id`: the chat that leads workers).
-const CHAT_FIELDS: [&str; 5] = [
+pub(crate) const CHAT_FIELDS: [&str; 5] = [
     "session_id",
     "with_session_id",
     "main_id",

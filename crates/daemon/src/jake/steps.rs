@@ -211,44 +211,37 @@ fn list_step(task: &JakeTask, place: u32) -> Option<&WantedStep> {
     engine::list(task).get(place as usize - 1)
 }
 
-/// The chat of a step, wherever it is: what was said, after the person's `text` was sent to it.
+/// What the app's chat screen asks about the chat of a step, wherever that is.
 pub(super) async fn chat(
     db: &Arc<Mutex<Database>>,
     reach: &super::far::Reach,
     id: &str,
-    text: Option<&str>,
+    request: Value,
 ) -> Result<Value, String> {
     let (step, settings) = {
         let db = db.lock().await;
         let mut found = None;
-        for task in db.jake_tasks(false).map_err(self::text)? {
-            let steps = db.jake_steps(&task.id).map_err(self::text)?;
+        for task in db.jake_tasks(false).map_err(text)? {
+            let steps = db.jake_steps(&task.id).map_err(text)?;
             found = found.or_else(|| steps.into_iter().find(|it| it.id == id));
         }
         let step = found.ok_or("That step is gone.")?;
-        (step, db.jake_settings().map_err(self::text)?)
+        (step, db.jake_settings().map_err(text)?)
     };
     let machine = step.machine_id.as_ref();
     let machine = machine.and_then(|id| settings.machines.iter().find(|it| it.id == *id));
-    let (on, messages, busy) = match machine {
-        Some(machine) => {
-            let ask = Ask::Chat {
-                id: step.id,
-                text: text.map(str::to_owned),
-            };
-            match reach(machine.clone(), ask).await? {
-                Said::Chat { messages, busy } => (Some(&machine.name), messages, busy),
-                Said::No { why } => return Err(why),
-                _ => return Err(format!("{} does not have that chat.", machine.name)),
-            }
+    let reply = if let Some(machine) = machine {
+        let id = step.id;
+        match reach(machine.clone(), Ask::Chat { id, request }).await? {
+            Said::Chat { reply } => reply,
+            Said::No { why } => return Err(why),
+            _ => return Err(format!("{} does not have that chat.", machine.name)),
         }
-        None => {
-            let chat = step.chat.or(step.run_id).ok_or("It has no chat yet.")?;
-            let messages = super::chats::talk(db, &chat, text).await?;
-            (None, messages, step.finished_at.is_none())
-        }
+    } else {
+        let chat = step.chat.or(step.run_id).ok_or("It has no chat yet.")?;
+        super::chats::over(db, &chat, request).await?
     };
-    Ok(json!({"type": "jake", "on": on, "messages": messages, "busy": busy}))
+    Ok(json!({"type": "jake", "reply": reply}))
 }
 
 /// The list with how each step stands, for his agent.

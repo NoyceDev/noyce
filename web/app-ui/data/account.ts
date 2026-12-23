@@ -69,8 +69,7 @@ function writeLastLink(scope: OfflineScope | null): void {
 
 export class AccountSource implements Source {
   readonly kind = 'account' as const;
-  readonly link = new RemoteLink();
-  readonly connection = this.link;
+  readonly connection: RemoteLink;
   readonly desktop: DesktopApi | null = null;
   readonly account = {
     email: async () => (await supabase.auth.getSession()).data.session?.user.email ?? null,
@@ -192,7 +191,8 @@ export class AccountSource implements Source {
     return this.unsharedCount === null ? null : { unshared: this.unsharedCount };
   }
 
-  constructor() {
+  constructor(readonly link: RemoteLink = new RemoteLink()) {
+    this.connection = link;
     this.link.start();
   }
 

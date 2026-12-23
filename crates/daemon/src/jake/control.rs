@@ -94,7 +94,7 @@ async fn answer(
         "step_chat" => {
             let step = word("step").ok_or("Say which step.")?;
             let reach = super::hop::reach(db);
-            return super::steps::chat(db, &reach, step, word("text")).await;
+            return super::steps::chat(db, &reach, step, request["request"].clone()).await;
         }
         "say" => {
             let (id, text) = (word("id"), word("text"));

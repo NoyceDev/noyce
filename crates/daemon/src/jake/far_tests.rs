@@ -15,6 +15,7 @@ use noyce_core::jake::{
     WaitReason, Wanted, WantedStep,
 };
 use noyce_store::{JakeStepRow, JakeTask};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -550,20 +551,43 @@ async fn a_chat_on_another_computer_is_read_over_the_link_and_only_that_one() {
         "I build it now.",
         noyce_core::SessionState::Thinking,
     );
+    let mine = AutomationRun {
+        id: "private".into(),
+        session_id: "mine".into(),
+        ..run.clone()
+    };
+    let idle = noyce_core::SessionState::Idle;
+    super::engine_tests::wrote(&mut *two.mini.lock().await, &mine, "Mine", idle);
     let reach = two.engine.reach();
-    let read = super::steps::chat(&two.here, &reach, &step.id, None).await;
-    let read = read.unwrap();
-    assert_eq!(read["on"], "Mac mini");
-    assert_eq!(read["messages"][0]["text"], "I build it now.");
-    assert_eq!(read["messages"][0]["mine"], false);
+    let ask = async |request: Value| {
+        let reply = super::steps::chat(&two.here, &reach, &step.id, request).await;
+        reply.map(|it| it["reply"].clone())
+    };
+    // What the app's own chat screen asks for, about that chat.
+    let listed = ask(json!({"type": "sessions"})).await.unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+    let id = listed["sessions"][0]["id"].clone();
+    let read = ask(json!({"type": "chat", "session_id": id, "limit": 50})).await;
+    assert_eq!(read.unwrap()["events"][0]["content"], "I build it now.");
+    // Nothing about another chat there, and nothing that is not about a chat.
+    for request in [
+        json!({"type": "chat", "session_id": "codex:private"}),
+        json!({"type": "chat"}),
+        json!({"type": "chat_queue_list", "session_id": id, "main_id": "codex:private"}),
+        json!({"type": "terminal_input", "session_id": id, "data": "x"}),
+        json!({"type": "chat_controls", "session_id": id, "permission_mode": "bypass"}),
+        json!({"type": "launch", "agent": "codex"}),
+    ] {
+        assert!(ask(request.clone()).await.is_err(), "{request}");
+    }
     // Only chats of Jake's steps, by the step.
     let other = super::guest::Ask::Chat {
         id: run.session_id.clone(),
-        text: None,
+        request: json!({"type": "sessions"}),
     };
     let said = guest::asked(&two.mini, &host(ALL), &sent(&other)).await;
     assert!(matches!(said, guest::Said::No { .. }));
     two.line(DOWN);
-    let away = super::steps::chat(&two.here, &reach, &step.id, Some("Hurry")).await;
+    let away = ask(json!({"type": "sessions"})).await;
     assert!(away.unwrap_err().contains("Mac mini"));
 }

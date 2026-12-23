@@ -80,10 +80,10 @@ pub(super) enum Ask {
     Stop {
         id: String,
     },
-    /// What was said in its chat, after `text` was sent to it.
+    /// What the app's chat screen asks about its chat.
     Chat {
         id: String,
-        text: Option<String>,
+        request: Value,
     },
 }
 
@@ -132,8 +132,7 @@ pub(super) enum Said {
         pack: Box<Pack>,
     },
     Chat {
-        messages: Vec<Value>,
-        busy: bool,
+        reply: Value,
     },
 }
 
@@ -226,11 +225,10 @@ pub(super) async fn answer(
             let pack = Box::new(pack.ok_or("There is no work to take.")?);
             Ok(Said::Work { pack })
         }
-        Ask::Chat { id, text } => {
+        Ask::Chat { id, request } => {
             let run = find(db, &id).await?.ok_or("That step is not here.")?;
-            let messages = super::chats::talk(db, &run.session_id, text.as_deref()).await?;
-            let busy = run.status.active();
-            Ok(Said::Chat { messages, busy })
+            let reply = super::chats::over(db, &run.session_id, request).await?;
+            Ok(Said::Chat { reply })
         }
         Ask::Stop { id } => match find(db, &id).await? {
             Some(run) => {

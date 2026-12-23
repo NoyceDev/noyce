@@ -15,6 +15,7 @@ import { LoadingState, SkChat } from '../ui/Skeleton';
 import { Search, type WorkspaceBridge } from './Search';
 import { shortcutAction, type PaletteMode } from './quick-open';
 import { useRefreshOnReturn } from '../ui/live';
+import { stepOf, useStepChat } from '../data/step-chat';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
 import { useBusy } from '../ui/busy';
 import { drafts } from '../ui/drafts';
@@ -670,11 +671,14 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
       setPanelOpen(false);
     }
   }, [route.view, route.chatId]);
-  const [panelOpen, setPanelOpen] = useState(() => {
+  // The chat of a step on another of Jake's computers. Its overview stays there.
+  const away = useStepChat(source, route.view === 'chat' ? stepOf(route.chatId) : null);
+  const [panelWanted, setPanelOpen] = useState(() => {
     // On a tablet the Overview floats over the chat, so it starts closed like a drawer.
     if (phone() || floatingOverview()) return false;
     try { return localStorage.getItem('noyce-app-panel') !== 'closed'; } catch { return true; }
   });
+  const panelOpen = panelWanted && !away;
   // The floating tablet Overview closes when the chat behind it is touched, like a drawer.
   useEffect(() => {
     if (!panelOpen) return;
@@ -707,8 +711,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     });
   };
   useEffect(() => {
-    try { localStorage.setItem('noyce-app-panel', panelOpen ? 'open' : 'closed'); } catch { /* storage unavailable */ }
-  }, [panelOpen]);
+    try { localStorage.setItem('noyce-app-panel', panelWanted ? 'open' : 'closed'); } catch { /* storage unavailable */ }
+  }, [panelWanted]);
 
   const searchContent = useCallback(async (query: string) => {
     const reply = await source.command({ type: 'search', query }, 'search', 15000);
@@ -828,7 +832,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   // A chat deleted (here or on another device) is never kept: its screen says so instead.
   const deletedOpen = Boolean(route.chatId && !found && wasDeleted(source, route.chatId, shown.current?.chat.id, shown.current?.chat.hostedId));
   const kept = !deletedOpen && shown.current && shown.current.route === route.chatId && shown.current.misses < 2 ? shown.current.chat : null;
-  const current = found || kept;
+  const current = away ? away.chat : found || kept;
   const openChatOrigin = route.view === 'chat' && !settingsOpen ? limitsOriginOfWorkspace(current?.workspace) : '';
   const workspaceLayout = useWorkspaceLayout(current?.workspace || current?.id || '');
 
@@ -881,7 +885,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
         {route.view === 'jake' && !settingsOpen && <div className="titlebar-jake" ref={setJakeBar} />}
-        {current && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} phoneItems={(close) => <>
+        {current && !away && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} phoneItems={(close) => <>
           <button type="button" className="menu-item" onClick={() => { close(); setSearchMode('search'); }}><Icon name="search" size={16} /><span className="grow">Search</span></button>
           {source.connection && (switchRows.length && source.connection.selectHost ? <div role="group" aria-label="Computer">
             <div className="label">Computer</div>
@@ -962,7 +966,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           {activityBadge(activityCount) && <span className="activity-toggle-count" aria-hidden="true" data-testid="activity-toggle-count">{activityBadge(activityCount)!.text}</span>}
         </button>
         {/* The Overview button keeps its place when there is no chat open, so Activity never moves. */}
-        {route.view === 'chat' && current ? (
+        {route.view === 'chat' && current && !away ? (
           <button type="button" className="icon-btn" aria-label={panelOpen ? 'Hide overview' : 'Show overview'} title={panelOpen ? 'Hide overview' : 'Show overview'} aria-pressed={panelOpen} onClick={() => setPhonePanel((v) => !v)}><Icon name={`overview-${workspaceLayout.edge}`} size={18} /><span className="sr-only">{panelOpen ? 'Hide overview' : 'Show overview'}</span></button>
         ) : <span className="icon-btn titlebar-slot" aria-hidden="true" />}
       </header>
@@ -999,7 +1003,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
             { id: 'nav-settings', title: 'Settings', detail: 'Navigation', action: () => setSettingsOpen(true) },
             { id: 'nav-sidebar', title: isPhone ? (sidebarOpen ? 'Hide sidebar' : 'Show sidebar') : (sidebarOpen ? 'Unpin sidebar' : 'Pin sidebar open'), detail: 'Navigation', action: toggleSidebar },
             { id: 'nav-activity', title: activityOpen ? 'Hide activity' : 'Show activity', detail: 'Layout', action: toggleActivity },
-            ...(current ? [{
+            ...(current && !away ? [{
               id: 'nav-overview',
               title: panelOpen ? 'Hide overview' : 'Show overview',
               detail: 'Layout',
@@ -1073,12 +1077,12 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={ownChats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
-        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} onOpenAccountSettings={() => openSettings('Account')} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={() => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId && !chatMatches(current, nextId)) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
+        {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={away?.source ?? source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} onOpenAccountSettings={() => openSettings('Account')} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={away ? undefined : () => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId && !chatMatches(current, nextId)) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
           initialLaunch={initialLaunch && chatMatches(current, initialLaunch.chatId) ? initialLaunch : null}
           onInitialLaunchConsumed={consumeInitialLaunch}
           openDiffRequest={diffRequest && chatMatches(current, diffRequest.chatId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
-          <main className="panel empty" style={{ flex: 1 }}>{chats === null || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : deletedOpen ? (
+          <main className="panel empty" style={{ flex: 1 }}>{away?.error ? <p role="alert">{away.error}</p> : chats === null || away || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : deletedOpen ? (
             <div className="gone-state" role="status">
               <p>This chat was deleted.</p>
               <button type="button" className="btn primary" onClick={() => go('home')}>New chat</button>

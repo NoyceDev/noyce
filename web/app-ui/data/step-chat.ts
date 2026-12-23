@@ -1,0 +1,57 @@
+// The chat of a step on another of Jake's computers. It is the same chat screen as any other: what
+// that asks goes over the line between the computers, the way a phone asks its computer.
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AccountSource } from './account';
+import { useDataChanged } from './changes';
+import { askJake } from './jake';
+import { chatFromRow, type RawSession } from './local';
+import { RemoteLink } from './remote';
+import type { Chat, Reply, Source } from './source';
+
+const STEP = 'step:';
+/** What the address of such a chat holds in place of a chat's id. */
+export const stepChatId = (step: string) => STEP + step;
+export const stepOf = (chatId: string | null) => (chatId?.startsWith(STEP) ? chatId.slice(STEP.length) : null);
+
+class StepLink extends RemoteLink {
+  constructor(private readonly here: Source, private readonly step: string) {
+    super();
+    this.state = 'ready';
+  }
+
+  start() { /* The line is between the computers. */ }
+
+  /** That computer tells of no changes, so it is asked again. */
+  look() { this.changeListeners.forEach((fn) => fn({ topics: ['chats', 'messages'], deleted: [] })); }
+
+  reconnect() { /* Each request makes its own way. */ }
+
+  protected async dispatch(request: Record<string, unknown>): Promise<Reply> {
+    return (await askJake<{ reply: Reply }>(this.here, 'step_chat', { step: this.step, request })).reply;
+  }
+}
+
+/** A step's chat and its data, for the chat screen; nothing when `step` is null. */
+export function useStepChat(here: Source, step: string | null): { source: Source; chat: Chat | null; error: string } | null {
+  const made = useMemo(() => {
+    if (!step) return null;
+    const link = new StepLink(here, step);
+    return { link, source: new AccountSource(link) };
+  }, [here, step]);
+  const [chat, setChat] = useState<Chat | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(() => { void made?.link.request({ type: 'sessions' }, 'sessions').then((it) => {
+    const row = (it.sessions as RawSession[])[0];
+    if (row) setChat(chatFromRow(row));
+    setError(row ? '' : 'The agent has not written anything yet.');
+  }, (e: Error) => setError(e.message)); }, [made]);
+  useDataChanged(made?.source, ['chats'], load);
+  useEffect(() => {
+    setChat(null); setError('');
+    if (!made) return;
+    load();
+    const timer = window.setInterval(() => { if (!document.hidden) made.link.look(); }, 4000);
+    return () => window.clearInterval(timer);
+  }, [made, load]);
+  return made && { source: made.source, chat, error };
+}
