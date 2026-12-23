@@ -1001,11 +1001,30 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(version, 27);
+        assert_eq!(version, 28);
         drop(db);
         // What he works on is still there after a restart.
         let again = Database::open(&path).unwrap();
         assert_eq!(again.jake_task("t1").unwrap(), Some(task("t1", "lin-1")));
+    }
+
+    #[test]
+    fn v28_upgrades_a_v27_database_and_keeps_its_tasks() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("v27.sqlite");
+        let db = Database::open(&path).unwrap();
+        db.jake_save_task(&task("t1", "lin-1")).unwrap();
+        drop(db);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE jake_task DROP COLUMN wanted_json;
+                 DELETE FROM schema_migrations WHERE version=28;",
+            )
+            .unwrap();
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.jake_task("t1").unwrap(), Some(task("t1", "lin-1")));
+        db.jake_save_task(&task("t2", "lin-2")).unwrap();
     }
 
     #[test]
