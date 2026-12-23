@@ -66,6 +66,7 @@
 ### Fixes
 
 - Jake answers on a computer where Codex has MCP servers of its own; Codex did not start for him there.
+- A task or automation with Antigravity no longer counts as finished right after its first message.
 - Jake no longer says that he ended without an answer after he did answer.
 - An open conversation with Jake no longer asks for itself over and over. With Jake on another computer this could hold up the rest of the window.
 - When the agent Jake thinks with quits without an answer, another one takes over, and if there is none he says so. He was silent before.
