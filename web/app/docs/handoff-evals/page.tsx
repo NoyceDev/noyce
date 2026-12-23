@@ -11,10 +11,10 @@ export const metadata = pageMetadata(
 export default function Page() {
   return (
     <DocPage
-      path="/docs/handoff-evals"
+      path="/docs/handoff-evals" updated="2026-12-24"
       published="2026-12-05"
       title="Handoff Evals: Check How Much Context Survives a Switch"
-      answer="When a chat moves to another agent, Noyce hands over a short briefing instead of the whole transcript. Handoff evals score that briefing on sample conversations: did it keep the goals, the files and the unfinished work, stay within its length budget, and leave secrets out? They run on your computer, start no agent and use no quota."
+      answer="When a chat moves to another agent, Noyce hands over a brief instead of the whole transcript when the chat is long. Handoff evals score that brief on sample conversations: did it keep the goals, the files and the unfinished work, stay within its length budget, and leave secrets out? They run on your computer, start no agent and use no quota."
     >
       <section>
         <h2>{"Run them in the app"}</h2>
@@ -27,7 +27,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"How is a case scored?"}</h2>
-        <p>{"Each case is a short made-up conversation plus what a handoff must carry. Noyce builds the same briefing it would give a new agent and checks it:"}</p>
+        <p>{"Each case is a short made-up conversation plus what a handoff must carry. Noyce builds the same brief it would give a new agent and checks it:"}</p>
         <ul>
           <li>{"Goals: 40 percent of the score."}</li>
           <li>{"Files that matter: 25 percent."}</li>

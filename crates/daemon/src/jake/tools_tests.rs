@@ -529,6 +529,7 @@ async fn a_source_that_was_just_connected_is_one_message_and_its_project_can_be_
 
 #[tokio::test]
 async fn work_starts_from_a_ticket_or_from_words() {
+    let _one = crate::bot_inbound::tests::SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let db = home(&dir);
     let (linear, url) = serve().await;
@@ -723,4 +724,128 @@ pub(super) fn drafted(db: &Database, key: &str) {
         updated_at: now,
     })
     .unwrap();
+}
+
+#[tokio::test]
+async fn several_agents_in_order_are_one_task_and_its_steps_can_be_given_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let jake = async |args: Value| work(&db, &args, &Apis::live()).await;
+    let start = |steps: Value| json!({"op":"start","project":"shop","title":"Export the cart","what":"Codex checks the plan, then Antigravity builds it","steps":steps});
+    for (wrong, says) in [
+        (json!([]), "at least one"),
+        (json!([{"what":"Build it"}]), "Step 1: pass changes"),
+        (
+            json!([{"what":"Build it","changes":true,"agent":"someone"}]),
+            "Step 1: The agent is one of",
+        ),
+        (
+            json!([{"what":"Check it","changes":false,"checks":1}]),
+            "step 1",
+        ),
+        (
+            json!([{"what":"Look","changes":false,"from_chat":"no such chat"}]),
+            "Step 1:",
+        ),
+    ] {
+        let said = jake(start(wrong)).await.unwrap_err();
+        assert!(said.contains(says), "{said}");
+    }
+    assert!(db.lock().await.jake_tasks(true).unwrap().is_empty());
+    // Who does it is said per step, not twice.
+    let mut both = start(json!([{"what":"Build it","changes":true}]));
+    both["agent"] = json!("codex");
+    assert!(jake(both).await.unwrap_err().contains("steps"));
+
+    jake(start(json!([
+        {"what":"Check the plan","agent":"codex","changes":false},
+        {"what":"Build it","agent":"antigravity","changes":true}
+    ])))
+    .await
+    .unwrap();
+    let task = db.lock().await.jake_tasks(true).unwrap().remove(0);
+    assert_eq!(task.title, "Export the cart");
+    let steps = task.wanted.unwrap().steps;
+    let who: Vec<_> = steps
+        .iter()
+        .map(|it| (it.agent.as_deref().unwrap(), it.changes))
+        .collect();
+    assert_eq!(who, [("codex", false), ("antigravity", true)]);
+    let name = task.ticket_key;
+    let seen = jake(json!({"op":"task","task":name})).await.unwrap();
+    assert!(
+        seen.contains("1. Check the plan (Codex): not begun"),
+        "{seen}"
+    );
+
+    let hand = |more: Value| {
+        let mut args = json!({"op":"hand","task":name});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        args
+    };
+    assert!(
+        jake(hand(json!({})))
+            .await
+            .unwrap_err()
+            .contains("Pass agent or on")
+    );
+    jake(hand(json!({"step":9,"agent":"codex"})))
+        .await
+        .unwrap_err();
+    let seen = jake(hand(json!({"step":2,"agent":"codex"}))).await.unwrap();
+    assert!(seen.contains("2. Build it (Codex)"), "{seen}");
+    let none = jake(json!({"op":"again","task":name})).await.unwrap_err();
+    assert!(none.contains("No check"), "{none}");
+}
+
+#[tokio::test]
+async fn work_on_another_computer_is_a_step_there_and_a_wrong_name_is_said_at_once() {
+    use noyce_core::jake::{JakeMachine, JakeSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let machine = |id: &str, name: &str| JakeMachine {
+        id: id.into(),
+        name: name.into(),
+    };
+    let settings = JakeSettings {
+        machines: vec![machine("mini", "Mac mini"), machine("tower", "Tower")],
+        ..db.lock().await.jake_settings().unwrap()
+    };
+    db.lock().await.jake_set_settings(&settings).unwrap();
+    let jake = async |args: Value| work(&db, &args, &Apis::live()).await;
+    let start = |on: &str| json!({"op":"start","project":"shop","what":"Fix the export","agent":"codex","check":"antigravity","on":on});
+    let why = jake(start("the fridge")).await.unwrap_err();
+    assert!(why.contains("Mac mini"), "{why}");
+    jake(start("the mac mini")).await.unwrap();
+    let task = db.lock().await.jake_tasks(true).unwrap().remove(0);
+    let steps = task.wanted.unwrap().steps;
+    let all: Vec<_> = steps
+        .iter()
+        .map(|it| (it.agent.as_deref(), it.on.as_deref(), it.changes, it.checks))
+        .collect();
+    assert_eq!(
+        all,
+        [
+            (Some("codex"), Some("Mac mini"), true, None),
+            (Some("antigravity"), None, false, Some(1)),
+        ]
+    );
+    assert_eq!(steps[0].what, "Fix the export");
+    let name = task.ticket_key;
+    let hand = |on: &str| json!({"op":"hand","task":name,"step":1,"on":on});
+    assert!(jake(hand("the fridge")).await.is_err());
+    let seen = jake(hand("tower")).await.unwrap();
+    assert!(seen.contains("(Codex on Tower)"), "{seen}");
+    // "Here" is another computer once Jake moves.
+    let own = crate::bot_lease::machine_name();
+    let seen = jake(hand("here")).await.unwrap();
+    assert!(seen.contains(&format!("(Codex on {own})")), "{seen}");
+    let step = json!({"what":"Check it","agent":"codex","on":"here","changes":false});
+    let args = json!({"op":"start","project":"shop","what":"Check it","steps":[step]});
+    jake(args).await.unwrap();
+    let tasks = db.lock().await.jake_tasks(true).unwrap();
+    let mut all = tasks.into_iter().flat_map(|it| it.wanted.unwrap().steps);
+    assert!(all.any(|it| it.what == "Check it" && it.on.as_ref() == Some(&own)));
 }

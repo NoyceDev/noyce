@@ -1,4 +1,4 @@
-use super::engine::{Computer, Engine, cancel_task, new_worktree, start_task};
+use super::engine::{Computer, Engine, cancel_task, go_on, name_another, new_worktree, start_task};
 use super::outbox::Outbox;
 use crate::automation_runs::{self as runs, AutomationRun, RunStatus};
 use crate::integration_tools::Apis;
@@ -6,7 +6,7 @@ use chrono::{Duration, Utc};
 use noyce_core::SessionState;
 use noyce_core::jake::{
     BriefKind, ClaudeUse, EventSource, JakeSettings, LoadSnapshot, StepKind, TaskStatus, Template,
-    WaitReason, Wanted,
+    WaitReason, Wanted, WantedStep,
 };
 use noyce_store::{Database, JakeTask};
 use std::path::Path;
@@ -26,7 +26,11 @@ pub(super) fn log(path: &str) -> noyce_store::SourceCheckpoint {
 
 /// The agent of `run` wrote `text` and stopped, or is still at it, as its own log says.
 pub(super) fn wrote(db: &mut Database, run: &AutomationRun, text: &str, state: SessionState) {
-    let id = format!("codex:{}", run.id);
+    spoke(db, &run.id, &run.session_id, text, state);
+}
+
+pub(super) fn spoke(db: &mut Database, run: &str, host: &str, text: &str, state: SessionState) {
+    let id = format!("codex:{run}");
     let now = Utc::now();
     let session = noyce_core::Session {
         id: id.clone(),
@@ -41,7 +45,7 @@ pub(super) fn wrote(db: &mut Database, run: &AutomationRun, text: &str, state: S
         started_at: now,
         last_event_at: now,
     };
-    db.commit_batch(&[], &[session], &[], &[], &[], &log(&run.id))
+    db.commit_batch(&[], &[session], &[], &[], &[], &log(run))
         .unwrap();
     db.insert_chat_event(&noyce_core::ChatEvent {
         event_id: format!("{id}/{text}"),
@@ -54,7 +58,7 @@ pub(super) fn wrote(db: &mut Database, run: &AutomationRun, text: &str, state: S
         created_at: now,
     })
     .unwrap();
-    db.bind_conversation_host(&run.session_id, &id).unwrap();
+    db.bind_conversation_host(host, &id).unwrap();
 }
 
 /// Jake on a computer the test makes up. No agent starts: the test says how each run goes.
@@ -799,4 +803,202 @@ async fn a_folder_that_is_gone_takes_no_room() {
     assert!(super::engine::is_there(&tree));
     std::fs::remove_dir_all(&tree.path).unwrap();
     assert!(!super::engine::is_there(&tree));
+}
+
+/// A step of the person's own list.
+fn listed(agent: &str, changes: bool, checks: Option<u32>) -> WantedStep {
+    WantedStep {
+        what: format!("What {agent} does"),
+        agent: Some(agent.into()),
+        changes,
+        checks,
+        ..WantedStep::default()
+    }
+}
+
+/// One task with a list, asked for in the chat.
+async fn with_list(steps: Vec<WantedStep>) -> Night {
+    let night = night(
+        JakeSettings::default(),
+        &[("NOY-42", Template::ImplementOnly)],
+    )
+    .await;
+    let mut task = night.task("NOY-42").await;
+    task.wanted = Some(Wanted {
+        said: Some("First this, then that".into()),
+        steps,
+        ..Wanted::default()
+    });
+    night.db.lock().await.jake_save_task(&task).unwrap();
+    night.tick().await;
+    night
+}
+
+impl Night {
+    /// The newest run ends with this report.
+    async fn reports(&self, text: &str) {
+        self.run(|run| {
+            run.status = RunStatus::Completed;
+            run.output = Some(text.into());
+        })
+        .await;
+        self.tick().await;
+    }
+    async fn places(&self) -> Vec<(u32, u32)> {
+        let steps = self.db.lock().await.jake_steps("linear:NOY-42").unwrap();
+        let of = |it: noyce_store::JakeStepRow| (it.place.unwrap(), it.round);
+        steps.into_iter().map(of).collect()
+    }
+}
+
+#[tokio::test]
+async fn a_list_runs_in_order_and_each_gets_the_last_report() {
+    let night = with_list(vec![
+        listed("codex", false, None),
+        listed("antigravity", true, None),
+    ])
+    .await;
+    let first = night.runs().await.remove(0).request;
+    assert_eq!(
+        (first.agent.as_str(), first.access.as_deref()),
+        ("codex", Some("read"))
+    );
+    assert!(first.prompt.contains("What codex does"));
+    assert!(first.prompt.contains("First this, then that"));
+    night
+        .reports("The plan forgets empty carts. ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+        .await;
+    let all = night.runs().await;
+    assert_eq!(all.len(), 2);
+    let second = &all[1].request;
+    assert_eq!(
+        (second.agent.as_str(), second.access.as_deref()),
+        ("antigravity", Some("commands"))
+    );
+    assert!(second.prompt.contains("forgets empty carts"));
+    assert!(!second.prompt.contains("ghp_abc"));
+    night.reports("Built.").await;
+    assert_eq!(night.runs().await.len(), 2, "nobody asked for more");
+    assert_eq!(night.places().await, [(1, 1), (2, 1)]);
+    assert_eq!(night.task("NOY-42").await.status, TaskStatus::Drafted);
+    let steps = night.db.lock().await.jake_steps("linear:NOY-42").unwrap();
+    assert_eq!(steps[1].report.as_deref(), Some("Built."));
+    assert_eq!(steps[1].chat, steps[1].run_id);
+    assert!(!steps[0].report.as_deref().unwrap().contains("ghp_abc"));
+}
+
+const NO: &str = "1. It crashes on an empty cart.\n\nVERDICT: changes needed";
+
+#[tokio::test]
+async fn a_check_that_fails_twice_goes_back_once_and_then_he_asks() {
+    for more in [true, false] {
+        let night = with_list(vec![
+            listed("codex", true, None),
+            listed("antigravity", false, Some(1)),
+        ])
+        .await;
+        night.reports("Built.").await;
+        assert!(night.runs().await[1].request.prompt.contains("VERDICT: ok"));
+        night.reports(NO).await;
+        let all = night.runs().await;
+        let back = &all[2].request;
+        assert_eq!(back.agent, "codex");
+        assert_eq!(
+            back.continues.as_deref(),
+            Some(all[0].id.as_str()),
+            "its own chat"
+        );
+        assert!(back.prompt.contains("empty cart"));
+        night.reports("Fixed.").await;
+        night.reports(NO).await;
+        assert_eq!(night.places().await, [(1, 1), (2, 1), (1, 2), (2, 2)]);
+        assert_eq!(night.runs().await.len(), 4);
+        assert!(night.asked().await[0].contains("empty cart"));
+        night.tick().await;
+        assert_eq!(night.runs().await.len(), 4, "he waits for the answer");
+        let id = night.task("NOY-42").await.id;
+        go_on(&*night.db.lock().await, &id, more, Utc::now()).unwrap();
+        night.tick().await;
+        if more {
+            assert_eq!(night.places().await.last(), Some(&(1, 3)));
+            night.reports("Fixed again.").await;
+            night.reports(NO).await;
+            assert_eq!(night.asked().await.len(), 2, "one more is one more");
+        } else {
+            assert_eq!(night.task("NOY-42").await.status, TaskStatus::Drafted);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_check_without_a_clear_answer_is_a_question() {
+    let night = with_list(vec![
+        listed("codex", true, None),
+        listed("antigravity", false, Some(1)),
+        listed("codex", true, None),
+    ])
+    .await;
+    night.reports("Built.").await;
+    night.reports("Looks fine to me.").await;
+    assert_eq!(night.runs().await.len(), 2);
+    assert!(night.asked().await[0].contains("Looks fine to me."));
+    let id = night.task("NOY-42").await.id;
+    go_on(&*night.db.lock().await, &id, false, Utc::now()).unwrap();
+    night.tick().await;
+    assert_eq!(night.places().await.last(), Some(&(3, 1)));
+}
+
+#[tokio::test]
+async fn a_chat_that_cannot_go_on_is_replaced_by_the_same_agent() {
+    let night = with_list(vec![
+        listed("codex", true, None),
+        listed("antigravity", false, Some(1)),
+    ])
+    .await;
+    night.reports("Built.").await;
+    night.reports(NO).await;
+    night
+        .ends(RunStatus::Failed, Some("Its session is gone."))
+        .await;
+    let again = night.runs().await.pop().unwrap().request;
+    assert_eq!((again.agent.as_str(), &again.continues), ("codex", &None));
+    assert!(again.prompt.contains("empty cart"));
+    night.ends(RunStatus::Failed, Some("Signed out.")).await;
+    assert_eq!(night.asked().await, ["Signed out."], "nobody else is taken");
+}
+
+#[tokio::test]
+async fn a_used_up_plan_waits_and_says_when_or_somebody_else_is_named() {
+    let night = with_list(vec![
+        listed("codex", true, None),
+        listed("antigravity", true, None),
+    ])
+    .await;
+    night.limit("antigravity", 100.0).await;
+    night.reports("Built.").await;
+    night.tick().await;
+    assert_eq!(night.runs().await.len(), 1, "no other agent is taken");
+    let wait = night.task("NOY-42").await.wait;
+    assert!(matches!(
+        wait,
+        Some(WaitReason::Quota {
+            resumes_at: Some(_)
+        })
+    ));
+    let asked = night.asked().await;
+    assert_eq!(asked.len(), 1, "said once: {asked:?}");
+    assert!(
+        asked[0].contains("Antigravity") && asked[0].contains("used up"),
+        "{asked:?}"
+    );
+    let id = night.task("NOY-42").await.id;
+    let other = WantedStep {
+        agent: Some("codex".into()),
+        ..WantedStep::default()
+    };
+    name_another(&*night.db.lock().await, &id, None, &other, Utc::now()).unwrap();
+    night.tick().await;
+    let now = night.runs().await.pop().unwrap().request;
+    assert_eq!(now.agent, "codex");
+    assert!(now.prompt.contains("What antigravity does"));
 }

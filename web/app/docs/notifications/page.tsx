@@ -17,15 +17,15 @@ const howto = buildHowToJsonLd("Get Noyce alerts on your phone", "Turn on notifi
 export default function Page() {
   return (
     <DocPage
-      path="/docs/notifications"
+      path="/docs/notifications" updated="2026-12-24"
       published="2026-12-05"
       title="Notifications from Noyce on Desktop and Phone"
-      answer="Noyce can notify you when an agent needs approval, hits an error, finishes long work or stops, and when a limit runs low, resets or a budget is near. Choose the events in Settings > Notifications; the same choices apply to the desktop and to every phone or browser that has notifications turned on."
+      answer="Noyce can notify you when an agent needs approval, hits an error, finishes long work or stops, when a limit runs low, resets or a budget is near, and when Jake has something for you. Choose the events in Settings > Notifications; the same choices apply to the desktop and to every phone or browser that has notifications turned on."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
       <section>
         <h2>{"Which events can notify me?"}</h2>
-        <p>{"Open Settings > Notifications. Every switch is on by default except the last."}</p>
+        <p>{"Open Settings > Notifications. Every switch is on by default except Only chats started in Noyce."}</p>
         <ul>
           <li>{"An agent needs your approval: commands and edits the agent asks about."}</li>
           <li>{"An agent hit an error: when it stops and needs you."}</li>
@@ -34,6 +34,7 @@ export default function Page() {
           <li>{"A limit is low or running out: once per limit window."}</li>
           <li>{"A limit reset: when you can use that agent again."}</li>
           <li>{"Budget warnings and limits: when an orchestration or session budget nears or hits its limit."}</li>
+          <li>{"Messages from Jake: when you are not looking at his chat. Reminders you asked for always come."}</li>
           <li>{"Only chats started in Noyce: ignore chats you run directly in the agents' own apps. Off by default; limit alerts are not affected."}</li>
         </ul>
         <p>{"You can change these from the desktop, the website or the phone. If a change fails, Noyce says Could not save and which state the switch is still in."}</p>
@@ -49,7 +50,19 @@ export default function Page() {
       </section>
       <section>
         <h2>{"What is in a notification?"}</h2>
-        <p>{"Notifications are short and redacted. Tap one to open the chat, where you can answer an approval with Allow or Deny. Noyce never answers an approval for you."}</p>
+        <p>{"The name of the chat and the start of what the agent said, or which limit reset. Jake writes in his own words, with his picture. Tap one to open that chat, where you can answer an approval with Allow or Deny. Noyce never answers an approval for you."}</p>
+      </section>
+      <section>
+        <h2>{"Who can read it?"}</h2>
+        <p>{"For your phone or browser, the name of the chat and what was said are encrypted on your computer, for that device alone. The notification service in between sees the kind of event and which agent, not what was said. A device that has not been set up for this yet gets a general sentence instead."}</p>
+      </section>
+      <section>
+        <h2>{"Quiet hours"}</h2>
+        <p>{"Turn on Quiet hours and set From and Until. In that time only reminders you asked for come through. What Jake said meanwhile comes when they end."}</p>
+      </section>
+      <section>
+        <h2>{"Stay connected on Android"}</h2>
+        <p>{"In the Android app, Stay connected keeps the link to your computer While agents work, or Always, with a small silent notification that says who is working and who needs you. It is off until you turn it on. See Android app."}</p>
       </section>
       <section>
         <h2>{"The Activity count"}</h2>
@@ -65,7 +78,7 @@ export default function Page() {
       </section>
       <section>
         <h2>Related reading</h2>
-        <p><a href="/docs/approve-from-phone">Approve from your phone</a> · <a href="/docs/android-app">Android app</a> · <a href="/docs/remote-access">Remote access</a> · <a href="/docs/slack-integration">Slack integration</a> · <a href="/docs/workspace-layout">Arrange the Workspace</a></p>
+        <p><a href="/docs/approve-from-phone">Approve from your phone</a> · <a href="/docs/android-app">Android app</a> · <a href="/docs/jake">Jake</a> · <a href="/docs/remote-access">Remote access</a> · <a href="/docs/slack-integration">Slack integration</a> · <a href="/docs/workspace-layout">Arrange the Workspace</a></p>
       </section>
     </DocPage>
   );

@@ -30,14 +30,15 @@ Noyce, the open-source Agentic Development Environment (entorno de desarrollo co
 - **Un worktree por agente.** Los agentes trabajan en paralelo sin editar la misma copia de trabajo.
 - **Tus máquinas.** Ejecuta agentes en este equipo, en WSL o en una máquina SSH, con una terminal completa en cada una.
 - **Un solo lugar para revisar.** Diffs con comentarios por línea, el panel de Git y la revisión de pull requests están junto al chat.
-- **Límites y traspaso.** Uso y límites de cada agente, y un resumen breve que permite a otro agente continuar la tarea cuando uno se queda sin cuota.
+- **Límites y traspaso.** Uso y límites de cada agente, y un resumen de lo pendiente, lo decidido y lo modificado que permite a otro agente continuar la tarea cuando uno se queda sin cuota.
+- **Jake, el asistente al que le escribes.** Dile lo que necesitas. Él pone a trabajar a tus agentes, y nada sale hasta que dices que sí.
 - **Pruebas en un dispositivo real.** El agente maneja un teléfono Android o un simulador de iOS en el panel Device junto al chat, y tú ves cada toque.
 - **Control desde el teléfono.** Sigue los chats, responde a las aprobaciones y usa terminales desde el teléfono o un navegador, con una conexión cifrada de extremo a extremo.
 - **Local y sin telemetría.** Los servidores solo escuchan en `127.0.0.1`, y `noyce doctor --network` lista todas las conexiones que Noyce puede hacer.
 
 ## Descarga
 
-Última verificación: 2026-12-18 (main después de v2.3.2)
+Última verificación: 2026-12-24 (v2.5.0)
 
 | Plataforma | Obtener Noyce |
 | :--- | :--- |
@@ -75,6 +76,18 @@ Los instaladores de Windows no tienen firma Authenticode, así que SmartScreen p
 3. Elige una carpeta de proyecto o un repositorio y un agente, termina cualquier aviso de primer uso en la terminal del espacio de trabajo y empieza a chatear.
 4. Ejecuta `noyce doctor` para revisar las CLI detectadas, las carpetas de registros y todas las conexiones salientes.
 
+## Jake
+
+Jake es el asistente de Noyce. Le escribes con palabras normales, en tu equipo, en el teléfono o desde Slack o Discord con tu propio bot.
+
+- **Trabajo.** Dale un ticket de Linear, GitHub, GitLab o Jira, una revisión o una pregunta sobre el código. Di qué agente, modelo y equipo quieres, o déjalo en sus manos. Con un toque abres el chat que inició.
+- **Varios agentes, varios equipos.** Basta un mensaje: «Que Codex revise el plan y luego Antigravity lo construya en el Mac mini». Los pasos van en orden, el código viaja sin push ni fusión, y un solo mensaje muestra quién hace qué y dónde.
+- **Cosas de cada día.** Recordatorios, temporizadores, listas, y tu calendario y correo cuando los conectes.
+- **Mientras no estás.** Solo empieza tickets por su cuenta cuando cumplen una regla que tú pusiste. Si se atasca, se detiene y te dice por qué.
+- **Tu sí.** Pregunta antes de hacer push, fusionar, borrar, comentar o enviar. Puedes permitir tipos de acción concretos; el correo siempre pregunta.
+
+Piensa con uno de los agentes que ya tienes, así que no hay otra suscripción, y su trabajo cuenta en los límites de ese agente. Uno de tus equipos tiene que estar encendido.
+
 ## Míralo en acción
 
 Cada clip es la aplicación real funcionando con datos de demostración inventados.
@@ -85,7 +98,7 @@ Cada clip es la aplicación real funcionando con datos de demostración inventad
 
 <h3>Límites y relevo</h3>
 
-Claude Code está cerca de su límite. Con una pulsación, el chat pasa a Codex con un resumen breve del objetivo y de los archivos modificados.
+Claude Code está cerca de su límite. Con una pulsación, el chat pasa a Codex: entero si es corto y, si no, como un resumen de lo pendiente, lo decidido, lo modificado y lo que falla.
 
 <a href="https://noyce.dev/docs">Más información</a>
 
@@ -267,7 +280,7 @@ Ve los turnos, las llamadas a herramientas y los subagentes como un grafo, y loc
 
 <h3>Uso y límites</h3>
 
-Tokens, estimaciones a precio de API y ventanas de límite de cada agente. Cada número lleva una etiqueta de confianza, así que una estimación nunca se muestra como un valor exacto.
+Tokens, estimaciones a precio de API y ventanas de límite de cada agente. Una estimación se lee como tal (~$1.20), y una lectura que falta nunca se muestra como cero.
 
 <a href="https://noyce.dev/docs">Más información</a>
 
@@ -406,14 +419,18 @@ En el primer uso, Noyce comprueba cada CLI de agente y muestra el comando que ar
 - **Tarjetas de preguntas y modo plan.** Responde una pregunta de Claude Code o Codex en una tarjeta, en el escritorio o en tu teléfono. Aparece un interruptor Plan mode en los agentes que lo tienen.
 - **Todos los comandos de barra.** Escribe `/` para ver los comandos propios del agente. Los que necesitan la pantalla del propio agente se abren en su terminal, con un botón Open in terminal.
 - **Esfuerzo de razonamiento y compactar.** Elige el esfuerzo de razonamiento de Claude Code en cada chat y compacta un contexto largo con un botón.
-- **Traspaso de chats largos.** Elige un resumen gratuito de Noyce o un resumen con IA cuando un chat largo pasa a otro agente, y edítalo antes de enviarlo.
+- **Traspaso de chats largos.** Cuando un chat largo pasa a otro agente, va como un resumen: lo pendiente, lo decidido, los archivos modificados, las pruebas que fallan y la conversación más reciente. Léelo y edítalo antes, di qué hacer después o pide al agente saliente que añada un resumen.
+- **Estado del chat.** Overview muestra las peticiones abiertas, tareas, pruebas, decisiones y archivos modificados que Noyce encontró en un chat. Márcalos como hechos, corrígelos o marca tú un mensaje.
 - **Agentes en el panel de navegador.** Los agentes pueden hacer clic, escribir y desplazarse en el panel de navegador de su propio chat mientras miras, con un botón Stop. Pueden rellenar un campo de contraseña, pero Noyce solo muestra su longitud y nunca devuelve el valor, y no pueden escribir en campos de tarjeta, banco o códigos de un solo uso.
 - **Running.** Mira las tareas en segundo plano, los procesos y los puertos que el agente de cada chat dejó en marcha, además de los contenedores de Docker y los pods de Kubernetes en este equipo y en tus máquinas SSH. Stop también cierra las terminales en segundo plano que inició Codex.
 - **Herramientas de integración.** Inicia sesión en GitHub, GitLab, Bitbucket, Jira y Linear. Los agentes usan herramientas tipadas para ellos, y cada escritura te pide permiso antes, salvo que la permitas en Agent tools. En Linear, los agentes pueden listar, leer, crear y comentar issues, y cambiar su estado.
 - **Los agentes ordenan paneles.** Los agentes pueden ver, abrir, dividir y cambiar de tamaño los paneles del espacio de trabajo de su propio chat.
 - **Copiar y pegar en la terminal.** Ctrl+C copia la selección y, si no hay, interrumpe; Ctrl+V o Shift+Insert pegan, y el clic derecho copia o pega.
 - **Versiones de los modelos de Claude.** El menú de modelos nombra los modelos de Claude por la versión con la que se ejecutaron tus chats, como Opus 5.5.
-- **Petrol & Copper.** Un tema oscuro negro puro y un tema claro cálido con acentos cobre. Las insignias muestran un icono, con las palabras en un tooltip.
+- **Tus colores.** Un tema oscuro negro puro, el predeterminado, y uno claro y cálido. Settings > Appearance tiene un preajuste, fondo, texto y color de acento para cada uno, y el tamaño de letra.
+- **Mensajes en espera.** Lo que envías mientras el agente trabaja espera al final del chat. Allí puedes enviarlo ya, editarlo o quitarlo.
+- **Notificaciones.** Nombran el chat y empiezan con lo que dijo el agente, cifradas para tu teléfono. Elige de qué te avisan y fija horas de silencio.
+- **Conexión permanente en Android.** Opcional: mantiene el enlace mientras los agentes trabajan, con una pequeña notificación que dice quién trabaja y quién te necesita.
 - **Hábitos de los agentes.** Pide a todos los agentes que revisen sus límites antes de un trabajo largo y que adjunten pruebas antes de una pull request, en general o por proyecto.
 - **Límites exactos para cada proveedor.** Un interruptor para cada uno, Claude, Codex y Antigravity, en la tarjeta de cada agente en Settings > Agents.
 - **Selector de shell.** Abre una terminal del espacio de trabajo en PowerShell, Símbolo del sistema, Git Bash, una distro de WSL o cualquier shell de `/etc/shells`.
@@ -423,7 +440,7 @@ En el primer uso, Noyce comprueba cada CLI de agente y muestra el comando que ar
 - **Sincronización de inicios de sesión.** Desactivada hasta que la actives en Settings > Machines. Mantiene iguales los inicios de sesión de Claude Code, Codex y OpenCode que elijas en tus máquinas SSH, tus distros de WSL y los otros equipos con Noyce que apruebes escribiendo su código de 20 dígitos. Entre equipos viajan cifrados de extremo a extremo a través de tu cuenta. Un inicio de sesión de Codex o Claude Code renovado en una máquina SSH o en WSL solo vuelve si es de la misma cuenta; las renovaciones de OpenCode allí nunca se traen de vuelta. Una renovación en este equipo siempre llega allí.
 - **Aprobaciones de herramientas MCP para Codex.** En los chats de Codex en modo protocolo, la petición de Codex de ejecutar una herramienta MCP aparece como una tarjeta de aprobación en el escritorio y en el teléfono.
 - **Chats sin conexión en el teléfono.** El teléfono guarda una copia cifrada de tus 30 chats más recientes, que puedes leer con el escritorio apagado.
-- **Reproductor multimedia.** Mira lo que se está reproduciendo y contrólalo desde la barra de estado.
+- **Reproductor multimedia.** Mira lo que se está reproduciendo y contrólalo desde la barra de estado. Conecta Spotify para ver su cola, dispositivos y biblioteca.
 
 </details>
 
@@ -460,7 +477,7 @@ Las aprobaciones dependen de lo que exponga el proveedor. Observar un agente no 
 - **Sin telemetría.** Sin analíticas y sin envíos automáticos. `noyce doctor --network` lista cada endpoint saliente: la comprobación de actualizaciones, la renovación opcional de límites del proveedor y el relé cifrado opcional.
 - **Historial censurado.** Los resúmenes de actividad se censuran antes de guardarse. La censura reduce la exposición, pero no garantiza confidencialidad. Los registros propios de los agentes son de solo lectura.
 - **No eleva permisos por su cuenta.** Noyce solo pasa `--dangerously-skip-permissions` (Claude Code, Antigravity) o `--dangerously-bypass-approvals-and-sandbox` (Codex) en un proyecto que pongas en Skip all permissions, y nunca en reanudaciones automáticas, tareas programadas ni ejecuciones de bots.
-- **Etiquetas de confianza.** Cada cifra de tokens, coste y límite indica si es exacta, estimada o desconocida.
+- **Cifras honestas.** Cada cifra de tokens, coste y límite se guarda con la forma en que se midió. Las estimaciones lo dicen con palabras claras, y lo que un agente no informa aparece como no informado.
 - **Remoto cifrado.** El acceso desde el teléfono y el navegador pasa por un relé cifrado de extremo a extremo. Todavía no ha tenido una revisión de seguridad independiente.
 
 ## Comparación con otras herramientas

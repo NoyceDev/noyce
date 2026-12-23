@@ -54,7 +54,7 @@ export default function JakeClient() {
     <section className="jk-sec pm-width" aria-labelledby="crew-title">
       <div className="jk-sec-head">
         <h2 id="crew-title">One agent or five. Jake runs them.</h2>
-        <p>Throw him a job. He can keep up to three going at once.</p>
+        <p>Throw him a job. He can keep up to three going at once. Or say who does what, and where: Codex checks the plan, then Antigravity builds it on your Mac mini.</p>
       </div>
       <JakeCrew />
     </section>

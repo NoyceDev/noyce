@@ -6,7 +6,7 @@ const path = "/docs/codex-limit-reached";
 export const metadata = pageMetadata(
   path,
   "Codex Weekly Limit Reached? Your Options | Noyce",
-  "Codex weekly limit reached? See when it resets, or hand the task to Claude Code or Antigravity with a short briefing and keep working in Noyce.",
+  "Codex weekly limit reached? See when it resets, or hand the task to Claude Code or Antigravity with a brief of the work and keep going in Noyce.",
 );
 
 const faq = [
@@ -16,15 +16,15 @@ const faq = [
   },
   {
     question: "How do I move the task to another agent?",
-    answer: "In the Codex chat, press Switch when Noyce suggests another agent, or pick Claude Code or Antigravity and a model in the message box and send. Noyce starts a new session of that agent in the same project and gives it a briefing first. The Codex chat stays exactly as it was.",
+    answer: "In the Codex chat, press Switch when Noyce suggests another agent, or pick Claude Code or Antigravity and a model in the message box and send. Noyce starts a new session of that agent in the same project and hands the chat over first. The Codex chat stays exactly as it was.",
   },
   {
-    question: "What does the briefing carry?",
-    answer: "Your objectives, the paths of files that changed in the project, and recent activity, with secrets redacted. Noyce builds it on your machine without calling a model. It does not carry Codex's private reasoning, the full transcript or the contents of your files, so the new agent does not start with Codex's complete working state. For a long chat Noyce asks which summary to send; the one written by the outgoing agent is not offered while Codex is at its limit, so the local one is used.",
+    question: "What is carried over?",
+    answer: "A chat of up to about 32,000 characters goes over whole. A longer one goes as a brief of what is open, decided, changed and failing, plus the latest conversation, with secrets redacted. Noyce builds it on your computer without calling a model, and shows it to you first so you can edit it. It does not carry Codex's private reasoning or the contents of your files. A summary written by Codex itself cannot be added while Codex is at its limit.",
   },
   {
     question: "What does switching cost?",
-    answer: "Noyce is free and the briefing costs nothing to build. The receiving agent reads the briefing as a prompt and then does the work, so it spends its own tokens and counts against its own limits. You need to be signed in to that agent on a plan of your own. Switching does not add Codex usage or get around OpenAI's limit.",
+    answer: "Noyce is free and the brief costs nothing to build. The receiving agent reads it as a prompt and then does the work, so it spends its own tokens and counts against its own limits. You need to be signed in to that agent on a plan of your own. Switching does not add Codex usage or get around OpenAI's limit.",
   },
   {
     question: "Can Noyce switch for me?",
@@ -40,10 +40,10 @@ export default function Page() {
   return (
     <DocPage
       path={path}
-      updated="2026-12-19"
+      updated="2026-12-24"
       published="2026-12-18"
       title="Codex weekly limit reached: what are your options?"
-      answer="When Codex says you have reached your weekly or 5-hour limit, you can wait for the reset or move the task to another agent you already pay for. Noyce shows when each Codex limit resets and can hand the task to Claude Code or Antigravity with a short briefing, so the work carries on while Codex is locked."
+      answer="When Codex says you have reached your weekly or 5-hour limit, you can wait for the reset or move the task to another agent you already pay for. Noyce shows when each Codex limit resets and can hand the task to Claude Code or Antigravity with a brief of the work, so it carries on while Codex is locked."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(buildFaqJsonLd(faq)).replace(/</g, "\\u003c") }} />
 

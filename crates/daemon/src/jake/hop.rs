@@ -2,6 +2,7 @@
 //! sends the others all he has, and they pass on what the person asks him there. With one machine
 //! nothing here touches the network.
 
+use super::guest::Said;
 use super::link::{self, Link, proof};
 use super::{accounts, chat, memory, work};
 use crate::automation::store;
@@ -240,7 +241,12 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>) {
     let mut saved = Instant::now();
     loop {
         ticker.tick().await;
+        if count == 0 {
+            // Also after this machine was taken off the list.
+            super::guest::tidy(&db).await;
+        }
         if alone() {
+            count = (count + 1) % 3;
             continue;
         }
         let Ok(settings) = store(&db, Database::jake_settings).await else {
@@ -505,7 +511,7 @@ async fn bring(db: &Arc<Mutex<Database>>, all: bool) {
             Some(pack) => {
                 let repo = PathBuf::from(&repo.repo_root);
                 let repo = noyce_pty::mcp_servers::main_checkout(&repo).unwrap_or(repo);
-                work::unpack(&pack, &repo, mine).await
+                work::unpack(&pack, &repo, mine).await.map(|_| ())
             }
             None if mine.is_some() => continue,
             None => Err("it was not saved in time".to_owned()),
@@ -1044,8 +1050,72 @@ async fn answered(db: &Arc<Mutex<Database>>, request: &Value, key: &str) -> Resu
             let reply = Box::pin(super::control::command(db, &request["request"], origin)).await;
             Ok(json!({"type": "jake_peer", "reply": portable(reply)}))
         }
+        "step" => {
+            let said = super::guest::asked(db, &super::engine::host(), request).await;
+            Ok(json!({"type": "jake_peer", "said": said}))
+        }
         "ask" => Err("Jake is on his way to another computer. Try again in a moment.".to_owned()),
-        _ => Err("Jake does not know that request.".to_owned()),
+        _ => Err(NEW.to_owned()),
+    }
+}
+
+/// What a Noyce says to something it has not learned yet.
+const NEW: &str = "Jake does not know that request.";
+
+/// This machine's id in his list. Empty when there is no other one.
+pub(super) fn own_id() -> String {
+    state().group.me.clone()
+}
+
+/// Asks his other machines about steps.
+pub(super) fn reach(db: &Arc<Mutex<Database>>) -> super::far::Reach {
+    let db = Arc::clone(db);
+    Arc::new(move |machine, ask| {
+        let db = Arc::clone(&db);
+        Box::pin(async move {
+            if let Some(target) = super::shell::target(&db, &machine.id).await {
+                return super::shell::answer(&db, &target, ask).await;
+            }
+            let settings = db.lock().await.jake_settings();
+            let settings = settings.map_err(|error| error.to_string())?;
+            if !settings.machines.iter().any(|it| it.id == machine.id) {
+                // Taken off the list, or an SSH machine that only his last computer knows.
+                let why = format!(
+                    "{} is not on a list of this computer. Add it in Settings, or name another computer.",
+                    machine.name
+                );
+                return Ok(Said::No { why });
+            }
+            let request = json!({
+                "type": "jake_peer", "op": "step", "version": env!("CARGO_PKG_VERSION"),
+                "step": ask,
+            });
+            let group = state().group.clone();
+            if machine.id == group.me {
+                // He moved to where the step is.
+                return Ok(super::guest::asked(&db, &super::engine::host(), &request).await);
+            }
+            let peer = peer(&machine);
+            if let Some((until, why)) = peer.away().clone()
+                && until > Instant::now()
+            {
+                return Err(why);
+            }
+            said(&machine.name, peer.link.ask(&group.secret, request).await)
+        })
+    })
+}
+
+/// The answer about a step. An older Noyce is there, but cannot do it.
+fn said(name: &str, reply: Result<Value, String>) -> Result<Said, String> {
+    match reply {
+        Err(why) if why == NEW => Ok(Said::No {
+            why: format!(
+                "{name} has an older Noyce that cannot do steps. Update it, or name another computer."
+            ),
+        }),
+        reply => serde_json::from_value(reply?["said"].take())
+            .map_err(|_| format!("{name} gave an answer Jake does not know.")),
     }
 }
 
@@ -1563,6 +1633,18 @@ fn save_if(changed: bool, group: &Group) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_noyce_is_named_and_one_that_is_off_is_not_an_answer() {
+        let old = said("Mac mini", Err(NEW.to_owned()));
+        assert!(
+            matches!(old, Ok(Said::No { why }) if why.contains("Mac mini") && why.contains("older"))
+        );
+        assert!(said("Mac mini", Err("Mac mini does not answer.".into())).is_err());
+        let known = json!({"type": "jake_peer", "said": {"is": "unknown"}});
+        assert!(matches!(said("Mac mini", Ok(known)), Ok(Said::Unknown)));
+        assert!(said("Mac mini", Ok(json!({}))).is_err());
+    }
 
     #[test]
     fn a_changed_clock_gives_nobody_more_time() {

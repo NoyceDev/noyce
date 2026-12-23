@@ -11,7 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/workspace-layout"
-      updated="2026-12-18"
+      updated="2026-12-24"
       published="2026-12-05"
       title="Arrange the Workspace: Panes, Overview and Activity"
       answer="A chat in Noyce is a workspace: the conversation plus panes for the Overview, files, diffs, terminals, Git and a browser. Panes sit in a grid of up to nine. You can dock, move, group and resize them, save the arrangement as a preset, and open anything with Quick open. On a phone one pane shows at a time."
@@ -63,7 +63,8 @@ export default function Page() {
           <li>{"Tasks, Pull request and Workers each have their own guide. Pull request and Workers open in a pane; Workers holds both one-task workers and plans that split a job into several workers."}</li>
           <li>{"Browser opens the browser pane you used last and shows what is open there, or how many notes are waiting to be sent. After you close the browser its tabs wait in the background and the row says Hidden with the number of tabs; select it to bring them back. See the browser pane guide for Annotate."}</li>
           <li>{"Devices lets agents test on phones, simulators, windows and remote machines."}</li>
-          <li>{"Queued holds messages waiting to be sent, and Actions has resume and worktree actions."}</li>
+          <li>{"State shows what Noyce recorded about the chat: open requests, tasks, tests, decisions and changed files. Tick a request off, remove what is wrong, or rename the topic."}</li>
+          <li>{"Show on phone shares the chat with your phone. Actions has resume and worktree actions."}</li>
         </ul>
       </section>
       <section>

@@ -11,7 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/settings-reference"
-      updated="2026-12-22"
+      updated="2026-12-24"
       published="2026-12-05"
       title="Noyce Settings Reference"
       answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Profiles, Appearance, Notifications), Agents (Agents, Machines, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitHub, GitLab, Bitbucket, Jira, Linear, Slack, Discord, Spotify), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show only Appearance, Notifications, Quick actions, Devices and phone, Account and Security, in the same groups; the rest is changed on the desktop."
@@ -20,10 +20,23 @@ export default function Page() {
         <h2>{"General"}</h2>
         <ul>
           <li>{"When a limit runs out: Switch to the next agent (Ask me, Automatically or Never), Fallback order with a model per agent, and Warn 30 minutes before."}</li>
-          <li>{"Switching agents, from Noyce 2.5 (not out yet): whether a long chat shows its brief first, adds a summary or switches right away, and how large the brief is."}</li>
+          <li>{"Switching agents: Long chats sets what happens when a chat too long to carry over whole goes to another agent (Show the brief first, Add a summary or Switch right away). Brief size sets how much of the next agent's context the brief may take (Small, Standard or Large)."}</li>
           <li>{"Session hibernation: Auto-hibernate idle sessions stops idle agent processes to save memory, and Hibernate after picks 15 min, 30 min (the default), 60 min or 2 hr. Working sessions, pending approvals and queued messages are never stopped. Send or clear a draft before you step away. A hibernated chat shows Hibernated and wakes when you use it; the chat menu also has Hibernate and Wake session."}</li>
           <li>{"Desktop: Open at login starts Noyce when you sign in to the computer. Desktop app only."}</li>
         </ul>
+      </section>
+      <section>
+        <h2>{"Jake"}</h2>
+        <ul>
+          <li>{"Take on tickets turns his work on tickets on. Off, he still answers and reminds you. On my phone lets paired phones text him; it is changed at the computer."}</li>
+          <li>{"Thinks with: the agent he thinks with, or Whoever has room, and its Model."}</li>
+          <li>{"Speaks up: Good morning at a time you choose, and Things you may have forgotten."}</li>
+          <li>{"Text him from Slack or Discord, Calendar and mail, and the Computers he can run on."}</li>
+          <li>{"Watches: the sources he looks at. Tickets and projects: which project a team's tickets are for, and whether he does them, does them and has another agent check, or only looks into them."}</li>
+          <li>{"Starts without asking: your rules, and the most in a day. Sends without asking: one switch per kind of action. Mail and invitations always wait for your yes."}</li>
+          <li>{"Advanced: whether Claude Code works on tickets, how many agents at the same time (up to 3), how much of a limit to leave, the longest step, and warnings or stops for the tokens he uses."}</li>
+        </ul>
+        <p><a href="/docs/jake">Jake, the sidekick you can text</a> explains each.</p>
       </section>
       <section>
         <h2>{"Agents"}</h2>
@@ -84,7 +97,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Quick actions and Notifications"}</h2>
-        <p>{"Quick actions holds the saved prompts you insert with /. Notifications chooses which events alert you; on a phone or browser it also has Notifications on this device and Send test."}</p>
+        <p>{"Quick actions holds the saved prompts you insert with /. Notifications chooses which events alert you, whether Jake may, and your quiet hours. On a phone or browser it also has Notifications on this device and Send test, and in the Android app Stay connected. See "}<a href="/docs/notifications">{"Notifications"}</a>{"."}</p>
       </section>
       <section>
         <h2>{"Devices and phone"}</h2>

@@ -91,6 +91,7 @@ export default function DocPage({
             <Link href="/docs#integrations">Integrations</Link>
             <Link href="/docs/worktrees">Worktrees</Link>
             <Link href="/docs/workspace-layout">Workspace layout</Link>
+            <Link href="/docs/jake">Jake</Link>
             <Link href="/docs/automations">Automations</Link>
             <Link href="/docs/settings-reference">Settings reference</Link>
             <Link href="/docs/cli-reference">CLI reference</Link>

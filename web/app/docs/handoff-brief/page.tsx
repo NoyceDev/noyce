@@ -4,13 +4,13 @@ import { buildFaqJsonLd, pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/handoff-brief",
   "Switch AI Coding Agents Without Losing Context | Noyce",
-  "Noyce 2.5 keeps a record of each chat's requests, tests, files and decisions, and gives the next agent a brief you can read and correct."
+  "Noyce keeps a record of each chat's requests, tests, files and decisions, and gives the next agent a brief you can read and correct."
 );
 
 const questions = [
   {
     question: "When can I use it?",
-    answer: "It comes with Noyce 2.5, which is not out yet. Noyce 2.4 already switches agents with a shorter brief of your goals, the changed files and the recent activity.",
+    answer: "It is part of Noyce since version 2.5. Noyce 2.4 switched agents with a shorter brief of your goals, the changed files and the recent activity.",
   },
   {
     question: "Does it use my tokens?",
@@ -45,14 +45,14 @@ Changed: tests/test_shop.py, shop/cart.py, shop/discounts.py`;
 export default function Page() {
   return (
     <DocPage
-      path="/docs/handoff-brief"
+      path="/docs/handoff-brief" updated="2026-12-24"
       published="2026-12-22"
       title="Switch AI Coding Agents Without Losing Context"
-      answer="Noyce 2.5 will keep a record of every chat: what you asked for, the rules you set, which tests fail, what was decided and which files changed. When you move the chat from Claude Code to Codex or another agent, the next one gets a brief written from that record, and you can read and correct it first. Noyce 2.5 is not released yet."
+      answer="Noyce keeps a record of every chat: what you asked for, the rules you set, which tests fail, what was decided and which files changed. When you move the chat from Claude Code to Codex or another agent, the next one gets a brief written from that record, and you can read and correct it first."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(buildFaqJsonLd(questions)).replace(/</g, "\\u003c") }} />
       <section>
-        <h2>What gets lost in a switch today?</h2>
+        <h2>What usually gets lost in a switch?</h2>
         <p>A new agent cannot read the old one&apos;s memory. If it gets the last few messages, it misses what you said an hour ago: the changelog line you wanted at the end, or the file it must not touch. If it gets the whole transcript, you pay for every token of it again, and a long chat may not fit.</p>
       </section>
       <section>

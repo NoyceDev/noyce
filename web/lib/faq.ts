@@ -58,11 +58,11 @@ export const faqGroups = [
     "questions": [
       {
         "question": "What is a zero-token handoff?",
-        "answer": "A compact briefing assembled locally without an AI summarization call. The receiving model still consumes input tokens and can charge for them."
+        "answer": "Noyce builds what the next agent receives on your computer, without calling a model. The next agent still reads it, which uses its input tokens."
       },
       {
         "question": "Does the new agent receive my full history?",
-        "answer": "It receives redacted objectives, changed-file paths and recent activity rather than a full replay. The original conversation remains available locally; provider-internal state is not transferred."
+        "answer": "Up to about 32,000 characters, yes. A longer chat goes as a brief of what is open, decided, changed and failing, plus the latest conversation; you can edit it first. The original chat stays as it was, and the old agent's private reasoning is not carried over."
       },
       {
         "question": "What happens to the old session?",
@@ -75,6 +75,23 @@ export const faqGroups = [
     ]
   },
   {
+    "title": "Jake",
+    "questions": [
+      {
+        "question": "Who is Jake?",
+        "answer": "The assistant in Noyce. You text him in plain words and he gets it done with the coding agents you already have: work on a ticket, a review, a question, a reminder, a list. He uses one of your own agents to think, so there is no extra subscription, and it counts against that agent's limits."
+      },
+      {
+        "question": "Does Jake do things without asking?",
+        "answer": "He asks before he pushes, merges, deletes, comments or sends. You can allow single kinds of action; mail always asks. He starts tickets on his own only when they match a rule you set, and he does nothing with tickets until you turn that on."
+      },
+      {
+        "question": "Does Jake work while my computer is off?",
+        "answer": "One of your computers has to be on. If you let him run on several, the next one goes on when the first is off."
+      }
+    ]
+  },
+  {
     "title": "Remote access",
     "questions": [
       {
@@ -82,8 +99,8 @@ export const faqGroups = [
         "answer": "Confirm account access when linking the native app. Every device signed in to that account can then open its available sessions automatically. No phone pairing or per-desktop approval is required."
       },
       {
-        "question": "Is Remote independently security approved?",
-        "answer": "The E2EE implementation and public-relay browser tests exist. Independent review and explicit production approval remain launch gates."
+        "question": "Has Remote had an outside security review?",
+        "answer": "Not yet. Its encryption is covered by automated tests against the real relay, and the code is open, but nobody outside the project has reviewed it."
       },
       {
         "question": "What can I do from my phone?",
@@ -95,11 +112,11 @@ export const faqGroups = [
       },
       {
         "question": "What can I not do remotely?",
-        "answer": "Run an arbitrary shell, escalate permissions or bypass native approval checks. Remote access also depends on an online desktop and uniquely owned live agent session."
+        "answer": "Raise an agent's permissions, get around its approval prompts, or type into a terminal the phone did not open. Your computer also has to be on and online."
       },
       {
         "question": "Does pairing survive a reload?",
-        "answer": "Native consent survives updates, reloads and inactivity. Devices can disable a native app for all signed-in devices. Native sign-out clears its consent; browser sign-out clears local connection credentials."
+        "answer": "Native consent survives updates and reloads; a phone or browser that has not connected for 90 days loses its access. Devices can disable a native app for all signed-in devices. Native sign-out clears its consent; browser sign-out clears local connection credentials."
       }
     ]
   },
@@ -140,8 +157,8 @@ export const faqGroups = [
         "answer": "Not every agent records a reliable quota window. Noyce leaves missing data unknown; inspect your official CLI or provider usage page rather than treating unknown as zero."
       },
       {
-        "question": "Why will the companion not connect?",
-        "answer": "Check desktop connectivity, current builds and the same account on both devices. Generate a fresh offer if the discovery code expired; if remembered trust was revoked, pair again."
+        "question": "Why will my phone not connect?",
+        "answer": "Check that the computer is on, that Noyce is running on it, and that both use the same account. Use this desktop from your phone has to be on in Settings, Devices and phone. Tap the pill on the phone for the reason and Try again."
       }
     ]
   }

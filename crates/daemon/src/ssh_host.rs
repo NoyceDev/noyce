@@ -43,6 +43,17 @@ pub(crate) struct HostRunner {
 }
 
 impl HostRunner {
+    /// Runs things on `target` for no chat in particular.
+    pub(crate) fn on(target: &SshTarget) -> Self {
+        Self {
+            target: target.clone(),
+            folder: String::new(),
+            session_id: String::new(),
+            worktree: None,
+            busy: false,
+        }
+    }
+
     /// The runner of a remote chat; `None` for a chat on this computer. The error is the
     /// reply to send when the chat ran on an SSH target that is no longer saved.
     pub(crate) async fn remote_for(db: &Db, session_id: &str) -> Option<Result<Self, Value>> {
@@ -161,8 +172,56 @@ pub(crate) async fn scoped_session<F: std::future::Future>(
     }
 }
 
-fn scoped() -> Option<HostRunner> {
+pub(crate) fn scoped() -> Option<HostRunner> {
     SCOPE.try_with(Clone::clone).ok()
+}
+
+/// Runs a script on the machine in scope and gives what it printed; `None` when none is.
+pub(crate) async fn scoped_script(
+    script: &str,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+) -> Option<Result<Vec<u8>, String>> {
+    let target = scoped()?.target;
+    let ran = run_raw(&target, script, args, stdin, Duration::from_secs(120)).await;
+    Some(match ran {
+        Ok(ran) if ran.code == 0 => Ok(ran.stdout),
+        Ok(ran) => Err(ran.stderr.trim().to_owned()),
+        Err(error) => Err(reply_text(&error)),
+    })
+}
+
+/// Whether the machine in scope does not answer now.
+pub(crate) async fn scoped_gone() -> bool {
+    let Some(HostRunner { target, .. }) = scoped() else {
+        return false;
+    };
+    run_raw(&target, "exit 0", &[], None, TIMEOUT)
+        .await
+        .is_err()
+}
+
+/// Makes a worktree on `branch` on the machine in scope, from `base` or what is checked out
+/// there. `None` when no machine is.
+pub(crate) async fn scoped_add_worktree(
+    repo: &std::path::Path,
+    id: &str,
+    branch: &str,
+    base: Option<crate::worktree_session::BaseRef<'_>>,
+) -> Option<Result<WorktreeRecord, WorktreeError>> {
+    let target = scoped()?.target;
+    let base = base.map(|it| (it.commit, it.branch));
+    let made =
+        crate::ssh_remote::create_worktree(&target, &host_path(repo), id, branch, base).await;
+    Some(match made {
+        Ok((tree, cwd)) => Ok(remote_record(id, &cwd, &tree)),
+        Err(reply) if reply["code"] == "branch_exists" => {
+            Err(WorktreeError::BranchExists(branch.to_owned()))
+        }
+        Err(reply) => Err(WorktreeError::Remote(
+            reply["message"].as_str().unwrap_or_default().to_owned(),
+        )),
+    })
 }
 
 /// The remote chat's folder, as the workspace path of the chat in scope.

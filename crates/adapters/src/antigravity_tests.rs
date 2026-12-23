@@ -263,6 +263,24 @@ fn a_path_outside_any_project_has_no_root() {
 }
 
 #[test]
+fn a_message_that_also_names_the_model_is_work_and_not_the_end_of_it() {
+    let line = serde_json::json!({
+        "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+        "created_at": "2026-12-23T20:27:18Z",
+        "content": "<USER_REQUEST>\nBuild it.\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini Neon (High). No need to comment on this change.\n</USER_SETTINGS_CHANGE>"
+    });
+    let ctx = FileCtx {
+        source_path: "/h/.gemini/antigravity-cli/brain/c/.system_generated/logs/transcript.jsonl"
+            .into(),
+        ..FileCtx::default()
+    };
+    let batch = AntigravityAdapter::new().parse(&ctx, line.to_string().as_bytes());
+    let session = &batch.sessions[0];
+    assert_eq!(session.model.as_deref(), Some("Gemini Neon (High)"));
+    assert_eq!(session.state, noyce_core::SessionState::Thinking);
+}
+
+#[test]
 fn a_model_selection_change_updates_the_session_before_the_next_reply() {
     let lines = [
         serde_json::json!({

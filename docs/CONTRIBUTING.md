@@ -1,6 +1,6 @@
 # Contributing to Noyce
 
-Noyce is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md) first: it holds the invariants (no telemetry, fail open, loopback only, trust labels on every number, business logic in Rust) and the repo map.
+Noyce is licensed under the Apache License 2.0. Read [`AGENTS.md`](../AGENTS.md) first: it holds the invariants (no telemetry, fail open, loopback only, a trust level kept with every number, business logic in Rust) and the repo map.
 
 ## Workflow
 

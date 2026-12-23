@@ -45,6 +45,9 @@
 - Settings > Notifications: choose what you hear about, with quiet hours.
 - Tell Jake how you want it done and he passes it on: what to leave alone, who does it, and whether another agent checks it. He adds no steps of his own.
 - Jake can use nearly every command of the app, change his own settings and your notifications when you tell him to, and repeat a reminder at any interval or on any days.
+- One text can put several agents on several of your computers to work, in order: "Get Codex to check the plan, then have Antigravity build it on the Mac mini." Another computer with Noyce on Jake's list works, and so does an SSH machine without Noyce. The code goes along without being pushed or merged. One message shows who does what, where, and how it stands, and a tap opens that chat.
+- A check Jake has made can send the work back to the agent who did it. After two rounds he asks you: one more, go on anyway, or stop.
+- When a computer does not answer for ten minutes Jake tells you, and you can wait or name another one. If a computer, agent, project or plan is missing he says so and says what would work; he never swaps by himself.
 - Tell Jake which tickets may start without asking ("start everything labelled bug in shop by yourself").
 - Agents remember projects. What they learn about conventions, decisions and pitfalls is kept in a Markdown file per project that you can read and edit (`noyce_memory`).
 - In a project you trust, Codex uses Noyce's own tools without asking first, as Claude Code does. Writes to connected services still ask.
@@ -67,11 +70,15 @@
 
 - New models no longer show without a price in Insights, or at the higher price of an older one.
 - When an agent makes its own Git worktree and works there, the chat shows that worktree's branch, changes, files and pull request. It kept showing the ones of the folder the chat was opened in.
+- Two chats or repository setups started at the same instant can no longer get the same ID.
 - A file keeps its code colors while you edit it. The editor showed everything in one color.
 - On a new computer, a chat you start shows its first answer at once. It waited until Noyce had read all of your old chats.
 - PDFs open in Noyce. They showed as an empty box before.
 - On a phone the end of an open file is no longer below the edge of the screen.
 - Jake answers on a computer where Codex has MCP servers of its own; Codex did not start for him there.
+- A task or automation with Antigravity no longer counts as finished right after its first message.
+- Jake no longer says that he ended without an answer after he did answer.
+- An open conversation with Jake no longer asks for itself over and over. With Jake on another computer this could hold up the rest of the window.
 - When the agent Jake thinks with quits without an answer, another one takes over, and if there is none he says so. He was silent before.
 - A source you just connected gives one message for each team, not one for each ticket.
 - A used up limit counts for its own models only. On Antigravity, Jake goes on with Gemini when the limit of Claude and GPT is reached, and the other way round.
@@ -187,7 +194,7 @@ A new mark, chats that pick up by themselves when a limit resets, honest costs e
 
 ### Fixes
 
-- A cost with no known price is never shown as $0.00. Usage with no known price shows Cost not known, or + unpriced next to the priced part, in the status bar, Insights, the phone, the Android widgets and `noyce report`. Every estimated amount carries a ~, and the Android widgets no longer show EST badges.
+- A cost with no known price is never shown as $0.00. When none of it has a price it says Cost not known; when part of it has none, the priced part says so too: with an asterisk in the app, and in words in the Android widgets and `noyce report`. Every estimated amount carries a ~, and the Android widgets no longer show EST badges.
 - Custom prices count in project totals.
 - WSL finds agents installed in `~/.local/bin`, nvm and other folders; SSH machines use the same lookup.
 - The agent picker lists only installed agents, and a missing CLI is refused before launch with a clear message.

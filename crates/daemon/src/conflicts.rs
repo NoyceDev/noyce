@@ -640,7 +640,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     let Some(text) = text else {
         return json!({"type": "error", "message": "There is no conflict to report for this worktree any more. Press Check again to refresh."});
     };
-    let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let nanos = crate::unique_id::unique_nanos();
     let reply = Box::pin(crate::remote::dispatch(
         db,
         json!({"type": "prompt", "session_id": id, "text": text, "queue_if_busy": true, "id": format!("cf-{nanos}")}),

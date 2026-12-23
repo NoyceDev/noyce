@@ -18,7 +18,7 @@ session ID from `noyce_session_status`.
 
 ## Tools
 
-The server exposes eleven Noyce tools, plus one typed tool for each connected service
+The server exposes the Noyce tools below, plus one typed tool for each connected service
 (`noyce_github`, `noyce_gitlab`, `noyce_bitbucket`, `noyce_jira`, `noyce_linear`, `noyce_slack`,
 `noyce_discord`). A service's write actions are left out when the chat's profile turns them off.
 
@@ -63,6 +63,16 @@ The server exposes eleven Noyce tools, plus one typed tool for each connected se
   `state`, `title`, and the API-equivalent `cost_usd` with its `cost_basis` trust label.
   `cost_basis` is `estimated` when every usage record has a price; otherwise it is `unknown`
   and `cost_usd` is `null`, never `0.0`. Also returns `current_session_id`. No chat content.
+- `noyce_pr_status`: Reads the state of a chat's pull request (`status`), or its review and CI loop
+  (`loop`, with `workspace`).
+- `noyce_running`: Reads the Running page: background tasks, listening ports, Docker and Kubernetes
+  (`kind`: `all`, `tasks`, `ports` or `containers`). Needs the running daemon.
+- `noyce_targets`: Lists installed agents, their models, WSL distros and SSH machines, and saved CLI
+  profiles (IDs and names only). Optional `kind`.
+- `noyce_worktree`: Manages worktrees: `list`, `status`, `setup_status`, `create` (`repo_path`,
+  optional `branch`) and `remove`, which is refused while an agent runs in it.
+- `noyce_automation`: Manages scheduled and triggered jobs: `list_jobs`, `create_job`, `toggle_job`,
+  `run_job` and `list_runs`. Jobs follow the project's trust setting and never raise permissions.
 - `noyce_quota_status`: Reads provider quota windows with explicit trust labels
   (`exact | api | estimated | unknown`); unknown values are `null`. Optional `provider` filter.
 - `noyce_context`: Looks up what Noyce recorded about the calling chat, for an agent that
@@ -79,6 +89,13 @@ The server exposes eleven Noyce tools, plus one typed tool for each connected se
 - `noyce_jake`: Only in the chat that speaks as Jake: his tasks and drafts, the user's lists,
   reminders and timers, reading a file or picture the user sent him, and reacting to a message. It
   cannot approve or send anything.
+- `noyce_steps`: Only in the chat that speaks as Jake: a task for several agents or computers, one
+  after the other. `start` takes the `project` or `ticket`, `what` the user said, a short `title` and the `steps`; each
+  step has its own words (`what`), whether it may edit (`changes`) and, when the user named them, the
+  `agent`, `model`, `effort` and computer (`on`). `checks` is the number of the step it checks, and
+  `from_chat` a chat whose plan or answer it needs. `again` and `anyway` pass on the user's answer about
+  a check that wanted changes twice; `hand` gives a step to somebody else the user named. No field
+  sets permissions: a step gets what Jake's steps may do on the computer it runs on, never Skip all.
 - `noyce_chat`: Only in the chat that speaks as Jake: `list`, `read`, `open`, `write`, `stop` and
   `switch` for the user's chats, with every agent. `open` takes the project, the agent and, when the
   user names one, the computer or WSL (`on`). An agent it starts or wakes never gets Skip all

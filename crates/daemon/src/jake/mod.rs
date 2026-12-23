@@ -10,8 +10,10 @@ mod chats;
 mod control;
 mod desk;
 mod engine;
+mod far;
 mod github;
 mod gitlab;
+mod guest;
 mod hop;
 mod intake;
 mod jira;
@@ -26,7 +28,9 @@ mod outbox;
 mod places;
 mod remind;
 mod review;
+mod shell;
 mod spot;
+mod steps;
 mod talks;
 mod tools;
 mod watch;
@@ -37,7 +41,14 @@ mod desk_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
+mod far_tests;
+#[cfg(test)]
+mod guest_tests;
+#[cfg(test)]
 mod outbox_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod shell_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -51,6 +62,7 @@ pub(crate) use hop::answer;
 pub(crate) use outbox::CARD;
 pub(crate) use places::{listens, receive};
 pub(crate) use review::{Review, worktree as review_worktree};
+pub(crate) use shell::{Last, last_answer};
 pub(crate) use tools::{call, definitions, needs, only_his};
 
 use noyce_store::Database;

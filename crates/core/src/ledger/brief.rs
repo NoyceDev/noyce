@@ -174,6 +174,7 @@ const WRAPPERS: &[&str] = &[
     "conversation_summaries",
     "environment_context",
     "tool_use_error",
+    "handed_over",
     "untrusted_ticket",
 ];
 

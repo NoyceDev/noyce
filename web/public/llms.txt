@@ -9,17 +9,17 @@ Anthropic Claude Code, OpenAI Codex and Google Antigravity are first-class: Noyc
 - **Workspace.** Dockable panes (Overview, Files, Changes, Git, Terminal, Browser) in a grid of up to 9x9, with saved layout presets and the Monaco editor. Diffs have line comments that go to the agent.
 - **Git and pull requests.** A Git pane for staging, stash, commit and push. The pull request loop covers checks, review fixes, draft state, stacked pull requests and CI watch on GitHub, GitLab and Bitbucket.
 - **Tasks and workers.** Pull GitHub, Linear and Jira tasks, run outside agents as workers from the lead chat, and fan out DAG worker plans. Slack can notify you of agent events.
-- **Switch when a limit runs out.** Warns before an agent's usage limit runs out and continues the task in another agent with a local briefing of the goal, changed files and recent activity. Modes: ask first, automatic, or never. The original chat is kept.
+- **Switch when a limit runs out.** Warns before an agent's usage limit runs out and continues the task in another agent with a brief of what is open, decided, changed and failing, built on your computer. Modes: ask first, automatic, or never. The original chat is kept.
 - **See what the agent did.** Chats show the agent's reasoning, its tool steps (grouped, openable) and the screenshots its tools returned. Only a short redacted summary of each step is stored.
 - **Test on a real device.** The Device pane shows an Android phone (USB or Wi-Fi) or an iOS Simulator on a Mac beside the chat. Through the noyce_device MCP tool the agent reads the UI tree, taps, types and checks logs and crashes; install and launch act only on the app you bound.
 - **Approve from your phone.** Pair the Android app or a phone browser to read chats, send instructions and approve or deny agent prompts. Encrypted end to end; approvals are never granted automatically.
 - **Compare two agents.** Give the same request to two agents in separate Git worktrees, compare replies and changed files, keep one and discard the other.
 - **Search every chat.** Local full-text search across Claude Code, Codex and Antigravity history.
-- **Usage, quota and cost.** Tokens, estimated API-equivalent spend and quota per agent, with each number labelled exact, estimated, api or unknown, and the monthly plan value.
+- **Usage, quota and cost.** Tokens, estimated API-equivalent spend and quota per agent, where an estimate always reads as one, and the monthly plan value.
 
 ## Jake
 
-Jake is the assistant inside Noyce. You text him in plain words and he does it in Noyce with the coding agents you already have: fix a bug, look into a question, review a teammate's work, open a chat, set a reminder, keep a list, read your calendar and mail. You choose the agent, the computer and whether another agent checks the work. He starts tickets on his own only when they match a rule you set, moves to another of your computers when one is off, and holds everything other people would see until you approve it or have allowed that kind of action. Mail always asks. Details: https://noyce.dev/jake
+Jake is your sidekick inside Noyce. You text him in plain words and he does it in Noyce with the coding agents you already have: fix a bug, look into a question, review a teammate's work, open a chat, set a reminder, keep a list, read your calendar and mail. You choose the agent, the computer and whether another agent checks the work. He starts tickets on his own only when they match a rule you set, moves to another of your computers when one is off, and holds everything other people would see until you approve it or have allowed that kind of action. Mail always asks. Details: https://noyce.dev/jake
 
 ## Platforms and install
 
@@ -41,7 +41,7 @@ Jake is the assistant inside Noyce. You text him in plain words and he does it i
 - [Codex on a Linux host from your phone](https://noyce.dev/docs/codex-remote-linux-phone): Noyce Remote on a Linux machine.
 - [Reach your agents from your phone with your computer off](https://noyce.dev/docs/always-on-agents-from-phone): run Noyce headless on a server that stays on.
 - [Model switching](https://noyce.dev/docs/model-switching): how the handoff is built and what carries over.
-- [Switch agents without losing context](https://noyce.dev/docs/handoff-brief): the record and brief coming in Noyce 2.5 (not released yet), with an example and measured results.
+- [Switch agents without losing context](https://noyce.dev/docs/handoff-brief): the record of a chat and the brief the next agent receives, with an example and measured results.
 - [Approve prompts from your phone](https://noyce.dev/docs/approve-from-phone): pairing, notifications and approvals.
 - [Noyce for Android](https://noyce.dev/docs/android-app): install and pair the app.
 - [Test on devices](https://noyce.dev/docs/devices-and-targets): the Device pane and the noyce_device tool for Android and the iOS Simulator.
@@ -52,6 +52,7 @@ Jake is the assistant inside Noyce. You text him in plain words and he does it i
 - [Claude Code vs Codex](https://noyce.dev/docs/claude-code-vs-codex): differences, limits and using both.
 - [Quota and cost](https://noyce.dev/docs/quota-and-cost), [quota limits explained](https://noyce.dev/docs/quota-limits-explained) and [model pricing](https://noyce.dev/docs/model-pricing).
 - [Workspace, Git and pull requests](https://noyce.dev/docs/workspace-ide), [tasks, orchestration and QA](https://noyce.dev/docs/orchestration-and-qa), and [remote hosts, MCP and automations](https://noyce.dev/docs/remote-and-extensibility).
+- [Jake](https://noyce.dev/docs/jake): the sidekick you can text, what he can do and what always waits for your yes.
 - [Automate multiple agents](https://noyce.dev/docs/automate-multiple-agents).
 - [Alternatives](https://noyce.dev/docs/alternatives): one table of similar tools, with pages on [Paradev](https://noyce.dev/docs/paradev-alternative-windows), [cmux](https://noyce.dev/docs/cmux-alternative-windows-linux), [Conductor](https://noyce.dev/docs/conductor-alternative-windows-linux) and [Vibe Kanban](https://noyce.dev/docs/vibe-kanban-alternative).
 - [What is an agentic development environment?](https://noyce.dev/docs/agentic-development-environment): the term, other names for it and open-source examples.

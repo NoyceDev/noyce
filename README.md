@@ -28,14 +28,15 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 - **One worktree per agent.** Agents work in parallel without editing the same checkout.
 - **Your machines.** Run agents on this computer, in WSL or on an SSH machine, with a full terminal on each.
 - **One place to review.** Diffs with line comments, the Git pane and pull request review sit next to the chat.
-- **Limits and handoff.** Usage and limits for every agent, and a short briefing that lets another agent pick up the task when one runs out.
+- **Limits and handoff.** Usage and limits for every agent, and a brief of what is open, decided and changed that lets another agent pick up the task when one runs out.
+- **Jake, the sidekick you can text.** Tell him what you need. He puts your coding agents on it, and nothing goes out until you say yes.
 - **Test on a real device.** The agent drives an Android phone or an iOS Simulator in the Device pane beside the chat, and you watch every tap.
 - **A phone remote.** Follow chats, answer approvals and agent questions, and use terminals from your phone or a browser over an end-to-end encrypted connection.
 - **Local, with no telemetry.** Servers bind to `127.0.0.1`, and `noyce doctor --network` lists every connection Noyce can make.
 
 ## Download
 
-Last verified: 2026-12-18 (main after v2.3.2)
+Last verified: 2026-12-24 (v2.5.0)
 
 | Platform | Get Noyce |
 | :--- | :--- |
@@ -75,6 +76,18 @@ Windows installers are not Authenticode-signed, so SmartScreen may warn. If it w
 3. Choose a project folder or a repository and an agent, finish any first-run prompt in the workspace terminal and start chatting.
 4. Run `noyce doctor` to check detected CLIs, log folders and every outbound connection.
 
+## Jake
+
+Jake is your sidekick in Noyce. You text him in plain words, on your computer, your phone, or from Slack or Discord with your own bot.
+
+- **Work.** Give him a ticket from Linear, GitHub, GitLab or Jira, a review, or a question about the code. Name the agent, model and computer, or leave it to him. A tap opens the chat he started.
+- **Several agents, several computers.** One text is enough: "Get Codex to check the plan, then have Antigravity build it on the Mac mini." The steps run in order, the code goes along without being pushed or merged, and one message shows who does what and where.
+- **Everyday things.** Reminders, timers, lists, and your calendar and mail once you connect them.
+- **While you are away.** He starts tickets by himself only when they match a rule you set. When he is stuck, he stops and tells you why.
+- **Your yes.** He asks before he pushes, merges, deletes, comments or sends. You can allow single kinds of action; mail always asks.
+
+He thinks with one of the agents you already have, so there is no extra subscription, and his work counts against that agent's limits. One of your computers has to be on.
+
 ## See it work
 
 Every clip below is the real app running on made-up demo data.
@@ -85,7 +98,7 @@ Every clip below is the real app running on made-up demo data.
 
 <h3>Limits and fallback</h3>
 
-Claude Code is close to its limit. One press moves the chat to Codex with a short briefing of the goal and the changed files.
+Claude Code is close to its limit. One press moves the chat to Codex: whole if it is short, otherwise as a brief of what is open, decided, changed and failing.
 
 <a href="https://noyce.dev/docs">Learn more</a>
 
@@ -267,7 +280,7 @@ See turns, tool calls and subagents as a graph, and spot the request that is wai
 
 <h3>Usage and limits</h3>
 
-Tokens, API-price estimates and limit windows for every agent. Each number carries a trust label, so an estimate is never shown as exact.
+Tokens, API-price estimates and limit windows for every agent. An estimate reads as one (~$1.20), and a missing reading is never shown as zero.
 
 <a href="https://noyce.dev/docs">Learn more</a>
 
@@ -414,7 +427,10 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Agents arrange panes.** Agents can see, open, split and resize the workspace panes in their own chat.
 - **Terminal copy and paste.** Ctrl+C copies a selection and otherwise interrupts, Ctrl+V or Shift+Insert pastes, and right-click copies or pastes.
 - **Claude model versions.** The model menu names Claude models by the version your chats ran, such as Opus 5.5.
-- **Petrol & Copper.** A true black dark theme and a warm light theme with copper accents. Light and Dark each take their own background, text and accent color. Badges show an icon, with the words in a tooltip.
+- **Your colors.** A true black dark theme, the default, and a warm light one. Settings > Appearance has a preset, background, text and accent color for each, and a font size.
+- **Waiting messages.** What you send while the agent works waits at the end of the chat. Send it now, edit it or remove it there.
+- **Notifications.** They name the chat and start with what the agent said, encrypted for your phone. Choose what you hear about, and set quiet hours.
+- **Stay connected on Android.** Optional: keep the link while agents work, with a small notification that says who is working and who needs you.
 - **Agent habits.** Ask every agent to check its limits before long work, globally or per project.
 - **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity, on that agent's card in Settings > Agents.
 - **Shell picker.** Open a workspace terminal in PowerShell, Command Prompt, Git Bash, a WSL distro or any shell in `/etc/shells`.
@@ -424,7 +440,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Sign-in sync.** Off until you turn it on under Settings > Machines. Keeps the Claude Code, Codex and OpenCode sign-ins you pick the same on your SSH machines, your WSL distros and the other computers running Noyce that you approve by typing their 20-digit code. Between computers they travel end-to-end encrypted through your account. A Codex or Claude Code sign-in renewed on an SSH machine or in WSL comes back only for the same account; OpenCode renewals there are never taken back. A renewal on this computer always goes there.
 - **MCP tool approvals for Codex.** In Codex protocol chats, Codex's request to run an MCP tool shows as an approval card on the desktop and phone.
 - **Offline chats on the phone.** The phone keeps an encrypted copy of your 30 most recent chats, readable while the desktop is off.
-- **Media player.** See what is playing and control it from the status bar.
+- **Media player.** See what is playing and control it from the status bar. Connect Spotify for its queue, devices and library.
 
 </details>
 
@@ -461,7 +477,7 @@ Approvals depend on what the provider exposes. Observing an agent does not prove
 - **No telemetry.** No analytics and no phone-home. `noyce doctor --network` lists every outbound endpoint: the update check, the daily model price list, optional vendor limit refreshes and the optional encrypted relay.
 - **Redacted history.** Activity summaries are redacted before they are saved. For each command or edit an agent makes, Noyce keeps a short record (the command, the files, whether it worked, test counts, the first error line) on your computer, never file contents or full output, and deletes it with the chat. Redaction reduces exposure but is not a confidentiality guarantee. Agent-owned logs are read-only.
 - **No escalation on its own.** Noyce passes `--dangerously-skip-permissions` (Claude Code, Antigravity) or `--dangerously-bypass-approvals-and-sandbox` (Codex) only for a project you set to Skip all permissions, never for auto-resume, scheduled tasks or bot runs.
-- **Trust labels.** Every token count, cost and limit says whether it is exact, estimated or unknown.
+- **Honest numbers.** Every token count, cost and limit is kept with how it was measured. Estimates say so in plain words, and what an agent does not report is shown as not reported.
 - **Encrypted Remote.** Phone and browser access goes through an end-to-end encrypted relay. It has not had an independent security review.
 
 ## How Noyce compares

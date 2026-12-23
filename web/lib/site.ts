@@ -1,6 +1,6 @@
 // When the public pages were last reviewed against the product. Update it with each release that
 // changes what they describe: search engines and answer engines read it as freshness.
-export const SITE_UPDATED = "2026-12-04";
+export const SITE_UPDATED = "2026-12-24";
 
 /** The date a page shows as last updated: its own `updated`, else the site review date, never before it was published. */
 export function lastUpdated(updated?: string, published?: string): string {

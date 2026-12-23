@@ -24,7 +24,7 @@ const faq = [
   },
   {
     question: "Where does Noyce fit?",
-    answer: "Noyce, the open-source Agentic Development Environment, is an Apache-2.0 desktop app for Windows, macOS and Linux. It runs Claude Code, Codex and Antigravity in full and other command-line agents as plain terminals, and can give each chat its own Git worktree. It puts weight on two things: showing each agent's usage limits, and moving a task to another agent with a short briefing when a limit runs out. A phone or browser signed in to the same Noyce account can reach the desktop while it is online. It is newer than most tools in the table and has had less real-world use.",
+    answer: "Noyce, the open-source Agentic Development Environment, is an Apache-2.0 desktop app for Windows, macOS and Linux. It runs Claude Code, Codex and Antigravity in full and other command-line agents as plain terminals, and can give each chat its own Git worktree. It puts weight on two things: showing each agent's usage limits, and moving a task to another agent with a brief of the work when a limit runs out. A phone or browser signed in to the same Noyce account can reach the desktop while it is online. It is newer than most tools in the table and has had less real-world use.",
   },
   {
     question: "What should I check before picking one?",
@@ -33,7 +33,7 @@ const faq = [
 ];
 
 const tools: Array<{ name: string; href: string; licence: string; line: string }> = [
-  { name: "Noyce", href: "https://github.com/NoyceDev/noyce", licence: "Apache-2.0", line: "A desktop app for Windows, macOS and Linux that shows each agent's limits and can hand a task to another agent with a short briefing when one runs out." },
+  { name: "Noyce", href: "https://github.com/NoyceDev/noyce", licence: "Apache-2.0", line: "A desktop app for Windows, macOS and Linux that shows each agent's limits and can hand a task to another agent with a brief of the work when one runs out." },
   { name: "Paseo", href: "https://github.com/getpaseo/paseo", licence: "Apache-2.0, according to its README", line: "Calls itself \"an open source agentic development environment for desktop, mobile, web, and CLI\"." },
   { name: "Orca", href: "https://github.com/stablyai/orca", licence: "MIT", line: "A desktop app for macOS, Windows and Linux with iOS and Android apps. \"Works with any CLI agent\", its README says." },
   { name: "Emdash Classic", href: "https://github.com/generalaction/emdash", licence: "Apache-2.0", line: "In its README's words, \"the open-source desktop app for running coding agents in parallel\", for macOS, Windows and Linux." },
@@ -47,7 +47,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
-      updated="2026-12-19"
+      updated="2026-12-24"
       published="2026-12-18"
       title="What is an agentic development environment?"
       answer="An agentic development environment is an app built around running AI coding agents, usually several at once: you give each agent a task and its own copy of the code, then review and merge what it changed. An IDE is built around a person editing files. Here the editor is one pane among chats, diffs, terminals and usage limits."

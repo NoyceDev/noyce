@@ -40,8 +40,8 @@ colors:
   sage: "#bcd1c1"
   cream: "#f5eee5"
   icon-tile: "#000000"
-  heat-dark: ["#0d0d0d", "#103c46", "#2e6b73", "#b85a2a", "#dd9064"]
-  heat-light: ["#ece4d8", "#bcd1c1", "#5e8f96", "#b85a2a", "#8a3f17"]
+  heat-dark: ["#0d0d0d", "#2a2a22", "#5e3a22", "#a9552a", "#e08a57"]
+  heat-light: ["#ece5da", "#f3d3bd", "#e3a47c", "#c96a38", "#b85a2a"]
 typography:
   family: "Inter (self-hosted), -apple-system, Segoe UI, sans-serif"
   display-family: "Geist (self-hosted), Inter, sans-serif"
@@ -87,13 +87,13 @@ controls:
 
 **Creative North Star: "Datasheet, conversation first."** Redesign of 2026-11-25, with the Petrol & Copper palette applied afterwards. Owner brief: replace the visual world, cover the whole app including marketing. Owner pin: simple and functional like the Claude app on a phone. The world comes from a component datasheet, where every number is a specification with its condition stated. It lends type, palette, density and one signature move; navigation and controls stay platform-standard.
 
-Noyce keeps its lowercase wordmark; its mark is a letter N drawn as three parallel lanes. Interface chrome is calm: true black (dark) and cream (light) grounds, hairline rules, one petrol-blue action colour, copper for the brand mark and for what needs the user, and Inter throughout (Geist for display type). The activity heat ramp runs from petrol into copper.
+Noyce keeps its lowercase wordmark; its mark is a letter N drawn as three parallel lanes. Interface chrome is calm: true black (dark) and cream (light) grounds, hairline rules, petrol for controls and focus, copper for the main call to action, the brand mark and what needs the user, and Inter throughout (Geist for display type). The activity heat ramp runs from the ground into copper.
 
-**Signature: the spec row.** Metrics read as an 11px uppercase column head, a tabular value, a smaller unit and a stated trust condition (Exact, Est, API, Unknown). Used for Insights totals, status bar limits, the conversation header and the site's illustrative tour.
+**Signature: the spec row.** Metrics read as an 11px uppercase column head, a tabular value, a smaller unit and, when a number is not exact, that in plain words or as a ~. There are no trust badges. Used for Insights totals, status bar limits, the conversation header and the site's illustrative tour.
 
 **Key Characteristics:**
 
-- One action colour (pale petrol on dark, deep petrol on cream) for primary actions, focus, selection, links and switches; state colours only where they carry meaning.
+- One control colour (pale petrol on dark, deep petrol on cream) for focus, selection, links and switches, and copper (`copper-fill`) for the one main action of a screen; state colours only where they carry meaning.
 - Inter for the interface and site voice, Geist for display type; monospace only for code, commands and terminals.
 - Flat at rest with one shadow for floating layers; hairlines organise content.
 - Shape tells function: chevrons disclose, carets open menus and pickers, three dots open overflow, arrows navigate.
@@ -104,8 +104,8 @@ Noyce keeps its lowercase wordmark; its mark is a letter N drawn as three parall
 
 ### Primary
 
-- **Primary** (`primary-dark` / `primary-light`) is the single action colour. Text on it uses `on-primary`. **Attention** (light copper in dark, burnt copper in light) marks what needs the user.
-- **Activity heat ramp** runs from the raised neutral through petrol and teal to copper in five steps, so activity reads as the product colour. Its legend labels the scale; colour never stands alone.
+- **Primary** (`primary-dark` / `primary-light`) is the control colour. Text on it uses `on-primary`. **Attention** (light copper in dark, burnt copper in light) marks what needs the user.
+- **Activity heat ramp** runs from the raised neutral to copper in five steps, so activity reads as the brand colour. Its legend labels the scale; colour never stands alone.
 - **Brand copper** (`brand-copper`) is the mark colour on dark and transparent grounds; the mark turns petrol (`brand-petrol`) where it sits on a light ground. App icon tiles are black (`icon-tile`) with the copper mark. Filled copper surfaces with white text use the deeper `copper-fill`; copper text and dots on dark use `copper-ink-dark`. Sage (`sage`) is the calm success tone.
 
 ### Secondary
@@ -156,7 +156,7 @@ Flat surfaces and hairlines provide the default depth; cards declare a border, n
 
 ## Shapes
 
-Controls use the 6px control radius; cards and popovers 10px; dialogs 14px; composers 14-16px; user bubbles 16px with a 6px tail corner. Segmented controls (theme, conversation filters) use a raised track with a surface thumb. Grid cells, dividers and reporting rows keep straight edges. Borders remain 1px.
+Controls use the 8px control radius; cards and popovers 10px; dialogs 14px; composers 14-16px; user bubbles 16px with a 6px tail corner. Segmented controls (theme, conversation filters) use a raised track with a surface thumb. Grid cells, dividers and reporting rows keep straight edges. Borders remain 1px.
 
 The canonical logo is an unframed letter N drawn as three parallel lanes, from `web/public/noyce-mark.svg`: the lanes share concentric turns, the diagonal sits at 60 degrees, and on dark grounds they run from deep copper (`copper-fill`) on the outside of the first turn through brand copper to light copper (`#FFB38A`). On light grounds all three lanes are petrol. Below 56 px drawn (40 px for the inline console mark) the lanes blur, so favicons, tray icons, small app icons and small inline marks use the solid small-size cut, `web/public/noyce-mark-small.svg`. Platform icons are generated from both by `scripts/generate-brand-assets.mjs`.
 
@@ -172,9 +172,9 @@ Accessible names contain the visible label (WCAG 2.5.3): a button that shows "To
 
 ### Navigation and theme
 
-Marketing headers carry Product, Agents, Docs, Changelog, GitHub, an account link and Download. Log in/Console is the primary action. Desktop places secondary Download to its left; phone headers keep the account action visible and put Download in the menu. The landing hero illustrates a concise conversation handoff between agents. Its full-width moving agent strip remains a separate section, with a static reduced-motion fallback; usage reporting stays in the lower product tour. The account link shows Console and opens it directly for a signed-in user; a signed-out user sees Log in. Mobile menus originate beneath their trigger, expose expanded state, dismiss on Escape and restore focus.
+Marketing headers carry Product, Agents, Jake, Docs, Changelog, GitHub, an account link and Download. Log in/Console is the primary action. Desktop places secondary Download to its left; phone headers keep the account action visible and put Download in the menu. The landing hero illustrates a concise conversation handoff between agents. Its full-width moving agent strip remains a separate section, with a static reduced-motion fallback; usage reporting stays in the lower product tour. The account link shows Console and opens it directly for a signed-in user; a signed-out user sees Log in. Mobile menus originate beneath their trigger, expose expanded state, dismiss on Escape and restore focus.
 
-Application navigation uses New chat, Insights, Automations and Settings in the left rail, above the project and chat list, and a compact current-view toolbar. Settings contains theme, account and devices. Theme is a three-option segmented radio group (System, Light, Dark) with arrow-key selection. The app is Dark until the person chooses; System is a saved choice and follows the OS. The saved mode, background and text size apply before first paint. Light and Dark each have a preset (Noyce's own or a plugin's), background, foreground and accent; `lookColors()` in `web/lib/theme.ts` derives every surface from them and moves a colour only as far as its text needs to stay readable. The marketing footer retains its small theme control; Auth's phone menu also exposes it.
+Application navigation uses New chat, Jake, Tasks, Running, Insights, Automations and Settings in the left rail, above the project and chat list, and a compact current-view toolbar. Settings contains theme, account and devices. Theme is a three-option segmented radio group (System, Light, Dark) with arrow-key selection. The app is Dark until the person chooses; System is a saved choice and follows the OS. The saved mode, background and text size apply before first paint. Light and Dark each have a preset (Noyce's own or a plugin's), background, foreground and accent; `lookColors()` in `web/lib/theme.ts` derives every surface from them and moves a colour only as far as its text needs to stay readable. The marketing footer retains its small theme control; Auth's phone menu also exposes it.
 
 Desktop rail: its button pins the sidebar open (taking layout space) or unpins it. Unpinned, pointing at the rail for a moment, or moving keyboard focus into it, opens the full sidebar over the workspace without reflowing it; leaving with both pointer and focus closes it, and Escape closes it. The pinned state is announced and persisted. Touch and phone layouts never depend on hover. Its tab orientation is vertical on desktop and horizontal in compact bottom navigation. Shared state transitions use the recorded easing and duration; remove nonessential looping or travel for reduced motion while preserving clear state changes. The supported-agent strip becomes a static wrapping list in reduced motion. Workspace itself avoids an entry transform that would offset the fixed drawer.
 
@@ -187,6 +187,10 @@ Reporting uses hairline grids, divided rows and truthful unavailable states. Rep
 User prompts align right on a bordered neutral surface. Agent replies align left directly on the conversation surface, with metadata beneath the reply. Submission provides optimistic user and waiting feedback. Reconcile that feedback with recorded history without duplicating messages; failed delivery preserves the draft. Keep user prompts literal. Replies may render the supported safe Markdown subset, with headings, lists, links, code and tables fitting the bubble. Long code lines wrap without changing copied text; simple tables fit their width, while wide phone tables become labeled rows. Bubble content must not require sideways scrolling.
 
 The composer separates a scrollable editor region from its fixed model, attachment and Send toolbar. Text grows within the available editor region; the toolbar never joins that scrolling area. Short compact landscape windows preserve an editor region of at least 44px, reduce the field height and omit message-count-only status and keyboard-help copy when needed to retain input and Send. Focus is shown once, on the outer composer: its existing 1px border changes to the theme accent with no shadow. The inner textarea has no separate rectangular outline or shadow. Local and Remote composers share this treatment. The provider/model control belongs beside the composer, groups choices by provider and includes each provider's default model. Selecting a model requests the change immediately within the same visible conversation. Distinguish the request from agent-observed confirmation using centered status text and a centered timestamp, without side rules. Keep CLI commands, session IDs and generated continuation briefings out of ordinary chat. Preserve the title, history, selection and draft across provider switches. Saved supported chats offer Resume conversation on desktop and mobile; mobile requires the laptop and Noyce online. Conversation headers show compact remaining-limit readings with source details available on demand, refreshed with incoming observations; unknown and older readings remain explicit. Handoff also supports a workspace outside Git. Put secondary session actions in an anchored menu. Keep per-session drafts and delivery feedback independent of history updates, and preserve the reader's position when new messages arrive. The workspace path field includes a compact geometric folder control rather than a separate bulky button. A same-workspace xterm pane keeps interactive terminal controls beside the conversation; preserve its terminal rendering and keyboard behavior rather than presenting it as chat output.
+
+### Jake
+
+Jake's screen is one lasting conversation: his bubbles left, the person's right, both filled, with one header, a floating message box and a fade beneath it only while the chat scrolls. He is drawn from `web/lib/jake-outfits.ts` and `web/lib/jake-motion.ts` and never redrawn. His costume and mood come from the real state of his tasks, decided in Rust; they move, respect reduced motion, and are never the only sign that he needs someone. Small marks (chat list, tray) stay plain.
 
 ### Settings, pairing and feedback
 

@@ -10,7 +10,7 @@ export const metadata = pageMetadata(
 export default function Page() {
   return (
     <DocPage
-      path="/docs/composer"
+      path="/docs/composer" updated="2026-12-24"
       published="2026-12-05"
       title="The Message Box: Models, Effort, Attachments and Send Later"
       answer="The message box at the bottom of every chat is where you choose the agent and model, set thinking effort, attach files, mention project files with @, insert quick actions with /, and schedule a message for later. On the new chat screen it also picks the folder, where the chat runs and the account profile."
@@ -68,7 +68,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Send later"}</h2>
-        <p>{"In a chat, type a message and select the clock button, Send later. Pick a date and time under Send at and select Schedule message. Noyce confirms Scheduled for DATE and the message waits in Overview > Queued until then. Scheduled messages survive a restart of Noyce."}</p>
+        <p>{"In a chat, type a message and select the clock button, Send later. Pick a date and time under Send at and select Schedule message. Noyce confirms Scheduled for DATE and the message waits at the end of the chat, as a lighter bubble, until then. Scheduled messages survive a restart of Noyce."}</p>
       </section>
       <section>
         <h2>{"On a phone"}</h2>

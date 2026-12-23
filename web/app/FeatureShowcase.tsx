@@ -13,7 +13,7 @@ export const showcaseItems: Item[] = [
   { id: "phone", tab: "Phone remote", title: "Your desk, in your pocket.", body: "Follow chats, send instructions, answer approvals and questions, and use terminals from the Android app or any phone browser, over an end-to-end encrypted connection. Recent chats stay readable while the desktop is off.", fit: "contain" },
   { id: "workers", tab: "Workers", title: "Plan once, let workers run.", body: "The lead chat plans the work and starts other agents as workers, each in its own worktree, with dependencies and a cap on how many run at once." },
   { id: "review", tab: "Review", title: "Comment on a line, and the agent fixes it.", body: "Read every change as an inline or side-by-side diff. Line comments go back to the agent as its next instruction." },
-  { id: "limits", tab: "Limits and handoff", title: "See the limit before you hit it.", body: "When an agent is about to run out, hand the work to another agent or model with a short briefing of the goal and the changed files. For a long chat, choose the free Noyce summary or an AI summary, and edit it first. From Noyce 2.5, the next agent also gets your open requests, failing tests and decisions." },
+  { id: "limits", tab: "Limits and handoff", title: "See the limit before you hit it.", body: "When an agent is about to run out, hand the work to another agent or model. A short chat goes over whole. A longer one goes as a brief of your open requests, decisions, changed files and failing tests, which you can read and edit first." },
 ];
 
 const DURATION = 8000;
