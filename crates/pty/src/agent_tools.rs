@@ -851,6 +851,20 @@ pub(crate) fn only_noyce_args(agent: &str, own: &[String]) -> Vec<String> {
     }
 }
 
+/// Codex's root options for its servers: Noyce's `tools`, the managed ones in `plan`, and with
+/// `leave_out` none but Noyce's. That list is one table, which replaces all set before it, so it
+/// comes first.
+pub(crate) fn codex_root_args(
+    tools: Option<&ToolServer>,
+    plan: &[String],
+    leave_out: Option<&[String]>,
+) -> Vec<String> {
+    let mut args = leave_out.map_or_else(Vec::new, |own| only_noyce_args("codex", own));
+    args.extend(tools.map(ToolServer::codex_args).unwrap_or_default());
+    args.extend_from_slice(plan);
+    args
+}
+
 /// Names of the MCP servers the person set up in the agent itself, without Noyce's.
 pub(crate) fn own_names(agent: &str, repo: &Path) -> Vec<String> {
     // An agent in WSL reads the distro's settings. Codex does not start when told to leave out
@@ -1242,6 +1256,21 @@ mod tests {
         );
         assert!(!only_noyce(&[]));
         assert!(only_noyce(&[(ONLY_NOYCE_TOOLS_ENV.into(), "1".into())]));
+    }
+
+    /// Codex applies `-c` in order, and a whole table takes the place of what was set in it: with
+    /// the list last, Noyce's own server was gone and Codex did not start (0.179).
+    #[test]
+    fn the_servers_left_out_do_not_take_noyces_with_them() {
+        let own = ["rea".to_owned()];
+        let args = codex_root_args(Some(&server(false)), &[], Some(&own));
+        let at = |part: &str| args.iter().position(|arg| arg.starts_with(part));
+        let list = at("mcp_servers={").expect("the list");
+        assert!(at("mcp_servers.noyce.command=").expect("Noyce's") > list);
+        let plan = ["-c".to_owned(), "mcp_servers.mail.command=\"m\"".to_owned()];
+        let args = codex_root_args(Some(&server(false)), &plan, None);
+        assert!(!args.iter().any(|arg| arg.starts_with("mcp_servers={")));
+        assert_eq!(args[args.len() - 2..], plan);
     }
 
     #[test]
