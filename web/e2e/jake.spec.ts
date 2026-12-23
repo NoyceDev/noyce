@@ -360,14 +360,27 @@ test.describe('after a day with him', () => {
     const at = new Date().toISOString();
     db.prepare("INSERT INTO jake_task(id, source, external_id, project_id, ticket_key, title, body_redacted, template, status, created_at, updated_at) VALUES ('t9', 'linear', 'x9', 'demo', 'SHOP-60', 'Round the totals', '', 'fix', 'running', ?, ?)").run(at, at);
     db.prepare("INSERT INTO jake_step(id, task_id, kind, seq, agent, run_id, started_at) VALUES ('t9/1', 't9', 'implement', 1, 'codex', 'run-1', ?)").run(at);
-    db.prepare("INSERT INTO jake_event(id, source, kind, external_id, title, labels_json, payload_redacted, updated_at, seen_at) VALUES (90, 'local', 'approval_waiting', 't9', 'SHOP-60: Round the totals', '[]', 'Codex', ?, ?)").run(at, at);
-    db.prepare("INSERT INTO jake_brief_item(id, event_id, kind, task_id, created_at, dismissed_at) VALUES (90, 90, 'working', 't9', ?, ?)").run(at, at);
+    db.prepare("INSERT INTO jake_event(id, source, kind, external_id, title, labels_json, payload_redacted, updated_at, seen_at) VALUES (95, 'local', 'approval_waiting', 't9', 'SHOP-60: Round the totals', '[]', 'Codex', ?, ?)").run(at, at);
+    db.prepare("INSERT INTO jake_brief_item(id, event_id, kind, task_id, created_at, dismissed_at) VALUES (95, 95, 'working', 't9', ?, ?)").run(at, at);
     db.close();
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page);
     const said = page.locator('.jake-row').filter({ hasText: 'On it. Codex is working on SHOP-60: Round the totals.' });
     await expect(said).toBeVisible();
     if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/on-it-390.png` });
+    await said.getByRole('button', { name: 'Open its chat' }).click();
+    await expect(page.getByText('I fixed the order and added a test.')).toBeVisible();
+  });
+
+  test('the answer from a chat he opened has a button to that chat', async ({ page }) => {
+    const db = day(daemon.home);
+    const at = new Date().toISOString();
+    db.prepare("INSERT INTO jake_event(id, source, kind, external_id, title, labels_json, payload_redacted, updated_at, seen_at) VALUES (96, 'local', 'approval_waiting', 'chat:run-1', 'Empty carts', '[]', 'It divides by zero.', ?, ?)").run(at, at);
+    db.prepare("INSERT INTO jake_brief_item(id, event_id, kind, created_at) VALUES (96, 96, 'sent', ?)").run(at);
+    db.close();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page);
+    const said = page.locator('.jake-row').filter({ hasText: 'It divides by zero.' });
     await said.getByRole('button', { name: 'Open its chat' }).click();
     await expect(page.getByText('I fixed the order and added a test.')).toBeVisible();
   });

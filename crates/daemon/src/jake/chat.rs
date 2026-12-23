@@ -481,6 +481,7 @@ pub(super) fn read_from(
         },
         at: it.created_at,
         about: Some(it.kind.as_str().to_owned()),
+        chat_id: super::chats::chat_of(&it.event.external_id),
         task_id: it.task_id,
         ..ThreadMessage::default()
     });

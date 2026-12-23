@@ -4,6 +4,7 @@ use super::control::{find, find_named, listed};
 use super::engine::{cancel_task, start_task};
 use super::intake::{offer, today};
 use super::memory::{self, ME};
+use super::spot::Spot;
 use crate::automation::store;
 use crate::integration_tools::{Apis, Tool, run_approved};
 use chrono::Utc;
@@ -49,20 +50,21 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_jake",
             "annotations": own,
-            "description": "Jake's work, lists and reminders. status: everything going on. task: one task with its drafts. start: work on a ticket, or on what they asked for (project and what). cancel. edit: new wording of a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, anything for later. read (file, page): a file or picture they sent. react (text: one emoji): on their last message.",
+            "description": "Jake's work, lists and reminders. status: all that is going on. task: one task and its drafts. start: work on a ticket, or on project and what. cancel. edit: reword a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, anything for later. read (file, page): a file or picture they sent. react (text: one emoji): on their last message.",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],
                 "properties": {
                     "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "read", "react"] },
                     "task": { "type": "string", "description": "Its key or name." },
-                    "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or its address, also of a pull request." },
+                    "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or an address, also a pull request's." },
                     "project": word,
                     "what": { "type": "string", "description": "What to do, in their words." },
-                    "how": { "type": "string", "enum": ["fix", "implement_only", "investigate_only", "review"], "description": "fix: a second agent checks it (default). review: a pull request; drafts the comment." },
-                    "agent": { "type": "string", "description": "Only when they name one; it, model and effort as in noyce_targets." },
+                    "how": { "type": "string", "enum": ["fix", "implement_only", "investigate_only", "review"], "description": "fix (default): a second agent checks it. review: a pull request." },
+                    "agent": { "type": "string", "description": "Only when named; it, model, effort: see noyce_targets." },
                     "model": word,
                     "effort": word,
+                    "on": { "type": "string", "description": "Only when they name a computer or WSL." },
                     "part": { "type": "string", "enum": ["pull_request", "comment"] },
                     "list": { "type": "string", "description": "to-do when left out." },
                     "file": word,
@@ -71,19 +73,23 @@ pub(crate) fn definitions() -> Vec<Value> {
                     "at": { "type": "string", "description": "Their local time: YYYY-MM-DD HH:MM." },
                     "in_minutes": { "type": "integer", "minimum": 1 },
                     "repeat": { "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly"] },
-                    "act": { "type": "boolean", "description": "true: you carry text out then. Otherwise it is said to them." }
+                    "act": { "type": "boolean", "description": "true: you do it then. Else it is said to them." }
                 },
                 "additionalProperties": false
             }
         }),
     ];
+    all.push(super::chats::definition());
     all.extend(super::desk::definitions());
     all
 }
 
 /// Whether only Jake's own chat has a tool.
 pub(crate) fn only_his(tool: &str) -> bool {
-    matches!(tool, "noyce_jake" | "noyce_calendar" | "noyce_mail")
+    matches!(
+        tool,
+        "noyce_jake" | "noyce_chat" | "noyce_calendar" | "noyce_mail"
+    )
 }
 
 /// Whether the agent that speaks as Jake needs a tool. Fewer tools, less to read.
@@ -134,6 +140,8 @@ pub(super) async fn run(
         };
         let folder = launch.filter(|_| !his).map(|it| it.repo);
         remembering(db, args, his, folder, agent).await?
+    } else if his && tool == "noyce_chat" {
+        super::chats::work(db, args).await?
     } else if his && tool != "noyce_jake" {
         super::desk::work(db, tool, args).await?
     } else if his {
@@ -397,13 +405,13 @@ pub(super) fn text(error: noyce_store::Error) -> String {
 pub(super) fn one<T>(
     mut from: Vec<T>,
     wanted: &str,
-    name: impl Fn(&T) -> &String,
+    name: impl Fn(&T) -> &str,
 ) -> Result<T, String> {
     let wanted = wanted.to_lowercase();
     if let Some(at) = from.iter().position(|it| name(it).to_lowercase() == wanted) {
         return Ok(from.swap_remove(at));
     }
-    let all: Vec<String> = from.iter().take(20).map(|it| name(it).clone()).collect();
+    let all: Vec<String> = from.iter().take(20).map(|it| name(it).to_owned()).collect();
     from.retain(|it| name(it).to_lowercase().contains(&wanted));
     match from.len() {
         1 => from.pop().ok_or_else(String::new),
@@ -412,7 +420,7 @@ pub(super) fn one<T>(
             all.join(", ")
         )),
         _ => {
-            let names: Vec<&str> = from.iter().map(|it| name(it).as_str()).collect();
+            let names: Vec<&str> = from.iter().map(&name).collect();
             Err(format!("Which one? {}", names.join(" / ")))
         }
     }
@@ -425,12 +433,23 @@ fn projects(db: &Database) -> Result<Vec<noyce_core::Project>, noyce_store::Erro
     Ok(all)
 }
 
-fn project(db: &Database, name: Option<&str>) -> Result<noyce_core::Project, String> {
-    let all = projects(db).map_err(text)?;
+pub(super) fn project(db: &Database, name: Option<&str>) -> Result<noyce_core::Project, String> {
+    let mut all = projects(db).map_err(text)?;
     let Some(name) = name else {
         let names: Vec<String> = all.into_iter().map(|it| it.name).collect();
         return Err(format!("Pass project. There is: {}", names.join(", ")));
     };
+    if let Some(at) = all.iter().position(|it| it.repo_root == name) {
+        return Ok(all.swap_remove(at));
+    }
+    let same = all.iter().filter(|it| it.name.eq_ignore_ascii_case(name));
+    let folders: Vec<&str> = same.map(|it| it.repo_root.as_str()).collect();
+    if folders.len() > 1 {
+        return Err(format!(
+            "Several projects are called {name}. Pass the folder as project: {}",
+            folders.join(" / ")
+        ));
+    }
     one(all, name, |it| &it.name)
 }
 
@@ -444,9 +463,11 @@ fn line(task: &JakeTask) -> String {
         (status, _) => status.as_str().to_owned(),
     };
     let by = task.wanted.as_ref().map_or_else(String::new, |it| {
-        let parts = [Some(&it.agent), it.model.as_ref(), it.effort.as_ref()];
+        let parts = [&it.agent, &it.model, &it.effort];
         let parts: Vec<&str> = parts.into_iter().flatten().map(String::as_str).collect();
-        format!("; by {}", parts.join(" "))
+        let by = if parts.is_empty() { "" } else { "; by " };
+        let at = it.folder.as_ref().map(|it| format!("; in {it}"));
+        format!("{by}{}{}", parts.join(" "), at.unwrap_or_default())
     });
     format!("{}: {} ({wait}{by})", task.ticket_key, task.title)
 }
@@ -573,7 +594,21 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
             line(task)
         ))
     };
-    let wanted = wanted(args).await?;
+    let mut wanted = wanted(args).await?;
+    if let Some(place) = word(args, "on") {
+        let project = word(args, "project").ok_or("Pass project too: which one it is there.")?;
+        match super::spot::spot(db, Some(project), Some(place)).await?.1 {
+            Spot::Usual => {}
+            Spot::Folder(folder) => {
+                wanted.get_or_insert_default().folder = Some(folder);
+            }
+            Spot::Machine { name, .. } => {
+                return Err(format!(
+                    "A task needs the project on the computer you are on. On {name}, open a chat with noyce_chat instead, with the whole task as text."
+                ));
+            }
+        }
+    }
     // Named again, or for a task that was offered, the newest word counts.
     let begin = |db: &Database, id: &str| -> Result<JakeTask, String> {
         start_task(db, id, Utc::now())?;
@@ -666,20 +701,26 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
     Ok(begun(&task)? + note)
 }
 
-/// The first line of what was asked, cut between words.
-fn title(what: &str) -> String {
+/// The first line of what was asked, cut where a thought ends or else between words.
+pub(super) fn title(what: &str) -> String {
     let line = what.lines().next().unwrap_or(what).trim();
     let Some((most, _)) = line.char_indices().nth(80) else {
         return line.to_owned();
     };
-    let cut = line[..most].rfind(' ').unwrap_or(most);
+    let line = &line[..most];
+    let last = |ends: &[&str]| {
+        let at = ends.iter().filter_map(|end| line.rfind(end)).max();
+        at.filter(|at| *at >= most / 3)
+    };
+    let thought = last(&[". ", "; "]).or_else(|| last(&[": ", ", ", " and ", " so "]));
+    let cut = thought.or_else(|| line.rfind(' ')).unwrap_or(most);
     line[..cut]
         .trim_end_matches([',', '.', ';', ':', ' '])
         .to_owned()
 }
 
 /// Who the person named for a task, checked against what is there.
-async fn wanted(args: &Value) -> Result<Option<Wanted>, String> {
+pub(super) async fn wanted(args: &Value) -> Result<Option<Wanted>, String> {
     let (model, effort) = (word(args, "model"), word(args, "effort"));
     let Some(agent) = word(args, "agent") else {
         return match model.or(effort) {
@@ -720,9 +761,10 @@ async fn wanted(args: &Value) -> Result<Option<Wanted>, String> {
         ));
     }
     Ok(Some(Wanted {
-        agent: agent.to_owned(),
+        agent: Some(agent.to_owned()),
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
+        folder: None,
     }))
 }
 
@@ -839,5 +881,27 @@ mod ticket_tests {
             let meant = meant.map(|(source, id)| (source, id.to_owned()));
             assert_eq!(ticket(said), meant, "{said}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_title_ends_with_a_thought() {
+        let long = |text: &str| {
+            super::title(&format!(
+                "{text} and what else there is to say about it at some length"
+            ))
+        };
+        assert_eq!(super::title("Fix it."), "Fix it.");
+        assert_eq!(
+            long("Fix the average price on an empty cart by returning 0. Add a regression test"),
+            "Fix the average price on an empty cart by returning 0"
+        );
+        assert_eq!(
+            long("Review the current diff of acme/shop for bugs and missing tests"),
+            "Review the current diff of acme/shop for bugs and missing tests"
+        );
+        assert_eq!(super::title(&"word ".repeat(30)), ["word"; 16].join(" "));
     }
 }

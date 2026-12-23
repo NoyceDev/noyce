@@ -137,10 +137,12 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
     if (kind === 'settings') { onOpenSettings(); return; }
     const item = state?.brief.find((it) => `news-${it.id}` === id);
     if (kind === 'open-link') { if (item?.event.url) window.open(item.event.url, '_blank', 'noopener'); return; }
-    if (!task) return;
+    const chat = messages.find((m) => m.id === id)?.chat_id;
+    if (!task && !chat) return;
     // A phone changes to that computer; a desktop shows only its own chats.
     if (kind === 'open-chat' && there && !source.connection?.hosts?.some((it) => it.id === there.id && it.remoteEnabled)) { setNotice(`That chat is on ${there.name}. Open it there.`); return; }
-    if (kind === 'open-chat') { const at = task.steps.findLast((it) => it.run_id)?.run_id; if (at && there) source.connection?.selectHost?.(there.id); if (at) onOpenChat(at); return; }
+    if (kind === 'open-chat') { const at = chat ?? task?.steps.findLast((it) => it.run_id)?.run_id; if (at && there) source.connection?.selectHost?.(there.id); if (at) onOpenChat(at); return; }
+    if (!task) return;
     const seen = Object.fromEntries(task.outbox.map((it) => [it.id, it.body]));
     void run(id, { start: 'start', later: 'cancel', send: 'approve', discard: 'discard' }[kind], { task: task.task.id, ...(kind === 'send' ? { seen } : {}) });
   };

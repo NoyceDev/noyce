@@ -726,6 +726,24 @@ impl Database {
         Ok(())
     }
 
+    /// Agents whose newest step, on any task, ended with `verdict` after `since`.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_agents_ended_with(
+        &self,
+        verdict: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<String>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT agent FROM jake_step s WHERE verdict = ?1 AND finished_at > ?2
+                AND NOT EXISTS (SELECT 1 FROM jake_step later WHERE later.agent = s.agent
+                    AND later.finished_at > s.finished_at)",
+        )?;
+        let rows = stmt.query_map(params![verdict, since], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// A task's steps, in order.
     ///
     /// # Errors

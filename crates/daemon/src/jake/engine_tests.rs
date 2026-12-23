@@ -254,9 +254,10 @@ async fn whoever_only_reads_gets_read_access() {
         .await;
         let mut task = night.task("NOY-1").await;
         task.wanted = Some(Wanted {
-            agent: agent.into(),
+            agent: Some(agent.into()),
             model: None,
             effort: None,
+            ..Wanted::default()
         });
         night.db.lock().await.jake_save_task(&task).unwrap();
         night.computer.lock().unwrap().agents.push("opencode");
@@ -390,6 +391,11 @@ async fn hands_over(status: RunStatus) {
     let all = night.runs().await;
     assert_eq!(all[0].status, RunStatus::Stopped);
     assert_eq!(all.len(), 2, "another agent has it");
+    // The check would go to the one that did not do the work, but it still waits for the person.
+    night.ends(RunStatus::Completed, None).await;
+    let check = night.runs().await.pop().unwrap().request;
+    assert_eq!(night.runs().await.len(), 3);
+    assert_ne!(check.agent, all[0].request.agent, "not asked again so soon");
 }
 
 impl Night {
@@ -689,10 +695,16 @@ async fn whoever_the_person_named_does_the_work_and_another_checks_it() {
     let night = night(JakeSettings::default(), FIX).await;
     let mut task = night.task("NOY-42").await;
     task.wanted = Some(Wanted {
-        agent: "claude-code".into(),
+        agent: Some("claude-code".into()),
         model: Some("claude-opus-5-6".into()),
         effort: Some("high".into()),
+        ..Wanted::default()
     });
+    let there = tempfile::tempdir().unwrap();
+    let folder = there.path().to_string_lossy().into_owned();
+    if let Some(wanted) = &mut task.wanted {
+        wanted.folder = Some(folder.clone());
+    }
     night.db.lock().await.jake_save_task(&task).unwrap();
     // It waits for the one that was named; nobody steps in.
     night.limit("claude-code", 100.0).await;
@@ -717,6 +729,7 @@ async fn whoever_the_person_named_does_the_work_and_another_checks_it() {
     assert_eq!(request.agent, "claude-code");
     assert_eq!(request.model.as_deref(), Some("claude-opus-5-6"));
     assert_eq!(request.effort.as_deref(), Some("high"));
+    assert_eq!(request.repo, folder, "where they said");
     night.ends(RunStatus::Completed, None).await;
     let check = night.runs().await.pop().unwrap().request;
     assert_ne!(check.agent, "claude-code");
@@ -729,9 +742,10 @@ async fn an_agent_that_was_named_and_fails_or_is_not_there_is_a_question() {
     let night = night(JakeSettings::default(), FIX).await;
     let mut task = night.task("NOY-42").await;
     task.wanted = Some(Wanted {
-        agent: "antigravity".into(),
+        agent: Some("antigravity".into()),
         model: None,
         effort: None,
+        ..Wanted::default()
     });
     night.db.lock().await.jake_save_task(&task).unwrap();
     night.computer.lock().unwrap().agents = vec!["codex"];

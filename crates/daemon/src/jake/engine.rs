@@ -45,6 +45,9 @@ const ANSWER_WAIT: chrono::Duration = chrono::Duration::minutes(10);
 /// How long an agent that needs setting up is waited for before another one is asked.
 const SETUP_WAIT: chrono::Duration = chrono::Duration::minutes(2);
 
+/// Then it is passed over this long, so not every task waits for it again.
+const SETUP_AGAIN: chrono::Duration = chrono::Duration::hours(6);
+
 /// An agent that reached a limit nobody saw coming is left alone this long.
 const AFTER_LIMIT: chrono::Duration = chrono::Duration::hours(1);
 
@@ -173,7 +176,7 @@ impl Engine {
                     // Its last message is the result, and is read a moment after it ends.
                     let ended = run.finished_at.as_deref();
                     let ended = ended.and_then(|at| DateTime::parse_from_rfc3339(at).ok());
-                    if self.keep_answer(run).await? {
+                    if self.keep_answer(run, step.started_at).await? {
                         return Ok(Some(run.id.clone()));
                     }
                     if ended.is_some_and(|at| Utc::now() - at.to_utc() < ANSWER_WAIT) {
@@ -230,17 +233,11 @@ impl Engine {
 
     /// Keeps the last message of a finished agent as what its run found. `false` when it is not
     /// in the record yet.
-    async fn keep_answer(&self, run: &AutomationRun) -> Result<bool, String> {
+    async fn keep_answer(&self, run: &AutomationRun, since: DateTime<Utc>) -> Result<bool, String> {
         let mut run = run.clone();
         store(&self.db, move |db| {
-            let native = match &run.native_id {
-                Some(native) => Some(native.clone()),
-                None => db.host_native_id(&run.session_id)?,
-            };
-            let Some(native) = native else {
-                return Ok(false);
-            };
-            let Some(text) = db.finished_answer(&native)? else {
+            let native = run.native_id.as_ref().unwrap_or(&run.session_id);
+            let Some(text) = db.finished_answer(native, since)? else {
                 return Ok(false);
             };
             run.output = Some(noyce_core::redact::redact_chat_content(&text));
@@ -493,12 +490,23 @@ impl Engine {
         };
         // Whoever the person named does the work. A check is worth more by another agent.
         let wanted = task.wanted.clone().filter(|_| kind != StepKind::Verify);
-        let named = wanted.as_ref().map(|it| it.agent.as_str());
+        let named = wanted.as_ref().and_then(|it| it.agent.as_deref());
+        // Where the person wants it; on another of Jake's computers that folder is not there.
+        let place = task.wanted.as_ref().and_then(|it| it.folder.clone());
+        let place = place.filter(|it| Path::new(it).is_dir());
+        let at = tree.as_ref().map(|it| it.repo.clone()).or(place);
+        // Which agents a WSL distribution has is seen when one starts there.
+        let in_wsl = at
+            .as_ref()
+            .is_some_and(|it| noyce_core::wsl::distro_of(it).is_some());
+        let agents = if in_wsl {
+            AGENTS.map(|(slug, _)| slug).to_vec()
+        } else {
+            computer.agents.clone()
+        };
         let claude = settings.claude_allowed(task.template, kind) || named == Some(CLAUDE);
-        let usable: Vec<&str> = computer
-            .agents
-            .iter()
-            .copied()
+        let usable: Vec<&str> = agents
+            .into_iter()
             .filter(|agent| named.is_none_or(|it| it == *agent))
             .filter(|agent| *agent != CLAUDE || claude)
             .filter(|agent| !failed(agent))
@@ -515,6 +523,16 @@ impl Engine {
             self.ask(task, &why.unwrap_or(missing)).await?;
             return Ok(false);
         }
+        let held = store(&self.db, move |db| {
+            db.jake_agents_ended_with(NOT_SET_UP, now - SETUP_AGAIN)
+        })
+        .await?;
+        let ready = |agent: &&str| !held.iter().any(|it| it == agent);
+        let usable: Vec<&str> = if named.is_none() && usable.iter().any(ready) {
+            usable.into_iter().filter(ready).collect()
+        } else {
+            usable
+        };
         let (model, effort) = wanted
             .as_ref()
             .map_or((None, None), |it| (it.model.clone(), it.effort.clone()));
@@ -540,9 +558,8 @@ impl Engine {
             }
         };
         // Once there is work, its folder says where it belongs, also when the project is gone.
-        let known = tree.as_ref().map(|tree| tree.repo.clone());
         let of_task = |it: noyce_core::Project| (it.id == task.project_id).then_some(it.repo_root);
-        let Some(folder) = known.or_else(|| projects.into_iter().find_map(of_task)) else {
+        let Some(folder) = at.or_else(|| projects.into_iter().find_map(of_task)) else {
             if settings.machines.len() > 1 {
                 wait(WaitReason::Machine).await?;
                 return Ok(false);
@@ -627,7 +644,11 @@ impl Engine {
             ..RunRequest::default()
         };
         let begun = self.launch(task, kind, seq, request).await?;
-        if begun && seq == 1 {
+        if begun
+            && !steps
+                .iter()
+                .any(|it| Some(it.started_at) >= task.started_at)
+        {
             self.on_it(task, &agent).await?;
         }
         Ok(begun)

@@ -5,6 +5,7 @@ mod accounts;
 mod bitbucket;
 mod calendar;
 mod chat;
+mod chats;
 mod control;
 mod desk;
 mod engine;
@@ -22,6 +23,7 @@ mod outbox;
 mod places;
 mod remind;
 mod review;
+mod spot;
 mod talks;
 mod tools;
 mod watch;
@@ -79,6 +81,9 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
         chat::rest(&db).await;
         if let Err(error) = watcher.tick().await {
             tracing::warn!("Jake could not look for news: {error}");
+        }
+        if let Err(error) = chats::look(&db).await {
+            tracing::warn!("Jake could not look into a chat he wrote to: {error}");
         }
         if let Err(error) = engine.tick().await {
             tracing::warn!("Jake could not go on with his tasks: {error}");

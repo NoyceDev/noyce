@@ -2028,6 +2028,7 @@ async fn dispatch_request(
                     Err(message) => return json!({"type":"error","message":message}),
                 }
             };
+            let mut env_overrides = env_overrides;
             let session_id = format!(
                 "{}-{}",
                 agent,
@@ -2050,6 +2051,11 @@ async fn dispatch_request(
             let cwd = isolated
                 .as_ref()
                 .map_or_else(|| repo.to_path_buf(), |record| record.cwd.clone().into());
+            env_overrides.extend(crate::project_trust::unwatched_env(
+                &session_id,
+                agent,
+                repo,
+            ));
             match noyce_pty::launch_session_with_env(
                 &session_id,
                 agent,
@@ -2081,7 +2087,8 @@ async fn dispatch_request(
                             if let Some(pid) = bound_profile_id.as_deref() {
                                 db.save_conversation_profile(&record.session_id, pid)?;
                             }
-                            if origin == CommandOrigin::Remote {
+                            if origin == CommandOrigin::Remote || request["remote_exposed"] == true
+                            {
                                 db.set_conversation_remote_exposed(&record.session_id, true)?;
                             }
                             Ok(())

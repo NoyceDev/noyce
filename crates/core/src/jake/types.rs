@@ -331,17 +331,19 @@ pub struct UsageAlert {
     pub cost_usd: Option<f64>,
 }
 
-/// Who does a task, when the person named them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Who does a task and where, as far as the person named it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Wanted {
     /// Agent slug.
-    pub agent: String,
+    pub agent: Option<String>,
     /// Its model; the agent's own when absent.
-    #[serde(default)]
     pub model: Option<String>,
     /// How hard it thinks; the agent's own when absent.
-    #[serde(default)]
     pub effort: Option<String>,
+    /// The project's folder to work from; the one seen last when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// Lets Jake use Claude Code for a template, or for one step of it.

@@ -9,7 +9,7 @@ export type JakeMood = 'watching' | 'working' | 'waiting' | 'done';
 
 export type JakeMessage = {
   id: string; mine: boolean; text: string; at: string;
-  about: string | null; task_id: string | null; error: string | null;
+  about: string | null; task_id: string | null; /** The chat it is about, when it is about no task. */ chat_id?: string | null; error: string | null;
   reply_to: JakeQuote | null; reactions: { mine: boolean; emoji: string }[]; starred: boolean;
   /** Files on their way: only in a message this window is sending. */
   files?: File[];
@@ -87,6 +87,7 @@ export type JakeReply = 'start' | 'later' | 'send' | 'discard' | 'open-chat' | '
 /** The quick replies under a message. Only the newest message about a task has them. */
 export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: JakeState | null): JakeReply[] {
   if (message.mine) return message.error ? ['again'] : [];
+  if (message.chat_id) return ['open-chat'];
   if (!message.about || !state) return [];
   const item = state.brief.find((it) => `news-${it.id}` === message.id);
   if (!message.task_id) return item?.event.url ? ['open-link'] : [];

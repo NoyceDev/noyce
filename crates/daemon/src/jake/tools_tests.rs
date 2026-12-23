@@ -63,6 +63,86 @@ fn the_tools_are_short_to_read() {
 }
 
 #[tokio::test]
+async fn he_uses_the_chats_of_the_person_and_tells_what_came_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let chat = async |args: Value| ask(&db, "his", "noyce_chat", args).await;
+    let list = json!({"op":"list"});
+    ask(&db, "other", "noyce_chat", list.clone())
+        .await
+        .unwrap_err();
+    let now = Utc::now();
+    let says = async |role, text: &str, after: i64, state| {
+        let at = now + chrono::Duration::seconds(after);
+        let session = noyce_core::Session {
+            id: "codex:cart".into(),
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
+            project_id: "shop-docs".into(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Empty carts".into()),
+            state,
+            pid: None,
+            started_at: now,
+            last_event_at: at,
+        };
+        let mut db = db.lock().await;
+        db.commit_batch(&[], &[session], &[], &[], &[], &log(text))
+            .unwrap();
+        db.insert_chat_event(&noyce_core::ChatEvent {
+            event_id: text.into(),
+            session_id: "codex:cart".into(),
+            turn_index: after,
+            role,
+            content: text.into(),
+            tool_name: None,
+            status: None,
+            created_at: at,
+        })
+        .unwrap();
+    };
+    use noyce_core::{ChatRole::*, SessionState};
+    says(User, "Why does it crash?", -20, SessionState::Idle).await;
+    says(Assistant, "It divides by zero.", -10, SessionState::Idle).await;
+    let seen = chat(list).await.unwrap();
+    assert!(seen.contains("Empty carts (id codex:cart)"), "{seen}");
+    let seen = chat(json!({"op":"list","text":"nothing like it"})).await;
+    assert_eq!(seen.unwrap(), "There is no such chat.");
+    let read = chat(json!({"op":"read","chat":"empty carts"}))
+        .await
+        .unwrap();
+    let said = "Person: Why does it crash?\n\nAgent: It divides by zero.";
+    assert!(read.ends_with(said), "{read}");
+    // His own conversation is no chat of theirs.
+    chat(json!({"op":"read","chat":"his"})).await.unwrap_err();
+    // Nobody is picked for them, and a wrong name starts nothing.
+    let open = json!({"op":"open","project":"shop","text":"Look at it"});
+    assert!(chat(open).await.unwrap_err().contains("Pass agent"));
+
+    super::chats::follow(&db, "codex:cart", "Empty carts", "Codex")
+        .await
+        .unwrap();
+    let news = async || {
+        super::chats::look(&db).await.unwrap();
+        let from = now - chrono::Duration::days(1);
+        let (all, _) = super::chat::read_from(&*db.lock().await, false, from).unwrap();
+        let about = all
+            .into_iter()
+            .filter(|it| it.chat_id.as_deref() == Some("codex:cart"));
+        about.map(|it| it.text).collect::<Vec<_>>()
+    };
+    let on_it = "On it. Codex is working on Empty carts.";
+    assert_eq!(news().await, [on_it], "what it said before is no answer");
+    says(Assistant, "I look at it now.", 60, SessionState::Thinking).await;
+    assert_eq!(news().await, [on_it], "it is not done");
+    says(Assistant, "Fixed.", 70, SessionState::Idle).await;
+    let done = [on_it, "Done: Empty carts.\n\nFixed."];
+    assert_eq!(news().await, done);
+    assert_eq!(news().await, done, "told once");
+}
+
+#[tokio::test]
 async fn only_jake_works_for_the_person() {
     let dir = tempfile::tempdir().unwrap();
     let db = home(&dir);
@@ -272,8 +352,11 @@ async fn the_person_can_name_who_does_the_work() {
         "Fix the average price crash when the cart is empty. Return 0 and add a regression test";
     start(json!({"what":long})).await.unwrap();
     let tasks = db.lock().await.jake_tasks(true).unwrap();
-    let cut = "Fix the average price crash when the cart is empty. Return 0 and add a";
-    assert!(tasks.iter().any(|it| it.title == cut), "cut between words");
+    let cut = "Fix the average price crash when the cart is empty";
+    assert!(
+        tasks.iter().any(|it| it.title == cut),
+        "cut after a thought"
+    );
     let kept = serde_json::to_value(task.wanted.take()).unwrap();
     assert_eq!(kept, who);
 }
