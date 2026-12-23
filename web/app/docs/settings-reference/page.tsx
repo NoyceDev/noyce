@@ -36,7 +36,7 @@ export default function Page() {
           <li>{"Starts without asking: your rules, and the most in a day. Sends without asking: one switch per kind of action. Mail and invitations always wait for your yes."}</li>
           <li>{"Advanced: whether Claude Code works on tickets, how many agents at the same time (up to 3), how much of a limit to leave, the longest step, and warnings or stops for the tokens he uses."}</li>
         </ul>
-        <p><a href="/docs/jake">Jake, the assistant you can text</a> explains each.</p>
+        <p><a href="/docs/jake">Jake, the sidekick you can text</a> explains each.</p>
       </section>
       <section>
         <h2>{"Agents"}</h2>

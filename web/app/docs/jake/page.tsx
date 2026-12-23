@@ -20,8 +20,8 @@ export default function Page() {
     <DocPage
       path="/docs/jake"
       published="2026-12-24"
-      title="Jake, the Assistant You Can Text"
-      answer="Jake is the assistant in Noyce. You text him what you want in plain words, and he gets it done with the coding agents you already have: a ticket, a review, a question, a reminder. Nothing other people would see goes out until you say yes, unless you allowed that kind of thing."
+      title="Jake, the Sidekick You Can Text"
+      answer="Jake is your sidekick in Noyce. You text him what you want in plain words, and he gets it done with the coding agents you already have: a ticket, a review, a question, a reminder. Nothing other people would see goes out until you say yes, unless you allowed that kind of thing."
     >
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(buildFaqJsonLd(questions)).replace(/</g, "\\u003c") }} />
       <section>
@@ -40,7 +40,7 @@ export default function Page() {
           <li>{"Your chats: find one, read it, write in it, stop it or move it to another agent. He tells you the answer when it is there."}</li>
           <li>{"What you would click in Noyce: make a folder, clone a repository, look at changes, commit, push, open or merge a pull request, tidy up chats."}</li>
           <li>{"Everyday things: reminders on days and times you choose, timers, lists, questions, and work to do later or every week."}</li>
-          <li>{"Your calendar and mail, once connected: what is on, when you are free, who wrote. He writes answers and events for you."}</li>
+          <li>{"Your calendar and mail, once connected: what is on, where the gaps are, who wrote. He writes answers and events for you."}</li>
         </ul>
         <p>{"Say how you want it done and he passes that on: what to leave alone, who does it, and whether another agent checks it. He adds no steps of his own."}</p>
       </section>

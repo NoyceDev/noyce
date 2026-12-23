@@ -19,7 +19,7 @@ Anthropic Claude Code, OpenAI Codex and Google Antigravity are first-class: Noyc
 
 ## Jake
 
-Jake is the assistant inside Noyce. You text him in plain words and he does it in Noyce with the coding agents you already have: fix a bug, look into a question, review a teammate's work, open a chat, set a reminder, keep a list, read your calendar and mail. You choose the agent, the computer and whether another agent checks the work. He starts tickets on his own only when they match a rule you set, moves to another of your computers when one is off, and holds everything other people would see until you approve it or have allowed that kind of action. Mail always asks. Details: https://noyce.dev/jake
+Jake is your sidekick inside Noyce. You text him in plain words and he does it in Noyce with the coding agents you already have: fix a bug, look into a question, review a teammate's work, open a chat, set a reminder, keep a list, read your calendar and mail. You choose the agent, the computer and whether another agent checks the work. He starts tickets on his own only when they match a rule you set, moves to another of your computers when one is off, and holds everything other people would see until you approve it or have allowed that kind of action. Mail always asks. Details: https://noyce.dev/jake
 
 ## Platforms and install
 
@@ -52,7 +52,7 @@ Jake is the assistant inside Noyce. You text him in plain words and he does it i
 - [Claude Code vs Codex](https://noyce.dev/docs/claude-code-vs-codex): differences, limits and using both.
 - [Quota and cost](https://noyce.dev/docs/quota-and-cost), [quota limits explained](https://noyce.dev/docs/quota-limits-explained) and [model pricing](https://noyce.dev/docs/model-pricing).
 - [Workspace, Git and pull requests](https://noyce.dev/docs/workspace-ide), [tasks, orchestration and QA](https://noyce.dev/docs/orchestration-and-qa), and [remote hosts, MCP and automations](https://noyce.dev/docs/remote-and-extensibility).
-- [Jake](https://noyce.dev/docs/jake): the assistant you can text, what he can do and what always waits for your yes.
+- [Jake](https://noyce.dev/docs/jake): the sidekick you can text, what he can do and what always waits for your yes.
 - [Automate multiple agents](https://noyce.dev/docs/automate-multiple-agents).
 - [Alternatives](https://noyce.dev/docs/alternatives): one table of similar tools, with pages on [Paradev](https://noyce.dev/docs/paradev-alternative-windows), [cmux](https://noyce.dev/docs/cmux-alternative-windows-linux), [Conductor](https://noyce.dev/docs/conductor-alternative-windows-linux) and [Vibe Kanban](https://noyce.dev/docs/vibe-kanban-alternative).
 - [What is an agentic development environment?](https://noyce.dev/docs/agentic-development-environment): the term, other names for it and open-source examples.

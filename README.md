@@ -29,7 +29,7 @@ Noyce, the open-source Agentic Development Environment, is a desktop app that ru
 - **Your machines.** Run agents on this computer, in WSL or on an SSH machine, with a full terminal on each.
 - **One place to review.** Diffs with line comments, the Git pane and pull request review sit next to the chat.
 - **Limits and handoff.** Usage and limits for every agent, and a brief of what is open, decided and changed that lets another agent pick up the task when one runs out.
-- **Jake, the assistant you can text.** Tell him what you need. He puts your coding agents on it, and nothing goes out until you say yes.
+- **Jake, the sidekick you can text.** Tell him what you need. He puts your coding agents on it, and nothing goes out until you say yes.
 - **Test on a real device.** The agent drives an Android phone or an iOS Simulator in the Device pane beside the chat, and you watch every tap.
 - **A phone remote.** Follow chats, answer approvals and agent questions, and use terminals from your phone or a browser over an end-to-end encrypted connection.
 - **Local, with no telemetry.** Servers bind to `127.0.0.1`, and `noyce doctor --network` lists every connection Noyce can make.
@@ -78,7 +78,7 @@ Windows installers are not Authenticode-signed, so SmartScreen may warn. If it w
 
 ## Jake
 
-Jake is the assistant in Noyce. You text him in plain words, on your computer, your phone, or from Slack or Discord with your own bot.
+Jake is your sidekick in Noyce. You text him in plain words, on your computer, your phone, or from Slack or Discord with your own bot.
 
 - **Work.** Give him a ticket from Linear, GitHub, GitLab or Jira, a review, or a question about the code. Name the agent, model and computer, or leave it to him. A tap opens the chat he started.
 - **Several agents, several computers.** One text is enough: "Get Codex to check the plan, then have Antigravity build it on the Mac mini." The steps run in order, the code goes along without being pushed or merged, and one message shows who does what and where.

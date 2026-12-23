@@ -10,7 +10,7 @@ web
 
 ## Users
 
-Developers who already run one or more AI coding agents (Claude Code, Codex, Antigravity, OpenCode or any CLI agent) and want one local place to run them side by side in separate worktrees, review what they changed, see usage and limits, switch agents with continuity, reach their desktop from a phone, and hand work to Jake, the assistant they can text. They live in terminals, editors and agent chats for long stretches, often in dim rooms on large displays, and work in the console for long sessions as well as glancing at it between tasks. *(inferred)*
+Developers who already run one or more AI coding agents (Claude Code, Codex, Antigravity, OpenCode or any CLI agent) and want one local place to run them side by side in separate worktrees, review what they changed, see usage and limits, switch agents with continuity, reach their desktop from a phone, and hand work to Jake, the sidekick they can text. They live in terminals, editors and agent chats for long stretches, often in dim rooms on large displays, and work in the console for long sessions as well as glancing at it between tasks. *(inferred)*
 
 ## Product Purpose
 
