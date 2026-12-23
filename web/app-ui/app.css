@@ -3993,16 +3993,21 @@ html[data-resizing='true'] body { user-select: none; }
 .message-marks > summary { list-style: none; cursor: pointer; }
 .message-marks > summary::-webkit-details-marker { display: none; }
 .message-marks > .menu { top: calc(100% + 4px); width: max-content; min-width: 200px; }
+/* The list's fade mask clips the phone sheet and the message box covers it, so the list drops the
+   one and rises over the other while the sheet is open. */
+@media (max-width: 760px) { .chat-scroll:has(.message-marks[open]) { position: relative; z-index: 20; -webkit-mask-image: none; mask-image: none; }
+  /* The list is its own backdrop root, so a blur here cannot reach the message box behind. */
+  .message-marks > .menu { background: var(--raised); } }
 /* Beside the bubble, which leaves that side free, so the message list keeps its rhythm. */
 .bubble-wrap { position: relative; }
 /* What Jake asked an agent, in the chat it works in. */
 .said-by-jake { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--t-small); }
 .by-jake { flex: none; display: inline-flex; }
 .bubble-wrap > .message-marks { position: absolute; top: 2px; right: calc(100% + 4px); }
-@media (hover: hover) {
-  .bubble-wrap > .message-marks { opacity: 0; transition: opacity 120ms ease-out; }
-  .bubble-wrap:hover > .message-marks, .bubble-wrap > .message-marks:focus-within, .bubble-wrap > .message-marks[open] { opacity: 1; }
-}
+/* Shown for the message you tap, point at or reach with the keyboard, not on every message. */
+.message-marks { opacity: 0; pointer-events: none; transition: opacity 120ms ease-out; }
+[data-tapped] .message-marks, .message-marks[open], .message-marks:has(:focus-visible) { opacity: 1; pointer-events: auto; }
+@media (hover: hover) { :is(.bubble-wrap, .reply):hover .message-marks { opacity: 1; pointer-events: auto; } }
 .state-body { padding-inline: 10px; font-size: 13px; }
 .state-body p { margin: 0; }
 .state-part { display: grid; gap: 4px; }

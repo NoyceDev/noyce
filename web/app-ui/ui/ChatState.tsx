@@ -194,8 +194,10 @@ export function MessageMarks({ source, chatId, eventId, onToast }: { source: Sou
       close();
       menu.current.querySelector('summary')?.focus();
     }}>
-      <summary className="icon-btn" aria-label="Mark this message" title="Mark this message"><Icon name="flag" size={15} /></summary>
+      <summary className="icon-btn" aria-label="Mark this message" title="Mark this message"><Icon name="bookmark" size={15} /></summary>
+      <div className="menu-backdrop sheet-only" aria-hidden="true" onClick={close} />
       <div ref={popup} className="menu" role="group" aria-label="Mark this message">
+        <div className="label menu-head sheet-only"><span className="grow">Mark this message</span><button type="button" className="menu-close" aria-label="Close menu" onClick={close}><Icon name="close" size={16} /></button></div>
         {MARKS.map(([action, label, done]) => (
           <button key={action} type="button" className="menu-item" onClick={() => {
             close();
