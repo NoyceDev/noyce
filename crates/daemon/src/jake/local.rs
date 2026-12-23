@@ -6,6 +6,7 @@ use crate::automation::store;
 use crate::automation_runs::{RunStatus, load};
 use crate::commit_writer;
 use noyce_core::jake::{EventKind, EventSource, JakeSettings, StateNow};
+use noyce_core::redact::redact_chat_content;
 use noyce_core::{QuotaSnapshot, TrustLevel};
 use noyce_store::Database;
 use std::sync::Arc;
@@ -62,8 +63,8 @@ fn quota(reading: &QuotaSnapshot, agent: &str) -> Option<StateNow> {
 
 pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError> {
     let now = chrono::Utc::now();
-    let mut states = Vec::new();
-    let mut add = |kind, key: String, title: &str, at| {
+    let (mut states, mut questions) = (Vec::new(), Vec::new());
+    let mut add = |kind, key: String, title: &str, at: chrono::DateTime<chrono::Utc>| {
         states.push(StateNow {
             state: Some("new"),
             event: event(EventSource::Local, kind, &key, title, at),
@@ -89,13 +90,32 @@ pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError
             add(EventKind::RunFailed, key, &run.request.name, ended);
         }
     }
+    // What an agent of the person's own chats asks is between the two of them.
+    let his = store(db, Database::jake_working_chats)
+        .await
+        .map_err(|_| WatchError::Failed(None))?;
     for approval in crate::approvals::global().pending() {
+        let Some(title) = his.get(&approval.session_id) else {
+            continue;
+        };
         let at = i64::try_from(approval.created_at)
             .ok()
             .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
             .unwrap_or(now);
-        let key = format!("approval:{}", approval.id);
-        add(EventKind::ApprovalWaiting, key, &approval.summary, at);
+        let chat = super::chats::about(&approval.session_id);
+        let mut asks = event(
+            EventSource::Local,
+            EventKind::ApprovalWaiting,
+            &chat,
+            title,
+            at,
+        );
+        asks.payload_redacted = redact_chat_content(&approval.summary);
+        questions.push(StateNow {
+            state: Some("new"),
+            event: asks,
+            key: format!("approval:{}", approval.id),
+        });
     }
     for branch in crate::conflicts::unmergeable_branches().await {
         if branch.starts_with("jake/") {
@@ -107,6 +127,7 @@ pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError
             );
         }
     }
+    states.append(&mut questions);
     Ok(Polled {
         states,
         ..Polled::default()

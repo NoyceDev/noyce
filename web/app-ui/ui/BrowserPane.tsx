@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Chat, Source } from '../data/source';
 import {
   AGENT_GRACE_MS, allowedBrowserUrl, bookmarkFor, browserAddress, browserViewBounds, classifyBrowserError,
-  clearCutoff, dedupeRecentSites, downloadStatus, groupHistory, moveBrowserTab, paneCovered,
+  aboveNotices, clearCutoff, dedupeRecentSites, downloadStatus, groupHistory, moveBrowserTab, paneCovered,
   reorderBrowserTab, restoreBrowserTabs, shouldKeepAgentToast, siteLabel, suggestAddresses,
 } from './browser-tabs.mjs';
 import { Icon } from './Icon';
@@ -632,7 +632,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
   }, [visible, focusAddressSeq]);
   const bounds = () => {
     const rect = host.current?.getBoundingClientRect();
-    return browserViewBounds({ x: Math.round(rect?.x ?? 0), y: Math.round(rect?.y ?? 0), width: Math.round(rect?.width ?? 0), height: Math.round(rect?.height ?? 0) }, agentActiveRef.current);
+    return aboveNotices(browserViewBounds({ x: Math.round(rect?.x ?? 0), y: Math.round(rect?.y ?? 0), width: Math.round(rect?.width ?? 0), height: Math.round(rect?.height ?? 0) }, agentActiveRef.current));
   };
   const suggestions = focused && draft !== tab.url ? suggestAddresses(draft, hits, bookmarks) : [];
   const bookmarked = bookmarks.some((item) => item.url === tab.url);
@@ -730,6 +730,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       });
     }, 300);
     window.addEventListener('resize', schedule);
+    document.addEventListener('toggle', schedule, true);
     document.addEventListener('visibilitychange', schedule);
     return () => {
       alive = false;
@@ -740,6 +741,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       window.clearInterval(timer);
       window.removeEventListener('resize', schedule);
       document.removeEventListener('visibilitychange', schedule);
+      document.removeEventListener('toggle', schedule, true);
       if (started.current) void bridge.close(nativeId).catch(() => undefined);
       started.current = false;
     };

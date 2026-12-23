@@ -9,7 +9,7 @@ use noyce_core::jake::{
     DUE, EventSource, MORNING, Morning, REMINDER, Repeat, TaskStatus, morning, next_due,
 };
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{Database, Error, JakeTask, Reminder};
+use noyce_store::{Database, Error, JAKE, JakeTask, Reminder};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -91,7 +91,7 @@ fn greet<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>, desk: Desk) -> R
     (day.mail, day.unread) = (desk.mail, desk.unread);
     let said = morning(&day);
     db.jake_add_own(&id, MORNING, &said, utc)?;
-    db.automation_notice(&id, "", &said)?;
+    db.automation_notice(&id, JAKE, &said)?;
     Ok(true)
 }
 
@@ -150,7 +150,7 @@ fn ring<Z: chrono::TimeZone>(
             db.jake_add_own(&id, DUE, &said, now)?;
         } else {
             db.jake_add_own(&id, REMINDER, &said, now)?;
-            db.automation_notice(&id, "", &said)?;
+            db.automation_notice(&id, JAKE, &said)?;
         }
         match next(&zone, it.first_local, it.repeat, local, now) {
             Some(at) => {
@@ -200,7 +200,7 @@ fn line(it: &Reminder) -> String {
         it.text
     );
     if it.repeat != Repeat::Never {
-        let _ = write!(out, " ({})", it.repeat.as_str());
+        let _ = write!(out, " ({})", it.repeat);
     }
     if it.act {
         out.push_str(" [you do this]");
@@ -214,7 +214,7 @@ pub(super) fn add(db: &Database, args: &Value) -> Result<String, String> {
     let now = Local::now();
     let local = now.naive_local();
     let repeat = match word(args, "repeat") {
-        Some(it) => Repeat::parse(it).ok_or("repeat is daily, weekdays, weekly or monthly.")?,
+        Some(it) => Repeat::parse(it).ok_or("repeat is daily, weekdays, weekly, monthly, like every 2 hours (5 minutes at least) or like mon,thu.")?,
         None => Repeat::Never,
     };
     let after = |minutes: u64| {
@@ -348,7 +348,7 @@ mod tests {
             &db,
             "Stand-up",
             "2026-12-24T09:30:00+05:00",
-            Repeat::Weekdays,
+            Repeat::parse("weekdays").unwrap(),
             false,
         );
         let early = ring(&db, at("2026-12-24T08:59:00+05:00")).unwrap();
@@ -425,7 +425,7 @@ mod tests {
             let first = NaiveDateTime::parse_from_str(first, "%Y-%m-%d %H:%M").unwrap();
             let now = at(now).to_utc();
             let local = now.with_timezone(&Summer).naive_local();
-            next(&Summer, first, Repeat::Daily, local, now).unwrap()
+            next(&Summer, first, Repeat::Days(1), local, now).unwrap()
         };
         let is = |time: &str| at(time).to_utc();
         // The night has 02:45 twice: the first, the second when that is over, then the next day.
@@ -479,7 +479,7 @@ mod tests {
             json!({"text": "gone", "at": "2026-01-02 17:00"}),
             json!({"text": "when?"}),
             json!({"text": "x", "at": "tomorrow"}),
-            json!({"text": "x", "in_minutes": 5, "repeat": "hourly"}),
+            json!({"text": "x", "in_minutes": 5, "repeat": "sometimes"}),
             json!({"text": "x", "in_minutes": u64::MAX}),
         ] {
             assert!(set(wrong.clone()).is_err(), "{wrong}");

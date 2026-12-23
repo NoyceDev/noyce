@@ -312,7 +312,7 @@ async fn note(
     text: &str,
 ) -> Result<(), String> {
     let now = Utc::now();
-    let about = format!("{CHAT}{id}");
+    let about = about(id);
     let mut event = super::watch::event(
         EventSource::Local,
         EventKind::ApprovalWaiting,
@@ -330,6 +330,11 @@ async fn note(
     .await?;
     crate::changes::notify(&["jake"], Vec::new());
     Ok(())
+}
+
+/// What a message about this chat is filed under.
+pub(super) fn about(id: &str) -> String {
+    format!("{CHAT}{id}")
 }
 
 /// The chat a message of his is about.

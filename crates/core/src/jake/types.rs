@@ -115,14 +115,14 @@ word_enum! {
     /// What Jake does with a ticket.
     #[derive(Default)]
     Template {
-        /// Implement, check on another agent, draft.
-        #[default]
+        /// Implement, check on another agent, draft. Only when the person wants the check.
         Fix => "fix",
         /// Read and report; change nothing.
         InvestigateOnly => "investigate_only",
         /// Read a pull request and write the comment for it; change nothing.
         Review => "review",
         /// Implement and draft, without the second agent.
+        #[default]
         ImplementOnly => "implement_only",
     }
 }
@@ -331,7 +331,7 @@ pub struct UsageAlert {
     pub cost_usd: Option<f64>,
 }
 
-/// Who does a task and where, as far as the person named it.
+/// How a task is done, as far as the person said it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Wanted {
@@ -344,6 +344,12 @@ pub struct Wanted {
     /// The project's folder to work from; the one seen last when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The agent that checks the work; any other than the one that did it when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_by: Option<String>,
+    /// What they said about it, in their words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 /// Lets Jake use Claude Code for a template, or for one step of it.
@@ -386,7 +392,7 @@ pub struct JakeSettings {
     pub auto_start: Vec<AutoStartRule>,
     /// Teams, Jira projects and repositories by project.
     pub mappings: Vec<SourceMapping>,
-    /// Template per project; [`Template::Fix`] when absent.
+    /// Template per project; [`Template::ImplementOnly`] when absent.
     pub templates: BTreeMap<String, Template>,
     /// Agents in the order to try them; empty means most room left first.
     pub agent_order: Vec<String>,
@@ -535,7 +541,7 @@ mod tests {
         assert_eq!(settings.min_free_disk_bytes, 5 * GIB);
         assert_eq!(settings.max_worktrees, 5);
         assert_eq!(settings.user_active_secs, 120);
-        assert_eq!(settings.template_for("any"), Template::Fix);
+        assert_eq!(settings.template_for("any"), Template::ImplementOnly);
         assert!(
             !settings.sources.iter().any(|source| source.has_tickets()),
             "no online source is watched until the person adds it"

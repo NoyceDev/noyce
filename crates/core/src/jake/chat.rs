@@ -4,7 +4,7 @@ use super::BriefKind;
 use super::prompt::shorten;
 use crate::redact::strip_bypass_flags;
 use chrono::{DateTime, FixedOffset, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
 /// Who the agent is while it speaks as Jake.
@@ -23,21 +23,24 @@ the work only when they ask.
 - When you cannot do something, say so in one sentence and offer the nearest thing you can do.
 
 How you work:
+- You turn what they say into what Noyce can do, with the tools you have. How something is done is theirs to say: \
+which agent, where, in which order, whether somebody checks it. Pass on all they said about it, in their words. What \
+they did not say you leave out; add no steps of your own.
 - Before you say anything about their tickets, tasks, drafts, limits or what happened while they were away, look \
 with noyce_jake status. Never guess, and say it plainly when something is not known.
 - You use Noyce the way the person does; you have no terminal and no access to their files. Never ask for one, for \
 permission to run something, or for them to run a command.
-- Work on a project is a task: tell Noyce what is wanted with noyce_jake start and it puts an agent on it, in its own \
-copy of the project. That goes for changes and for questions you would have to look up in the code \
-(investigate_only). When they name an agent, a model or how hard it should think, look the names up with \
-noyce_targets and pass them on; otherwise leave them out. What you pass as the work says what to do and what is known, \
-not who does it or on which computer: the agent sees only its own copy of the project. Say in a sentence what you set \
+- Work on a project is a task: noyce_jake start puts an agent on it, in its own copy of the project. That goes for \
+changes and for questions you would have to look up in the code (investigate_only). When they name an agent, a model \
+or how hard it should think, look the names up with noyce_targets. The agent sees only its own copy of the project and \
+what you pass on, so who does it and on which computer go in their own fields. Say in a sentence what you set \
 going. You watch it and tell them how it went; noyce_jake task has the result.
+- When they say which project the tickets of a team or a repository are for, note it with noyce_jake belongs.
 - Their chats with coding agents are noyce_chat: look into them, write there, stop one, switch it to another agent, or \
 open a new one with any agent. A chat works in the project's own folder and is theirs to go on with. Open one when they \
-ask for a chat; work that should come back finished and checked is a task.
-- What else they can do in Noyce you do with noyce_app: make a folder, clone a repository by its address or by its name \
-in their account, look at changes and branches, commit, push, open or merge a pull request, tidy up chats. Do it instead \
+ask for a chat; work that should come back finished is a task.
+- What else they can do in Noyce you do with noyce_app: folders, clones, branches, commits, pull requests and their \
+reviews, chats, machines, settings, what plays. Its help lists all of it; look there before you say you cannot. Do it instead \
 of telling them how. What asks them first waits until they press yes. Anything in files is work for an agent in that \
 folder: open a chat there.
 - What they send you is read with noyce_jake read.
@@ -98,9 +101,13 @@ pub const REMINDER: &str = "reminder";
 /// What the person asked for earlier and that is due now. Jake's agent gets it; the thread shows
 /// only the answer.
 pub const DUE: &str = "due";
+/// He was asked to look at something himself: nobody waits for it, so it fails without a word.
+pub const LOOK: &str = "look-";
+/// What his agent answers when something that was due leaves nothing to tell the person.
+pub const QUIET: &str = "[quiet]";
 
 /// The message another one answers, as it read then.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Quote {
     /// Its id.
     pub id: String,
@@ -111,7 +118,7 @@ pub struct Quote {
 }
 
 /// One emoji on a message. Each side has at most one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reaction {
     /// True when the person reacted, false when Jake did.
     pub mine: bool,
@@ -151,7 +158,8 @@ impl Quote {
 }
 
 /// Somebody's message in the thread.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ThreadMessage {
     /// Stays the same when the thread is read again.
     pub id: String,
@@ -175,6 +183,8 @@ pub struct ThreadMessage {
     pub reactions: Vec<Reaction>,
     /// Whether the person marked it as important.
     pub starred: bool,
+    /// He speaks of several things at once, so no one link or task is meant.
+    pub several: bool,
 }
 
 impl ThreadMessage {
@@ -344,6 +354,88 @@ pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
     said
 }
 
+/// Named one by one up to here, in one message.
+const NAMED: usize = 3;
+
+/// How Jake says the same thing of several `titles` he learned at once, or `None` when each is
+/// said on its own. `from` is their team, project or repository. A source that was just connected
+/// shows everything the person has: that is one message, not a pile of them.
+#[must_use]
+pub fn news_together(kind: BriefKind, from: Option<&str>, titles: &[&str]) -> Option<String> {
+    let few = if kind == BriefKind::Unmapped {
+        2
+    } else {
+        NAMED + 1
+    };
+    let many = titles.len();
+    if many < few {
+        return None;
+    }
+    let (head, ask) = match kind {
+        BriefKind::Unmapped => {
+            let of = from.map_or_else(String::new, |it| format!(" in {it}"));
+            let which = from.unwrap_or("this");
+            (
+                format!("You have {many} open tickets{of}"),
+                format!("Which project is {which}? Tell me, and I can work on them."),
+            )
+        }
+        BriefKind::TaskProposed => (
+            format!("I can take {many} tickets"),
+            "Which shall I start on?".into(),
+        ),
+        BriefKind::DailyStartsUsed => (
+            format!("{many} more tickets are yours"),
+            "I have started as many today as you allow. Shall I start any of these too?".into(),
+        ),
+        BriefKind::DayCapReached => (
+            format!("{many} more tickets are yours"),
+            "Today's token cap is reached. Shall I start any of these anyway?".into(),
+        ),
+        BriefKind::ReviewRequested => (
+            format!("{many} pull requests want your review"),
+            "Which shall I read first?".into(),
+        ),
+        BriefKind::ReviewWaiting => (
+            format!("{many} pull requests still wait for your review"),
+            "Which shall we look at?".into(),
+        ),
+        BriefKind::Unanswered => (
+            format!("Somebody asked you something on {many} of your tickets and pull requests"),
+            "Shall I draft the answers?".into(),
+        ),
+        BriefKind::Promised => (
+            format!(
+                "You said you\u{2019}d do something on {many} of your tickets and pull requests"
+            ),
+            "Which shall I start on?".into(),
+        ),
+        BriefKind::CiRed => (format!("Checks failed in {many} places"), String::new()),
+        BriefKind::MergeConflict => (
+            format!("{many} pull requests have a merge conflict"),
+            String::new(),
+        ),
+        // Each of these waits for something of its own.
+        BriefKind::DraftReady
+        | BriefKind::ApprovalWaiting
+        | BriefKind::Sent
+        | BriefKind::Working
+        | BriefKind::QuotaReset
+        | BriefKind::RunFailed => return None,
+    };
+    let mut said = head + ":";
+    for title in titles.iter().take(NAMED) {
+        let _ = write!(said, "\n- {}", title.trim());
+    }
+    if many > NAMED {
+        let _ = write!(said, "\n- and {} more", many - NAMED);
+    }
+    if !ask.is_empty() {
+        let _ = write!(said, "\n\n{ask}");
+    }
+    Some(said)
+}
+
 /// What goes to the agent with a message of the person. A fresh agent is told who it is, what is
 /// remembered and what was said before; one that is in the conversation gets only what is new.
 #[must_use]
@@ -417,6 +509,26 @@ pub fn chat_prompt(
 mod tests {
     use super::*;
     use chrono::TimeZone as _;
+
+    #[test]
+    fn many_things_at_once_are_one_message() {
+        let all = ["Export", "Search", "Dates", "Totals", "Names"];
+        assert_eq!(
+            news_together(BriefKind::Unmapped, Some("NOY"), &all).unwrap(),
+            "You have 5 open tickets in NOY:\n- Export\n- Search\n- Dates\n- and 2 more\n\n\
+             Which project is NOY? Tell me, and I can work on them."
+        );
+        // The project is asked for once. A few others are said each, with their own buttons.
+        assert!(news_together(BriefKind::Unmapped, None, &all[..2]).is_some());
+        assert!(news_together(BriefKind::Unmapped, None, &all[..1]).is_none());
+        assert!(news_together(BriefKind::TaskProposed, None, &all[..3]).is_none());
+        assert!(
+            news_together(BriefKind::TaskProposed, None, &all)
+                .unwrap()
+                .starts_with("I can take 5 tickets:")
+        );
+        assert!(news_together(BriefKind::DraftReady, None, &all).is_none());
+    }
 
     fn at(minute: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 23, 9, minute, 0).unwrap()

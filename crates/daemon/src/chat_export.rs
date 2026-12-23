@@ -120,7 +120,28 @@ pub(crate) fn collect(
 ) -> Result<Collected, noyce_store::Error> {
     let sessions = db.list_active_sessions(usize::MAX)?;
     crate::remote::sync_conversation_bindings(db, &sessions, hosted)?;
-    let mut chat = collect_from(db, requested, hosted, &sessions, MAX_READ_EVENTS)?;
+    collect_with(db, requested, hosted, &sessions)
+}
+
+/// [`collect`] on a connection that cannot write. The writer was told of the hosts before.
+///
+/// # Errors
+/// Returns a store error when history cannot be read.
+pub(crate) fn collect_readonly(
+    db: &Database,
+    requested: &str,
+    hosted: &[noyce_pty::SessionRecord],
+) -> Result<Collected, noyce_store::Error> {
+    collect_with(db, requested, hosted, &db.list_active_sessions(usize::MAX)?)
+}
+
+fn collect_with(
+    db: &Database,
+    requested: &str,
+    hosted: &[noyce_pty::SessionRecord],
+    sessions: &[noyce_core::Session],
+) -> Result<Collected, noyce_store::Error> {
+    let mut chat = collect_from(db, requested, hosted, sessions, MAX_READ_EVENTS)?;
     chat.record = crate::handoff_brief::Record::read(db, &chat.root)?;
     Ok(chat)
 }

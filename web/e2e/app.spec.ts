@@ -388,7 +388,7 @@ test('on a short phone screen the opened file list keeps its height and the over
   expect(height).toBeGreaterThan(20);
 });
 
-test('the overview browses files, previews one and lists the queue and actions', async ({ page, openApp }) => {
+test('the overview browses files, previews one and lists the actions', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp();
   await page.locator('.chat-row').first().click();
@@ -401,7 +401,6 @@ test('the overview browses files, previews one and lists the queue and actions',
   // The fixture folders may not exist on this machine: a listing or a plain reason, never a spinner.
   await expect(overview.locator('.ov-tree').first()).not.toContainText('Loading...');
   await expect(overview.locator('.ov-tree').first().locator('.ov-file, .ov-empty, .load-error').first()).toBeVisible();
-  await expect(overview.getByText('Queued')).toBeVisible();
   await expect(overview.getByText('Actions')).toBeVisible();
   await overview.getByRole('button', { name: 'Agent terminal' }).click();
   await expect(page.getByRole('region', { name: 'Agent terminal' })).toBeVisible();
@@ -424,16 +423,45 @@ test('a queued message lists in send order and Send now asks the computer to sen
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp();
   await page.locator('.chat-row').first().click();
-  const overview = page.getByRole('complementary', { name: 'Overview' });
-  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
-  await expect(toggle).toBeVisible();
-  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
-  const queued = overview.locator('.ov-queued');
+  // At the end of the chat, in the order they go out.
+  const queued = page.getByRole('group', { name: 'Queued messages' }).locator('.queued');
   await expect(queued.first()).toContainText('first thing');
   const second = queued.nth(1);
-  await expect(second.getByRole('group', { name: 'Queued message actions' })).toContainText('Send now');
-  await queued.nth(1).getByRole('button', { name: 'Send now' }).click();
+  await second.hover();
+  await second.getByRole('group', { name: 'Queued message actions' }).getByRole('button', { name: 'Send now' }).click();
   await expect.poll(() => sentNow).toMatchObject({ type: 'send_now', id: 'q-2' });
+});
+
+test.describe('the queue on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test('a tap shows what can be done with a queued message, and a sent one joins the chat', async ({ page, openApp }, testInfo) => {
+    let status = 'pending';
+    await page.route('**/api/v1/command', (route) => {
+      const body = route.request().postDataJSON?.() ?? {};
+      if (body.type !== 'schedules') return route.continue();
+      return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, messages: [
+        { id: 'q-2', text: 'and then the docs', due_at: 0, status: 'pending' },
+        { id: 'q-1', text: 'try it with two tabs', due_at: 0, status },
+      ] } });
+    });
+    await openApp();
+    await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
+    await page.locator('.chat-row:visible').first().tap();
+    const queue = page.getByRole('group', { name: 'Queued messages' });
+    const first = queue.locator('.queued', { hasText: 'try it with two tabs' });
+    const actions = first.getByRole('group', { name: 'Queued message actions' });
+    await expect(first).toBeVisible();
+    await expect(actions).toBeHidden();
+    await first.locator('.queued-text').tap();
+    for (const name of ['Remove', 'Edit', 'Send now']) await actions.getByRole('button', { name }).tap({ trial: true });
+    await page.screenshot({ path: testInfo.outputPath('queue-phone.png') });
+    status = 'delivered';
+    // It leaves the queue for its place among the messages, above what still waits.
+    await expect(first).toHaveCount(0, { timeout: 15_000 });
+    const sent = page.locator('.chat-scroll .bubble-wrap:not(.queued)', { hasText: 'try it with two tabs' });
+    await expect(sent).toHaveCount(1);
+    expect((await sent.boundingBox())!.y).toBeLessThan((await queue.boundingBox())!.y);
+  });
 });
 
 test('the composer Send now button and Alt+Enter prioritize the current draft', async ({ page, openApp }) => {
@@ -632,20 +660,22 @@ test('editing a scheduled message can change when it sends; a queued one edits t
   await page.setViewportSize({ width: 1440, height: 900 });
   await openApp();
   await page.locator('.chat-row').first().click();
-  const overview = page.getByRole('complementary', { name: 'Overview' });
-  const toggle = page.getByRole('button', { name: /^(Show|Hide) overview$/ });
-  await expect(toggle).toBeVisible();
-  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
-  await overview.locator('.ov-queued', { hasText: 'queued thing' }).getByRole('button', { name: 'Edit' }).click();
-  await expect(overview.getByLabel('Send at')).toHaveCount(0);
-  await overview.getByRole('button', { name: 'Cancel' }).click();
-  await overview.locator('.ov-queued', { hasText: 'later thing' }).getByRole('button', { name: 'Edit' }).click();
-  const at = overview.getByLabel('Send at');
+  const queue = page.getByRole('group', { name: 'Queued messages' });
+  const edit = async (text: string) => {
+    const item = queue.locator('.queued', { hasText: text });
+    await item.hover();
+    await item.getByRole('button', { name: 'Edit' }).click();
+  };
+  await edit('queued thing');
+  await expect(queue.getByLabel('Send at')).toHaveCount(0);
+  await queue.getByRole('button', { name: 'Cancel' }).click();
+  await edit('later thing');
+  const at = queue.getByLabel('Send at');
   await expect(at).not.toHaveValue('');
   // Two hours from now, in this device's time zone, as the field takes it.
   const target = await page.evaluate(() => { const d = new Date(Date.now() + 2 * 3600000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); });
   await at.fill(target);
-  await overview.getByRole('button', { name: 'Save' }).click();
+  await queue.getByRole('button', { name: 'Save' }).click();
   await expect.poll(() => saved).toMatchObject({ type: 'update_schedule', id: 's-1', text: 'later thing' });
   const due = (saved as unknown as { due_at: number }).due_at;
   expect(Math.abs(due - (inAnHour + 3600))).toBeLessThan(120);
@@ -1719,11 +1749,11 @@ test('Search closes from a focused result and returns focus to its trigger', asy
   await expect(trigger).toBeFocused();
 });
 
-test('Overview distinguishes artifact and queue load failures from empty results', async ({ page, openApp }) => {
+test('Overview distinguishes an artifact load failure from an empty result', async ({ page, openApp }) => {
   let unavailable = true;
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON?.() ?? {};
-    if (unavailable && (body.type === 'schedules' || body.type === 'artifacts')) {
+    if (unavailable && body.type === 'artifacts') {
       return route.fulfill({ status: 503, json: { message: 'Temporarily unavailable' } });
     }
     if (body.type === 'artifacts') return route.fulfill({ json: { type: 'artifacts', artifacts: [
@@ -1739,12 +1769,8 @@ test('Overview distinguishes artifact and queue load failures from empty results
   if (await toggle.isVisible()) await toggle.click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
   await expect(overview.getByText(/^Could not load artifacts: /)).toBeVisible();
-  await expect(overview.getByText(/Could not load queued messages/)).toBeVisible();
-  await expect(overview.getByText('Messages you send while the agent works', { exact: false })).toHaveCount(0);
   unavailable = false;
   await overview.getByRole('button', { name: 'Retry loading artifacts' }).click();
-  await overview.getByRole('button', { name: 'Retry loading queued messages' }).click();
-  await expect(overview.getByText('Messages you send while the agent works', { exact: false })).toBeVisible();
   await expect(overview.getByText('Chat.tsx', { exact: true })).toHaveCount(0);
   // Artifacts is a row like the others: open it to list the linked files.
   await overview.getByRole('button', { name: /^Artifacts/ }).click();
@@ -1983,7 +2009,7 @@ test('new chats send a provider-reported effort and preserve the draft on launch
   await page.getByRole('button', { name: /^Thinking effort: / }).click();
   await page.getByRole('combobox', { name: 'Thinking effort' }).click();
   await page.getByRole('option', { name: 'Light', exact: true }).click();
-  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Thinking effort' })).toBeHidden();
   const message = page.getByRole('textbox', { name: 'Message' });
   await message.fill('Keep this draft');
   await page.getByRole('button', { name: 'Send', exact: true }).click();

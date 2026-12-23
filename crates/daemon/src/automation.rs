@@ -1,4 +1,5 @@
-use noyce_store::Database;
+use noyce_core::notifications::{Notice, NotificationEventKind, sanitize_push_id, together};
+use noyce_store::{AutomationNotice, Database};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -12,6 +13,7 @@ pub(crate) async fn store<T: Send + 'static>(
     tokio::task::spawn_blocking(move || action(&guard))
         .await
         .map_err(|_| "Local storage worker stopped".to_owned())?
+        .inspect_err(|error| tracing::warn!("local storage: {error}"))
         .map_err(|_| "Could not access local automation storage".to_owned())
 }
 
@@ -669,8 +671,9 @@ pub(crate) async fn notice(
     conversation: &str,
     message: &str,
 ) {
-    let (key, conversation, message) =
-        (key.to_owned(), conversation.to_owned(), message.to_owned());
+    // The phone's delivery takes no other characters.
+    let key = noyce_core::notifications::sanitize_push_id(key);
+    let (conversation, message) = (conversation.to_owned(), message.to_owned());
     if store(db, move |db| {
         db.automation_notice(&key, &conversation, &message)
     })
@@ -708,8 +711,19 @@ pub(crate) fn shared_observations() -> Observations {
     SHARED.get_or_init(Observations::default).clone()
 }
 
-/// Records a held native/protocol approval without ever using tool names or summaries in push data.
+/// Tells the person that an agent, or Jake, waits for their answer.
 pub(crate) async fn notify_held_approval(db: &Arc<Mutex<Database>>, agent: &str, id: &str) {
+    if agent == "Jake" {
+        let asked = crate::approvals::global().pending();
+        let asked = asked.into_iter().rev();
+        let last = asked.filter(|it| it.agent == agent && it.session_id == id);
+        let on = store(db, |db| Ok(db.get_notification_settings()?.jake)).await;
+        if let Some(card) = last.take(1).next().filter(|_| on.unwrap_or(true)) {
+            let key = format!("jake-asks:{}", card.id);
+            notice(db, &key, noyce_store::JAKE, &card.summary).await;
+        }
+        return;
+    }
     let Some(agent) = noyce_core::AgentId::parse(agent) else {
         return;
     };
@@ -795,20 +809,13 @@ fn slack_kind(
     }
 }
 
+/// What the agent wrote before this is not what it finished with.
+const JUST_NOW: chrono::Duration = chrono::Duration::minutes(10);
+
 async fn record_batch_notice(
     db: &Arc<Mutex<Database>>,
     batch: noyce_core::notifications::NotificationBatch,
 ) {
-    let conversation = if batch.decisions.len() == 1 {
-        batch.decisions[0].conversation_id.clone()
-    } else {
-        String::new()
-    };
-    let push_payload = noyce_core::notifications::RedactedNotificationPayload {
-        event: batch.push_event,
-        agent: batch.push_agent,
-        session_title: batch.push_session_title,
-    };
     for decision in &batch.decisions {
         let Some(kind) = slack_kind(decision.payload.event) else {
             continue;
@@ -828,16 +835,56 @@ async fn record_batch_notice(
             },
         );
     }
-    let dedup_id = batch.push_event_id;
-    let message = batch.desktop_message;
-    if store(db, move |db| {
-        db.automation_notice_with_push(&dedup_id, &conversation, &message, &push_payload)
-    })
-    .await
-    .is_err()
-    {
+    let recorded = store(db, move |db| {
+        let his = db.jake_sessions()?;
+        for mut it in batch.decisions {
+            let chat = &it.conversation_id;
+            let ended = matches!(
+                it.payload.event,
+                NotificationEventKind::TurnFinished | NotificationEventKind::SessionStopped
+            );
+            if ended && his.contains(chat) {
+                // Jake says himself how it went.
+                continue;
+            }
+            if let Some(title) = db.chat_title(chat)? {
+                it.payload.session_title = title;
+            }
+            let said = match it.payload.event {
+                NotificationEventKind::TurnFinished => {
+                    db.finished_answer(chat, chrono::Utc::now() - JUST_NOW)?
+                }
+                NotificationEventKind::ApprovalWaiting => asked_in(db, chat)?,
+                _ => it.detail,
+            };
+            let words = noyce_core::notifications::notice(&it.payload, said.as_deref());
+            db.automation_notice_with_push(
+                &sanitize_push_id(&it.dedup_id),
+                chat,
+                Some(&words.title),
+                &words.body,
+                &it.payload,
+            )?;
+        }
+        Ok(())
+    });
+    if recorded.await.is_err() {
         tracing::warn!("automation notification could not be recorded");
     }
+}
+
+/// What the agent of a chat waits for, when Noyce holds the question.
+fn asked_in(db: &Database, chat: &str) -> Result<Option<String>, noyce_store::Error> {
+    let root = db.conversation_id(chat)?;
+    for it in crate::approvals::global().pending().into_iter().rev() {
+        let same = chat.ends_with(&format!(":{}", it.session_id))
+            || db.conversation_id(&it.session_id)? == root;
+        if same && it.agent != "Jake" {
+            let question = it.questions.into_iter().next().map(|it| it.text);
+            return Ok(Some(question.unwrap_or(it.summary)));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) async fn notification_preferences(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
@@ -923,18 +970,38 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>, previous: &mut Observations)
     // for a desktop app until they expire.
     if !desktop_collects_notices(chrono::Utc::now().timestamp())
         && noyce_platform::has_notification_helper()
-        && let Ok(messages) = store(db, Database::claim_automation_notices).await
+        && let Ok(notices) = store(db, claimed).await
     {
         tokio::task::spawn_blocking(move || {
-            for message in messages {
-                let _ = noyce_platform::send_desktop_notification(NOTICE_TITLE, &message);
+            for it in notices {
+                let _ = noyce_platform::send_desktop_notification(&it.title, &it.message);
             }
         });
     }
 }
 
-/// Title of every desktop notification.
-pub(crate) const NOTICE_TITLE: &str = "Noyce";
+/// More at once than this are shown as one.
+const MOST_AT_ONCE: usize = 3;
+
+fn claimed(db: &Database) -> Result<Vec<AutomationNotice>, noyce_store::Error> {
+    let mut all = db.claim_automation_notices()?;
+    if all.len() > MOST_AT_ONCE {
+        let words: Vec<Notice> = all.iter().map(words).collect();
+        let one = together(&words);
+        all.truncate(1);
+        all[0].conversation_id.clear();
+        (all[0].title, all[0].message) = (one.title, one.body);
+    }
+    Ok(all)
+}
+
+fn words(it: &AutomationNotice) -> Notice {
+    Notice {
+        title: it.title.clone(),
+        body: it.message.clone(),
+    }
+}
+
 /// How long after its last request a desktop app still counts as collecting notices. It asks
 /// every 5 seconds.
 const DESKTOP_CLAIM_FRESH_SECS: i64 = 15;
@@ -959,12 +1026,12 @@ fn desktop_collects_notices(now: i64) -> bool {
 /// Returns a message when local storage cannot be read.
 pub(crate) async fn claim_desktop_notices(
     db: &Arc<Mutex<Database>>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<AutomationNotice>, String> {
     LAST_DESKTOP_CLAIM.store(
         chrono::Utc::now().timestamp(),
         std::sync::atomic::Ordering::Relaxed,
     );
-    store(db, Database::claim_automation_notices).await
+    store(db, claimed).await
 }
 
 /// Ends sessions whose Noyce host process exited (SPEC 3.7). Fails open: a listing error, an
@@ -1094,6 +1161,7 @@ async fn record_interrupted_headless_host_with(
         let _ = db.automation_notice_with_push(
             &format!("interrupted:{sid}"),
             &conversation,
+            None,
             "Interrupted by host restart; use Resume to continue safely.",
             &payload,
         )?;

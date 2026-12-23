@@ -243,7 +243,11 @@ pub(crate) mod tests {
 
     /// A chat with a recorded edit and a test that fails, asked for more at the end.
     pub(crate) fn chat() -> Database {
-        let mut db = Database::open_in_memory().expect("db");
+        chat_in(Database::open_in_memory().expect("db"))
+    }
+
+    /// The same chat in this database.
+    pub(crate) fn chat_in(mut db: Database) -> Database {
         let project = Project::from_origin(None, "/nowhere/shop", None);
         let session = Session {
             id: CHAT.into(),

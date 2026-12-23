@@ -90,7 +90,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Scheduled messages in a chat"}</h2>
-        <p>{"To send one message to an existing chat at a set time, use Send later in the message box instead. It waits in the chat's Overview > Queued."}</p>
+        <p>{"To send one message to an existing chat at a set time, use Send later in the message box instead. It waits at the end of the chat, with the time it goes out."}</p>
         <p>{"From a script, noyce schedule create --session ID --prompt TEXT --delay-seconds N does the same and prints the message ID. noyce schedule list --session ID shows a chat's messages, and noyce schedule cancel --id ID --yes cancels one."}</p>
       </section>
       <section>

@@ -318,12 +318,20 @@ pub(super) async fn notifications_claim_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let messages = crate::automation::claim_desktop_notices(&state.db)
+    let notices = crate::automation::claim_desktop_notices(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(
-        json!({ "title": crate::automation::NOTICE_TITLE, "messages": messages }),
-    ))
+    Ok(Json(json!({
+        "notices": notices.iter().map(|it| json!({
+            "title": it.title, "body": it.message, "to": it.conversation_id,
+        })).collect::<Vec<_>>(),
+        // What an app from before 2.4.5 shows.
+        "title": "Noyce",
+        "messages": notices.iter().map(|it| match it.title.as_str() {
+            "Noyce" => it.message.clone(),
+            title => format!("{title}: {}", it.message),
+        }).collect::<Vec<_>>(),
+    })))
 }
 
 #[cfg(test)]

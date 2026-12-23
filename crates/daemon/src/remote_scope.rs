@@ -826,7 +826,7 @@ pub(crate) fn filter_remote_reply(db: &Database, reply: &mut Value) {
 /// A card or a notice of Jake's. Those follow his own switch, whichever chat did the work.
 fn from_jake(item: &Value) -> bool {
     let word = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
-    word("tool") == crate::jake::CARD || word("id").starts_with("jake-")
+    word("tool") == crate::jake::CARD || word("conversation_id") == noyce_store::JAKE
 }
 
 /// Whether a reply of this kind may list several chats and goes through [`filter_remote_reply`].

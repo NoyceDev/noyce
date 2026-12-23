@@ -9,8 +9,8 @@ use crate::bot_lease::{Answer, ask as ask_lease, default_api, machine_name};
 use crate::remote::CommandOrigin;
 use chrono::{DateTime, Utc};
 use noyce_core::jake::{
-    JakeMachine, JakeSettings, SAID, StepKind, TaskStatus, better, holds, may_claim, must_stop,
-    thread,
+    JakeMachine, JakeSettings, QUIET, SAID, StepKind, TaskStatus, better, holds, may_claim,
+    must_stop, thread,
 };
 use noyce_store::{Database, Error};
 use serde::{Deserialize, Serialize};
@@ -671,7 +671,8 @@ fn items(db: &Database) -> Result<BTreeMap<String, (String, Item)>, Error> {
     }
     add("settings".into(), json!(db.jake_settings()?));
     let said = db.jake_said(DateTime::UNIX_EPOCH)?;
-    let (said, _) = thread(Vec::new(), &said, Vec::new(), false);
+    let (mut said, _) = thread(Vec::new(), &said, Vec::new(), false);
+    said.retain(|it| it.text.trim() != QUIET);
     for it in said.into_iter().chain(db.jake_said_elsewhere()?) {
         add(
             format!("said/{}", it.id),

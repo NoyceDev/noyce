@@ -686,6 +686,38 @@ async fn conversations_are_read_once_an_hour() {
 }
 
 #[tokio::test]
+async fn what_a_comment_of_the_person_left_open_is_for_his_agent_to_judge() {
+    let db = database(&settings(&[EventSource::Github]));
+    let mut said = super::watch::event(
+        EventSource::Github,
+        EventKind::Promised,
+        "acme/shop#30",
+        "Fix cart",
+        chrono::Utc::now(),
+    );
+    said.repo = Some("acme/shop".into());
+    said.payload_redacted = "Ich schaue morgen".into();
+    for _ in 0..2 {
+        let said = said.clone();
+        let watched = settings(&[EventSource::Github]);
+        save(&db, EventSource::Github, watched, move |_| vec![said])
+            .await
+            .unwrap();
+    }
+    let guard = db.lock().await;
+    let asked = guard.jake_unanswered().unwrap();
+    assert_eq!(asked.len(), 1, "once");
+    assert!(asked[0].text.contains("> Ich schaue morgen"), "{asked:?}");
+    // Nothing is claimed before he judged, and nobody hears of it when he cannot.
+    assert!(guard.jake_brief_items(true).unwrap().is_empty());
+    guard
+        .jake_message_failed(&asked[0].id, "No agent.")
+        .unwrap();
+    let shown = super::chat::read_from(&guard, false, chrono::DateTime::UNIX_EPOCH).unwrap();
+    assert!(shown.0.is_empty(), "{:?}", shown.0);
+}
+
+#[tokio::test]
 async fn a_review_that_waits_for_a_day_is_brought_up_once_and_not_after_it_is_done() {
     let db = database(&settings(&[EventSource::Github]));
     let day_ago = chrono::Utc::now() - chrono::Duration::hours(25);
@@ -1000,4 +1032,27 @@ async fn a_failed_run_is_told_unless_it_is_his_own_or_old() {
         .map(|it| it.event.title.as_str())
         .collect();
     assert_eq!(failed, ["nightly"]);
+}
+
+#[tokio::test]
+async fn what_an_agent_of_the_persons_own_chat_asks_is_not_his_to_tell() {
+    let db = super::control::tests::jake().await;
+    db.lock()
+        .await
+        .jake_add_session("asks-his", Some("linear:NOY-42"), "step", "codex")
+        .unwrap();
+    let registry = crate::approvals::global();
+    for session in ["asks-his", "asks-mine"] {
+        registry
+            .create("codex", session, "Edit", "Desktop/notes.md", 60)
+            .unwrap();
+    }
+    let polled = local::poll(&db).await.unwrap();
+    let told: Vec<_> = polled
+        .states
+        .iter()
+        .filter(|it| it.event.kind == EventKind::ApprovalWaiting)
+        .map(|it| (it.event.external_id.as_str(), it.event.title.as_str()))
+        .collect();
+    assert_eq!(told, [("chat:asks-his", "The login button does nothing")]);
 }

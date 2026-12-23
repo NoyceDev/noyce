@@ -122,6 +122,21 @@ pub struct JakeChat {
     pub started_at: DateTime<Utc>,
 }
 
+/// Where the turn of his agent stands ([`Database::jake_turn`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    /// State of the agent's session.
+    pub state: Option<noyce_core::SessionState>,
+    /// Whether a used-up limit is the last that happened.
+    pub limited: bool,
+    /// When the agent last did something.
+    pub at: DateTime<Utc>,
+    /// Why its last failed request failed, in its own words.
+    pub failure: Option<String>,
+    /// When it last used a tool.
+    pub worked: Option<DateTime<Utc>>,
+}
+
 impl Database {
     /// Keeps a message of the person. False when `id` is there already: one that got no answer
     /// is tried again, and never added twice.
@@ -261,10 +276,39 @@ impl Database {
     /// Returns [`Error`] if persistence fails.
     pub fn jake_message_failed(&self, id: &str, why: &str) -> Result<(), Error> {
         self.conn.execute(
-            "UPDATE jake_message SET error = ?2 WHERE id = ?1",
+            "UPDATE jake_message SET error = ?2, session_id = NULL WHERE id = ?1",
             [id, why],
         )?;
         Ok(())
+    }
+
+    /// Lets a message wait for an agent again.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_message_waits(&self, id: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE jake_message SET error = NULL, session_id = NULL WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// The messages a session got that were written after `after`, oldest first.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_given_since(
+        &self,
+        session_id: &str,
+        after: DateTime<Utc>,
+    ) -> Result<Vec<String>, Error> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT id FROM jake_message WHERE session_id = ?1 AND created_at > ?2
+             ORDER BY created_at, rowid",
+        )?;
+        let rows = query.query_map(params![session_id, after], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// How many messages a session got, and when the last was written.
@@ -343,6 +387,43 @@ impl Database {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Every session of his: those he speaks in, and those of the agents that work on his tasks.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_sessions(&self) -> Result<std::collections::HashSet<String>, Error> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT run_id FROM jake_session
+             UNION SELECT m.native_id FROM jake_session j JOIN conversation_member m
+                ON j.run_id IN (m.conversation_id, m.host_id) WHERE m.native_id IS NOT NULL",
+        )?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The chats that work for him now, by each id they are known by, with what they work on: the
+    /// agents on his tasks, and the person's chats he waits for an answer from.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_working_chats(&self) -> Result<std::collections::HashMap<String, String>, Error> {
+        let mut query = self.conn.prepare_cached(
+            "WITH on_it(id, title) AS (
+                SELECT j.run_id, t.title FROM jake_session j JOIN jake_task t ON t.id = j.task_id
+                UNION SELECT substr(e.external_id, 6), e.title FROM jake_brief_item b
+                    JOIN jake_event e ON e.id = b.event_id
+                    WHERE b.kind = 'working' AND b.dismissed_at IS NULL
+                        AND e.external_id LIKE 'chat:%')
+             SELECT id, title FROM on_it
+             UNION SELECT m.host_id, title FROM on_it JOIN conversation_member m
+                ON id IN (m.conversation_id, m.host_id, m.native_id)
+             UNION SELECT m.native_id, title FROM on_it JOIN conversation_member m
+                ON id IN (m.conversation_id, m.host_id, m.native_id) WHERE m.native_id IS NOT NULL",
+        )?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Whether this session speaks as Jake now. One he spoke in before does not.
     ///
     /// # Errors
@@ -370,7 +451,8 @@ impl Database {
                 WHERE j.kind = 'chat')
              SELECT event_id, role = 'assistant', content, created_at FROM chat_event
              WHERE session_id IN (SELECT host FROM his UNION SELECT native FROM his)
-                AND role IN ('user', 'assistant') AND julianday(created_at) >= julianday(?1)
+                AND role IN ('user', 'assistant') AND coalesce(status, '') <> 'error'
+                AND julianday(created_at) >= julianday(?1)
              ORDER BY julianday(created_at), turn_index, rowid",
         )?;
         let rows = query.query_map([from], |row| {
@@ -384,6 +466,52 @@ impl Database {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Where the turn of a chat of his stands: the state of its agent, when that last did
+    /// something, and what that was.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_turn(&self, host: &str) -> Result<Option<Turn>, Error> {
+        let mut last: Option<(String, DateTime<Utc>)> = None;
+        for id in self.conversation_member_ids(host)? {
+            let at = self
+                .conn
+                .query_row(
+                    "SELECT last_event_at FROM session WHERE id = ?1",
+                    [&id],
+                    |row| row.get::<_, DateTime<Utc>>(0),
+                )
+                .optional()?;
+            if let Some(at) = at.filter(|at| last.as_ref().is_none_or(|it| *at > it.1)) {
+                last = Some((id, at));
+            }
+        }
+        let Some((id, at)) = last else {
+            return Ok(None);
+        };
+        let failure = self
+            .conn
+            .query_row(
+                "SELECT content FROM chat_event WHERE session_id = ?1 AND status = 'error'
+                    AND role = 'assistant' ORDER BY turn_index DESC LIMIT 1",
+                [&id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let worked = self.conn.query_row(
+            "SELECT max(created_at) FROM chat_event WHERE session_id = ?1 AND role = 'tool'",
+            [&id],
+            |row| row.get(0),
+        )?;
+        Ok(Some(Turn {
+            state: self.session_state(&id)?,
+            limited: self.live_inputs(&id)?.0.as_deref() == Some("rate_limited"),
+            at,
+            failure,
+            worked,
+        }))
+    }
+
     /// What he said on another machine, as it was sent here.
     ///
     /// # Errors
@@ -394,6 +522,18 @@ impl Database {
         )?;
         let rows = query.query_map([noyce_core::jake::SAID], mine)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// When a message of the person was written.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_message_at(&self, id: &str) -> Result<Option<DateTime<Utc>>, Error> {
+        let sql = "SELECT created_at FROM jake_message WHERE id = ?1";
+        Ok(self
+            .conn
+            .query_row(sql, [id], |row| row.get(0))
+            .optional()?)
     }
 
     /// Whether a message with this id is there.
@@ -441,7 +581,7 @@ impl Database {
                 id,
                 it.text,
                 it.first_local,
-                it.repeat.as_str(),
+                it.repeat.to_string(),
                 it.act,
                 it.due_at,
                 now
@@ -650,6 +790,46 @@ mod tests {
         );
         assert!(db.jake_list_remove(first).unwrap() && !db.jake_list_remove(first).unwrap());
         assert_eq!(of(None).len(), 3);
+    }
+
+    #[test]
+    fn what_a_failed_request_says_is_no_answer_of_his() {
+        let db = Database::open_in_memory().unwrap();
+        db.jake_add_session("h1", None, "chat", "claude").unwrap();
+        assert_eq!(db.jake_turn("h1").unwrap(), None);
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES('p','p','/p','p');
+                 INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at) VALUES
+                    ('claude:a','claude-code','cli','p','error','2026-12-23T09:00:00Z','2026-12-23T09:03:00Z');
+                 INSERT INTO conversation_member(host_id,conversation_id,native_id,position) VALUES
+                    ('h1','h1','claude:a',0);
+                 INSERT INTO activity_event(session_id,timestamp,kind) VALUES
+                    ('claude:a','2026-12-23T09:03:00Z','error');
+                 INSERT INTO chat_event(event_id,session_id,turn_index,role,content,status,created_at) VALUES
+                    ('1','claude:a',0,'user','hi',NULL,'2026-12-23T09:01:00Z'),
+                    ('2','claude:a',1,'tool','ls',NULL,'2026-12-23T09:02:00Z'),
+                    ('3','claude:a',2,'assistant','Login expired','error','2026-12-23T09:03:00Z');",
+            )
+            .unwrap();
+        assert_eq!(db.jake_said(at(0)).unwrap().len(), 1, "only the question");
+        let turn = db.jake_turn("h1").unwrap().unwrap();
+        assert_eq!(turn.state, Some(noyce_core::SessionState::Error));
+        assert_eq!(turn.failure.as_deref(), Some("Login expired"));
+        assert_eq!((turn.at, turn.worked), (at(3), Some(at(2))));
+
+        // Such a chat takes the next message. One at its limit waits for that.
+        let all = db.list_active_sessions(10).unwrap();
+        assert!(!db.held_by_limit(&all[0]).unwrap());
+        assert!(!turn.limited);
+        db.conn
+            .execute(
+                "INSERT INTO activity_event(session_id,timestamp,kind) VALUES ('claude:a','2026-12-23T09:04:00Z','rate_limited')",
+                [],
+            )
+            .unwrap();
+        assert!(db.held_by_limit(&all[0]).unwrap());
+        assert!(db.jake_turn("h1").unwrap().unwrap().limited);
     }
 
     #[test]

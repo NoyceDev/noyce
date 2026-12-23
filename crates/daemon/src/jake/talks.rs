@@ -1,11 +1,10 @@
-//! Conversations the person takes part in, for what they promised there and who waits for them.
-//! Their comments are read, compared and dropped; only the person's own promise is kept.
+//! Conversations the person takes part in, for what they left open there and who waits for them.
+//! The comments are read, compared and dropped; only the person's own last one is kept, for his
+//! agent to judge.
 
 use super::github::nodes;
 use super::watch::{WatchError, event, graphql, time};
-use noyce_core::jake::{
-    Comment, EventKind, EventSource, JakeEvent, TOO_OLD, nudge, promise, speaks_to,
-};
+use noyce_core::jake::{Comment, EventKind, EventSource, JakeEvent, TOO_OLD, nudge, speaks_to};
 use noyce_core::redact::redact_chat_content;
 use serde_json::Value;
 
@@ -25,7 +24,7 @@ pub(super) fn nudges(talks: Vec<Talk>) -> Vec<JakeEvent> {
         // One comment is brought up once.
         event.updated_at = said.at;
         if kind == EventKind::Promised {
-            event.payload_redacted = redact_chat_content(promise(&said.text)?);
+            event.payload_redacted = redact_chat_content(said.text.trim());
         }
         Some(event)
     };

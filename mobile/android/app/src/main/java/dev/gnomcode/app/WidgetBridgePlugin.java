@@ -21,6 +21,18 @@ public class WidgetBridgePlugin extends Plugin {
         call.resolve();
     }
 
+    /** Keeps the key that opens this phone's notifications, for when the page is not running. */
+    @PluginMethod
+    public void setPushKey(PluginCall call) {
+        String key = call.getString("key", "");
+        if (!key.matches("[0-9a-f]{64}")) {
+            call.reject("invalid key");
+            return;
+        }
+        SealedMessagingService.keepKey(getContext(), key);
+        call.resolve();
+    }
+
     /** Paints the area behind the status and navigation bars with the page background. */
     @PluginMethod
     public void setSystemBars(PluginCall call) {

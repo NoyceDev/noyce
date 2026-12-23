@@ -42,6 +42,15 @@ One computer at a time runs Jake; the others hold a copy of what is his: message
 - **At rest:** the secret is in an owner-only file, passwords are in each computer's secret store.
 - **Leaving:** a computer taken off the list deletes its copy and its passwords when it hears of it. One that is off hears of it later, from the computer that has him. Change passwords and remove the device from the account when a computer is lost.
 
+## Notifications
+
+A push goes through the account's server and the push service of the device (Google, Apple, Mozilla or Microsoft). Both see the kind of event, the agent, the conversation's identifier and a fixed sentence.
+
+- What was said (the chat's name, the start of the agent's answer, Jake's message) is sealed on the computer with AES-256-GCM, for each device apart. The device makes its key itself and hands it over inside the encrypted Remote link; the server never gets it.
+- The text is redacted and shortened before it is sealed. The server takes sealed text only up to a fixed size and passes it on unread.
+- A device that cannot open it (no key yet, an older app, another key) shows the fixed sentence. A changed box does not open.
+- What the device shows is on its lock screen like any other notification: the phone's own settings decide whether it is.
+
 ## Verification required before enabling
 
 Tests must cover both peers, transcript mismatch, wrong proof, replay and reordering, tampering, nonce uniqueness, expired pairing, disconnect and reconnect, revocation, oversized frames, and forbidden actions. An independent security review must assess the complete protocol and implementation. The app must show the real connection state rather than assume a link is up.

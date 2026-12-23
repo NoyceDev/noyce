@@ -52,14 +52,17 @@ impl ScheduledMessage {
     }
 }
 
-/// Generic durable lifecycle feedback, without conversation content.
-#[derive(serde::Serialize)]
+/// Something the person was told, or will be. Its words stay on this computer; a phone gets them
+/// sealed.
+#[derive(Debug, serde::Serialize)]
 pub struct AutomationNotice {
     /// Deduplication key.
     pub id: String,
     /// Conversation to open.
     pub conversation_id: String,
-    /// Generic lifecycle description.
+    /// The chat it is about, or who speaks.
+    pub title: String,
+    /// What happened.
     pub message: String,
     /// UTC Unix timestamp in seconds.
     pub created_at: i64,
@@ -74,6 +77,48 @@ pub struct PendingPushNotice {
     pub conversation_id: String,
     /// Redacted notification metadata (`event`, `agent`, `session_title`), if recorded.
     pub payload: Option<noyce_core::notifications::RedactedNotificationPayload>,
+    /// The chat it is about, or who speaks. Leaves this computer sealed only.
+    pub title: String,
+    /// What happened. Leaves this computer sealed only.
+    pub message: String,
+}
+
+/// The conversation of everything Jake says. A tap opens his chat.
+pub const JAKE: &str = "jake";
+/// Notices the person set the time of: quiet hours let them through.
+const ASKED_FOR: &str = "(id LIKE 'reminder-%' OR id LIKE 'morning-%')";
+
+/// What a paired phone gave, so a notification can be sealed for it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PushKey {
+    /// The paired device.
+    pub device: String,
+    /// Which of the phone's keys this is; the account's server sees only this.
+    pub kid: String,
+    /// The key, in hex.
+    pub key: String,
+}
+
+/// Phones a notification is sealed for at most.
+const MAX_PUSH_KEYS: usize = 8;
+
+/// The title column of notices.
+pub(crate) fn migrate_v29(conn: &mut Connection) -> Result<(), Error> {
+    let has: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('automation_notice') WHERE name='title')",
+        [],
+        |row| row.get(0),
+    )?;
+    let tx = conn.transaction()?;
+    if !has {
+        tx.execute_batch("ALTER TABLE automation_notice ADD COLUMN title TEXT;")?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (29, datetime('now'))",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 impl Database {
@@ -363,7 +408,8 @@ impl Database {
         Ok(self.conn.execute("INSERT OR IGNORE INTO automation_notice(id,conversation_id,message,created_at) VALUES (?1,?2,?3,?4)",params![id,self.conversation_id(conversation)?,message,Utc::now().timestamp()])? == 1)
     }
 
-    /// Records a redacted notification once alongside structured push metadata.
+    /// Records a redacted notification once alongside structured push metadata. Without a title
+    /// it is named after its chat.
     ///
     /// # Errors
     /// Returns [`Error`] if serialization or SQLite insert fails.
@@ -371,26 +417,72 @@ impl Database {
         &self,
         id: &str,
         conversation: &str,
+        title: Option<&str>,
         message: &str,
         payload: &noyce_core::notifications::RedactedNotificationPayload,
     ) -> Result<bool, Error> {
         let encoded = serde_json::to_string(payload)?;
-        Ok(self.conn.execute("INSERT OR IGNORE INTO automation_notice(id,conversation_id,message,created_at,push_payload) VALUES (?1,?2,?3,?4,?5)",params![id,self.conversation_id(conversation)?,message,Utc::now().timestamp(),encoded])? == 1)
+        Ok(self.conn.execute("INSERT OR IGNORE INTO automation_notice(id,conversation_id,message,created_at,push_payload,title) VALUES (?1,?2,?3,?4,?5,?6)",params![id,self.conversation_id(conversation)?,message,Utc::now().timestamp(),encoded,title])? == 1)
     }
 
     /// Returns recent generic lifecycle notifications for desktop and Remote.
     pub fn automation_notices(&self) -> Result<Vec<AutomationNotice>, Error> {
-        let mut query = self.conn.prepare("SELECT id,conversation_id,message,created_at FROM automation_notice WHERE id NOT LIKE 'reset-ready:%' ORDER BY created_at DESC,rowid DESC LIMIT 100")?;
-        Ok(query
-            .query_map([], |r| {
-                Ok(AutomationNotice {
-                    id: r.get(0)?,
-                    conversation_id: r.get(1)?,
-                    message: r.get(2)?,
-                    created_at: r.get(3)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?)
+        let mut query = self.conn.prepare("SELECT id,conversation_id,message,created_at,title FROM automation_notice WHERE id NOT LIKE 'reset-ready:%' ORDER BY created_at DESC,rowid DESC LIMIT 100")?;
+        let rows = query.query_map([], |row| self.notice(row))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    fn notice(&self, row: &rusqlite::Row<'_>) -> rusqlite::Result<AutomationNotice> {
+        let conversation_id: String = row.get(1)?;
+        Ok(AutomationNotice {
+            id: row.get(0)?,
+            title: self.notice_title(row.get(4)?, &conversation_id),
+            conversation_id,
+            message: row.get(2)?,
+            created_at: row.get(3)?,
+        })
+    }
+
+    /// What a notice was given as its title, else the chat it is about.
+    fn notice_title(&self, given: Option<String>, conversation: &str) -> String {
+        given.unwrap_or_else(|| match conversation {
+            JAKE => "Jake".to_owned(),
+            id => (self.chat_title(id).ok().flatten()).unwrap_or_else(|| "Noyce".to_owned()),
+        })
+    }
+
+    /// What the person sees as the name of a chat, without secrets.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn chat_title(&self, id: &str) -> Result<Option<String>, Error> {
+        if id.is_empty() {
+            return Ok(None);
+        }
+        let mut title = self.chat_presentation(id)?.0;
+        if title.is_none() {
+            title = self
+                .conn
+                .prepare_cached(
+                    "SELECT title FROM session WHERE trim(COALESCE(title,'')) <> '' AND id IN (
+                        SELECT native_id FROM conversation_member WHERE conversation_id=?1
+                        UNION SELECT ?1 UNION SELECT ?2)
+                     ORDER BY started_at LIMIT 1",
+                )?
+                .query_row([self.conversation_id(id)?.as_str(), id], |row| row.get(0))
+                .optional()?;
+        }
+        Ok(title.map(|it| noyce_core::notifications::redact_notification_title(Some(&it))))
+    }
+
+    /// Leaves out what waits for the end of the quiet hours.
+    fn unless_quiet(&self) -> Result<&'static str, Error> {
+        let now = chrono::Local::now().time();
+        Ok(if self.get_notification_settings()?.is_quiet(now) {
+            ASKED_FOR
+        } else {
+            "1"
+        })
     }
 }
 
@@ -441,6 +533,8 @@ impl Database {
                 .unwrap_or(settings.needs_attention);
             settings.budget_alert = value["budget_alert"].as_bool().unwrap_or(true);
             settings.managed_only = value["managed_only"].as_bool().unwrap_or(false);
+            settings.jake = value["jake"].as_bool().unwrap_or(true);
+            settings.quiet = serde_json::from_value(value["quiet"].clone()).unwrap_or_default();
         }
         Ok(settings)
     }
@@ -474,7 +568,7 @@ impl Database {
                 Utc::now().to_rfc3339()
             ],
         )?;
-        let filters = serde_json::json!({"session_stopped":s.session_stopped,"needs_attention":s.needs_attention,"budget_alert":s.budget_alert,"managed_only":s.managed_only});
+        let filters = serde_json::json!({"session_stopped":s.session_stopped,"needs_attention":s.needs_attention,"budget_alert":s.budget_alert,"managed_only":s.managed_only,"jake":s.jake,"quiet":s.quiet});
         tx.execute("INSERT INTO desktop_preferences(key,value) VALUES ('notification_filters',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [filters.to_string()])?;
         tx.commit()?;
         Ok(())
@@ -497,25 +591,20 @@ impl Database {
     /// # Errors
     /// Returns an error if pending notices cannot be read.
     pub fn pending_push_notices_with_meta(&self) -> Result<Vec<PendingPushNotice>, Error> {
-        let mut query = self.conn.prepare("SELECT id, COALESCE(conversation_id, ''), push_payload FROM automation_notice WHERE pushed=0 AND id NOT LIKE 'reset-ready:%' AND created_at>=?1 ORDER BY rowid LIMIT 5")?;
-        Ok(query
-            .query_map([Utc::now().timestamp() - 120], |row| {
-                let id: String = row.get(0)?;
-                let conversation_id: String = row.get(1)?;
-                let raw_payload: Option<String> = row.get(2)?;
-                let payload = raw_payload.and_then(|json| {
-                    serde_json::from_str::<noyce_core::notifications::RedactedNotificationPayload>(
-                        &json,
-                    )
-                    .ok()
-                });
-                Ok(PendingPushNotice {
-                    id,
-                    conversation_id,
-                    payload,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?)
+        let due = self.unless_quiet()?;
+        let mut query = self.conn.prepare(&format!("SELECT id, COALESCE(conversation_id, ''), push_payload, title, message FROM automation_notice WHERE pushed=0 AND {due} AND id NOT LIKE 'reset-ready:%' AND created_at>=?1 ORDER BY rowid LIMIT 5"))?;
+        let rows = query.query_map([Utc::now().timestamp() - 120], |row| {
+            let conversation_id: String = row.get(1)?;
+            let payload: Option<String> = row.get(2)?;
+            Ok(PendingPushNotice {
+                id: row.get(0)?,
+                payload: payload.and_then(|json| serde_json::from_str(&json).ok()),
+                title: self.notice_title(row.get(3)?, &conversation_id),
+                message: row.get(4)?,
+                conversation_id,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Marks a background notice accepted after the authenticated server acknowledges it.
@@ -529,11 +618,71 @@ impl Database {
     }
 
     /// Claims a bounded batch of recent OS notifications exactly once.
-    pub fn claim_automation_notices(&self) -> Result<Vec<String>, Error> {
-        let mut query=self.conn.prepare("UPDATE automation_notice SET notified=1 WHERE id IN (SELECT id FROM automation_notice WHERE notified=0 AND id NOT LIKE 'reset-ready:%' AND created_at>=?1 ORDER BY rowid LIMIT 5) RETURNING message")?;
-        Ok(query
-            .query_map([Utc::now().timestamp() - 120], |r| r.get(0))?
-            .collect::<Result<Vec<_>, _>>()?)
+    pub fn claim_automation_notices(&self) -> Result<Vec<AutomationNotice>, Error> {
+        let due = self.unless_quiet()?;
+        let mut query = self.conn.prepare(&format!("UPDATE automation_notice SET notified=1 WHERE id IN (SELECT id FROM automation_notice WHERE notified=0 AND {due} AND id NOT LIKE 'reset-ready:%' AND created_at>=?1 ORDER BY rowid LIMIT 5) RETURNING id,conversation_id,message,created_at,title"))?;
+        let rows = query.query_map([Utc::now().timestamp() - 120], |row| self.notice(row))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Up to where the person knows what Jake wrote: they saw it, or were notified.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_read_until(&self) -> Result<Option<DateTime<Utc>>, Error> {
+        let at = self.preference("jake_read_until")?;
+        Ok(at.and_then(|it| it.parse().ok()))
+    }
+
+    /// Moves [`Self::jake_read_until`] on, never back.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_read(&self, at: DateTime<Utc>) -> Result<(), Error> {
+        if self.jake_read_until()?.is_none_or(|it| it < at) {
+            self.set_preference("jake_read_until", &at.to_rfc3339())?;
+        }
+        Ok(())
+    }
+
+    /// The keys phones gave for their notifications.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn push_keys(&self) -> Result<Vec<PushKey>, Error> {
+        let keys = self.preference("push_keys")?;
+        Ok(keys
+            .and_then(|it| serde_json::from_str(&it).ok())
+            .unwrap_or_default())
+    }
+
+    /// Keeps the key of one phone in place of its last one.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn save_push_key(&self, key: PushKey) -> Result<(), Error> {
+        let mut keys = self.push_keys()?;
+        if keys.contains(&key) {
+            return Ok(());
+        }
+        keys.retain(|it| it.device != key.device && it.kid != key.kid);
+        keys.push(key);
+        // The newest: a body with more would be too long.
+        let old = keys.len().saturating_sub(MAX_PUSH_KEYS);
+        self.set_preference("push_keys", &serde_json::to_string(&keys[old..])?)
+    }
+
+    fn preference(&self, key: &str) -> Result<Option<String>, Error> {
+        let sql = "SELECT value FROM desktop_preferences WHERE key=?1";
+        Ok(self
+            .conn
+            .query_row(sql, [key], |row| row.get(0))
+            .optional()?)
+    }
+
+    fn set_preference(&self, key: &str, value: &str) -> Result<(), Error> {
+        self.conn.execute("INSERT INTO desktop_preferences(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, value])?;
+        Ok(())
     }
 
     /// Last claimed scheduled delivery, used to wait for fresh native idle evidence.
@@ -588,6 +737,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::NaiveTime;
     #[test]
     fn background_delivery_is_independent_of_desktop_claim_and_can_retry() {
         let db = Database::open_in_memory().expect("db");
@@ -616,9 +766,15 @@ mod tests {
             budget_alert: false,
             limit_low: false,
             limit_reset: true,
+            jake: false,
+            quiet: Some((
+                NaiveTime::from_hms_opt(22, 0, 0).unwrap(),
+                NaiveTime::from_hms_opt(7, 0, 0).unwrap(),
+            )),
         };
         db.save_notification_settings(&updated).expect("save");
         assert_eq!(db.get_notification_settings().expect("reload"), updated);
+        db.save_notification_settings(&defaults).expect("loud");
 
         let payload = noyce_core::notifications::RedactedNotificationPayload {
             event: noyce_core::notifications::NotificationEventKind::TurnFinished,
@@ -629,7 +785,8 @@ mod tests {
             db.automation_notice_with_push(
                 "completed:codex:s1",
                 "conv-1",
-                "[Codex] Build suite: Turn finished",
+                Some("Build suite"),
+                "All green.",
                 &payload,
             )
             .expect("insert")
@@ -645,6 +802,69 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].conversation_id, "conv-1");
         assert_eq!(pending[0].payload, Some(payload));
+        assert_eq!(pending[0].title, "Build suite");
+        assert_eq!(pending[0].message, "All green.");
+    }
+    #[test]
+    fn a_notice_is_named_after_its_chat_and_waits_out_the_quiet_hours() {
+        let db = Database::open_in_memory().expect("db");
+        db.rename_chat("chat-1", "Empty carts").expect("rename");
+        db.automation_notice("handoff:1", "chat-1", "Handed off.")
+            .expect("chat");
+        db.automation_notice("jake-said:1", JAKE, "Your build is red.")
+            .expect("his");
+        db.automation_notice("budget:1", "", "Nearly used up.")
+            .expect("general");
+        let quiet = noyce_core::notifications::NotificationSettings {
+            quiet: Some((NaiveTime::MIN, NaiveTime::from_hms_opt(23, 59, 59).unwrap())),
+            ..Default::default()
+        };
+        db.save_notification_settings(&quiet).expect("quiet");
+        db.automation_notice("reminder-1-2", JAKE, "Call the bank")
+            .expect("reminder");
+        let titles = |all: Vec<AutomationNotice>| -> Vec<String> {
+            all.into_iter()
+                .map(|it| it.title + ": " + &it.message)
+                .collect()
+        };
+        assert_eq!(
+            titles(db.claim_automation_notices().expect("quiet")),
+            ["Jake: Call the bank"]
+        );
+        assert_eq!(db.pending_push_notices().expect("push").len(), 1);
+        db.save_notification_settings(&Default::default())
+            .expect("loud");
+        let mut rest = titles(db.claim_automation_notices().expect("rest"));
+        rest.sort();
+        assert_eq!(
+            rest,
+            [
+                "Empty carts: Handed off.",
+                "Jake: Your build is red.",
+                "Noyce: Nearly used up."
+            ]
+        );
+    }
+    #[test]
+    fn what_jake_wrote_is_read_once_and_a_phone_has_one_key() {
+        let db = Database::open_in_memory().expect("db");
+        let at = Utc::now();
+        db.jake_read(at).expect("read");
+        db.jake_read(at - chrono::Duration::hours(1)).expect("back");
+        assert_eq!(db.jake_read_until().expect("until"), Some(at));
+        let key = |device: &str, kid: &str| PushKey {
+            device: device.into(),
+            kid: kid.into(),
+            key: "k".into(),
+        };
+        for n in 0..12 {
+            db.save_push_key(key(&format!("d{n}"), &format!("a{n}")))
+                .expect("save");
+        }
+        db.save_push_key(key("d11", "b")).expect("again");
+        let kept = db.push_keys().expect("keys");
+        assert_eq!(kept.len(), MAX_PUSH_KEYS);
+        assert_eq!(kept.last(), Some(&key("d11", "b")));
     }
     #[test]
     fn native_notices_are_claimed_once_and_internal_reset_markers_stay_hidden() {
@@ -659,10 +879,9 @@ mod tests {
         );
         db.automation_notice("reset-ready:fixture", "conversation", "Internal marker.")
             .expect("marker");
-        assert_eq!(
-            db.claim_automation_notices().expect("claim"),
-            vec!["Saved on laptop."]
-        );
+        let claimed = db.claim_automation_notices().expect("claim");
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].message, "Saved on laptop.");
         assert!(
             db.claim_automation_notices()
                 .expect("claimed once")

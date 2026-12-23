@@ -7,12 +7,12 @@ const text = (night) => night.map((it) => it.text).join(' ');
 test('the night tells what the person chose', () => {
   const plain = nightOf({ watches: [], agents: ['Codex'], sends: false });
   assert.match(text(plain), /You text me what is left to do/);
-  assert.match(text(plain), /Codex checks it again with fresh eyes/);
+  assert.match(text(plain), /Codex runs the tests\./);
   assert.match(text(plain), /I send nothing before you have seen it/);
   const full = nightOf({ watches: ['Linear', 'GitHub'], agents: ['Antigravity', 'Codex'], sends: true });
   assert.match(text(full), /keep an eye on Linear and GitHub/);
   assert.match(text(full), /Antigravity fixes it/);
-  assert.match(text(full), /Codex checks what Antigravity did/);
+  assert.match(text(full), /Ask me, and Codex looks it over too/);
   assert.match(text(full), /I open the pull request/);
   assert.match(text(nightOf({ watches: [], agents: [], sends: false })), /An agent fixes it/);
 });

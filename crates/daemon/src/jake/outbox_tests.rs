@@ -288,6 +288,12 @@ impl Done {
             runs::save_one(&*self.db.lock().await, &run).unwrap();
             agents.push(run.request.agent);
             engine.tick().await.unwrap();
+            // A check only where the person wants it.
+            let id = &run.request.source_id;
+            let task = self.db.lock().await.jake_task(id).unwrap().unwrap();
+            if task.template != Template::Fix {
+                return;
+            }
         }
         assert_ne!(agents[0], agents[1], "another agent checks");
     }
@@ -989,7 +995,13 @@ async fn a_phone_sees_his_card_and_notices_only_after_the_switch() {
         let notices = ask(json!({"type":"notices"})).await.to_string();
         (cards.contains(&card.id), notices.contains("Fix export"))
     };
-    crate::automation::notice(&done.db, "jake-sent:x", "", "Jake sent Fix export").await;
+    crate::automation::notice(
+        &done.db,
+        "jake-sent:x",
+        noyce_store::JAKE,
+        "I sent Fix export",
+    )
+    .await;
     assert_eq!(seen().await, (false, false));
     let approve = json!({"type":"approval","id":card.id,"decision":"approve"});
     assert_eq!(

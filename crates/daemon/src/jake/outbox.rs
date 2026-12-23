@@ -199,17 +199,6 @@ impl Outbox {
             .map_err(|_| "Too many requests wait for the person already.")?;
         self.card(&task.id, Some(card.id.clone()));
         let _withdraw = crate::approvals::CancelOnDrop(card.id.clone());
-        let key = format!(
-            "jake-draft:{}:{}",
-            items.first().map_or("", |it| it.id.as_str()),
-            items
-                .iter()
-                .find_map(|it| it.commit.as_deref())
-                .unwrap_or_default()
-        );
-        let message =
-            format!("Jake finished \u{201c}{name}\u{201d}. Read it and say whether to send it.");
-        crate::automation::notice(&self.db, &key, &session, &message).await;
         match registry.wait(&card.id).await {
             crate::approvals::Outcome::Allow
             | crate::approvals::Outcome::AllowForProviderSession => {
@@ -251,6 +240,7 @@ impl Outbox {
             title: task.title.clone(),
             body: String::new(),
             url: task.url.clone(),
+            ..Ticket::default()
         };
         let mut items = Vec::new();
         let changes = steps.iter().any(|it| it.kind == StepKind::Implement);
@@ -436,18 +426,10 @@ impl Outbox {
                 }
                 set(&self.db, &task, TaskStatus::Published, None).await?;
                 self.put_away(id).await;
-                let link = link_of(&left);
-                let name = task.name();
-                let message = match link {
-                    Some(link) => format!("Jake sent the result of \u{201c}{name}\u{201d}: {link}"),
-                    None => format!("Jake finished \u{201c}{name}\u{201d}."),
-                };
                 let detail = link_of(&left).unwrap_or_default();
                 if !left.is_empty() {
                     tell(&self.db, &task, BriefKind::Sent, &detail).await?;
                 }
-                let key = format!("jake-sent:{}/{}", task.id, Utc::now().timestamp());
-                crate::automation::notice(&self.db, &key, "", &message).await;
                 Ok(())
             }
             Err(why) => {

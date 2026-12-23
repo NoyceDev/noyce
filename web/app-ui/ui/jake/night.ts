@@ -27,7 +27,7 @@ export function nightOf({ watches, agents, sends }: NightChoices): NightMoment[]
   return [
     { at: 0, mood: 'watching', short: watches.length ? 'Watches' : 'Listens', text: watches.length ? `You call it a day. I keep an eye on ${listed(watches)}.` : 'You text me what is left to do, and go to bed.' },
     { at: 95, mood: 'working', short: 'Works', text: `${watches.length ? 'A bug lands on you.' : 'I start on it.'} ${first} fixes it in a copy of your project.` },
-    { at: 250, mood: 'working', short: 'Checks', text: second ? `${second} checks what ${first} did, and runs the tests.` : `${first} checks it again with fresh eyes, and runs the tests.` },
+    { at: 250, mood: 'working', short: 'Checks', text: `${first} runs the tests.${second ? ` Ask me, and ${second} looks it over too.` : ''}` },
     sends
       ? { at: 390, mood: 'done', short: 'Sends', text: 'I open the pull request. You said I may.' }
       : { at: 390, mood: 'waiting', short: 'Waits', text: 'It is ready. I send nothing before you have seen it.' },

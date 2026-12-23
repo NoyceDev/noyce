@@ -1,0 +1,182 @@
+// The messages that wait for the agent, at the end of the chat as greyed bubbles of yours. One
+// that is sent takes its place in the conversation.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Chat, Source } from '../data/source';
+import { when } from '../ui/format';
+import { Icon } from '../ui/Icon';
+import { normalizeNativeQueue, sendAllQueued, sendNowLabel, sendNowReceipt } from '../ui/queue';
+import { LoadError } from '../ui/Skeleton';
+
+type Queued = { id: string; text: string; due_at: number; status: string };
+
+const waits = (q: Queued) => ['pending', 'queued', 'delivering'].includes(q.status);
+/** Its delivery was not confirmed: it keeps its text until the person sends it again or dismisses it. */
+const unsure = (q: Queued) => q.status === 'uncertain' || q.status === 'failed';
+/** Waiting for a set time, rather than for the agent to be free. */
+const scheduledLater = (q: Queued) => q.due_at * 1000 > Date.now() + 60000;
+/** A Unix time as the value a datetime-local field shows, in this device's time zone. */
+const localInput = (seconds: number) => { const d = new Date(seconds * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+
+export function QueuedMessages({ source, chat, bubble, onSent }: { source: Source; chat: Chat; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string) => void }) {
+  const [items, setItems] = useState<Queued[]>([]);
+  const [native, setNative] = useState(() => chat.nativeQueue ?? []);
+  const [mode, setMode] = useState(chat.sendNowMode);
+  const [failed, setFailed] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [tapped, setTapped] = useState<string | null>(null);
+  const [sendingAll, setSendingAll] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [note, setNote] = useState('');
+  // The message whose Send now found the agent busy with no way to add it without stopping.
+  const [offer, setOffer] = useState<string | null>(null);
+  // Stop held the queue: nothing goes out until the person writes again or sends a message.
+  const [held, setHeld] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const latest = useRef(0);
+  const shown = useRef<Queued[]>([]);
+  shown.current = items;
+  const sent = useRef(onSent);
+  sent.current = onSent;
+
+  const load = useCallback(() => {
+    if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
+    const turn = ++latest.current;
+    return source.command({ type: 'schedules', session_id: chat.id }, 'schedules').then((r) => {
+      if (turn !== latest.current) return;
+      // The desktop lists the newest first.
+      const all = ((r.messages as Queued[]) || []).slice().reverse();
+      for (const was of shown.current) if (waits(was) && all.some((it) => it.id === was.id && it.status === 'delivered')) sent.current(was.text);
+      setItems(all.filter((it) => waits(it) || (unsure(it) && it.text)));
+      setHeld(r.held_after_stop === true);
+      setMode(typeof r.send_now_mode === 'string' ? r.send_now_mode : chat.sendNowMode);
+      setNative(normalizeNativeQueue(r.native_queue ?? chat.nativeQueue));
+      setFailed(false);
+    }).catch(() => { if (turn === latest.current) setFailed(true); });
+  }, [source, chat.id, chat.nativeQueue, chat.sendNowMode]);
+
+  useEffect(() => { setNative(chat.nativeQueue ?? []); }, [chat.nativeQueue]);
+  useEffect(() => { void load(); }, [load, chat.queuedCount]);
+  // Only a chat with something waiting is asked again and again.
+  const some = items.length + native.length > 0 || Boolean(chat.queuedCount);
+  useEffect(() => {
+    if (!some) return;
+    const timer = window.setInterval(() => void load(), 5000);
+    return () => window.clearInterval(timer);
+  }, [some, load]);
+  useEffect(() => {
+    const offered = (event: Event) => { const id = (event as CustomEvent<unknown>).detail; if (typeof id === 'string') setOffer(id); };
+    // A message that was just queued is there at once, not after the desktop was asked.
+    const changed = (event: Event) => {
+      const added = (event as CustomEvent<{ chat: string; id: string; text: string; due_at?: number } | null>).detail;
+      if (added?.chat === chat.id) setItems((list) => (list.some((it) => it.id === added.id) ? list : [...list, { id: added.id, text: added.text, due_at: added.due_at ?? 0, status: 'pending' }]));
+      void load();
+    };
+    window.addEventListener('noyce:queue-interrupt-offer', offered);
+    window.addEventListener('noyce:queue-changed', changed);
+    return () => { window.removeEventListener('noyce:queue-interrupt-offer', offered); window.removeEventListener('noyce:queue-changed', changed); };
+  }, [load, chat.id]);
+  useEffect(() => {
+    if (!tapped) return;
+    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setTapped(null); };
+    document.addEventListener('pointerdown', away);
+    return () => document.removeEventListener('pointerdown', away);
+  }, [tapped]);
+
+  const run = (type: string, id: string, more: Record<string, unknown> = {}) => {
+    setProblem('');
+    setNote('');
+    source.command({ type, session_id: chat.id, id, ...more }, `${type}_ack`).then((r) => {
+      setEditing(null);
+      setTapped(null);
+      if (type === 'send_now') {
+        const receipt = sendNowReceipt(r);
+        setNote(receipt.text);
+        setOffer(receipt.needsInterrupt ? id : null);
+      } else if (type === 'cancel_schedule' || type === 'dismiss_message') {
+        setItems((list) => list.filter((it) => it.id !== id));
+      }
+      return load();
+    }).catch((e: Error) => setProblem(
+      // A computer on an older Noyce does not know Send now yet.
+      type === 'send_now' && /unsupported/i.test(e.message) ? 'Update Noyce on your computer to use Send now.' : e.message,
+    ));
+  };
+  const sendAll = () => {
+    setProblem('');
+    setNote('');
+    setSendingAll(true);
+    void sendAllQueued((req, reply) => source.command(req, reply), chat.id)
+      .then((result) => { setNote(result.text); return load(); })
+      .catch((e: Error) => setProblem(e.message))
+      .finally(() => setSendingAll(false));
+  };
+
+  const waiting = items.filter(waits).length;
+  const sendNow = sendNowLabel(mode);
+  if (!some && !note && !problem) return null;
+  return (
+    <div ref={box} className="queued-list" role="group" aria-label="Queued messages">
+      {failed && <LoadError what="queued messages" reason="the desktop did not answer" onRetry={load} compact />}
+      {(waiting > 1 || (held && waiting > 0)) && (
+        <div className="queued-head">
+          <span role="status">{held ? 'Paused because you pressed Stop. Send a message to continue.' : `${waiting} messages wait`}</span>
+          {waiting > 1 && <button type="button" className="btn ghost sm" disabled={sendingAll} title="Send every queued message in order, one per turn, without stopping work" onClick={sendAll}>{sendingAll ? 'Sending...' : 'Send all'}</button>}
+        </div>
+      )}
+      {native.map((q) => (
+        <div key={q.id} className="bubble-wrap queued">
+          {bubble(q.text)}
+          <div className="queued-foot"><span className="queued-when"><Icon name="terminal" size={13} />In the agent’s own queue</span></div>
+        </div>
+      ))}
+      {items.map((q) => {
+        const timed = scheduledLater(q);
+        if (editing === q.id) return <Edit key={q.id} q={q} timed={timed} onCancel={() => setEditing(null)} onSave={(text, due_at) => run('update_schedule', q.id, { text, ...(due_at ? { due_at } : {}) })} />;
+        return (
+          <div key={q.id} className="bubble-wrap queued" data-open={tapped === q.id || offer === q.id || unsure(q) || undefined}>
+            <div className="queued-text" onClick={(e) => { if (!(e.target as HTMLElement).closest('button, a')) setTapped((id) => (id === q.id ? null : q.id)); }}>{bubble(q.text)}</div>
+            <div className="queued-foot">
+              {unsure(q) ? (
+                <div className="queued-actions" role="group" aria-label="Unconfirmed message actions">
+                  <button type="button" className="btn ghost sm" onClick={() => run('requeue_message', q.id)}>Send again</button>
+                  <button type="button" className="btn ghost sm" onClick={() => run('dismiss_message', q.id)}>Dismiss</button>
+                </div>
+              ) : (
+                <div className="queued-actions" role="group" aria-label="Queued message actions">
+                  <button type="button" className="btn ghost sm" onClick={() => run('cancel_schedule', q.id)}>Remove</button>
+                  <button type="button" className="btn ghost sm" onClick={() => setEditing(q.id)}>Edit</button>
+                  {offer === q.id
+                    ? <button type="button" className="btn ghost sm" title="Stop the agent's current turn, then send this" onClick={() => run('send_now', q.id, { interrupt: true })}>Interrupt and send</button>
+                    : <button type="button" className="btn ghost sm" title={sendNow.title} onClick={() => run('send_now', q.id)}>{sendNow.label}</button>}
+                </div>
+              )}
+              <span className="queued-when">{unsure(q) ? 'Not confirmed. Look whether it is above' : <><Icon name="clock" size={13} />{timed ? `Sends ${when(new Date(q.due_at * 1000).toISOString())}` : 'Queued'}</>}</span>
+            </div>
+          </div>
+        );
+      })}
+      {(problem || note) && <p className="queued-note" role={problem ? 'alert' : 'status'}>{problem || note}</p>}
+    </div>
+  );
+}
+
+function Edit({ q, timed, onCancel, onSave }: { q: Queued; timed: boolean; onCancel: () => void; onSave: (text: string, due_at?: number) => void }) {
+  const [text, setText] = useState(q.text);
+  const [at, setAt] = useState(timed ? localInput(q.due_at) : '');
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { const el = field.current; el?.focus(); el?.setSelectionRange(el.value.length, el.value.length); }, []);
+  const time = Date.parse(at);
+  const ready = Boolean(text.trim()) && (!timed || time > Date.now());
+  const save = () => { if (ready) onSave(text, timed ? Math.floor(time / 1000) : undefined); };
+  return (
+    <form className="queued-edit" onSubmit={(e) => { e.preventDefault(); save(); }}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onCancel(); } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } }}>
+      <textarea ref={field} aria-label="Edit queued message" value={text} onChange={(e) => setText(e.target.value)} rows={2} />
+      <div className="queued-edit-foot">
+        {timed && <label>Send at <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} /></label>}
+        <button type="button" className="btn ghost sm" onClick={onCancel}>Cancel</button>
+        <button type="submit" className="btn primary sm" disabled={!ready}>Save</button>
+      </div>
+    </form>
+  );
+}

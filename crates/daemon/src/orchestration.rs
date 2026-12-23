@@ -477,7 +477,7 @@ fn maybe_record_budget_notice(db: &Database, plan: &OrchestrationPlan) {
         agent: "Noyce".to_owned(),
         session_title: String::new(),
     };
-    let _ = db.automation_notice_with_push(&key, "", &msg, &payload);
+    let _ = db.automation_notice_with_push(&key, "", None, &msg, &payload);
 }
 
 fn quota_exhausted_reason(db: &Database, plan: &OrchestrationPlan) -> Option<String> {
@@ -2897,7 +2897,11 @@ mod tests {
         assert_eq!(worker(&plan, "a").needs_user_kind.as_deref(), Some("trust"));
         let notices = db.lock().await.automation_notices().unwrap();
         assert_eq!(notices.len(), 1);
-        assert!(notices[0].message.contains("Worker A"));
+        assert!(
+            notices[0].title.contains("Worker A") || notices[0].message.contains("Worker A"),
+            "{:?}",
+            notices[0]
+        );
 
         // orchestration_list reports needs_user_count on the plan.
         let list = remote_command(&db, &json!({"type": "orchestration_list"})).await;

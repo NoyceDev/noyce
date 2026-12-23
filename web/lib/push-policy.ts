@@ -1,18 +1,23 @@
 import type {PushSubscription} from 'web-push';
 
-const EVENT_LABELS:Record<string,string>={
-  approval_waiting:'Needs approval',
-  turn_finished:'Turn finished',
-  background_task_finished:'Background task finished',
-  background_task_failed:'Background task failed',
-  limit_low:'Limit low',
-  limit_running_out:'Runs out soon. Open Noyce to continue in another agent',
-  limit_reset:'Limit reset',
-  session_stopped:'Agent stopped',
-  needs_attention:'Needs attention',
-  budget_warning:'Budget warning',
-  budget_exceeded:'Budget limit reached'
+// What a device shows that cannot open the sealed words.
+const EVENTS:Record<string,(agent:string)=>string>={
+  approval_waiting:agent=>`${agent} needs your approval.`,
+  turn_finished:agent=>`${agent} is done.`,
+  background_task_finished:()=>'A background job is done.',
+  background_task_failed:()=>'A background job failed.',
+  limit_low:agent=>`${agent}\u2019s limit is running low.`,
+  limit_running_out:agent=>`${agent}\u2019s limit runs out soon. You can go on with another agent in Noyce.`,
+  limit_reset:agent=>`${agent}\u2019s limit has reset.`,
+  session_stopped:agent=>`${agent} stopped before it was done.`,
+  needs_attention:agent=>`${agent} ran into a problem.`,
+  budget_warning:()=>'A budget is nearly used up.',
+  budget_exceeded:()=>'A budget is used up.',
+  jake:()=>'New message'
 };
+
+/** What the paired computer sealed for each device, by the id of the device's key. */
+export type Sealed=Record<string,string>;
 
 export interface ParsedPushRequest {
   event_id:string;
@@ -20,6 +25,7 @@ export interface ParsedPushRequest {
   body:string;
   tag:string;
   data:{url:string;event?:string};
+  sealed:Sealed;
 }
 
 function cleanPushField(value:unknown,maxLength:number):string | null {
@@ -30,14 +36,27 @@ function cleanPushField(value:unknown,maxLength:number):string | null {
   return `${cleaned.slice(0,Math.max(0,maxLength-3)).trimEnd()}...`;
 }
 
+export const PUSH_KEY_ID=/^[0-9a-f]{32}$/;
+
+function sealedWords(value:unknown):Sealed | null {
+  if(value===undefined)return {};
+  if(!value || typeof value!=='object')return null;
+  const entries=Object.entries(value);
+  // One box has to fit into the 4 KB a push service takes.
+  const fits=entries.length<=8 && entries.every(([kid,box])=>PUSH_KEY_ID.test(kid) && typeof box==='string' && /^[A-Za-z0-9+/]{40,2600}={0,2}$/.test(box));
+  return fits?Object.fromEntries(entries):null;
+}
+
 export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | null {
   if(!value || typeof value!=='object')return null;
   const raw=value as Record<string,unknown>;
   if(typeof raw.event_id!=='string' || !/^[A-Za-z0-9:._-]{1,256}$/.test(raw.event_id) || raw.kind!=='agent_event')return null;
+  const sealed=sealedWords(raw.sealed);
+  if(!sealed)return null;
   let targetUrl='/console';
   if(raw.conversation_id!==undefined && raw.conversation_id!==null && raw.conversation_id!==''){
     if(typeof raw.conversation_id!=='string' || !/^[A-Za-z0-9:._-]{1,128}$/.test(raw.conversation_id))return null;
-    targetUrl=`/console#/chat/${encodeURIComponent(raw.conversation_id)}`;
+    targetUrl=raw.conversation_id==='jake'?'/console#/jake':`/console#/chat/${encodeURIComponent(raw.conversation_id)}`;
   }
   if(raw.event===undefined){
     return {
@@ -45,30 +64,20 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
       title:'Noyce',
       body:'An agent needs your attention or finished its turn. Open Noyce for details.',
       tag:raw.event_id,
-      data:{url:targetUrl}
+      data:{url:targetUrl},
+      sealed
     };
   }
-  if(typeof raw.event!=='string' || !Object.prototype.hasOwnProperty.call(EVENT_LABELS,raw.event))return null;
-  const eventLabel=EVENT_LABELS[raw.event];
+  if(typeof raw.event!=='string' || !Object.prototype.hasOwnProperty.call(EVENTS,raw.event))return null;
   const agent=cleanPushField(raw.agent,32);
-  const hostName=cleanPushField(raw.host_name,32);
-  const profileName=cleanPushField(raw.profile_name,24);
-  if(agent===null || hostName===null || profileName===null)return null;
-  let body='';
-  if(hostName){
-    const scope=profileName?`[${hostName} · ${profileName}] `:`[${hostName}] `;
-    const actor=agent?`${agent}: `:'';
-    body=`${scope}${actor}${eventLabel}`;
-  }else{
-    const prefix=agent?`[${agent}] `:'';
-    body=`${prefix}${eventLabel}`;
-  }
+  if(agent===null)return null;
   return {
     event_id:raw.event_id,
-    title:'Noyce',
-    body:body.slice(0,240),
+    title:raw.event==='jake'?'Jake':'Noyce',
+    body:EVENTS[raw.event](agent || 'An agent'),
     tag:raw.event_id,
-    data:{url:targetUrl,event:raw.event}
+    data:{url:targetUrl,event:raw.event},
+    sealed
   };
 }
 

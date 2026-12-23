@@ -1,3 +1,4 @@
+import {pushKey,type PushKey} from './push-key';
 import {supabase} from './supabase';
 /**
  * Noyce notification service for desktop browsers and mobile Progressive Web Apps.
@@ -212,30 +213,56 @@ function nativeToken(push: NativePush, timeoutMs: number): Promise<string> {
   });
 }
 
+/** A tap on a notification opens what it is about. */
+function openTapped(push: NativePush): void {
+  if (nativeListeners) return;
+  nativeListeners = true;
+  void push.addListener('pushNotificationActionPerformed', (action) => {
+    const url = action.notification?.data?.url;
+    if (url && url.startsWith('/')) window.location.assign(url);
+  });
+}
+
+/** Which key the account's server was told of. */
+const PUSH_KID_KEY = 'noyce-push-kid';
+const toldKid = (key: PushKey | null) => { try { localStorage.setItem(PUSH_KID_KEY, key?.kid ?? ''); } catch { /* storage unavailable */ } };
+
+/**
+ * On every connection to a computer: gives it the key it seals this device's notifications with,
+ * and tells the server which key that is when it does not know yet.
+ */
+export async function keepPushSealed(command: (request: Record<string, unknown> & { type: string }, reply: string) => Promise<unknown>): Promise<void> {
+  if (getNotificationPermission() !== 'granted') return;
+  const push = nativePush();
+  if (push) openTapped(push);
+  const key = await pushKey();
+  if (!key) return;
+  await command({ type: 'push_key', ...key }, 'push_key');
+  let told: string | null = null;
+  try { told = localStorage.getItem(PUSH_KID_KEY); } catch { /* storage unavailable */ }
+  if (told !== key.kid) await subscribeToPushServer();
+}
+
 /** Android app: registers this phone with Firebase and saves its token to the account. */
-async function subscribeNativePush(push: NativePush): Promise<PushSubscriptionResult> {
+async function subscribeNativePush(push: NativePush, key: PushKey | null): Promise<PushSubscriptionResult> {
   const { receive } = await push.requestPermissions();
   if (receive !== 'granted') return { ok: false, error: 'Notification permission was denied.' };
   const token = await nativeToken(push, 15000);
   try { localStorage.setItem(NATIVE_TOKEN_KEY, token); } catch { /* storage unavailable */ }
-  if (!nativeListeners) {
-    nativeListeners = true;
-    void push.addListener('pushNotificationActionPerformed', (action) => {
-      const url = action.notification?.data?.url;
-      if (url && url.startsWith('/')) window.location.assign(url);
-    });
-  }
+  openTapped(push);
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) return { ok: false, error: 'Sign in before enabling background notifications.' };
-  const saved = await fetch('/api/push/subscription', { method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ fcm_token: token }) });
+  const saved = await fetch('/api/push/subscription', { method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ fcm_token: token, kid: key?.kid }) });
+  if (saved.ok) toldKid(key);
   return saved.ok ? { ok: true } : { ok: false, error: 'Could not save background notification setup. Try again when connected.' };
 }
 
 /** Subscribe mobile PWA or browser to VAPID Web Push server; the Android app uses Firebase. */
 export async function subscribeToPushServer(): Promise<PushSubscriptionResult> {
   const push = nativePush();
+  const key = await pushKey();
   if (push) {
-    try { return await subscribeNativePush(push); }
+    try { return await subscribeNativePush(push, key); }
     catch (err: unknown) { return { ok: false, error: err instanceof Error ? err.message : 'Notification setup failed.' }; }
   }
   if (!isNotificationSupported() || !('serviceWorker' in navigator)) {
@@ -274,8 +301,9 @@ export async function subscribeToPushServer(): Promise<PushSubscriptionResult> {
 
     const {data:{session}}=await supabase.auth.getSession();
     if(!session)return {ok:false,error:'Sign in before enabling background notifications.'};
-    const saved=await fetch('/api/push/subscription',{method:'POST',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json',Authorization:`Bearer ${session.access_token}`},body:JSON.stringify(sub)});
+    const saved=await fetch('/api/push/subscription',{method:'POST',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json',Authorization:`Bearer ${session.access_token}`},body:JSON.stringify({...sub.toJSON(),kid:key?.kid})});
     if(!saved.ok)return {ok:false,error:'Could not save background notification setup. Try again when connected.'};
+    toldKid(key);
     return { ok: true, subscription: sub };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Subscription failed';

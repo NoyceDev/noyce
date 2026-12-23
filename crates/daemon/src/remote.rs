@@ -596,6 +596,21 @@ pub(crate) async fn clear_trust_at(path: std::path::PathBuf) -> Result<(), Remot
     .map_err(|_| RemoteError::Persistence)?
 }
 
+/// Keeps the key a paired phone made for its notifications.
+async fn save_push_key(db: &Arc<Mutex<Database>>, request: &Value, device: String) -> Value {
+    let word = |key: &str| request[key].as_str().unwrap_or_default().to_owned();
+    let (kid, key) = (word("kid"), word("key"));
+    let is_hex = crate::account_devices::is_hex;
+    if !is_hex(&kid, 32) || !is_hex(&key, 64) {
+        return json!({"type":"error","request_type":"push_key","message":"That is no notification key."});
+    }
+    let key = noyce_store::PushKey { device, kid, key };
+    match crate::automation::store(db, move |db| db.save_push_key(key)).await {
+        Ok(()) => json!({"type":"push_key"}),
+        Err(message) => json!({"type":"error","request_type":"push_key","message":message}),
+    }
+}
+
 async fn run_connection(
     room: &Arc<Room>,
     db: &Arc<Mutex<Database>>,
@@ -613,11 +628,13 @@ async fn run_connection(
     let controller = room.controller.clone();
     let handler_db = Arc::clone(db);
     let own_key = Arc::new(room.keys.public_key_hex());
+    let device: Arc<str> = room.id.as_str().into();
     let handler: crate::remote_lane::Handler = Arc::new(move |value: Value| {
         let db = Arc::clone(&handler_db);
         let router = Arc::clone(&terminal_input);
         let controller = controller.clone();
         let own_key = Arc::clone(&own_key);
+        let device = Arc::clone(&device);
         Box::pin(async move {
             let kind = value
                 .get("type")
@@ -654,6 +671,9 @@ async fn run_connection(
                         json!({"type":"error","message":"Update your desktop to manage devices."})
                     }
                 };
+            }
+            if kind == "push_key" {
+                return save_push_key(&db, &value, device.to_string()).await;
             }
             if kind == "jake_peer" {
                 return crate::jake::answer(&db, &value, &own_key).await;
@@ -4058,9 +4078,7 @@ fn conversation_sessions_inner(
             observed.is_none_or(|session| {
                 session.state == noyce_core::SessionState::Idle
                     || (session.state == noyce_core::SessionState::Error
-                        && db
-                            .quota_reset_ready(&session.id, session.last_event_at)
-                            .unwrap_or(false))
+                        && !db.held_by_limit(session).unwrap_or(true))
                     || chrono::DateTime::parse_from_rfc3339(&record.started_at)
                         .is_ok_and(|started| session.last_event_at < started)
             })

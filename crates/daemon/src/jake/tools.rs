@@ -9,8 +9,8 @@ use crate::automation::store;
 use crate::integration_tools::{Apis, Tool, run_approved};
 use chrono::Utc;
 use noyce_core::jake::{
-    EventKind, EventSource, JakeEvent, MemorySection, OutboxState, TaskStatus, Template, Wanted,
-    branch_for, forget, map_project, memory_items, news_line, remember, search_memory,
+    EventKind, EventSource, JakeEvent, MemorySection, OutboxState, SourceMapping, TaskStatus,
+    Template, Wanted, branch_for, forget, map_project, memory_items, remember, search_memory,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, JakeTask, ListItem};
@@ -51,30 +51,31 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_jake",
             "annotations": own,
-            "description": "Jake's work, lists and reminders. status: all that is going on. task: one task and its drafts. start: work on a ticket, or on project and what. cancel. edit: reword a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, anything for later. read (file, page): a file or picture they sent. react (text: one emoji): on their last message.",
+            "description": "status: all that is going on. task: one task and its drafts. start: work on a ticket, or on project and what. belongs (text: team or owner/repo): its tickets are for project. cancel. edit: reword a draft (part, text). list, add, done, undo, remove: their lists. remind (text, at or in_minutes; repeat; act), reminders, unremind (text): for later. read (file, page): what they sent. react (text: one emoji): on their last message.",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],
                 "properties": {
-                    "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "read", "react"] },
-                    "task": { "type": "string", "description": "Its key or name." },
-                    "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or an address, also a pull request's." },
+                    "op": { "type": "string", "enum": ["status", "task", "start", "belongs", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "read", "react"] },
+                    "task": { "type": "string", "description": "Key or name." },
+                    "ticket": { "type": "string", "description": "NOY-42, owner/repo#7, address" },
                     "project": word,
-                    "what": { "type": "string", "description": "What to do, in their words." },
-                    "how": { "type": "string", "enum": ["fix", "implement_only", "investigate_only", "review"], "description": "fix (default): a second agent checks it. review: a pull request." },
-                    "agent": { "type": "string", "description": "Only when named; it, model, effort: see noyce_targets." },
+                    "what": { "type": "string", "description": "All they said about it, in their words, also about a ticket." },
+                    "how": { "type": "string", "enum": ["implement_only", "investigate_only", "review"], "description": "else implement_only; review: a pull request" },
+                    "check": { "type": "string", "description": "Only when they want it checked: an agent, or any." },
+                    "agent": { "type": "string", "description": "Only when named; see noyce_targets." },
                     "model": word,
                     "effort": word,
-                    "on": { "type": "string", "description": "Only when they name a computer or WSL." },
+                    "on": { "type": "string", "description": "Named computer or WSL" },
                     "part": { "type": "string", "enum": ["pull_request", "comment"] },
-                    "list": { "type": "string", "description": "to-do when left out." },
+                    "list": { "type": "string", "description": "else to-do" },
                     "file": word,
                     "page": { "type": "integer", "minimum": 1 },
                     "text": word,
-                    "at": { "type": "string", "description": "Their local time: YYYY-MM-DD HH:MM." },
+                    "at": { "type": "string", "description": "YYYY-MM-DD HH:MM, their time" },
                     "in_minutes": { "type": "integer", "minimum": 1 },
-                    "repeat": { "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly"] },
-                    "act": { "type": "boolean", "description": "true: you do it then. Else it is said to them." }
+                    "repeat": { "type": "string", "description": "daily, weekdays, every 2 hours, mon,thu" },
+                    "act": { "type": "boolean", "description": "true: you do it then." }
                 },
                 "additionalProperties": false
             }
@@ -333,6 +334,7 @@ pub(super) async fn work(
             Ok(out)
         }
         "start" => start(db, args, apis).await,
+        "belongs" => belongs(&*db.lock().await, args),
         "cancel" => {
             let guard = db.lock().await;
             let task = find(&guard, named()?)?;
@@ -477,7 +479,14 @@ fn line(task: &JakeTask) -> String {
         let parts: Vec<&str> = parts.into_iter().flatten().map(String::as_str).collect();
         let by = if parts.is_empty() { "" } else { "; by " };
         let at = it.folder.as_ref().map(|it| format!("; in {it}"));
-        format!("{by}{}{}", parts.join(" "), at.unwrap_or_default())
+        let check = it.check_by.as_ref();
+        let check = check.map(|it| format!("; checked by {it}"));
+        format!(
+            "{by}{}{}{}",
+            parts.join(" "),
+            at.unwrap_or_default(),
+            check.unwrap_or_default()
+        )
     });
     format!("{}: {} ({wait}{by})", task.ticket_key, task.title)
 }
@@ -500,10 +509,10 @@ fn overview(db: &Database) -> Result<String, noyce_store::Error> {
         }
     }
     out.push_str("News, newest first:\n");
-    for item in db.jake_brief_items(false)?.iter().take(20) {
-        let at = item.created_at.with_timezone(&chrono::Local);
-        let said = news_line(item.kind, &item.event.title, &item.event.payload_redacted);
-        let _ = writeln!(out, "- {}: {said}", at.format("%a %-d %b %H:%M"));
+    let news = super::chat::news_messages(db.jake_brief_items(false)?);
+    for it in news.iter().take(20) {
+        let at = it.at.with_timezone(&chrono::Local);
+        let _ = writeln!(out, "- {}: {}", at.format("%a %-d %b %H:%M"), it.text);
     }
     let used = db.jake_usage(None, today(now))?.input_tokens;
     let _ = writeln!(out, "Used today: {used} input tokens");
@@ -596,6 +605,49 @@ fn ticket(said: &str) -> Option<(Option<EventSource>, String)> {
 }
 
 /// Puts work on: a ticket Jake knows, one he looks up, or what the person asked for.
+/// Notes which project the tickets of a team, a Jira project or a repository are for.
+fn belongs(db: &Database, args: &Value) -> Result<String, String> {
+    let said = word(args, "text").ok_or("Pass text: the team's key, like NOY, or owner/repo.")?;
+    let project = project(db, word(args, "project"))?;
+    let known = db.jake_brief_items(true).map_err(text)?;
+    let from = known.iter().map(|it| &it.event).find(|it| {
+        let is = |key: &Option<String>| {
+            key.as_deref()
+                .is_some_and(|key| key.eq_ignore_ascii_case(said))
+        };
+        is(&it.project_key) || is(&it.repo) || it.external_id.eq_ignore_ascii_case(said)
+    });
+    let Some((source, key)) = from.and_then(|it| Some((it.source, super::chat::place(it)?))) else {
+        let mut keys: Vec<&str> = known
+            .iter()
+            .filter_map(|it| super::chat::place(&it.event))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        return Err(format!(
+            "No ticket is from {said}. There is: {}",
+            keys.join(", ")
+        ));
+    };
+    super::control::update(db, |settings| {
+        settings
+            .mappings
+            .retain(|it| it.source != source || !it.key.eq_ignore_ascii_case(key));
+        settings.mappings.push(SourceMapping {
+            source,
+            key: key.to_owned(),
+            project_id: project.id.clone(),
+        });
+        Ok(())
+    })?;
+    let offered = super::intake::placed(db, Utc::now()).map_err(text)?;
+    crate::changes::notify(&["jake"], Vec::new());
+    Ok(format!(
+        "Noted: {key} is {}. Tickets of it that can be started now: {offered}. The person is told which.",
+        project.name
+    ))
+}
+
 async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<String, String> {
     let mut how = word(args, "how").and_then(Template::parse);
     let begun = |task: &JakeTask| {
@@ -605,6 +657,19 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
         ))
     };
     let mut wanted = wanted(args).await?;
+    if let Some(by) = word(args, "check") {
+        if matches!(how, Some(Template::InvestigateOnly | Template::Review)) {
+            return Err("Only work that changes something is checked. Leave check out.".to_owned());
+        }
+        how = Some(Template::Fix);
+        wanted.get_or_insert_default().check_by = match by {
+            "any" => None,
+            by => Some(agent(by)?.to_owned()),
+        };
+    }
+    if let Some(what) = word(args, "what") {
+        wanted.get_or_insert_default().said = Some(redact_chat_content(what));
+    }
     if let Some(place) = word(args, "on") {
         let project = word(args, "project").ok_or("Pass project too: which one it is there.")?;
         match super::spot::spot(db, Some(project), Some(place)).await?.1 {
@@ -643,7 +708,7 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
                 return match begin(&guard, &task.id) {
                     Ok(task) => begun(&task),
                     Err(_) if wanted.is_some() => Err(format!(
-                        "It is on already, with whoever it began with. Cancel it first to give it to another. {}",
+                        "It is on already, as it began. Write to its chat with noyce_chat, or cancel it and start it again. {}",
                         line(&task)
                     )),
                     Err(_) => Ok(format!("It is on already. {}", line(&task))),
@@ -736,21 +801,13 @@ pub(super) fn title(what: &str) -> String {
 /// Who the person named for a task, checked against what is there.
 pub(super) async fn wanted(args: &Value) -> Result<Option<Wanted>, String> {
     let (model, effort) = (word(args, "model"), word(args, "effort"));
-    let Some(agent) = word(args, "agent") else {
+    let Some(named) = word(args, "agent") else {
         return match model.or(effort) {
             Some(_) => Err("Pass agent too. noyce_targets lists agents and their models.".into()),
             None => Ok(None),
         };
     };
-    let agent = if agent == "claude" {
-        super::engine::CLAUDE
-    } else {
-        agent
-    };
-    let known = super::engine::AGENTS.map(|(slug, _)| slug);
-    if !known.contains(&agent) {
-        return Err(format!("Pass agent, one of: {}.", known.join(", ")));
-    }
+    let agent = agent(named)?;
     if let Some(model) = model {
         let listed = crate::model_catalog::discover().await;
         let of = |it: &&crate::model_catalog::ProviderCatalog| {
@@ -778,8 +835,16 @@ pub(super) async fn wanted(args: &Value) -> Result<Option<Wanted>, String> {
         agent: Some(agent.to_owned()),
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
-        folder: None,
+        ..Wanted::default()
     }))
+}
+
+/// The agent the person named.
+fn agent(named: &str) -> Result<&'static str, String> {
+    let known = super::engine::AGENTS.map(|(slug, _)| slug);
+    let is = |it: &&str| *it == named || (named == "claude" && *it == super::engine::CLAUDE);
+    let unknown = || format!("The agent is one of: {}.", known.join(", "));
+    known.into_iter().find(is).ok_or_else(unknown)
 }
 
 /// Reads a ticket with the person's own sign-in.

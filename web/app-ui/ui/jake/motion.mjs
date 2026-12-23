@@ -21,16 +21,16 @@ const el = (tag, attrs, parent) => {
   return n;
 };
 
-function draw(container, label) {
-  const svg = el('svg', { viewBox: '0 0 300 280', role: 'img', 'aria-label': label });
-  svg.style.overflow = 'visible';
+function draw(container, label, close) {
+  const svg = el('svg', { viewBox: close ? '46 40 208 208' : '0 0 300 280', role: 'img', 'aria-label': label });
+  svg.style.overflow = close ? 'hidden' : 'visible';
   const lanes = el('g', { 'aria-hidden': 'true' }, svg);
   const laneEls = [
     ['M236 44 L246 20 H256 L246 44 Z', COLOURS.light],
     ['M252 44 L262 20 H272 L262 44 Z', COLOURS.mid],
     ['M268 44 L278 20 H288 L278 44 Z', COLOURS.dark],
   ].map(([d, fill]) => el('path', { d, fill, opacity: 0 }, lanes));
-  const shadow = el('ellipse', { cx: 150, cy: 262, rx: 86, ry: 8, fill: '#000', opacity: 0.35 }, svg);
+  const shadow = el('ellipse', { cx: 150, cy: 262, rx: 86, ry: 8, fill: '#000', opacity: 0.35, display: close ? 'none' : 'inline' }, svg);
   const body = el('g', {}, svg);
   const head = el('g', {}, body);
   const earL = el('g', {}, head);
@@ -57,12 +57,12 @@ const clampEar = (a) => Math.max(-14, Math.min(14, a));
 /**
  * Draw and animate Jake inside `container`.
  * @param {HTMLElement} container
- * @param {{mood?: keyof typeof MOODS, label?: string, followPointer?: boolean, lanes?: boolean}} [options]
+ * @param {{mood?: keyof typeof MOODS, label?: string, followPointer?: boolean, lanes?: boolean, close?: boolean}} [options] `close`: only his head, for the size of an icon
  * @returns {{setMood(m: keyof typeof MOODS): void, destroy(): void, readonly mood: string}}
  */
 export function mountJake(container, options = {}) {
-  const { label = 'Jake', followPointer = true, lanes = true } = options;
-  const v = draw(container, label);
+  const { label = 'Jake', close = false, followPointer = !close, lanes = !close } = options;
+  const v = draw(container, label, close);
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
   const S = {
     gx: spring(0, 120, 14), gy: spring(0, 120, 14),
@@ -173,7 +173,9 @@ export function mountJake(container, options = {}) {
   function frame(now) {
     raf = 0;
     if (reduce.matches || !seen || document.hidden) return;
-    const dt = Math.min(0.033, (now - last) / 1000);
+    // An icon is always in view: fewer frames do.
+    if (close && now - last < 40) return run();
+    const dt = Math.min(close ? 0.05 : 0.033, (now - last) / 1000);
     last = now; time += dt;
     blink(dt); behave(dt);
     for (const s of Object.values(S)) step(s, dt);

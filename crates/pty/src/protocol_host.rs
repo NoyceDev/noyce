@@ -262,15 +262,12 @@ pub async fn run_protocol_host(
     let tools = crate::agent_tools::current_server(session_id, repo);
     let mut arguments = match kind {
         Kind::Codex => {
-            let mut args = tools
-                .as_ref()
-                .map(crate::agent_tools::ToolServer::codex_args)
-                .unwrap_or_default();
-            args.extend(plan.codex_args.iter().cloned());
-            if only {
-                let own = crate::agent_tools::own_names(agent, repo);
-                args.extend(crate::agent_tools::only_noyce_args(agent, &own));
-            }
+            let own = only.then(|| crate::agent_tools::own_names(agent, repo));
+            let mut args = crate::agent_tools::codex_root_args(
+                tools.as_ref(),
+                &plan.codex_args,
+                own.as_deref(),
+            );
             // "Let agents use the web": a root `-c` like the others.
             args.extend(crate::web_args(agent, false, crate::web_enabled()));
             args

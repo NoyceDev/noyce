@@ -233,7 +233,6 @@ pub(crate) fn emit_attention_notice(
         .chars()
         .take(64)
         .collect();
-    let message = format!("{safe_label}: {reason}");
     let dedup_key = format!("worker-needs-user:{worker_key}:{session_id}:{kind}");
     let payload = noyce_core::notifications::RedactedNotificationPayload {
         event,
@@ -241,7 +240,7 @@ pub(crate) fn emit_attention_notice(
         session_title: noyce_core::notifications::redact_notification_title(Some(&safe_label)),
     };
     matches!(
-        db.automation_notice_with_push(&dedup_key, session_id, &message, &payload),
+        db.automation_notice_with_push(&dedup_key, session_id, Some(&safe_label), reason, &payload),
         Ok(true)
     )
 }

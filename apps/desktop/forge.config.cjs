@@ -67,6 +67,7 @@ module.exports = {
       path.join(__dirname, '../../scripts/noyce.ico'),
       path.join(__dirname, '../../scripts/jake-tray'),
       path.join(__dirname, '../../web/public/icons/noyce-64.png'),
+      path.join(__dirname, '../../web/public/icons/jake-192.png'),
     ],
     ignore: file => Boolean(file && file !== '/package.json' && file !== '/dist' && !file.startsWith('/dist/') && file !== '/node_modules' && !file.startsWith('/node_modules/')),
   },

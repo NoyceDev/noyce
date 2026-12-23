@@ -1,8 +1,8 @@
 //! Turns events into brief items and tasks, as the rules say.
 
 use noyce_core::jake::{
-    BriefKind, EventKind, EventSource, JakeAction, JakeEvent, JakeSettings, ProjectRepo, Seen,
-    TOO_OLD, TaskStatus, Template, WAITS, branch_for, decide, map_project,
+    BriefKind, DUE, EventKind, EventSource, JakeAction, JakeEvent, JakeSettings, LOOK, ProjectRepo,
+    Seen, TOO_OLD, TaskStatus, Template, WAITS, branch_for, decide, map_project,
 };
 use noyce_store::{Database, Error, JakeTask};
 use std::collections::HashSet;
@@ -31,48 +31,99 @@ pub(super) fn apply(
         };
         event.id = id;
         changed = true;
-        let used = db.jake_usage(None, today(now))?.input_tokens;
-        let state = db.jake_state(today(now), used)?;
-        let project = map_project(&event, settings, &repos);
-        let mut task_id = None;
-        for action in decide(&event, project.as_deref(), settings, &state) {
-            match action {
-                JakeAction::ProposeTask {
-                    project_id,
-                    template,
-                } => task_id = Some(offer(db, &event, project_id, template, now)?.id),
-                JakeAction::StartTask {
-                    project_id,
-                    template,
-                } => {
-                    let mut task = offer(db, &event, project_id, template, now)?;
-                    task.status = TaskStatus::Queued;
-                    task.auto_started_at = Some(now);
-                    task.started_at = Some(now);
-                    db.jake_save_task(&task)?;
-                }
-                JakeAction::UpdateTask { task_id } => {
-                    if let Some(mut task) = db.jake_task(&task_id)? {
-                        refresh(&mut task, &event, now);
-                        db.jake_save_task(&task)?;
-                    }
-                }
-                JakeAction::CancelTask { task_id } => {
-                    if let Some(mut task) = db.jake_task(&task_id)? {
-                        task.status = TaskStatus::Cancelled;
-                        task.wait = None;
-                        task.updated_at = now;
-                        db.jake_save_task(&task)?;
-                    }
-                }
-                JakeAction::BriefItem { kind } => {
-                    db.jake_add_brief_item(id, kind, task_id.as_deref(), now)?;
-                }
-                JakeAction::Ignore => {}
-            }
-        }
+        act(db, settings, &repos, &event, now)?;
     }
     Ok(changed)
+}
+
+/// Does what the rules say about a stored event.
+fn act(
+    db: &Database,
+    settings: &JakeSettings,
+    repos: &[ProjectRepo],
+    event: &JakeEvent,
+    now: Time,
+) -> Result<(), Error> {
+    let used = db.jake_usage(None, today(now))?.input_tokens;
+    let state = db.jake_state(today(now), used)?;
+    let project = map_project(event, settings, repos);
+    let mut task_id = None;
+    for action in decide(event, project.as_deref(), settings, &state) {
+        match action {
+            JakeAction::ProposeTask {
+                project_id,
+                template,
+            } => task_id = Some(offer(db, event, project_id, template, now)?.id),
+            JakeAction::StartTask {
+                project_id,
+                template,
+            } => {
+                let mut task = offer(db, event, project_id, template, now)?;
+                task.status = TaskStatus::Queued;
+                task.auto_started_at = Some(now);
+                task.started_at = Some(now);
+                db.jake_save_task(&task)?;
+            }
+            JakeAction::UpdateTask { task_id } => {
+                if let Some(mut task) = db.jake_task(&task_id)? {
+                    refresh(&mut task, event, now);
+                    db.jake_save_task(&task)?;
+                }
+            }
+            JakeAction::CancelTask { task_id } => {
+                if let Some(mut task) = db.jake_task(&task_id)? {
+                    task.status = TaskStatus::Cancelled;
+                    task.wait = None;
+                    task.updated_at = now;
+                    db.jake_save_task(&task)?;
+                }
+            }
+            // Whether that still waits for something is for his agent to say.
+            JakeAction::BriefItem {
+                kind: BriefKind::Promised,
+            } => db.jake_add_own(&format!("{LOOK}{}", event.id), DUE, &look(event), now)?,
+            JakeAction::BriefItem { kind } => {
+                db.jake_add_brief_item(event.id, kind, task_id.as_deref(), now)?;
+            }
+            JakeAction::Ignore => {}
+        }
+    }
+    Ok(())
+}
+
+/// What his agent is asked about the person's own last comment somewhere.
+fn look(event: &JakeEvent) -> String {
+    let said: String = event.payload_redacted.chars().take(1_000).collect();
+    format!(
+        "Two days ago or longer the person wrote this on \u{201c}{}\u{201d} ({}), and nothing came \
+         after it:\n> {}\nIf it leaves something for them to do, remind them in a sentence and \
+         offer to help. If not, there is nothing to tell them.",
+        event.title,
+        event.url.as_deref().unwrap_or(&event.external_id),
+        said.trim().replace('\n', "\n> ")
+    )
+}
+
+/// Takes up the tickets whose project was not known and is now. Answers how many.
+pub(super) fn placed(db: &Database, now: Time) -> Result<usize, Error> {
+    let settings = db.jake_settings()?;
+    let repos = repos(db)?;
+    let mut open = 0;
+    for it in db.jake_brief_items(false)? {
+        if it.kind != BriefKind::Unmapped || map_project(&it.event, &settings, &repos).is_none() {
+            continue;
+        }
+        db.jake_dismiss_brief_item(it.id, now)?;
+        let cursor = db.jake_cursor(it.event.source)?;
+        let seen: Option<Seen> =
+            cursor.and_then(|cursor| serde_json::from_str(cursor.cursor.as_deref()?).ok());
+        // One that was closed since then is no work any more.
+        if seen.is_some_and(|seen| seen.has_ticket(&it.event.external_id)) {
+            act(db, &settings, &repos, &it.event, now)?;
+            open += 1;
+        }
+    }
+    Ok(open)
 }
 
 /// Reviews asked of the person a day ago or longer that still wait. Each is told once.

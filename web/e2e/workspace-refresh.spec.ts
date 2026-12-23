@@ -113,7 +113,7 @@ test('the gap between runs is checked before saving', async ({ page, openApp }) 
 });
 
 test('pull request choices need GitHub and say how to fix it', async ({ page, openApp }) => {
-  await page.route('**/api/v1/bots/setup', (route) => route.fulfill({ json: { github: { gh_signed_in: false, token_saved: false } } }));
+  await page.route('**/api/v1/bots/setup*', (route) => route.fulfill({ json: { github: { gh_signed_in: false, token_saved: false } } }));
   await openApp('#/automations');
   await page.getByRole('button', { name: 'New scheduled task' }).click();
   await page.getByRole('combobox', { name: 'When it runs' }).click();
@@ -369,13 +369,11 @@ test('queued prompts use the delivery queue and cancellation leaves no duplicate
     await expect(send).toBeEnabled({ timeout: 1000 });
   }).toPass({ timeout: 15_000 });
   await send.click();
-  const item = page.locator('.overview .ov-queued');
+  const item = page.getByRole('group', { name: 'Queued messages' }).locator('.queued');
   await expect(item).toContainText('queued follow-up');
-  const notice = page.getByText('Queued for the next turn.', { exact: true });
-  await expect(notice).toBeVisible();
   await page.clock.fastForward(6000);
-  await expect(notice).toHaveCount(0);
   await expect(item).toContainText('queued follow-up');
+  await item.hover();
   await item.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(item).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Conversation' })).not.toContainText('queued follow-up');

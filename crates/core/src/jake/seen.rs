@@ -93,6 +93,12 @@ impl Seen {
         news
     }
 
+    /// Whether this ticket was open and the person's last time.
+    #[must_use]
+    pub fn has_ticket(&self, external_id: &str) -> bool {
+        self.tickets.contains_key(external_id)
+    }
+
     /// The state something had last time.
     #[must_use]
     pub fn state(&self, key: &str) -> Option<&str> {

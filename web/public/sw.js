@@ -108,6 +108,34 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
+const bytes = (hex) => Uint8Array.from(hex.match(/../g), (it) => parseInt(it, 16));
+
+/** What the computer wrote, opened with this device's key (web/lib/push-key.ts keeps it). */
+async function opened(data) {
+  if (!data.sealed) return data;
+  try {
+    const mine = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('noyce-push', 1);
+      // Never made here: a page that opens it first would find no place for the key.
+      open.onupgradeneeded = () => open.transaction.abort();
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const get = open.result.transaction('key').objectStore('key').get('mine');
+        get.onsuccess = () => { resolve(get.result); open.result.close(); };
+        get.onerror = () => { reject(get.error); open.result.close(); };
+      };
+    });
+    const box = Uint8Array.from(atob(data.sealed), (it) => it.charCodeAt(0));
+    const key = await crypto.subtle.importKey('raw', bytes(mine.key), 'AES-GCM', false, ['decrypt']);
+    const text = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: box.slice(0, 12), additionalData: new TextEncoder().encode('noyce-push-v1') }, key, box.slice(12));
+    const { title, body } = JSON.parse(new TextDecoder().decode(text));
+    return { ...data, title, body };
+  } catch {
+    // The plain sentence still says that there is something.
+    return data;
+  }
+}
+
 // Push notification received
 self.addEventListener('push', (event) => {
   let data = { title: 'Noyce Notification', body: 'New agent event or prompt update.', tag: 'noyce-event' };
@@ -121,18 +149,18 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const title = data.title || 'Noyce';
-  const options = {
-    body: data.body || '',
-    icon: data.icon || '/icons/noyce-192.png',
-    badge: data.badge || '/icons/noyce-192.png',
-    tag: data.tag || 'noyce-alert',
-    renotify: true,
-    data: data.data || { url: '/console' },
-    vibrate: [150, 50, 150]
-  };
-
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(opened(data).then((data) => {
+    const his = data.data && data.data.url === '/console#/jake';
+    return self.registration.showNotification(data.title || 'Noyce', {
+      body: data.body || '',
+      icon: his ? '/icons/jake-192.png' : '/icons/noyce-192.png',
+      badge: '/icons/noyce-192.png',
+      tag: data.tag || 'noyce-alert',
+      renotify: true,
+      data: data.data || { url: '/console' },
+      vibrate: [150, 50, 150]
+    });
+  }));
 });
 
 // Notification click event

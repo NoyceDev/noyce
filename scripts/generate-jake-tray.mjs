@@ -1,6 +1,7 @@
 // Draws the frames of Jake's tray icon into scripts/jake-tray. The shape, colours and poses are
 // those of web/app-ui/ui/jake/motion.mjs, with larger eyes so he reads at 16 px. Which frames
-// play, and for how long, is in apps/desktop/src/tray-jake.ts. Run after npm ci --prefix web.
+// play, and for how long, is in apps/desktop/src/tray-jake.ts. Also draws his picture for
+// notifications. Run after npm ci --prefix web.
 import { createRequire } from 'node:module';
 import { mkdir, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -35,3 +36,10 @@ for (const [mood, poses] of Object.entries(FRAMES)) for (const [i, pose] of pose
   for (const [name, size, mono] of [['', 32, false], ['Template', 18, true], ['Template@2x', 36, true]])
     await sharp(draw(pose, mono), { density: 300 }).resize(size, size).png({ palette: true }).toFile(fileURLToPath(new URL(`${mood}-${i}${name}.png`, out)));
 }
+
+// His head on a dark tile: who a notification is from.
+const head = await sharp(draw({}, false), { density: 300 }).resize(136, 136).png().toBuffer();
+const tile = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192"><rect width="192" height="192" rx="44" fill="#07171D"/></svg>');
+const picture = await sharp(tile).composite([{ input: head, top: 26, left: 28 }]).png({ palette: true }).toBuffer();
+for (const to of ['../web/public/icons/jake-192.png', '../mobile/android/app/src/main/res/drawable-nodpi/jake.png'])
+  await sharp(picture).toFile(fileURLToPath(new URL(to, import.meta.url)));

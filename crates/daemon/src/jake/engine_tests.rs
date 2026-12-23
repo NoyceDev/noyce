@@ -462,7 +462,8 @@ async fn without_a_cap_usage_stops_nothing_and_an_alert_is_told_once() {
     night.tick().await;
     night.tick().await;
     assert_eq!(night.task("NOY-42").await.status, TaskStatus::Running);
-    let mut told = night.db.lock().await.claim_automation_notices().unwrap();
+    let told = night.db.lock().await.claim_automation_notices().unwrap();
+    let mut told: Vec<String> = told.into_iter().map(|it| it.message).collect();
     told.sort();
     assert_eq!(told.len(), 2, "{told:?}");
     assert!(

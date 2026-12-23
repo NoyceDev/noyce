@@ -50,6 +50,13 @@ async fn answer(
             return Err(NOT_ON_PHONE.to_owned());
         }
     }
+    if op == "seen" {
+        let at: chrono::DateTime<Utc> = word("at")
+            .and_then(|it| it.parse().ok())
+            .ok_or("Say up to when.")?;
+        // Here too when he works elsewhere: this computer also tells what he writes.
+        crate::automation::store(db, move |db| db.jake_read(at.min(Utc::now()))).await?;
+    }
     // The person sits at the computer it is about.
     match op.as_str() {
         "computers" => return super::hop::choices(db).await,
@@ -79,6 +86,7 @@ async fn answer(
     match op.as_str() {
         "state" => return crate::automation::store(db, state).await,
         "thread" => return super::chat::show(db, since).await,
+        "seen" => return Ok(json!({"type": "jake"})),
         "wake" => {
             super::chat::wake(db);
             return Ok(json!({"type": "jake"}));
@@ -199,7 +207,8 @@ async fn answer(
             if phone && change.contains_key("on_phone") {
                 return Err(ONLY_AT_COMPUTER.to_owned());
             }
-            update(&*db.lock().await, |settings| {
+            let db = db.lock().await;
+            update(&db, |settings| {
                 let mut all = serde_json::to_value(&*settings).map_err(|e| e.to_string())?;
                 for (key, value) in change {
                     let slot = all.get_mut(key);
@@ -209,6 +218,9 @@ async fn answer(
                 *settings = serde_json::from_value(all).map_err(|e| e.to_string())?;
                 Ok(())
             })?;
+            if change.contains_key("mappings") {
+                super::intake::placed(&db, Utc::now()).map_err(|error| error.to_string())?;
+            }
         }
         "link" => {
             if phone {
@@ -366,7 +378,7 @@ async fn seen(
     Ok(Some(rows))
 }
 
-fn update(
+pub(super) fn update(
     db: &Database,
     change: impl FnOnce(&mut JakeSettings) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -443,12 +455,12 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::remote::dispatch_with_origin;
     use noyce_core::jake::Template;
 
-    async fn jake() -> Arc<Mutex<Database>> {
+    pub(crate) async fn jake() -> Arc<Mutex<Database>> {
         let db = Database::open_in_memory().unwrap();
         let now = Utc::now();
         db.jake_save_task(&JakeTask {

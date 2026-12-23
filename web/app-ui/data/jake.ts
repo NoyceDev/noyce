@@ -11,6 +11,8 @@ export type JakeMessage = {
   id: string; mine: boolean; text: string; at: string;
   about: string | null; task_id: string | null; /** The chat it is about, when it is about no task. */ chat_id?: string | null; error: string | null;
   reply_to: JakeQuote | null; reactions: { mine: boolean; emoji: string }[]; starred: boolean;
+  /** He speaks of several things at once, so no one link is meant. */
+  several?: boolean;
   /** Files on their way: only in a message this window is sending. */
   files?: File[];
 };
@@ -90,7 +92,10 @@ export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: Ja
   if (message.chat_id) return ['open-chat'];
   if (!message.about || !state) return [];
   const item = state.brief.find((it) => `news-${it.id}` === message.id);
-  if (!message.task_id) return item?.event.url ? ['open-link'] : [];
+  const link: JakeReply[] = item?.event.url && !message.several ? ['open-link'] : [];
+  // Answered once the project is chosen: then the item is gone.
+  if (message.about === 'unmapped') return item ? ['settings', ...link] : [];
+  if (!message.task_id) return link;
   if (message.about === 'working') return state.tasks.some((it) => it.task.id === message.task_id && it.steps.some((step) => step.run_id)) ? ['open-chat'] : [];
   if (thread.findLast((it) => it.task_id === message.task_id)?.id !== message.id) return [];
   const about = state.tasks.find((it) => it.task.id === message.task_id);
@@ -100,7 +105,7 @@ export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: Ja
   if (status === 'waiting' && wait?.reason === 'approval') return about.outbox.some((it) => it.state === 'draft' || it.state === 'failed') ? ['send', 'discard'] : ['open-chat'];
   if (status === 'proposed') {
     if (message.about === 'review_requested') return item?.event.url ? ['start', 'open-link', 'later'] : ['start', 'later'];
-    return message.about === 'unmapped' ? ['settings', 'later'] : ['start', 'later'];
+    return ['start', 'later'];
   }
   return [];
 }
@@ -156,6 +161,12 @@ export function useJakeState(source: Source, enabled = true) {
   return { state, error, setState, load };
 }
 
+/** How he looks in the navigation: as in the tray, he shows what goes on in all of Noyce. */
+export function moodOfAll(jake: JakeState | null, chats: { state?: string }[] | null): JakeMood {
+  if (jake?.mood === 'waiting' || chats?.some((it) => it.state === 'waiting')) return 'waiting';
+  return jake?.mood === 'working' || chats?.some((it) => it.state === 'running') ? 'working' : 'watching';
+}
+
 /** The thread, and saying something in it. */
 export function useJakeThread(source: Source) {
   const [thread, setThread] = useState<JakeThread | null>(null);
@@ -187,6 +198,20 @@ export function useJakeThread(source: Source) {
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 1200);
     return () => window.clearInterval(timer);
   }, [typing, load]);
+  // What was read needs no notification, on any device.
+  const newest = thread?.messages.findLast((it) => !it.mine)?.at;
+  const read = useRef('');
+  useEffect(() => {
+    const seen = () => {
+      if (!newest || read.current === newest || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      read.current = newest;
+      askJake(source, 'seen', { at: newest }).catch(() => { read.current = ''; });
+    };
+    seen();
+    window.addEventListener('focus', seen);
+    document.addEventListener('visibilitychange', seen);
+    return () => { window.removeEventListener('focus', seen); document.removeEventListener('visibilitychange', seen); };
+  }, [source, newest]);
   const say = useCallback(async (text: string, more: { id?: string; files?: File[]; replyTo?: JakeQuote | null } = {}) => {
     const id = more.id ?? crypto.randomUUID();
     if (more.files?.length) files.current.set(id, more.files);

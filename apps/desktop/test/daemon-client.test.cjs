@@ -123,12 +123,18 @@ test('only a started child that has not exited counts as running', async () => {
   assert.equal(childRunning(failed), false, 'never started');
 });
 
-test('only bounded plain-text notice bodies are shown', () => {
-  const { noticeBodies } = require('../dist/daemon-client.js');
-  assert.deepEqual(noticeBodies(null), []);
-  assert.deepEqual(noticeBodies({ messages: 'x' }), []);
-  assert.deepEqual(noticeBodies({ messages: ['Turn finished', 42, '', 'a\nb\u0007c', 'x'.repeat(600)] }), ['Turn finished', 'a b c', 'x'.repeat(512)]);
-  assert.equal(noticeBodies({ messages: Array(9).fill('n') }).length, 5);
+test('notices are bounded plain text, named after their chat, and open only a real one', () => {
+  const { readNotices } = require('../dist/daemon-client.js');
+  assert.deepEqual(readNotices(null), []);
+  assert.deepEqual(readNotices({ messages: 'x' }), []);
+  const old = readNotices({ messages: ['Turn finished', 42, '', 'a\nb\u0007c', 'x'.repeat(600)] });
+  assert.deepEqual(old.map(it => it.body), ['Turn finished', 'a b c', 'x'.repeat(512)]);
+  assert.ok(old.every(it => it.title === 'Noyce' && it.to === ''));
+  assert.equal(readNotices({ messages: Array(9).fill('n') }).length, 5);
+  assert.deepEqual(readNotices({
+    messages: ['Jake: Hi'],
+    notices: [{ title: 'Jake', body: 'Hi', to: 'jake' }, { title: 'Fix\nauth', body: 'Done', to: '../x' }, { title: 'Empty' }],
+  }), [{ title: 'Jake', body: 'Hi', to: 'jake' }, { title: 'Fix auth', body: 'Done', to: '' }]);
 });
 
 test('notices are claimed only where they can be shown, with a longer wait', async () => {
@@ -137,7 +143,7 @@ test('notices are claimed only where they can be shown, with a longer wait', asy
   const request = async (...args) => { calls.push(args); return { messages: ['Turn finished'] }; };
   assert.deepEqual(await claimNotices('http://127.0.0.1:1/?token=t', false, request), []);
   assert.equal(calls.length, 0, 'an unsupported system leaves the notices to the daemon');
-  assert.deepEqual(await claimNotices('http://127.0.0.1:1/?token=t', true, request), ['Turn finished']);
+  assert.deepEqual(await claimNotices('http://127.0.0.1:1/?token=t', true, request), [{ title: 'Noyce', body: 'Turn finished', to: '' }]);
   assert.equal(calls[0][2], '/api/v1/notifications/claim');
   assert.ok(calls[0][3] > 3000, 'waits longer than a plain request');
 });

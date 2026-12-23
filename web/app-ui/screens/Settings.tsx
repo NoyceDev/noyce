@@ -43,7 +43,7 @@ import { MachinesSettings } from './MachinesSettings';
 import { SignInSync } from './SignInSync';
 import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
-import { JakeSettings } from './JakeSettings';
+import { Clock, JakeSettings } from './JakeSettings';
 import { SlackSettings } from './SlackSettings';
 import { DiscordSettings } from './DiscordSettings';
 import { ProfilesSettings } from './ProfilesSettings';
@@ -82,7 +82,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Jake: 'assistant tickets linear github jira ci watch start automatically trust without asking merge deploy claude code token cap alert phone',
   Profiles: 'profile workspace identity color rules repo folder isolate shared copy wizard unlink credentials browser partition',
   Appearance: 'theme mode light dark system high contrast accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
-  Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce',
+  Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce jake quiet hours',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
   Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees sign-in sync credentials login token copy',
   'Agent habits': 'instructions check limits project overrides',
@@ -206,7 +206,8 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       read<JiraConfigPublic>('jira/config', (v) => Boolean(v?.site_url && v?.has_token)),
       read<{ has_secret?: boolean }>('settings/slack', (v) => Boolean(v?.has_secret)),
       read<{ connected?: boolean }>('spotify/config', (v) => Boolean(v?.connected)),
-      read<LinearSetup>('bots/setup', (v) => Boolean(v.linear?.key_saved || v.linear?.env_key)),
+      // Without asking the GitHub CLI, which takes seconds and holds up the rest.
+      read<LinearSetup>('bots/setup?slack=true', (v) => Boolean(v.linear?.key_saved || v.linear?.env_key)),
     ]);
     const signIns = api.get<{ items: { provider: string; connection: { status: string } | null; sign_in_available: boolean | null }[] }>('connections').catch(() => null);
     void local.then(([gitlab, bitbucket, jira, slack, spotify, linear]) => {
@@ -1015,28 +1016,30 @@ function DevicePush() {
   );
 }
 
+type NotifySettings = Record<string, boolean | number | [string, string] | null>;
+
 /** What the desktop notifies about. Same command on every platform, so the phone can change it. */
 function Notifications({ source }: { source: Source }) {
-  const [value, setValue] = useState<Record<string, boolean | number> | null>(null);
+  const [value, setValue] = useState<NotifySettings | null>(null);
   const [error, setError] = useState('');
   const load = useCallback(() => {
     setError('');
-    source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || {})).catch((e: Error) => setError(e.message || 'the desktop did not answer'));
+    source.command({ type: 'notification_settings' }, 'notification_settings').then((r) => setValue((r.settings as NotifySettings) || {})).catch((e: Error) => setError(e.message || 'the desktop did not answer'));
   }, [source]);
   useEffect(load, [load]);
-  const set = (patch: Record<string, boolean | number>) => {
+  const set = (patch: NotifySettings) => {
     if (!value) return;
     const previous = value;
     const next = { ...value, ...patch };
     setValue(next); setError('');
-    source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as Record<string, boolean | number>) || next)).catch((e: Error) => {
+    source.command({ type: 'notification_settings', settings: next }, 'notification_settings').then((r) => setValue((r.settings as NotifySettings) || next)).catch((e: Error) => {
       setValue(previous);
-      const key = Object.keys(patch)[0];
-      const now = patch[key] ? 'off' : 'on';
-      setError(`Could not save: ${reason(e, 'the desktop did not answer')}. Still ${now}.`);
+      const to = Object.values(patch)[0];
+      setError(`Could not save: ${reason(e, 'the desktop did not answer')}.${typeof to === 'boolean' ? ` Still ${to ? 'off' : 'on'}.` : ''}`);
     });
   };
   const n = { value, error };
+  const quiet = Array.isArray(value?.quiet) ? value.quiet : null;
   if (!value) return <LoadingState loading={!error} error={error} what="notification settings" onRetry={load} skeleton={<SkSettings rows={4} />} />;
   return (
     <>
@@ -1047,6 +1050,18 @@ function Notifications({ source }: { source: Source }) {
           ))}
         </Group>
       ))}
+      <Group title="Jake">
+        <Row title="Messages from Jake" desc="When you are not looking at his chat. Reminders you asked for always come.">
+          <Switch label="Messages from Jake" on={n.value?.jake !== false} onChange={(on) => set({ jake: on })} />
+        </Row>
+      </Group>
+      <Group title="Quiet hours">
+        <Row title="Quiet hours" desc="Only your reminders come then. What Jake said meanwhile comes when they end.">
+          <Switch label="Quiet hours" on={quiet !== null} onChange={(on) => set({ quiet: on ? ['22:00:00', '07:00:00'] : null })} />
+        </Row>
+        {quiet && <Row title="From"><Clock label="Quiet from" value={quiet[0].slice(0, 5)} onSave={(it) => set({ quiet: [`${it}:00`, quiet[1]] })} /></Row>}
+        {quiet && <Row title="Until"><Clock label="Quiet until" value={quiet[1].slice(0, 5)} onSave={(it) => set({ quiet: [quiet[0], `${it}:00`] })} /></Row>}
+      </Group>
       <Group title="Which chats">
         <Row title="Only chats started in Noyce" desc="Ignore chats you run directly in the agents' own apps.">
           <Switch label="Only chats started in Noyce" on={Boolean(n.value?.managed_only)} onChange={(on) => set({ managed_only: on })} />
@@ -1812,7 +1827,7 @@ function FormResult({ error, notice }: { error?: string; notice?: string }) {
 }
 
 function LinearSettings({ api, onKeyChanged }: { api: DesktopApi; onKeyChanged: (connected: boolean) => void }) {
-  const setup = useSetting<LinearSetup>(api, 'bots/setup');
+  const setup = useSetting<LinearSetup>(api, 'bots/setup?slack=true');
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState<'save' | 'test' | 'remove' | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);

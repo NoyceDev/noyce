@@ -233,6 +233,17 @@ impl Database {
         }))
     }
 
+    /// Whether a session waits for a limit to come back. Any other error (a refused sign-in, a
+    /// server that failed) ended the turn, and the agent takes the next message.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn held_by_limit(&self, session: &Session) -> Result<bool, Error> {
+        Ok(session.state == SessionState::Error
+            && self.live_inputs(&session.id)?.0.as_deref() != Some("error")
+            && !self.quota_reset_ready(&session.id, session.last_event_at)?)
+    }
+
     /// Known API-equivalent spending for a session; missing prices remain unknown.
     /// This is an observed lower bound, suitable for stopping at a threshold, not a billing total.
     ///

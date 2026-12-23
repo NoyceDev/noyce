@@ -42,7 +42,7 @@ for (const width of [1440, 390]) {
     } else await page.getByRole('button', { name: /^Thinking effort: / }).click();
     await page.getByRole('combobox', { name: 'Thinking effort', exact: true }).click();
     await page.getByRole('option', { name: 'Light', exact: true }).click();
-    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Thinking effort' })).toBeHidden();
     await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('connecting'));
     await page.evaluate(() => (window as unknown as { fixtureConnection(state: string): void }).fixtureConnection('ready'));
     await expect(page.getByRole('button', { name: 'Thinking effort: Light', exact: true, includeHidden: true })).toHaveAttribute('title', 'Thinking effort: Light');

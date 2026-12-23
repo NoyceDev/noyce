@@ -4,6 +4,7 @@
 // permissions the person approved. A panel that navigates away is disconnected.
 import { effectiveLight } from '../../lib/theme';
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { useViewportMenu } from './use-viewport-menu';
 import type { Chat, Source } from '../data/source';
 import { answerPanel, type PanelContext, type PluginPanelEntry } from '../data/plugins';
 import { PLUGIN_THEME_TOKENS } from '../../lib/theme';
@@ -101,6 +102,7 @@ export function PluginPane({ panel, chat, source, position, refreshKey = 0, onCl
 export function PluginPrompts({ prompts, onSend, sending = false }: { prompts: { plugin: string; name: string; description: string; prompt: string }[]; onSend: (prompt: string) => void; /** A prompt is on its way: the menu waits for it before another can be sent. */ sending?: boolean }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLSpanElement>(null);
+  const menu = useViewportMenu<HTMLDivElement>(open && !sending);
   usePopoverFocus(open && !sending, () => wrap.current?.querySelector<HTMLElement>('[role="menu"]'));
   if (prompts.length === 0) return null;
   return (
@@ -108,7 +110,7 @@ export function PluginPrompts({ prompts, onSend, sending = false }: { prompts: {
       {/* Busy, not disabled: focus comes back to it after a pick, and a disabled button cannot take it. */}
       <button type="button" className="btn" aria-haspopup="menu" aria-expanded={open} aria-disabled={sending || undefined} onClick={() => { if (!sending) setOpen(!open); }}>{sending ? 'Sending...' : 'Prompts'}</button>
       {open && !sending && (
-        <div className="menu" role="menu" aria-label="Plugin prompts" style={{ position: 'absolute', bottom: '100%', right: 0, width: 320, zIndex: 20 }}
+        <div ref={menu} className="menu" role="menu" aria-label="Plugin prompts" style={{ position: 'absolute', bottom: '100%', right: 0, width: 320, zIndex: 20 }}
           onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); else onMenuKey(e, () => setOpen(false)); }}>
           {prompts.map((p) => (
             <button key={`${p.plugin}:${p.name}`} type="button" role="menuitem" className="menu-item" title={p.prompt} onClick={() => { setOpen(false); onSend(p.prompt); }}>

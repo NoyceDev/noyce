@@ -1071,10 +1071,7 @@ pub(crate) async fn conversation_accepts_prompt(
         let observed = sessions.iter().find(|session| session.id == native);
         let blocked = observed.is_some_and(|session| {
             session.state == noyce_core::SessionState::AwaitingApproval
-                || (session.state == noyce_core::SessionState::Error
-                    && !guard
-                        .quota_reset_ready(&session.id, session.last_event_at)
-                        .unwrap_or(false))
+                || guard.held_by_limit(session).unwrap_or(true)
         }) || approvals::global().pending().iter().any(|approval| {
             approval.session_id == native
                 || native
