@@ -11,6 +11,7 @@ import { announceChange } from '../data/changes';
 import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { JakeMark } from '../ui/jake/JakeFace';
 import { openProjectTrust } from '../ui/ProjectTrust';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePref } from '../ui/prefs';
@@ -46,12 +47,14 @@ function parentFolder(p?: Project): string {
 }
 
 
-export function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts }:  {
+export function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts, jakeWaits = false }:  {
   /** True when the sidebar shows icons only; the nav rows then need a tooltip for their name. */
   collapsed?: boolean;
   /** Predicted merge conflicts by worktree session id. */
   conflicts?: Map<string, ConflictEntry>;
   chats: Chat[] | null;
+  /** Jake needs the person: a dot on his row. */
+  jakeWaits?: boolean;
   source: Source;
   onChanged: (id: string, action: string) => Promise<unknown>;
   /** Finds chats by what was said in them (the desktop searches its local history). */
@@ -174,6 +177,7 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
       <button type="button" className="nav-row" title={collapsed ? "New chat" : undefined} aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
+      <button type="button" className="nav-row" title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeMark /></span><span className="nav-label">Jake</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="running" size={18} /><span className="nav-label">Running</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>

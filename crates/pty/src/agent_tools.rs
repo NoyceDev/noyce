@@ -247,6 +247,13 @@ pub(crate) fn extend_opencode_env(env: &mut Vec<(String, String)>, session_id: &
         config = only_noyce_opencode(given, config, own_names("opencode", repo));
         env.retain(|(key, _)| key != OPENCODE_CONFIG_ENV);
     }
+    if env
+        .iter()
+        .any(|(key, level)| key == crate::PROJECT_TRUST_ENV && level == crate::TALK)
+    {
+        config["permission"] =
+            json!({"bash": "deny", "edit": "deny", "external_directory": "deny"});
+    }
     add_opencode_env(env, &server, &config);
     crate::mcp_servers::write_record(
         session_id,
@@ -334,10 +341,18 @@ impl ToolServer {
     /// Codex `-c` config overrides. Values are TOML; a JSON string is a valid TOML basic string.
     #[must_use]
     pub fn codex_args(&self) -> Vec<String> {
+        self.codex_args_at(noyce_core::env::user_dir("NOYCE_HOME").as_deref())
+    }
+
+    /// Codex starts its servers without its own environment, so a Noyce that keeps its data in
+    /// `home` has to say so, or the server opens the default one and knows none of the chats.
+    fn codex_args_at(&self, home: Option<&Path>) -> Vec<String> {
         let toml = |value: &str| serde_json::to_string(value).unwrap_or_default();
+        let home = home.filter(|_| !self.wsl).and_then(Path::to_str);
         let env = self
             .env()
             .into_iter()
+            .chain(home.map(|home| ("NOYCE_HOME", home)))
             .map(|(key, value)| format!("{key}={}", toml(value)))
             .collect::<Vec<_>>()
             .join(", ");
@@ -1226,6 +1241,34 @@ mod tests {
         assert!(launch_args(false, "codex", Some(&s), false, |_| None).is_empty());
         // Codex has no duplicate to avoid: the override replaces a same-named entry.
         assert_eq!(launch_args(true, "codex", Some(&s), true, |_| None), args);
+    }
+
+    #[test]
+    fn an_agent_that_only_talks_has_no_terminal() {
+        for agent in ["claude-code", "codex", "antigravity"] {
+            let args = crate::project_trust_args(agent, crate::TALK).join(" ");
+            for word in [
+                "Bash",
+                "workspace-write",
+                "accept",
+                "on-request",
+                "dangerously",
+            ] {
+                assert!(!args.contains(word), "{agent}: {args}");
+            }
+            assert!(args.contains("noyce"), "{agent}: {args}");
+        }
+    }
+
+    #[test]
+    fn codex_tells_the_server_where_noyce_keeps_its_data() {
+        let at = Path::new("/data/noyce");
+        assert!(
+            server(false).codex_args_at(Some(at))[5]
+                .ends_with(r#"env={NOYCE_HOST_SESSION_ID="host-1", NOYCE_HOME="/data/noyce"}"#)
+        );
+        // The Windows engine a WSL agent starts keeps its own environment.
+        assert!(!server(true).codex_args_at(Some(at))[5].contains("NOYCE_HOME"));
     }
 
     #[test]

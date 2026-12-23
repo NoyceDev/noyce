@@ -745,6 +745,9 @@ pub(crate) fn resolve_session_workspace(
     if let Some(folder) = crate::ssh_host::scoped_folder() {
         return Ok(folder);
     }
+    if session_id == crate::jake::HERE {
+        return Ok(crate::jake::folder());
+    }
     let hosted = noyce_pty::list_active_sessions();
     if let Some(record) = hosted.iter().find(|r| r.session_id == session_id) {
         let path = PathBuf::from(&record.repo_path);

@@ -2,11 +2,14 @@
 
 use super::engine::{cancel_task, start_task};
 use super::intake::today;
+use super::memory;
 use super::outbox::Outbox;
 use crate::remote::CommandOrigin;
 use chrono::Utc;
-use noyce_core::jake::{JakeSettings, TrustedAction};
-use noyce_store::{Database, JakeTask};
+use noyce_core::jake::{
+    Doing, EventSource, JakeSettings, TaskStatus, TrustedAction, WaitReason, mood,
+};
+use noyce_store::{Database, JakeTask, OutboxRow};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -38,6 +41,7 @@ async fn answer(
     let word = |key: &str| request.get(key).and_then(Value::as_str);
     let flag = |key: &str| request.get(key).and_then(Value::as_bool);
     let op = word("op").unwrap_or("state").to_owned();
+    let since = word("since").and_then(|it| it.parse().ok());
     // A VM has no screen to choose this at.
     let phone = origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode();
     if phone {
@@ -47,8 +51,8 @@ async fn answer(
         }
     }
     match op.as_str() {
-        "state" => {}
-        "thread" => return super::chat::show(db).await,
+        "state" => return crate::automation::store(db, state).await,
+        "thread" => return super::chat::show(db, since).await,
         "wake" => {
             super::chat::wake(db);
             return Ok(json!({"type": "jake"}));
@@ -56,8 +60,24 @@ async fn answer(
         "say" => {
             let (id, text) = (word("id"), word("text"));
             let (id, text) = id.zip(text).ok_or("Say something.")?;
-            super::chat::say(db, id, text).await?;
-            return super::chat::show(db).await;
+            super::chat::say(db, id, text, word("reply_to")).await?;
+            return super::chat::show(db, since).await;
+        }
+        "react" => {
+            let id = word("id").ok_or("Say which message.")?;
+            super::chat::react(&*db.lock().await, id, word("emoji"))?;
+            crate::changes::notify(&["jake"], Vec::new());
+            return super::chat::show(db, since).await;
+        }
+        "star" => {
+            let id = word("id").ok_or("Say which message.")?;
+            super::chat::star(&*db.lock().await, id, flag("on") == Some(true))?;
+            crate::changes::notify(&["jake"], Vec::new());
+            return super::chat::show(db, since).await;
+        }
+        "search" => {
+            let text = word("text").unwrap_or_default();
+            return super::chat::search(db, text, flag("starred") == Some(true)).await;
         }
         "start" | "cancel" | "approve" | "discard" => {
             let name = word("task").ok_or("Say which task.")?.to_owned();
@@ -68,10 +88,11 @@ async fn answer(
                 _ => {
                     let outbox = Outbox::shared(db);
                     let send = op == "approve";
+                    let seen = seen(db, &id, request).await?;
                     // Goes on when the person closes the app halfway.
                     tokio::spawn(async move {
                         if send {
-                            outbox.publish(&id, None, None).await
+                            outbox.publish(&id, None, seen.as_deref()).await
                         } else {
                             outbox.discard(&id).await
                         }
@@ -80,6 +101,36 @@ async fn answer(
                     .map_err(|_| "Jake stopped halfway. Look at the task again.")??;
                 }
             }
+        }
+        "unremind" => {
+            let id = request.get("id").and_then(Value::as_i64);
+            let id = id.ok_or("Say which reminder.")?;
+            db.lock()
+                .await
+                .jake_remove_reminder(id)
+                .map_err(|error| error.to_string())?;
+        }
+        "tick" => {
+            let id = request.get("id").and_then(Value::as_i64);
+            let id = id.ok_or("Say which one.")?;
+            let db = db.lock().await;
+            match flag("done") {
+                Some(done) => db.jake_list_done(id, done.then(Utc::now)),
+                None => db.jake_list_remove(id),
+            }
+            .map_err(|error| error.to_string())?;
+        }
+        "memory" => {
+            let name = word("about").unwrap_or(memory::ME).to_owned();
+            let new = word("text").map(str::to_owned);
+            let text = tokio::task::spawn_blocking(move || match new {
+                // The person's own words, as they are.
+                Some(new) => memory::change(&name, |_| Ok((Some(new.clone()), new))),
+                None => memory::read(&name),
+            })
+            .await
+            .map_err(|_| "Noyce could not read that memory.")??;
+            return Ok(json!({"type": "jake", "text": text}));
         }
         "dismiss" => {
             let item = request.get("item").and_then(Value::as_i64);
@@ -135,7 +186,31 @@ async fn answer(
         }
         _ => return Err("Jake does not know that request.".to_owned()),
     }
+    // The other windows, and the phone.
+    crate::changes::notify(&["jake"], Vec::new());
     crate::automation::store(db, state).await
+}
+
+/// The drafts of a task as the person had them on the screen: `seen` is each one's text by its id.
+/// Without it (the command line) the yes is for whatever waits.
+async fn seen(
+    db: &Arc<Mutex<Database>>,
+    task: &str,
+    request: &Value,
+) -> Result<Option<Vec<OutboxRow>>, String> {
+    let Some(seen) = request.get("seen").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let mut rows = db
+        .lock()
+        .await
+        .jake_outbox(task)
+        .map_err(|error| error.to_string())?;
+    rows.retain_mut(|row| {
+        let text = seen.get(&row.id).and_then(Value::as_str);
+        text.map(|text| text.clone_into(&mut row.body)).is_some()
+    });
+    Ok(Some(rows))
 }
 
 fn update(
@@ -171,10 +246,21 @@ pub(super) fn listed(task: &JakeTask, now: chrono::DateTime<Utc>) -> bool {
 pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
     let now = Utc::now();
     let mut tasks = Vec::new();
+    let mut doing = Vec::new();
     for task in db.jake_tasks(false)? {
         if !listed(&task, now) {
             continue;
         }
+        doing.push(Doing {
+            name: match task.source {
+                EventSource::Local => format!("\u{201c}{}\u{201d}", task.title),
+                _ => task.ticket_key.clone(),
+            },
+            status: task.status,
+            needs_them: task.status == TaskStatus::Drafted
+                || task.wait == Some(WaitReason::Approval),
+            at: task.updated_at,
+        });
         let from = task.started_at.unwrap_or(task.created_at);
         tasks.push(json!({
             "steps": db.jake_steps(&task.id)?,
@@ -183,9 +269,18 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
             "task": task,
         }));
     }
+    let settings = db.jake_settings()?;
+    let watches = settings.enabled && !settings.sources.is_empty();
+    let paused = settings.enabled && settings.paused;
+    let (mood, line) = mood(&doing, watches, paused, now);
     Ok(json!({
         "type": "jake",
-        "settings": db.jake_settings()?,
+        "mood": mood,
+        "line": line,
+        "reminders": db.jake_reminders()?,
+        "lists": db.jake_lists(None)?,
+        "chats": db.jake_chats()?,
+        "settings": settings,
         "tasks": tasks,
         "brief": db.jake_brief_items(false)?,
         "usage_today": db.jake_usage(None, today(now))?,
@@ -196,7 +291,7 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
 mod tests {
     use super::*;
     use crate::remote::dispatch_with_origin;
-    use noyce_core::jake::{EventSource, TaskStatus, Template};
+    use noyce_core::jake::Template;
 
     async fn jake() -> Arc<Mutex<Database>> {
         let db = Database::open_in_memory().unwrap();

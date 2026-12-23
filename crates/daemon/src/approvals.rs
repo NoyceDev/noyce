@@ -479,6 +479,23 @@ pub(crate) async fn create_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let registry = global();
+    // Jake has no terminal and asks for none: what his agent asks for is not the person's to
+    // answer. What others would see waits for them as an integration's request, which is not this.
+    let host = body.session_id.clone();
+    let his = crate::reads::read(&state.db, move |db| db.jake_chats())
+        .await
+        .and_then(Result::ok)
+        .is_some_and(|chats| chats.contains(&host));
+    if his {
+        let refused = registry.create(&body.agent, &body.session_id, &body.tool, "", HOLD_SECS);
+        let Ok(refused) = refused else {
+            return Ok(Json(json!({"hold": false, "reason": "busy"})));
+        };
+        let _ = registry.decide(&refused.id, Decision::Deny, Decider::Console);
+        return Ok(Json(
+            json!({"hold": true, "id": refused.id, "wait_secs": HOLD_SECS}),
+        ));
+    }
     let asking = !body.questions.is_empty();
     // A standing grant needs nobody watching: the person already answered for this session.
     // Only the person answers a question, so no grant or trusted project covers one.

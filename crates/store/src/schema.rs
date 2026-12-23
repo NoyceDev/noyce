@@ -530,6 +530,7 @@ impl Database {
         crate::ledger::migrate_v24(&mut self.conn)?;
         crate::jake::migrate_v25(&mut self.conn)?;
         crate::jake_chat::migrate_v26(&mut self.conn)?;
+        crate::jake_chat::migrate_v27(&mut self.conn)?;
         // Chats Noyce hosted before their Codex threads were read as terminal sessions were
         // stored as IDE chats and asked to be resumed: put back every one Noyce owns.
         self.conn.execute_batch(

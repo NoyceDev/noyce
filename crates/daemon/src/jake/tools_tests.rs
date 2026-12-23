@@ -58,7 +58,7 @@ async fn ask(db: &Db, chat: &str, tool: &str, args: Value) -> Result<String, Str
 fn the_tools_are_short_to_read() {
     for tool in definitions() {
         let size = tool.to_string().len();
-        assert!(size < 1_800, "{}: {size}", tool["name"]);
+        assert!(size < 1_950, "{}: {size}", tool["name"]);
     }
 }
 
@@ -90,6 +90,39 @@ async fn only_jake_works_for_the_person() {
             .is_ok()
     );
     assert!(ask(&db, "his", "noyce_jake", status).await.is_err());
+}
+
+#[tokio::test]
+async fn he_reads_what_the_person_sent_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let folder = crate::jake::chat::folder();
+    std::fs::create_dir_all(&folder).unwrap();
+    let id = std::process::id();
+    let (note, shot) = (format!("{id}-note.txt"), format!("{id}-shot.png"));
+    std::fs::write(folder.join(&note), "The code is 4417.").unwrap();
+    std::fs::write(folder.join(&shot), [137, 80, 78, 71]).unwrap();
+    let read = |file: &str| json!({"op":"read","file":file});
+    // By name, or by the path that is under the message.
+    let path = folder.join(&note).to_string_lossy().into_owned();
+    for file in [note.as_str(), path.as_str()] {
+        let text = ask(&db, "his", "noyce_jake", read(file)).await.unwrap();
+        assert_eq!(text, "The code is 4417.");
+    }
+    let request =
+        json!({"type":"jake_agent","session_id":"his","tool":"noyce_jake","args":read(&shot)});
+    let picture = call(&db, &request).await;
+    assert_eq!(picture["picture"]["kind"], "image/png");
+    // Another chat gets no picture, and there is no way out of the folder.
+    let mut other = request;
+    other["session_id"] = json!("other");
+    assert_eq!(call(&db, &other).await["type"], "error");
+    for file in ["../../state.db", "..", "/etc/hostname"] {
+        ask(&db, "his", "noyce_jake", read(file)).await.unwrap_err();
+    }
+    for file in [note, shot] {
+        std::fs::remove_file(folder.join(file)).unwrap();
+    }
 }
 
 #[tokio::test]

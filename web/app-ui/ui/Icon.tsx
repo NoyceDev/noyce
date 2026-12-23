@@ -14,6 +14,7 @@ const PATHS: Record<string, string> = {
   'overview-bottom': 'M3 4h18v16H3zM3 14h18',
   layout: 'M4 4h16v16H4zM12 4v16M4 12h16',
   grip: 'M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01',
+  reply: 'M9 6L4 11l5 5M4 11h9a7 7 0 0 1 7 7',
   back: 'M19 12H5M11 6l-6 6 6 6',
   forward: 'M5 12h14M13 6l6 6-6 6',
   graph: 'M3 6a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM17 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM3 18a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM7 6.5c5 0 5 5.5 10 5.5M7 17.5c5 0 5-5.5 10-5.5',

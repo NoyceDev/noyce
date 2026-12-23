@@ -1592,6 +1592,9 @@ async fn dispatch_request(
             };
             let db = db.lock().await;
             let root = db.conversation_id(id).unwrap_or_else(|_| id.to_owned());
+            if exposed && db.jake_chats().is_ok_and(|his| his.contains(&root)) {
+                return json!({"type":"error","message":"The conversation with Jake is yours alone and cannot be shared."});
+            }
             let known = db.session_exists(id).unwrap_or(false)
                 || db.session_exists(&root).unwrap_or(false)
                 || db.conversation_launch(&root).ok().flatten().is_some();

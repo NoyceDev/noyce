@@ -250,6 +250,8 @@ export interface Approval {
   detail?: string;
   /** A request someone sent a bot from Slack, Discord, GitHub or Linear (not an agent tool call). */
   bot?: boolean;
+  /** What Jake finished and wants to send; the buttons are under his message about it. */
+  jake?: boolean;
   /** Set when the agent asks questions instead of asking to run a tool. */
   questions?: Question[];
 }
@@ -264,6 +266,7 @@ export const approvalFromWire = (i: ApprovalWire): Approval => ({
   nativeSessionScope: i.native_session_scope,
   ...(i.detail ? { detail: i.detail } : {}),
   bot: i.agent === 'bot',
+  ...(i.agent === 'Jake' ? { jake: true } : {}),
   ...(i.questions?.length ? { questions: i.questions } : {}),
 });
 

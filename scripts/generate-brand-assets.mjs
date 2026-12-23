@@ -85,14 +85,6 @@ return Buffer.concat([header, ...iconSizes.map(size => frames.get(size))]);
 const ico = await windowsIcon(0.65);
 const trayIco = await windowsIcon(1);
 for (const path of ['scripts/noyce-tray.ico', 'web/public/downloads/noyce-tray.ico']) await writeFile(new URL(path, root), trayIco);
-const badgeDirectory = new URL('scripts/tray-badges/', root);
-await mkdir(badgeDirectory, { recursive: true });
-for (let count = 1; count <= 10; count++) {
-  const label = count === 10 ? '9+' : String(count);
-  const badge = Buffer.from(`<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg"><rect x="13" y="13" width="18" height="18" fill="#B85A2A" stroke="${TILE}" stroke-width="2"/><text x="22" y="26" text-anchor="middle" font-family="Arial" font-size="${count === 10 ? 10 : 14}" font-weight="bold" fill="#FFFFFF">${label}</text></svg>`);
-  const icon = await sharp(images.get(32)).flatten({ background: TILE }).composite([{ input: badge }]).png().toBuffer();
-  await writeFile(new URL(`noyce-tray-${count === 10 ? '9plus' : count}.png`, badgeDirectory), icon);
-}
 for (const path of ['scripts/noyce.ico', 'web/app/favicon.ico', 'web/public/downloads/noyce.ico']) {
   await writeFile(new URL(path, root), ico);
 }
@@ -141,10 +133,5 @@ for (const folder of (await readdir(res)).filter(name => name === 'drawable' || 
   const mark = Math.round(Math.min(meta.width, meta.height) * 0.22);
   await writeFile(file, await sharp({ create: { width: meta.width, height: meta.height, channels: 4, background: CANVAS } })
     .composite([{ input: await markAt(mark), gravity: 'centre' }]).png().toBuffer());
-}
-// macOS menu bar template: the solid cut in black on transparency (macOS tints it), 18 pt at 1x and 2x.
-const template = Buffer.from((await readFile(new URL('web/public/noyce-mark-small.svg', root), 'utf8')).replace(/fill="#[0-9A-Fa-f]{6}"/g, 'fill="#000000"'));
-for (const [size, name] of [[18, 'noyce-trayTemplate.png'], [36, 'noyce-trayTemplate@2x.png']]) {
-  await writeFile(new URL(`scripts/${name}`, root), await sharp(template).resize(size, size).png().toBuffer());
 }
 console.log('Generated Windows, macOS, Linux, Android, favicon and Apple assets from noyce-mark.svg and noyce-mark-small.svg');

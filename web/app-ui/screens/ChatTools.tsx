@@ -1456,7 +1456,7 @@ export function splitAttachments(raw: string): { body: string; files: string[] }
   return splitAttachmentsText(unwrapWholePaste(raw));
 }
 
-const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
+export const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 /** Files attached to a message: images as thumbnails, others as chips; both open in the file view. */
 export function Attachments({ source, chat, files, onOpen }: { source: Source; chat: Chat; files: string[]; onOpen: (p: Preview) => void }) {

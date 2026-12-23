@@ -81,7 +81,7 @@ function micError(cause: unknown): string {
  * Gives every attached file its own name. Pasted screenshots all arrive as "image.png", so they
  * become "Image 1.png", "Image 2.png"; another file with a name already in use gets " (2)".
  */
-function uniqueNames(existing: File[], incoming: File[]): File[] {
+export function uniqueNames(existing: File[], incoming: File[]): File[] {
   const taken = new Set(existing.map((f) => f.name.toLowerCase()));
   const rename = (file: File, name: string) => new File([file], name, { type: file.type, lastModified: file.lastModified });
   return incoming.map((file) => {
@@ -102,7 +102,7 @@ function uniqueNames(existing: File[], incoming: File[]): File[] {
 /** Longest single recording; dictation stops and transcribes on its own after this. */
 const MAX_RECORDING_MS = 120_000;
 
-function AttachmentThumb({ file }: { file: File }) {
+export function AttachmentThumb({ file }: { file: File }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     if (!file.type.startsWith('image/')) return;

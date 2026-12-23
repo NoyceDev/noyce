@@ -940,7 +940,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(version, 26);
+        assert_eq!(version, 27);
         drop(db);
         // What he works on is still there after a restart.
         let again = Database::open(&path).unwrap();

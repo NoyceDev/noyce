@@ -306,6 +306,10 @@ pub async fn run_protocol_host(
             &crate::mcp_servers::record_for(agent, &plan, tools.is_some()),
         );
     }
+    // Both take these before the subcommand (checked live with codex and agy).
+    if std::env::var(crate::PROJECT_TRUST_ENV).is_ok_and(|level| level == crate::TALK) {
+        arguments.extend(crate::talk_args(agent));
+    }
     arguments.push(subcommand.to_owned());
     let mut env = crate::agent_tools::launch_env_for(session_id, repo);
     env.extend(plan.env.iter().cloned());

@@ -41,12 +41,6 @@ export function trayTooltip(value: unknown): string {
   return `${base} (estimated)`;
 }
 
-export function trayBadgeName(value: unknown): string {
-  const count = value && typeof value === 'object' ? (value as Record<string, unknown>).ongoing_count : null;
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) return 'noyce-tray.ico';
-  return `noyce-tray-${count > 9 ? '9plus' : count}.png`;
-}
-
 export function isAllowedResource(input: string, port: number): boolean {
   if (input.startsWith('data:image/')) return true;
   if (input.startsWith('blob:')) {

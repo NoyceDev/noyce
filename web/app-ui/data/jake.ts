@@ -1,0 +1,203 @@
+// What Jake's screen shows and asks for. He is one thread and what is behind his name; both come
+// from the desktop (`{"type":"jake"}`), which decides everything. Here it is only arranged.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { announceChange, useDataChanged } from './changes';
+import type { Source } from './source';
+import { withAttachments } from '../ui/attachment-upload';
+
+export type JakeMood = 'watching' | 'working' | 'waiting' | 'done';
+
+export type JakeMessage = {
+  id: string; mine: boolean; text: string; at: string;
+  about: string | null; task_id: string | null; error: string | null;
+  reply_to: JakeQuote | null; reactions: { mine: boolean; emoji: string }[]; starred: boolean;
+  /** Files on their way: only in a message this window is sending. */
+  files?: File[];
+};
+export type JakeQuote = { id: string; mine: boolean; text: string };
+/** The chat his files belong to. */
+export const JAKE_CHAT = 'jake';
+export type JakeDraft = {
+  id: string; kind: string; target: string; body: string; external_ref: string | null; error: string | null;
+  state: 'draft' | 'approved' | 'publishing' | 'published' | 'failed' | 'discarded';
+};
+export type JakeTask = {
+  task: { id: string; source: string; ticket_key: string; title: string; status: string; url: string | null; wait: { reason: string } | null; updated_at: string };
+  steps: { id: string; kind: string; agent: string | null; run_id: string | null; finished_at: string | null; verdict: string | null }[];
+  outbox: JakeDraft[];
+};
+export type JakeReminder = { id: number; text: string; repeat: string; act: boolean; due_at: string };
+export type JakeListItem = { id: number; list: string; text: string; done_at: string | null };
+export type JakeState = {
+  mood: JakeMood; line: string; chats: string[];
+  settings: Record<string, unknown> & { enabled: boolean; paused: boolean };
+  tasks: JakeTask[];
+  brief: { id: number; kind: string; task_id: string | null; event: { url: string | null } }[];
+  reminders: JakeReminder[]; lists: JakeListItem[];
+  usage_today: { input_tokens: number; output_tokens: number; cost_usd: number | null };
+};
+export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: string | null; earlier: boolean };
+
+/** Asks Jake for something. Throws what the desktop said when it could not. */
+export async function askJake<T = JakeState>(source: Source, op: string, more: Record<string, unknown> = {}): Promise<T> {
+  return await source.command({ type: 'jake', op, ...more }, 'jake', op === 'approve' ? 120_000 : undefined) as unknown as T;
+}
+
+/** What the person calls a task. */
+export const taskName = ({ task }: JakeTask) => (task.source === 'local' ? task.title : `${task.ticket_key}: ${task.title}`);
+
+/** Where a task stands, in words. */
+export function taskWords({ task }: JakeTask): string {
+  const why: Record<string, string> = {
+    quota: 'Waiting for an agent\u2019s limit to come back', memory: 'Waiting for free memory', disk: 'Waiting for free disk space',
+    user_active: 'Waiting until you are done here', concurrency: 'Next in line', budget: 'Today\u2019s token cap is reached',
+    approval: 'Needs you', machine: 'Another computer has it',
+  };
+  const words: Record<string, string> = {
+    proposed: 'Offered', queued: 'Starting', running: 'Working on it', drafted: 'Ready for you', publishing: 'Sending',
+    published: 'Sent', discarded: 'Thrown away', cancelled: 'Stopped', failed: 'Did not work out',
+  };
+  if (task.status === 'waiting') return why[task.wait?.reason ?? ''] ?? 'Waiting';
+  return words[task.status] ?? task.status;
+}
+
+export type JakeReply = 'start' | 'later' | 'send' | 'discard' | 'open-chat' | 'open-link' | 'settings' | 'again';
+
+/** The quick replies under a message. Only the newest message about a task has them. */
+export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: JakeState | null): JakeReply[] {
+  if (message.mine) return message.error ? ['again'] : [];
+  if (!message.about || !state) return [];
+  const item = state.brief.find((it) => `news-${it.id}` === message.id);
+  if (!message.task_id) return item?.event.url ? ['open-link'] : [];
+  if (thread.findLast((it) => it.task_id === message.task_id)?.id !== message.id) return [];
+  const about = state.tasks.find((it) => it.task.id === message.task_id);
+  if (!about) return [];
+  const { status, wait } = about.task;
+  if (status === 'drafted') return ['send', 'discard'];
+  if (status === 'waiting' && wait?.reason === 'approval') return about.outbox.some((it) => it.state === 'draft' || it.state === 'failed') ? ['send', 'discard'] : ['open-chat'];
+  if (status === 'proposed') return message.about === 'unmapped' ? ['settings', 'later'] : ['start', 'later'];
+  return [];
+}
+
+const DAY = 86_400_000;
+const startOfDay = (at: Date) => new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime();
+
+/** "Today", "Yesterday", "Monday", then the date. */
+export function dayName(at: Date, now = new Date()): string {
+  const days = Math.round((startOfDay(now) - startOfDay(at)) / DAY);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days > 1 && days < 7) return at.toLocaleDateString(undefined, { weekday: 'long' });
+  return at.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'long', ...(at.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+}
+
+/** "in 4 min", "today at 17:00", "Friday at 17:00". */
+export function dueWords(iso: string, now = new Date()): string {
+  const at = new Date(iso);
+  const minutes = Math.ceil((at.getTime() - now.getTime()) / 60_000);
+  if (minutes <= 0) return 'now';
+  if (minutes < 60) return `in ${minutes} min`;
+  const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const days = Math.round((startOfDay(at) - startOfDay(now)) / DAY);
+  if (days === 0) return `today at ${time}`;
+  if (days === 1) return `tomorrow at ${time}`;
+  return `${days < 7 ? at.toLocaleDateString(undefined, { weekday: 'long' }) : at.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'long' })} at ${time}`;
+}
+
+export type JakeRow = { message: JakeMessage; day: string | null; first: boolean; last: boolean };
+
+/** The thread as it is drawn: a day line where the day changes, and messages close together as one group. */
+export function rowsOf(messages: JakeMessage[], now = new Date()): JakeRow[] {
+  const near = (a?: JakeMessage, b?: JakeMessage) => Boolean(a && b && a.mine === b.mine
+    && dayName(new Date(a.at), now) === dayName(new Date(b.at), now) && Math.abs(Date.parse(b.at) - Date.parse(a.at)) < 5 * 60_000);
+  return messages.map((message, i) => {
+    const day = dayName(new Date(message.at), now);
+    const before = messages[i - 1];
+    return {
+      message, day: before && dayName(new Date(before.at), now) === day ? null : day,
+      first: !near(before, message), last: !near(message, messages[i + 1]),
+    };
+  });
+}
+
+/** His state for places that only show how he is. Nothing is asked while the desktop has no Jake. */
+export function useJakeState(source: Source, enabled = true) {
+  const [state, setState] = useState<JakeState | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(() => askJake(source, 'state').then((it) => { setState(it); setError(''); }, (e: Error) => setError(e.message)), [source]);
+  useEffect(() => { if (enabled) void load(); }, [enabled, load]);
+  useDataChanged(enabled ? source : null, ['jake'], () => void load(), 250);
+  return { state, error, setState, load };
+}
+
+/** The thread, and saying something in it. */
+export function useJakeThread(source: Source) {
+  const [thread, setThread] = useState<JakeThread | null>(null);
+  const [error, setError] = useState('');
+  // Shown at once; dropped when the desktop has it too.
+  const [sent, setSent] = useState<JakeMessage[]>([]);
+  const files = useRef(new Map<string, File[]>());
+  // One after the other, so a short message does not overtake one with a large file.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const since = useRef<string | undefined>(undefined);
+  const turn = useRef(0);
+  const take = useCallback((mine: number, next: JakeThread) => {
+    if (mine < turn.current) return;
+    turn.current = mine;
+    setThread(next); setError('');
+    setSent((all) => all.filter((it) => !next.messages.some((m) => m.id === it.id)));
+  }, []);
+  const asked = useRef(0);
+  const load = useCallback(async () => {
+    const mine = ++asked.current;
+    try { take(mine, await askJake<JakeThread>(source, 'thread', { since: since.current })); } catch (e) { setError((e as Error).message); }
+  }, [source, take]);
+  useEffect(() => { void load(); }, [load]);
+  useDataChanged(source, ['jake', 'messages'], () => void load(), 120);
+  const typing = Boolean(thread?.typing);
+  useEffect(() => {
+    // What he is doing shows as it happens; otherwise the change feed is enough.
+    if (!typing) return undefined;
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 1200);
+    return () => window.clearInterval(timer);
+  }, [typing, load]);
+  const say = useCallback(async (text: string, more: { id?: string; files?: File[]; replyTo?: JakeQuote | null } = {}) => {
+    const id = more.id ?? crypto.randomUUID();
+    if (more.files?.length) files.current.set(id, more.files);
+    const own = files.current.get(id) ?? [];
+    const message: JakeMessage = { id, mine: true, text, at: new Date().toISOString(), about: null, task_id: null, error: null, reply_to: more.replyTo ?? null, reactions: [], starred: false, files: own };
+    setSent((all) => [...all.filter((it) => it.id !== id), message]);
+    const before = queue.current;
+    let sentOff = () => {};
+    queue.current = new Promise<void>((done) => { sentOff = done; });
+    try {
+      await before;
+      const whole = await withAttachments(source, JAKE_CHAT, text, own);
+      const mine = ++asked.current;
+      take(mine, await askJake<JakeThread>(source, 'say', { id, text: whole, since: since.current, ...(more.replyTo ? { reply_to: more.replyTo.id } : {}) }));
+      files.current.delete(id);
+      announceChange(source, ['jake']);
+    } catch (e) {
+      setSent((all) => all.map((it) => (it.id === id ? { ...it, error: (e as Error).message } : it)));
+    } finally { sentOff(); }
+  }, [source, take]);
+  const react = useCallback(async (id: string, emoji: string | null) => {
+    setThread((all) => all && { ...all, messages: all.messages.map((it) => (it.id === id ? { ...it, reactions: [...(emoji ? [{ mine: true, emoji }] : []), ...it.reactions.filter((r) => !r.mine)] } : it)) });
+    const mine = ++asked.current;
+    try { take(mine, await askJake<JakeThread>(source, 'react', { id, emoji, since: since.current })); } catch { void load(); }
+  }, [source, take, load]);
+  const star = useCallback(async (id: string, on: boolean) => {
+    setThread((all) => all && { ...all, messages: all.messages.map((it) => (it.id === id ? { ...it, starred: on } : it)) });
+    const mine = ++asked.current;
+    try { take(mine, await askJake<JakeThread>(source, 'star', { id, on, since: since.current })); } catch { void load(); }
+  }, [source, take, load]);
+  /** Shows the thread from an earlier moment on; without one, four more weeks. */
+  const back = useCallback((to?: string) => {
+    const from = Date.parse(since.current ?? '') || Date.now() - 14 * DAY;
+    since.current = new Date(to ? Math.min(Date.parse(to) - DAY, from) : from - 28 * DAY).toISOString();
+    return load();
+  }, [load]);
+  const known = thread?.messages ?? [];
+  const messages = [...known.filter((m) => !sent.some((it) => it.id === m.id)), ...sent];
+  return { messages, typing: typing || sent.some((it) => !it.error), doing: thread?.doing ?? null, loaded: thread !== null, error, say, react, star, back, earlier: Boolean(thread?.earlier), load };
+}

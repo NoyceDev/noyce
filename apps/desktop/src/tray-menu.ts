@@ -36,7 +36,8 @@ export interface TraySession {
 
 export type TrayAction =
   | { kind: 'focus-session'; id: string }
-  | { kind: 'open-view'; view: 'usage' | 'sessions' | 'settings' }
+  | { kind: 'open-view'; view: 'usage' | 'sessions' | 'settings' | 'jake' }
+  | { kind: 'jake-pause'; paused: boolean }
   | { kind: 'toggle-remote'; enabled: boolean }
   | { kind: 'restart-to-update' }
   | { kind: 'copy'; text: string }
@@ -63,7 +64,17 @@ export interface TrayRemoteStatus {
   screen_locked?: boolean;
 }
 
+/** What Jake is up to, in the daemon's words. */
+export interface TrayJake {
+  line: string;
+  mood: string;
+  /** Null while he takes on no tickets: there is nothing to pause, and he still answers. */
+  paused: boolean | null;
+}
+
 export interface TrayFormatOptions {
+  /** Null when the daemon does not know him. */
+  jake?: TrayJake | null;
   /** IANA zone for reset times; the local zone when omitted. */
   timeZone?: string;
   /** Desktop update availability reported by the daemon. */
@@ -75,6 +86,7 @@ export interface TrayFormatOptions {
 const MAX_SESSIONS_PER_SECTION = 3;
 const MAX_TITLE = 40;
 const MAX_LABEL = 90;
+const MAX_JAKE = 48;
 const MAX_TOOLTIP = 127;
 const MIDDLE_DOT = '·';
 const SEPARATOR: TrayItem = { type: 'separator' };
@@ -273,11 +285,18 @@ export function formatTrayMenu(
 
   const providers = overview ?? [];
   const list = sessions ?? [];
+  const jake = options.jake ? [
+    ...(options.jake.paused === null ? [] : [disabled(plain(`Jake: ${options.jake.line}`, MAX_JAKE))]),
+    act('Open Jake', { kind: 'open-view', view: 'jake' }),
+    ...(options.jake.paused === null ? [] : [act(options.jake.paused ? 'Resume Jake' : 'Pause Jake', { kind: 'jake-pause', paused: !options.jake.paused })]),
+    SEPARATOR,
+  ] : [];
   const items: TrayItem[] = [
     ...sessionSection('Needs you', list.filter(session => session.home_group === 'needs_you'), providers, true),
     ...sessionSection('Running', list.filter(session => session.home_group === 'running'), providers, false),
   ];
   if (items.length) items.push(SEPARATOR);
+  items.unshift(...jake);
 
   if (overview === null) items.push(disabled('Limits unavailable'));
   for (const provider of providers) {
@@ -327,4 +346,12 @@ export function formatTrayTooltip(overview: TrayProvider[] | null): string {
   if (overview === null) return 'Noyce: daemon unavailable';
   const text = ['Noyce', ...overview.map(tooltipPart).filter((part): part is string => part !== null)].join(` ${MIDDLE_DOT} `);
   return plain(text, MAX_TOOLTIP);
+}
+
+/** Jake from the daemon's answer, or null when it did not answer or does not know him. */
+export function parseJake(raw: unknown): TrayJake | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { settings, line, mood } = raw as { settings?: { enabled?: unknown; paused?: unknown }; line?: unknown; mood?: unknown };
+  if (!settings) return null;
+  return { line: typeof line === 'string' ? line : '', mood: typeof mood === 'string' ? mood : '', paused: settings.enabled === true ? settings.paused === true : null };
 }

@@ -24,6 +24,7 @@ mod tests;
 #[cfg(test)]
 mod tools_tests;
 
+pub(crate) use chat::{HERE, folder};
 pub(crate) use control::{NOT_ON_PHONE, command};
 pub(crate) use engine::{new_worktree, working};
 pub(crate) use outbox::CARD;

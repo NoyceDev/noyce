@@ -1,0 +1,179 @@
+// Settings > Jake: what he watches, what goes to which project, and what he may do without asking.
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { askJake, type JakeState } from '../data/jake';
+import { useDataChanged } from '../data/changes';
+import type { Source } from '../data/source';
+import { Confirm } from '../ui/Confirm';
+import { agentName } from '../ui/format';
+import { Icon } from '../ui/Icon';
+import { LoadingState } from '../ui/Skeleton';
+import { Select, SelectOption } from '../ui/Select';
+import { SkSettings } from '../ui/Skeleton';
+import { AdvancedArea, Group, Row, Switch } from './Settings';
+
+type Mapping = { source: string; key: string; project_id: string };
+type Rule = { source: string | null; project_id: string | null; label: string | null };
+type Use = { template: string; step: string | null };
+type JakeSettings = {
+  enabled: boolean; on_phone: boolean; sources: string[]; mappings: Mapping[]; auto_start: Rule[]; templates: Record<string, string>;
+  chat_agent: string | null; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
+  task_cap_input_tokens: number | null; day_cap_input_tokens: number | null; alerts: { scope: string; input_tokens: number | null; cost_usd: number | null }[];
+  trusted: Record<string, string>;
+};
+type Place = { id: string; name: string };
+
+const TICKETS: [id: string, name: string, key: string][] = [['linear', 'Linear', 'Team, such as NOY'], ['github', 'GitHub', 'owner/repo'], ['jira', 'Jira', 'Project, such as SHOP']];
+const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
+const HOW: [string, string][] = [['fix', 'Do it, then check'], ['implement_only', 'Do it'], ['investigate_only', 'Look into it']];
+const SENDS: [id: string, name: string, warning?: string][] = [
+  ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['message', 'Send messages'],
+  ['merge', 'Merge', 'Merged work reaches everyone on the project before you have seen it.'], ['deploy', 'Deploy', 'What he deploys is live before you have seen it.'],
+  ['desktop_step', 'Final steps in desktop apps', 'Some of them cannot be taken back.'],
+];
+const AGENTS = ['codex', 'antigravity', 'opencode', 'claude-code'];
+const nameOf = (id: string) => TICKETS.find(([it]) => it === id)?.[1] ?? id;
+
+export function JakeSettings({ source, connected, onOpen }: { source: Source; /** Whether each service is signed in, by its page here. */ connected: Record<string, string | undefined>; onOpen: (section: 'Linear' | 'GitHub' | 'Jira') => void }) {
+  const [value, setValue] = useState<JakeSettings | null>(null);
+  const [places, setPlaces] = useState<Place[]>([]);
+  const [error, setError] = useState('');
+  const [asking, setAsking] = useState<{ action: string; name: string; warning?: string } | null>(null);
+  const take = (state: JakeState) => setValue(state.settings as unknown as JakeSettings);
+  const load = useCallback(() => {
+    setError('');
+    askJake(source, 'state').then(take, (e: Error) => setError(e.message));
+    source.projects().then((all) => setPlaces(all.flatMap((it) => (it.id ? [{ id: it.id, name: it.name }] : []))), () => undefined);
+  }, [source]);
+  useEffect(load, [load]);
+  useDataChanged(source, ['jake'], load);
+  const ask = (op: string, more: Record<string, unknown>) => { setError(''); return askJake(source, op, more).then(take, (e: Error) => setError(e.message)); };
+  const set = (patch: Partial<JakeSettings>) => { setValue((it) => it && { ...it, ...patch }); return ask('settings', { settings: patch }).then(() => undefined); };
+  if (!value) return <LoadingState loading={!error} error={error} what="Jake’s settings" onRetry={load} skeleton={<SkSettings rows={5} />} />;
+
+  const phone = source.kind === 'account';
+  const place = (id: string | null) => places.find((it) => it.id === id)?.name ?? (id ? 'A project that is gone' : 'any project');
+  const all = SENDS.every(([id]) => value.trusted[id]);
+  const trust = (action: string, on: boolean) => ask('trust', { action, on, confirmed: on });
+  const claude = value.claude_for.length > 0;
+  const daily = value.alerts.find((it) => it.scope === 'day')?.input_tokens ?? null;
+  return (
+    <>
+      {error && <p className="error" role="alert">{error}</p>}
+      <Group>
+        <Row title="Take on tickets" desc="Off, he still answers and reminds you."><Switch label="Take on tickets" on={value.enabled} onChange={(enabled) => void set({ enabled })} /></Row>
+        <Row title="On my phone" desc={phone ? 'Changed at your computer.' : 'Text him from paired phones.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
+        <Row title="Thinks with">
+          <Select aria-label="Agent he thinks with" value={value.chat_agent ?? ''} onValueChange={(it) => void set({ chat_agent: it || null })}>
+            <SelectOption value="">Whoever has room</SelectOption>
+            {AGENTS.map((it) => <SelectOption key={it} value={it}>{agentName(it)}</SelectOption>)}
+          </Select>
+        </Row>
+      </Group>
+
+      <Group title="Watches">
+        {SOURCES.map(([id, name, desc]) => {
+          const page = id === 'ci' ? 'GitHub' : name;
+          const on = value.sources.includes(id);
+          const missing = connected[page] === 'Not connected' && id !== 'ci' && id !== 'github';
+          return (
+            <Row key={id} title={name} desc={missing ? 'Not connected yet.' : desc}>
+              {missing && !on ? <button type="button" className="btn sm outline" aria-label={`Connect ${name}`} onClick={() => onOpen(page as 'Linear')}>Connect</button>
+                : <Switch label={`Watch ${name}`} on={on} onChange={(yes) => void set({ sources: yes ? [...value.sources, id] : value.sources.filter((it) => it !== id) })} />}
+            </Row>
+          );
+        })}
+      </Group>
+
+      <Group title="Tickets and projects">
+        {value.mappings.map((it) => (
+          <Row key={`${it.source} ${it.key}`} title={it.key} desc={`${nameOf(it.source)}, in ${place(it.project_id)}`}>
+            <Select aria-label={`What to do with ${it.key}`} value={value.templates[it.project_id] ?? 'fix'} onValueChange={(how) => void set({ templates: { ...value.templates, [it.project_id]: how } })}>
+              {HOW.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
+            </Select>
+            <Remove name={it.key} onClick={() => void set({ mappings: value.mappings.filter((other) => other !== it) })} />
+          </Row>
+        ))}
+        <AddMapping places={places} onAdd={(it) => set({ mappings: [...value.mappings.filter((other) => other.source !== it.source || other.key.toLowerCase() !== it.key.toLowerCase()), it] })} />
+      </Group>
+
+      <Group title="Starts without asking">
+        {value.auto_start.map((it, at) => {
+          const what = `${it.source ? nameOf(it.source) : 'All'} tickets${it.label ? ` labelled ${it.label}` : ''}`;
+          return <Row key={at} title={what} desc={`In ${place(it.project_id)}`}><Remove name={what} onClick={() => void set({ auto_start: value.auto_start.filter((_, i) => i !== at) })} /></Row>;
+        })}
+        <AddRule places={places} onAdd={(it) => set({ auto_start: [...value.auto_start, it] })} />
+        {value.auto_start.length > 0 && <Count title="Most in a day" value={value.daily_auto_start_cap} min={0} max={100} onSave={(it) => set({ daily_auto_start_cap: it ?? 5 })} />}
+      </Group>
+
+      <Group title="Sends without asking">
+        {SENDS.map(([id, name, warning]) => <Row key={id} title={name}><Switch label={name} on={Boolean(value.trusted[id])} disabled={phone && !value.trusted[id]} onChange={(on) => { if (on) setAsking({ action: id, name, warning }); else void trust(id, false); }} /></Row>)}
+        <Row title="Everything" desc={phone ? 'Turned on at your computer.' : undefined}><Switch label="Everything" on={all} disabled={phone && !all} onChange={(on) => { if (on) setAsking({ action: 'everything', name: 'Everything', warning: 'That includes merging, deploying and steps that cannot be taken back.' }); else void trust('everything', false); }} /></Row>
+      </Group>
+
+      <AdvancedArea open={claude}>
+        <Group>
+          <Row title="Claude Code works on tickets" desc="Otherwise only your other agents do."><Switch label="Claude Code works on tickets" on={claude} onChange={(on) => void set({ claude_for: on ? HOW.map(([template]) => ({ template, step: null })) : [] })} /></Row>
+          <Count title="Agents at the same time" value={value.concurrency} min={1} max={3} onSave={(it) => set({ concurrency: it ?? 1 })} />
+          <Count title="Leave this much of a limit" unit="%" value={value.min_left_pct} min={0} max={100} onSave={(it) => set({ min_left_pct: it ?? 15 })} />
+          <Count title="Longest step" unit="min" value={value.step_timeout_minutes} min={1} max={1440} onSave={(it) => set({ step_timeout_minutes: it ?? 45 })} />
+          <Count title="Tell me when a day passes" unit="tokens" none value={daily} min={1} onSave={(it) => set({ alerts: [...value.alerts.filter((a) => a.scope !== 'day'), ...(it ? [{ scope: 'day', input_tokens: it, cost_usd: null }] : [])] })} />
+          <Count title="Stop a ticket at" unit="tokens" none value={value.task_cap_input_tokens} min={1} onSave={(it) => set({ task_cap_input_tokens: it })} />
+          <Count title="Stop the day at" unit="tokens" none value={value.day_cap_input_tokens} min={1} onSave={(it) => set({ day_cap_input_tokens: it })} />
+        </Group>
+      </AdvancedArea>
+
+      {asking && <Confirm tone={asking.warning ? 'danger' : 'primary'} title={`${asking.name}: without asking?`} body={`Jake will do this on his own and tell you afterwards.${asking.warning ? ` ${asking.warning}` : ''}`} action="Trust Jake"
+        onCancel={() => setAsking(null)} onConfirm={async () => { await trust(asking.action, true); setAsking(null); }} />}
+    </>
+  );
+}
+
+function Remove({ name, onClick }: { name: string; onClick: () => void }) {
+  return <button type="button" className="icon-btn" aria-label={`Remove ${name}`} title="Remove" onClick={onClick}><Icon name="close" size={15} /></button>;
+}
+
+/** A number, saved when the person leaves it. */
+function Count({ title, unit, value, min, max, none, onSave }: { title: string; unit?: string; value: number | null; min: number; max?: number; /** Empty means no such figure. */ none?: boolean; onSave: (value: number | null) => void }) {
+  const [text, setText] = useState(String(value ?? ''));
+  useEffect(() => setText(String(value ?? '')), [value]);
+  const save = () => {
+    const typed = text.trim() === '' ? null : Math.min(Math.max(Math.round(Number(text)), min), max ?? Number.MAX_SAFE_INTEGER);
+    if ((typed === null && !none) || Number.isNaN(typed)) { setText(String(value ?? '')); return; }
+    setText(String(typed ?? ''));
+    if (typed !== value) onSave(typed);
+  };
+  return <Row title={title}><label className="wk-num"><span className="sr-only">{title}</span><input type="number" min={min} max={max} value={text} placeholder={none ? 'Never' : undefined} onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') save(); }} />{unit}</label></Row>;
+}
+
+function Places({ value, any, places, onChange }: { value: string; any?: string; places: Place[]; onChange: (id: string) => void }): ReactNode {
+  return <Select aria-label="Project" value={value} onValueChange={onChange}><SelectOption value="">{any ?? 'Project'}</SelectOption>{places.map((it) => <SelectOption key={it.id} value={it.id}>{it.name}</SelectOption>)}</Select>;
+}
+
+function AddMapping({ places, onAdd }: { places: Place[]; onAdd: (it: Mapping) => Promise<void> }) {
+  const [from, setFrom] = useState('linear');
+  const [key, setKey] = useState('');
+  const [project, setProject] = useState('');
+  const hint = TICKETS.find(([id]) => id === from)?.[2] ?? '';
+  return (
+    <form className="set-row jake-add" onSubmit={(e) => { e.preventDefault(); void onAdd({ source: from, key: key.trim(), project_id: project }).then(() => setKey('')); }}>
+      <Select aria-label="Where the tickets are" value={from} onValueChange={setFrom}>{TICKETS.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}</Select>
+      <input className="input" aria-label={hint} placeholder={hint} value={key} onChange={(e) => setKey(e.target.value)} />
+      <Places value={project} places={places} onChange={setProject} />
+      <button type="submit" className="btn sm outline" disabled={!key.trim() || !project}>Add</button>
+    </form>
+  );
+}
+
+function AddRule({ places, onAdd }: { places: Place[]; onAdd: (it: Rule) => Promise<void> }) {
+  const [from, setFrom] = useState('');
+  const [label, setLabel] = useState('');
+  const [project, setProject] = useState('');
+  return (
+    <form className="set-row jake-add" onSubmit={(e) => { e.preventDefault(); void onAdd({ source: from || null, label: label.trim() || null, project_id: project || null }).then(() => setLabel('')); }}>
+      <Select aria-label="Tickets from" value={from} onValueChange={setFrom}><SelectOption value="">Anywhere</SelectOption>{TICKETS.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}</Select>
+      <input className="input" aria-label="Label, or empty for all" placeholder="Label (optional)" value={label} onChange={(e) => setLabel(e.target.value)} />
+      <Places value={project} any="Any project" places={places} onChange={setProject} />
+      <button type="submit" className="btn sm outline">Add</button>
+    </form>
+  );
+}

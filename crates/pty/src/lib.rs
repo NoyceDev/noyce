@@ -405,6 +405,45 @@ pub fn set_project_trust_resolver(resolver: ProjectTrustResolver) {
     let _ = PROJECT_TRUST.set(resolver);
 }
 
+/// Trust level of the agent that speaks as Jake: it talks and uses Noyce, and there is nothing in
+/// it to run a command, change a file or ask for either. Work goes to other agents, in Noyce.
+pub const TALK: &str = "talk";
+
+/// [`TALK`] for each agent. OpenCode gets it with its configuration.
+pub(crate) fn talk_args(agent: &str) -> Vec<String> {
+    let args: &[&str] = match agent {
+        "claude" | "claude-code" => &[
+            "--allowedTools",
+            "Read(./**)",
+            "WebSearch",
+            "WebFetch",
+            "mcp__noyce__*",
+            "--tools",
+            "Read,WebSearch,WebFetch",
+            "--permission-mode",
+            "dontAsk",
+        ],
+        "codex" => &[
+            "-c",
+            "features.shell_tool=false",
+            "-c",
+            "features.unified_exec=false",
+            "-c",
+            "sandbox_mode=\"read-only\"",
+            "-c",
+            "approval_policy=\"never\"",
+            "-c",
+            "mcp_servers.noyce.default_tools_approval_mode=\"approve\"",
+        ],
+        "agy" | "antigravity" => &[
+            "--settings",
+            r#"{"permissions":{"deny":["command(*)","write_file(*)"],"allow":["mcp(noyce/*)"]}}"#,
+        ],
+        _ => &[],
+    };
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
 /// Agent arguments for a chat someone watches in a trusted project (Project trust).
 /// Checked against the CLIs' own help (claude 2.1.240, codex 0.172, agy 1.6.0):
 ///
@@ -424,6 +463,9 @@ pub fn set_project_trust_resolver(resolver: ProjectTrustResolver) {
 /// whose default already allows everything, and any other CLI) adds nothing.
 #[must_use]
 pub fn project_trust_args(agent: &str, level: &str) -> Vec<String> {
+    if level == TALK {
+        return talk_args(agent);
+    }
     if matches!(level, "skip_all" | "yolo") {
         let args: &[&str] = match agent {
             "claude" | "claude-code" => &["--dangerously-skip-permissions"],

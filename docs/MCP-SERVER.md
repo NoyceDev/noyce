@@ -76,8 +76,9 @@ The server exposes eleven Noyce tools, plus one typed tool for each connected se
   `gotchas`). It is a Markdown file per project in `<NOYCE_HOME>/memory`, which the user can read
   and edit; each line an agent adds says which one. Only the user takes something out. Needs the
   running daemon.
-- `noyce_jake`: Only in the chat that speaks as Jake: his tasks and drafts, the user's lists, and
-  reminders and timers. It cannot approve or send anything.
+- `noyce_jake`: Only in the chat that speaks as Jake: his tasks and drafts, the user's lists,
+  reminders and timers, reading a file or picture the user sent him, and reacting to a message. It
+  cannot approve or send anything.
 - `noyce_record_decision`: Puts a decision (`text`, with optional `files`) on the calling chat's
   record, so the next agent gets it. Shown in Overview > State, where the user can remove it.
 - `noyce_propose_handoff`: Asks the user to continue the work in another agent or model.
