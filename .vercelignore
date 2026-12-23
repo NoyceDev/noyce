@@ -7,6 +7,12 @@ npm/
 fixtures/
 /workers/
 /docs/
+# Tests: next build would check their types without the folders above, and fail.
+/web/e2e/
+/web/remote-e2e/
+/web/web-e2e/
+/web/readme-record/
+/web/test/
 .agents/
 .github/
 .tmp/
