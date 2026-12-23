@@ -398,7 +398,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
         </div>
         {section && <SearchQueryContext.Provider value={query}><div className="set-body">
           <div className="set-head">
-            <button type="button" className="icon-btn set-back" aria-label="Back to settings" onClick={() => setSection(null)}><Icon name="back" size={18} /></button>
+            <button type="button" className="icon-btn set-back" data-back aria-label="Back to settings" onClick={() => setSection(null)}><Icon name="back" size={18} /></button>
             <h1 id="settings-title">{section}</h1>
             {INTEGRATION_GUIDES[section] && (
               // Opens in the person's browser (the desktop app routes target=_blank links there).

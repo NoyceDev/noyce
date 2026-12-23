@@ -24,6 +24,7 @@ import { playOnThisComputer } from '../ui/spotify';
 import { applyAccent, readAccent, syncNativeBars } from '../../lib/theme';
 import { usePluginThemeSync } from '../data/plugins';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
+import { closeTop } from '../ui/back';
 import { shouldCollapseSidebar, sidebarOpenFor } from '../ui/sidebar-resize';
 import { Home } from '../screens/Home';
 import { shouldHoldNotFound, type InitialLaunch } from '../screens/new-chat-seed';
@@ -853,6 +854,16 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   const backToChats = isPhone && Boolean(current) && route.view === 'chat' && !sidebarOpen && !panelOpen;
   // Icon-only bar buttons also carry their name as text: Android's WebView reported some of them
   // with no name from aria-label alone.
+  useEffect(() => {
+    const shell = window as { noyceBack?: () => boolean };
+    shell.noyceBack = () => {
+      if (closeTop()) return true;
+      if (!phone() || sidebarOpen || route.view === 'home') return false;
+      go('home');
+      return true;
+    };
+    return () => { delete shell.noyceBack; };
+  });
   const sidebarLabel = phoneOverviewOpen ? 'Back to chat' : backToChats ? 'Back to chats' : isPhone ? (sidebarOpen ? 'Hide sidebar' : 'Show sidebar') : (sidebarOpen ? 'Unpin sidebar' : 'Pin sidebar open');
   return (
     <div className="app">
@@ -860,7 +871,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
       <header className="titlebar" data-jake={route.view === 'jake' && !settingsOpen ? 'true' : undefined} data-chat={Boolean(current && route.view === 'chat')} data-settings={settingsOpen ? 'true' : undefined}>
         <Mark />
-        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarLabel} title={isPhone ? sidebarLabel : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /><span className="sr-only">{sidebarLabel}</span></button>}
+        {!settingsOpen && <button type="button" ref={sidebarToggleRef} data-back={phoneOverviewOpen || backToChats || undefined} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarLabel} title={isPhone ? sidebarLabel : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /><span className="sr-only">{sidebarLabel}</span></button>}
         <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && !settingsOpen && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>

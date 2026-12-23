@@ -28,7 +28,29 @@ public class MainActivity extends BridgeActivity {
         boolean topDark = saved.getBoolean("dark", true);
         paintSystemBars(this, top, topDark, saved.getInt("navColor", top), saved.getBoolean("navDark", topDark));
         keepClearOfSystemBars();
+        askThePageBeforeLeaving();
         handleAuthReturn(getIntent());
+    }
+
+    /**
+     * A swipe back closes what is open on the page, and from a chat goes to the chats. When the page
+     * has nothing left to close the app goes to the background as it is: it is not closed, so it is
+     * there at once the next time.
+     */
+    private void askThePageBeforeLeaving() {
+        getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView web = bridge == null ? null : bridge.getWebView();
+                if (web == null) { moveTaskToBack(true); return; }
+                web.evaluateJavascript("window.noyceBack ? window.noyceBack() : null", (closed) -> {
+                    if ("true".equals(closed)) return;
+                    // Not the console: signing in, or a page from before it could be asked.
+                    if (!"false".equals(closed) && web.canGoBack()) web.goBack();
+                    else moveTaskToBack(true);
+                });
+            }
+        });
     }
 
     /**

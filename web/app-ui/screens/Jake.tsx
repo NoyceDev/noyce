@@ -371,7 +371,7 @@ function About({ source, state, run, onTick, busy, onClose, onOpenSettings }: { 
   const lists = [...new Set(state.lists.map((it) => it.list))].map((name): [string, JakeListItem[]] => [name, state.lists.filter((it) => it.list === name)]);
   return (
     <aside className="jake-about" id="jake-about" aria-label="About Jake">
-      <div className="jake-about-head"><h2 ref={head} tabIndex={-1}>Jake</h2><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></div>
+      <div className="jake-about-head"><h2 ref={head} tabIndex={-1}>Jake</h2><button type="button" data-back className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></div>
       <div className="jake-toggle">
         <span><strong>Take on tickets</strong><span>{settings.enabled ? settings.paused ? 'Paused. He starts nothing new.' : 'He watches the sources you chose.' : 'Off. You can still text him.'}</span></span>
         <Switch label="Take on tickets" on={settings.enabled} disabled={busy === 'enabled'} onChange={(enabled) => void run('enabled', 'settings', { settings: { enabled } })} />
