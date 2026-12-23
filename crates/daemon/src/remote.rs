@@ -2081,14 +2081,7 @@ async fn dispatch_request(
                 }
             };
             let mut env_overrides = env_overrides;
-            let session_id = format!(
-                "{}-{}",
-                agent,
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            );
+            let session_id = format!("{}-{}", agent, crate::unique_id::unique_nanos());
             let isolated = match crate::worktree_api::prepare_launch(
                 repo,
                 &session_id,
@@ -3006,7 +2999,7 @@ async fn queue_or_reject_prompt(
         return json!({"type":"error","code":code,"message":error.to_string()});
     }
     let msg_id = prompt_id.unwrap_or_else(|| {
-        let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let nanos = crate::unique_id::unique_nanos();
         format!("rq-{nanos}")
     });
     let guard = db.lock().await;
@@ -3116,7 +3109,7 @@ pub(crate) fn record_model_change(
         event_id: format!(
             "handoff:{}:{}",
             target.session_id,
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::unique_id::unique_nanos()
         ),
         session_id: source,
         turn_index: last

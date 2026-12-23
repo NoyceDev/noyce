@@ -235,7 +235,7 @@ async fn send_now(
     };
     let busy = controls.as_ref().and_then(|c| c.busy);
     if interrupt {
-        let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let nanos = crate::unique_id::unique_nanos();
         let stop = crate::interrupt::command(
             db,
             json!({"session_id": conversation, "request_id": format!("now-{nanos}")}),

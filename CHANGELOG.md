@@ -64,6 +64,7 @@
 
 ### Fixes
 
+- Two chats or repository setups started at the same instant can no longer get the same ID.
 - A file keeps its code colors while you edit it. The editor showed everything in one color.
 - On a new computer, a chat you start shows its first answer at once. It waited until Noyce had read all of your old chats.
 - PDFs open in Noyce. They showed as an empty box before.

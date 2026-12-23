@@ -136,16 +136,7 @@ pub(crate) async fn launch_with_db(
             .into_response());
     }
     let session_id = payload.prepared.as_ref().map_or_else(
-        || {
-            format!(
-                "{}-{}",
-                payload.agent,
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            )
-        },
+        || format!("{}-{}", payload.agent, crate::unique_id::unique_nanos()),
         |record| record.session_id.clone(),
     );
     let repo = std::path::Path::new(&payload.repo_path);
@@ -1261,10 +1252,11 @@ fn started_recently(started: i64, now: i64, secs: i64) -> bool {
 }
 
 fn uuid_like_id() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!("{nanos:x}-{}", std::process::id())
+    format!(
+        "{:x}-{}",
+        crate::unique_id::unique_nanos(),
+        std::process::id()
+    )
 }
 
 pub(super) async fn queue_get_handler(
