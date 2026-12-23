@@ -40,6 +40,9 @@ const STARTS_WITHIN: Duration = Duration::from_secs(10);
 /// One that waits longer than this for something, such as a sign-in, does not get ready.
 const READY_WITHIN: chrono::Duration = chrono::Duration::seconds(60);
 
+/// An agent that took a message has a chat for it by then.
+const BEGINS_WITHIN: chrono::Duration = chrono::Duration::seconds(120);
+
 /// One message is handed over at a time, in order.
 static TALKING: Mutex<()> = Mutex::const_new(());
 
@@ -190,6 +193,16 @@ pub(super) async fn rest(db: &Arc<Mutex<Database>>) {
         && noyce_pty::read_last_words(&quit.chat.host_id).is_some()
     {
         note(db, quit.ids, Err(stopped(&quit.chat))).await;
+    }
+    if let Ok(Some(stuck)) = store(db, |db| stuck(db, Utc::now())).await
+        && matches!(noyce_pty::host_is_running(&stuck.chat.host_id), Ok(true))
+    {
+        let _ = noyce_pty::stop_session(&stuck.chat.host_id).await;
+        let name = agent_display_name(&stuck.chat.agent);
+        let why = format!(
+            "{name}, which I think with, does not take my messages. Open it once to see whether it is signed in, or choose another in my settings."
+        );
+        note(db, stuck.ids, Err(why)).await;
     }
     let last = store(db, |db| {
         let Some(chat) = db.jake_chat()? else {
@@ -366,6 +379,21 @@ fn no_answer(db: &Database, session: &str) -> Result<Vec<String>, Error> {
     };
     let last = thread.iter().rfind(answered);
     db.jake_given_since(session, last.map_or(DateTime::UNIX_EPOCH, |it| it.at))
+}
+
+/// His agent got messages and has not even begun a chat for them: they went to a sign-in page or
+/// another question of its own.
+fn stuck(db: &Database, now: DateTime<Utc>) -> Result<Option<Quit>, Error> {
+    let Some(chat) = db.jake_chat()? else {
+        return Ok(None);
+    };
+    let last = db.jake_messages_given(&chat.session_id)?.1;
+    let early = last.is_none_or(|it| now - it.max(chat.started_at) < BEGINS_WITHIN);
+    if early || db.conversation_member_ids(&chat.session_id)?.len() > 1 {
+        return Ok(None);
+    }
+    let ids = no_answer(db, &chat.session_id)?;
+    Ok((!ids.is_empty()).then_some(Quit { chat, ids }))
 }
 
 fn stopped(chat: &JakeChat) -> String {
@@ -860,6 +888,21 @@ mod tests {
         db.jake_react("m3", false, Some("\u{1f44d}"), Utc::now())
             .unwrap();
         assert!(no_answer(&db, "jake-1").unwrap().is_empty(), "a reaction");
+    }
+
+    #[test]
+    fn an_agent_that_never_begins_a_chat_did_not_take_the_message() {
+        let db = Database::open_in_memory().unwrap();
+        db.jake_add_session("jake-1", None, "chat", "antigravity")
+            .unwrap();
+        db.jake_add_message("m1", "hi", Utc::now()).unwrap();
+        db.jake_message_given("m1", "jake-1").unwrap();
+        let later = Utc::now() + BEGINS_WITHIN;
+        assert!(stuck(&db, Utc::now()).unwrap().is_none(), "it starts");
+        assert_eq!(stuck(&db, later).unwrap().unwrap().ids, ["m1"]);
+        // It has a chat now, so it may take as long as it needs.
+        db.bind_conversation_host("jake-1", "native-1").unwrap();
+        assert!(stuck(&db, later).unwrap().is_none());
     }
 
     #[tokio::test]
