@@ -322,7 +322,7 @@
 
 /* ---------- smaller screens ---------- */
 @media (max-width: 900px) {
-  .jk-final .pm-width { grid-template-columns: 1fr; }
+  .jk-final .pm-width { grid-template-columns: minmax(0, 1fr); }
   .jk-perch { justify-self: center; }
   .jk-scenes { flex-direction: column; }
   .jk-scenes-col > .jk-scene:last-child, .jk-scenes-col > .jk-scene:last-child > * { flex: none; }
@@ -339,6 +339,7 @@
   .jk-waitlist-row .pm-btn { width: 100%; }
   .jk-perch-jake { --jw: 110px; left: 50%; top: -70px; translate: -50% 0; rotate: 0deg; }
   .jk-perch { margin-top: 74px; }
+  .jk-final .jk-final-links { flex-wrap: wrap; gap: 8px 24px; }
   .jk-perch-card { padding: 22px 18px 18px; }
   .jk-perch-card .jk-waitlist-row::before { display: none; }
   .jk-perch-card .jk-waitlist-row { align-items: stretch; margin-top: 40px; padding: 0; border-bottom: 0; }

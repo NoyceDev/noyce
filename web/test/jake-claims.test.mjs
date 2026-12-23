@@ -17,7 +17,7 @@ const titles = (text) => [...text.matchAll(/(?:title|label): "([^"]+)"/g)].map((
 
 test('every promise on the page is a listed claim, and every listed claim is on the page', () => {
   const shown = [...strings(between(client, 'const NEVER')), ...strings(between(scenes, 'const MORE')), ...titles(between(scenes, 'const SCENES')), ...titles(between(night, 'const NIGHT')), ...titles(between(teach, 'const KINDS'))];
-  assert.ok(shown.length > 30, `found only ${shown.length} promises`);
+  assert.ok(shown.length > 25, `found only ${shown.length} promises`);
   const listed = claims.flatMap((it) => it.says);
   assert.deepEqual(shown.filter((it) => !listed.includes(it)), []);
   assert.deepEqual(listed.filter((it) => !page.some((text) => text.includes(it))), []);

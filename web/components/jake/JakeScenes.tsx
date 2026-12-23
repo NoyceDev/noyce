@@ -129,8 +129,7 @@ function SceneCard({ scene }: { scene: Scene }) {
 }
 
 const MORE = [
-  "Chat in Slack or Discord", "Approve from your phone", "A morning message", "Reminders and timers",
-  "Lists", "Drafts your mail", "Two agents check each other", "Moves work when a limit hits",
+  "Chat in Slack or Discord", "Approve from your phone", "A morning message", "Lists",
   "Remembers your rules", "GitHub, GitLab, Linear and Jira", "Off until you turn him on",
 ];
 
@@ -150,7 +149,7 @@ function MoreCard() {
 }
 
 /** Three columns balanced by measured card height, so they end at about the same line. */
-const COLUMNS = [["flight", "asleep", "promise"], ["monday", "limit", "laptop"], ["timer", "day", "more"]];
+const COLUMNS = [["flight", "timer", "promise"], ["monday", "limit", "laptop"], ["asleep", "day", "more"]];
 
 /** Scenes from a week with Jake, each drawn as the thing it is about, laid out like objects on a desk. */
 export default function JakeScenes() {
