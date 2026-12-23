@@ -529,6 +529,7 @@ async fn a_source_that_was_just_connected_is_one_message_and_its_project_can_be_
 
 #[tokio::test]
 async fn work_starts_from_a_ticket_or_from_words() {
+    let _one = crate::bot_inbound::tests::SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let db = home(&dir);
     let (linear, url) = serve().await;
