@@ -12,13 +12,15 @@ export function useViewportMenu<T extends HTMLElement>(open: boolean, align: 'st
     const menu = ref.current;
     const anchor = menu?.parentElement;
     if (!open || !menu || !anchor) return;
+    let height = 0;
     const place = () => {
       const s = menu.style;
       s.position = ''; s.top = ''; s.bottom = ''; s.left = ''; s.right = ''; s.maxHeight = ''; s.zIndex = '';
       if (getComputedStyle(menu).position !== 'absolute') return;
       const gap = 4, margin = 8;
       const a = anchor.getBoundingClientRect();
-      const natural = menu.scrollHeight + 2;
+      height = menu.scrollHeight;
+      const natural = height + 2;
       const below = window.innerHeight - a.bottom - gap - margin;
       const above = a.top - gap - margin;
       if (!menu.popover) { menu.popover = 'manual'; menu.showPopover?.(); }
@@ -33,8 +35,11 @@ export function useViewportMenu<T extends HTMLElement>(open: boolean, align: 'st
       } else { s.top = `${a.bottom + gap}px`; s.maxHeight = `${Math.max(120, below)}px`; }
     };
     place();
+    // Its list may still be loading.
+    const grown = new ResizeObserver(() => { if (menu.scrollHeight > height) place(); });
+    grown.observe(menu);
     window.addEventListener('resize', place);
-    return () => { window.removeEventListener('resize', place); menu.removeAttribute('popover'); };
+    return () => { grown.disconnect(); window.removeEventListener('resize', place); menu.removeAttribute('popover'); };
   }, [open, align]);
   return ref;
 }

@@ -522,7 +522,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* Menus */
 .menu { position: absolute; z-index: 20; background: var(--surface-floating); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 6px; box-shadow: var(--shadow-float); min-width: 300px; }
 /* In the top layer (use-viewport-menu.ts), without what the browser gives a popover. */
-.menu[popover] { inset: auto; margin: 0; color: inherit; }
+.menu[popover], .add-pane-menu[popover] { inset: auto; margin: 0; color: inherit; }
 .menu .label { padding: 8px 12px 6px; color: var(--faint); font-size: var(--t-small); }
 .menu-item { width: 100%; min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border: 0; border-radius: var(--r-sm); background: transparent; text-align: left; white-space: normal; }
 .menu-item:hover, .menu-item[data-active='true'] { background: var(--selected); }
@@ -1885,7 +1885,7 @@ button.tool-line:hover { color: var(--text-2); }
   .chat-workspace[data-split-tree='true'] :is(.overview-divider, .tool-divider, .workspace-tool-tabs) { display: none; }
   .chat-workspace[data-split-tree='true'] [data-pane] {
     position: absolute; box-sizing: border-box; min-width: 0; min-height: 0; margin: 0;
-    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    border: 1px solid var(--line); border-radius: 10px; overflow: clip;
     inset: calc(var(--pane-top) + 4px) auto auto calc(var(--pane-left) + 4px);
     width: calc(var(--pane-width) - 8px); height: calc(var(--pane-height) - 8px);
     visibility: var(--pane-visibility);
@@ -3320,6 +3320,12 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .browser-tab-page { container: browser-page / inline-size; }
 /* On a narrow pane the button keeps only its icon; the tooltip and accessible name still say Annotate. */
 @container browser-page (max-width: 760px) { .browser-annotate-label { display: none; } }
+/* The address gets its own row, so no button of the toolbar is cut off. */
+@container browser-page (max-width: 360px) {
+  .browser-toolbar:has(> .browser-tools) { flex-wrap: wrap; }
+  .browser-toolbar > .browser-address-wrap { order: 1; flex-basis: 100%; }
+  .browser-toolbar > .browser-tools { margin-left: auto; }
+}
 .browser-info { color: var(--text-2); background: var(--raised); }
 .browser-pane .browser-toolbar .browser-annotate-btn[aria-pressed='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--raised)); color: var(--text); }
 .annotate-bar { flex-wrap: nowrap; background: color-mix(in srgb, var(--accent) 9%, var(--panel)); color: var(--text-2); }

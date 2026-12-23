@@ -143,19 +143,28 @@ export function bookmarkFor(tab, time) {
   return { url: tab.url, title: tab.title || siteLabel(tab.url), favicon: tab.favicon, time };
 }
 
-/** App UI the page view must not cover: dialogs, menus, open disclosures and a divider being dragged. */
-const coverSelector = '.modal-backdrop, dialog[open], .menu, details[open] > :not(summary), .chat-workspace[data-resizing="true"]';
+/** Small layers and menus the page view must not cover, by what they are. */
+const coverSelector = '.modal-backdrop, dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="tooltip"], '
+  + '[popover], .menu, .add-pane-menu, .side-toolbar, .ask-peek, details[open] > :not(summary), .chat-workspace[data-resizing="true"]';
+
+/** @param {{ x: number, y: number, right: number, bottom: number, width: number, height: number }} rect @param {{ x: number, y: number, right: number, bottom: number }} bounds */
+const overlaps = (rect, bounds) => rect.width > 0 && rect.height > 0 && rect.x < bounds.right && rect.right > bounds.x
+  && rect.y < bounds.bottom && rect.bottom > bounds.y;
+
+/** Where a layer of any kind is looked for, as parts of the page area's width and height. */
+const PROBES = [0.1, 0.5, 0.9];
 
 /**
  * Whether app UI overlaps the page area. The page is a native view drawn above the whole app, so
- * it is hidden while a dialog or menu would be under it.
+ * it is hidden while anything would be under it: a known kind of small layer, or whatever else the
+ * browser finds on top of the area.
  * @param {Element} target
- * @param {ParentNode} [root]
+ * @param {ParentNode & Partial<Pick<Document, 'elementFromPoint'>>} [root]
  * @param {(element: Element) => { visibility: string, position: string }} [styleOf]
  */
 export function paneCovered(target, root = document, styleOf = (element) => getComputedStyle(element)) {
   const bounds = target.getBoundingClientRect();
-  return [...root.querySelectorAll(coverSelector)].some((element) => {
+  const known = [...root.querySelectorAll(coverSelector)].some((element) => {
     // A closed <details> still lays out its popup (Chromium hides it with content-visibility, not
     // display), so a closed menu has a real size although nothing is drawn. Counting it kept the page
     // hidden behind the closed chat menus of the sidebar rows, leaving the page area blank.
@@ -164,10 +173,26 @@ export function paneCovered(target, root = document, styleOf = (element) => getC
     const style = styleOf(element);
     if (style.visibility === 'hidden' || (element.parentElement?.matches('details')
       && style.position !== 'absolute' && style.position !== 'fixed')) return false;
-    const rect = element.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 && rect.x < bounds.right && rect.right > bounds.x
-      && rect.y < bounds.bottom && rect.bottom > bounds.y;
+    return overlaps(element.getBoundingClientRect(), bounds);
   });
+  if (known || !root.elementFromPoint) return known;
+  const own = target.closest('.browser-tab-page') ?? target;
+  return PROBES.some((across) => PROBES.some((down) => {
+    const top = root.elementFromPoint?.(bounds.x + bounds.width * across, bounds.y + bounds.height * down);
+    return Boolean(top) && !own.contains(top ?? null) && !top?.contains(target) && !top?.closest('.toast');
+  }));
+}
+
+/**
+ * The page area above any notice. A notice can stay for long, so the page ends above it and goes on.
+ * @template {{ x: number, y: number, width: number, height: number }} T
+ * @param {T} area @param {ParentNode} [root] @returns {T}
+ */
+export function aboveNotices(area, root = document) {
+  const bounds = { ...area, right: area.x + area.width, bottom: area.y + area.height };
+  const tops = [...root.querySelectorAll('.toast')].map((note) => note.getBoundingClientRect())
+    .filter((rect) => overlaps(rect, bounds)).map((rect) => Math.floor(rect.y));
+  return tops.length ? { ...area, height: Math.max(0, Math.min(...tops) - area.y) } : area;
 }
 
 /** @typedef {{ id: string, url: string, request?: number, hidden?: boolean }} BrowserView */

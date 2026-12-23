@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { browserAddress, hideBrowserView, moveBrowserTab, paneCovered, restoreBrowserTabs, showBrowserView } from '../app-ui/ui/browser-tabs.mjs';
+import { aboveNotices, browserAddress, hideBrowserView, moveBrowserTab, paneCovered, restoreBrowserTabs, showBrowserView } from '../app-ui/ui/browser-tabs.mjs';
 
 test('address bar resolves loopback, domains and search and rejects unsafe URLs', () => {
   assert.equal(browserAddress('localhost:5173/hello'), 'http://localhost:5173/hello');
@@ -93,6 +93,15 @@ test('the page view stays visible beside closed menus and hides under open ones'
   assert.equal(under(box(246, 323, 300, 127)), true);
   assert.equal(under(box(10, 10, 100, 100)), false);
   assert.equal(under(box(0, 0, 0, 0)), false);
+});
+
+test('the page ends above a notice that lies over it', () => {
+  const area = { x: 300, y: 300, width: 900, height: 400 };
+  const notes = (...elements) => aboveNotices(area, { querySelectorAll: () => elements });
+  assert.equal(notes(), area);
+  assert.equal(notes(box(10, 600, 100, 60)), area);
+  assert.deepEqual(notes(box(900, 640.5, 280, 40), box(900, 660, 280, 40)), { ...area, height: 340 });
+  assert.equal(notes(box(300, 290, 900, 40)).height, 0);
 });
 
 test('Close preview hides the browser pane and opening it again keeps the same pane and tabs', () => {

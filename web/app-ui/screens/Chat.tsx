@@ -13,6 +13,7 @@ import { chatMatches, conversationKey } from '../data/snapshot-chats';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { Fragment, type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useViewportMenu } from '../ui/use-viewport-menu';
 import { limitsForOrigin, limitsOriginOfWorkspace, originOfWorkspace } from '../data/limits-origin';
 import { CHAT_PAGE, isBusyRefusal, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
 import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
@@ -1298,6 +1299,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitche
  */
 function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: ReactNode }) {
   const [open, setOpen] = useState(false);
+  const menu = useViewportMenu<HTMLDivElement>(open);
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menuId = useId();
@@ -1318,7 +1320,7 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
     <div className="add-pane" ref={wrap}>
       <button ref={trigger} type="button" className="icon-btn add-pane-trigger" aria-label="Add pane" title="Add pane" aria-expanded={open} aria-controls={open ? menuId : undefined}
         onClick={() => { if (!open) onOpen(); setOpen(!open); }}><Icon name="plus" size={16} /></button>
-      {open && <div id={menuId} className="add-pane-menu" role="group" aria-label="Add pane" onClick={(event) => { if ((event.target as Element).closest('button')) setOpen(false); }}>{children}</div>}
+      {open && <div ref={menu} id={menuId} className="add-pane-menu" role="group" aria-label="Add pane" onClick={(event) => { if ((event.target as Element).closest('button')) setOpen(false); }}>{children}</div>}
     </div>
   );
 }

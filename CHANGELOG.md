@@ -68,6 +68,7 @@
 - State opens for a chat whose agent is running. It said it could not read the chat's record.
 - Jake tells you about questions of the agents that work for him, and no longer about those in your own chats.
 - A limit is named in full in notifications, for example "Antigravity's limit has reset".
+- A page in the browser pane no longer covers pictures, dropdown lists, tooltips, menus and notices that open over it. A narrow browser pane shows its whole toolbar and stays in its place, and the Add pane menu is no longer cut off in a short chat.
 
 ## 2.4.3 - 2026-12-22
 

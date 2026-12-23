@@ -26,7 +26,7 @@ async function prepareBrowser(page: Page, width = 1440) {
     Object.defineProperty(window, 'noyceDesktop', { value: { browser: {
       open: async ({ paneId, url }: { paneId: string; url: string }) => { tabs.set(paneId, url); visible.set(paneId, false); },
       navigate: async (url: string, paneId: string) => { tabs.set(paneId, url); return url; },
-      setBounds: async () => {},
+      setBounds: async (at: { y: number; height: number }) => { Object.assign(window, { __browserBottom: at.y + at.height, __browserAt: at }); },
       setVisible: async (show: boolean, paneId: string) => { visible.set(paneId, show); },
       history: async () => {},
       state: async (paneId: string) => ({
@@ -93,6 +93,91 @@ for (const orientation of ['horizontal', 'vertical'] as const) {
     await expect.poll(() => browserShown(page)).toBe(true);
   });
 }
+
+test('a narrow browser pane shows its whole toolbar and never slides over the chat', async ({ page, openApp }) => {
+  await prepareBrowser(page);
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await browserRow(page).click();
+  const pane = page.getByRole('region', { name: 'Browser preview' });
+  const chat = page.locator('[data-pane="chat"]');
+  const rect = (await chat.boundingBox())!;
+  await pane.locator('.pane-drag-handle').dragTo(chat, { targetPosition: { x: rect.width - 4, y: rect.height / 2 } });
+  await expect.poll(async () => (await pane.boundingBox())!.width).toBeLessThan(300);
+  const box = (await pane.boundingBox())!;
+  for (const name of ['Bookmark this page', 'Browser tools']) {
+    const button = (await pane.getByRole('button', { name }).boundingBox())!;
+    expect(button.x + button.width, name).toBeLessThanOrEqual(box.x + box.width);
+  }
+  // Nothing scrolls the pane sideways, whatever sticks out of it.
+  await pane.evaluate((element) => { element.parentElement!.scrollLeft = 40; });
+  expect((await pane.boundingBox())!.x).toBe(box.x);
+});
+
+// The page is a native view above the whole app: whatever the app draws there is only seen once the page steps aside.
+test('the page steps aside for everything the app draws over it', async ({ page, openApp }) => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  await prepareBrowser(page);
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [{ event_id: 'img-over-page', role: 'user', content: 'a picture\n\n[Image]', tool_name: null, created_at: new Date().toISOString() }],
+  }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'chat_image') return route.fulfill({ json: { type: 'chat_image', event_id: body.event_id, index: 0, data_url: png } });
+    return route.fallback();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await browserRow(page).click();
+  await expect.poll(() => browserShown(page)).toBe(true);
+
+  await page.getByRole('button', { name: /^Pasted image, / }).click();
+  await expect(page.locator('.lightbox')).toBeVisible();
+  await expect.poll(() => browserShown(page), 'behind a picture').toBe(false);
+  await page.getByRole('button', { name: 'Close image' }).click();
+  await expect.poll(() => browserShown(page), 'after the picture').toBe(true);
+
+  const host = (await page.locator('.browser-view-host').boundingBox())!;
+  const middle = { left: host.x + host.width / 2 - 60, top: host.y + host.height / 2 - 20 };
+  // Small layers by what they are, and a full-window one that says nothing about itself.
+  for (const [what, html] of [
+    ['a dropdown list', '<span role="listbox" popover="manual" class="control-options">One</span>'],
+    ['the menu of a message to Jake', '<div role="menu" popover="manual" class="jake-menu">Copy</div>'],
+    ['a tooltip', '<span role="tooltip" class="status-tip" style="display:flex">Limit</span>'],
+    ['the Add pane menu', '<div class="add-pane-menu">Terminal</div>'],
+    ['the toolbar of selected text', '<div role="toolbar" class="side-toolbar">Ask</div>'],
+    ['any other full layer', '<div style="position:fixed;inset:0;z-index:99"></div>'],
+  ]) {
+    await page.evaluate(({ html, at }) => {
+      const holder = document.createElement('div');
+      holder.id = 'over-page';
+      holder.innerHTML = html;
+      document.body.append(holder);
+      const layer = holder.firstElementChild as HTMLElement;
+      if (!layer.style.inset) Object.assign(layer.style, { position: 'fixed', inset: 'auto', left: `${at.left}px`, top: `${at.top}px`, width: '120px', height: '40px' });
+      if (layer.popover) layer.showPopover();
+    }, { html, at: middle });
+    await expect.poll(() => browserShown(page), `behind ${what}`).toBe(false);
+    await page.evaluate(() => document.getElementById('over-page')!.remove());
+    await expect.poll(() => browserShown(page), `after ${what}`).toBe(true);
+  }
+
+  // A notice can stay for long, so the page goes on above it instead of standing still.
+  await page.evaluate((left) => {
+    const note = document.createElement('div');
+    note.id = 'over-page';
+    note.className = 'toast toast-corner';
+    note.style.cssText = `left:${left}px;right:auto`;
+    note.textContent = 'A worker needs you';
+    document.body.append(note);
+  }, host.x + 20);
+  const pageBottom = () => page.evaluate(() => (window as unknown as { __browserBottom: number }).__browserBottom);
+  const noteTop = (await page.locator('#over-page').boundingBox())!.y;
+  await expect.poll(pageBottom).toBeLessThanOrEqual(noteTop);
+  expect(await browserShown(page)).toBe(true);
+  await page.evaluate(() => document.getElementById('over-page')!.remove());
+  await expect.poll(pageBottom).toBeGreaterThan(noteTop);
+});
 
 for (const width of [1440, 390]) {
   test(`browser tabs and agent requests at ${width}px`, async ({ page, openApp, daemon }) => {

@@ -13,6 +13,7 @@ import MarkdownIt from 'markdown-it';
 // source.command, the desktop's one protocol, so desktop, web and phone behave the same.
 import { highlightLines, isCode } from '../ui/highlight';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useViewportMenu } from '../ui/use-viewport-menu';
 import type { Chat, Reply, Source } from '../data/source';
 import { commandReply } from '../data/source';
 import { announceSshAttached, SSH_ATTACHED } from '../data/machines';
@@ -415,6 +416,7 @@ function ShellMenu({ source, chatId, onNew }: { source: Source; chatId: string; 
   const [fallback, setFallback] = useState('');
   const [message, setMessage] = useState('');
   const box = useRef<HTMLSpanElement>(null);
+  const menu = useViewportMenu<HTMLDivElement>(open);
   useEffect(() => {
     if (!open) return;
     let alive = true;
@@ -445,7 +447,7 @@ function ShellMenu({ source, chatId, onNew }: { source: Source; chatId: string; 
     <span ref={box} style={{ position: 'relative' }}>
       <button type="button" className="icon-btn" aria-label="New terminal" title="New terminal" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}><Icon name="plus" size={16} /></button>
       {open && (
-        <div className="menu" role="menu" aria-label="New terminal" style={{ right: 0, top: '100%' }}>
+        <div ref={menu} className="menu" role="menu" aria-label="New terminal" style={{ right: 0, top: '100%' }}>
           <div className="label">New terminal</div>
           {shells === null && <p className="small faint" style={{ padding: '6px 12px' }}>Looking for shells...</p>}
           {shells?.length === 0 && !message && <button type="button" role="menuitem" className="menu-item" onClick={() => start()}><span className="grow">Default shell</span></button>}
