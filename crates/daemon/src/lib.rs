@@ -90,6 +90,8 @@ mod playwright_preset;
 mod plugins;
 pub mod pr_loop;
 mod pr_review;
+/// Keeps the model price list up to date.
+pub mod prices;
 pub mod pro;
 mod profiles;
 mod project_dir;
@@ -128,6 +130,7 @@ mod tasks;
 pub mod update;
 pub mod vendor_limits;
 mod workers;
+mod working_folder;
 pub(crate) mod workspace_files;
 mod worktree_api;
 mod worktree_ports;
@@ -1894,6 +1897,9 @@ impl DaemonOrchestrator {
             }
             // Running chats' logs are followed closely between sweeps (see `live_ingest`).
             let live = live_ingest::Live::new(watcher.live_feed());
+            // Known before the first sweep, which reads all of a new computer's old history: a
+            // chat started meanwhile is read at once instead of after it.
+            live.look_in(noyce_platform::discover_agent_roots());
             let _follower = live_ingest::spawn(db_path_live, Arc::clone(&live));
             run_reconcile_loop(interval, watching, &mut watcher, move || {
                 let followed = live.followed();

@@ -211,6 +211,7 @@ pub(super) fn codex_models_from_cache(
         return Vec::new();
     };
     let mut seen = std::collections::HashSet::new();
+    let prices = noyce_core::pricing::current();
     models
         .iter()
         .filter_map(|entry| {
@@ -228,9 +229,9 @@ pub(super) fn codex_models_from_cache(
             {
                 return None;
             }
-            let pricing = noyce_core::pricing::all_model_pricings()
-                .iter()
-                .find(|price| price.family.eq_ignore_ascii_case(model));
+            let rates = prices
+                .price(model, now.date_naive())
+                .map(|price| price.rates);
             Some(ModelCatalogItem {
                 agent: "codex".into(),
                 model: model.into(),
@@ -246,10 +247,10 @@ pub(super) fn codex_models_from_cache(
                     .get("context_window")
                     .and_then(serde_json::Value::as_u64)
                     .filter(|value| *value > 0)
-                    .or_else(|| pricing.map(|price| price.context_window)),
+                    .or_else(|| rates.and_then(|_| noyce_core::pricing::context_window(model))),
                 remaining_pct: None,
-                input_cost_per_mtok: pricing.map(|price| price.input_per_mtok_usd),
-                output_cost_per_mtok: pricing.map(|price| price.output_per_mtok_usd),
+                input_cost_per_mtok: rates.map(|rates| rates.input),
+                output_cost_per_mtok: rates.map(|rates| rates.output),
                 availability_source: "codex_cli_cache".into(),
                 observed_at: observed.to_rfc3339(),
             })

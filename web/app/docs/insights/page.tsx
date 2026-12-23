@@ -36,7 +36,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Can I trust these numbers?"}</h2>
-        <p>{"Spend is what the same tokens would cost at public API prices. It is not your subscription bill. Every dollar amount is an estimate and carries a ~. When none of the usage in a period has a known price, Spend says Cost not known instead of a number; when only part of it does, the amount counts the priced part and says + unpriced (the status bar shows today's spend the same way). In Limits, a reading that may be old says Last reading may be out of date. A reset that has passed shows Reset passed, waiting for a new reading, and a missing value shows Not reported rather than zero. The quota and cost guide explains where each number comes from."}</p>
+        <p>{"Spend is what the same tokens would cost at public API prices. It is not your subscription bill. Each turn is priced at what the model cost on the day it ran, from a public price list that Noyce downloads once a day (Settings > Advanced > Model prices). Every dollar amount is an estimate and carries a ~. When none of the usage in a period has a known price, Spend says Cost not known instead of a number; when only part of it does, the amount counts the priced part and carries a *, and pointing at it says how many turns are unpriced (the status bar shows today's spend the same way). In Limits, a reading that may be old says Last reading may be out of date. A reset that has passed shows Reset passed, waiting for a new reading, and a missing value shows Not reported rather than zero. The quota and cost guide explains where each number comes from."}</p>
       </section>
       <section>
         <h2>{"Why does an agent show no limits?"}</h2>

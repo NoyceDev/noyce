@@ -306,6 +306,33 @@ impl Database {
         rows.collect::<Result<_, _>>().map_err(Error::from)
     }
 
+    /// The latest calls that say which checkout a chat's own agent works in, newest first, each
+    /// with the folder its session ran in: files it changed, worktrees it added, commits it made.
+    /// Subagents are left out: one may have a worktree of its own.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the store cannot be read.
+    pub fn ledger_checkout_steps(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Vec<(ToolStep, Option<String>)>, Error> {
+        let sql = format!(
+            "SELECT {STEP_COLUMNS}, (SELECT cwd FROM session WHERE id=session_id)
+             FROM ledger_step WHERE conversation_id=?1 AND outcome<>'failed'
+               AND (class IN ('edit','write','delete') AND paths_json IS NOT NULL
+                    OR class='shell' AND (command_redacted LIKE '%git%worktree add %'
+                                          OR command_redacted LIKE '%git% commit%'))
+               AND NOT EXISTS (SELECT 1 FROM session
+                               WHERE id=session_id AND parent_session_id IS NOT NULL)
+             ORDER BY started_at DESC, ledger_step.id DESC LIMIT 50"
+        );
+        let mut statement = self.conn.prepare_cached(&sql)?;
+        let rows = statement.query_map([conversation_id], |row| {
+            Ok((step_from_row(row)?, row.get(16)?))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(Error::from)
+    }
+
     /// What people and agents put on record for a conversation, oldest first.
     ///
     /// # Errors

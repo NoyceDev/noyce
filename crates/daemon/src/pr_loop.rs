@@ -1382,7 +1382,10 @@ async fn handle_draft(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
             )
         });
     }
-    let ws = Path::new(workspace);
+    // The checkout whose pull request is on the screen: the agent's own worktree, if it made one.
+    let chat = request.get("session_id").and_then(Value::as_str);
+    let shown = crate::working_folder::acted_on(db, chat.unwrap_or_default()).await;
+    let ws = shown.as_deref().unwrap_or(Path::new(workspace));
     let branch = current_git_branch(ws)
         .await
         .unwrap_or_else(|_| "HEAD".to_string());

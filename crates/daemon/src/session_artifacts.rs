@@ -179,15 +179,30 @@ async fn session_artifacts(
     db: &Arc<Mutex<Database>>,
     session_id: &str,
 ) -> Result<Vec<ArtifactItem>, (StatusCode, &'static str)> {
+    let workspace = crate::working_folder::shown(db, session_id)
+        .await
+        .map_err(|message| (StatusCode::NOT_FOUND, message))?;
     let db = Arc::clone(db);
     let id = session_id.to_owned();
     tokio::task::spawn_blocking(move || {
         let references = {
             let guard = db.blocking_lock();
-            let workspace = resolve_session_workspace(&guard, &id)
-                .map_err(|message| (StatusCode::NOT_FOUND, message))?;
-            referenced_workspace_files(&guard, &id, &workspace)
-                .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message))?
+            let read = |folder: &Path| {
+                referenced_workspace_files(&guard, &id, folder)
+                    .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message))
+            };
+            let mut found = read(&workspace)?;
+            // Documents written before the agent moved to a worktree of its own.
+            if let Ok(opened) = resolve_session_workspace(&guard, &id)
+                && opened != workspace
+            {
+                for file in read(&opened)? {
+                    if found.len() < MAX_ARTIFACTS && !found.iter().any(|f| f.path == file.path) {
+                        found.push(file);
+                    }
+                }
+            }
+            found
         };
         Ok(preview_references(references))
     })

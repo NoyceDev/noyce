@@ -152,6 +152,7 @@ impl SourceAdapter for OpenCodeAdapter {
                                     cache_write_5m_tokens,
                                     cache_write_1h_tokens: 0,
                                 },
+                                ts,
                             );
                             batch.usage_records.push(UsageRecord {
                                 dedup_key: format!("opencode:{native_id}:{event_id}"),
@@ -169,7 +170,7 @@ impl SourceAdapter for OpenCodeAdapter {
                                 cost_usd: eval.cost_usd,
                                 cache_savings_usd: eval.cache_savings_usd,
                                 cost_basis: eval.cost_basis,
-                                pricing_version: eval.pricing_version.to_owned(),
+                                pricing_version: eval.pricing_version,
                             });
                         }
                     }

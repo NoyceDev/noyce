@@ -420,7 +420,7 @@ impl SourceAdapter for AntigravityAdapter {
                             cache_write_5m_tokens: 0,
                             cache_write_1h_tokens: 0,
                         };
-                        let eval = calculate_cost(model, &breakdown);
+                        let eval = calculate_cost(model, &breakdown, ts);
                         batch.usage_records.push(UsageRecord {
                             dedup_key,
                             session_id: session_id.clone(),
@@ -437,7 +437,7 @@ impl SourceAdapter for AntigravityAdapter {
                             cost_usd: eval.cost_usd,
                             cache_savings_usd: eval.cache_savings_usd,
                             cost_basis: eval.cost_basis,
-                            pricing_version: eval.pricing_version.to_owned(),
+                            pricing_version: eval.pricing_version,
                         });
                     }
                 }
@@ -760,11 +760,12 @@ pub fn generation_usage(
                 cache_write_5m_tokens: 0,
                 cache_write_1h_tokens: 0,
             };
-            let eval = calculate_cost(model, &breakdown);
+            let timestamp = at(generation);
+            let eval = calculate_cost(model, &breakdown, timestamp);
             UsageRecord {
                 dedup_key: generation_dedup_key(conversation, generation.idx),
                 session_id: session_id.clone(),
-                timestamp: at(generation),
+                timestamp,
                 model: model.to_owned(),
                 input_tokens: generation.input_tokens,
                 output_tokens: generation.output_tokens,
@@ -779,7 +780,7 @@ pub fn generation_usage(
                 cost_usd: eval.cost_usd,
                 cache_savings_usd: eval.cache_savings_usd,
                 cost_basis: eval.cost_basis,
-                pricing_version: eval.pricing_version.to_owned(),
+                pricing_version: eval.pricing_version,
             }
         })
         .collect()

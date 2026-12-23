@@ -85,6 +85,15 @@ impl Live {
         })
     }
 
+    /// Says where the agents keep their logs. Until this is known a notice about a log is dropped.
+    pub(crate) fn look_in(&self, roots: Vec<AgentRoot>) {
+        let unwatched = roots
+            .iter()
+            .any(|root| root.exists && noyce_platform::wsl::is_wsl_path(&root.path));
+        self.unwatched.store(unwatched, Ordering::Release);
+        *self.roots.lock().unwrap_or_else(PoisonError::into_inner) = roots;
+    }
+
     /// Logs followed here, which a sweep leaves alone: their new lines are read and announced
     /// within a poll, where a sweep would announce them only when it finishes.
     pub(crate) fn followed(&self) -> HashSet<PathBuf> {
@@ -136,22 +145,17 @@ impl Live {
             pinned_logs(db, &report.roots)
         };
         BUSY.store(!hosted.is_empty(), Ordering::Release);
-        let unwatched = report
-            .roots
-            .iter()
-            .any(|root| root.exists && noyce_platform::wsl::is_wsl_path(&root.path));
-        self.unwatched.store(unwatched, Ordering::Release);
+        self.look_in(report.roots);
         let mut tail = self.tail();
         for (file, size, modified) in &report.grown {
             tail.grew(file, *size, *modified, now);
         }
         tail.set_pins(&pins, now);
         // The follower sleeps until woken while it has nothing to check.
-        if !tail.is_empty() || unwatched {
+        if !tail.is_empty() || self.unwatched.load(Ordering::Acquire) {
             self.feed.wake();
         }
         drop(tail);
-        *self.roots.lock().unwrap_or_else(PoisonError::into_inner) = report.roots;
         announce(db, report.sessions, report.min_turns);
     }
 }
@@ -281,6 +285,51 @@ fn step(live: &Live, db: &mut Database) {
 mod tests {
     use super::*;
     use noyce_core::AgentId;
+
+    /// On a new computer the first sweep reads all of the old history, which takes minutes. A chat
+    /// started meanwhile must not wait for it.
+    #[tokio::test]
+    async fn a_new_chat_is_read_before_the_first_sweep_ends() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("projects");
+        let folder = root.join("-work-app");
+        std::fs::create_dir_all(&folder).expect("mkdir");
+        let watcher = noyce_ingest::watcher::IngestWatcher::with_paths(
+            std::slice::from_ref(&root),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let path = dir.path().join("state.db");
+        let db = Database::open(&path).expect("db");
+        let live = Live::new(watcher.live_feed());
+        live.look_in(vec![AgentRoot {
+            agent: AgentId::ClaudeCode,
+            path: root,
+            exists: true,
+        }]);
+        let follower = spawn(path, Arc::clone(&live));
+        let id = "11111111-2222-3333-4444-555555555555";
+        std::fs::write(
+            folder.join(format!("{id}.jsonl")),
+            format!(
+                "{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"/work/app\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-05T10:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"hello\"}}}}\n"
+            ),
+        )
+        .expect("write");
+        let shown = || {
+            db.conversation_chat(&format!("claude-code:{id}"), None, None)
+                .expect("chat")
+                .len()
+        };
+        for _ in 0..200 {
+            if shown() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        follower.abort();
+        assert_eq!(shown(), 1);
+    }
 
     #[tokio::test]
     async fn a_followed_log_that_grows_is_ingested_and_announced() {

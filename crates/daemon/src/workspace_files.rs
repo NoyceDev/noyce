@@ -979,22 +979,21 @@ pub(crate) async fn remote_command(
     if let Some(reply) = crate::ssh_host::files_command(db, session_id, request).await {
         return reply;
     }
-    let rel_path = request
-        .get("path")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let (workspace, chat_files) = {
-        let db = db.lock().await;
-        match resolve_session_workspace(&db, session_id) {
-            Ok(path) => {
-                let chat_files = remote
-                    .then(|| ChatFiles::of(&db, session_id, &path))
-                    .map(Arc::new);
-                (path, chat_files)
-            }
+    let named = request.get("path").and_then(Value::as_str).unwrap_or("");
+    let saves = request_type == "save_repo_file";
+    let (workspace, rel_path) =
+        match crate::working_folder::of_file(db, session_id, named, saves).await {
+            Ok(found) => found,
             Err(message) => return json!({"type": "error", "message": message}),
-        }
+        };
+    let chat_files = if remote {
+        let db = db.lock().await;
+        // Older attachments moved out of the folder the chat was opened in.
+        let opened = resolve_session_workspace(&db, session_id);
+        let opened = opened.as_deref().unwrap_or(&workspace);
+        Some(Arc::new(ChatFiles::of(&db, session_id, opened)))
+    } else {
+        None
     };
     let session_owned = session_id.to_owned();
     match request_type {

@@ -39,6 +39,11 @@ const nextConfig = {
         destination: "/downloads/install.sh",
       },
       {
+        // The model price list a daily GitHub Action publishes.
+        source: "/prices.json",
+        destination: "https://raw.githubusercontent.com/NoyceDev/prices/main/prices.json",
+      },
+      {
         source: "/install.sh",
         destination: "/downloads/install.sh",
       },
