@@ -797,3 +797,43 @@ async fn several_agents_in_order_are_one_task_and_its_steps_can_be_given_away() 
     let none = jake(json!({"op":"again","task":name})).await.unwrap_err();
     assert!(none.contains("No check"), "{none}");
 }
+
+#[tokio::test]
+async fn work_on_another_computer_is_a_step_there_and_a_wrong_name_is_said_at_once() {
+    use noyce_core::jake::{JakeMachine, JakeSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let machine = |id: &str, name: &str| JakeMachine {
+        id: id.into(),
+        name: name.into(),
+    };
+    let settings = JakeSettings {
+        machines: vec![machine("mini", "Mac mini"), machine("tower", "Tower")],
+        ..db.lock().await.jake_settings().unwrap()
+    };
+    db.lock().await.jake_set_settings(&settings).unwrap();
+    let jake = async |args: Value| work(&db, &args, &Apis::live()).await;
+    let start = |on: &str| json!({"op":"start","project":"shop","what":"Fix the export","agent":"codex","check":"antigravity","on":on});
+    let why = jake(start("the fridge")).await.unwrap_err();
+    assert!(why.contains("Mac mini"), "{why}");
+    jake(start("the mac mini")).await.unwrap();
+    let task = db.lock().await.jake_tasks(true).unwrap().remove(0);
+    let steps = task.wanted.unwrap().steps;
+    let all: Vec<_> = steps
+        .iter()
+        .map(|it| (it.agent.as_deref(), it.on.as_deref(), it.changes, it.checks))
+        .collect();
+    assert_eq!(
+        all,
+        [
+            (Some("codex"), Some("Mac mini"), true, None),
+            (Some("antigravity"), None, false, Some(1)),
+        ]
+    );
+    assert_eq!(steps[0].what, "Fix the export");
+    let name = task.ticket_key;
+    let hand = |on: &str| json!({"op":"hand","task":name,"step":1,"on":on});
+    assert!(jake(hand("the fridge")).await.is_err());
+    let seen = jake(hand("tower")).await.unwrap();
+    assert!(seen.contains("(Codex on Tower)"), "{seen}");
+}

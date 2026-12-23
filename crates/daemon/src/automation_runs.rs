@@ -52,15 +52,23 @@ pub(crate) struct RunRequest {
     pub review: Option<crate::jake::Review>,
 }
 
+/// The source of a step that Jake sent from another computer.
+pub(crate) const GUEST: &str = "jake-guest";
+
 impl RunRequest {
     /// Nobody watches it: a scheduled task, a bot's or Jake's.
     fn unattended(&self) -> bool {
-        matches!(self.source.as_str(), "job" | "bot" | "jake")
+        matches!(self.source.as_str(), "job" | "bot") || self.jakes()
+    }
+
+    /// A step of Jake's, also one he sent from another computer.
+    fn jakes(&self) -> bool {
+        matches!(self.source.as_str(), "jake" | GUEST)
     }
 
     /// Its agent ends with it. A bot's stays for the next request in the thread.
     fn ends_agent(&self) -> bool {
-        matches!(self.source.as_str(), "job" | "jake")
+        self.source == "job" || self.jakes()
     }
 }
 
@@ -334,12 +342,7 @@ fn unattended_env(run: &AutomationRun) -> Vec<(String, String)> {
         env.extend(noyce_pty::web_access_env(!run.request.channel_only));
         return env;
     }
-    if let Some(access) = run
-        .request
-        .access
-        .as_ref()
-        .filter(|_| run.request.source == "jake")
-    {
+    if let Some(access) = run.request.access.as_ref().filter(|_| run.request.jakes()) {
         return vec![
             (noyce_pty::UNATTENDED_ENV.to_owned(), access.clone()),
             only_noyce_tools(),
@@ -359,7 +362,7 @@ fn unattended_env(run: &AutomationRun) -> Vec<(String, String)> {
 /// Tells the owner about a scheduled task's run once per `key`, as a desktop notification.
 async fn tell(db: &Arc<Mutex<Database>>, run: &AutomationRun, key: &str, message: String) {
     // Jake tells about his tasks himself; one of their steps ending is no news.
-    if !run.request.unattended() || run.request.source == "jake" && key == "ended" {
+    if !run.request.unattended() || run.request.jakes() && key == "ended" {
         return;
     }
     let conversation = if run.launched {
@@ -591,7 +594,7 @@ async fn start_agent(
         )
         .await
         .map_err(|error| error.to_string())?;
-        if run.request.source == "jake"
+        if run.request.jakes()
             && let Err(error) = noyce_platform::priority::lower_priority(record.child_pid)
         {
             tracing::debug!(%error, "could not lower the priority of Jake's agent");
@@ -614,7 +617,7 @@ async fn start_agent(
                     guard.save_conversation_profile(&record.session_id, pid)?;
                 }
                 // Asked for from a phone or a messenger, so it can be opened there too.
-                if matches!(run.request.source.as_str(), "bot" | "jake") {
+                if run.request.source == "bot" || run.request.jakes() {
                     guard.set_conversation_remote_exposed(&record.session_id, true)?;
                 }
                 Ok(())
@@ -1666,6 +1669,8 @@ fn source_enabled(db: &Database, run: &AutomationRun) -> bool {
         "jake" => db.jake_task(&run.request.source_id).is_ok_and(|task| {
             task.is_some_and(|it| it.status == noyce_core::jake::TaskStatus::Running)
         }),
+        // Jake's other computer stops it by name.
+        GUEST => true,
         "bot" => crate::bots::run_enabled_for_profile(
             db,
             run.request

@@ -194,11 +194,23 @@ pub(super) async fn pack(
     let Some(tree) = worktree(steps) else {
         return Ok(None);
     };
+    let kept = packs();
+    let known = |pack: &Pack| kept.contains(&(slug(&task.id), pack.print()));
+    pack_tree(&task.id, tree, me, known).await
+}
+
+/// Packs the folder `tree` of a task. `None` when it is `known` as it is.
+pub(super) async fn pack_tree(
+    task: &str,
+    tree: WorktreeRecord,
+    me: &str,
+    known: impl Fn(&Pack) -> bool,
+) -> Result<Option<Pack>, String> {
     let path = Path::new(&tree.path);
-    let name = slug(&task.id);
+    let name = slug(task);
     let (head, work) = save(path, &name).await?;
     let mut pack = Pack {
-        task: task.id.clone(),
+        task: task.to_owned(),
         by: me.to_owned(),
         run: tree.session_id,
         branch: tree.branch,
@@ -208,7 +220,7 @@ pub(super) async fn pack(
         work,
         bundle: String::new(),
     };
-    if packs().contains(&(name.clone(), pack.print())) {
+    if known(&pack) {
         return Ok(None);
     }
     let file = Scratch::new(path).await?;
@@ -229,19 +241,20 @@ pub(super) async fn pack(
     .await?;
     let size = std::fs::metadata(&file.file).map_or(u64::MAX, |it| it.len());
     if size > MOST {
-        return Err("The work of a task is too large to move.".to_owned());
+        return Err("The work of a task is too large to move: it is over 15 MB.".to_owned());
     }
     pack.bundle = encode_base64(&std::fs::read(&file.file).map_err(|error| error.to_string())?);
     Ok(Some(pack))
 }
 
 /// Puts carried work into `repo` on this machine, as the folder of its task. `mine` is the folder
-/// the task has here already, from before it moved away. What is in there is saved first.
+/// the task has here already, from before it moved away. What is in there is saved first. Gives the
+/// folder it is in.
 pub(super) async fn unpack(
     pack: &Pack,
     repo: &Path,
     mine: Option<WorktreeRecord>,
-) -> Result<(), String> {
+) -> Result<WorktreeRecord, String> {
     let commit = |it: &str| it.len() >= 40 && it.bytes().all(|it| it.is_ascii_hexdigit());
     if ![&pack.head, &pack.work, &pack.base_commit]
         .into_iter()
@@ -266,7 +279,14 @@ pub(super) async fn unpack(
             &format!("+{reference}:{reference}"),
         ],
     )
-    .await?;
+    .await
+    .map_err(|error| {
+        if error.contains("prerequisite") {
+            "The project there lacks commits this builds on, and they could not be fetched. Push them, or fetch them there.".to_owned()
+        } else {
+            error
+        }
+    })?;
     let brought = git(repo, &["rev-parse", &reference]).await?;
     let on = git(repo, &["rev-parse", &format!("{reference}^")]).await?;
     if (brought.as_str(), on.as_str()) != (pack.work.as_str(), pack.head.as_str()) {
@@ -290,10 +310,18 @@ pub(super) async fn unpack(
     git(path, &["clean", "--quiet", "-fd"]).await?;
     git(path, &["read-tree", "-u", "-m", "HEAD", &pack.work]).await?;
     git(path, &["reset", "--quiet"]).await?;
-    Ok(())
+    Ok(tree)
 }
 
 impl Pack {
+    /// The same work, for a folder that is filed under `run`.
+    pub(super) fn filed_under(self, run: &str) -> Self {
+        Self {
+            run: run.to_owned(),
+            ..self
+        }
+    }
+
     /// Whether this machine packed it: then its own folder is at least as new.
     pub(super) fn is_by(&self, me: &str) -> bool {
         self.by == me

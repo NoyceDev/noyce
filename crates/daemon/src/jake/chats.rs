@@ -260,6 +260,12 @@ async fn open(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
             request["folder"] = json!(folder);
             request["persistent"] = json!(true);
         }
+        Spot::Peer(machine) => {
+            return Err(format!(
+                "A chat opens on the computer you are on. For work on {}, start a task with noyce_steps, with on.",
+                machine.name
+            ));
+        }
     }
     // Never more than the project allows with nobody watching.
     let begun = said(crate::project_trust::unwatched(dispatch(db, request)).await)?;

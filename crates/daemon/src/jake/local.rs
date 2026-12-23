@@ -3,7 +3,7 @@
 
 use super::watch::{Polled, WatchError, event, save};
 use crate::automation::store;
-use crate::automation_runs::{RunStatus, load};
+use crate::automation_runs::{GUEST, RunStatus, load};
 use crate::commit_writer;
 use noyce_core::jake::{EventKind, EventSource, JakeSettings, StateNow};
 use noyce_core::redact::redact_chat_content;
@@ -82,7 +82,7 @@ pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError
             .map(|at| at.to_utc());
         // His own runs report through their task.
         if run.status == RunStatus::Failed
-            && run.request.source != "jake"
+            && !matches!(run.request.source.as_str(), "jake" | GUEST)
             && let Some(ended) = ended
             && now - ended < chrono::Duration::days(1)
         {

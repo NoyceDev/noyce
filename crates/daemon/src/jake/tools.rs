@@ -9,8 +9,9 @@ use crate::automation::store;
 use crate::integration_tools::{Apis, Tool, run_approved};
 use chrono::Utc;
 use noyce_core::jake::{
-    EventKind, EventSource, JakeEvent, MemorySection, OutboxState, SourceMapping, TaskStatus,
-    Template, Wanted, branch_for, forget, map_project, memory_items, remember, search_memory,
+    EventKind, EventSource, JakeEvent, JakeMachine, MemorySection, OutboxState, SourceMapping,
+    TaskStatus, Template, Wanted, WantedStep, branch_for, forget, map_project, memory_items,
+    remember, search_memory,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, JakeTask, ListItem};
@@ -437,7 +438,7 @@ pub(super) fn one<T>(
 }
 
 /// Projects there can be work in.
-fn projects(db: &Database) -> Result<Vec<noyce_core::Project>, noyce_store::Error> {
+pub(super) fn projects(db: &Database) -> Result<Vec<noyce_core::Project>, noyce_store::Error> {
     let mut all = db.list_projects()?;
     all.retain(|it| !it.is_unassigned() && !it.is_scratch());
     Ok(all)
@@ -661,7 +662,18 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
         ))
     };
     let mut wanted = wanted(args).await?;
-    let steps = super::steps::read(db, args).await?;
+    let mut steps = super::steps::read(db, args).await?;
+    if let Some(project) = word(args, "project") {
+        for (step, number) in steps.iter_mut().zip(1..) {
+            let Some(on) = &step.on else { continue };
+            let spot = super::spot::spot(db, Some(project), Some(on)).await;
+            let spot = spot.map_err(|why| format!("Step {number}: {why}"))?.1;
+            // By its own name, which stays right when Jake moves.
+            if let Some(machine) = spot.machine() {
+                step.on = Some(machine.name);
+            }
+        }
+    }
     if !steps.is_empty() {
         let twice = ["agent", "check", "on", "how"];
         if twice.iter().any(|key| word(args, key).is_some()) {
@@ -695,10 +707,40 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
             Spot::Folder(folder) => {
                 wanted.get_or_insert_default().folder = Some(folder);
             }
-            Spot::Machine { name, .. } => {
-                return Err(format!(
-                    "A task needs the project on the computer you are on. On {name}, open a chat with noyce_chat instead, with the whole task as text."
-                ));
+            Spot::Machine { name, .. } | Spot::Peer(JakeMachine { name, .. }) => {
+                if how == Some(Template::Review) {
+                    return Err(
+                        "A pull request is reviewed on the computer you are on. Leave on out."
+                            .to_owned(),
+                    );
+                }
+                let all = wanted.get_or_insert_default();
+                let changes = how != Some(Template::InvestigateOnly);
+                all.steps = vec![WantedStep {
+                    what: all
+                        .said
+                        .clone()
+                        .unwrap_or_else(|| "Do what the ticket asks.".into()),
+                    agent: all.agent.take(),
+                    model: all.model.take(),
+                    effort: all.effort.take(),
+                    on: Some(name),
+                    changes,
+                    ..WantedStep::default()
+                }];
+                if how == Some(Template::Fix) {
+                    all.steps.push(WantedStep {
+                        what: "Check whether the work does what was asked.".into(),
+                        agent: all.check_by.take(),
+                        checks: Some(1),
+                        ..WantedStep::default()
+                    });
+                }
+                how = Some(if changes {
+                    Template::ImplementOnly
+                } else {
+                    Template::InvestigateOnly
+                });
             }
         }
     }

@@ -1,13 +1,18 @@
 //! Works on tasks: one step after another, each a run of one of the person's own agents.
 
+use super::far::Far;
+use super::guest::{self, Ask, Host, Said, Stand, Who};
 use super::intake::today;
 use super::limits;
 use super::memory;
 use super::outbox::Outbox;
+use super::spot::{self, Spot};
+use super::work;
 use crate::automation::store;
 use crate::automation_runs::{self as runs, AutomationRun, RunRequest, RunStatus};
 use crate::worktree_session::{self as worktrees, WorktreeError, WorktreeRecord};
 use chrono::{DateTime, Datelike as _, Utc};
+use futures_util::future::BoxFuture;
 use noyce_core::jake::{
     AlertScope, Answer, BriefKind, BudgetVerdict, Did, EventKind, EventSource, Handed,
     JakeSettings, LoadSnapshot, MemorySection, PickPolicy, StepKind, StepState, StepVerdict,
@@ -32,10 +37,11 @@ pub(super) const AGENTS: [(&str, &str); 4] = [
 ];
 
 // How a step ended, as the person reads it.
+const GIVEN: &str = "Given to somebody else.";
 pub(super) const DONE: &str = "Finished.";
 const LIMIT: &str = "The agent reached its usage limit.";
-const LOST: &str = "Noyce lost track of this step.";
-const CAP: &str = "Stopped at the token cap you set.";
+pub(super) const LOST: &str = "Noyce lost track of this step.";
+pub(super) const CAP: &str = "Stopped at the token cap you set.";
 const NOT_SET_UP: &str =
     "The agent has a question only you can answer, such as a sign-in. Open it once yourself.";
 
@@ -67,6 +73,12 @@ pub(super) fn installed() -> Vec<&'static str> {
     AGENTS.iter().filter(is).map(|it| it.0).collect()
 }
 
+fn his_worktrees() -> u32 {
+    let trees = worktrees::record_index(&worktrees::managed_root());
+    let his = |it: &&WorktreeRecord| it.branch.starts_with("jake/") && is_there(it);
+    u32::try_from(trees.values().filter(his).count()).unwrap_or(u32::MAX)
+}
+
 fn look() -> Computer {
     let power = noyce_platform::power::power();
     Computer {
@@ -77,14 +89,22 @@ fn look() -> Computer {
             idle_secs: noyce_platform::power::idle_secs(),
             is_laptop: power.has_battery,
             running_steps: 0,
-            jake_worktrees: 0,
+            jake_worktrees: his_worktrees(),
         },
         agents: installed(),
     }
 }
 
+/// This computer, for a step that another one asks for.
+pub(super) fn host() -> Host {
+    Host::live(look)
+}
+
 /// Whether one of his steps is running, so the computer must not sleep.
 pub(crate) fn working(db: &Database) -> Result<bool, Error> {
+    if super::guest::working(db) {
+        return Ok(true);
+    }
     if !super::hop::here() {
         return Ok(false);
     }
@@ -92,16 +112,24 @@ pub(crate) fn working(db: &Database) -> Result<bool, Error> {
     Ok(tasks.iter().any(|task| task.status == TaskStatus::Running))
 }
 
+#[derive(Clone)]
 pub(super) struct Engine {
-    db: Arc<Mutex<Database>>,
+    pub(super) db: Arc<Mutex<Database>>,
     look: Arc<dyn Fn() -> Computer + Send + Sync>,
     outbox: Outbox,
+    host: Host,
+    pub(super) far: Far,
 }
 
 impl Engine {
     pub(super) fn new(db: Arc<Mutex<Database>>) -> Self {
         let outbox = Outbox::shared(&db);
-        Self::on(db, look, outbox)
+        let far = Far::new(super::hop::reach(&db));
+        Self {
+            host: host(),
+            far,
+            ..Self::on(db, look, outbox)
+        }
     }
 
     pub(super) fn on(
@@ -109,10 +137,27 @@ impl Engine {
         look: impl Fn() -> Computer + Send + Sync + 'static,
         outbox: Outbox,
     ) -> Self {
+        let look: Arc<dyn Fn() -> Computer + Send + Sync> = Arc::new(look);
+        let there = Arc::clone(&look);
+        let ready = move |agent: String, _| -> BoxFuture<'static, Result<(), String>> {
+            let known = there().agents.contains(&agent.as_str());
+            let why = format!(
+                "{} is not installed.",
+                noyce_core::effort::agent_name(&agent)
+            );
+            Box::pin(async move { if known { Ok(()) } else { Err(why) } })
+        };
         Self {
             db,
-            look: Arc::new(look),
+            host: Host {
+                look: Arc::clone(&look),
+                ready: Arc::new(ready),
+            },
+            look,
             outbox,
+            far: Far::new(Arc::new(|machine, _| {
+                Box::pin(async move { Err(format!("{} does not answer.", machine.name)) })
+            })),
         }
     }
 
@@ -168,122 +213,65 @@ impl Engine {
             self.set(task, TaskStatus::Queued, None).await?;
             return Ok(None);
         };
+        if step.machine_id.is_some() {
+            let (it, task, step, settings) =
+                (self.clone(), task.clone(), step.clone(), settings.clone());
+            let id = task.id.clone();
+            self.far
+                .apart(&id, async move { it.follow(&task, step, &settings).await });
+            return Ok(None);
+        }
         let Some(run) = all.iter().find(|run| Some(&run.id) == step.run_id.as_ref()) else {
             self.end(step, LOST).await?;
             self.set(task, TaskStatus::Queued, None).await?;
             return Ok(None);
         };
-        match run.status {
-            RunStatus::Completed => {
-                let listed = step.place.is_some();
-                if (step.kind.only_reads() || listed) && run.output.is_none() {
-                    // Its last message is the result, and is read a moment after it ends.
-                    let ended = run.finished_at.as_deref();
-                    let ended = ended.and_then(|at| DateTime::parse_from_rfc3339(at).ok());
-                    if self.keep_answer(run, step.started_at).await? {
-                        return Ok(Some(run.id.clone()));
-                    }
-                    if ended.is_some_and(|at| Utc::now() - at.to_utc() < ANSWER_WAIT) {
-                        return Ok(Some(run.id.clone()));
-                    }
-                    // What it changed is there all the same.
-                    let checks =
-                        listed && list_step(task, step).is_some_and(|it| it.checks.is_some());
-                    if step.kind.only_reads() || checks {
-                        self.end(step, NO_ANSWER).await?;
-                        self.ask(task, NO_ANSWER).await?;
-                        return Ok(None);
-                    }
-                }
-                let mut step = step.clone();
-                step.report = run
-                    .output
-                    .as_deref()
-                    .filter(|_| listed)
-                    .map(redact_chat_content);
-                self.end(&step, DONE).await?;
-                self.learn(task, &step).await;
-                self.move_on(task).await?;
+        let listed = step.place.is_some();
+        let waits = step.kind.only_reads() || listed;
+        let from = task.started_at.unwrap_or(task.created_at);
+        let budget = budget(&self.db, &task.id, from, settings).await?;
+        match stand(&self.db, run, step.started_at, waits, budget, settings).await? {
+            Stand::Going => Ok(Some(run.id.clone())),
+            Stand::Done { report } => {
+                self.finish(task, step, report).await?;
                 Ok(None)
             }
             // The next agent tries; when none is left the person is asked.
-            RunStatus::Failed => {
-                self.end(step, run.error.as_deref().unwrap_or("The agent failed."))
-                    .await?;
-                self.set(task, TaskStatus::Queued, None).await?;
-                Ok(None)
-            }
-            RunStatus::Stopping => Ok(Some(run.id.clone())),
-            RunStatus::Stopped => {
-                self.end(step, "Stopped.").await?;
-                let why = run.error.as_deref().unwrap_or("The step was stopped.");
-                self.ask(task, why).await?;
-                Ok(None)
-            }
-            _ if run.limit_hit => {
-                self.end(step, LIMIT).await?;
-                self.set(task, TaskStatus::Queued, None).await?;
-                Ok(None)
-            }
-            // It may have taken its text already; what it asks before any work is about itself.
-            RunStatus::WaitingForAgent | RunStatus::Running
-                if run.needs_you.is_some()
-                    && !run.saw_busy
-                    && Utc::now() - step.started_at > SETUP_WAIT =>
-            {
-                self.end(step, NOT_SET_UP).await?;
-                self.set(task, TaskStatus::Queued, None).await?;
-                Ok(None)
-            }
-            _ => {
-                let Some(why) = self.trouble(task, step, run, settings).await? else {
-                    return Ok(Some(run.id.clone()));
-                };
+            Stand::Failed { why } => {
                 self.end(step, &why).await?;
+                self.set(task, TaskStatus::Queued, None).await?;
+                Ok(None)
+            }
+            Stand::Stuck { why } => {
+                let stopped = run.status == RunStatus::Stopped;
+                self.end(step, if stopped { "Stopped." } else { &why })
+                    .await?;
                 self.ask(task, &why).await?;
                 Ok(None)
             }
         }
     }
 
-    /// Keeps the last message of a finished agent as what its run found. `false` when it is not
-    /// in the record yet.
-    async fn keep_answer(&self, run: &AutomationRun, since: DateTime<Utc>) -> Result<bool, String> {
-        let mut run = run.clone();
-        store(&self.db, move |db| {
-            let native = run.native_id.as_ref().unwrap_or(&run.session_id);
-            let Some(text) = db.finished_answer(native, since)? else {
-                return Ok(false);
-            };
-            run.output = Some(redact_chat_content(&text));
-            if let Err(error) = runs::save_one(db, &run) {
-                tracing::warn!(%error, "could not keep what an agent found");
-                return Ok(false);
-            }
-            Ok(true)
-        })
-        .await
-    }
-
-    /// Compares what was used with the caps the person set. Started again, a task counts anew.
-    async fn budget(
+    /// Takes what a step handed in, and goes on.
+    pub(super) async fn finish(
         &self,
         task: &JakeTask,
-        settings: &JakeSettings,
-    ) -> Result<BudgetVerdict, String> {
-        let (id, from) = (task.id.clone(), task.started_at.unwrap_or(task.created_at));
-        let (task, day) = store(&self.db, move |db| {
-            Ok((
-                db.jake_usage(Some(&id), from)?,
-                db.jake_usage(None, today(Utc::now()))?,
-            ))
-        })
-        .await?;
-        Ok(budget_verdict(
-            task.input_tokens,
-            day.input_tokens,
-            settings,
-        ))
+        step: &JakeStepRow,
+        report: Option<String>,
+    ) -> Result<(), String> {
+        let checks = list_step(task, step).is_some_and(|it| it.checks.is_some());
+        // What it changed is there all the same.
+        if report.is_none() && (step.kind.only_reads() || checks) {
+            self.end(step, NO_ANSWER).await?;
+            return self.ask(task, NO_ANSWER).await;
+        }
+        let mut step = step.clone();
+        step.report = report
+            .filter(|_| step.place.is_some())
+            .map(|it| redact_chat_content(&it));
+        self.end(&step, DONE).await?;
+        self.learn(task, &step).await;
+        self.move_on(task).await
     }
 
     /// Tells the person once about each figure they asked to hear about. Stops nothing.
@@ -325,35 +313,6 @@ impl Engine {
             }
         }
         Ok(())
-    }
-
-    /// Why a running step has to stop, in words for the person.
-    async fn trouble(
-        &self,
-        task: &JakeTask,
-        step: &JakeStepRow,
-        run: &AutomationRun,
-        settings: &JakeSettings,
-    ) -> Result<Option<String>, String> {
-        let session = run.session_id.clone();
-        let did = store(&self.db, move |db| {
-            db.ledger_steps(&db.ledger_conversation_for_session(&session)?)
-        })
-        .await?;
-        let budget = self.budget(task, settings).await?;
-        let verdict = step_verdict(step.started_at, Utc::now(), false, &did, budget, settings);
-        Ok(match verdict {
-            StepVerdict::Running | StepVerdict::Done => None,
-            StepVerdict::TimedOut => Some(format!(
-                "Stopped after {} minutes, the time limit for a step.",
-                settings.step_timeout_minutes
-            )),
-            StepVerdict::RepeatedFailure { command } => Some(format!(
-                "Stopped: this command failed {} times: {command}",
-                settings.repeat_failure_limit
-            )),
-            StepVerdict::OverBudget => Some(CAP.to_owned()),
-        })
     }
 
     /// After a finished step: the next one, or the result waits for the person.
@@ -412,21 +371,30 @@ impl Engine {
             return Ok(());
         }
         let look = Arc::clone(&self.look);
-        let mut computer = tokio::task::spawn_blocking(move || {
-            let mut computer = look();
-            let trees = worktrees::record_index(&worktrees::managed_root());
-            let his = trees
-                .values()
-                .filter(|it| it.branch.starts_with("jake/") && is_there(it));
-            computer.load.jake_worktrees = u32::try_from(his.count()).unwrap_or(u32::MAX);
-            computer
-        })
-        .await
-        .map_err(|error| error.to_string())?;
+        let mut computer = tokio::task::spawn_blocking(move || look())
+            .await
+            .map_err(|error| error.to_string())?;
         let running = tasks.iter().filter(|it| it.status == TaskStatus::Running);
         computer.load.running_steps = u8::try_from(running.count()).unwrap_or(u8::MAX);
         // Oldest first.
         for task in tasks.iter().rev().filter(due) {
+            // Another computer is asked first, which can take a while.
+            if list(task).iter().any(|it| it.on.is_some()) {
+                if !self.far.is_busy(&task.id) {
+                    let (it, task, now, settings) = (
+                        self.clone(),
+                        task.clone(),
+                        computer.clone(),
+                        settings.clone(),
+                    );
+                    let id = task.id.clone();
+                    self.far.apart(&id, async move {
+                        it.start_next(&task, &now, &settings).await.map(|_| ())
+                    });
+                    computer.load.running_steps = computer.load.running_steps.saturating_add(1);
+                }
+                continue;
+            }
             if self.start_next(task, &computer, settings).await? {
                 computer.load.running_steps = computer.load.running_steps.saturating_add(1);
                 computer.load.jake_worktrees = computer.load.jake_worktrees.saturating_add(1);
@@ -481,14 +449,46 @@ impl Engine {
         };
         let listed = nth.and_then(|it| list(task).get(it as usize - 1));
         let tree = worktree(&steps);
+        let home = projects.iter().find(|it| it.id == task.project_id);
+        // Before the first step every place is asked, so nothing is missing halfway.
+        if listed.is_some()
+            && !steps
+                .iter()
+                .any(|it| Some(it.started_at) >= task.started_at)
+        {
+            let missing = self.missing(task, home, computer, settings).await;
+            if !missing.is_empty() {
+                self.ask(task, &missing.join("\n")).await?;
+                return Ok(false);
+            }
+        }
+        let spot = match (listed.and_then(|it| it.on.as_deref()), home) {
+            (Some(on), Some(home)) => match spot::at(&self.db, home.clone(), on).await {
+                Ok(spot) => spot,
+                Err(why) => {
+                    self.ask(task, &why).await?;
+                    return Ok(false);
+                }
+            },
+            _ => Spot::Usual,
+        };
+        let far = spot.machine();
+        let load = LoadSnapshot {
+            // That computer looks at itself.
+            ..if far.is_some() {
+                LoadSnapshot::default()
+            } else {
+                computer.load
+            }
+        };
         let load = LoadSnapshot {
             // A step in a folder he already has needs no other.
             jake_worktrees: if tree.is_some() {
                 0
             } else {
-                computer.load.jake_worktrees
+                load.jake_worktrees
             },
-            ..computer.load
+            ..load
         };
         // Its work is still on the way from another machine.
         let worked = |it: &JakeStepRow| {
@@ -504,7 +504,8 @@ impl Engine {
             wait(reason).await?;
             return Ok(false);
         }
-        match self.budget(task, settings).await? {
+        let from = task.started_at.unwrap_or(task.created_at);
+        match budget(&self.db, &task.id, from, settings).await? {
             BudgetVerdict::Ok => {}
             BudgetVerdict::TaskExceeded => {
                 self.ask(task, CAP).await?;
@@ -533,6 +534,9 @@ impl Engine {
         let went_on = |it: &JakeStepRow| {
             let run = all.iter().find(|run| Some(&run.id) == it.run_id.as_ref());
             run.is_some_and(|run| run.request.continues.is_some() && !run.launched)
+                || it.machine_id.is_some()
+                    && it.round > 1
+                    && tried.first().map(|it| &it.id) == Some(&it.id)
         };
         let failed = |agent: &str| {
             tried.iter().any(|it| {
@@ -565,16 +569,19 @@ impl Engine {
         let place = task.wanted.as_ref().and_then(|it| it.folder.clone());
         let place = place.filter(|it| Path::new(it).is_dir());
         let at = tree.as_ref().map(|it| it.repo.clone()).or(place);
+        let at = match &spot {
+            Spot::Folder(folder) => Some(folder.clone()),
+            _ => at,
+        };
         // Which agents a WSL distribution has is seen when one starts there.
         let in_wsl = at
             .as_ref()
             .is_some_and(|it| noyce_core::wsl::distro_of(it).is_some());
         // The limits are those of the account there.
-        let home = projects.iter().find(|it| it.id == task.project_id);
         let place = at.as_deref().or(home.map(|it| it.repo_root.as_str()));
         let origin = place.map_or_else(String::new, noyce_core::quota::workspace_origin);
         let quotas = limits::of(quotas, &origin);
-        let agents = if in_wsl {
+        let agents = if in_wsl || far.is_some() {
             AGENTS.map(|(slug, _)| slug).to_vec()
         } else {
             computer.agents.clone()
@@ -589,8 +596,9 @@ impl Engine {
         if usable.is_empty() {
             let missing = match named {
                 Some(it) => format!(
-                    "{} cannot do this on this computer. Name another agent, or install it and sign in.",
-                    noyce_core::effort::agent_name(it)
+                    "{} cannot do this on {}. Name another agent, or install it and sign in.",
+                    noyce_core::effort::agent_name(it),
+                    far.as_ref().map_or("this computer", |it| &it.name)
                 ),
                 None => "No agent Jake may use is installed on this computer. Install one, or let him use Claude Code in his settings.".to_owned(),
             };
@@ -621,8 +629,46 @@ impl Engine {
             claude_chosen: claude,
             prefer_not: wrote.and_then(|it| it.agent.clone()),
         };
-        let choice =
-            limits::choose(&self.db, &usable, model.as_deref(), &quotas, &policy, now).await;
+        let choice = match &far {
+            None => {
+                limits::choose(&self.db, &usable, model.as_deref(), &quotas, &policy, now).await
+            }
+            Some(machine) => {
+                let who = Who {
+                    project: task.project_id.clone(),
+                    project_name: home.map(|it| it.name.clone()).unwrap_or_default(),
+                    agents: usable.iter().map(|it| (*it).to_owned()).collect(),
+                    model: model.clone(),
+                    prefer_not: policy.prefer_not.clone(),
+                };
+                match (self.far.reach)(machine.clone(), Ask::Check(who)).await {
+                    Ok(Said::Ready { agent, model }) => Ok(limits::Choice { agent, model }),
+                    Ok(Said::Wait {
+                        reason: WaitReason::Quota { resumes_at },
+                    }) => Err(resumes_at),
+                    Ok(Said::Wait { reason }) => {
+                        wait(reason).await?;
+                        return Ok(false);
+                    }
+                    Ok(Said::No { why }) => {
+                        self.ask(task, &why).await?;
+                        return Ok(false);
+                    }
+                    Ok(_) => return Ok(false),
+                    Err(why) => {
+                        let new = task.wait != Some(WaitReason::Machine);
+                        wait(WaitReason::Machine).await?;
+                        if new {
+                            let why = format!(
+                                "{why} I go on as soon as it does, or tell me which computer does it instead."
+                            );
+                            tell(&self.db, task, BriefKind::ApprovalWaiting, &why).await?;
+                        }
+                        return Ok(false);
+                    }
+                }
+            }
+        };
         let (agent, model) = match choice {
             Ok(choice) => (choice.agent, choice.model),
             Err(resumes_at) => {
@@ -636,8 +682,7 @@ impl Engine {
             }
         };
         // Once there is work, its folder says where it belongs, also when the project is gone.
-        let of_task = |it: noyce_core::Project| (it.id == task.project_id).then_some(it.repo_root);
-        let Some(folder) = at.or_else(|| projects.into_iter().find_map(of_task)) else {
+        let Some(folder) = at.or_else(|| home.map(|it| it.repo_root.clone())) else {
             if settings.machines.len() > 1 {
                 wait(WaitReason::Machine).await?;
                 return Ok(false);
@@ -684,6 +729,32 @@ impl Engine {
             .await
             .unwrap_or_default();
         let seq = steps.last().map_or(1, |step| step.seq + 1);
+        // The work goes where the step is.
+        let mut tree = tree;
+        let mut pack = None;
+        if let Some(now) = tree.clone() {
+            let moves = far.is_some() || matches!(&spot, Spot::Folder(_)) && !same(&now, &folder);
+            if moves {
+                pack = match work::pack_tree(&task.id, now, "", |_| false).await {
+                    Ok(pack) => pack,
+                    Err(why) => {
+                        self.ask(task, &why).await?;
+                        return Ok(false);
+                    }
+                };
+            }
+        }
+        if far.is_none()
+            && let Some(pack) = pack.take()
+        {
+            match carry(pack, &steps, &folder).await {
+                Ok(there) => tree = Some(there),
+                Err(why) => {
+                    self.ask(task, &why).await?;
+                    return Ok(false);
+                }
+            }
+        }
         let access = if kind.only_reads() {
             "read"
         } else {
@@ -725,6 +796,10 @@ impl Engine {
             prompt.push_str(runs::MACHINE_REPORT);
             prompt.push_str(", the only file you may write.");
         }
+        let goes_on = made
+            .filter(|it| it.agent.as_ref() == Some(&agent))
+            .filter(|it| it.machine_id.as_ref() == far.as_ref().map(|it| &it.id))
+            .filter(|_| !tried.iter().any(|it| went_on(it)));
         let request = RunRequest {
             source: "jake".into(),
             source_id: task.id.clone(),
@@ -746,10 +821,9 @@ impl Engine {
                     .unwrap_or_else(|| branch_for(&task.ticket_key)),
             ),
             access: Some(access.into()),
-            worktree_of: tree.map(|tree| tree.session_id),
-            continues: made
-                .filter(|it| it.agent.as_ref() == Some(&agent))
-                .filter(|_| !tried.iter().any(|it| went_on(it)))
+            worktree_of: tree.as_ref().map(|tree| tree.session_id.clone()),
+            continues: goes_on
+                .filter(|_| far.is_none())
                 .and_then(|it| it.run_id.clone()),
             review,
             ..RunRequest::default()
@@ -759,28 +833,113 @@ impl Engine {
             seq,
             place: nth,
             round,
+            machine_id: far.as_ref().map(|it| it.id.clone()),
+            tree: tree.map(|tree| tree.session_id).filter(|_| far.is_none()),
             ..JakeStepRow::default()
         };
-        let begun = self.launch(task, row, request).await?;
+        let who = match &far {
+            Some(machine) => format!("{} on {}", self.name_of(&agent).await?, machine.name),
+            None => self.name_of(&agent).await?,
+        };
+        let begun = match &far {
+            None => self.launch(task, row, Ok(request)).await?,
+            Some(machine) => {
+                let begun = self.launch(task, row, Err(&request)).await?;
+                if begun {
+                    let continues = goes_on.map(|it| it.id.clone());
+                    let name = home.map(|it| it.name.clone()).unwrap_or_default();
+                    self.send(task, machine, request, continues, pack, name)
+                        .await?;
+                }
+                begun
+            }
+        };
         if begun
             && !steps
                 .iter()
                 .any(|it| Some(it.started_at) >= task.started_at)
         {
-            self.on_it(task, &agent).await?;
+            self.on_it(task, &who).await?;
         }
         Ok(begun)
     }
 
-    /// Tells the person who works on a task. It is news only for the conversation: nothing waits
-    /// for them, so it is put away at once.
-    async fn on_it(&self, task: &JakeTask, agent: &str) -> Result<(), String> {
-        let (id, agent) = (task.id.clone(), agent.to_owned());
-        let who = store(&self.db, move |db| {
+    async fn name_of(&self, agent: &str) -> Result<String, String> {
+        let agent = agent.to_owned();
+        store(&self.db, move |db| {
             Ok(crate::commit_writer::agent_name(db, &agent))
         })
-        .await?;
-        tell(&self.db, task, BriefKind::Working, &who).await?;
+        .await
+    }
+
+    /// What is missing for the steps of a list, in words for the person.
+    async fn missing(
+        &self,
+        task: &JakeTask,
+        home: Option<&noyce_core::Project>,
+        computer: &Computer,
+        settings: &JakeSettings,
+    ) -> Vec<String> {
+        let Some(home) = home else {
+            return Vec::new();
+        };
+        let (mut missing, mut seen) = (Vec::new(), Vec::new());
+        for step in list(task) {
+            let place = (step.on.as_ref(), step.agent.as_ref());
+            if seen.contains(&place) {
+                continue;
+            }
+            seen.push(place);
+            let spot = match &step.on {
+                Some(on) => spot::at(&self.db, home.clone(), on).await,
+                None => Ok(Spot::Usual),
+            };
+            let far = match spot {
+                Ok(spot) => spot.machine(),
+                Err(why) => {
+                    missing.push(why);
+                    continue;
+                }
+            };
+            let claude = settings.claude_allowed(task.template, StepKind::Implement);
+            let any = AGENTS.iter().map(|it| it.0);
+            let any = any.filter(|it| *it != CLAUDE || claude);
+            let any = any.filter(|it| far.is_some() || computer.agents.contains(it));
+            let who = Who {
+                project: home.id.clone(),
+                project_name: home.name.clone(),
+                agents: match &step.agent {
+                    Some(agent) => vec![agent.clone()],
+                    None => any.map(str::to_owned).collect(),
+                },
+                ..Who::default()
+            };
+            let said = match far {
+                Some(machine) => {
+                    let said = (self.far.reach)(machine, Ask::Check(who)).await;
+                    said.map_err(|why| {
+                        format!("{why} Turn it on, or tell me which computer does it instead.")
+                    })
+                }
+                None => {
+                    let folder = task.wanted.as_ref().and_then(|it| it.folder.as_ref());
+                    let folder = folder.unwrap_or(&home.repo_root);
+                    guest::check(&self.db, &self.host, &who, Path::new(folder)).await
+                }
+            };
+            match said {
+                Ok(Said::No { why }) | Err(why) if !missing.contains(&why) => missing.push(why),
+                _ => {}
+            }
+        }
+        missing
+    }
+
+    /// Tells the person who works on a task. It is news only for the conversation: nothing waits
+    /// for them, so it is put away at once.
+    async fn on_it(&self, task: &JakeTask, who: &str) -> Result<(), String> {
+        let id = task.id.clone();
+        tell(&self.db, task, BriefKind::Working, who).await?;
         store(&self.db, move |db| {
             let mine = |it: &&noyce_store::BriefItemRow| {
                 it.kind == BriefKind::Working && it.task_id.as_ref() == Some(&id)
@@ -798,7 +957,8 @@ impl Engine {
         &self,
         task: &JakeTask,
         step: JakeStepRow,
-        request: RunRequest,
+        // An error is one that another computer will run.
+        request: Result<RunRequest, &RunRequest>,
     ) -> Result<bool, String> {
         let db = self.db.lock().await;
         let text = |error: Error| error.to_string();
@@ -808,24 +968,29 @@ impl Engine {
         if now.status != task.status {
             return Ok(false);
         }
-        let (id, agent) = (request.event_key.clone(), request.agent.clone());
-        let model = request.model.clone();
-        // If Noyce stops before the task is saved, the run belongs to nothing and is stopped.
-        let run = runs::enqueue(&db, request, None)?;
-        runs::start_without_approval(&db, &run.id)?;
-        db.jake_add_session(&run.session_id, Some(&task.id), "step", &agent)
-            .map_err(text)?;
-        db.jake_save_step(&JakeStepRow {
-            id,
+        let about = request.as_ref().unwrap_or_else(|it| it);
+        let mut step = JakeStepRow {
+            id: about.event_key.clone(),
             task_id: task.id.clone(),
-            agent: Some(agent),
-            model,
-            run_id: Some(run.id.clone()),
-            chat: Some(run.session_id.clone()),
+            agent: Some(about.agent.clone()),
+            model: about.model.clone(),
             started_at: Utc::now(),
+            state: StepState::Sending,
             ..step
-        })
-        .map_err(text)?;
+        };
+        if let Ok(request) = request {
+            let agent = request.agent.clone();
+            // If Noyce stops before the task is saved, the run belongs to nothing and is stopped.
+            let run = runs::enqueue(&db, request, None)?;
+            runs::start_without_approval(&db, &run.id)?;
+            db.jake_add_session(&run.session_id, Some(&task.id), "step", &agent)
+                .map_err(text)?;
+            step.state = StepState::Running;
+            step.tree.get_or_insert_with(|| run.id.clone());
+            step.run_id = Some(run.id);
+            step.chat = Some(run.session_id);
+        }
+        db.jake_save_step(&step).map_err(text)?;
         now.status = TaskStatus::Running;
         now.wait = None;
         now.updated_at = Utc::now();
@@ -895,15 +1060,23 @@ impl Engine {
         }
     }
 
-    async fn end(&self, step: &JakeStepRow, verdict: &str) -> Result<(), String> {
+    pub(super) async fn end(&self, step: &JakeStepRow, verdict: &str) -> Result<(), String> {
         let mut step = step.clone();
         step.finished_at = Some(Utc::now());
         step.state = StepState::Done;
         step.verdict = Some(redact_chat_content(verdict));
-        store(&self.db, move |db| db.jake_save_step(&step)).await
+        store(&self.db, move |db| {
+            // Given to somebody else meanwhile, it stays that.
+            let mut now = db.jake_steps(&step.task_id)?.into_iter();
+            match now.find(|it| it.id == step.id) {
+                Some(it) if it.finished_at.is_some() => Ok(()),
+                _ => db.jake_save_step(&step),
+            }
+        })
+        .await
     }
 
-    async fn set(
+    pub(super) async fn set(
         &self,
         task: &JakeTask,
         status: TaskStatus,
@@ -912,9 +1085,131 @@ impl Engine {
         set(&self.db, task, status, wait).await
     }
 
-    async fn ask(&self, task: &JakeTask, why: &str) -> Result<(), String> {
+    pub(super) async fn ask(&self, task: &JakeTask, why: &str) -> Result<(), String> {
         ask(&self.db, task, why).await
     }
+}
+
+/// How a run that is a step of Jake's stands, on the computer it runs on. `waits`: its last
+/// message is the result, and is read a moment after it ends.
+pub(super) async fn stand(
+    db: &Arc<Mutex<Database>>,
+    run: &AutomationRun,
+    since: DateTime<Utc>,
+    waits: bool,
+    budget: BudgetVerdict,
+    settings: &JakeSettings,
+) -> Result<Stand, String> {
+    let failed = |why: &str| Stand::Failed { why: why.into() };
+    Ok(match run.status {
+        RunStatus::Completed => {
+            if waits && run.output.is_none() {
+                let ended = run.finished_at.as_deref();
+                let ended = ended.and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+                if keep_answer(db, run, since).await?
+                    || ended.is_some_and(|at| Utc::now() - at.to_utc() < ANSWER_WAIT)
+                {
+                    return Ok(Stand::Going);
+                }
+            }
+            Stand::Done {
+                report: run.output.as_deref().map(redact_chat_content),
+            }
+        }
+        RunStatus::Failed => failed(run.error.as_deref().unwrap_or("The agent failed.")),
+        RunStatus::Stopping => Stand::Going,
+        // On another computer it was stopped for that, and is asked about again.
+        _ if run.limit_hit => failed(LIMIT),
+        RunStatus::Stopped => Stand::Stuck {
+            why: run
+                .error
+                .clone()
+                .unwrap_or_else(|| "The step was stopped.".to_owned()),
+        },
+        // It may have taken its text already; what it asks before any work is about itself.
+        RunStatus::WaitingForAgent | RunStatus::Running
+            if run.needs_you.is_some() && !run.saw_busy && Utc::now() - since > SETUP_WAIT =>
+        {
+            failed(NOT_SET_UP)
+        }
+        _ => match trouble(db, run, since, budget, settings).await? {
+            Some(why) => Stand::Stuck { why },
+            None => Stand::Going,
+        },
+    })
+}
+
+/// Keeps the last message of a finished agent as what its run found. `false` when it is not
+/// in the record yet.
+async fn keep_answer(
+    db: &Arc<Mutex<Database>>,
+    run: &AutomationRun,
+    since: DateTime<Utc>,
+) -> Result<bool, String> {
+    let mut run = run.clone();
+    store(db, move |db| {
+        let native = run.native_id.as_ref().unwrap_or(&run.session_id);
+        let Some(text) = db.finished_answer(native, since)? else {
+            return Ok(false);
+        };
+        run.output = Some(redact_chat_content(&text));
+        if let Err(error) = runs::save_one(db, &run) {
+            tracing::warn!(%error, "could not keep what an agent found");
+            return Ok(false);
+        }
+        Ok(true)
+    })
+    .await
+}
+
+/// Compares what was used with the caps the person set. Started again, a task counts anew.
+pub(super) async fn budget(
+    db: &Arc<Mutex<Database>>,
+    task: &str,
+    from: DateTime<Utc>,
+    settings: &JakeSettings,
+) -> Result<BudgetVerdict, String> {
+    let id = task.to_owned();
+    let (task, day) = store(db, move |db| {
+        Ok((
+            db.jake_usage(Some(&id), from)?,
+            db.jake_usage(None, today(Utc::now()))?,
+        ))
+    })
+    .await?;
+    Ok(budget_verdict(
+        task.input_tokens,
+        day.input_tokens,
+        settings,
+    ))
+}
+
+/// Why a running step has to stop, in words for the person.
+async fn trouble(
+    db: &Arc<Mutex<Database>>,
+    run: &AutomationRun,
+    since: DateTime<Utc>,
+    budget: BudgetVerdict,
+    settings: &JakeSettings,
+) -> Result<Option<String>, String> {
+    let session = run.session_id.clone();
+    let did = store(db, move |db| {
+        db.ledger_steps(&db.ledger_conversation_for_session(&session)?)
+    })
+    .await?;
+    let verdict = step_verdict(since, Utc::now(), false, &did, budget, settings);
+    Ok(match verdict {
+        StepVerdict::Running | StepVerdict::Done => None,
+        StepVerdict::TimedOut => Some(format!(
+            "Stopped after {} minutes, the time limit for a step.",
+            settings.step_timeout_minutes
+        )),
+        StepVerdict::RepeatedFailure { command } => Some(format!(
+            "Stopped: this command failed {} times: {command}",
+            settings.repeat_failure_limit
+        )),
+        StepVerdict::OverBudget => Some(CAP.to_owned()),
+    })
 }
 
 /// Moves a task on, unless it was cancelled meanwhile. True when it moved.
@@ -979,6 +1274,27 @@ pub(super) async fn tell(
         Ok(())
     })
     .await
+}
+
+/// Puts work into another folder of the project on this computer: Windows and WSL each have one.
+pub(super) async fn carry(
+    pack: work::Pack,
+    steps: &[JakeStepRow],
+    folder: &Path,
+) -> Result<WorktreeRecord, String> {
+    // An earlier step was there already.
+    let root = worktrees::managed_root();
+    let trees = steps.iter().rev();
+    let mut trees = trees.filter_map(|it| worktrees::load_record(&root, it.tree.as_ref()?));
+    let mine = trees.find(|it| is_there(it) && same(it, folder));
+    let new = format!("jake-{}", super::accounts::new_id());
+    work::unpack(&pack.filed_under(&new), folder, mine).await
+}
+
+/// Whether a folder belongs to the project at `repo`.
+fn same(tree: &WorktreeRecord, repo: &Path) -> bool {
+    let of = |it: &Path| noyce_pty::mcp_servers::main_checkout(it).unwrap_or_else(|| it.into());
+    of(Path::new(&tree.repo)) == of(repo)
 }
 
 fn is_done(step: &JakeStepRow) -> bool {
@@ -1140,7 +1456,7 @@ pub(crate) fn name_another(
         let mut open = open.clone();
         open.finished_at = Some(now);
         open.state = StepState::Done;
-        open.verdict = Some("Given to somebody else.".to_owned());
+        open.verdict = Some(GIVEN.to_owned());
         db.jake_save_step(&open)
             .map_err(|error| error.to_string())?;
     }
@@ -1156,8 +1472,17 @@ pub(crate) fn name_another(
 /// The folder the task's work is in: the first of its runs made it.
 pub(super) fn worktree(steps: &[JakeStepRow]) -> Option<WorktreeRecord> {
     let root = worktrees::managed_root();
-    let of = |step: &JakeStepRow| worktrees::load_record(&root, step.run_id.as_deref()?);
-    steps.iter().filter_map(of).find(is_there)
+    let of = |step: &JakeStepRow| {
+        // What it made is not mixed in.
+        if step.verdict.as_deref() == Some(GIVEN) {
+            return None;
+        }
+        let tree = worktrees::load_record(&root, step.tree.as_ref().or(step.run_id.as_ref())?);
+        Some((!step.kind.only_reads(), tree.filter(is_there)?))
+    };
+    // One that only read elsewhere had a copy.
+    let trees = steps.iter().filter_map(of);
+    trees.max_by_key(|it| it.0).map(|it| it.1)
 }
 
 /// One that was put away, or deleted by hand, takes no room.

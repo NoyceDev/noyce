@@ -10,8 +10,10 @@ mod chats;
 mod control;
 mod desk;
 mod engine;
+mod far;
 mod github;
 mod gitlab;
+mod guest;
 mod hop;
 mod intake;
 mod jira;
@@ -37,6 +39,10 @@ mod work;
 mod desk_tests;
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod far_tests;
+#[cfg(test)]
+mod guest_tests;
 #[cfg(test)]
 mod outbox_tests;
 #[cfg(test)]

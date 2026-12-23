@@ -100,7 +100,7 @@ pub(super) async fn work(
     args: &Value,
 ) -> Result<String, String> {
     let name = word(args, "task").ok_or("Pass task: which one.")?;
-    let other = if op == "hand" {
+    let mut other = if op == "hand" {
         let who = super::tools::wanted(args).await?.unwrap_or_default();
         let other = WantedStep {
             agent: who.agent,
@@ -116,6 +116,15 @@ pub(super) async fn work(
     } else {
         None
     };
+    if let Some(on) = other.as_mut().and_then(|it| it.on.as_mut()) {
+        let task = find(&*db.lock().await, name)?;
+        let all = super::tools::projects(&*db.lock().await).map_err(text)?;
+        let home = all.into_iter().find(|it| it.id == task.project_id);
+        let home = home.ok_or("The project of that task is no longer in Noyce.")?;
+        if let Some(machine) = super::spot::at(db, home, on).await?.machine() {
+            *on = machine.name;
+        }
+    }
     let guard = db.lock().await;
     let task = find(&guard, name)?;
     let now = Utc::now();
