@@ -9,8 +9,9 @@ use crate::automation::store;
 use crate::integration_tools::{Apis, Tool, run_approved};
 use chrono::Utc;
 use noyce_core::jake::{
-    EventKind, EventSource, JakeEvent, MemorySection, OutboxState, SourceMapping, TaskStatus,
-    Template, Wanted, branch_for, forget, map_project, memory_items, remember, search_memory,
+    EventKind, EventSource, JakeEvent, JakeMachine, MemorySection, OutboxState, SourceMapping,
+    TaskStatus, Template, Wanted, WantedStep, branch_for, forget, map_project, memory_items,
+    remember, search_memory,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, JakeTask, ListItem};
@@ -81,6 +82,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             }
         }),
     ];
+    all.push(super::steps::definition());
     all.push(super::chats::definition());
     all.push(super::app::definition());
     all.extend(super::desk::definitions());
@@ -91,7 +93,7 @@ pub(crate) fn definitions() -> Vec<Value> {
 pub(crate) fn only_his(tool: &str) -> bool {
     matches!(
         tool,
-        "noyce_jake" | "noyce_chat" | "noyce_app" | "noyce_calendar" | "noyce_mail"
+        "noyce_jake" | "noyce_steps" | "noyce_chat" | "noyce_app" | "noyce_calendar" | "noyce_mail"
     )
 }
 
@@ -157,7 +159,7 @@ pub(super) async fn run(
         super::chats::work(db, args).await?
     } else if his && tool == "noyce_app" {
         super::app::work(db, host, args).await?
-    } else if his && tool != "noyce_jake" {
+    } else if his && !matches!(tool, "noyce_jake" | "noyce_steps") {
         super::desk::work(db, tool, args).await?
     } else if his {
         work(db, args, &Apis::live()).await?
@@ -320,12 +322,14 @@ pub(super) async fn work(
             let found = steps.iter().rev().find(|it| it.kind.only_reads());
             let found = found
                 .and_then(|it| it.run_id.clone())
-                .filter(|_| items.is_empty());
+                .filter(|_| items.is_empty() && super::engine::list(&task).is_empty());
             let found = found.and_then(|id| {
                 let runs = crate::automation_runs::load(&guard).unwrap_or_default();
                 runs.into_iter().find(|it| it.id == id)?.output
             });
-            for step in steps {
+            let own = super::engine::list(&task).is_empty();
+            out.push_str(&super::steps::told(&guard, &task, &steps));
+            for step in steps.into_iter().filter(|_| own) {
                 let agent = step.agent.unwrap_or_default();
                 let agent = crate::commit_writer::agent_name(&guard, &agent);
                 let how = step.verdict.unwrap_or_else(|| "running".to_owned());
@@ -344,6 +348,7 @@ pub(super) async fn work(
             Ok(out)
         }
         "start" => start(db, args, apis).await,
+        op @ ("again" | "anyway" | "hand") => super::steps::work(db, op, args).await,
         "belongs" => belongs(&*db.lock().await, args),
         "cancel" => {
             let guard = db.lock().await;
@@ -443,7 +448,7 @@ pub(super) fn one<T>(
 }
 
 /// Projects there can be work in.
-fn projects(db: &Database) -> Result<Vec<noyce_core::Project>, noyce_store::Error> {
+pub(super) fn projects(db: &Database) -> Result<Vec<noyce_core::Project>, noyce_store::Error> {
     let mut all = db.list_projects()?;
     all.retain(|it| !it.is_unassigned() && !it.is_scratch());
     Ok(all)
@@ -667,6 +672,30 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
         ))
     };
     let mut wanted = wanted(args).await?;
+    let mut steps = super::steps::read(db, args).await?;
+    if let Some(project) = word(args, "project") {
+        for (step, number) in steps.iter_mut().zip(1..) {
+            let Some(on) = &step.on else { continue };
+            let spot = super::spot::spot(db, Some(project), Some(on)).await;
+            let spot = spot.map_err(|why| format!("Step {number}: {why}"))?.1;
+            if let Some(name) = super::spot::computer(&*db.lock().await, &spot) {
+                step.on = Some(name);
+            }
+        }
+    }
+    if !steps.is_empty() {
+        let twice = ["agent", "check", "on", "how"];
+        if twice.iter().any(|key| word(args, key).is_some()) {
+            return Err("With steps, who does it and where goes into each step. Leave agent, check, on and how out.".to_owned());
+        }
+        let changes = steps.iter().any(|it| it.changes);
+        how = Some(if changes {
+            Template::ImplementOnly
+        } else {
+            Template::InvestigateOnly
+        });
+        wanted.get_or_insert_default().steps = steps;
+    }
     if let Some(by) = word(args, "check") {
         if matches!(how, Some(Template::InvestigateOnly | Template::Review)) {
             return Err("Only work that changes something is checked. Leave check out.".to_owned());
@@ -687,10 +716,40 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
             Spot::Folder(folder) => {
                 wanted.get_or_insert_default().folder = Some(folder);
             }
-            Spot::Machine { name, .. } => {
-                return Err(format!(
-                    "A task needs the project on the computer you are on. On {name}, open a chat with noyce_chat instead, with the whole task as text."
-                ));
+            Spot::Machine { name, .. } | Spot::Peer(JakeMachine { name, .. }) => {
+                if how == Some(Template::Review) {
+                    return Err(
+                        "A pull request is reviewed on the computer you are on. Leave on out."
+                            .to_owned(),
+                    );
+                }
+                let all = wanted.get_or_insert_default();
+                let changes = how != Some(Template::InvestigateOnly);
+                all.steps = vec![WantedStep {
+                    what: all
+                        .said
+                        .clone()
+                        .unwrap_or_else(|| "Do what the ticket asks.".into()),
+                    agent: all.agent.take(),
+                    model: all.model.take(),
+                    effort: all.effort.take(),
+                    on: Some(name),
+                    changes,
+                    ..WantedStep::default()
+                }];
+                if how == Some(Template::Fix) {
+                    all.steps.push(WantedStep {
+                        what: "Check whether the work does what was asked.".into(),
+                        agent: all.check_by.take(),
+                        checks: Some(1),
+                        ..WantedStep::default()
+                    });
+                }
+                how = Some(if changes {
+                    Template::ImplementOnly
+                } else {
+                    Template::InvestigateOnly
+                });
             }
         }
     }
@@ -745,7 +804,7 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
         let what = word(args, "what").ok_or("Pass ticket, or project and what.")?;
         let name = word(args, "project");
         let name = Some(name.ok_or("Pass project: where the work is.")?);
-        let title = title(what);
+        let title = title(word(args, "title").unwrap_or(what));
         let short: Vec<&str> = title.split_whitespace().take(5).collect();
         let mut key = branch_for(&short.join(" "))
             .trim_start_matches("jake/")

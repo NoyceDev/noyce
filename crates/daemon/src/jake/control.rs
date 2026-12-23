@@ -58,6 +58,10 @@ async fn answer(
         // Here too when he works elsewhere: this computer also tells what he writes.
         crate::automation::store(db, move |db| db.jake_read(at.min(Utc::now()))).await?;
     }
+    if op == "step_chat" {
+        // Before it goes from one computer to the next.
+        super::chats::may_ask(&request["request"])?;
+    }
     // The person sits at the computer it is about.
     match op.as_str() {
         "computers" => return super::hop::choices(db).await,
@@ -92,6 +96,12 @@ async fn answer(
             super::chat::wake(db);
             return Ok(json!({"type": "jake"}));
         }
+        "step_chat" => {
+            let step = word("step").ok_or("Say which step.")?;
+            let reach = super::hop::reach(db);
+            let asked = request["request"].clone();
+            return super::steps::chat(db, &reach, step, asked, phone).await;
+        }
         "say" => {
             let (id, text) = (word("id"), word("text"));
             let (id, text) = id.zip(text).ok_or("Say something.")?;
@@ -114,11 +124,14 @@ async fn answer(
             let text = word("text").unwrap_or_default();
             return super::chat::search(db, text, flag("starred") == Some(true)).await;
         }
-        "start" | "cancel" | "approve" | "discard" => {
+        "start" | "again" | "anyway" | "cancel" | "approve" | "discard" => {
             let name = word("task").ok_or("Say which task.")?.to_owned();
             let id = find(&*db.lock().await, &name)?.id;
             match op.as_str() {
                 "start" => start_task(&*db.lock().await, &id, Utc::now())?,
+                "again" | "anyway" => {
+                    super::engine::go_on(&*db.lock().await, &id, op == "again", Utc::now())?;
+                }
                 "cancel" => cancel_task(&*db.lock().await, &id, Utc::now())?,
                 _ => {
                     let outbox = Outbox::shared(db);
@@ -458,8 +471,10 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
             continue;
         }
         let from = task.started_at.unwrap_or(task.created_at);
+        let steps = db.jake_steps(&task.id)?;
         tasks.push(json!({
-            "steps": db.jake_steps(&task.id)?,
+            "rows": super::steps::shown(db, &task, &steps),
+            "steps": steps,
             "outbox": db.jake_outbox(&task.id)?,
             "usage": db.jake_usage(Some(&task.id), from)?,
             "task": task,
@@ -556,14 +571,9 @@ pub(super) mod tests {
                 id: "s".into(),
                 task_id: task.id,
                 kind,
-                seq: 0,
-                agent: None,
-                model: None,
-                run_id: None,
-                machine_id: None,
                 started_at: now,
                 finished_at: done.then_some(now),
-                verdict: None,
+                ..Default::default()
             })
             .unwrap();
         };

@@ -4820,6 +4820,19 @@ html[data-resizing='true'] body { user-select: none; }
 .jake-card-text strong { font-weight: 600; }
 .jake-card-text > span { font-size: var(--t-small); color: var(--muted); }
 .jake-card-body { padding: 2px 14px 14px; font-size: calc(14px * var(--text-scale, 1)); overflow-wrap: anywhere; }
+/* A task for several agents: one row for each step. */
+.jake-steps { width: min(86cqi, 440px); margin: 6px 0 0; padding: 4px; border-radius: 16px; background: color-mix(in srgb, var(--text) 8%, var(--panel)); list-style: none; }
+.jake-steps li > * { display: flex; align-items: flex-start; gap: var(--s3); width: 100%; min-height: 56px; padding: 10px; border: 0; border-radius: 12px; background: transparent; color: var(--text); font: inherit; text-align: left; }
+.jake-steps button:hover { background: var(--hover); }
+.jake-steps button > svg:last-child { flex: none; align-self: center; color: var(--muted); }
+.jake-step-text { flex: 1; min-width: 0; display: grid; gap: 1px; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.4; overflow-wrap: anywhere; }
+.jake-step-text strong { font-weight: 600; }
+.jake-step-on { color: var(--muted); }
+.jake-step-what { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.jake-step-how { display: flex; align-items: center; gap: 6px; font-size: var(--t-small); color: var(--muted); }
+.jake-step-how i { flex: none; width: 7px; height: 7px; margin: 0 3px; border: 1.5px solid var(--muted); border-radius: 50%; }
+.jake-steps [data-how=working] i, .jake-steps [data-how=sending] i, .jake-steps [data-how=back] i { border-color: var(--accent); background: var(--accent); }
+.jake-steps [data-how=asks] .jake-step-how { color: var(--text); font-weight: 600; }
 .jake-failed { display: flex; align-items: center; gap: 2px; max-width: min(78cqi, 440px); margin-top: 2px; }
 .jake-failed p { margin: 0; font-size: calc(12px * var(--text-scale, 1)); line-height: 1.35; text-align: right; color: var(--danger); }
 .jake-failed .icon-btn { flex: none; width: 32px; height: 32px; border-radius: 50%; color: var(--danger); }

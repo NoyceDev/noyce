@@ -2,6 +2,7 @@
 //! yet, in one Git bundle. It is never pushed anywhere.
 
 use super::engine::{new_name, worktree};
+use crate::ssh_host::{HostRunner, in_scope, scoped_script};
 use crate::worktree_session::{self as worktrees, WorktreeRecord};
 use noyce_core::file_preview::encode_base64;
 use noyce_store::{JakeStepRow, JakeTask};
@@ -134,6 +135,8 @@ struct Scratch {
     /// As Git calls it.
     name: String,
     file: PathBuf,
+    /// The SSH machine it is on.
+    there: Option<HostRunner>,
 }
 
 impl Scratch {
@@ -141,14 +144,56 @@ impl Scratch {
         let place = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
         let place = git(dir, &place).await?;
         let name = format!("{place}/noyce-{}", super::accounts::new_id());
+        let there = crate::ssh_host::scoped();
         let file = noyce_platform::executables::path_in_workspace(dir, &name);
-        Ok(Self { name, file })
+        Ok(Self { name, file, there })
+    }
+
+    /// Fills it with a file that Git named.
+    async fn copy_of(&self, dir: &Path, real: &str) -> Result<(), String> {
+        let copy = scoped_script(r#"cp -- "$1" "$2""#, &[real, &self.name], None).await;
+        if let Some(copied) = copy {
+            return copied.map(|_| ());
+        }
+        let real = noyce_platform::executables::path_in_workspace(dir, real);
+        let copied = std::fs::copy(real, &self.file);
+        copied.map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    async fn write(&self, bytes: Vec<u8>) -> Result<(), String> {
+        let written = scoped_script(r#"cat > "$1""#, &[&self.name], Some(bytes.clone())).await;
+        if let Some(written) = written {
+            return written.map(|_| ());
+        }
+        std::fs::write(&self.file, bytes).map_err(|error| error.to_string())
+    }
+
+    /// What is in it, unless that is more than can be moved.
+    async fn read(&self) -> Result<Vec<u8>, String> {
+        const LARGE: &str = "The work of a task is too large to move: it is over 15 MB.";
+        let most = MOST.to_string();
+        let read = r#"[ "$(wc -c < "$1")" -le "$2" ] || { echo large >&2; exit 1; }; cat -- "$1""#;
+        if let Some(read) = scoped_script(read, &[&self.name, &most], None).await {
+            return read.map_err(|why| if why == "large" { LARGE.into() } else { why });
+        }
+        let size = std::fs::metadata(&self.file).map_or(u64::MAX, |it| it.len());
+        if size > MOST {
+            return Err(LARGE.to_owned());
+        }
+        std::fs::read(&self.file).map_err(|error| error.to_string())
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.file);
+        let Some(there) = self.there.take() else {
+            let _ = std::fs::remove_file(&self.file);
+            return;
+        };
+        let name = std::mem::take(&mut self.name);
+        tokio::spawn(in_scope(there, async move {
+            scoped_script(r#"rm -f -- "$1""#, &[&name], None).await
+        }));
     }
 }
 
@@ -159,8 +204,7 @@ async fn save(tree: &Path, name: &str) -> Result<(String, String), String> {
     let index = Scratch::new(tree).await?;
     let real = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
     let real = git(tree, &real).await?;
-    let real = noyce_platform::executables::path_in_workspace(tree, &real);
-    std::fs::copy(real, &index.file).map_err(|error| error.to_string())?;
+    index.copy_of(tree, &real).await?;
     let own = [("GIT_INDEX_FILE", index.name.as_str())];
     git_with(tree, &["add", "-A"], &own).await?;
     let files = git_with(tree, &["write-tree"], &own).await?;
@@ -194,11 +238,23 @@ pub(super) async fn pack(
     let Some(tree) = worktree(steps) else {
         return Ok(None);
     };
+    let kept = packs();
+    let known = |pack: &Pack| kept.contains(&(slug(&task.id), pack.print()));
+    pack_tree(&task.id, tree, me, known).await
+}
+
+/// Packs the folder `tree` of a task. `None` when it is `known` as it is.
+pub(super) async fn pack_tree(
+    task: &str,
+    tree: WorktreeRecord,
+    me: &str,
+    known: impl Fn(&Pack) -> bool,
+) -> Result<Option<Pack>, String> {
     let path = Path::new(&tree.path);
-    let name = slug(&task.id);
+    let name = slug(task);
     let (head, work) = save(path, &name).await?;
     let mut pack = Pack {
-        task: task.id.clone(),
+        task: task.to_owned(),
         by: me.to_owned(),
         run: tree.session_id,
         branch: tree.branch,
@@ -208,7 +264,7 @@ pub(super) async fn pack(
         work,
         bundle: String::new(),
     };
-    if packs().contains(&(name.clone(), pack.print())) {
+    if known(&pack) {
         return Ok(None);
     }
     let file = Scratch::new(path).await?;
@@ -227,21 +283,18 @@ pub(super) async fn pack(
         ],
     )
     .await?;
-    let size = std::fs::metadata(&file.file).map_or(u64::MAX, |it| it.len());
-    if size > MOST {
-        return Err("The work of a task is too large to move.".to_owned());
-    }
-    pack.bundle = encode_base64(&std::fs::read(&file.file).map_err(|error| error.to_string())?);
+    pack.bundle = encode_base64(&file.read().await?);
     Ok(Some(pack))
 }
 
 /// Puts carried work into `repo` on this machine, as the folder of its task. `mine` is the folder
-/// the task has here already, from before it moved away. What is in there is saved first.
+/// the task has here already, from before it moved away. What is in there is saved first. Gives the
+/// folder it is in.
 pub(super) async fn unpack(
     pack: &Pack,
     repo: &Path,
     mine: Option<WorktreeRecord>,
-) -> Result<(), String> {
+) -> Result<WorktreeRecord, String> {
     let commit = |it: &str| it.len() >= 40 && it.bytes().all(|it| it.is_ascii_hexdigit());
     if ![&pack.head, &pack.work, &pack.base_commit]
         .into_iter()
@@ -251,8 +304,8 @@ pub(super) async fn unpack(
     }
     let name = slug(&pack.task);
     let file = Scratch::new(repo).await?;
-    let bytes = crate::attachments::decode(&pack.bundle)?;
-    std::fs::write(&file.file, bytes).map_err(|error| error.to_string())?;
+    file.write(crate::attachments::decode(&pack.bundle)?)
+        .await?;
     // Offline, the clone may have what it needs all the same.
     let _ = git(repo, &["fetch", "--quiet", "--all"]).await;
     let reference = format!("refs/noyce/jake/{name}");
@@ -266,7 +319,14 @@ pub(super) async fn unpack(
             &format!("+{reference}:{reference}"),
         ],
     )
-    .await?;
+    .await
+    .map_err(|error| {
+        if error.contains("prerequisite") {
+            "The project there lacks commits this builds on, and they could not be fetched. Push them, or fetch them there.".to_owned()
+        } else {
+            error
+        }
+    })?;
     let brought = git(repo, &["rev-parse", &reference]).await?;
     let on = git(repo, &["rev-parse", &format!("{reference}^")]).await?;
     if (brought.as_str(), on.as_str()) != (pack.work.as_str(), pack.head.as_str()) {
@@ -290,10 +350,18 @@ pub(super) async fn unpack(
     git(path, &["clean", "--quiet", "-fd"]).await?;
     git(path, &["read-tree", "-u", "-m", "HEAD", &pack.work]).await?;
     git(path, &["reset", "--quiet"]).await?;
-    Ok(())
+    Ok(tree)
 }
 
 impl Pack {
+    /// The same work, for a folder that is filed under `run`.
+    pub(super) fn filed_under(self, run: &str) -> Self {
+        Self {
+            run: run.to_owned(),
+            ..self
+        }
+    }
+
     /// Whether this machine packed it: then its own folder is at least as new.
     pub(super) fn is_by(&self, me: &str) -> bool {
         self.by == me
@@ -382,8 +450,7 @@ mod tests {
             run_id: Some(run.clone()),
             machine_id: None,
             started_at: now,
-            finished_at: None,
-            verdict: None,
+            ..JakeStepRow::default()
         };
         let steps = [step];
         let mut packed = pack(&task, &steps, "here").await.unwrap().unwrap();

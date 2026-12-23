@@ -55,7 +55,7 @@ pub use automation::{AutomationNotice, JAKE, PendingPushNotice, PushKey, Schedul
 pub use conversation::ConversationLaunch;
 
 pub use ingest::*;
-pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow};
+pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow, StepUse};
 pub use jake_chat::{JakeChat, ListItem, Reminder, Turn};
 pub use pricing::*;
 pub use projects::*;

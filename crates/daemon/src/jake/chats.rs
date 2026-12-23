@@ -212,6 +212,29 @@ async fn read(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
     ))
 }
 
+/// The newest that the agent of a chat said, for a step that needs its plan or answer.
+pub(super) async fn last_words(db: &Arc<Mutex<Database>>, chat: &str) -> Result<String, String> {
+    let request = json!({"type": "chat", "session_id": chat, "limit": 400});
+    let page = said(dispatch(db, request).await)?;
+    let events = page["events"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut parts = Vec::new();
+    let mut size = 0;
+    for it in events.iter().rev().filter(|it| it["role"] == "assistant") {
+        let text = it["content"].as_str().unwrap_or_default().trim();
+        size += text.chars().count();
+        // The newest whole, and what came before it while there is room.
+        if text.is_empty() || !parts.is_empty() && size > MAX_READ {
+            continue;
+        }
+        parts.push(text.to_owned());
+    }
+    if parts.is_empty() {
+        return Err("The chat this needs has no answer in it yet, or is gone. Name another chat, or say what it is about.".to_owned());
+    }
+    parts.reverse();
+    Ok(parts.join("\n\n"))
+}
+
 async fn open(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String> {
     let text = word(args, "text").ok_or("Pass text: what to ask the agent.")?;
     let who = super::tools::wanted(args).await?;
@@ -236,6 +259,12 @@ async fn open(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
             request["target_id"] = json!(id);
             request["folder"] = json!(folder);
             request["persistent"] = json!(true);
+        }
+        Spot::Peer(machine) => {
+            return Err(format!(
+                "A chat opens on the computer you are on. For work on {}, start a task with noyce_steps, with on.",
+                machine.name
+            ));
         }
     }
     // Never more than the project allows with nobody watching.
@@ -280,6 +309,94 @@ pub(super) async fn act(
     request: Value,
 ) -> Result<Value, String> {
     said(crate::project_trust::unwatched_chat(db, id, dispatch(db, request)).await)
+}
+
+/// What the app's chat screen may ask about a chat that is on another computer: to read it, write
+/// in it and stop it.
+const ASKED: [&str; 14] = [
+    "sessions",
+    "chat",
+    "chat_image",
+    "chat_sources",
+    "chat_state",
+    "agent_activity",
+    "session_changes",
+    "prompt",
+    "interrupt",
+    "upload_attachment",
+    "chat_queue_list",
+    "chat_queue_add",
+    "chat_queue_update",
+    "chat_queue_delete",
+];
+
+const NOT_ASKED: &str = "That can only be done on the computer the chat is on.";
+
+pub(super) fn may_ask(request: &Value) -> Result<(), String> {
+    let kind = request["type"].as_str().unwrap_or_default();
+    ASKED.contains(&kind).then_some(()).ok_or(NOT_ASKED.into())
+}
+
+/// Refuses a chat that the person does not show on their other devices.
+pub(super) async fn shared(db: &Arc<Mutex<Database>>, id: &str) -> Result<(), String> {
+    let open = crate::remote_scope::chat_visible_to_remote(&*db.lock().await, id);
+    open.then_some(())
+        .ok_or_else(|| crate::remote_scope::NOT_SHARED.to_owned())
+}
+
+/// Answers `request` of a chat screen elsewhere, about the chat `id` and no other.
+pub(super) async fn over(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    mut request: Value,
+) -> Result<Value, String> {
+    may_ask(&request)?;
+    let list = request["type"] == "sessions";
+    let asked = request.as_object_mut().ok_or(NOT_ASKED)?;
+    // The whole list, of which one stays, and words only.
+    asked.remove("since");
+    asked.remove("shell");
+    let of = store(db, {
+        let (id, request) = (id.to_owned(), request.clone());
+        move |db| {
+            let mut named: Vec<String> = crate::remote_scope::CHAT_FIELDS
+                .iter()
+                .filter_map(|it| request[*it].as_str().map(str::to_owned))
+                .collect();
+            let mut about = |found: Option<String>| named.push(found.unwrap_or_default());
+            if let Some(event) = request["event_id"].as_str() {
+                about(db.chat_event_location(event)?.map(|it| it.0));
+            }
+            if let Some(queued) = request["id"].as_str().filter(|_| {
+                matches!(
+                    request["type"].as_str(),
+                    Some("chat_queue_update" | "chat_queue_delete")
+                )
+            }) {
+                about(db.queued_message_session(queued)?);
+            }
+            let root = db.conversation_id(&id)?;
+            let other = |it: &String| db.conversation_id(it).is_ok_and(|it| it != root);
+            let only = named.iter().any(other);
+            Ok((!only && (list || !named.is_empty())).then_some(root))
+        }
+    })
+    .await?;
+    let root = of.ok_or(NOT_ASKED)?;
+    let mut reply = said(dispatch(db, request).await)?;
+    if list {
+        let rows = reply["sessions"].as_array_mut().map(std::mem::take);
+        let rows = rows.unwrap_or_default();
+        let is = move |db: &Database| {
+            let is = |it: &Value| {
+                let id = it["id"].as_str().unwrap_or_default();
+                db.conversation_id(id).is_ok_and(|it| it == root)
+            };
+            Ok(rows.into_iter().filter(is).collect::<Vec<_>>())
+        };
+        reply = json!({"type": "sessions", "sessions": store(db, is).await?});
+    }
+    Ok(reply)
 }
 
 async fn send(db: &Arc<Mutex<Database>>, id: &str, text: &str) -> Result<String, String> {

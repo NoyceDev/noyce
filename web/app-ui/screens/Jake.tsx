@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { createPortal } from 'react-dom';
 import {
   askJake, dayName, dueWords, elsewhere, outfitOf, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
-  type JakeDraft, type JakeListItem, type JakeMessage, type JakeQuote, type JakeReply, type JakeState, type JakeTask,
+  type JakeDraft, type JakeListItem, type JakeMessage, type JakeQuote, type JakeReply, type JakeState, type JakeStep, type JakeTask,
 } from '../data/jake';
 import { announceChange, useDataChanged } from '../data/changes';
 import type { Approval, Source } from '../data/source';
@@ -17,6 +17,8 @@ import { insertQuote } from '../ui/side-chat';
 import { Bubble, Quoted, plain, quoteOf } from '../ui/jake/Bubble';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { JakeOnboarding } from '../ui/jake/JakeOnboarding';
+import { stepChatId } from '../data/step-chat';
+import { Steps } from '../ui/jake/Steps';
 import { Lightbox, type LightboxImage } from '../ui/Lightbox';
 import { saveToDevice } from '../ui/save';
 import { AttachmentThumb, uniqueNames } from '../shell/Composer';
@@ -135,6 +137,13 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
     else void saveToDevice(p.name, { dataUrl: p.dataUrl, text: p.content });
   };
   const there = state && elsewhere(state);
+  const openStep = (step: JakeStep) => {
+    const at = step.machine ?? there?.id;
+    if (!at || at === state?.machines?.me) { onOpenChat(step.chat!); return; }
+    // A phone changes to that computer; a desktop opens it over the line between them.
+    if (source.connection?.hosts?.some((it) => it.id === at && it.remoteEnabled)) { source.connection.selectHost?.(at); onOpenChat(step.chat!); return; }
+    onOpenChat(stepChatId(step.step!));
+  };
   const reply = (kind: JakeReply, id: string, task: JakeTask | undefined) => {
     if (kind === 'again') { const it = messages.find((m) => m.id === id); if (it) void say(it.text, { id, files: it.files, replyTo: it.reply_to }); return; }
     if (kind === 'settings') { onOpenSettings(); return; }
@@ -179,6 +188,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
               const does = drafts.some((d) => d.kind === 'event');
               return (
                 <Bubble key={it.id} source={source} row={row} isNew={Boolean(seen.current && !seen.current.has(it.id))} onReply={(m) => answer(quoteOf(m))} onReact={(id, emoji) => void react(id, emoji)} onStar={(id, on) => void star(id, on)} onJump={(id) => show({ id })} onView={view} onNotice={setNotice}>
+                  {it.about === 'working' && task?.rows?.length ? <Steps task={task} onOpen={openStep} /> : null}
                   {drafts.map((d) => <Draft key={d.id} draft={d} />)}
                   {it.error && (
                     <div className="jake-failed">

@@ -140,7 +140,7 @@ export class RemoteLink {
   capabilities: HostCapabilities | null = null;
   reason = '';
   private listeners = new Set<() => void>();
-  private changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[]; cursor?: string }) => void>();
+  protected changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[]; cursor?: string }) => void>();
   private terminalListeners = new Set<(frame: { session_id: string; data_b64: string; cols?: number; rows?: number }) => void>();
   private socket: WebSocket | null = null;
   private channel: Sealed | null = null;
@@ -380,7 +380,7 @@ export class RemoteLink {
     this.writeWaiters.splice(0).forEach((resolve) => resolve());
   }
 
-  private dispatch(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
+  protected dispatch(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
     return new Promise((resolve, reject) => {
       if (this.state !== 'ready') return reject(new Error(NOT_CONNECTED));
       // The desktop echoes this back, so a reply is matched to the request that asked for it. Two

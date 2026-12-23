@@ -308,7 +308,8 @@ impl SourceAdapter for AntigravityAdapter {
                     if let Some(new_model) = parse_model_selection_change(content) {
                         self.active_model = Some(new_model.clone());
                         sess.model = Some(new_model);
-                        if content.trim().ends_with("</USER_SETTINGS_CHANGE>") {
+                        // Alone it starts no turn. The first message of a chat carries one too.
+                        if extract_antigravity_user_prompt(content).is_none() {
                             sess.state = SessionState::Idle;
                         }
                     }

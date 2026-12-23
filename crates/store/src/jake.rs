@@ -3,7 +3,7 @@
 use super::*;
 use noyce_core::jake::{
     BriefKind, EventKind, EventSource, JakeEvent, JakeSettings, JakeState, OutboxState, StepKind,
-    TaskRef, TaskStatus, Template, TrustedAction, WaitReason, Wanted,
+    StepState, TaskRef, TaskStatus, Template, TrustedAction, WaitReason, Wanted,
 };
 use rusqlite::Row;
 
@@ -76,7 +76,7 @@ impl JakeTask {
 }
 
 /// One step of a task.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct JakeStepRow {
     /// Step id.
     pub id: String,
@@ -100,6 +100,31 @@ pub struct JakeStepRow {
     pub finished_at: Option<DateTime<Utc>>,
     /// How it ended, in words for the person.
     pub verdict: Option<String>,
+    /// Its place in the person's list, from one. None in a task without a list.
+    pub place: Option<u32>,
+    /// Which time it is, after a check sent it back.
+    pub round: u32,
+    /// Where it is.
+    pub state: StepState,
+    /// What its agent handed in, redacted.
+    pub report: Option<String>,
+    /// The chat it is, on its computer.
+    pub chat: Option<String>,
+    /// What the folder with the work is filed under, on the computer Jake is on.
+    pub tree: Option<String>,
+    /// What it used on another computer. What it used on this one is in the usage records.
+    pub used: Option<StepUse>,
+}
+
+/// What a step used on another computer, by the records there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StepUse {
+    /// Input tokens, cached ones included.
+    pub input: u64,
+    /// Output tokens.
+    pub output: u64,
+    /// Millionths of a dollar at API prices. None when a price is not known.
+    pub micros: Option<u64>,
 }
 
 /// Something others will see, held until it is approved.
@@ -274,6 +299,34 @@ pub(crate) fn migrate_v28(conn: &mut Connection) -> Result<(), Error> {
     }
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (28, datetime('now'))",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// What a step in a list of the person's has. None is required: a row can come from a machine
+/// that does not have them.
+pub(crate) fn migrate_v30(conn: &mut Connection) -> Result<(), Error> {
+    let has: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jake_step') WHERE name='place')",
+        [],
+        |row| row.get(0),
+    )?;
+    let tx = conn.transaction()?;
+    if !has {
+        tx.execute_batch(
+            "ALTER TABLE jake_step ADD COLUMN place INTEGER;
+             ALTER TABLE jake_step ADD COLUMN round INTEGER;
+             ALTER TABLE jake_step ADD COLUMN state TEXT;
+             ALTER TABLE jake_step ADD COLUMN report TEXT;
+             ALTER TABLE jake_step ADD COLUMN chat TEXT;
+             ALTER TABLE jake_step ADD COLUMN tree TEXT;
+             ALTER TABLE jake_step ADD COLUMN used TEXT;",
+        )?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (30, datetime('now'))",
         [],
     )?;
     tx.commit()?;
@@ -606,8 +659,9 @@ impl Database {
     pub fn jake_save_step(&self, step: &JakeStepRow) -> Result<(), Error> {
         self.conn.execute(
             "INSERT OR REPLACE INTO jake_step(id, task_id, kind, seq, agent, model, run_id,
-                machine_id, started_at, finished_at, verdict)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                machine_id, started_at, finished_at, verdict, place, round, state, report, chat,
+                tree, used)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             params![
                 step.id,
                 step.task_id,
@@ -620,6 +674,13 @@ impl Database {
                 step.started_at,
                 step.finished_at,
                 step.verdict,
+                step.place,
+                step.round,
+                step.state.as_str(),
+                step.report,
+                step.chat,
+                step.tree,
+                step.used.as_ref().map(serde_json::to_string).transpose()?,
             ],
         )?;
         Ok(())
@@ -700,6 +761,28 @@ impl Database {
             cost = cost.zip(priced).map(|(all, one)| all + one);
             usage.by_agent.insert(agent, (input, output));
         }
+        // What his steps used on other computers, as those said.
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT coalesce(agent, ''), used FROM jake_step
+             WHERE used IS NOT NULL AND (?1 IS NULL OR task_id = ?1)
+                AND julianday(started_at) >= julianday(?2)
+                -- One that ran here is counted above.
+                AND NOT EXISTS (SELECT 1 FROM jake_session j WHERE j.run_id = jake_step.chat)",
+        )?;
+        let rows = stmt.query_map(params![task_id, from], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (agent, used) = row?;
+            let used: StepUse = serde_json::from_str(&used)?;
+            #[allow(clippy::cast_precision_loss)] // Money of one step.
+            let priced = used.micros.map(|it| it as f64 / 1_000_000.0);
+            usage.input_tokens += used.input;
+            usage.output_tokens += used.output;
+            cost = cost.zip(priced).map(|(all, one)| all + one);
+            let sum = usage.by_agent.entry(agent).or_default();
+            *sum = (sum.0 + used.input, sum.1 + used.output);
+        }
         if !usage.by_agent.is_empty() {
             usage.cost_usd = cost;
         }
@@ -751,7 +834,9 @@ impl Database {
     pub fn jake_steps(&self, task_id: &str) -> Result<Vec<JakeStepRow>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, task_id, kind, seq, agent, model, run_id, machine_id, started_at,
-                finished_at, verdict FROM jake_step WHERE task_id = ?1 ORDER BY seq",
+                finished_at, verdict, place, coalesce(round, 1),
+                coalesce(state, iif(finished_at IS NULL, 'running', 'done')), report, chat, tree, used
+             FROM jake_step WHERE task_id = ?1 ORDER BY seq",
         )?;
         let rows = stmt.query_map([task_id], |row| {
             Ok(JakeStepRow {
@@ -766,6 +851,15 @@ impl Database {
                 started_at: row.get(8)?,
                 finished_at: row.get(9)?,
                 verdict: row.get(10)?,
+                place: row.get(11)?,
+                round: row.get(12)?,
+                state: word(row, 13, StepState::parse)?,
+                report: row.get(14)?,
+                chat: row.get(15)?,
+                tree: row.get(16)?,
+                used: row
+                    .get::<_, Option<String>>(17)?
+                    .and_then(|it| serde_json::from_str(&it).ok()),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1001,7 +1095,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(version, 29);
+        assert_eq!(version, 30);
         drop(db);
         // What he works on is still there after a restart.
         let again = Database::open(&path).unwrap();
@@ -1025,6 +1119,75 @@ mod tests {
         let db = Database::open(&path).unwrap();
         assert_eq!(db.jake_task("t1").unwrap(), Some(task("t1", "lin-1")));
         db.jake_save_task(&task("t2", "lin-2")).unwrap();
+    }
+
+    #[test]
+    fn v30_upgrades_a_v29_database_and_keeps_its_steps() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("v29.sqlite");
+        drop(Database::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE jake_step DROP COLUMN place; ALTER TABLE jake_step DROP COLUMN round;
+                 ALTER TABLE jake_step DROP COLUMN state; ALTER TABLE jake_step DROP COLUMN report;
+                 ALTER TABLE jake_step DROP COLUMN chat; ALTER TABLE jake_step DROP COLUMN tree;
+                 ALTER TABLE jake_step DROP COLUMN used;
+                 DELETE FROM schema_migrations WHERE version=30;
+                 INSERT INTO jake_step(id, task_id, kind, seq, started_at)
+                 VALUES ('open', 't1', 'implement', 1, '2026-12-22T03:00:00Z');
+                 INSERT INTO jake_step(id, task_id, kind, seq, started_at, finished_at)
+                 VALUES ('over', 't1', 'verify', 2, '2026-12-22T03:00:00Z', '2026-12-22T04:00:00Z');",
+            )
+            .unwrap();
+        let db = Database::open(&path).unwrap();
+        let steps = db.jake_steps("t1").unwrap();
+        let states: Vec<_> = steps.iter().map(|it| (it.place, it.state)).collect();
+        assert_eq!(
+            states,
+            [(None, StepState::Running), (None, StepState::Done)]
+        );
+    }
+
+    #[test]
+    fn a_step_of_a_list_is_kept_whole_and_moves_with_him() {
+        let db = Database::open_in_memory().unwrap();
+        let step = JakeStepRow {
+            id: "t1/1/3".into(),
+            task_id: "t1".into(),
+            seq: 3,
+            machine_id: Some("mini".into()),
+            started_at: at(1),
+            place: Some(2),
+            round: 2,
+            state: StepState::Sending,
+            report: Some("Built.".into()),
+            chat: Some("run-3".into()),
+            tree: Some("run-1".into()),
+            used: Some(StepUse {
+                input: 900,
+                output: 40,
+                micros: Some(1_500),
+            }),
+            ..JakeStepRow::default()
+        };
+        db.jake_save_step(&step).unwrap();
+        assert_eq!(db.jake_steps("t1").unwrap(), std::slice::from_ref(&step));
+        // The caps count what was used on every computer.
+        let used = db.jake_usage(Some("t1"), at(0)).unwrap();
+        assert_eq!((used.input_tokens, used.output_tokens), (900, 40));
+        assert_eq!(used.cost_usd, Some(0.0015));
+        assert_eq!(db.jake_usage(None, at(0)).unwrap().input_tokens, 900);
+        assert_eq!(db.jake_usage(None, at(2)).unwrap().input_tokens, 0);
+        db.jake_add_session("run-3", Some("t1"), "step", "codex")
+            .unwrap();
+        let used = db.jake_usage(Some("t1"), at(0)).unwrap();
+        assert_eq!(used.input_tokens, 0, "its own records count it");
+        let there = Database::open_in_memory().unwrap();
+        for (key, row) in db.jake_rows().unwrap() {
+            there.jake_put_row(&key, row.as_object().unwrap()).unwrap();
+        }
+        assert_eq!(there.jake_steps("t1").unwrap(), [step]);
     }
 
     #[test]
@@ -1120,8 +1283,7 @@ mod tests {
             run_id: Some(format!("run-{id}")),
             machine_id: None,
             started_at: at(seq),
-            finished_at: None,
-            verdict: None,
+            ..JakeStepRow::default()
         };
         db.jake_save_step(&step("b", 2, StepKind::Verify)).unwrap();
         db.jake_save_step(&step("a", 1, StepKind::Implement))

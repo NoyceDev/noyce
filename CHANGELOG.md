@@ -45,6 +45,9 @@
 - Settings > Notifications: choose what you hear about, with quiet hours.
 - Tell Jake how you want it done and he passes it on: what to leave alone, who does it, and whether another agent checks it. He adds no steps of his own.
 - Jake can use nearly every command of the app, change his own settings and your notifications when you tell him to, and repeat a reminder at any interval or on any days.
+- One text can put several agents on several of your computers to work, in order: "Get Codex to check the plan, then have Antigravity build it on the Mac mini." Another computer with Noyce on Jake's list works, and so does an SSH machine without Noyce. The code goes along without being pushed or merged. One message shows who does what, where, and how it stands, and a tap opens that chat.
+- A check Jake has made can send the work back to the agent who did it. After two rounds he asks you: one more, go on anyway, or stop.
+- When a computer does not answer for ten minutes Jake tells you, and you can wait or name another one. If a computer, agent, project or plan is missing he says so and says what would work; he never swaps by himself.
 - Tell Jake which tickets may start without asking ("start everything labelled bug in shop by yourself").
 - Agents remember projects. What they learn about conventions, decisions and pitfalls is kept in a Markdown file per project that you can read and edit (`noyce_memory`).
 - In a project you trust, Codex uses Noyce's own tools without asking first, as Claude Code does. Writes to connected services still ask.
@@ -72,6 +75,9 @@
 - PDFs open in Noyce. They showed as an empty box before.
 - On a phone the end of an open file is no longer below the edge of the screen.
 - Jake answers on a computer where Codex has MCP servers of its own; Codex did not start for him there.
+- A task or automation with Antigravity no longer counts as finished right after its first message.
+- Jake no longer says that he ended without an answer after he did answer.
+- An open conversation with Jake no longer asks for itself over and over. With Jake on another computer this could hold up the rest of the window.
 - When the agent Jake thinks with quits without an answer, another one takes over, and if there is none he says so. He was silent before.
 - A source you just connected gives one message for each team, not one for each ticket.
 - A used up limit counts for its own models only. On Antigravity, Jake goes on with Gemini when the limit of Claude and GPT is reached, and the other way round.
