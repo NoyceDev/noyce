@@ -1,7 +1,7 @@
 import { ResumeOnReset } from '../ui/ResumeOnReset';
 import { planWorkspaceShells, workspaceShellFailure } from './workspace-shell';
 import { MetaState } from '../ui/MetaState';
-import { Lightbox, type LightboxImage } from '../ui/Lightbox';
+import { Lightbox } from '../ui/Lightbox';
 import { LiveActivityPill } from '../ui/LiveActivityPill';
 // A conversation: readable centred column, quiet tool activity, approvals and the
 // run-out switch inline, and the overview panel on the right.
@@ -898,12 +898,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   const setupShown = Boolean(setup) && !(approvals.length > 0 && (setup?.blocker === 'permission' || setup?.blocker === 'setup'));
   // What says why Send is off: the offline banner, or the setup step.
   const blockedId = useId();
-  // Images open in a lightbox over the chat; Open in pane hands the same picture to a pane.
-  const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
-  const openPreview = (p: Preview) => {
-    if (p.kind === 'image' && p.dataUrl) setLightbox({ name: p.name, dataUrl: p.dataUrl, gallery: p.gallery, chatGallery: p.chatGallery });
-    else onOpenPreview(p);
-  };
+  const openPreview = onOpenPreview;
   const pluginPrompts = usePluginContributions(source).commands;
   const openBrowser = onOpenBrowser;
   const openTerminal = () => onOpenTerminal();
@@ -1043,8 +1038,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             reloadSetup();
           });
         }} />}
-      {lightbox && <Lightbox image={lightbox} onClose={() => setLightbox(null)}
-        onOpenInPane={(shown) => onOpenPreview({ path: shown.name, name: shown.name, kind: 'image', language: '', dataUrl: shown.dataUrl, truncated: false, gallery: shown.gallery, chatGallery: lightbox.chatGallery })} />}
       {/* Typing in the box means the person has moved on from a problem shown above it. */}
       <div className="chat-composer" onInput={error ? () => setError('') : undefined}>
         {/* Both float above the box, so neither moves the transcript; the newer takes the place of the other.
@@ -1499,13 +1492,21 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     if (!c) { setOpenDiffState(null); return; }
     withRoom('diff', 'the diff', () => { setOpenDiffState(c); setActiveTool('diff'); activatePane('diff'); });
   };
-  const openPreview = (p: Preview) => withRoom(`file:${p.path}`, p.name || 'the file', () => {
+  const openFilePane = (p: Preview) => withRoom(`file:${p.path}`, p.name || 'the file', () => {
     setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : [...items, p]);
     setActivePreviewPath(p.path);
     setActiveTool('file');
     activatePane(`file:${p.path}`);
   });
+  // Every picture a person opens here (chat, Sources, Files, Artifacts, Quick open) shows in a lightbox
+  // over the workspace; Open in pane hands the same picture to a pane.
+  const [lightbox, setLightbox] = useState<Preview | null>(null);
+  const openPreview = (p: Preview) => {
+    if (p.kind === 'image' && p.dataUrl) setLightbox(p);
+    else openFilePane(p);
+  };
   const updatePreview = (p: Preview) => {
+    setLightbox((shown) => (shown?.path === p.path ? p : shown));
     setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : items);
   };
   const closePreview = (path: string) => {
@@ -1735,7 +1736,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       openTerminal('agent');
     } else if (name === 'git') openGitPane();
     else if (name === 'overview') { if (!paneState.current.panelOpen) onOpenPanel?.(); activatePane('overview'); }
-    else if (name === 'files') openPreview(await openWorkspaceFile(source, chat.hostedId || chat.id, request.path ?? ''));
+    else if (name === 'files') openFilePane(await openWorkspaceFile(source, chat.hostedId || chat.id, request.path ?? ''));
     else if (name === 'diff') {
       const reply = await source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000);
       const first = changesFromReply(reply)[0];
@@ -2139,7 +2140,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
               } else if (tab.startsWith('file:')) {
                 const filePath = tab.slice(5).trim();
                 if (filePath) {
-                  void openWorkspaceFile(source, chat.hostedId || chat.id, filePath).then(openPreview).catch(() => undefined);
+                  void openWorkspaceFile(source, chat.hostedId || chat.id, filePath).then(openFilePane).catch(() => undefined);
                 }
               }
             }
@@ -2338,6 +2339,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} terminalDisabled={conv.isOffline} onToast={setToast} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} onOpenDevice={openDevicePane} deviceOpen={devicePaneOpen} onOpenMachines={onOpenMachineSettings} onOpenAccount={onOpenAccountSettings} />
         </>
       )}
+      {lightbox?.dataUrl && <Lightbox image={{ name: lightbox.name, dataUrl: lightbox.dataUrl, gallery: lightbox.gallery, chatGallery: lightbox.chatGallery }} onClose={() => setLightbox(null)}
+        onOpenInPane={(shown) => openFilePane({ ...(shown.dataUrl === lightbox.dataUrl && lightbox.inRepo != null ? lightbox : { path: shown.name, name: shown.name, kind: 'image', language: '', truncated: false, chatGallery: lightbox.chatGallery }), dataUrl: shown.dataUrl, gallery: shown.gallery })} />}
       <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={closePane} />
       <DockTargets layout={layout} />
     </div>

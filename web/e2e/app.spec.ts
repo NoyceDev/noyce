@@ -1270,8 +1270,15 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
 
   // Sources gallery.
   await page.getByRole('button', { name: /Sources/ }).click();
+  // The second one first: its neighbour loads after it and takes the place before it.
+  await page.locator('[data-thumb-key="source:docs/b.png"]').click();
+  const popup = page.getByRole('dialog', { name: 'b.png', exact: true });
+  await expect(popup.locator('.img-position')).toHaveText('2 of 2');
+  await page.keyboard.press('Escape');
   await page.locator('[data-thumb-key="source:docs/a.png"]').click();
-  await expect(page.locator('.img-position')).toHaveText('1 of 2');
+  await expect(page.getByRole('dialog', { name: 'a.png', exact: true }).locator('.img-position')).toHaveText('1 of 2');
+  // A picture opens over the chat, not in a pane.
+  await expect(page.getByRole('region', { name: /^File / })).toHaveCount(0);
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('.img-position')).toHaveText('2 of 2');
   await page.keyboard.press('Escape');
@@ -1280,7 +1287,7 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
   // Artifacts gallery.
   await page.getByRole('button', { name: /Artifacts/ }).click();
   await page.locator('[data-thumb-key="artifact:out/one.png"]').click();
-  await expect(page.locator('.img-position')).toHaveText('1 of 2');
+  await expect(page.getByRole('dialog').locator('.img-position')).toHaveText('1 of 2');
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('.img-position')).toHaveText('2 of 2');
   await page.keyboard.press('Escape');
