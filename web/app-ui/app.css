@@ -4802,6 +4802,14 @@ html[data-resizing='true'] body { user-select: none; }
 .jake-memory-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--s3); min-height: 40px; font-size: var(--t-small); color: var(--muted); }
 .jake-add .input { flex: 1 1 150px; min-width: 0; }
 .set-row > .auto-time { flex: none; width: auto; }
+.jake-desk { display: grid; gap: var(--s4); }
+.jake-desk > *, .jake-desk details { max-width: 460px; }
+.jake-field { display: grid; gap: 6px; font-size: var(--t-small); }
+.jake-desk details[open] { display: grid; gap: var(--s4); }
+.jake-desk summary { width: max-content; min-height: 28px; cursor: pointer; font-size: var(--t-small); }
+.jake-desk :is(p, .error) { margin: 0; }
+.jake-field + .set-desc { margin-top: calc(var(--s3) * -1); }
+.jake-desk-foot { display: flex; justify-content: flex-end; gap: var(--s2); }
 .jake-code { font: 600 15px var(--mono); letter-spacing: .04em; white-space: nowrap; user-select: all; }
 .jake-used { margin: var(--s4) 0; font-size: var(--t-small); color: var(--muted); }
 /* By his own width: beside the thread when there is room, else over it. */

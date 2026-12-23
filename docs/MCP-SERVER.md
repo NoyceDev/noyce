@@ -79,6 +79,9 @@ The server exposes eleven Noyce tools, plus one typed tool for each connected se
 - `noyce_jake`: Only in the chat that speaks as Jake: his tasks and drafts, the user's lists,
   reminders and timers, reading a file or picture the user sent him, and reacting to a message. It
   cannot approve or send anything.
+- `noyce_calendar`, `noyce_mail`: Only in the chat that speaks as Jake: the calendars and mailboxes the
+  user connected in Settings > Jake. Reading leaves no trace. An event or a mail is written down
+  and waits for the user's yes; a mail always does.
 - `noyce_record_decision`: Puts a decision (`text`, with optional `files`) on the calling chat's
   record, so the next agent gets it. Shown in Overview > State, where the user can remove it.
 - `noyce_propose_handoff`: Asks the user to continue the work in another agent or model.

@@ -14,6 +14,10 @@ pub struct Morning {
     pub news: Vec<(BriefKind, String)>,
     /// What the day has: when, and what.
     pub today: Vec<(String, String)>,
+    /// People whose mail is not answered.
+    pub mail: Vec<String>,
+    /// Calendars and mailboxes that could not be looked at.
+    pub unread: Vec<String>,
 }
 
 /// Named one by one up to here.
@@ -60,8 +64,10 @@ pub fn morning(it: &Morning) -> String {
         &news(&[BriefKind::ReviewRequested, BriefKind::ReviewWaiting]),
     );
     say("Waiting for your answer", &news(&[BriefKind::Unanswered]));
+    say("Mail from", &it.mail);
     say("You said you\u{2019}d do", &news(&[BriefKind::Promised]));
     say("I can take", &it.offered);
+    say("I could not look at", &it.unread);
     if out.contains('\n') || !it.today.is_empty() {
         for (at, what) in &it.today {
             let what = what.lines().next().unwrap_or_default();
@@ -96,11 +102,14 @@ mod tests {
                 (BriefKind::QuotaReset, name("Codex can be used again")),
             ],
             today: vec![(name("15:00"), name("Call the bank"))],
+            mail: vec![name("Sam")],
+            unread: vec![name("kim@acme.dev")],
         });
         assert_eq!(
             said,
             "Good morning.\nFinished, waiting for your yes: NOY-88.\nBroken: Checks fail on main.\n\
-             Waiting for your review: Fix cart.\nI can take: NOY-1, NOY-2, NOY-3 and 2 more.\n15:00: Call the bank"
+             Waiting for your review: Fix cart.\nMail from: Sam.\nI can take: NOY-1, NOY-2, NOY-3 and 2 more.\n\
+             I could not look at: kim@acme.dev.\n15:00: Call the bank"
         );
     }
 }

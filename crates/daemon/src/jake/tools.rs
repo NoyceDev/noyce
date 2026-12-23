@@ -21,14 +21,14 @@ use tokio::sync::Mutex;
 /// Longest answer, in characters.
 const MAX_ANSWER: usize = 8_000;
 /// Characters of a file in one answer.
-const MAX_PAGE: usize = 7_500;
+pub(super) const MAX_PAGE: usize = 7_500;
 const ONLY_JAKE: &str = "Only Jake's own chat can do this.";
 
 pub(crate) fn definitions() -> Vec<Value> {
     let word = json!({ "type": "string" });
     // They change only what Noyce keeps for the person; sending is a yes of its own.
     let own = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false });
-    vec![
+    let mut all = vec![
         json!({
             "name": "noyce_memory",
             "annotations": own,
@@ -73,21 +73,28 @@ pub(crate) fn definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
-    ]
+    ];
+    all.extend(super::desk::definitions());
+    all
+}
+
+/// Whether only Jake's own chat has a tool.
+pub(crate) fn only_his(tool: &str) -> bool {
+    matches!(tool, "noyce_jake" | "noyce_calendar" | "noyce_mail")
 }
 
 /// Whether the agent that speaks as Jake needs a tool. Fewer tools, less to read.
 pub(crate) fn needs(tool: &str) -> bool {
     matches!(
         tool,
-        "noyce_jake"
-            | "noyce_memory"
+        "noyce_memory"
             | "noyce_automation"
             | "noyce_quota_status"
             | "noyce_session_status"
             | "noyce_pr_status"
             | "noyce_running"
-    ) || Tool::from_tool_name(tool).is_some()
+    ) || only_his(tool)
+        || Tool::from_tool_name(tool).is_some()
 }
 
 /// Answers `{"type":"jake_agent"}`: a tool call an agent on this computer makes.
@@ -123,6 +130,8 @@ pub(super) async fn run(
         };
         let folder = launch.filter(|_| !his).map(|it| it.repo);
         remembering(db, args, his, folder, agent).await?
+    } else if his && tool != "noyce_jake" {
+        super::desk::work(db, tool, args).await?
     } else if his {
         work(db, args, &Apis::live()).await?
     } else {
@@ -313,6 +322,7 @@ pub(super) async fn work(
                 .iter()
                 .find(|it| it.state == OutboxState::Draft && is(it));
             let item = item.ok_or("There is no such draft waiting.")?;
+            super::desk::may_say(item, new)?;
             if !guard
                 .jake_edit_outbox(&item.id, &redact_chat_content(new))
                 .map_err(text)?

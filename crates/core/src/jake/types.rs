@@ -250,6 +250,11 @@ word_enum! {
         IssueComment => "issue_comment",
         /// Send a message.
         Message => "message",
+        /// Send a mail.
+        Mail => "mail",
+        /// Add or change an event in the person's calendar. One with guests, and taking one
+        /// out, always waits for a yes.
+        Event => "event",
         /// Merge a pull request.
         Merge => "merge",
         /// Deploy.

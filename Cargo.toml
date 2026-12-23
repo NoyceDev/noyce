@@ -55,6 +55,15 @@ tempfile = "3.13"
 insta = { version = "1.40", features = ["json", "yaml"] }
 ruzstd = "0.9.1"
 vt100 = "0.15"
+# Jake's calendar and mail: iCalendar with repeats, WebDAV answers, IMAP, MIME and SMTP. All use
+# the TLS stack reqwest brings and the system's certificates.
+calcard = { version = "0.3", default-features = false }
+roxmltree = "0.21"
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
+tokio-rustls = { version = "0.26", default-features = false }
+rustls-platform-verifier = "0.7"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

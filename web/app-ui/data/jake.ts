@@ -34,13 +34,14 @@ export type JakeState = {
   tasks: JakeTask[];
   brief: { id: number; kind: string; task_id: string | null; event: { url: string | null } }[];
   reminders: JakeReminder[]; lists: JakeListItem[];
+  accounts?: JakeAccount[];
   usage_today: { input_tokens: number; output_tokens: number; cost_usd: number | null };
 };
 export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: string | null; earlier: boolean };
 
 /** Asks Jake for something. Throws what the desktop said when it could not. */
 export async function askJake<T = JakeState>(source: Source, op: string, more: Record<string, unknown> = {}): Promise<T> {
-  return await source.command({ type: 'jake', op, ...more }, 'jake', op === 'approve' ? 120_000 : undefined) as unknown as T;
+  return await source.command({ type: 'jake', op, ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T;
 }
 
 /** What the person calls a task. */
@@ -60,6 +61,9 @@ export function taskWords({ task }: JakeTask): string {
   if (task.status === 'waiting') return why[task.wait?.reason ?? ''] ?? 'Waiting';
   return words[task.status] ?? task.status;
 }
+
+/** A calendar or mailbox he looks after. */
+export type JakeAccount = { id: string; name: string; mail: boolean; calendars: string[]; read_only: boolean };
 
 export type JakeReply = 'start' | 'later' | 'send' | 'discard' | 'open-chat' | 'open-link' | 'settings' | 'again';
 

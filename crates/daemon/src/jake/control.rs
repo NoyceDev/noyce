@@ -191,6 +191,18 @@ async fn answer(
             let code = super::places::link(db, place).await?;
             return Ok(json!({"type": "jake", "code": code}));
         }
+        "connect" => {
+            if phone {
+                return Err(
+                    "Calendars and mail are connected in Noyce on your computer.".to_owned(),
+                );
+            }
+            super::accounts::add(db, request).await?;
+        }
+        "disconnect" => {
+            let id = word("id").ok_or("Say which account.")?;
+            super::accounts::remove(db, id).await?;
+        }
         "unlink" => {
             let place = word("place").ok_or("Say where.")?;
             update(&*db.lock().await, |settings| {
@@ -207,6 +219,9 @@ async fn answer(
             };
             if on && phone {
                 return Err(ONLY_AT_COMPUTER.to_owned());
+            }
+            if on && kinds[..] == [TrustedAction::Mail] {
+                return Err("A mail always waits for your yes.".to_owned());
             }
             if on && flag("confirmed") != Some(true) {
                 return Err("Trusting Jake with this has to be confirmed first.".to_owned());
@@ -318,6 +333,7 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
         "reminders": db.jake_reminders()?,
         "lists": db.jake_lists(None)?,
         "chats": db.jake_chats()?,
+        "accounts": super::accounts::shown(db)?,
         "settings": settings,
         "tasks": tasks,
         "brief": db.jake_brief_items(false)?,

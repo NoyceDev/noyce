@@ -1,12 +1,15 @@
 //! What the person asked for later: Jake says it, or does it, when it is time. Works whether or
 //! not he is turned on for tickets.
 
+use super::desk::{ALL_DAY, Desk};
 use super::tools::{one, text, word};
 use crate::automation::store;
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, Utc};
-use noyce_core::jake::{DUE, MORNING, Morning, REMINDER, Repeat, TaskStatus, morning, next_due};
+use noyce_core::jake::{
+    DUE, EventSource, MORNING, Morning, REMINDER, Repeat, TaskStatus, morning, next_due,
+};
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{Database, Error, Reminder};
+use noyce_store::{Database, Error, JakeTask, Reminder};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -23,9 +26,14 @@ const LATE: chrono::Duration = chrono::Duration::minutes(5);
 /// Keeps the time for as long as Noyce runs.
 pub(super) async fn serve(db: Arc<Mutex<Database>>) {
     loop {
-        let due = store(&db, |db| {
+        let greets = store(&db, |db| Ok(morning_due(db, &Local::now())?.is_some()));
+        let desk = match greets.await {
+            Ok(true) => super::desk::today(&db).await,
+            _ => super::desk::Desk::default(),
+        };
+        let due = store(&db, move |db| {
             let now = Local::now();
-            let greeted = greet(db, &now)?;
+            let greeted = greet(db, &now, desk)?;
             let (rang, next) = ring(db, now)?;
             Ok((rang || greeted, next))
         });
@@ -49,22 +57,46 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>) {
     }
 }
 
-/// Says good morning, once a day, when the person asked for it.
-fn greet<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>) -> Result<bool, Error> {
+/// The id of today's good morning, when it is time for it and the person asked for one.
+fn morning_due<Z: chrono::TimeZone>(
+    db: &Database,
+    now: &DateTime<Z>,
+) -> Result<Option<String>, Error> {
     let Some(at) = db.jake_settings()?.morning_at else {
-        return Ok(false);
+        return Ok(None);
     };
     let local = now.naive_local();
     let late = local - local.date().and_time(at);
     let id = format!("{MORNING}-{}", local.date());
     if late < chrono::Duration::zero() || late > STILL_MORNING || db.jake_message_exists(&id)? {
-        return Ok(false);
+        return Ok(None);
     }
+    Ok(Some(id))
+}
+
+/// Says good morning, once a day.
+fn greet<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>, desk: Desk) -> Result<bool, Error> {
+    let Some(id) = morning_due(db, now)? else {
+        return Ok(false);
+    };
     let utc = now.to_utc();
-    let said = morning(&day(db, now)?);
+    let mut day = day(db, now)?;
+    day.today.extend(desk.today);
+    // "All day" first, then by the clock.
+    day.today.sort_by_key(|it| (it.0 != ALL_DAY, it.0.clone()));
+    (day.mail, day.unread) = (desk.mail, desk.unread);
+    let said = morning(&day);
     db.jake_add_own(&id, MORNING, &said, utc)?;
     db.automation_notice(&id, "", &said)?;
     Ok(true)
+}
+
+/// What the person calls a task in a list.
+fn called(task: JakeTask) -> String {
+    match task.source {
+        EventSource::Local => task.title,
+        _ => task.ticket_key,
+    }
 }
 
 /// What the person's day looks like.
@@ -74,8 +106,8 @@ fn day<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>) -> Result<Morning,
     let mut day = Morning::default();
     for task in db.jake_tasks(true)? {
         match task.status {
-            TaskStatus::Drafted => day.finished.push(task.ticket_key),
-            TaskStatus::Proposed => day.offered.push(task.ticket_key),
+            TaskStatus::Drafted => day.finished.push(called(task)),
+            TaskStatus::Proposed => day.offered.push(called(task)),
             _ => {}
         }
     }
@@ -260,7 +292,7 @@ mod tests {
     #[test]
     fn he_says_good_morning_once_and_only_when_asked_to() {
         let db = Database::open_in_memory().unwrap();
-        let greet = |now: &str| super::greet(&db, &at(now)).unwrap();
+        let greet = |now: &str| super::greet(&db, &at(now), Desk::default()).unwrap();
         assert!(
             !greet("2026-12-23T08:30:00+05:00"),
             "off until they turn it on"

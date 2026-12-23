@@ -769,6 +769,9 @@ pub(crate) fn start_task(db: &Database, id: &str, now: DateTime<Utc>) -> Result<
         .map_err(|error| error.to_string())?
         .ok_or("That task is gone.")?;
     let asked = task.status == TaskStatus::Waiting && task.wait == Some(WaitReason::Approval);
+    if task.project_id.is_empty() {
+        return Err("That waits for the person's yes, not for an agent.".into());
+    }
     if !asked && task.status != TaskStatus::Proposed {
         return Err("That task has already started or ended.".into());
     }
