@@ -1,9 +1,12 @@
 //! Jake: watches what the person asked for, turns tickets into tasks and works on them with the
 //! person's own agents. The rules are in `noyce_core::jake`; this is what touches the outside.
 
+mod accounts;
 mod bitbucket;
+mod calendar;
 mod chat;
 mod control;
+mod desk;
 mod engine;
 mod github;
 mod gitlab;
@@ -11,6 +14,7 @@ mod intake;
 mod jira;
 mod linear;
 mod local;
+mod mail;
 mod memory;
 mod outbox;
 mod places;
@@ -20,6 +24,8 @@ mod tools;
 mod watch;
 
 #[cfg(test)]
+mod desk_tests;
+#[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
 mod outbox_tests;
@@ -28,12 +34,13 @@ mod tests;
 #[cfg(test)]
 mod tools_tests;
 
+pub(crate) use accounts::hosts;
 pub(crate) use chat::{HERE, folder};
 pub(crate) use control::{NOT_ON_PHONE, command};
 pub(crate) use engine::{new_worktree, working};
 pub(crate) use outbox::CARD;
 pub(crate) use places::{listens, receive};
-pub(crate) use tools::{call, definitions, needs};
+pub(crate) use tools::{call, definitions, needs, only_his};
 
 use noyce_store::Database;
 use std::sync::Arc;

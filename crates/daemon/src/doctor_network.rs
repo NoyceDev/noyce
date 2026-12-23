@@ -110,6 +110,8 @@ pub struct Setup {
     pub linear: bool,
     /// Hosts Jake asks for news: the services he was told to watch, while he is on.
     pub jake: Vec<&'static str>,
+    /// Servers of the calendars and mailboxes the person connected for Jake.
+    pub desk: Vec<String>,
     /// Slack is set up.
     pub slack: bool,
     /// A Discord bot is listening.
@@ -165,6 +167,7 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
             .filter(|jake| jake.enabled && !jake.paused)
             .map(|jake| watched_hosts(&jake.sources))
             .unwrap_or_default(),
+        desk: db.map(crate::jake::hosts).unwrap_or_default(),
         slack: db.is_some_and(|db| {
             crate::bots::all_profile_ids(db).into_iter().any(|pid| {
                 db.get_profile_pref(&pid, "slack_settings")
@@ -401,6 +404,16 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             },
             "Looks for new tickets, reviews and failed checks at the services you told Jake to watch, every few minutes, with the sign-ins above. What he writes there waits for your yes unless you trust him with it.",
             Use::from(!setup.jake.is_empty()),
+        ),
+        entry(
+            "Calendar and mail",
+            &if setup.desk.is_empty() {
+                vec!["servers of the accounts you add"]
+            } else {
+                setup.desk.iter().map(String::as_str).collect()
+            },
+            "Reads the calendars and mailboxes you connected for Jake when you ask him about them and for his good morning, with the app password or link you saved. What he adds or sends there waits for your yes.",
+            Use::from(!setup.desk.is_empty()),
         ),
         entry(
             "Slack",

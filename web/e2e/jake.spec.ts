@@ -236,6 +236,25 @@ test.describe('after a day with him', () => {
       await link.click();
       await expect(settings.getByLabel('Code for Discord')).toHaveText('jake 123456');
     }
+    // A mailbox is tried before it is kept.
+    await settings.getByRole('button', { name: 'Add mail and calendar' }).click();
+    const form = settings.getByRole('form', { name: 'Add mail and calendar' });
+    await form.getByLabel('Mail address').fill('kim@outlook.com');
+    await form.getByLabel('App password').fill('secret');
+    await form.getByRole('button', { name: 'Connect' }).click();
+    await expect(form.getByRole('alert')).toContainText('Microsoft');
+    await form.getByLabel('Mail address').fill('kim@gmail.com');
+    await expect(form.getByRole('link', { name: 'Make one' })).toBeVisible();
+    await page.unroute('**/api/v1/command');
+    await page.route('**/api/v1/command', async (route) => {
+      const asked = route.request().postDataJSON() as { op?: string };
+      if (asked.op !== 'connect') return route.fallback();
+      const real = await (await askJake('state', {})).json() as Record<string, unknown>;
+      return route.fulfill({ json: { ...real, accounts: [{ id: '1', name: 'kim@gmail.com', mail: true, calendars: [], read_only: true }] } });
+    });
+    if (process.env.JAKE_SHOTS) { await page.setViewportSize({ width: 390, height: 844 }); await form.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${process.env.JAKE_SHOTS}/desk-390.png` }); await page.setViewportSize({ width: 1280, height: 800 }); }
+    await form.getByRole('button', { name: 'Connect' }).click();
+    await expect(settings.getByRole('button', { name: 'Remove kim@gmail.com' })).toBeVisible();
     await settings.getByText('Advanced', { exact: true }).last().click();
     const cap = settings.getByRole('spinbutton', { name: 'Stop the day at' });
     await expect(cap).toHaveValue('');
@@ -272,6 +291,35 @@ test.describe('after a day with him', () => {
     await card.getByRole('button', { name: 'Yes' }).click();
     await expect(card).toHaveCount(0);
     expect(answered).toBe('allow');
+  });
+
+  test('a mail and a change to the calendar stand there whole before the yes', async ({ page }) => {
+    const db = day(daemon.home);
+    const at = new Date().toISOString();
+    const drafts: [string, string, string, string][] = [
+      ['mail', 'Your mail \u201cRe: The contract\u201d', 'mail', 'From: kim@acme.dev\nTo: "Sam Lee" <sam@acme.dev>\nSubject: Re: The contract\n\nHi Sam,\n\nYes, I will sign it today and send it back before six.\n\nKim'],
+      ['event', '\u201cLunch with Sam\u201d in your calendar', 'event', 'Add to Work\n\nLunch with Sam\nWhen: 2026-12-24 12:00 to 13:00\nWhere: Caf\u00e9 Central'],
+    ];
+    drafts.forEach(([id, title, kind, body], i) => {
+      db.prepare("INSERT INTO jake_task(id, source, external_id, project_id, ticket_key, title, body_redacted, template, status, created_at, updated_at) VALUES (?, 'local', ?, '', ?, ?, '', 'investigate_only', 'drafted', ?, ?)").run(id, id, id, title, at, at);
+      db.prepare("INSERT INTO jake_outbox(id, task_id, seq, kind, target, body_redacted, state, created_at) VALUES (?, ?, 1, ?, '{}', ?, 'draft', ?)").run(`${id}/1`, id, kind, body, at);
+      db.prepare("INSERT INTO jake_event(id, source, kind, external_id, title, labels_json, payload_redacted, updated_at, seen_at) VALUES (?, 'local', 'approval_waiting', ?, ?, '[]', '', ?, ?)").run(90 + i, id, title, at, at);
+      db.prepare("INSERT INTO jake_brief_item(id, event_id, kind, task_id, created_at) VALUES (?, ?, 'draft_ready', ?, ?)").run(90 + i, 90 + i, id, at);
+    });
+    db.close();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page);
+    const mail = page.locator('.jake-row').filter({ hasText: 'Re: The contract' });
+    await expect(mail.getByText('before six.')).toBeVisible();
+    await expect(mail.getByRole('button', { name: 'Send it' })).toBeVisible();
+    const lunch = page.locator('.jake-row').filter({ hasText: 'Lunch with Sam' });
+    await expect(lunch.getByText('Not done yet')).toBeVisible();
+    await expect(lunch.getByRole('button', { name: 'Yes, do it' })).toBeVisible();
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/mail-390.png` });
+    await lunch.getByRole('button', { name: 'Throw it away' }).click();
+    await expect(lunch.getByRole('button', { name: 'Yes, do it' })).toHaveCount(0);
+    await mail.getByRole('button', { name: 'Throw it away' }).click();
+    await expect(mail.getByRole('button', { name: 'Send it' })).toHaveCount(0);
   });
 
   for (const theme of ['dark', 'light']) {

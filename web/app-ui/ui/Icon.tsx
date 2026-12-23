@@ -57,6 +57,7 @@ const PATHS: Record<string, string> = {
   activity: 'M3 12h4l3-7 4 14 3-7h4',
   // A chip with its pins: what is running on a machine.
   running: 'M7 7h10v10H7zM10 10h4v4h-4zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
+  mail: 'M3 5h18v14H3zM3 6.5l9 7 9-7',
   issue: 'M12 3l9 9-9 9-9-9zM12 8l4 4-4 4-4-4z',
   refresh: 'M20 12a8 8 0 1 1-2.3-5.6L20 9m0-5v5h-5',
   // Names the Overview rows already asked for but that had no path (they rendered blank).

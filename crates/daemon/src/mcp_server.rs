@@ -407,7 +407,7 @@ async fn listed_tools(db: &Arc<AsyncMutex<Database>>, host: Option<&str>) -> Val
             if jake {
                 crate::jake::needs(name)
             } else {
-                name != "noyce_jake"
+                !crate::jake::only_his(name)
             }
         });
         crate::integration_tools::apply_policies(list, &policies);
@@ -595,7 +595,7 @@ async fn call_tool(
                 Err("Noyce could not read this chat's record. Try again.".into())
             }))
         }
-        "noyce_memory" | "noyce_jake" => {
+        "noyce_memory" | "noyce_jake" | "noyce_calendar" | "noyce_mail" => {
             let payload = json!({
                 "type": "jake_agent",
                 "session_id": host.unwrap_or_default(),

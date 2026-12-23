@@ -1,6 +1,6 @@
 // Settings > Jake: what he watches, what goes to which project, and what he may do without asking.
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { askJake, type JakeState } from '../data/jake';
+import { useCallback, useEffect, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
+import { askJake, type JakeAccount, type JakeState } from '../data/jake';
 import { useDataChanged } from '../data/changes';
 import type { Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
@@ -26,7 +26,7 @@ const TICKETS: [id: string, name: string, key: string][] = [['linear', 'Linear',
 export const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['gitlab', 'GitLab', 'Issues and reviews waiting for you'], ['bitbucket', 'Bitbucket', 'Reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
 const HOW: [string, string][] = [['fix', 'Do it, then check'], ['implement_only', 'Do it'], ['investigate_only', 'Look into it']];
 const SENDS: [id: string, name: string, warning?: string][] = [
-  ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['message', 'Send messages'],
+  ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['message', 'Send messages'], ['event', 'Put things in my calendar'],
   ['merge', 'Merge', 'Merged work reaches everyone on the project before you have seen it.'], ['deploy', 'Deploy', 'What he deploys is live before you have seen it.'],
   ['desktop_step', 'Final steps in desktop apps', 'Some of them cannot be taken back.'],
 ];
@@ -36,9 +36,10 @@ const nameOf = (id: string) => TICKETS.find(([it]) => it === id)?.[1] ?? id;
 export function JakeSettings({ source, connected, onOpen, onMeet }: { source: Source; /** Shows his introduction again. */ onMeet: () => void; /** Whether each service is signed in, by its page here. */ connected: Record<string, string | undefined>; onOpen: (section: 'Linear' | 'GitHub' | 'GitLab' | 'Bitbucket' | 'Jira' | 'Slack' | 'Discord') => void }) {
   const [value, setValue] = useState<JakeSettings | null>(null);
   const [places, setPlaces] = useState<Place[]>([]);
+  const [accounts, setAccounts] = useState<JakeAccount[]>([]);
   const [error, setError] = useState('');
   const [asking, setAsking] = useState<{ action: string; name: string; warning?: string } | null>(null);
-  const take = (state: JakeState) => setValue(state.settings as unknown as JakeSettings);
+  const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); };
   const load = useCallback(() => {
     setError('');
     askJake(source, 'state').then(take, (e: Error) => setError(e.message));
@@ -82,6 +83,8 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
         {(['Slack', 'Discord'] as const).map((name) => <TalkPlace key={name} name={name} source={source} phone={phone} on={value.talks_in.some((it) => it.place === name.toLowerCase())} missing={connected[name] === 'Not connected'} onOpen={() => onOpen(name)} onRemove={() => void ask('unlink', { place: name.toLowerCase() })} />)}
       </Group>
 
+      <Desk source={source} phone={phone} accounts={accounts} onState={take} onRemove={(id) => void ask('disconnect', { id })} />
+
       <Group title="Watches">
         {SOURCES.map(([id, name, desc]) => {
           const page = id === 'ci' ? 'GitHub' : name;
@@ -119,7 +122,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
 
       <Group title="Sends without asking">
         {SENDS.map(([id, name, warning]) => <Row key={id} title={name}><Switch label={name} on={Boolean(value.trusted[id])} disabled={phone && !value.trusted[id]} onChange={(on) => { if (on) setAsking({ action: id, name, warning }); else void trust(id, false); }} /></Row>)}
-        <Row title="Everything" desc={phone ? 'Turned on at your computer.' : undefined}><Switch label="Everything" on={all} disabled={phone && !all} onChange={(on) => { if (on) setAsking({ action: 'everything', name: 'Everything', warning: 'That includes merging, deploying and steps that cannot be taken back.' }); else void trust('everything', false); }} /></Row>
+        <Row title="Everything" desc={phone ? 'Turned on at your computer.' : 'Mail and invitations still wait for your yes.'}><Switch label="Everything" on={all} disabled={phone && !all} onChange={(on) => { if (on) setAsking({ action: 'everything', name: 'Everything', warning: 'That includes merging, deploying and steps that cannot be taken back.' }); else void trust('everything', false); }} /></Row>
       </Group>
 
       <Group><Row title="Meet Jake again" desc="His introduction, with what you chose."><button type="button" className="btn sm outline" onClick={() => void ask('settings', { settings: { met: false } }).then(onMeet)}>Show</button></Row></Group>
@@ -139,6 +142,72 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       {asking && <Confirm tone={asking.warning ? 'danger' : 'primary'} title={`${asking.name}: without asking?`} body={`Jake will do this on his own and tell you afterwards.${asking.warning ? ` ${asking.warning}` : ''}`} action="Trust Jake"
         onCancel={() => setAsking(null)} onConfirm={async () => { await trust(asking.action, true); setAsking(null); }} />}
     </>
+  );
+}
+
+/** Where a provider makes app passwords. */
+const APP_PASSWORDS: Record<string, string> = {
+  'gmail.com': 'https://myaccount.google.com/apppasswords', 'icloud.com': 'https://account.apple.com/account/manage', 'me.com': 'https://account.apple.com/account/manage',
+  'yahoo.com': 'https://login.yahoo.com/account/security', 'fastmail.com': 'https://app.fastmail.com/settings/security',
+};
+const NEW = { name: '', user: '', password: '', imap: '', smtp: '', caldav: '', link: '' };
+
+/** Calendars and mailboxes: a mail address with an app password, or a calendar's private link. */
+function Desk({ source, phone, accounts, onState, onRemove }: { source: Source; phone: boolean; accounts: JakeAccount[]; onState: (state: JakeState) => void; onRemove: (id: string) => void }) {
+  const [adding, setAdding] = useState<'mail' | 'link' | null>(null);
+  const [typed, setTyped] = useState(NEW);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const close = () => { setAdding(null); setTyped(NEW); setError(''); };
+  const has = ({ mail, calendars, read_only }: JakeAccount) => {
+    const list = calendars.join(', ');
+    if (!calendars.length) return 'Mail. Add its calendar with a link.';
+    return `${mail ? 'Mail and calendar' : 'Calendar'}${list && mail ? `: ${list}` : ''}${read_only ? ', read only' : ''}`;
+  };
+  const field = (key: keyof typeof NEW, label: string, more: InputHTMLAttributes<HTMLInputElement> = {}) => (
+    <label className="jake-field"><span>{label}</span><input className="input" name={key} value={typed[key]} onChange={(e) => { setTyped({ ...typed, [key]: e.target.value }); setError(''); }} autoCapitalize="none" autoCorrect="off" spellCheck={false} {...more} /></label>
+  );
+  const connect = (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    askJake(source, 'connect', typed).then((state) => { onState(state); close(); }, (why: Error) => setError(why.message)).finally(() => setBusy(false));
+  };
+  const page = APP_PASSWORDS[typed.user.split('@')[1]?.trim().toLowerCase() ?? ''];
+  return (
+    <Group title="Calendar and mail">
+      {accounts.map((it) => <Row key={it.id} title={it.name} desc={has(it)}><Remove name={it.name} onClick={() => onRemove(it.id)} /></Row>)}
+      {adding ? (
+        <form className="set-row jake-desk" aria-label={adding === 'mail' ? 'Add mail and calendar' : 'Add a calendar link'} aria-busy={busy} onSubmit={connect}>
+          {adding === 'mail' ? <>
+            {field('user', 'Mail address', { type: 'email', required: true, autoFocus: true, autoComplete: 'email', inputMode: 'email' })}
+            {field('password', 'App password', { type: 'password', required: true, autoComplete: 'off', 'aria-describedby': 'jake-app-password' })}
+            <p id="jake-app-password" className="set-desc">Not your usual password: one your provider makes for a single app.{page && <> <a href={page} target="_blank" rel="noreferrer">Make one</a></>}</p>
+            {field('name', 'Your name on mail (optional)', { autoComplete: 'name', autoCapitalize: 'words' })}
+            <details><summary>Servers</summary>
+              <p className="set-desc">Only when Noyce does not know your provider.</p>
+              {field('imap', 'Reads mail (IMAP)', { placeholder: 'imap.example.com' })}
+              {field('smtp', 'Sends mail (SMTP)', { placeholder: 'smtp.example.com' })}
+              {field('caldav', 'Calendar (CalDAV)', { placeholder: 'https://dav.example.com', inputMode: 'url' })}
+            </details>
+          </> : <>
+            {field('link', 'Private calendar link', { type: 'password', required: true, autoFocus: true, autoComplete: 'off', 'aria-describedby': 'jake-link' })}
+            <p id="jake-link" className="set-desc">The secret address in iCal format, from your calendar’s settings in Google, Outlook or another service. Jake can read it, not change it.</p>
+            {field('name', 'Name (optional)', { placeholder: 'Work', autoCapitalize: 'words' })}
+          </>}
+          {error && <p className="error" role="alert">{error}</p>}
+          <div className="jake-desk-foot">
+            <button type="button" className="btn sm" disabled={busy} onClick={close}>Cancel</button>
+            <button type="submit" className="btn sm primary" disabled={busy}>{busy ? 'Connecting' : 'Connect'}</button>
+          </div>
+        </form>
+      ) : (
+        <Row title={accounts.length ? 'Add another' : 'What is on, who wrote'} desc={phone ? 'Connected at your computer.' : 'He reads it when you ask. What he sends or changes waits for your yes.'}>
+          {!phone && <><button type="button" className="btn sm outline" aria-label="Add mail and calendar" onClick={() => setAdding('mail')}><Icon name="mail" size={14} />Mail</button><button type="button" className="btn sm outline" aria-label="Add a calendar link" onClick={() => setAdding('link')}><Icon name="calendar" size={14} />Link</button></>}
+        </Row>
+      )}
+    </Group>
   );
 }
 

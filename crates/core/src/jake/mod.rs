@@ -3,6 +3,7 @@
 //! daemon does the watching and the work.
 
 mod chat;
+mod day;
 mod draft;
 mod load;
 mod memory;
@@ -19,6 +20,7 @@ mod seen;
 mod types;
 
 pub use chat::*;
+pub use day::*;
 pub use draft::*;
 pub use load::*;
 pub use memory::*;

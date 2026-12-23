@@ -428,13 +428,16 @@ impl Outbox {
             self.go(item, OutboxState::Approved, OutboxState::Publishing)
                 .await?;
             let sent = match item.kind {
-                TrustedAction::PrReady => self.pull_request(task, item, false).await,
-                TrustedAction::IssueComment => self.comment(task, item).await,
+                TrustedAction::PrReady => self.pull_request(task, item, false).await.map(Some),
+                TrustedAction::IssueComment => self.comment(task, item).await.map(Some),
+                TrustedAction::Mail | TrustedAction::Event => {
+                    super::desk::deliver(&self.db, item).await.map(|()| None)
+                }
                 _ => Err("Jake cannot do that yet.".to_owned()),
             };
             match sent {
                 Ok(link) => {
-                    self.note(&item.id, Some(&link), None).await?;
+                    self.note(&item.id, link.as_deref(), None).await?;
                     self.go(item, OutboxState::Publishing, OutboxState::Published)
                         .await?;
                 }
@@ -574,7 +577,8 @@ impl Outbox {
                 continue;
             }
             let to = match item.kind {
-                TrustedAction::PrReady => OutboxState::Approved,
+                // Asking again does it once.
+                TrustedAction::PrReady | TrustedAction::Event => OutboxState::Approved,
                 // It got through; only the last mark is missing.
                 _ if item.external_ref.is_some() => OutboxState::Published,
                 _ => OutboxState::Failed,
@@ -582,9 +586,16 @@ impl Outbox {
             self.go(&item, OutboxState::Publishing, to).await?;
         }
         let unsure = self.items(&task.id).await?;
-        let unsure = unsure.iter().any(|it| it.state == OutboxState::Failed);
-        if unsure {
-            let why = "Noyce stopped while it sent the comment. Look whether it is on the ticket before you send it again.";
+        let unsure = unsure.iter().find(|it| it.state == OutboxState::Failed);
+        if let Some(item) = unsure {
+            let why = match item.kind {
+                TrustedAction::Mail => {
+                    "Noyce stopped while it sent the mail. Look in your Sent folder before you send it again."
+                }
+                _ => {
+                    "Noyce stopped while it sent the comment. Look whether it is on the ticket before you send it again."
+                }
+            };
             return ask(&self.db, task, why).await;
         }
         set(&self.db, task, TaskStatus::Drafted, None).await?;
@@ -677,6 +688,9 @@ impl Drop for Sending {
 /// person's to try again.
 fn may_go(item: &OutboxRow, settings: &JakeSettings) -> bool {
     match item.state {
+        OutboxState::Draft if matches!(item.kind, TrustedAction::Mail | TrustedAction::Event) => {
+            super::desk::may_go(item, settings)
+        }
         OutboxState::Draft => settings.trusts(item.kind),
         state => state == OutboxState::Approved,
     }
@@ -726,6 +740,7 @@ fn link_of(items: &[OutboxRow]) -> Option<String> {
 fn shown(items: &[OutboxRow]) -> String {
     let one = |it: &OutboxRow| match it.kind {
         TrustedAction::PrReady => format!("Pull request from {}\n\n{}", it.target, it.body),
+        TrustedAction::Mail | TrustedAction::Event => it.body.clone(),
         _ => format!("Comment on {}\n\n{}", it.target, it.body),
     };
     let unsent = items.iter().filter(|it| it.state != OutboxState::Published);

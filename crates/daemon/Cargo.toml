@@ -32,6 +32,13 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tempfile = { workspace = true }
+calcard = { workspace = true }
+roxmltree = { workspace = true }
+async-imap = { workspace = true }
+mail-parser = { workspace = true }
+lettre = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true }
 
 [dev-dependencies]
 rusqlite = { workspace = true }

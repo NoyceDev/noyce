@@ -29,12 +29,18 @@ const REPLY: Record<JakeReply, [name: string, icon: string, word?: string]> = {
   start: ['Start on it', 'forward', 'Start'], later: ['Not now', 'close'], send: ['Send it', 'send', 'Send'], discard: ['Throw it away', 'trash'],
   'open-chat': ['Open its chat', 'chats', 'Open'], 'open-link': ['Open', 'external', 'Open'], settings: ['Choose the project', 'folder', 'Project'], again: ['Try again', 'reload'],
 };
+/** A change to the calendar is done, not sent. */
+const YES: [string, string, string] = ['Yes, do it', 'check', 'Yes'];
 const DRAFT: Record<string, string> = {
   draft_pr_early: 'Draft pull request', pr_ready: 'Pull request', pr_comment: 'Comment on the pull request', issue_comment: 'Comment on the ticket',
-  message: 'Message', merge: 'Merge', deploy: 'Deploy', desktop_step: 'Step on this computer',
+  message: 'Message', mail: 'Mail', event: 'Your calendar', merge: 'Merge', deploy: 'Deploy', desktop_step: 'Step on this computer',
 };
 const SENT: Record<JakeDraft['state'], string> = {
   draft: 'Not sent', approved: 'Sending', publishing: 'Sending', published: 'Sent', failed: 'Could not be sent', discarded: 'Thrown away',
+};
+
+const DONE: Record<JakeDraft['state'], string> = {
+  draft: 'Not done yet', approved: 'On its way', publishing: 'On its way', published: 'Done', failed: 'Could not be done', discarded: 'Thrown away',
 };
 
 export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Source; /** Where his name goes. */ bar: HTMLElement | null; onOpenChat: (id: string) => void; onOpenSettings: () => void }) {
@@ -162,6 +168,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
               const task = state?.tasks.find((t) => t.task.id === it.task_id);
               const replies = repliesTo(it, messages, state);
               const drafts = replies.includes('send') || it.about === 'draft_ready' || it.about === 'sent' ? task?.outbox.filter((d) => d.state !== 'discarded') ?? [] : [];
+              const does = drafts.some((d) => d.kind === 'event');
               return (
                 <Bubble key={it.id} source={source} row={row} isNew={Boolean(seen.current && !seen.current.has(it.id))} onReply={(m) => answer(quoteOf(m))} onReact={(id, emoji) => void react(id, emoji)} onStar={(id, on) => void star(id, on)} onJump={(id) => show({ id })} onView={view} onNotice={setNotice}>
                   {drafts.map((d) => <Draft key={d.id} draft={d} />)}
@@ -173,7 +180,10 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
                   )}
                   {replies.length > 0 && !it.error && (
                     <div className="jake-replies">
-                      {replies.map((r) => <button key={r} type="button" className="jake-reply" data-main={r === 'send' || r === 'start' || undefined} disabled={busy === it.id} aria-label={REPLY[r][0]} title={REPLY[r][0]} onClick={() => reply(r, it.id, task)}><Icon name={REPLY[r][1]} size={16} />{busy === it.id && r === 'send' ? 'Sending' : REPLY[r][2]}</button>)}
+                      {replies.map((r) => {
+                        const [name, icon, word] = r === 'send' && does ? YES : REPLY[r];
+                        return <button key={r} type="button" className="jake-reply" data-main={r === 'send' || r === 'start' || undefined} disabled={busy === it.id} aria-label={name} title={name} onClick={() => reply(r, it.id, task)}><Icon name={icon} size={16} />{busy === it.id && r === 'send' ? (does ? 'Doing it' : 'Sending') : word}</button>;
+                      })}
                     </div>
                   )}
                 </Bubble>
@@ -223,17 +233,21 @@ function Ask({ ask, onAnswer }: { ask: Approval; onAnswer: (yes: boolean) => Pro
 
 /** Something he wrote for others, as an attachment that opens in place. */
 function Draft({ draft }: { draft: JakeDraft }) {
-  const title = draft.body.split('\n').find((it) => it.trim())?.replace(/^#+\s*/, '') ?? '';
+  // Mail and events are what they say, line by line.
+  const plain = draft.kind === 'mail' || draft.kind === 'event';
+  const lines = draft.body.split('\n').filter((it) => it.trim());
+  const title = draft.kind === 'mail' ? lines.find((it) => it.startsWith('Subject: '))?.slice(9) ?? '' : draft.kind === 'event' ? lines[1] ?? '' : lines[0]?.replace(/^#+\s*/, '') ?? '';
+  const state = draft.kind === 'event' ? DONE[draft.state] : SENT[draft.state];
   const link = draft.external_ref && /^https:\/\//.test(draft.external_ref) ? draft.external_ref : null;
   return (
-    <details className="jake-card">
+    <details className="jake-card" open={plain && (draft.state === 'draft' || draft.state === 'failed')}>
       <summary>
-        <Icon name={draft.kind === 'pr_ready' || draft.kind === 'draft_pr_early' ? 'branch' : 'quote'} size={16} />
-        <span className="jake-card-text"><strong className="ellipsis">{title}</strong><span>{DRAFT[draft.kind] ?? 'Draft'} &middot; {SENT[draft.state]}</span></span>
+        <Icon name={draft.kind === 'pr_ready' || draft.kind === 'draft_pr_early' ? 'branch' : draft.kind === 'mail' ? 'mail' : draft.kind === 'event' ? 'calendar' : 'quote'} size={16} />
+        <span className="jake-card-text"><strong className="ellipsis">{title}</strong><span>{DRAFT[draft.kind] ?? 'Draft'} &middot; {state}</span></span>
         <Icon name="chevronRight" size={14} />
       </summary>
       <div className="jake-card-body">
-        <ReplyMarkdown text={draft.body} />
+        {plain ? <p className="jake-words">{draft.body}</p> : <ReplyMarkdown text={draft.body} />}
         {draft.error && <p className="jake-error">{draft.error}</p>}
         {link && <a className="btn sm outline" href={link} target="_blank" rel="noreferrer"><Icon name="external" size={13} />Open it</a>}
       </div>
