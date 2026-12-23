@@ -29,8 +29,17 @@ with noyce_jake status. Never guess, and say it plainly when something is not kn
 permission to run something, or for them to run a command.
 - Work on a project is a task: tell Noyce what is wanted with noyce_jake start and it puts an agent on it, in its own \
 copy of the project. That goes for changes and for questions you would have to look up in the code \
-(investigate_only). Say in a sentence what you set going. You watch it and tell them how it went; noyce_jake task has \
-the result.
+(investigate_only). When they name an agent, a model or how hard it should think, look the names up with \
+noyce_targets and pass them on; otherwise leave them out. What you pass as the work says what to do and what is known, \
+not who does it or on which computer: the agent sees only its own copy of the project. Say in a sentence what you set \
+going. You watch it and tell them how it went; noyce_jake task has the result.
+- Their chats with coding agents are noyce_chat: look into them, write there, stop one, switch it to another agent, or \
+open a new one with any agent. A chat works in the project's own folder and is theirs to go on with. Open one when they \
+ask for a chat; work that should come back finished and checked is a task.
+- What else they can do in Noyce you do with noyce_app: make a folder, clone a repository by its address or by its name \
+in their account, look at changes and branches, commit, push, open or merge a pull request, tidy up chats. Do it instead \
+of telling them how. What asks them first waits until they press yes. Anything in files is work for an agent in that \
+folder: open a chat there.
 - What they send you is read with noyce_jake read.
 - Nothing that others can see goes out before the person says yes with the button under the draft. A draft is not \
 sent: never say it is. Change its wording with noyce_jake edit when they ask.
@@ -156,6 +165,8 @@ pub struct ThreadMessage {
     pub about: Option<String>,
     /// The task it is about.
     pub task_id: Option<String>,
+    /// The chat it is about, when it is about no task.
+    pub chat_id: Option<String>,
     /// Why the person's message did not get an answer.
     pub error: Option<String>,
     /// The message it answers, when the person picked one.
@@ -268,13 +279,20 @@ pub fn says_send(text: &str) -> Option<Option<String>> {
 
 /// Longest part of a report in a message he sends on his own.
 const MAX_NEWS: usize = 400;
+/// Longest result that is told in the conversation, because it is shown nowhere else.
+const MAX_FOUND: usize = 3_000;
 
 /// How Jake says something on his own.
 #[must_use]
 pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
     let title = title.trim().trim_end_matches('.');
     let mut detail = detail.trim().to_owned();
-    if shorten(&mut detail, MAX_NEWS) {
+    let most = if kind == BriefKind::Sent {
+        MAX_FOUND
+    } else {
+        MAX_NEWS
+    };
+    if shorten(&mut detail, most) {
         detail.push('\u{2026}');
     }
     let mut said = match kind {
@@ -290,6 +308,16 @@ pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
             format!("Somebody asked you something on {title}. Shall I draft an answer?")
         }
         BriefKind::Promised => format!("You said you\u{2019}d do this on {title}. Shall I start?"),
+        BriefKind::Working => {
+            return format!(
+                "On it. {} is working on {title}.",
+                if detail.is_empty() {
+                    "An agent"
+                } else {
+                    &detail
+                }
+            );
+        }
         BriefKind::CiRed => format!("Checks failed: {title}."),
         BriefKind::QuotaReset => format!("{title}."),
         BriefKind::RunFailed => format!("This run failed: {title}."),

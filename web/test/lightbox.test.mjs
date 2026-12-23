@@ -8,7 +8,7 @@ const chat = await readFile(new URL('../app-ui/screens/Chat.tsx', import.meta.ur
 
 test('chat images open in a lightbox, with Open in pane as the persistent path', () => {
   assert.match(chat, /p\.kind === 'image' && p\.dataUrl\) setLightbox\(p\);\s+else openFilePane/, 'image previews go to the lightbox');
-  assert.match(chat, /onOpenInPane=\{\(shown\) => openFilePane\(/, 'Open in pane reuses the pane viewer');
+  assert.match(chat, /onOpenInPane=\{\(shown\) => paneFromLightbox\(lightbox, shown\)/, 'Open in pane says which picture is shown');
   assert.match(source, /role="dialog" aria-modal="true"/);
   assert.match(source, /Open in pane/);
   assert.match(source, /aria-label="Close image"/);

@@ -300,8 +300,13 @@ impl Desk {
     async fn draft(&self) -> OutboxRow {
         let db = self.db.lock().await;
         let tasks = db.jake_tasks(false).unwrap();
-        let task = tasks.iter().max_by_key(|it| it.created_at).unwrap();
-        db.jake_outbox(&task.id).unwrap().remove(0)
+        let mut drafts: Vec<OutboxRow> = tasks
+            .iter()
+            .map(|it| db.jake_outbox(&it.id).unwrap().remove(0))
+            .collect();
+        // What waits comes first: a computer's clock can step back between two drafts.
+        drafts.sort_by_key(|it| (it.state == OutboxState::Draft, it.created_at));
+        drafts.pop().unwrap()
     }
     /// The person presses Send.
     async fn yes(&self) -> Result<(), String> {

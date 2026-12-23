@@ -342,7 +342,7 @@ fn last_line(text: &str) -> String {
 }
 
 /// Runs git and returns trimmed stdout, or its last error line.
-async fn git(dir: &Path, args: &[&str]) -> Result<String, WorktreeError> {
+pub(crate) async fn git(dir: &Path, args: &[&str]) -> Result<String, WorktreeError> {
     let out = run("git", dir, args).await?;
     if out.ok {
         if args == ["rev-parse", "--show-toplevel"] {

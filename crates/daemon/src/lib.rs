@@ -63,6 +63,7 @@ mod discord_notify;
 mod discord_settings;
 pub mod doctor;
 pub mod features;
+mod folders;
 pub(crate) mod forge;
 mod git_actions;
 mod git_exclude;

@@ -1283,6 +1283,15 @@ test('images can be browsed across a whole reply, whole chat, Sources and Artifa
   await expect(page.locator('.img-position')).toHaveText('2 of 2');
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-thumb-key="source:docs/b.png"]')).toBeFocused();
+  // Reached from its neighbour, a picture still goes to a pane as itself.
+  await page.locator('[data-thumb-key="source:docs/a.png"]').click();
+  await expect(page.locator('.img-position')).toHaveText('1 of 2');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.img-position')).toHaveText('2 of 2');
+  await page.getByRole('dialog').getByRole('button', { name: 'Open in pane' }).click();
+  const pane = page.getByRole('region', { name: 'File b.png' });
+  await expect(pane).toBeVisible();
+  await pane.getByRole('button', { name: /^Close/ }).first().click();
 
   // Artifacts gallery.
   await page.getByRole('button', { name: /Artifacts/ }).click();

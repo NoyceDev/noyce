@@ -77,6 +77,13 @@ impl StepId {
         Self::Launch,
     ];
 
+    /// The steps `spec` needs: a repository without an agent is only cloned.
+    fn of(spec: &PrepSpec) -> impl Iterator<Item = Self> {
+        let only = spec.agent == NO_AGENT;
+        let starts = |it: &Self| matches!(it, Self::Agent | Self::Worktree | Self::Launch);
+        Self::ALL.into_iter().filter(move |it| !only || !starts(it))
+    }
+
     const fn label(self) -> &'static str {
         match self {
             Self::Host => "Reach the machine",
@@ -114,6 +121,9 @@ pub(crate) struct Step {
     #[serde(default)]
     pub(crate) output: String,
 }
+
+/// The agent of a repository that is only cloned.
+pub(crate) const NO_AGENT: &str = "none";
 
 /// Where the whole preparation is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,8 +212,7 @@ impl PrepRecord {
             ),
             id,
             phase: Phase::Running,
-            steps: StepId::ALL
-                .into_iter()
+            steps: StepId::of(&spec)
                 .map(|id| Step {
                     id,
                     label: id.label().to_owned(),
@@ -246,7 +255,7 @@ impl PrepRecord {
             "branch": self.branch.as_deref().or(self.spec.branch.as_deref()),
             "clone_path": self.clone_path.as_deref().map(|p| noyce_platform::workspaces::display_path(Path::new(p))),
             "worktree_path": self.worktree_path.as_deref().map(|p| noyce_platform::workspaces::display_path(Path::new(p))),
-            "session_id": (self.phase == Phase::Done).then_some(&self.session_id),
+            "session_id": (self.phase == Phase::Done && self.spec.agent != NO_AGENT).then_some(&self.session_id),
             "launch": self.launch,
             // The folder as project trust stores it, so the answer covers this clone.
             "waiting_trust": self.waiting_trust,
@@ -279,6 +288,10 @@ pub(crate) trait PrepHost: Send + Sync {
         spec: &'a PrepSpec,
         record: &'a WorktreeRecord,
     ) -> BoxFuture<'a, Result<Value, String>>;
+    /// Told where a repository without an agent was cloned.
+    fn cloned<'a>(&'a self, _folder: &'a Path) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
     /// Whether the person already chose a trust level that covers `path`.
     fn trust_chosen(&self, path: &Path) -> bool {
         crate::project_trust::chosen(path)
@@ -321,6 +334,10 @@ struct LiveHost {
 }
 
 impl PrepHost for LiveHost {
+    fn cloned<'a>(&'a self, folder: &'a Path) -> BoxFuture<'a, ()> {
+        Box::pin(crate::folders::remember(&self.db, folder))
+    }
+
     fn credential<'a>(
         &'a self,
         spec: &'a PrepSpec,
@@ -986,7 +1003,7 @@ async fn drive(prep: Arc<Prep>) {
     let mut ctx = Ctx::default();
     let mut outcome: Result<(), (StepId, Fail)> = Ok(());
     let mut canceled = false;
-    for step in StepId::ALL {
+    for step in StepId::of(&prep.snapshot().spec) {
         if *cancel_rx.borrow() {
             canceled = true;
             break;
@@ -1025,6 +1042,12 @@ async fn drive(prep: Arc<Prep>) {
         remove_partial(&partial).await;
     }
     let finished = outcome.is_ok() && !canceled;
+    if finished
+        && prep.snapshot().spec.agent == NO_AGENT
+        && let Some(clone) = &ctx.clone
+    {
+        prep.env.host.cloned(clone).await;
+    }
     if !finished && let Some(record) = ctx.worktree.take() {
         if Path::new(&record.path).exists() {
             wt::abort_launch(&prep.env.worktree_root, &record).await;

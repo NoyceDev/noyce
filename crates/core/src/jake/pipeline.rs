@@ -12,6 +12,7 @@ pub const fn steps_for(template: Template) -> &'static [StepKind] {
         Template::Fix => &[StepKind::Implement, StepKind::Verify, StepKind::Draft],
         Template::ImplementOnly => &[StepKind::Implement, StepKind::Draft],
         Template::InvestigateOnly => &[StepKind::Investigate],
+        Template::Review => &[StepKind::Review],
     }
 }
 
@@ -181,6 +182,7 @@ mod tests {
         assert_eq!(next_step(Template::Fix, &[Implement, Verify, Draft]), None);
         assert_eq!(steps_for(Template::ImplementOnly), [Implement, Draft]);
         assert_eq!(steps_for(Template::InvestigateOnly), [Investigate]);
+        assert_eq!(steps_for(Template::Review), [StepKind::Review]);
     }
 
     #[test]

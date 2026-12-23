@@ -137,9 +137,12 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
     if (kind === 'settings') { onOpenSettings(); return; }
     const item = state?.brief.find((it) => `news-${it.id}` === id);
     if (kind === 'open-link') { if (item?.event.url) window.open(item.event.url, '_blank', 'noopener'); return; }
+    const chat = messages.find((m) => m.id === id)?.chat_id;
+    if (!task && !chat) return;
+    // A phone changes to that computer; a desktop shows only its own chats.
+    if (kind === 'open-chat' && there && !source.connection?.hosts?.some((it) => it.id === there.id && it.remoteEnabled)) { setNotice(`That chat is on ${there.name}. Open it there.`); return; }
+    if (kind === 'open-chat') { const at = chat ?? task?.steps.findLast((it) => it.run_id)?.run_id; if (at && there) source.connection?.selectHost?.(there.id); if (at) onOpenChat(at); return; }
     if (!task) return;
-    if (kind === 'open-chat' && there) { setNotice(`That chat is on ${there}. Open it there.`); return; }
-    if (kind === 'open-chat') { const at = task.steps.findLast((it) => it.run_id)?.run_id; if (at) onOpenChat(at); return; }
     const seen = Object.fromEntries(task.outbox.map((it) => [it.id, it.body]));
     void run(id, { start: 'start', later: 'cancel', send: 'approve', discard: 'discard' }[kind], { task: task.task.id, ...(kind === 'send' ? { seen } : {}) });
   };
@@ -147,7 +150,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
   if (state && !state.settings.met) return <JakeOnboarding source={source} state={state} onState={setState} />;
   const mood = state?.mood ?? 'watching';
   const here = !source.connection || source.connection.state === 'ready';
-  const line = !here ? (linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there}` : 'online';
+  const line = !here ? (linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there.name}` : 'online';
   const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
   const failed = !loaded && (error || stateError);
   return (
@@ -224,7 +227,7 @@ function Ask({ ask, onAnswer }: { ask: Approval; onAnswer: (yes: boolean) => Pro
   return (
     <div className="jake-row" data-first data-last data-new role="group" aria-label="Jake asks">
       <div className="jake-bubble">{ask.summary}</div>
-      {ask.detail && <details className="jake-card" open><summary><Icon name="quote" size={16} /><span className="jake-card-text"><strong>What goes out</strong></span><Icon name="chevronRight" size={14} /></summary><p className="jake-card-body jake-words">{ask.detail}</p></details>}
+      {ask.detail && <details className="jake-card" open><summary><Icon name="quote" size={16} /><span className="jake-card-text"><strong>In full</strong></span><Icon name="chevronRight" size={14} /></summary><p className="jake-card-body jake-words">{ask.detail}</p></details>}
       <div className="jake-replies">
         <button type="button" className="jake-reply" data-main disabled={busy} onClick={() => say(true)}><Icon name="check" size={16} />Yes</button>
         <button type="button" className="jake-reply" disabled={busy} aria-label="No" title="No" onClick={() => say(false)}><Icon name="close" size={16} /></button>
@@ -238,7 +241,7 @@ function Draft({ draft }: { draft: JakeDraft }) {
   // Mail and events are what they say, line by line.
   const plain = draft.kind === 'mail' || draft.kind === 'event';
   const lines = draft.body.split('\n').filter((it) => it.trim());
-  const title = draft.kind === 'mail' ? lines.find((it) => it.startsWith('Subject: '))?.slice(9) ?? '' : draft.kind === 'event' ? lines[1] ?? '' : lines[0]?.replace(/^#+\s*/, '') ?? '';
+  const title = draft.kind === 'mail' ? lines.find((it) => it.startsWith('Subject: '))?.slice(9) ?? '' : draft.kind === 'event' ? lines[1] ?? '' : lines[0]?.replace(/^#+\s*|`|\*\*/g, '') ?? '';
   const state = draft.kind === 'event' ? DONE[draft.state] : SENT[draft.state];
   const link = draft.external_ref && /^https:\/\//.test(draft.external_ref) ? draft.external_ref : null;
   return (

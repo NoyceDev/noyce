@@ -2,9 +2,11 @@
 //! person's own agents. The rules are in `noyce_core::jake`; this is what touches the outside.
 
 mod accounts;
+mod app;
 mod bitbucket;
 mod calendar;
 mod chat;
+mod chats;
 mod control;
 mod desk;
 mod engine;
@@ -21,6 +23,8 @@ mod memory;
 mod outbox;
 mod places;
 mod remind;
+mod review;
+mod spot;
 mod talks;
 mod tools;
 mod watch;
@@ -44,6 +48,7 @@ pub(crate) use engine::{new_worktree, working};
 pub(crate) use hop::answer;
 pub(crate) use outbox::CARD;
 pub(crate) use places::{listens, receive};
+pub(crate) use review::{Review, worktree as review_worktree};
 pub(crate) use tools::{call, definitions, needs, only_his};
 
 use noyce_store::Database;
@@ -57,6 +62,7 @@ const TICK: Duration = Duration::from_secs(15);
 /// Runs Jake for as long as Noyce runs. He does nothing until the person turns him on.
 pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     let engine = engine::Engine::new(db.clone());
+    std::sync::LazyLock::force(&chat::SINCE);
     // What was written just before Noyce closed.
     chat::spawn(&db);
     tokio::spawn(remind::serve(db.clone()));
@@ -77,6 +83,9 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
         chat::rest(&db).await;
         if let Err(error) = watcher.tick().await {
             tracing::warn!("Jake could not look for news: {error}");
+        }
+        if let Err(error) = chats::look(&db).await {
+            tracing::warn!("Jake could not look into a chat he wrote to: {error}");
         }
         if let Err(error) = engine.tick().await {
             tracing::warn!("Jake could not go on with his tasks: {error}");

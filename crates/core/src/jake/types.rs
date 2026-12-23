@@ -120,6 +120,8 @@ word_enum! {
         Fix => "fix",
         /// Read and report; change nothing.
         InvestigateOnly => "investigate_only",
+        /// Read a pull request and write the comment for it; change nothing.
+        Review => "review",
         /// Implement and draft, without the second agent.
         ImplementOnly => "implement_only",
     }
@@ -134,8 +136,18 @@ word_enum! {
         Verify => "verify",
         /// Read and report.
         Investigate => "investigate",
+        /// Read a pull request and say what is wrong with it.
+        Review => "review",
         /// Prepare the pull request and comments. Uses no model.
         Draft => "draft",
+    }
+}
+
+impl StepKind {
+    /// Whether the step's agent may only read.
+    #[must_use]
+    pub const fn only_reads(self) -> bool {
+        matches!(self, Self::Investigate | Self::Review)
     }
 }
 
@@ -317,6 +329,21 @@ pub struct UsageAlert {
     /// Estimated cost to alert at.
     #[serde(default)]
     pub cost_usd: Option<f64>,
+}
+
+/// Who does a task and where, as far as the person named it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wanted {
+    /// Agent slug.
+    pub agent: Option<String>,
+    /// Its model; the agent's own when absent.
+    pub model: Option<String>,
+    /// How hard it thinks; the agent's own when absent.
+    pub effort: Option<String>,
+    /// The project's folder to work from; the one seen last when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// Lets Jake use Claude Code for a template, or for one step of it.

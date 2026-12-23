@@ -102,6 +102,25 @@ pub(super) fn still_asked(
         .collect())
 }
 
+/// Takes back the reviews he offered that nobody asks of the person any more.
+pub(super) fn withdraw(
+    db: &Database,
+    seen: &Seen,
+    source: EventSource,
+    now: Time,
+) -> Result<(), Error> {
+    for mut task in db.jake_tasks(true)? {
+        let offered = task.template == Template::Review && task.status == TaskStatus::Proposed;
+        let asked = || seen.state(&format!("review:{}", task.external_id));
+        if offered && task.source == source && asked().is_none() {
+            task.status = TaskStatus::Cancelled;
+            task.updated_at = now;
+            db.jake_save_task(&task)?;
+        }
+    }
+    Ok(())
+}
+
 /// The projects, with the repository each is of.
 pub(super) fn repos(db: &Database) -> Result<Vec<ProjectRepo>, Error> {
     let repo = |project: noyce_core::Project| ProjectRepo {
@@ -143,6 +162,7 @@ pub(super) fn offer(
         branch: Some(branch_for(&event.external_id)),
         auto_started_at: None,
         started_at: None,
+        wanted: None,
         created_at: before.map_or(now, |it| it.created_at),
         updated_at: now,
     };

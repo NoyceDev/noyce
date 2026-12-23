@@ -9,8 +9,8 @@ use crate::HandoffError;
 use crate::automation::store;
 use chrono::{DateTime, Local, Utc};
 use noyce_core::jake::{
-    DUE, JakeSettings, Pick, PickPolicy, Quote, SAID, TaskStatus, ThreadMessage, chat_prompt,
-    is_emoji, memory_digest, news_line, pick_agent, says_send, thread,
+    BriefKind, DUE, JakeSettings, Pick, PickPolicy, Quote, SAID, TaskStatus, ThreadMessage,
+    chat_prompt, is_emoji, memory_digest, news_line, pick_agent, says_send, thread,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, Error, JakeChat};
@@ -24,6 +24,9 @@ use tokio::sync::Mutex;
 const REST_AFTER: chrono::Duration = chrono::Duration::hours(1);
 /// Messages one agent answers before a fresh one goes on.
 const MOST_MESSAGES: u32 = 40;
+/// When this Noyce started. An agent from before, which outlives an update, knows neither the tools
+/// nor the instructions of now, so a fresh one goes on.
+pub(super) static SINCE: std::sync::LazyLock<DateTime<Utc>> = std::sync::LazyLock::new(Utc::now);
 /// How far back the thread goes at first.
 const THREAD_DAYS: i64 = 14;
 /// How long an agent may take to start, or to end what it is doing.
@@ -361,6 +364,7 @@ async fn agent(db: &Arc<Mutex<Database>>) -> Result<JakeChat, Trouble> {
         let running = !matches!(noyce_pty::host_is_running(&chat.host_id), Ok(false));
         let goes_on = running
             && count < MOST_MESSAGES
+            && chat.started_at >= *SINCE
             && agents.contains(&chat.agent.as_str())
             && matches!(pick(&[chat.agent.as_str()]), Pick::Agent { .. });
         if goes_on {
@@ -473,9 +477,15 @@ pub(super) fn read_from(
     let news = news.map(|it| ThreadMessage {
         id: format!("news-{}", it.id),
         mine: false,
-        text: news_line(it.kind, &it.event.title, &it.event.payload_redacted),
+        text: {
+            let said = news_line(it.kind, &it.event.title, &it.event.payload_redacted);
+            // Only where he has the project.
+            let can = it.kind == BriefKind::ReviewRequested && it.task_id.is_some();
+            said + if can { " Shall I read it first?" } else { "" }
+        },
         at: it.created_at,
         about: Some(it.kind.as_str().to_owned()),
+        chat_id: super::chats::chat_of(&it.event.external_id),
         task_id: it.task_id,
         ..ThreadMessage::default()
     });

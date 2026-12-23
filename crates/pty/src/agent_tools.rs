@@ -82,6 +82,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_record_decision",
     "noyce_memory",
     "noyce_jake",
+    "noyce_chat",
+    "noyce_app",
     "noyce_calendar",
     "noyce_mail",
     "noyce_browser",
@@ -102,9 +104,10 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_discord",
 ];
 
-/// Seconds Codex waits for one Noyce tool call. Its default (60) is shorter than an integration
-/// write waits for the person to approve it (five minutes), so the call would fail first.
-pub const CODEX_TOOL_TIMEOUT_SECS: u64 = 400;
+/// Seconds an agent waits for one Noyce tool call. The defaults of Codex and OpenCode (60) and
+/// Antigravity (180) are shorter than a call waits for the person to approve it (five minutes),
+/// so the call would fail first. Claude Code waits for hours on its own.
+pub const TOOL_TIMEOUT_SECS: u64 = 400;
 
 /// Whether `agent` loads MCP tools lazily: it lists servers by name and leaves each tool's
 /// schema in a file the model must read first, so models that skip that step report the server
@@ -220,6 +223,8 @@ impl ToolServer {
             "command": [self.command, "mcp-server"],
             "environment": env,
             "enabled": true,
+            // OpenCode gives up after a minute on its own; a tool may wait for the person.
+            "timeout": TOOL_TIMEOUT_SECS * 1000,
         }}})
     }
 }
@@ -238,27 +243,50 @@ pub(crate) fn extend_opencode_env(env: &mut Vec<(String, String)>, session_id: &
         );
         return;
     }
-    let Some(server) = current_server(session_id, repo) else {
+    let server = current_server(session_id, repo);
+    let lock = opencode_lock(env);
+    if server.is_none() && lock.is_none() {
         return;
-    };
-    let mut config = server.opencode_config();
+    }
+    let mut config = server
+        .as_ref()
+        .map_or_else(|| json!({"mcp": {}}), ToolServer::opencode_config);
     if only {
         let given = given.and_then(|it| serde_json::from_str::<Value>(&it).ok());
         config = only_noyce_opencode(given, config, own_names("opencode", repo));
         env.retain(|(key, _)| key != OPENCODE_CONFIG_ENV);
     }
-    if env
-        .iter()
-        .any(|(key, level)| key == crate::PROJECT_TRUST_ENV && level == crate::TALK)
-    {
-        config["permission"] =
-            json!({"bash": "deny", "edit": "deny", "external_directory": "deny"});
+    // Without Noyce's tools it is held back all the same.
+    if let Some(lock) = lock {
+        config["permission"] = lock;
     }
-    add_opencode_env(env, &server, &config);
+    let wsl = server.as_ref().map_or_else(
+        || noyce_core::wsl::origin_of(&repo.to_string_lossy()).starts_with("wsl:"),
+        |it| it.wsl,
+    );
+    add_opencode_env(env, wsl, &config);
+    if server.is_none() {
+        return;
+    }
     crate::mcp_servers::write_record(
         session_id,
         &crate::mcp_servers::record_for("opencode", &Default::default(), true),
     );
+}
+
+/// What OpenCode may not do in this launch, as its own rules: nothing but talk, or nothing but
+/// read. A run is over once its report is there, so that is the one file it may write.
+/// Checked with `opencode debug agent build --tool` (1.19.6); the last rule that fits counts.
+fn opencode_lock(env: &[(String, String)]) -> Option<Value> {
+    let is = |key: &str, level: &str| env.iter().any(|(k, v)| k == key && v == level);
+    let edit = if is(crate::PROJECT_TRUST_ENV, crate::TALK) {
+        json!("deny")
+    } else if is(crate::UNATTENDED_ENV, "read") {
+        json!({"*": "deny", ".noyce/automation/REPORT.md": "allow"})
+    } else {
+        return None;
+    };
+    Some(json!({"bash": "deny", "edit": edit, "external_directory": "deny"}))
 }
 
 /// The person's inline config (`given`) with Noyce's tools (`ours`) and every other server off.
@@ -275,9 +303,9 @@ fn only_noyce_opencode(given: Option<Value>, ours: Value, own: Vec<String>) -> V
     config
 }
 
-fn add_opencode_env(env: &mut Vec<(String, String)>, server: &ToolServer, config: &Value) {
+fn add_opencode_env(env: &mut Vec<(String, String)>, wsl: bool, config: &Value) {
     env.push((OPENCODE_CONFIG_ENV.to_owned(), config.to_string()));
-    if server.wsl {
+    if wsl {
         match env.iter_mut().rev().find(|(key, _)| key == "WSLENV") {
             Some((_, list)) => {
                 list.push(':');
@@ -364,7 +392,7 @@ impl ToolServer {
             "-c".into(),
             format!("mcp_servers.{MCP_KEY}.env={{{env}}}"),
             "-c".into(),
-            format!("mcp_servers.{MCP_KEY}.tool_timeout_sec={CODEX_TOOL_TIMEOUT_SECS}"),
+            format!("mcp_servers.{MCP_KEY}.tool_timeout_sec={TOOL_TIMEOUT_SECS}"),
         ]
     }
 
@@ -607,15 +635,20 @@ pub fn edit_antigravity_config(
             let Some(entry) = servers.get_mut(MCP_KEY) else {
                 return Ok(None);
             };
-            if entry["command"] == command {
+            // A limit the person set stays.
+            let limited = entry.get("timeoutSeconds").is_some();
+            if entry["command"] == command && limited {
                 return Ok(None);
             }
             entry["command"] = json!(command);
+            if !limited {
+                entry["timeoutSeconds"] = json!(TOOL_TIMEOUT_SECS);
+            }
         }
         (Some(command), None) => {
             servers.insert(
                 MCP_KEY.to_owned(),
-                json!({"command": command, "args": ["mcp-server"]}),
+                json!({"command": command, "args": ["mcp-server"], "timeoutSeconds": TOOL_TIMEOUT_SECS}),
             );
         }
     }
@@ -1102,16 +1135,17 @@ mod tests {
     #[test]
     fn opencode_gets_its_own_inline_config_with_the_session_env() {
         let mut env = vec![("WSLENV".to_owned(), "NOYCE_HOST_SESSION_ID".to_owned())];
-        add_opencode_env(&mut env, &server(true), &server(true).opencode_config());
+        add_opencode_env(&mut env, true, &server(true).opencode_config());
         let config: Value = serde_json::from_str(&env[1].1).expect("json");
         assert_eq!(env[1].0, OPENCODE_CONFIG_ENV);
         let entry = &config["mcp"][MCP_KEY];
         assert_eq!(entry["type"], "local");
         assert_eq!(entry["command"][1], "mcp-server");
         assert_eq!(entry["environment"][SESSION_ENV], "host-1");
+        assert_eq!(entry["timeout"], 400_000, "long enough for a yes");
         assert_eq!(env[0].1, "NOYCE_HOST_SESSION_ID:OPENCODE_CONFIG_CONTENT");
         let mut plain = Vec::new();
-        add_opencode_env(&mut plain, &server(false), &server(false).opencode_config());
+        add_opencode_env(&mut plain, false, &server(false).opencode_config());
         assert_eq!(plain.len(), 1);
     }
 
@@ -1241,6 +1275,31 @@ mod tests {
         assert!(launch_args(false, "codex", Some(&s), false, |_| None).is_empty());
         // Codex has no duplicate to avoid: the override replaces a same-named entry.
         assert_eq!(launch_args(true, "codex", Some(&s), true, |_| None), args);
+    }
+
+    #[test]
+    fn opencode_is_held_to_talking_or_reading() {
+        let locked = |key: &str, level: &str| {
+            let mut env = vec![(key.to_owned(), level.to_owned())];
+            // Also where Noyce's own tools cannot be attached.
+            extend_opencode_env(&mut env, "host-1", Path::new("/nowhere"));
+            let config = env.iter().find(|(key, _)| key == OPENCODE_CONFIG_ENV)?;
+            let config: Value = serde_json::from_str(&config.1).unwrap();
+            config.get("permission").cloned()
+        };
+        let talks = locked(crate::PROJECT_TRUST_ENV, crate::TALK).unwrap();
+        assert_eq!(
+            (&talks["bash"], &talks["edit"]),
+            (&json!("deny"), &json!("deny"))
+        );
+        let reads = locked(crate::UNATTENDED_ENV, "read").unwrap();
+        assert_eq!(reads["bash"], "deny");
+        assert_eq!(
+            reads["edit"].to_string(),
+            r#"{"*":"deny",".noyce/automation/REPORT.md":"allow"}"#,
+            "the last rule that fits counts"
+        );
+        assert_eq!(locked(crate::UNATTENDED_ENV, "commands"), None);
     }
 
     #[test]
@@ -1427,7 +1486,9 @@ mod tests {
             let value: Value = serde_json::from_str(&out).expect("json");
             assert_eq!(
                 value,
-                json!({"mcpServers": {"noyce": {"command": HOOK, "args": ["mcp-server"]}}})
+                json!({"mcpServers": {"noyce": {
+                    "command": HOOK, "args": ["mcp-server"], "timeoutSeconds": 400
+                }}})
             );
         }
     }
@@ -1466,6 +1527,9 @@ mod tests {
             value["mcpServers"]["noyce"]["disabled"], true,
             "the person's choice stays"
         );
+        assert_eq!(value["mcpServers"]["noyce"]["timeoutSeconds"], 400);
+        let own = moved.replace("400", "-1");
+        assert_eq!(edit_antigravity_config(&own, Some(HOOK)), Ok(None));
         let foreign = r#"{"mcpServers":{"noyce":{"command":"node","args":["mine.js"]}}}"#;
         assert_eq!(edit_antigravity_config(foreign, Some(HOOK)), Ok(None));
         assert_eq!(edit_antigravity_config(foreign, None), Ok(None));

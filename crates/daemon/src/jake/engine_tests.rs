@@ -3,9 +3,10 @@ use super::outbox::Outbox;
 use crate::automation_runs::{self as runs, AutomationRun, RunStatus};
 use crate::integration_tools::Apis;
 use chrono::{Duration, Utc};
+use noyce_core::SessionState;
 use noyce_core::jake::{
     BriefKind, ClaudeUse, EventSource, JakeSettings, LoadSnapshot, StepKind, TaskStatus, Template,
-    WaitReason,
+    WaitReason, Wanted,
 };
 use noyce_store::{Database, JakeTask};
 use std::path::Path;
@@ -21,6 +22,39 @@ pub(super) fn log(path: &str) -> noyce_store::SourceCheckpoint {
         fingerprint: String::new(),
         last_ingested_at: Utc::now(),
     }
+}
+
+/// The agent of `run` wrote `text` and stopped, or is still at it, as its own log says.
+pub(super) fn wrote(db: &mut Database, run: &AutomationRun, text: &str, state: SessionState) {
+    let id = format!("codex:{}", run.id);
+    let now = Utc::now();
+    let session = noyce_core::Session {
+        id: id.clone(),
+        agent: noyce_core::AgentId::Codex,
+        surface: noyce_core::Surface::Cli,
+        project_id: "p".into(),
+        parent_session_id: None,
+        model: None,
+        title: None,
+        state,
+        pid: None,
+        started_at: now,
+        last_event_at: now,
+    };
+    db.commit_batch(&[], &[session], &[], &[], &[], &log(&run.id))
+        .unwrap();
+    db.insert_chat_event(&noyce_core::ChatEvent {
+        event_id: format!("{id}/{text}"),
+        session_id: id.clone(),
+        turn_index: now.timestamp_micros(),
+        role: noyce_core::ChatRole::Assistant,
+        content: text.into(),
+        tool_name: None,
+        status: None,
+        created_at: now,
+    })
+    .unwrap();
+    db.bind_conversation_host(&run.session_id, &id).unwrap();
 }
 
 /// Jake on a computer the test makes up. No agent starts: the test says how each run goes.
@@ -64,6 +98,7 @@ async fn night(settings: JakeSettings, tasks: &[(&str, Template)]) -> Night {
             branch: None,
             auto_started_at: Some(now),
             started_at: Some(now),
+            wanted: None,
             created_at: now,
             updated_at: now,
         })
@@ -210,22 +245,51 @@ async fn the_agent_that_checks_reads_what_the_other_did() {
 }
 
 #[tokio::test]
-async fn reading_only_gets_read_access_and_not_an_agent_that_cannot_be_held_to_it() {
-    let night = night(
-        JakeSettings::default(),
-        &[("NOY-1", Template::InvestigateOnly)],
-    )
-    .await;
-    night.computer.lock().unwrap().agents = vec!["opencode", "antigravity", "codex"];
-    night
-        .settings(|it| it.agent_order = vec!["opencode".into()])
+async fn whoever_only_reads_gets_read_access() {
+    for agent in ["codex", "antigravity", "opencode", "claude-code"] {
+        let night = night(
+            JakeSettings::default(),
+            &[("NOY-1", Template::InvestigateOnly)],
+        )
         .await;
-    night.tick().await;
-    let run = night.runs().await.remove(0);
-    assert_eq!(run.request.agent, "codex");
-    assert_eq!(run.request.access.as_deref(), Some("read"));
-    night.ends(RunStatus::Completed, None).await;
-    assert_eq!(night.task("NOY-1").await.status, TaskStatus::Drafted);
+        let mut task = night.task("NOY-1").await;
+        task.wanted = Some(Wanted {
+            agent: Some(agent.into()),
+            model: None,
+            effort: None,
+            ..Wanted::default()
+        });
+        night.db.lock().await.jake_save_task(&task).unwrap();
+        night.computer.lock().unwrap().agents.push("opencode");
+        night.tick().await;
+        let request = night.runs().await.remove(0).request;
+        assert_eq!(request.agent, agent);
+        assert_eq!(request.access.as_deref(), Some("read"));
+        // Whose end Noyce cannot see hands the report in as a file.
+        let writes = request.prompt.contains("the only file you may write");
+        assert_eq!(writes, agent == "opencode");
+        // Its screen says it is done before its last message is read.
+        night
+            .run(|run| {
+                run.status = RunStatus::Completed;
+                run.finished_at = Some(Utc::now().to_rfc3339());
+            })
+            .await;
+        let run = night.runs().await.remove(0);
+        let says = async |text: &str, state| {
+            wrote(&mut *night.db.lock().await, &run, text, state);
+            night.tick().await;
+            night.tick().await;
+        };
+        night.tick().await;
+        assert_eq!(night.task("NOY-1").await.status, TaskStatus::Running);
+        says("I will look at the cart.", SessionState::Thinking).await;
+        assert_eq!(night.task("NOY-1").await.status, TaskStatus::Running);
+        says("It divides by zero.", SessionState::Idle).await;
+        assert_eq!(night.task("NOY-1").await.status, TaskStatus::Drafted);
+        let found = night.runs().await.remove(0).output;
+        assert_eq!(found.as_deref(), Some("It divides by zero."));
+    }
 }
 
 #[tokio::test]
@@ -302,10 +366,16 @@ async fn a_step_that_takes_too_long_is_stopped_and_he_asks() {
 
 #[tokio::test]
 async fn an_agent_that_was_never_set_up_hands_over_soon() {
+    // It may ask before or after it took its text.
+    hands_over(RunStatus::WaitingForAgent).await;
+    hands_over(RunStatus::Running).await;
+}
+
+async fn hands_over(status: RunStatus) {
     let night = night(JakeSettings::default(), FIX).await;
     night.tick().await;
     let waits = |run: &mut AutomationRun| {
-        run.status = RunStatus::WaitingForAgent;
+        run.status = status;
         run.needs_you = Some("The agent is showing a question in its terminal.".into());
     };
     night.run(waits).await;
@@ -321,6 +391,11 @@ async fn an_agent_that_was_never_set_up_hands_over_soon() {
     let all = night.runs().await;
     assert_eq!(all[0].status, RunStatus::Stopped);
     assert_eq!(all.len(), 2, "another agent has it");
+    // The check would go to the one that did not do the work, but it still waits for the person.
+    night.ends(RunStatus::Completed, None).await;
+    let check = night.runs().await.pop().unwrap().request;
+    assert_eq!(night.runs().await.len(), 3);
+    assert_ne!(check.agent, all[0].request.agent, "not asked again so soon");
 }
 
 impl Night {
@@ -616,6 +691,71 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[tokio::test]
+async fn whoever_the_person_named_does_the_work_and_another_checks_it() {
+    let night = night(JakeSettings::default(), FIX).await;
+    let mut task = night.task("NOY-42").await;
+    task.wanted = Some(Wanted {
+        agent: Some("claude-code".into()),
+        model: Some("claude-opus-5-6".into()),
+        effort: Some("high".into()),
+        ..Wanted::default()
+    });
+    let there = tempfile::tempdir().unwrap();
+    let folder = there.path().to_string_lossy().into_owned();
+    if let Some(wanted) = &mut task.wanted {
+        wanted.folder = Some(folder.clone());
+    }
+    night.db.lock().await.jake_save_task(&task).unwrap();
+    // It waits for the one that was named; nobody steps in.
+    night.limit("claude-code", 100.0).await;
+    night.tick().await;
+    assert!(night.runs().await.is_empty());
+    let wait = night.task("NOY-42").await.wait;
+    assert!(matches!(wait, Some(WaitReason::Quota { .. })), "{wait:?}");
+    night.limit("claude-code", 10.0).await;
+    night.tick().await;
+    let news = |db: &Database, all| {
+        let items = db.jake_brief_items(all).unwrap().into_iter();
+        let items = items.filter(|it| it.kind == noyce_core::jake::BriefKind::Working);
+        let said = |it: noyce_store::BriefItemRow| it.event.payload_redacted;
+        items.map(said).collect::<Vec<_>>()
+    };
+    assert_eq!(news(&*night.db.lock().await, true), ["Claude Code"]);
+    assert!(
+        news(&*night.db.lock().await, false).is_empty(),
+        "nothing waits"
+    );
+    let request = night.runs().await.remove(0).request;
+    assert_eq!(request.agent, "claude-code");
+    assert_eq!(request.model.as_deref(), Some("claude-opus-5-6"));
+    assert_eq!(request.effort.as_deref(), Some("high"));
+    assert_eq!(request.repo, folder, "where they said");
+    night.ends(RunStatus::Completed, None).await;
+    let check = night.runs().await.pop().unwrap().request;
+    assert_ne!(check.agent, "claude-code");
+    assert_eq!(news(&*night.db.lock().await, true).len(), 1, "said once");
+    assert_eq!((check.model, check.effort), (None, None));
+}
+
+#[tokio::test]
+async fn an_agent_that_was_named_and_fails_or_is_not_there_is_a_question() {
+    let night = night(JakeSettings::default(), FIX).await;
+    let mut task = night.task("NOY-42").await;
+    task.wanted = Some(Wanted {
+        agent: Some("antigravity".into()),
+        model: None,
+        effort: None,
+        ..Wanted::default()
+    });
+    night.db.lock().await.jake_save_task(&task).unwrap();
+    night.computer.lock().unwrap().agents = vec!["codex"];
+    night.tick().await;
+    assert!(night.runs().await.is_empty());
+    let asked = night.asked().await.remove(0);
+    assert!(asked.contains("Antigravity cannot do this"), "{asked}");
+}
+
+#[tokio::test]
 async fn his_branch_starts_from_the_remote_default_branch_not_from_unfinished_work() {
     let dir = tempfile::tempdir().unwrap();
     let (origin, repo) = (dir.path().join("origin"), dir.path().join("shop"));
@@ -644,4 +784,18 @@ async fn his_branch_starts_from_the_remote_default_branch_not_from_unfinished_wo
             .await
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_folder_that_is_gone_takes_no_room() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    git(dir.path(), &["config", "user.name", "t"]);
+    git(dir.path(), &["config", "user.email", "t@example.com"]);
+    git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let id = format!("jake-gone-{}", std::process::id());
+    let tree = new_worktree(dir.path(), &id, "jake/gone").await.unwrap();
+    assert!(super::engine::is_there(&tree));
+    std::fs::remove_dir_all(&tree.path).unwrap();
+    assert!(!super::engine::is_there(&tree));
 }

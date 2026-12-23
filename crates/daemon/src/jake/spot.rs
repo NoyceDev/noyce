@@ -1,0 +1,213 @@
+//! Where work goes when the person names a computer: a folder of the project on this computer,
+//! inside WSL, or on one of their machines.
+
+use super::tools::project;
+use crate::automation::store;
+use crate::ssh::SshTarget;
+use noyce_core::Project;
+use noyce_core::place::Place;
+use noyce_store::Database;
+use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+/// What a person calls the computer Noyce runs on.
+const HERE: [&str; 9] = [
+    "windows", "mac", "macos", "linux", "laptop", "desktop", "pc", "computer", "here",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Spot {
+    /// The folder the project was seen in last.
+    Usual,
+    /// A folder on this computer, also one inside WSL.
+    Folder(String),
+    /// A folder on a machine reached over SSH.
+    Machine {
+        id: String,
+        name: String,
+        folder: String,
+    },
+}
+
+/// Finds the project called `name`, and where it is on the computer called `place`.
+pub(super) async fn spot(
+    db: &Arc<Mutex<Database>>,
+    name: Option<&str>,
+    place: Option<&str>,
+) -> Result<(Project, Spot), String> {
+    let project = project(&*db.lock().await, name)?;
+    let Some(place) = place else {
+        return Ok((project, Spot::Usual));
+    };
+    let (folders, targets) = store(db, |db| {
+        let mut folders = db.known_workspace_folders()?;
+        let sessions = crate::ssh_remote::load_sessions(db);
+        let targets = crate::ssh::load_targets(db);
+        for target in &targets {
+            let of = sessions.iter().filter(|it| it.target_id == target.id);
+            let seen = of.map(|it| {
+                let repo = it.worktree.as_ref().map(|tree| &tree.repo);
+                repo.unwrap_or(&it.folder).clone()
+            });
+            let seen = seen.chain([target.cwd.clone()]);
+            folders.extend(seen.map(|it| crate::ssh_remote::workspace_label(target, &it)));
+        }
+        folders.extend(crate::ssh_remote::clone_folders(db));
+        Ok((folders, targets))
+    })
+    .await?;
+    let place = place.to_owned();
+    tokio::task::spawn_blocking(move || {
+        // Noyce for Linux can itself run inside WSL.
+        let inside = std::env::var_os("WSL_DISTRO_NAME").is_some();
+        let spot = choose(&project, &place, &folders, &targets, inside)?;
+        Ok((project, spot))
+    })
+    .await
+    .map_err(|_| "Noyce could not look for that folder.")?
+}
+
+fn choose(
+    project: &Project,
+    place: &str,
+    folders: &[String],
+    targets: &[SshTarget],
+    inside_wsl: bool,
+) -> Result<Spot, String> {
+    let asked = place.to_lowercase();
+    let words: Vec<&str> = asked
+        .split(|it: char| !it.is_alphanumeric())
+        .filter(|it| !it.is_empty())
+        .collect();
+    let named = |it: &str| last(it).eq_ignore_ascii_case(&project.name);
+    let missing = |place: &str| {
+        format!(
+            "Noyce knows no folder of {} {place}. The person opens a chat there once, then it does.",
+            project.name
+        )
+    };
+    let distro = |it: &str| match Place::of_folder(it) {
+        Place::Wsl { distro } => Some(distro.to_lowercase()),
+        _ => None,
+    };
+    let distros: Vec<String> = folders.iter().filter_map(|it| distro(it)).collect();
+    let in_wsl = distros.iter().find(|it| asked.contains(it.as_str()));
+    if !inside_wsl && words.contains(&"wsl") || in_wsl.is_some() {
+        let is =
+            |it: &&String| distro(it).is_some_and(|it| in_wsl.is_none_or(|asked| *asked == it));
+        let found = same(project, folders.iter().filter(is), named);
+        return found.map(Spot::Folder).ok_or_else(|| missing("in WSL"));
+    }
+    let machine = targets.iter().find(|it| {
+        let name = crate::ssh::machine_name(it).to_lowercase();
+        asked == name || asked.contains(&name) || asked == it.host.to_lowercase()
+    });
+    if let Some(target) = machine {
+        let name = crate::ssh::machine_name(target);
+        let root = crate::ssh_remote::workspace_label(target, "/");
+        let mut there = folders.iter().filter_map(|it| it.strip_prefix(&root));
+        let folder = there.find(|it| named(it));
+        let folder = folder.ok_or_else(|| missing(&format!("on {name}")))?;
+        return Ok(Spot::Machine {
+            id: target.id.clone(),
+            folder: format!("/{folder}"),
+            name,
+        });
+    }
+    let own = crate::bot_lease::machine_name().to_lowercase();
+    if asked == own
+        || inside_wsl && words.contains(&"wsl")
+        || words.iter().any(|it| HERE.contains(it))
+    {
+        let is = |it: &&String| distro(it).is_none() && !it.contains("://");
+        let found = same(project, folders.iter().filter(is), named);
+        return found
+            .map(Spot::Folder)
+            .ok_or_else(|| missing("on this computer outside WSL"));
+    }
+    let mut all = vec![own];
+    all.extend(distros.iter().map(|it| format!("WSL ({it})")));
+    all.extend(targets.iter().map(crate::ssh::machine_name));
+    all.dedup();
+    Err(format!(
+        "There is no computer called {place}. There is: {}",
+        all.join(", ")
+    ))
+}
+
+fn last(folder: &str) -> &str {
+    let parts = folder.trim_end_matches(['/', '\\']);
+    parts.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+/// The first folder that is the project itself, else one with its name.
+fn same<'a>(
+    project: &Project,
+    folders: impl Iterator<Item = &'a String>,
+    named: impl Fn(&str) -> bool,
+) -> Option<String> {
+    // A chat's own copy belongs to the folder it was made from.
+    let main = |it: &String| {
+        let main = noyce_pty::mcp_servers::main_checkout(Path::new(it));
+        main.map_or_else(|| it.clone(), |it| it.to_string_lossy().into_owned())
+    };
+    let there = folders.map(main).filter(|it| Path::new(it).is_dir());
+    let there: Vec<String> = there.collect();
+    let is =
+        |it: &&String| **it == project.repo_root || super::memory::project_of(it) == project.id;
+    let found = there.iter().find(is);
+    found.or_else(|| there.iter().find(|it| named(it))).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_named_computer_is_a_folder_of_the_project_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().join("shop");
+        std::fs::create_dir_all(&here).unwrap();
+        let here = here.to_string_lossy().into_owned();
+        let project = Project {
+            id: "p".into(),
+            canonical_key: "github.com/acme/shop".into(),
+            repo_root: here.clone(),
+            name: "shop".into(),
+            git_branch: None,
+        };
+        let target: SshTarget = serde_json::from_value(serde_json::json!({
+            "id": "vm", "name": "oracle-vm", "host": "10.0.0.7", "user": "me", "cwd": "/home/me"
+        }))
+        .unwrap();
+        let folders = [
+            here.clone(),
+            crate::ssh_remote::workspace_label(&target, "/home/me"),
+            crate::ssh_remote::workspace_label(&target, "/home/me/shop"),
+        ];
+        let at = |place: &str, inside| {
+            choose(
+                &project,
+                place,
+                &folders,
+                std::slice::from_ref(&target),
+                inside,
+            )
+        };
+        for place in ["my laptop", "Windows", "this computer"] {
+            assert_eq!(at(place, false), Ok(Spot::Folder(here.clone())), "{place}");
+        }
+        assert_eq!(at("laptop wsl", true), Ok(Spot::Folder(here.clone())));
+        let why = at("laptop wsl", false).unwrap_err();
+        assert!(why.contains("no folder of shop in WSL"), "{why}");
+        let machine = Spot::Machine {
+            id: "vm".into(),
+            name: "oracle-vm".into(),
+            folder: "/home/me/shop".into(),
+        };
+        assert_eq!(at("the oracle-vm", false), Ok(machine));
+        let why = at("the fridge", false).unwrap_err();
+        assert!(why.contains("oracle-vm"), "{why}");
+    }
+}

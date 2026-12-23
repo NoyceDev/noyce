@@ -227,7 +227,7 @@ export const approvalFromWire = (i: ApprovalWire): Approval => ({
   nativeSessionScope: i.native_session_scope,
   ...(i.detail ? { detail: i.detail } : {}),
   bot: i.agent === 'bot',
-  ...(i.agent === 'Jake' ? { jake: true } : {}),
+  ...(i.tool === 'jake_publish' ? { jake: true } : {}),
   ...(i.questions?.length ? { questions: i.questions } : {}),
 });
 

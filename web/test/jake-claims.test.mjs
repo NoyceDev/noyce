@@ -24,9 +24,11 @@ test('every promise on the page is a listed claim, and every listed claim is on 
 });
 
 test('every claim names tests that exist', () => {
-  const names = execFileSync('git', ['grep', '-hE', "^\\s*(async )?fn [a-z0-9_]+\\(|^\\s*test\\('", '--', 'crates', 'web/e2e'], { cwd: path.dirname(web), encoding: 'utf8', maxBuffer: 1 << 26 });
+  const names = execFileSync('git', ['grep', '-hE', '-B3', "^\\s*(async )?fn [a-z0-9_]+\\(|^\\s*test\\('", '--', 'crates', 'web/e2e'], { cwd: path.dirname(web), encoding: 'utf8', maxBuffer: 1 << 26 });
   for (const { id, tests } of claims) {
     assert.ok(tests.length, `${id} has no test`);
     for (const name of tests) assert.ok(names.includes(`fn ${name}(`) || names.includes(`test('${name}'`), `${id}: no test called ${name}`);
+    // One that is skipped proves nothing.
+    for (const name of tests) assert.doesNotMatch(names, new RegExp(`#\\[ignore[^\\n]*\\n[^}]*fn ${name}\\(`), `${id}: ${name} is skipped`);
   }
 });

@@ -553,6 +553,7 @@ async fn draft(
         branch: None,
         auto_started_at: None,
         started_at: Some(now),
+        wanted: None,
         created_at: now,
         updated_at: now,
     };

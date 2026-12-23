@@ -409,13 +409,18 @@ pub(crate) fn asks_by_choice(launched: Option<Level>, tool: &str) -> bool {
     matches!(launched, Some(Level::Edits | Level::Full)) && is_edit(tool)
 }
 
-/// The trust arguments for an agent started some other way (an SSH host's folder label).
+/// The trust arguments for an agent started some other way (an SSH host's folder label). Inside
+/// [`unwatched`] Skip all permissions is capped at Trust fully, as on this computer.
 pub(crate) fn args_for(agent: &str, folder: &str) -> Vec<String> {
     let agent = match agent {
         "claude-code" => "claude",
         other => other,
     };
-    noyce_pty::project_trust_args(agent, level_for(Path::new(folder)).as_str())
+    let level = match level_for(Path::new(folder)) {
+        Level::SkipAll if UNWATCHED.try_with(|_| ()).is_ok() => Level::Full,
+        level => level,
+    };
+    noyce_pty::project_trust_args(agent, level.as_str())
 }
 
 const EDIT_TOOLS: [&str; 7] = [
@@ -600,6 +605,15 @@ pub(crate) fn unattended_access(path: &Path) -> Option<&'static str> {
 /// Whether `host` was started at Skip all permissions.
 pub(crate) fn started_skipping_all(host: &str) -> bool {
     launched_level(host) == Some(Level::SkipAll)
+}
+
+/// [`started_skipping_all`], also for a chat on an SSH machine: its start is not noted here, so
+/// the level its project has now counts.
+pub(crate) fn skips_all(db: &Database, host: &str, repo: &str) -> bool {
+    started_skipping_all(host)
+        || repo.starts_with("ssh://")
+            && level_for(Path::new(&crate::ssh_remote::trust_folder(db, host, repo)))
+                == Level::SkipAll
 }
 
 /// Whether `host` runs below its project's level because Noyce started it with nobody watching
@@ -1170,6 +1184,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_chat_that_skips_all_is_known_here_and_over_ssh() {
+        let _turn = SHARED.lock().await;
+        let there = "ssh://me@vm/srv/shop";
+        *cache().write().unwrap() = vec![
+            entry("/p/skip", Level::SkipAll),
+            entry(there, Level::SkipAll),
+        ];
+        std::fs::create_dir_all(noyce_pty::sessions_dir()).expect("sessions");
+        let db = Database::open_in_memory().expect("db");
+        let host = "skips-all-here";
+        launch_args(host, "codex", "/p/skip");
+        assert!(skips_all(&db, host, "/p/skip"));
+        unwatched(async { launch_args(host, "codex", "/p/skip") }).await;
+        assert!(!skips_all(&db, host, "/p/skip"), "started below it");
+        let _ = std::fs::remove_file(launch_record(host));
+        assert!(skips_all(&db, "over-ssh", there));
+        assert!(!skips_all(&db, "over-ssh", "ssh://me@vm/srv/other"));
+    }
+
+    #[tokio::test]
     async fn a_restart_nobody_asked_for_never_gets_skip_all() {
         let _turn = SHARED.lock().await;
         *cache().write().unwrap() = vec![
@@ -1189,6 +1223,9 @@ mod tests {
                 noyce_pty::project_trust_args(agent, "full"),
                 "{agent}"
             );
+            // On an SSH machine as well.
+            let there = unwatched(async { args_for(agent, "/p/skip") }).await;
+            assert_eq!(there, restarted, "{agent}");
             // The host says it started below the project's level, so Restart agent is offered.
             assert_eq!(launched_level(&host), Some(Level::Full), "{agent}");
             // Lower levels are unchanged, and a Resume the person clicks keeps Skip all.

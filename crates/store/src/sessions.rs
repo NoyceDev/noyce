@@ -184,10 +184,37 @@ impl Database {
         Ok(())
     }
 
+    /// The last thing the agent of a chat said after `since`, once that chat is idle. `id` is
+    /// the chat's, or one of its sessions'.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn finished_answer(&self, id: &str, since: DateTime<Utc>) -> Result<Option<String>, Error> {
+        let root = self.conversation_id(id)?;
+        let last: Option<(String, String, DateTime<Utc>)> = self
+            .conn
+            .query_row(
+                "SELECT session_id, content, created_at FROM chat_event
+                 WHERE role='assistant' AND trim(content) <> '' AND session_id IN (
+                    SELECT native_id FROM conversation_member WHERE conversation_id=?1
+                    UNION SELECT ?2)
+                 ORDER BY created_at DESC, turn_index DESC LIMIT 1",
+                [root.as_str(), id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((session, text, _)) = last.filter(|(_, _, at)| *at > since) else {
+            return Ok(None);
+        };
+        // While it works, its newest message is only what it said on the way.
+        let idle = self.session_state(&session)? == Some(SessionState::Idle);
+        Ok(idle.then_some(text))
+    }
+
     /// Reads the last observed activity for incremental parsing.
     ///
     /// # Errors
-    /// Returns an error if the state cannot be read.
+    /// Returns [`Error`] if the query fails.
     pub fn session_state(&self, id: &str) -> Result<Option<SessionState>, Error> {
         let state: Option<String> = self
             .conn

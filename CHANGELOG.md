@@ -11,8 +11,14 @@
 - New MCP tools: `noyce_context` looks things up in the calling chat's record, and `noyce_record_decision` adds a decision to it.
 - Settings > General has a brief size, and long chats can switch right away without asking.
 - Jake can take tickets off your hands. Tell him which Linear, GitHub, Jira or CI sources to watch; he has one agent do the work in its own worktree and another check it, then shows you the pull request and the ticket comment before anything is sent. He is off until you turn him on (`noyce jake on`), and `noyce jake status` says what he is doing.
+- Jake reads pull requests for you. When your review is asked for he offers to go first, or send him the address: one of your agents reads what it changes, without running any of it, and he drafts the comment. It goes out after your yes, or on its own if you trust him with comments on pull requests. GitHub, GitLab and Bitbucket.
+- Jake can start by himself when the checks of a main branch fail: Settings > Jake > Starts without asking > Failed checks.
 - You can talk to Jake: ask him things, have him keep lists, set reminders and timers, do something later or every week, and start or change work on a ticket. He uses one of your agents with Noyce's tools only, so nothing goes through apps your agent account is connected to.
 - Jake has his own screen, on the computer and on your phone when you allow it. It is a conversation: reply to a message, react to it, star it, search, send pictures and files. What he finished waits there with its text, ready to send or throw away. He has no terminal; for work in a project he sets an agent going and reports back.
+- Jake says who is on it when work starts, and a tap opens that chat, on your phone too: every work chat he starts can be opened there.
+- Name who does it and where: "do SHOP-42 with Claude Opus on high, in WSL". Without a name he takes an agent that has room.
+- Jake can use your chats as you do: find, read, open, write in, stop or switch them, with any agent, and he tells you the answer when it is there. He never writes to an agent that skips all permissions.
+- Ask Jake for what you would click in Noyce: make a folder, clone a repository by its address or by its name in your account, look at changes, commit, push, open or merge a pull request, tidy up chats. Pushing, merging and deleting always ask you first.
 - Jake introduces himself. Drag through an example night and see it follow what you choose: what he watches, which agents do the work and what he may do without asking. Nothing is watched or started before you turn him on. Noyce's own setup has the same look and ends with him.
 - The chats Jake starts are in the list like any other, with his icon, and what he asked the agent is marked as his.
 - Settings > Jake: what he watches, which tickets go to which project, what he starts or sends without asking, and how much he may use.
@@ -40,6 +46,7 @@
 - The phone shows one small pill when the computer cannot be reached, instead of several banners, and only after a moment. A connection that drops or was in the background comes back quietly, one that still works is kept, and while the app starts it shows loading instead of an empty list or "offline".
 - A chat in WSL says so also when its agent has stopped, with the limits and models of that distribution, and this computer has one name in the overview and the status bar.
 - Chat history is read after every start. Before, a start while the database was busy could leave it unread until the next one.
+- A yes given after a minute or more counts in every agent. OpenCode and Antigravity gave up on a waiting GitHub, Slack or other request before you answered. A request also goes away when the agent that made it has stopped.
 
 ## 2.4.3 - 2026-12-22
 

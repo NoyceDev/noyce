@@ -10,6 +10,7 @@ use noyce_core::jake::{OutboxState, TaskStatus, TrustedAction};
 use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::{Database, OutboxRow};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -60,6 +61,163 @@ fn the_tools_are_short_to_read() {
         let size = tool.to_string().len();
         assert!(size < 1_950, "{}: {size}", tool["name"]);
     }
+}
+
+#[tokio::test]
+async fn he_uses_the_chats_of_the_person_and_tells_what_came_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let chat = async |args: Value| ask(&db, "his", "noyce_chat", args).await;
+    let list = json!({"op":"list"});
+    ask(&db, "other", "noyce_chat", list.clone())
+        .await
+        .unwrap_err();
+    let now = Utc::now();
+    let says = async |role, text: &str, after: i64, state| {
+        let at = now + chrono::Duration::seconds(after);
+        let session = noyce_core::Session {
+            id: "codex:cart".into(),
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
+            project_id: "shop-docs".into(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Empty carts".into()),
+            state,
+            pid: None,
+            started_at: now,
+            last_event_at: at,
+        };
+        let mut db = db.lock().await;
+        db.commit_batch(&[], &[session], &[], &[], &[], &log(text))
+            .unwrap();
+        db.insert_chat_event(&noyce_core::ChatEvent {
+            event_id: text.into(),
+            session_id: "codex:cart".into(),
+            turn_index: after,
+            role,
+            content: text.into(),
+            tool_name: None,
+            status: None,
+            created_at: at,
+        })
+        .unwrap();
+    };
+    use noyce_core::{ChatRole::*, SessionState};
+    says(User, "Why does it crash?", -20, SessionState::Idle).await;
+    says(Assistant, "It divides by zero.", -10, SessionState::Idle).await;
+    let seen = chat(list).await.unwrap();
+    assert!(seen.contains("Empty carts (id codex:cart)"), "{seen}");
+    let seen = chat(json!({"op":"list","text":"nothing like it"})).await;
+    assert_eq!(seen.unwrap(), "There is no such chat.");
+    let read = chat(json!({"op":"read","chat":"empty carts"}))
+        .await
+        .unwrap();
+    let said = "Person: Why does it crash?\n\nAgent: It divides by zero.";
+    assert!(read.ends_with(said), "{read}");
+    // His own conversation is no chat of theirs.
+    chat(json!({"op":"read","chat":"his"})).await.unwrap_err();
+    // Nobody is picked for them, and a wrong name starts nothing.
+    let open = json!({"op":"open","project":"shop","text":"Look at it"});
+    assert!(chat(open).await.unwrap_err().contains("Pass agent"));
+
+    super::chats::follow(&db, "codex:cart", "Empty carts", "Codex")
+        .await
+        .unwrap();
+    let news = async || {
+        super::chats::look(&db).await.unwrap();
+        let from = now - chrono::Duration::days(1);
+        let (all, _) = super::chat::read_from(&*db.lock().await, false, from).unwrap();
+        let about = all
+            .into_iter()
+            .filter(|it| it.chat_id.as_deref() == Some("codex:cart"));
+        about.map(|it| it.text).collect::<Vec<_>>()
+    };
+    let on_it = "On it. Codex is working on Empty carts.";
+    assert_eq!(news().await, [on_it], "what it said before is no answer");
+    says(Assistant, "I look at it now.", 60, SessionState::Thinking).await;
+    assert_eq!(news().await, [on_it], "it is not done");
+    says(Assistant, "Fixed.", 70, SessionState::Idle).await;
+    let done = [on_it, "Done: Empty carts.\n\nFixed."];
+    assert_eq!(news().await, done);
+    assert_eq!(news().await, done, "told once");
+}
+
+#[tokio::test]
+async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
+    use crate::approvals::global;
+    use noyce_core::approval::{Decider, Decision};
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    {
+        // The card says whose chat asks.
+        let db = db.lock().await;
+        db.jake_add_session("his-app", None, "chat", "codex")
+            .unwrap();
+    }
+    let app = async |args: Value| ask(&db, "his-app", "noyce_app", args).await;
+    let new = dir.path().join("new shop");
+    let make = json!({"command":"folder_create","with":{"path":new,"git":true}});
+    ask(&db, "other", "noyce_app", make.clone())
+        .await
+        .unwrap_err();
+    app(make).await.unwrap();
+    assert!(new.join(".git").exists());
+    let seen = app(json!({"command":"projects"})).await.unwrap();
+    assert!(seen.contains("new shop"), "{seen}");
+    // Work can go there by its folder, also one Noyce has not seen.
+    let found = super::tools::project(&*db.lock().await, dir.path().to_str()).unwrap();
+    assert_eq!(Path::new(&found.repo_root), dir.path());
+
+    // What only the person decides is not there, nor is a field he was not given.
+    for command in [
+        "set_project_trust",
+        "agent_tool_policy_set",
+        "approval",
+        "jake",
+        "workspace_terminal",
+        "terminal_input",
+        "save_profile",
+        "ssh_target_save",
+        "remote_toggle_set",
+    ] {
+        let why = app(json!({"command":command})).await.unwrap_err();
+        assert!(why.contains("the person does that"), "{command}: {why}");
+    }
+    let push = json!({"session_id":"other","message":"x","push":true});
+    let why = app(json!({"command":"git_commit","with":push}))
+        .await
+        .unwrap_err();
+    assert!(why.contains("session_id! message! staged_only"), "{why}");
+
+    db.lock().await.rename_chat("other", "Carts").unwrap();
+    let answer = async |decision| {
+        for _ in 0..200 {
+            let mut pending = global().pending();
+            pending.retain(|it| it.session_id == "his-app");
+            if let Some(card) = pending.pop() {
+                global()
+                    .decide(&card.id, decision, Decider::Console)
+                    .unwrap();
+                return card.summary;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // Nobody was asked.
+        String::new()
+    };
+    let delete =
+        json!({"command":"chat_presentation","with":{"session_id":"other","action":"delete"}});
+    let (said, card) = tokio::join!(app(delete.clone()), answer(Decision::Deny));
+    assert!(card.starts_with("Delete the chat"), "{card}");
+    assert!(said.unwrap_err().contains("said no"));
+    assert!(
+        db.lock()
+            .await
+            .conversation_launch("other")
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -235,6 +393,53 @@ async fn work_starts_from_a_ticket_or_from_words() {
 }
 
 #[tokio::test]
+async fn the_person_can_name_who_does_the_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let start = async |more: Value| {
+        let mut args = json!({"op":"start","project":"shop","what":"Add a dark mode"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        work(&db, &args, &Apis::live()).await
+    };
+    for (wrong, says) in [
+        (json!({"model":"claude-opus-5-6"}), "Pass agent too"),
+        (json!({"agent":"someone"}), "claude-code"),
+        (
+            json!({"agent":"claude-code","effort":"enormous"}),
+            "Claude Code does not take",
+        ),
+        (
+            json!({"agent":"antigravity","effort":"high"}),
+            "Antigravity does not take",
+        ),
+    ] {
+        let said = start(wrong).await.unwrap_err();
+        assert!(said.contains(says), "{said}");
+    }
+    assert!(db.lock().await.jake_tasks(true).unwrap().is_empty());
+    let who = json!({"agent":"claude-code","model":"claude-opus-5-6","effort":"high"});
+    let said = start(who.clone()).await.unwrap();
+    assert!(
+        said.contains("by claude-code claude-opus-5-6 high"),
+        "{said}"
+    );
+    let mut task = db.lock().await.jake_tasks(true).unwrap().remove(0);
+    let long =
+        "Fix the average price crash when the cart is empty. Return 0 and add a regression test";
+    start(json!({"what":long})).await.unwrap();
+    let tasks = db.lock().await.jake_tasks(true).unwrap();
+    let cut = "Fix the average price crash when the cart is empty";
+    assert!(
+        tasks.iter().any(|it| it.title == cut),
+        "cut after a thought"
+    );
+    let kept = serde_json::to_value(task.wanted.take()).unwrap();
+    assert_eq!(kept, who);
+}
+
+#[tokio::test]
 async fn a_draft_gets_other_words_but_an_old_yes_does_not_send_them() {
     let dir = tempfile::tempdir().unwrap();
     let db = home(&dir);
@@ -298,6 +503,7 @@ pub(super) fn drafted(db: &Database, key: &str) {
         branch: None,
         auto_started_at: None,
         started_at: None,
+        wanted: None,
         created_at: now,
         updated_at: now,
     })

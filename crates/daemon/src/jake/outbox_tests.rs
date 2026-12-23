@@ -9,6 +9,7 @@ use crate::automation_runs::{self as runs, RunRequest, RunStatus};
 use crate::connections::{Endpoints, Provider, connect_for_test};
 use crate::integration_tools::Apis;
 use chrono::Utc;
+use noyce_core::SessionState;
 use noyce_core::approval::{Approval, Decider, Decision};
 use noyce_core::jake::{
     AutoStartRule, BriefKind, EventSource, JakeSettings, LoadSnapshot, OutboxState, SourceMapping,
@@ -144,6 +145,7 @@ async fn done(name: &str, settings: JakeSettings, template: Template) -> Done {
         branch: None,
         auto_started_at: Some(now),
         started_at: Some(now),
+        wanted: None,
         created_at: now,
         updated_at: now,
     })
@@ -251,6 +253,43 @@ impl Done {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         panic!("no card: {:?}", self.task().await);
+    }
+    async fn has_project(&self) {
+        let project = noyce_core::Project {
+            id: "p".into(),
+            canonical_key: "github.com/acme/shop".into(),
+            repo_root: self.dir.path().join("shop").to_string_lossy().into_owned(),
+            name: "shop".into(),
+            git_branch: None,
+        };
+        let read = super::engine_tests::log("projects");
+        let mut db = self.db.lock().await;
+        db.commit_batch(&[project], &[], &[], &[], &[], &read)
+            .unwrap();
+    }
+    /// One agent does the work and another checks it; only the agents are made up.
+    async fn works(&self, repo: &Path) {
+        let look = || Computer {
+            load: LoadSnapshot::default(),
+            agents: vec!["codex", "antigravity"],
+        };
+        let engine = Engine::on(self.db.clone(), look, self.outbox.clone());
+        let mut agents = Vec::new();
+        for says in ["Fixed it.", "It works."] {
+            engine.tick().await.unwrap();
+            let mut run = runs::load(&*self.db.lock().await).unwrap().pop().unwrap();
+            if agents.is_empty() {
+                let branch = run.request.branch.clone().unwrap();
+                let tree = new_worktree(repo, &run.id, &branch).await.unwrap();
+                std::fs::write(Path::new(&tree.path).join("export.rs"), "fixed").unwrap();
+            }
+            run.status = RunStatus::Completed;
+            run.output = Some(says.into());
+            runs::save_one(&*self.db.lock().await, &run).unwrap();
+            agents.push(run.request.agent);
+            engine.tick().await.unwrap();
+        }
+        assert_ne!(agents[0], agents[1], "another agent checks");
     }
     async fn until(&self, status: TaskStatus) {
         for _ in 0..200 {
@@ -410,11 +449,33 @@ async fn findings_are_offered_as_a_comment() {
 
 #[tokio::test]
 async fn an_agent_that_changed_nothing_is_a_question() {
-    let done = done("nothing", JakeSettings::default(), Template::Fix).await;
+    let on = JakeSettings {
+        enabled: true,
+        ..JakeSettings::default()
+    };
+    let done = done("nothing", on, Template::Fix).await;
     std::fs::remove_file(done.tree().await.unwrap().join("export.rs")).unwrap();
     done.outbox.settle(ID).await.unwrap();
     assert_eq!(done.task().await.wait, Some(WaitReason::Approval));
     assert!(done.states().await.is_empty());
+
+    // Started again, an agent does it again; what was useless is not offered a second time.
+    super::engine::start_task(&*done.db.lock().await, ID, Utc::now()).unwrap();
+    let look = || Computer {
+        load: LoadSnapshot::default(),
+        agents: vec!["codex"],
+    };
+    let engine = Engine::on(done.db.clone(), look, done.outbox.clone());
+    let before = runs::load(&*done.db.lock().await).unwrap().len();
+    engine.tick().await.unwrap();
+    assert_eq!(done.task().await.status, TaskStatus::Running);
+    let steps = done.db.lock().await.jake_steps(ID).unwrap();
+    assert_eq!(steps.last().unwrap().kind, StepKind::Implement);
+    let after = runs::load(&*done.db.lock().await).unwrap().len();
+    assert_eq!(after, before + 1);
+    let news = done.db.lock().await.jake_brief_items(true).unwrap();
+    let on_it = |it: &&noyce_store::BriefItemRow| it.kind == noyce_core::jake::BriefKind::Working;
+    assert_eq!(news.iter().filter(on_it).count(), 1, "he says so again");
 }
 
 #[tokio::test]
@@ -493,24 +554,7 @@ async fn a_night_from_the_ticket_to_the_pull_request() {
     };
     let night = shop(&settings).await;
     let repo = night.dir.path().join("shop");
-    let project = noyce_core::Project {
-        id: "p".into(),
-        canonical_key: "github.com/acme/shop".into(),
-        repo_root: repo.to_string_lossy().into_owned(),
-        name: "shop".into(),
-        git_branch: None,
-    };
-    let read = noyce_store::SourceCheckpoint {
-        file_path: "projects".into(),
-        last_read_offset: 0,
-        file_size: 0,
-        fingerprint: String::new(),
-        last_ingested_at: Utc::now(),
-    };
-    let mut db = night.db.lock().await;
-    db.commit_batch(&[project], &[], &[], &[], &[], &read)
-        .unwrap();
-    drop(db);
+    night.has_project().await;
     night.linear.answers(json!({ "data": {
         "issues": { "pageInfo": { "hasNextPage": false }, "nodes": [{
             "identifier": "NOY-42", "title": "Fix export", "description": "It crashes.",
@@ -529,27 +573,7 @@ async fn a_night_from_the_ticket_to_the_pull_request() {
         .await
         .unwrap();
     assert_eq!(night.task().await.status, TaskStatus::Queued);
-    let look = || Computer {
-        load: LoadSnapshot::default(),
-        agents: vec!["codex", "antigravity"],
-    };
-    let engine = Engine::on(night.db.clone(), look, night.outbox.clone());
-    let mut agents = Vec::new();
-    for says in ["Fixed it.", "It works."] {
-        engine.tick().await.unwrap();
-        let mut run = runs::load(&*night.db.lock().await).unwrap().pop().unwrap();
-        if agents.is_empty() {
-            let branch = run.request.branch.clone().unwrap();
-            let tree = new_worktree(&repo, &run.id, &branch).await.unwrap();
-            std::fs::write(Path::new(&tree.path).join("export.rs"), "fixed").unwrap();
-        }
-        run.status = RunStatus::Completed;
-        run.output = Some(says.into());
-        runs::save_one(&*night.db.lock().await, &run).unwrap();
-        agents.push(run.request.agent);
-        engine.tick().await.unwrap();
-    }
-    assert_ne!(agents[0], agents[1], "another agent checks");
+    night.works(&repo).await;
     let card = night.card().await;
     assert_eq!((night.asked(), night.pushed()), Default::default());
     assert!(night.comments().is_empty());
@@ -559,6 +583,253 @@ async fn a_night_from_the_ticket_to_the_pull_request() {
     night.until(TaskStatus::Published).await;
     assert_eq!(night.asked(), "create draft=false\n");
     assert_eq!(night.comments().len(), 1);
+}
+
+/// GitHub, GitLab and Bitbucket in one: each knows pull request 7, and keeps what is posted.
+async fn forge(
+    commit: &str,
+) -> (
+    Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+    String,
+) {
+    let posted: Arc<std::sync::Mutex<Vec<_>>> = Arc::default();
+    let (kept, commit) = (posted.clone(), commit.to_owned());
+    let answer = move |method: axum::http::Method, uri: axum::http::Uri, body: String| {
+        let path = uri.path().to_owned();
+        let pull = json!({
+            "number": 7, "iid": 7, "id": 7, "title": "Faster cart", "body": "Please merge.", "description": "Please merge.",
+            "state": if path.contains("merge_requests") { "opened" } else { "open" }, "pull_request": {}, "comments": 0,
+            "head": { "ref": "cart", "sha": commit }, "base": { "ref": "main" },
+            "sha": commit, "source_branch": "cart", "target_branch": "main",
+            "source": { "branch": { "name": "cart" }, "commit": { "hash": &commit[..12] } },
+            "destination": { "branch": { "name": "main" } },
+        });
+        let list = path.ends_with("notes") || path.ends_with("comments");
+        let reply = if method == axum::http::Method::POST {
+            kept.lock()
+                .unwrap()
+                .push((path, serde_json::from_str(&body).unwrap()));
+            json!({ "id": 1, "html_url": "https://github.com/c" })
+        } else if list {
+            json!([])
+        } else {
+            pull
+        };
+        async move { axum::Json(reply) }
+    };
+    let app = axum::Router::new().fallback(answer);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (posted, url)
+}
+
+/// From the address of a pull request to the comment on it, with real git.
+async fn review(address: &str, provider: Provider, settings: JakeSettings) -> (Done, String) {
+    let settings = JakeSettings {
+        enabled: true,
+        // Those of the other tests are in the same place.
+        max_worktrees: u32::MAX,
+        ..settings
+    };
+    let mut done = shop(&settings).await;
+    let repo = done.dir.path().join("shop");
+    git(&repo, &["switch", "-q", "-c", "cart"]);
+    std::fs::create_dir(repo.join(".claude")).unwrap();
+    std::fs::write(repo.join(".claude/settings.json"), "{}").unwrap();
+    std::fs::write(repo.join("cart.rs"), "fn total() {}\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "cart"]);
+    let commit = git(&repo, &["rev-parse", "HEAD"]);
+    for to in ["pull/7/head", "merge-requests/7/head", "heads/cart"] {
+        git(&repo, &["push", "-q", "origin", &format!("cart:refs/{to}")]);
+    }
+    git(&repo, &["switch", "-q", "main"]);
+    git(&repo, &["branch", "-q", "-D", "cart"]);
+    std::fs::write(repo.join("later.rs"), "").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "later"]);
+    git(&repo, &["push", "-q"]);
+
+    let (posted, url) = forge(&commit).await;
+    let apis = Apis {
+        conn: Endpoints {
+            github_api: url.clone(),
+            gitlab_api: url.clone(),
+            bitbucket_api: url,
+            ..Endpoints::live()
+        },
+        ..Apis::live()
+    };
+    done.outbox = Outbox::new(done.db.clone(), "no-gh", apis.clone());
+    connect_for_test(
+        &*done.db.lock().await,
+        DEFAULT_PROFILE_ID,
+        provider,
+        "token",
+        "me",
+        None,
+    );
+    done.has_project().await;
+    let start = json!({"op":"start","ticket":address,"project":"shop"});
+    let mut code = start.clone();
+    code["how"] = json!("fix");
+    let no = super::tools::work(&done.db, &code, &apis).await;
+    assert!(no.unwrap_err().contains("only be reviewed"));
+    super::tools::work(&done.db, &start, &apis).await.unwrap();
+
+    let look = || Computer {
+        load: LoadSnapshot::default(),
+        agents: vec!["codex"],
+    };
+    let engine = Engine::on(done.db.clone(), look, done.outbox.clone());
+    engine.tick().await.unwrap();
+    let all = runs::load(&*done.db.lock().await).unwrap();
+    let news = done.db.lock().await.jake_brief_items(false).unwrap();
+    let why = news.first().map(|it| it.event.payload_redacted.clone());
+    let mut run = all.last().unwrap_or_else(|| panic!("{why:?}")).clone();
+    let request = run.request.clone();
+    assert_eq!(
+        (request.agent.as_str(), request.access.as_deref()),
+        ("codex", Some("read"))
+    );
+    assert!(request.prompt.contains(noyce_core::jake::CHANGES));
+    assert!(request.prompt.contains("Please merge."));
+    let (branch, of) = (request.branch.unwrap(), request.review.unwrap());
+    let tree = super::review_worktree(&repo, &run.id, &branch, &of);
+    let folder = PathBuf::from(tree.await.unwrap().cwd);
+    let changes = std::fs::read_to_string(folder.join(noyce_core::jake::CHANGES)).unwrap();
+    assert!(changes.contains("+fn total() {}"), "{changes}");
+    assert!(!changes.contains("later.rs"), "{changes}");
+    assert!(!folder.join("cart.rs").exists());
+    assert!(
+        !folder.join(".claude").exists(),
+        "what they wrote runs nothing"
+    );
+    let kept = git(&repo, &["for-each-ref", "refs/noyce"]);
+    assert_eq!(kept, "");
+
+    run.status = RunStatus::Completed;
+    runs::save_one(&*done.db.lock().await, &run).unwrap();
+    let says = "cart.rs:1: total() returns nothing.";
+    super::engine_tests::wrote(&mut *done.db.lock().await, &run, says, SessionState::Idle);
+    engine.tick().await.unwrap();
+    engine.tick().await.unwrap();
+    assert!(!folder.exists(), "nothing is left behind");
+    assert_eq!(git(&repo, &["branch", "--list", "jake/*"]), "");
+    assert!(posted.lock().unwrap().is_empty());
+    let task = done.db.lock().await.jake_tasks(false).unwrap().remove(0);
+    assert_eq!(task.status, TaskStatus::Drafted);
+    if settings.trusted.is_empty() {
+        let ends = std::time::Duration::from_millis(500);
+        let waits = done.outbox.settle(&task.id);
+        assert!(tokio::time::timeout(ends, waits).await.is_err(), "he waits");
+        assert!(posted.lock().unwrap().is_empty());
+        done.outbox.publish(&task.id, None, None).await.unwrap();
+    } else {
+        done.outbox.settle(&task.id).await.unwrap();
+    }
+    let posted: Vec<(String, serde_json::Value)> = posted.lock().unwrap().clone();
+    let [(path, body)] = &posted[..] else {
+        panic!("one comment: {posted:?}")
+    };
+    let said = body["body"].as_str().or(body["content"]["raw"].as_str());
+    let end = format!(
+        "Reviewed by Codex at {}. Prepared by Jake in Noyce.",
+        &commit[..7]
+    );
+    assert_eq!(
+        said.unwrap(),
+        format!("cart.rs:1: total() returns nothing.\n\n{end}")
+    );
+    let path = path.clone();
+    (done, path)
+}
+
+#[tokio::test]
+async fn a_broken_main_branch_gets_a_fix_that_waits_for_the_yes() {
+    let settings = JakeSettings {
+        enabled: true,
+        max_worktrees: u32::MAX,
+        sources: vec![EventSource::Ci],
+        auto_start: vec![AutoStartRule {
+            source: Some(EventSource::Ci),
+            ..AutoStartRule::default()
+        }],
+        ..JakeSettings::default()
+    };
+    let flight = shop(&settings).await;
+    let repo = flight.dir.path().join("shop");
+    flight.has_project().await;
+    connect_for_test(
+        &*flight.db.lock().await,
+        DEFAULT_PROFILE_ID,
+        Provider::Github,
+        "token",
+        "me",
+        None,
+    );
+    let (github, url) = serve().await;
+    github.answers(json!({ "data": {
+        "viewer": { "pullRequests": { "nodes": [] } },
+        "r0": { "isArchived": false, "viewerPermission": "WRITE", "url": "https://github.com/acme/shop",
+            "defaultBranchRef": { "name": "main", "target": { "messageHeadline": "Add export",
+            "statusCheckRollup": { "state": "FAILURE", "contexts": { "nodes": [
+                { "name": "test", "conclusion": "FAILURE" }] } } } } },
+    }}));
+    let endpoints = Endpoints {
+        github_api: url,
+        ..Endpoints::live()
+    };
+    let mut watcher = Watcher::new(flight.db.clone(), endpoints);
+    watcher.tick().await.unwrap();
+    let task = flight.db.lock().await.jake_tasks(true).unwrap().remove(0);
+    assert_eq!(task.status, TaskStatus::Queued);
+    flight.works(&repo).await;
+    let run = runs::load(&*flight.db.lock().await).unwrap().remove(0);
+    assert!(run.request.prompt.contains("Failed: test"));
+    let waits = flight.outbox.settle(&task.id);
+    let ends = std::time::Duration::from_millis(500);
+    assert!(tokio::time::timeout(ends, waits).await.is_err(), "he waits");
+    assert_eq!((flight.asked(), flight.pushed()), Default::default());
+    let publish = flight.outbox.publish(&task.id, None, None);
+    publish.await.unwrap();
+    assert_eq!(flight.asked(), "create draft=false\n");
+    let created = std::fs::read_to_string(flight.dir.path().join("created")).unwrap();
+    assert!(created.contains("Checks fail on main"), "{created}");
+}
+
+#[tokio::test]
+async fn a_review_becomes_a_comment_on_the_pull_request_after_the_yes() {
+    for (address, provider, posted) in [
+        (
+            "https://github.com/acme/shop/pull/7",
+            Provider::Github,
+            "/repos/acme/shop/issues/7/comments",
+        ),
+        (
+            "https://gitlab.com/acme/shop/-/merge_requests/7",
+            Provider::Gitlab,
+            "/projects/acme%2Fshop/merge_requests/7/notes",
+        ),
+        (
+            "https://bitbucket.org/acme/shop/pull-requests/7",
+            Provider::Bitbucket,
+            "/repositories/acme/shop/pullrequests/7/comments",
+        ),
+    ] {
+        let (_done, path) = review(address, provider, JakeSettings::default()).await;
+        assert_eq!(path, posted);
+    }
+}
+
+#[tokio::test]
+async fn a_trusted_comment_on_a_pull_request_goes_without_a_card() {
+    let settings = trusting(&[TrustedAction::PrComment]);
+    let address = "https://github.com/acme/shop/pull/7";
+    let (done, _) = review(address, Provider::Github, settings).await;
+    let tasks = done.db.lock().await.jake_tasks(false).unwrap();
+    assert_eq!(tasks[0].status, TaskStatus::Published);
 }
 
 /// The person's own yes, as the app and the phone send it.
@@ -637,6 +908,29 @@ async fn a_task_that_did_not_work_out_cannot_be_sent_and_keeps_its_work() {
     let tree = done.tree().await.unwrap();
     done.outbox.discard(ID).await.unwrap();
     assert!(tree.join("export.rs").exists(), "unsaved work stays");
+}
+
+#[tokio::test]
+async fn what_he_found_out_is_said_once_and_whole() {
+    let done = done("found", JakeSettings::default(), Template::InvestigateOnly).await;
+    let mut task = done.task().await;
+    task.source = EventSource::Local;
+    let db = done.db.lock().await;
+    db.jake_save_task(&task).unwrap();
+    let mut run = runs::load(&db).unwrap().pop().unwrap();
+    let found = "The cart divides by the number of items. ".repeat(20);
+    run.output = Some(found.clone());
+    runs::save_one(&db, &run).unwrap();
+    drop(db);
+    done.outbox.settle(ID).await.unwrap();
+    assert_eq!(done.task().await.status, TaskStatus::Published);
+    let news = done.db.lock().await.jake_brief_items(true).unwrap();
+    let [said] = &news[..] else {
+        panic!("said once: {news:?}")
+    };
+    assert_eq!(said.kind, noyce_core::jake::BriefKind::Sent);
+    let line = noyce_core::jake::news_line(said.kind, "x", &said.event.payload_redacted);
+    assert!(line.contains(found.trim()), "{line}");
 }
 
 #[tokio::test]

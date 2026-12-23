@@ -116,7 +116,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
 
       <Group title="Starts without asking">
         {value.auto_start.map((it, at) => {
-          const what = `${it.source ? nameOf(it.source) : 'All'} tickets${it.label ? ` labelled ${it.label}` : ''}`;
+          const what = it.source === 'ci' ? 'Failed checks on a main branch' : `${it.source ? nameOf(it.source) : 'All'} tickets${it.label ? ` labelled ${it.label}` : ''}`;
           return <Row key={at} title={what} desc={`In ${place(it.project_id)}`}><Remove name={what} onClick={() => void set({ auto_start: value.auto_start.filter((_, i) => i !== at) })} /></Row>;
         })}
         <AddRule places={places} onAdd={(it) => set({ auto_start: [...value.auto_start, it] })} />
@@ -132,7 +132,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
 
       <AdvancedArea open={claude}>
         <Group>
-          <Row title="Claude Code works on tickets" desc="Otherwise only your other agents do."><Switch label="Claude Code works on tickets" on={claude} onChange={(on) => void set({ claude_for: on ? HOW.map(([template]) => ({ template, step: null })) : [] })} /></Row>
+          <Row title="Claude Code works on tickets" desc="Otherwise only your other agents do."><Switch label="Claude Code works on tickets" on={claude} onChange={(on) => void set({ claude_for: on ? [...HOW.map(([id]) => id), 'review'].map((template) => ({ template, step: null })) : [] })} /></Row>
           <Count title="Agents at the same time" value={value.concurrency} min={1} max={3} onSave={(it) => set({ concurrency: it ?? 1 })} />
           <Count title="Leave this much of a limit" unit="%" value={value.min_left_pct} min={0} max={100} onSave={(it) => set({ min_left_pct: it ?? 15 })} />
           <Count title="Longest step" unit="min" value={value.step_timeout_minutes} min={1} max={1440} onSave={(it) => set({ step_timeout_minutes: it ?? 45 })} />
@@ -280,9 +280,9 @@ function AddRule({ places, onAdd }: { places: Place[]; onAdd: (it: Rule) => Prom
   const [label, setLabel] = useState('');
   const [project, setProject] = useState('');
   return (
-    <form className="set-row jake-add" onSubmit={(e) => { e.preventDefault(); void onAdd({ source: from || null, label: label.trim() || null, project_id: project || null }).then(() => setLabel('')); }}>
-      <Select aria-label="Tickets from" value={from} onValueChange={setFrom}><SelectOption value="">Anywhere</SelectOption>{TICKETS.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}</Select>
-      <input className="input" aria-label="Label, or empty for all" placeholder="Label (optional)" value={label} onChange={(e) => setLabel(e.target.value)} />
+    <form className="set-row jake-add" onSubmit={(e) => { e.preventDefault(); void onAdd({ source: from || null, label: (from !== 'ci' && label.trim()) || null, project_id: project || null }).then(() => setLabel('')); }}>
+      <Select aria-label="Tickets from" value={from} onValueChange={setFrom}><SelectOption value="">Anywhere</SelectOption>{TICKETS.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}<SelectOption value="ci">Failed checks</SelectOption></Select>
+      {from !== 'ci' && <input className="input" aria-label="Label, or empty for all" placeholder="Label (optional)" value={label} onChange={(e) => setLabel(e.target.value)} />}
       <Places value={project} any="Any project" places={places} onChange={setProject} />
       <button type="submit" className="btn sm outline">Add</button>
     </form>

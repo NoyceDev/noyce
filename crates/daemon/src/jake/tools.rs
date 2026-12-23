@@ -4,17 +4,19 @@ use super::control::{find, find_named, listed};
 use super::engine::{cancel_task, start_task};
 use super::intake::{offer, today};
 use super::memory::{self, ME};
+use super::spot::Spot;
 use crate::automation::store;
 use crate::integration_tools::{Apis, Tool, run_approved};
 use chrono::Utc;
 use noyce_core::jake::{
-    EventKind, EventSource, JakeEvent, MemorySection, OutboxState, TaskStatus, Template,
+    EventKind, EventSource, JakeEvent, MemorySection, OutboxState, TaskStatus, Template, Wanted,
     branch_for, forget, map_project, memory_items, news_line, remember, search_memory,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, JakeTask, ListItem};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -49,38 +51,47 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_jake",
             "annotations": own,
-            "description": "Jake's work, lists and reminders. status: everything going on. task: one task with its drafts. start: work on a ticket (key or address), or on what the person asked for (project and what). cancel. edit: new wording of a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, reminders and anything for later. read (file, page): a file or picture they sent. react (text: one emoji): on their last message.",
+            "description": "Jake's work, lists and reminders. status: all that is going on. task: one task and its drafts. start: work on a ticket, or on project and what. cancel. edit: reword a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, anything for later. read (file, page): a file or picture they sent. react (text: one emoji): on their last message.",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],
                 "properties": {
                     "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "read", "react"] },
-                    "task": { "type": "string", "description": "Ticket key or task name." },
-                    "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or its address (GitHub, GitLab, Linear, Jira)." },
-                    "project": { "type": "string", "description": "Name of the project." },
-                    "what": { "type": "string", "description": "What to do, complete and in the person's words." },
-                    "how": { "type": "string", "enum": ["fix", "implement_only", "investigate_only"], "description": "fix has a second agent check it (default); investigate_only changes nothing." },
+                    "task": { "type": "string", "description": "Its key or name." },
+                    "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or an address, also a pull request's." },
+                    "project": word,
+                    "what": { "type": "string", "description": "What to do, in their words." },
+                    "how": { "type": "string", "enum": ["fix", "implement_only", "investigate_only", "review"], "description": "fix (default): a second agent checks it. review: a pull request." },
+                    "agent": { "type": "string", "description": "Only when named; it, model, effort: see noyce_targets." },
+                    "model": word,
+                    "effort": word,
+                    "on": { "type": "string", "description": "Only when they name a computer or WSL." },
                     "part": { "type": "string", "enum": ["pull_request", "comment"] },
-                    "list": { "type": "string", "description": "Name of the list; to-do when left out." },
+                    "list": { "type": "string", "description": "to-do when left out." },
                     "file": word,
                     "page": { "type": "integer", "minimum": 1 },
                     "text": word,
                     "at": { "type": "string", "description": "Their local time: YYYY-MM-DD HH:MM." },
                     "in_minutes": { "type": "integer", "minimum": 1 },
                     "repeat": { "type": "string", "enum": ["daily", "weekdays", "weekly", "monthly"] },
-                    "act": { "type": "boolean", "description": "true: text is a request you carry out then. Otherwise it is said to them as it stands." }
+                    "act": { "type": "boolean", "description": "true: you do it then. Else it is said to them." }
                 },
                 "additionalProperties": false
             }
         }),
     ];
+    all.push(super::chats::definition());
+    all.push(super::app::definition());
     all.extend(super::desk::definitions());
     all
 }
 
 /// Whether only Jake's own chat has a tool.
 pub(crate) fn only_his(tool: &str) -> bool {
-    matches!(tool, "noyce_jake" | "noyce_calendar" | "noyce_mail")
+    matches!(
+        tool,
+        "noyce_jake" | "noyce_chat" | "noyce_app" | "noyce_calendar" | "noyce_mail"
+    )
 }
 
 /// Whether the agent that speaks as Jake needs a tool. Fewer tools, less to read.
@@ -90,6 +101,7 @@ pub(crate) fn needs(tool: &str) -> bool {
         "noyce_memory"
             | "noyce_automation"
             | "noyce_quota_status"
+            | "noyce_targets"
             | "noyce_session_status"
             | "noyce_pr_status"
             | "noyce_running"
@@ -130,6 +142,10 @@ pub(super) async fn run(
         };
         let folder = launch.filter(|_| !his).map(|it| it.repo);
         remembering(db, args, his, folder, agent).await?
+    } else if his && tool == "noyce_chat" {
+        super::chats::work(db, args).await?
+    } else if his && tool == "noyce_app" {
+        super::app::work(db, host, args).await?
     } else if his && tool != "noyce_jake" {
         super::desk::work(db, tool, args).await?
     } else if his {
@@ -289,11 +305,23 @@ pub(super) async fn work(
             let steps = guard.jake_steps(&task.id).map_err(text)?;
             let items = guard.jake_outbox(&task.id).map_err(text)?;
             let mut out = line(&task);
+            // What an agent found out is nowhere else when there is no ticket to write it to.
+            let found = steps.iter().rev().find(|it| it.kind.only_reads());
+            let found = found
+                .and_then(|it| it.run_id.clone())
+                .filter(|_| items.is_empty());
+            let found = found.and_then(|id| {
+                let runs = crate::automation_runs::load(&guard).unwrap_or_default();
+                runs.into_iter().find(|it| it.id == id)?.output
+            });
             for step in steps {
                 let agent = step.agent.unwrap_or_default();
                 let agent = crate::commit_writer::agent_name(&guard, &agent);
                 let how = step.verdict.unwrap_or_else(|| "running".to_owned());
                 let _ = write!(out, "\n- {} by {agent}: {how}", step.kind.as_str());
+            }
+            if let Some(found) = found {
+                let _ = write!(out, "\n\n[found]\n{found}");
             }
             for item in items {
                 let (what, how) = (item.kind.as_str(), item.state.as_str());
@@ -381,13 +409,13 @@ pub(super) fn text(error: noyce_store::Error) -> String {
 pub(super) fn one<T>(
     mut from: Vec<T>,
     wanted: &str,
-    name: impl Fn(&T) -> &String,
+    name: impl Fn(&T) -> &str,
 ) -> Result<T, String> {
     let wanted = wanted.to_lowercase();
     if let Some(at) = from.iter().position(|it| name(it).to_lowercase() == wanted) {
         return Ok(from.swap_remove(at));
     }
-    let all: Vec<String> = from.iter().take(20).map(|it| name(it).clone()).collect();
+    let all: Vec<String> = from.iter().take(20).map(|it| name(it).to_owned()).collect();
     from.retain(|it| name(it).to_lowercase().contains(&wanted));
     match from.len() {
         1 => from.pop().ok_or_else(String::new),
@@ -396,7 +424,7 @@ pub(super) fn one<T>(
             all.join(", ")
         )),
         _ => {
-            let names: Vec<&str> = from.iter().map(|it| name(it).as_str()).collect();
+            let names: Vec<&str> = from.iter().map(&name).collect();
             Err(format!("Which one? {}", names.join(" / ")))
         }
     }
@@ -409,12 +437,29 @@ fn projects(db: &Database) -> Result<Vec<noyce_core::Project>, noyce_store::Erro
     Ok(all)
 }
 
-fn project(db: &Database, name: Option<&str>) -> Result<noyce_core::Project, String> {
-    let all = projects(db).map_err(text)?;
+pub(super) fn project(db: &Database, name: Option<&str>) -> Result<noyce_core::Project, String> {
+    let mut all = projects(db).map_err(text)?;
     let Some(name) = name else {
         let names: Vec<String> = all.into_iter().map(|it| it.name).collect();
         return Err(format!("Pass project. There is: {}", names.join(", ")));
     };
+    if let Some(at) = all.iter().position(|it| it.repo_root == name) {
+        return Ok(all.swap_remove(at));
+    }
+    if Path::new(name).is_absolute() && Path::new(name).is_dir() {
+        let mut project = crate::folders::project_at(name);
+        crate::folders::add(db, &project, name).map_err(text)?;
+        name.clone_into(&mut project.repo_root);
+        return Ok(project);
+    }
+    let same = all.iter().filter(|it| it.name.eq_ignore_ascii_case(name));
+    let folders: Vec<&str> = same.map(|it| it.repo_root.as_str()).collect();
+    if folders.len() > 1 {
+        return Err(format!(
+            "Several projects are called {name}. Pass the folder as project: {}",
+            folders.join(" / ")
+        ));
+    }
     one(all, name, |it| &it.name)
 }
 
@@ -427,7 +472,14 @@ fn line(task: &JakeTask) -> String {
         ),
         (status, _) => status.as_str().to_owned(),
     };
-    format!("{}: {} ({wait})", task.ticket_key, task.title)
+    let by = task.wanted.as_ref().map_or_else(String::new, |it| {
+        let parts = [&it.agent, &it.model, &it.effort];
+        let parts: Vec<&str> = parts.into_iter().flatten().map(String::as_str).collect();
+        let by = if parts.is_empty() { "" } else { "; by " };
+        let at = it.folder.as_ref().map(|it| format!("; in {it}"));
+        format!("{by}{}{}", parts.join(" "), at.unwrap_or_default())
+    });
+    format!("{}: {} ({wait}{by})", task.ticket_key, task.title)
 }
 
 /// Everything going on, for the agent that speaks as Jake.
@@ -491,13 +543,29 @@ fn ticket(said: &str) -> Option<(Option<EventSource>, String)> {
             format!("{owner}/{repo}#{number}"),
         ));
     }
+    if let Some(path) = said.split("bitbucket.org/").nth(1) {
+        let mut parts = path.split(['/', '#', '?']);
+        let (owner, repo) = (parts.next()?, parts.next()?);
+        let pull = parts.next()? == "pull-requests";
+        let number: u64 = parts.next().filter(|_| pull)?.parse().ok()?;
+        let id = format!("{owner}/{repo}#{number}");
+        return Some((Some(EventSource::Bitbucket), id));
+    }
     if let Some((project, page)) = said.split_once("/-/") {
         let mut parts = page.split(['/', '#', '?']);
-        let issue = matches!(parts.next()?, "issues" | "work_items");
-        let number: u64 = parts.next().filter(|_| issue)?.parse().ok()?;
+        let mark = match parts.next()? {
+            "issues" | "work_items" => '#',
+            "merge_requests" => '!',
+            _ => return None,
+        };
+        let number: u64 = parts.next()?.parse().ok()?;
         let place = super::gitlab::place(project);
         let path = place.split_once('/')?.1;
-        return Some((Some(EventSource::Gitlab), format!("{path}#{number}")));
+        return Some((Some(EventSource::Gitlab), format!("{path}{mark}{number}")));
+    }
+    if let Some((repo, number)) = said.split_once('!') {
+        let good = repo.contains('/') && number.parse::<u64>().is_ok();
+        return good.then(|| (Some(EventSource::Gitlab), said.to_owned()));
     }
     if let Some((repo, number)) = said.split_once('#') {
         // GitLab has groups in groups.
@@ -529,39 +597,80 @@ fn ticket(said: &str) -> Option<(Option<EventSource>, String)> {
 
 /// Puts work on: a ticket Jake knows, one he looks up, or what the person asked for.
 async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<String, String> {
-    let how = word(args, "how").and_then(Template::parse);
-    let begun = |task: &JakeTask| Ok(format!("Started: {}", line(task)));
+    let mut how = word(args, "how").and_then(Template::parse);
+    let begun = |task: &JakeTask| {
+        Ok(format!(
+            "Started: {}. Once an agent is on it the person is told which one, with a button to its chat.",
+            line(task)
+        ))
+    };
+    let mut wanted = wanted(args).await?;
+    if let Some(place) = word(args, "on") {
+        let project = word(args, "project").ok_or("Pass project too: which one it is there.")?;
+        match super::spot::spot(db, Some(project), Some(place)).await?.1 {
+            Spot::Usual => {}
+            Spot::Folder(folder) => {
+                wanted.get_or_insert_default().folder = Some(folder);
+            }
+            Spot::Machine { name, .. } => {
+                return Err(format!(
+                    "A task needs the project on the computer you are on. On {name}, open a chat with noyce_chat instead, with the whole task as text."
+                ));
+            }
+        }
+    }
+    // Named again, or for a task that was offered, the newest word counts.
+    let begin = |db: &Database, id: &str| -> Result<JakeTask, String> {
+        start_task(db, id, Utc::now())?;
+        let mut task = find(db, id)?;
+        if wanted.is_some() {
+            task.wanted.clone_from(&wanted);
+            db.jake_save_task(&task).map_err(text)?;
+        }
+        Ok(task)
+    };
     let (event, given) = if let Some(said) = word(args, "ticket") {
         let (source, key) =
             ticket(said).ok_or("That is no ticket. Pass NOY-42, owner/repo#7 or its address.")?;
         {
             let guard = db.lock().await;
             if let Some(mut task) = find_named(&guard, &key)?.filter(|it| it.status.is_active()) {
-                if let Some(how) = how.filter(|_| task.status == TaskStatus::Proposed) {
+                let review = task.template == Template::Review || how == Some(Template::Review);
+                if let Some(how) = how.filter(|_| !review && task.status == TaskStatus::Proposed) {
                     task.template = how;
                     guard.jake_save_task(&task).map_err(text)?;
                 }
-                if start_task(&guard, &task.id, Utc::now()).is_err() {
-                    return Ok(format!("It is on already. {}", line(&task)));
-                }
-                return begun(&find(&guard, &task.id)?);
+                return match begin(&guard, &task.id) {
+                    Ok(task) => begun(&task),
+                    Err(_) if wanted.is_some() => Err(format!(
+                        "It is on already, with whoever it began with. Cancel it first to give it to another. {}",
+                        line(&task)
+                    )),
+                    Err(_) => Ok(format!("It is on already. {}", line(&task))),
+                };
             }
         }
-        (
-            look_up(db, source, &key, apis).await?,
-            word(args, "project"),
-        )
+        let event = look_up(db, source, &key, apis).await?;
+        how = match (event.kind == EventKind::ReviewRequested, how) {
+            (true, Some(Template::Fix | Template::ImplementOnly)) => {
+                return Err(
+                    "A pull request can only be reviewed. To change code, pass project and what."
+                        .to_owned(),
+                );
+            }
+            (true, _) => Some(Template::Review),
+            (false, Some(Template::Review)) => return Err("That is no pull request.".to_owned()),
+            (false, how) => how,
+        };
+        (event, word(args, "project"))
     } else {
+        if how == Some(Template::Review) {
+            return Err("Pass ticket: the address of the pull request.".to_owned());
+        }
         let what = word(args, "what").ok_or("Pass ticket, or project and what.")?;
         let name = word(args, "project");
         let name = Some(name.ok_or("Pass project: where the work is.")?);
-        let title: String = what
-            .lines()
-            .next()
-            .unwrap_or(what)
-            .chars()
-            .take(80)
-            .collect();
+        let title = title(what);
         let short: Vec<&str> = title.split_whitespace().take(5).collect();
         let mut key = branch_for(&short.join(" "))
             .trim_start_matches("jake/")
@@ -593,13 +702,84 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
         );
     }
     let task = offer(&guard, &event, place, how, Utc::now()).map_err(text)?;
-    start_task(&guard, &task.id, Utc::now())?;
+    let task = begin(&guard, &task.id)?;
     let note = if settings.enabled && !settings.paused {
         ""
     } else {
         " Jake is off or paused, so it waits until the person turns him on."
     };
-    Ok(begun(&find(&guard, &task.id)?)? + note)
+    Ok(begun(&task)? + note)
+}
+
+/// The first line of what was asked, cut where a thought ends or else between words.
+pub(super) fn title(what: &str) -> String {
+    let line = what.lines().next().unwrap_or(what).trim();
+    let Some((most, _)) = line.char_indices().nth(80) else {
+        return line.to_owned();
+    };
+    let line = &line[..most];
+    let last = |ends: &[&str]| {
+        let at = ends.iter().filter_map(|end| line.rfind(end)).max();
+        at.filter(|at| *at >= most / 3)
+    };
+    let thought = last(&[". ", "; "]).or_else(|| last(&[": ", ", ", " and ", " so "]));
+    let cut = thought.or_else(|| line.rfind(' ')).unwrap_or(most);
+    let cut = match line[..cut].rfind('(') {
+        Some(open) if !line[open..cut].contains(')') && open > 0 => open,
+        _ => cut,
+    };
+    line[..cut]
+        .trim_end_matches([',', '.', ';', ':', ' '])
+        .to_owned()
+}
+
+/// Who the person named for a task, checked against what is there.
+pub(super) async fn wanted(args: &Value) -> Result<Option<Wanted>, String> {
+    let (model, effort) = (word(args, "model"), word(args, "effort"));
+    let Some(agent) = word(args, "agent") else {
+        return match model.or(effort) {
+            Some(_) => Err("Pass agent too. noyce_targets lists agents and their models.".into()),
+            None => Ok(None),
+        };
+    };
+    let agent = if agent == "claude" {
+        super::engine::CLAUDE
+    } else {
+        agent
+    };
+    let known = super::engine::AGENTS.map(|(slug, _)| slug);
+    if !known.contains(&agent) {
+        return Err(format!("Pass agent, one of: {}.", known.join(", ")));
+    }
+    if let Some(model) = model {
+        let listed = crate::model_catalog::discover().await;
+        let of = |it: &&crate::model_catalog::ProviderCatalog| {
+            it.agent == agent || (it.agent == "claude" && agent == super::engine::CLAUDE)
+        };
+        let models = listed.iter().find(of).map_or(&[][..], |it| &it.models);
+        let is = |it: &crate::model_catalog::ModelChoice| {
+            it.model == model || it.aliases.iter().any(|alias| alias == model)
+        };
+        if !models.is_empty() && !models.iter().any(is) {
+            let names: Vec<_> = models.iter().map(|it| it.model.as_str()).collect();
+            return Err(format!("Pass model, one of: {}.", names.join(", ")));
+        }
+        crate::model_catalog::parse_optional_model(Some(model))?;
+    }
+    if let Some(effort) = effort
+        && !crate::api::allows_effort(agent, model, None, effort).await
+    {
+        return Err(format!(
+            "{} does not take the effort {effort} there. noyce_targets lists what each model takes.",
+            noyce_core::effort::agent_name(agent)
+        ));
+    }
+    Ok(Some(Wanted {
+        agent: Some(agent.to_owned()),
+        model: model.map(str::to_owned),
+        effort: effort.map(str::to_owned),
+        folder: None,
+    }))
 }
 
 /// Reads a ticket with the person's own sign-in.
@@ -609,6 +789,11 @@ async fn look_up(
     key: &str,
     apis: &Apis,
 ) -> Result<JakeEvent, String> {
+    if source == Some(EventSource::Bitbucket) || key.contains('!') {
+        let source = source.unwrap_or(EventSource::Gitlab);
+        let found = super::review::look_up(db, apis, source, key).await?;
+        return Ok(found.0);
+    }
     let sources = match source {
         Some(source) => vec![source],
         None => vec![EventSource::Linear, EventSource::Jira],
@@ -637,6 +822,9 @@ async fn look_up(
         };
         let profile = noyce_core::profiles::DEFAULT_PROFILE_ID;
         match run_approved(db, profile, tool, &args, apis).await {
+            Ok(found) if found["is_pull_request"] == true => {
+                return Ok(super::review::look_up(db, apis, source, key).await?.0);
+            }
             Ok(found) => {
                 let of = |key: &str| found[key].as_str().unwrap_or_default().to_owned();
                 let at = super::watch::time(&found["updated_at"]);
@@ -687,12 +875,51 @@ mod ticket_tests {
                 "https://gitlab.com/shop/cart/-/work_items/7#note_1",
                 Some((gitlab, "shop/cart#7")),
             ),
-            ("https://gitlab.com/shop/cart/-/merge_requests/7", None),
+            (
+                "https://gitlab.com/shop/cart/-/merge_requests/7/diffs",
+                Some((gitlab, "shop/cart!7")),
+            ),
+            ("shop/web/cart!7", Some((gitlab, "shop/web/cart!7"))),
+            (
+                "https://github.com/acme/shop/pull/7/files",
+                Some((github, "acme/shop#7")),
+            ),
+            (
+                "https://bitbucket.org/acme/shop/pull-requests/7/diff",
+                Some((Some(EventSource::Bitbucket), "acme/shop#7")),
+            ),
+            ("https://bitbucket.org/acme/shop/src/main", None),
             ("noy-42", Some((None, "NOY-42"))),
             ("shop#7", None),
         ] {
             let meant = meant.map(|(source, id)| (source, id.to_owned()));
             assert_eq!(ticket(said), meant, "{said}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_title_ends_with_a_thought() {
+        let long = |text: &str| {
+            super::title(&format!(
+                "{text} and what else there is to say about it at some length"
+            ))
+        };
+        assert_eq!(super::title("Fix it."), "Fix it.");
+        assert_eq!(
+            long("Fix the average price on an empty cart by returning 0. Add a regression test"),
+            "Fix the average price on an empty cart by returning 0"
+        );
+        assert_eq!(
+            long("Review the current diff of acme/shop for bugs and missing tests"),
+            "Review the current diff of acme/shop for bugs and missing tests"
+        );
+        assert_eq!(
+            long("Write README.md containing exactly one line: Notes (plain text. No heading)"),
+            "Write README.md containing exactly one line: Notes"
+        );
+        assert_eq!(super::title(&"word ".repeat(30)), ["word"; 16].join(" "));
     }
 }

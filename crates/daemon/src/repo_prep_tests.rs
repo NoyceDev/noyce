@@ -492,6 +492,24 @@ async fn concurrent_starts_share_one_clone() {
 }
 
 #[tokio::test]
+async fn a_repository_can_be_cloned_without_starting_an_agent() {
+    let fx = Fixture::new();
+    let host = Arc::new(FakeHost::default());
+    let env = env_in(fx.dir.path(), Arc::clone(&host));
+    let mut spec = spec(&fx.url, None);
+    spec.agent = NO_AGENT.into();
+    let done = wait(&env, &start(&env, spec).id).await;
+    assert_eq!(done.phase, Phase::Done, "{:?}", done.error);
+    assert!(
+        Path::new(&done.clone_path.expect("clone"))
+            .join(".git")
+            .exists()
+    );
+    assert!(done.worktree_path.is_none());
+    assert!(host.launched.lock().expect("lock").is_empty());
+}
+
+#[tokio::test]
 async fn cancel_stops_and_retry_finishes() {
     let fx = Fixture::new();
     let host = Arc::new(FakeHost::default());
