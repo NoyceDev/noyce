@@ -140,7 +140,7 @@ test('diagnostic and rarely changed rows sit inside a collapsed Advanced area pe
 test('Linear settings save, verify, and remove the key for the loaded profile', async ({ page, openApp }) => {
   let saved = false;
   const calls: unknown[] = [];
-  await page.route('**/api/v1/bots/setup', (route) => route.fulfill({ json: {
+  await page.route('**/api/v1/bots/setup*', (route) => route.fulfill({ json: {
     profile_id: 'work', linear: { key_saved: saved, env_key: false },
   } }));
   await page.route('**/api/v1/bots/secret', (route) => {

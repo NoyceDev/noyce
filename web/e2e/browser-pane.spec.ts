@@ -96,6 +96,7 @@ for (const orientation of ['horizontal', 'vertical'] as const) {
 
 test('a narrow browser pane shows its whole toolbar and never slides over the chat', async ({ page, openApp }) => {
   await prepareBrowser(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await openApp();
   await page.locator('.chat-row').first().click();
   await browserRow(page).click();
@@ -104,6 +105,9 @@ test('a narrow browser pane shows its whole toolbar and never slides over the ch
   const rect = (await chat.boundingBox())!;
   await pane.locator('.pane-drag-handle').dragTo(chat, { targetPosition: { x: rect.width - 4, y: rect.height / 2 } });
   await expect.poll(async () => (await pane.boundingBox())!.width).toBeLessThan(300);
+  // The pane has come to rest in its new place.
+  let last = 0;
+  await expect.poll(async () => { const { x } = (await pane.boundingBox())!; const rests = x === last; last = x; return rests; }, { intervals: [200] }).toBe(true);
   const box = (await pane.boundingBox())!;
   for (const name of ['Bookmark this page', 'Browser tools']) {
     const button = (await pane.getByRole('button', { name }).boundingBox())!;

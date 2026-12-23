@@ -113,7 +113,7 @@ test('the gap between runs is checked before saving', async ({ page, openApp }) 
 });
 
 test('pull request choices need GitHub and say how to fix it', async ({ page, openApp }) => {
-  await page.route('**/api/v1/bots/setup', (route) => route.fulfill({ json: { github: { gh_signed_in: false, token_saved: false } } }));
+  await page.route('**/api/v1/bots/setup*', (route) => route.fulfill({ json: { github: { gh_signed_in: false, token_saved: false } } }));
   await openApp('#/automations');
   await page.getByRole('button', { name: 'New scheduled task' }).click();
   await page.getByRole('combobox', { name: 'When it runs' }).click();

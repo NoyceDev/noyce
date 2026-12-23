@@ -206,7 +206,8 @@ function useIntegrationStatus(api: DesktopApi | null, section: Section | null, s
       read<JiraConfigPublic>('jira/config', (v) => Boolean(v?.site_url && v?.has_token)),
       read<{ has_secret?: boolean }>('settings/slack', (v) => Boolean(v?.has_secret)),
       read<{ connected?: boolean }>('spotify/config', (v) => Boolean(v?.connected)),
-      read<LinearSetup>('bots/setup', (v) => Boolean(v.linear?.key_saved || v.linear?.env_key)),
+      // Without asking the GitHub CLI, which takes seconds and holds up the rest.
+      read<LinearSetup>('bots/setup?slack=true', (v) => Boolean(v.linear?.key_saved || v.linear?.env_key)),
     ]);
     const signIns = api.get<{ items: { provider: string; connection: { status: string } | null; sign_in_available: boolean | null }[] }>('connections').catch(() => null);
     void local.then(([gitlab, bitbucket, jira, slack, spotify, linear]) => {
@@ -1826,7 +1827,7 @@ function FormResult({ error, notice }: { error?: string; notice?: string }) {
 }
 
 function LinearSettings({ api, onKeyChanged }: { api: DesktopApi; onKeyChanged: (connected: boolean) => void }) {
-  const setup = useSetting<LinearSetup>(api, 'bots/setup');
+  const setup = useSetting<LinearSetup>(api, 'bots/setup?slack=true');
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState<'save' | 'test' | 'remove' | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
