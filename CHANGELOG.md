@@ -187,7 +187,7 @@ A new mark, chats that pick up by themselves when a limit resets, honest costs e
 
 ### Fixes
 
-- A cost with no known price is never shown as $0.00. Usage with no known price shows Cost not known, or + unpriced next to the priced part, in the status bar, Insights, the phone, the Android widgets and `noyce report`. Every estimated amount carries a ~, and the Android widgets no longer show EST badges.
+- A cost with no known price is never shown as $0.00. When none of it has a price it says Cost not known; when part of it has none, the priced part says so too: with an asterisk in the app, and in words in the Android widgets and `noyce report`. Every estimated amount carries a ~, and the Android widgets no longer show EST badges.
 - Custom prices count in project totals.
 - WSL finds agents installed in `~/.local/bin`, nvm and other folders; SSH machines use the same lookup.
 - The agent picker lists only installed agents, and a missing CLI is refused before launch with a clear message.
