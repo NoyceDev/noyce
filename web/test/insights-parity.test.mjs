@@ -44,7 +44,9 @@ test('a cost with no known price is never a zero, and a partly priced one says s
     { name: 'a', chats: 1, tokens: 1, costUsd: null, basis: 'unknown', unpriced: 2 },
   ]);
   assert.equal(format.costTotal({ costUsd: null, basis: 'unknown', unpriced: 2 }), 'Cost not known');
-  assert.equal(format.costTotal({ costUsd: 1.2, basis: 'unknown', unpriced: 1 }), '~$1.20, without 1 turn that has no known price');
+  assert.equal(format.costTotal({ costUsd: 1.2, basis: 'unknown', unpriced: 1 }), '~$1.20*');
+  assert.equal(format.unpricedNote({ costUsd: 1.2, basis: 'unknown', unpriced: 1 }), '1 turn unpriced');
+  assert.equal(format.unpricedNote({ costUsd: 1.2, basis: 'estimated' }), undefined);
   assert.equal(format.costTotal({ costUsd: 1.2, basis: 'estimated' }), '~$1.20');
 });
 
