@@ -71,11 +71,11 @@ export function StepChat({ source, step, onClose }: { source: Source; step: Jake
   return createPortal(
     <div className="step-chat-back" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={dialog} className="step-chat" role="dialog" aria-modal="true" aria-label={`${step.who} on ${step.on}`} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
-        <header>
+        <div className="step-chat-head">
           <AgentMark agent={step.agent ?? ''} name={step.who} size={20} />
           <span className="grow"><strong>{step.who}</strong><span>on {step.on}{talk?.busy ? ' \u00b7 working' : ''}</span></span>
           <button type="button" className="icon-btn" aria-label="Close" title="Close" onClick={onClose}><Icon name="close" size={16} /></button>
-        </header>
+        </div>
         <div className="step-chat-log" role="log" aria-label="Messages" tabIndex={0}>
           {talk?.messages.map((it) => <div key={it.id} data-mine={it.mine || undefined}><span className="sr-only">{it.mine ? 'Asked: ' : `${step.who}: `}</span><ReplyMarkdown text={it.text} /></div>)}
           {!talk && !error && <p role="status">Loading the chat</p>}

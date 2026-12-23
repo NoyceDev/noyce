@@ -4814,9 +4814,9 @@ html[data-resizing='true'] body { user-select: none; }
 .jake-steps [data-how=asks] .jake-step-how { color: var(--text); font-weight: 600; }
 .step-chat-back { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: var(--s4); background: rgb(0 0 0 / .5); }
 .step-chat { display: flex; flex-direction: column; width: min(100%, 640px); height: min(100%, 720px); border: 1px solid var(--line-strong); border-radius: 18px; background: var(--panel); color: var(--text); overflow: hidden; }
-.step-chat header { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
-.step-chat header .grow { display: grid; line-height: 1.35; }
-.step-chat header .grow > span { font-size: var(--t-small); color: var(--muted); }
+.step-chat-head { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
+.step-chat-head .grow { display: grid; line-height: 1.35; }
+.step-chat-head .grow > span { font-size: var(--t-small); color: var(--muted); }
 .step-chat-log { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
 .step-chat-log > [data-mine] { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 16px; background: color-mix(in srgb, var(--text) 8%, var(--panel)); }
 .step-chat-log > p { color: var(--muted); }

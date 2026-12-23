@@ -78,3 +78,41 @@ test('a tap opens the chat of a step', async ({ page }) => {
   await steps.getByRole('button', { name: /Check the plan/ }).click();
   await expect(page.getByText('The plan is fine.')).toBeVisible();
 });
+
+test('the chat of a step on another computer is read and answered in a panel', async ({ page }) => {
+  const said = [{ id: 'a', mine: false, text: 'I build it **now**.', at: new Date().toISOString() }];
+  const asked: unknown[] = [];
+  await page.route('**/api/v1/command', async (route) => {
+    const request = route.request().postDataJSON() as { type?: string; op?: string; step?: string; text?: string };
+    if (request.type !== 'jake') return route.fallback();
+    if (request.op === 'step_chat') {
+      asked.push(request.step);
+      if (request.text) said.push({ id: 'b', mine: true, text: request.text, at: new Date().toISOString() });
+      return route.fulfill({ json: { type: 'jake', on: 'Mac mini', busy: true, messages: said } });
+    }
+    const reply = await route.fetch();
+    const state = await reply.json();
+    // That computer is on his list.
+    if (state.tasks?.[0]?.rows) state.tasks[0].rows[1].machine = 'mini';
+    return route.fulfill({ response: reply, json: state });
+  });
+  const steps = await open(page);
+  const row = steps.getByRole('button', { name: /Build the export/ });
+  await row.click();
+  const panel = page.getByRole('dialog', { name: 'Antigravity on Mac mini' });
+  await expect(panel.getByText('I build it now.')).toBeVisible();
+  expect(asked[0]).toBe('t1/2');
+  await panel.getByRole('textbox').fill('Use a semicolon');
+  await panel.getByRole('textbox').press('Enter');
+  await expect(panel.getByText('Use a semicolon')).toBeVisible();
+  await expect(panel.getByRole('textbox')).toHaveValue('');
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    if (process.env.JAKE_SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: `${process.env.JAKE_SHOTS}/panel-${width}.png` }); }
+  }
+  const found = await new AxeBuilder({ page }).include('.step-chat').analyze();
+  expect(found.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(row).toBeFocused();
+});
