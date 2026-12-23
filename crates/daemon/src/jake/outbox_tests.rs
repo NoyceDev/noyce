@@ -449,11 +449,33 @@ async fn findings_are_offered_as_a_comment() {
 
 #[tokio::test]
 async fn an_agent_that_changed_nothing_is_a_question() {
-    let done = done("nothing", JakeSettings::default(), Template::Fix).await;
+    let on = JakeSettings {
+        enabled: true,
+        ..JakeSettings::default()
+    };
+    let done = done("nothing", on, Template::Fix).await;
     std::fs::remove_file(done.tree().await.unwrap().join("export.rs")).unwrap();
     done.outbox.settle(ID).await.unwrap();
     assert_eq!(done.task().await.wait, Some(WaitReason::Approval));
     assert!(done.states().await.is_empty());
+
+    // Started again, an agent does it again; what was useless is not offered a second time.
+    super::engine::start_task(&*done.db.lock().await, ID, Utc::now()).unwrap();
+    let look = || Computer {
+        load: LoadSnapshot::default(),
+        agents: vec!["codex"],
+    };
+    let engine = Engine::on(done.db.clone(), look, done.outbox.clone());
+    let before = runs::load(&*done.db.lock().await).unwrap().len();
+    engine.tick().await.unwrap();
+    assert_eq!(done.task().await.status, TaskStatus::Running);
+    let steps = done.db.lock().await.jake_steps(ID).unwrap();
+    assert_eq!(steps.last().unwrap().kind, StepKind::Implement);
+    let after = runs::load(&*done.db.lock().await).unwrap().len();
+    assert_eq!(after, before + 1);
+    let news = done.db.lock().await.jake_brief_items(true).unwrap();
+    let on_it = |it: &&noyce_store::BriefItemRow| it.kind == noyce_core::jake::BriefKind::Working;
+    assert_eq!(news.iter().filter(on_it).count(), 1, "he says so again");
 }
 
 #[tokio::test]
@@ -886,6 +908,29 @@ async fn a_task_that_did_not_work_out_cannot_be_sent_and_keeps_its_work() {
     let tree = done.tree().await.unwrap();
     done.outbox.discard(ID).await.unwrap();
     assert!(tree.join("export.rs").exists(), "unsaved work stays");
+}
+
+#[tokio::test]
+async fn what_he_found_out_is_said_once_and_whole() {
+    let done = done("found", JakeSettings::default(), Template::InvestigateOnly).await;
+    let mut task = done.task().await;
+    task.source = EventSource::Local;
+    let db = done.db.lock().await;
+    db.jake_save_task(&task).unwrap();
+    let mut run = runs::load(&db).unwrap().pop().unwrap();
+    let found = "The cart divides by the number of items. ".repeat(20);
+    run.output = Some(found.clone());
+    runs::save_one(&db, &run).unwrap();
+    drop(db);
+    done.outbox.settle(ID).await.unwrap();
+    assert_eq!(done.task().await.status, TaskStatus::Published);
+    let news = done.db.lock().await.jake_brief_items(true).unwrap();
+    let [said] = &news[..] else {
+        panic!("said once: {news:?}")
+    };
+    assert_eq!(said.kind, noyce_core::jake::BriefKind::Sent);
+    let line = noyce_core::jake::news_line(said.kind, "x", &said.event.payload_redacted);
+    assert!(line.contains(found.trim()), "{line}");
 }
 
 #[tokio::test]

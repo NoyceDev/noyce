@@ -220,6 +220,19 @@ impl Outbox {
         }
     }
 
+    /// Nothing can be made of what these steps did, so started again they are done again.
+    async fn useless(&self, steps: Vec<JakeStepRow>, why: &str) -> Result<(), String> {
+        let verdict = why.to_owned();
+        store(&self.db, move |db| {
+            steps.into_iter().try_for_each(|mut step| {
+                step.verdict = Some(verdict.clone());
+                db.jake_save_step(&step)
+            })
+        })
+        .await?;
+        Err(why.to_owned())
+    }
+
     /// Saves the work on its branch and writes down what would be sent.
     /// `pr` is a draft pull request that is open for it already.
     async fn draft(&self, task: &JakeTask, pr: Option<String>) -> Result<(), String> {
@@ -242,20 +255,24 @@ impl Outbox {
         let mut items = Vec::new();
         let changes = steps.iter().any(|it| it.kind == StepKind::Implement);
         if changes {
-            let tree = worktree(&steps).ok_or("The folder with the work is gone.")?;
+            let Some(tree) = worktree(&steps) else {
+                return self
+                    .useless(steps, "The folder with the work is gone.")
+                    .await;
+            };
             let title = pr_title(task.source, &ticket);
             if !commit(&tree, &title).await? {
-                let said = facts.report.trim();
-                return Err(format!("The agent changed nothing. {said}")
-                    .trim()
-                    .to_owned());
+                let why = format!("The agent changed nothing. {}", facts.report.trim());
+                return self.useless(steps, why.trim()).await;
             }
             let body = format!("{title}\n\n{}", pr_body(task.source, &ticket, &facts));
             let head = head(&tree).await?;
             items.push((TrustedAction::PrReady, tree.branch, body, Some(head), pr));
         }
         if task.template == Template::Review {
-            let text = review_comment(&facts).ok_or("The agent wrote no review.")?;
+            let Some(text) = review_comment(&facts) else {
+                return self.useless(steps, "The agent wrote no review.").await;
+            };
             let target = task.ticket_key.clone();
             items.push((TrustedAction::PrComment, target, text, None, None));
         } else if task.source.has_tickets() {
@@ -294,6 +311,7 @@ impl Outbox {
                 },
             )
             .collect();
+        let nothing = rows.is_empty();
         store(&self.db, move |db| {
             db.atomically(|db| {
                 db.jake_clear_outbox(&task_id)?;
@@ -301,7 +319,13 @@ impl Outbox {
             })
         })
         .await?;
-        tell(&self.db, &task, BriefKind::DraftReady, &facts.report).await
+        // With nothing to send, what was found out is the result itself.
+        let kind = if nothing {
+            BriefKind::Sent
+        } else {
+            BriefKind::DraftReady
+        };
+        tell(&self.db, &task, kind, &facts.report).await
     }
 
     /// What the runs and the record of their chats say about the work.
@@ -419,7 +443,9 @@ impl Outbox {
                     None => format!("Jake finished \u{201c}{name}\u{201d}."),
                 };
                 let detail = link_of(&left).unwrap_or_default();
-                tell(&self.db, &task, BriefKind::Sent, &detail).await?;
+                if !left.is_empty() {
+                    tell(&self.db, &task, BriefKind::Sent, &detail).await?;
+                }
                 let key = format!("jake-sent:{}/{}", task.id, Utc::now().timestamp());
                 crate::automation::notice(&self.db, &key, "", &message).await;
                 Ok(())
