@@ -27,10 +27,16 @@ const TICK: Duration = Duration::from_secs(5);
 const SAVE_WORK: Duration = Duration::from_secs(60);
 /// A machine that did not answer is left alone this long.
 const LEFT_ALONE: Duration = Duration::from_secs(60);
+/// A machine that could not be asked in is asked again after this.
+const ASKED_IN_AGAIN: Duration = Duration::from_secs(20);
 /// Until then nothing is passed on to the machine he is on after it did not answer.
 const ASKED_AGAIN: Duration = Duration::from_secs(5);
 /// What is sent at once, unless one thing alone is larger.
 const AT_ONCE: usize = 4 * 1024 * 1024;
+/// Rows that belong together arrive together, up to what the other side takes at once.
+const ROWS_AT_ONCE: usize = 16 * 1024 * 1024;
+/// A machine taken off the list that was not seen for this many days is not waited for.
+const GIVEN_UP: i64 = 30;
 /// A place in a text for the folder of the files sent to Jake, which differs between machines.
 const HERE: &str = "{jake's folder}/";
 
@@ -47,10 +53,12 @@ struct Group {
     joined: bool,
     /// Machines that still have to say yes.
     waiting: Vec<JakeMachine>,
-    /// Machines taken off the list that still have to hear of it.
+    /// Who asked this one in, until the list has arrived.
+    from: Option<JakeMachine>,
+    /// Machines taken off the list that still have to hear of it, and since when. Until then
+    /// the lease decides, so none of them can start him a second time.
     gone: Vec<JakeMachine>,
-    /// He has only this machine again. Kept until every one of `gone` has heard.
-    over: bool,
+    gone_since: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -68,14 +76,46 @@ enum Role {
 struct Asks {
     machine: JakeMachine,
     secret: String,
+    /// The yes is for this one, and not for another that asked since.
+    code: String,
+}
+
+/// A time that neither a changed clock nor sleep makes younger than it is.
+#[derive(Clone, Copy, Default)]
+struct Moment {
+    at: DateTime<Utc>,
+    since: Option<Instant>,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            at: Utc::now(),
+            since: Some(Instant::now()),
+        }
+    }
+
+    /// When it was, by what the clock says now.
+    fn seen_from(self, now: DateTime<Utc>) -> DateTime<Utc> {
+        let passed = self.since.map(|it| it.elapsed());
+        let passed = passed.and_then(|it| chrono::Duration::from_std(it).ok());
+        passed.map_or(self.at, |passed| self.at.min(now - passed))
+    }
+
+    /// The same, but never older than it is: a machine that slept has not waited.
+    fn waited_since(self, now: DateTime<Utc>) -> DateTime<Utc> {
+        let passed = self.since.map(|it| it.elapsed());
+        let passed = passed.and_then(|it| chrono::Duration::from_std(it).ok());
+        passed.map_or(self.at, |passed| self.at.max(now - passed))
+    }
 }
 
 #[derive(Default)]
 struct State {
     group: Group,
     role: Role,
-    renewed: DateTime<Utc>,
-    free_since: Option<DateTime<Utc>>,
+    renewed: Moment,
+    free_since: Option<Moment>,
     /// Who has him.
     on: Option<String>,
     /// Being handed over to a better machine.
@@ -83,6 +123,8 @@ struct State {
     /// A better machine answers, so he is on his way there.
     better: bool,
     asks: Option<Asks>,
+    /// The secret of one the person said no to, until it has heard.
+    refused: Option<String>,
     /// What he ran here has to end, though this is the only machine again.
     ends: bool,
     trouble: Option<String>,
@@ -97,13 +139,16 @@ static STATE: LazyLock<StdMutex<State>> = LazyLock::new(|| {
     let group: Option<Group> = kept.and_then(|it| serde_json::from_slice(&it).ok());
     StdMutex::new(State {
         role: match &group {
-            Some(group) if !group.over => Role::Standby,
-            _ => Role::Alone,
+            Some(_) => Role::Standby,
+            None => Role::Alone,
         },
         group: group.unwrap_or_default(),
         ..State::default()
     })
 });
+
+/// What is his here changes hands: nothing is taken in while he starts or leaves.
+static MOVING: Mutex<()> = Mutex::const_new(());
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -148,7 +193,7 @@ impl State {
     fn here(&self, now: DateTime<Utc>) -> bool {
         match self.role {
             Role::Alone => true,
-            Role::Holder => !self.leaving && holds(self.renewed, now),
+            Role::Holder => !self.leaving && holds(self.renewed.seen_from(now), now),
             Role::Standby | Role::Arriving => false,
         }
     }
@@ -177,7 +222,10 @@ pub(super) fn must_end() -> bool {
         Role::Alone => std::mem::take(&mut state.ends),
         Role::Standby => true,
         Role::Arriving => false,
-        Role::Holder => must_stop(state.renewed, Utc::now()),
+        Role::Holder => {
+            let now = Utc::now();
+            must_stop(state.renewed.seen_from(now), now)
+        }
     }
 }
 
@@ -192,20 +240,12 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>) {
     let mut saved = Instant::now();
     loop {
         ticker.tick().await;
-        let (alone, quiet) = {
-            let state = state();
-            (state.role == Role::Alone, state.group.gone.is_empty())
-        };
-        if alone && quiet {
+        if alone() {
             continue;
         }
         let Ok(settings) = store(&db, Database::jake_settings).await else {
             continue;
         };
-        if alone {
-            tell_gone(&settings);
-            continue;
-        }
         if left(&settings) {
             leave(&db).await;
             continue;
@@ -221,7 +261,8 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>) {
         tell_gone(&settings);
         if saved.elapsed() >= SAVE_WORK {
             saved = Instant::now();
-            save_work(&db).await;
+            // What could not be saved is said in the log, and tried again.
+            let _ = save_work(&db).await;
             // A project can have come to this machine since.
             bring(&db, false).await;
         }
@@ -238,49 +279,54 @@ fn left(settings: &JakeSettings) -> bool {
     let state = state();
     let group = &state.group;
     let on_it = settings.machines.iter().any(|it| it.id == group.me);
-    let only = settings.machines.len() < 2 && group.waiting.is_empty();
+    let given_up = Utc::now() - chrono::Duration::days(GIVEN_UP);
+    let told = group.gone.is_empty() || group.gone_since.is_some_and(|it| it < given_up);
+    let only = settings.machines.len() < 2 && group.waiting.is_empty() && told;
     group.joined && (!on_it || only)
 }
 
 /// Goes back to being the only machine. One that was taken off the list forgets all that is his:
 /// he goes on elsewhere, and two of him would remind twice and work on the same tickets.
 async fn leave(db: &Arc<Mutex<Database>>) {
-    if let Err(error) = left_with(db).await {
-        // Tried again with the next look.
-        tracing::warn!("Jake could not leave his other machines: {error}");
+    let _one = MOVING.lock().await;
+    if alone() {
         return;
     }
-    let mut state = state();
-    let mut group = std::mem::take(&mut state.group);
-    group.waiting.clear();
-    group.over = true;
-    *state = State {
-        ends: true,
-        group,
+    let ends = match left_with(db).await {
+        Ok(forgot) => forgot,
+        Err(error) => {
+            // Tried again with the next look.
+            tracing::warn!("Jake could not leave his other machines: {error}");
+            return;
+        }
+    };
+    let _ = std::fs::remove_file(file());
+    *state() = State {
+        ends,
         ..State::default()
     };
-    forget_if_told(&state.group);
-    drop(state);
     crate::changes::notify(&["jake"], Vec::new());
 }
 
-/// Keeps a group that is over only while somebody has to hear of it.
-fn forget_if_told(group: &Group) {
-    if group.over && group.gone.is_empty() {
-        let _ = std::fs::remove_file(file());
-    } else if let Err(error) = save(group) {
-        tracing::warn!("{error}");
+/// Tells whether what is his was forgotten here.
+async fn left_with(db: &Arc<Mutex<Database>>) -> Result<bool, String> {
+    let (me, joined) = {
+        let state = state();
+        (state.group.me.clone(), state.group.joined)
+    };
+    if !joined {
+        // He never came: all is as it was.
+        return Ok(false);
     }
-}
-
-async fn left_with(db: &Arc<Mutex<Database>>) -> Result<(), String> {
-    let me = state().group.me.clone();
     let mut settings = store(db, Database::jake_settings).await?;
     if settings.machines.iter().any(|it| it.id == me) {
         settings.machines.clear();
         settings.stay = false;
-        return store(db, move |db| db.jake_set_settings(&settings)).await;
+        store(db, move |db| db.jake_set_settings(&settings)).await?;
+        return Ok(false);
     }
+    // From here on what is missing here is missing nowhere else.
+    state().role = Role::Standby;
     chat::leave(db).await;
     let all = store(db, items).await?.into_keys().collect();
     accounts::settle(db, json!({"accounts": []})).await?;
@@ -289,7 +335,8 @@ async fn left_with(db: &Arc<Mutex<Database>>) -> Result<(), String> {
         db.jake_forget_chats()?;
         db.jake_set_settings(&JakeSettings::default())
     })
-    .await
+    .await?;
+    Ok(true)
 }
 
 /// Renews the lease, or looks whether it is free.
@@ -307,7 +354,7 @@ async fn lease(db: &Arc<Mutex<Database>>, client: &reqwest::Client, settings: &J
         _ => "renew",
     };
     // Counted from before the request: the relay cannot have started later.
-    let before = Utc::now();
+    let before = Moment::now();
     let api = default_api();
     let ask = |action| ask_lease(client, &api, &key, action, &group.me, "", group.epoch);
     let mut answer = ask(action).await;
@@ -325,7 +372,7 @@ async fn lease(db: &Arc<Mutex<Database>>, client: &reqwest::Client, settings: &J
 }
 
 /// Whether a standby machine takes the lease it just read.
-fn claims(lease: &Value, settings: &JakeSettings, me: &str, now: DateTime<Utc>) -> bool {
+fn claims(lease: &Value, settings: &JakeSettings, me: &str, now: Moment) -> bool {
     let mut state = state();
     let holder = lease["holder"].as_str();
     if holder.is_some() {
@@ -334,10 +381,11 @@ fn claims(lease: &Value, settings: &JakeSettings, me: &str, now: DateTime<Utc>) 
         return holder == Some(me);
     }
     let since = *state.free_since.get_or_insert(now);
-    may_claim(&settings.machines, me, settings.stay, since, now)
+    let since = since.waited_since(now.at);
+    may_claim(&settings.machines, me, settings.stay, since, now.at)
 }
 
-fn settle(db: &Arc<Mutex<Database>>, answer: Answer, before: DateTime<Utc>) {
+fn settle(db: &Arc<Mutex<Database>>, answer: Answer, before: Moment) {
     let mut state = state();
     let before_that = (state.role, state.on.clone(), state.trouble.is_some());
     let lease = match answer {
@@ -354,7 +402,8 @@ fn settle(db: &Arc<Mutex<Database>>, answer: Answer, before: DateTime<Utc>) {
     let mine = holder.as_ref() == Some(&state.group.me);
     state.on.clone_from(&holder);
     let epoch = lease["epoch"].as_u64().unwrap_or(0);
-    if mine && epoch > state.group.epoch {
+    // Also of another holder: a free lease is only given to who knows the last one.
+    if epoch > state.group.epoch {
         state.group.epoch = epoch;
         if let Err(error) = save(&state.group) {
             tracing::warn!("{error}");
@@ -380,6 +429,8 @@ fn settle(db: &Arc<Mutex<Database>>, answer: Answer, before: DateTime<Utc>) {
 
 /// Unpacks the work that was carried here, then goes on with everything.
 async fn arrive(db: Arc<Mutex<Database>>) {
+    // What is still coming in from the last one is part of it.
+    let _one = MOVING.lock().await;
     bring(&db, true).await;
     // What was given to an agent on the other machine is not answered any more.
     let chat = store(&db, Database::jake_chat).await.ok().flatten();
@@ -483,27 +534,32 @@ async fn start_over(
 }
 
 /// Packs the work of every task for the others, and drops what no task needs.
-async fn save_work(db: &Arc<Mutex<Database>>) {
+async fn save_work(db: &Arc<Mutex<Database>>) -> Result<(), String> {
     let me = state().group.me.clone();
     let tasks = store(db, |db| {
         let tasks = db.jake_tasks(true)?.into_iter();
         let with = |it: noyce_store::JakeTask| Ok((db.jake_steps(&it.id)?, it));
         tasks.map(with).collect::<Result<Vec<_>, Error>>()
     });
-    let Ok(tasks) = tasks.await else { return };
+    let tasks = tasks.await?;
+    let mut failed = Ok(());
     for (steps, task) in &tasks {
         match work::pack(task, steps, &me).await {
             Ok(Some(pack)) => {
                 let kept = tokio::task::spawn_blocking(move || work::keep(&pack)).await;
-                if let Ok(Err(error)) = kept {
-                    tracing::warn!("{error}");
+                if let Err(error) = kept.unwrap_or_else(|error| Err(error.to_string())) {
+                    failed = Err(error);
                 }
             }
             Ok(None) => {}
-            Err(error) => tracing::warn!("the work of a task could not be saved: {error}"),
+            Err(error) => {
+                tracing::warn!("the work of a task could not be saved: {error}");
+                failed = Err(format!("{}: {error}", task.ticket_key));
+            }
         }
     }
     work::drop_all_but(tasks.iter().map(|it| it.1.id.as_str()));
+    failed
 }
 
 /// Sends a machine what changed, and hands him over when it is the better one.
@@ -562,7 +618,9 @@ async fn hand_over(
     state().leaving = true;
     let mut released = false;
     let done = async {
-        save_work(db).await;
+        // Never with less than he has, and only to one that answers now.
+        save_work(db).await?;
+        *has = None;
         push(db, peer, has).await?;
         let group = state().group.clone();
         let key = proof(&group.secret, "jake lease");
@@ -579,7 +637,7 @@ async fn hand_over(
     state.better = false;
     if done.is_err() && released {
         // It may have him all the same: nothing here until the lease says so.
-        state.renewed = DateTime::default();
+        state.renewed = Moment::default();
     }
     done?;
     state.role = Role::Standby;
@@ -710,36 +768,52 @@ async fn push(
     }
     let there = has.clone().unwrap_or_default();
     let mut mine = store(db, items).await?;
+    if state().role != Role::Holder {
+        // He left meanwhile, and what is missing now is not gone.
+        return Err("Jake is on another computer by now.".to_owned());
+    }
     let gone: Vec<&String> = there.keys().filter(|it| !mine.contains_key(*it)).collect();
     let gone = json!(gone);
     mine.retain(|name, it| there.get(name) != Some(&it.0));
     if mine.is_empty() && gone == json!([]) {
         return Ok(());
     }
-    // A row can point to a file, which is there first that way.
-    let order = |name: &str| (!name.starts_with("file/"), name == "settings");
-    let mut mine: Vec<(String, Item)> = mine.into_iter().map(|(name, it)| (name, it.1)).collect();
-    mine.sort_by_key(|it| order(&it.0));
+    // What rows point to is there first. The rows, and what is gone, then come as one: a line
+    // that breaks leaves the other machine with all of the old or all of the new.
+    let (rows, rest): (Vec<_>, Vec<_>) = mine.into_iter().partition(|it| is_row(&it.0));
     let (mut some, mut size) = (Map::new(), 0);
-    let mut gone = Some(gone);
-    let mut left = mine.len();
-    for (name, item) in mine {
+    for (name, (_, item)) in rest {
         let value = item.load(db).await?;
         size += name.len() + value.to_string().len();
         some.insert(name, value);
-        left -= 1;
-        if left > 0 && size < AT_ONCE {
-            continue;
+        if size >= AT_ONCE {
+            size = 0;
+            send(peer, &group, std::mem::take(&mut some), None).await?;
         }
-        size = 0;
-        send(peer, &group, std::mem::take(&mut some), gone.take()).await?;
     }
-    if let Some(gone) = gone.take() {
-        send(peer, &group, Map::new(), Some(gone)).await?;
+    if !some.is_empty() {
+        send(peer, &group, std::mem::take(&mut some), None).await?;
     }
+    size = 0;
+    for (name, (_, item)) in rows {
+        let value = item.load(db).await?;
+        let more = name.len() + value.to_string().len();
+        if size + more > ROWS_AT_ONCE {
+            size = 0;
+            send(peer, &group, std::mem::take(&mut some), None).await?;
+        }
+        size += more;
+        some.insert(name, value);
+    }
+    send(peer, &group, some, Some(gone)).await?;
     let what = json!({"type": "jake_peer", "op": "has"});
     *has = Some(known(&peer.link.ask(secret, what).await?));
     Ok(())
+}
+
+/// Whether it is kept in the database, where many change at once.
+fn is_row(name: &str) -> bool {
+    name.starts_with("row/") || name.starts_with("said/") || name == "settings"
 }
 
 async fn send(
@@ -763,10 +837,11 @@ async fn take(db: &Arc<Mutex<Database>>, request: &Value) -> Result<(), String> 
             machine_name()
         ));
     }
+    let _one = MOVING.lock().await;
     let epoch = request["epoch"].as_u64().unwrap_or(0);
-    {
+    let first = {
         let mut state = state();
-        let older = epoch < state.group.epoch;
+        let older = epoch < state.group.epoch || state.role == Role::Alone;
         if older || state.role != Role::Standby && epoch == state.group.epoch {
             return Err("Jake is on another computer by now.".to_owned());
         }
@@ -776,34 +851,40 @@ async fn take(db: &Arc<Mutex<Database>>, request: &Value) -> Result<(), String> 
             state.group.epoch = epoch;
             save(&state.group)?;
         }
-    }
+        !state.group.joined && !request["items"]["settings"].is_null()
+    };
     let gone: Vec<String> = serde_json::from_value(request["gone"].clone()).unwrap_or_default();
     let mut rows = Vec::new();
     let mut rest = Vec::new();
     for (name, value) in request["items"].as_object().into_iter().flatten() {
         let item = (name.clone(), at_home(value.clone()));
-        let row = name.starts_with("row/") || name.starts_with("said/") || name == "settings";
-        if row { &mut rows } else { &mut rest }.push(item);
+        if is_row(name) { &mut rows } else { &mut rest }.push(item);
     }
     for (name, value) in rest {
         keep(db, &name, value).await?;
     }
-    let joined = take_out(db, gone, rows).await?;
-    if joined && !state().group.joined {
+    if first {
+        // Now what he was here is replaced, and not before.
+        chat::leave(db).await;
+        store(db, Database::jake_forget_chats).await?;
+    }
+    take_out(db, gone, rows).await?;
+    if first {
         let mut state = state();
         state.group.joined = true;
+        state.group.from = None;
         save(&state.group)?;
     }
     crate::changes::notify(&["jake"], Vec::new());
     Ok(())
 }
 
-/// Removes what is gone and puts `rows` in. Tells whether the settings were among them.
+/// Removes what is gone and puts `rows` in.
 async fn take_out(
     db: &Arc<Mutex<Database>>,
     gone: Vec<String>,
     rows: Vec<(String, Value)>,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let (in_rows, others): (Vec<String>, Vec<String>) = gone
         .into_iter()
         .partition(|it| it.starts_with("row/") || it.starts_with("said/"));
@@ -832,7 +913,6 @@ async fn take_out(
                     None => {}
                 }
             }
-            let mut joined = false;
             for (name, value) in &rows {
                 match (name.split_once('/'), value) {
                     (Some(("row", key)), Value::Object(row)) => db.jake_put_row(key, row)?,
@@ -843,12 +923,11 @@ async fn take_out(
                     }
                     (None, value) => {
                         db.jake_set_settings(&serde_json::from_value(value.clone())?)?;
-                        joined = true;
                     }
                     _ => {}
                 }
             }
-            Ok::<_, Error>(joined)
+            Ok::<_, Error>(())
         })
     })
     .await
@@ -906,15 +985,7 @@ pub(crate) async fn answer(db: &Arc<Mutex<Database>>, request: &Value, key: &str
 }
 
 async fn answered(db: &Arc<Mutex<Database>>, request: &Value, key: &str) -> Result<Value, String> {
-    let group = {
-        let state = state();
-        // One that is over is only spoken to by this machine.
-        if state.group.over {
-            Group::default()
-        } else {
-            state.group.clone()
-        }
-    };
+    let group = state().group.clone();
     let op = request["op"].as_str().unwrap_or_default();
     let member = !group.secret.is_empty()
         && request["member"] == proof(&group.secret, &format!("member:{key}"));
@@ -945,7 +1016,7 @@ async fn answered(db: &Arc<Mutex<Database>>, request: &Value, key: &str) -> Resu
             done()
         }
         "yours" => {
-            let before = Utc::now();
+            let before = Moment::now();
             let lease = proof(&group.secret, "jake lease");
             let client = link::client()?;
             let api = default_api();
@@ -977,10 +1048,11 @@ async fn answered(db: &Arc<Mutex<Database>>, request: &Value, key: &str) -> Resu
     }
 }
 
-/// Another machine wants this one for Jake too: the person has to say yes here.
-fn wants_in(request: &Value, group: &Group, member: bool) -> Result<bool, String> {
+/// Another machine wants this one for Jake too: the person has to say yes here. `None` once
+/// they said no.
+fn wants_in(request: &Value, group: &Group, member: bool) -> Result<Option<bool>, String> {
     if member {
-        return Ok(true);
+        return Ok(Some(true));
     }
     if !group.secret.is_empty() {
         return Err(format!(
@@ -1000,13 +1072,21 @@ fn wants_in(request: &Value, group: &Group, member: bool) -> Result<bool, String
         .collect();
     let machine = JakeMachine { id, name };
     let mut state = state();
-    let new = state.asks.as_ref().is_none_or(|it| it.machine != machine);
-    state.asks = Some(Asks { machine, secret });
-    drop(state);
-    if new {
+    if state.refused.take_if(|it| *it == secret).is_some() {
+        return Ok(None);
+    }
+    let known = |it: &Asks| it.machine == machine && it.secret == secret;
+    if !state.asks.as_ref().is_some_and(known) {
+        let code = link::new_secret()?[..8].to_owned();
+        state.asks = Some(Asks {
+            machine,
+            secret,
+            code,
+        });
+        drop(state);
         crate::changes::notify(&["jake"], Vec::new());
     }
-    Ok(false)
+    Ok(Some(false))
 }
 
 /// Asks machines the person added whether they have been let in there.
@@ -1019,20 +1099,34 @@ fn invite(db: &Arc<Mutex<Database>>) {
             let Ok(_one) = peer.has.try_lock() else {
                 return;
             };
+            if peer.away().as_ref().is_some_and(|it| it.0 > Instant::now()) {
+                return;
+            }
             let join = json!({
                 "type": "jake_peer", "op": "join", "id": group.me, "name": machine_name(),
                 "secret": group.secret,
             });
             let joined = match peer.link.invite(&group.secret, join).await {
-                Ok(reply) => reply["joined"] == true,
+                Ok(reply) => reply["joined"].as_bool(),
                 Err(error) => {
-                    *peer.away() = Some((Instant::now(), error));
+                    *peer.away() = Some((Instant::now() + ASKED_IN_AGAIN, error));
                     return;
                 }
             };
             *peer.away() = None;
-            if !joined {
-                return;
+            match joined {
+                Some(true) => {}
+                Some(false) => return,
+                None => {
+                    let mut state = state();
+                    state.group.waiting.retain(|it| it.id != machine.id);
+                    if let Err(error) = save(&state.group) {
+                        tracing::warn!("{error}");
+                    }
+                    drop(state);
+                    crate::changes::notify(&["jake"], Vec::new());
+                    return;
+                }
             }
             if let Err(error) = add_to_list(&db, machine).await {
                 tracing::warn!("a machine could not be added for Jake: {error}");
@@ -1063,7 +1157,9 @@ fn tell_gone(settings: &JakeSettings) {
             peer.link.forget();
             let mut state = state();
             state.group.gone.retain(|it| it.id != machine.id);
-            forget_if_told(&state.group);
+            if let Err(error) = save(&state.group) {
+                tracing::warn!("{error}");
+            }
         });
     }
 }
@@ -1090,8 +1186,15 @@ async fn add_to_list(db: &Arc<Mutex<Database>>, machine: JakeMachine) -> Result<
 /// What the settings show of the machines.
 pub(super) fn shown(settings: &JakeSettings) -> Value {
     let state = state();
+    let only = settings.machines.len() < 2 && state.group.waiting.is_empty();
+    if state.role == Role::Alone || state.group.joined && only {
+        let asks = state.asks.as_ref();
+        let asks =
+            asks.map(|it| json!({"id": it.machine.id, "name": it.machine.name, "code": it.code}));
+        return json!({"asks": asks, "trouble": state.trouble});
+    }
     let on = match state.role {
-        Role::Alone => return json!({"asks": state.asks.as_ref().map(|it| &it.machine)}),
+        Role::Alone => None,
         Role::Standby => state.on.clone(),
         Role::Arriving | Role::Holder => Some(state.group.me.clone()),
     };
@@ -1102,12 +1205,23 @@ pub(super) fn shown(settings: &JakeSettings) -> Value {
         };
         json!({"id": it.id, "name": it.name, "away": why})
     };
-    let list: Vec<Value> = settings.machines.iter().map(one).collect();
+    let list: Vec<Value> = match &state.group.from {
+        // Nothing of the other one has arrived yet.
+        Some(from) => {
+            let me = JakeMachine {
+                id: state.group.me.clone(),
+                name: machine_name(),
+            };
+            vec![one(from), one(&me)]
+        }
+        None => settings.machines.iter().map(one).collect(),
+    };
     let waiting: Vec<Value> = state.group.waiting.iter().map(one).collect();
     json!({
         "me": state.group.me,
         "on": on,
         "arriving": state.role == Role::Arriving,
+        "joining": state.group.from.is_some(),
         "list": list,
         "waiting": waiting,
         "trouble": state.trouble,
@@ -1124,16 +1238,18 @@ pub(super) async fn elsewhere(
         return None;
     }
     let machines = store(db, |db| Ok(db.jake_settings()?.machines)).await;
-    let (secret, on) = {
+    let (group, on, trouble) = {
         let state = state();
         let on = state.on.clone().filter(|it| *it != state.group.me);
-        (state.group.secret.clone(), on)
+        (state.group.clone(), on, state.trouble.clone())
     };
-    let on = on.and_then(|on| machines.ok()?.into_iter().find(|it| it.id == on));
+    let secret = group.secret;
+    let known = machines.unwrap_or_default().into_iter().chain(group.from);
+    let on = on.and_then(|on| known.into_iter().find(|it| it.id == on));
     let Some(on) = on else {
-        return Some(Err(
-            "Jake is moving to another computer. That takes about two minutes.".to_owned(),
-        ));
+        return Some(Err(trouble.unwrap_or_else(|| {
+            "Jake is moving to another computer. That takes about two minutes.".to_owned()
+        })));
     };
     let peer = peer(&on);
     if let Some((until, why)) = peer.away().clone()
@@ -1260,20 +1376,28 @@ pub(super) async fn add(db: &Arc<Mutex<Database>>, name: &str) -> Result<(), Str
         state.group = group;
         // Nobody else knows the lease yet.
         state.role = Role::Holder;
-        state.renewed = Utc::now();
+        state.renewed = Moment::now();
     }
+    *peer(&machine).away() = None;
     let mut state = state();
+    state.group.gone.retain(|it| it.id != machine.id);
     state.group.waiting.push(machine);
     save(&state.group)
 }
 
 /// The person lets this computer be one of Jake's, or not. What he knew here is kept in a file.
-pub(super) async fn allow(db: &Arc<Mutex<Database>>, yes: bool) -> Result<(), String> {
-    let asks = state().asks.take();
-    let asks = asks.ok_or("No computer asks for that any more.")?;
-    if !yes {
-        return Ok(());
-    }
+/// `code` says which one they saw.
+pub(super) async fn allow(db: &Arc<Mutex<Database>>, code: &str, yes: bool) -> Result<(), String> {
+    let asks = {
+        let mut state = state();
+        let asks = state.asks.take_if(|it| it.code == code);
+        let asks = asks.ok_or("That computer does not ask any more. Look again.")?;
+        if !yes {
+            state.refused = Some(asks.secret);
+            return Ok(());
+        }
+        asks
+    };
     let before = store(db, |db| {
         let items = items(db)?.into_iter();
         let ready = items.filter_map(|(name, (_, it))| match it {
@@ -1292,10 +1416,9 @@ pub(super) async fn allow(db: &Arc<Mutex<Database>>, yes: bool) -> Result<(), St
     let group = Group {
         secret: asks.secret,
         me: me(&auth.user_id).await?,
+        from: Some(asks.machine.clone()),
         ..Group::default()
     };
-    chat::leave(db).await;
-    store(db, Database::jake_forget_chats).await?;
     save(&group)?;
     let mut state = state();
     state.group = group;
@@ -1343,14 +1466,16 @@ pub(super) async fn remove(db: &Arc<Mutex<Database>>, id: &str, told: bool) -> R
         state.group.waiting.retain(|it| !it.is(id));
         save_if(before != state.group.waiting.len(), &state.group)?
     };
-    let id = id.to_owned();
+    let (id, me) = (id.to_owned(), state().group.me.clone());
     let (machine, settings) = store(db, move |db| {
         let mut settings = db.jake_settings()?;
         let machine = settings.machines.iter().find(|it| it.is(&id)).cloned();
         settings
             .machines
             .retain(|it| Some(&it.id) != machine.as_ref().map(|it| &it.id));
-        db.jake_set_settings(&settings)?;
+        if machine.as_ref().is_some_and(|it| it.id != me) {
+            db.jake_set_settings(&settings)?;
+        }
         Ok((machine, settings))
     })
     .await?;
@@ -1359,29 +1484,71 @@ pub(super) async fn remove(db: &Arc<Mutex<Database>>, id: &str, told: bool) -> R
             .then_some(())
             .ok_or_else(|| "That computer is not on the list.".to_owned());
     };
-    let group = state().group.clone();
-    if machine.id == group.me {
-        // The others hear it from here, then find the lease free.
-        save_work(db).await;
-        for other in &settings.machines {
-            let peer = peer(other);
-            let mut has = peer.has.lock().await;
-            if let Err(error) = push(db, &peer, &mut has).await {
-                tracing::warn!("a machine of Jake's was not told: {error}");
-            }
-        }
-        let key = proof(&group.secret, "jake lease");
-        let client = link::client()?;
-        let api = default_api();
-        ask_lease(&client, &api, &key, "release", &group.me, "", group.epoch).await;
-        return Ok(());
+    if machine.id == state().group.me {
+        return leave_to(db, settings).await;
     }
     if !told {
         *peer(&machine).away() = None;
         let mut state = state();
         state.group.gone.push(machine);
+        state.group.gone_since = Some(Utc::now());
         save(&state.group)?;
     }
+    Ok(())
+}
+
+/// Leaves this machine, where he is now, once another one has all of it.
+async fn leave_to(db: &Arc<Mutex<Database>>, settings: JakeSettings) -> Result<(), String> {
+    let peers: Vec<_> = settings.machines.iter().map(peer).collect();
+    let mut open = Vec::new();
+    for peer in &peers {
+        open.push((peer, peer.has.lock().await));
+    }
+    // Nothing begins here from now on.
+    state().leaving = true;
+    let done = async {
+        save_work(db).await?;
+        let mut why = "There is no other computer.".to_owned();
+        let mut heard = false;
+        for (peer, has) in &mut open {
+            **has = None;
+            let sent = async {
+                push(db, peer, has).await?;
+                let group = state().group.clone();
+                let list = Map::from_iter([("settings".to_owned(), json!(settings))]);
+                send(peer, &group, list, None).await
+            };
+            match sent.await {
+                Ok(()) => heard = true,
+                Err(error) => why = error,
+            }
+        }
+        if !heard {
+            return Err(format!(
+                "He would forget what only this computer knows, because no other one could take it. {why}"
+            ));
+        }
+        store(db, move |db| db.jake_set_settings(&settings)).await
+    }
+    .await;
+    if let Err(error) = done {
+        state().leaving = false;
+        return Err(error);
+    }
+    let group = state().group.clone();
+    let key = proof(&group.secret, "jake lease");
+    let api = default_api();
+    ask_lease(
+        &link::client()?,
+        &api,
+        &key,
+        "release",
+        &group.me,
+        "",
+        group.epoch,
+    )
+    .await;
+    leave(db).await;
     Ok(())
 }
 
@@ -1390,4 +1557,25 @@ fn save_if(changed: bool, group: &Group) -> Result<bool, String> {
         save(group)?;
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_clock_gives_nobody_more_time() {
+        let minute = Duration::from_secs(60);
+        let (now, ago) = (Utc::now(), Instant::now().checked_sub(minute));
+        let at = |seconds: i64| Moment {
+            at: now - chrono::Duration::seconds(seconds),
+            since: ago,
+        };
+        let passed = |it: DateTime<Utc>| (now - it).num_seconds();
+        // The clock was set back: a minute has passed all the same.
+        assert_eq!(passed(at(5).seen_from(now)), 60);
+        // It slept: what runs him counts that, what waits for its turn does not.
+        assert_eq!(passed(at(500).seen_from(now)), 500);
+        assert_eq!(passed(at(500).waited_since(now)), 60);
+    }
 }

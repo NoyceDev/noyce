@@ -53,9 +53,15 @@ pub(crate) enum ComputerAction {
         name: String,
     },
     /// Let the computer that asked share its Jake with this one. What he knows here is replaced.
-    Allow,
+    Allow {
+        /// The code Noyce shows with it.
+        code: String,
+    },
     /// Say no to the computer that asked.
-    Refuse,
+    Refuse {
+        /// The code Noyce shows with it.
+        code: String,
+    },
     /// Take him off a computer. He forgets everything there.
     Remove {
         /// Its name, as Noyce lists it.
@@ -88,12 +94,12 @@ pub(crate) fn request(action: &JakeAction) -> (Value, bool) {
         JakeAction::Resume => (set(json!({"paused": false})), false),
         JakeAction::Computer { action } => {
             let on = |op: &str, name: &str| json!({"type": "jake", "op": op, "computer": name});
-            let allow = |yes: bool| json!({"type": "jake", "op": "allow_computer", "on": yes});
+            let allow = |code: &str, yes: bool| json!({"type": "jake", "op": "allow_computer", "code": code, "on": yes});
             match action {
                 ComputerAction::List => (json!({"type": "jake", "op": "computers"}), false),
                 ComputerAction::Add { name } => (on("add_computer", name), false),
-                ComputerAction::Allow => (allow(true), true),
-                ComputerAction::Refuse => (allow(false), false),
+                ComputerAction::Allow { code } => (allow(code, true), true),
+                ComputerAction::Refuse { code } => (allow(code, false), false),
                 ComputerAction::Remove { name } => (on("remove_computer", name), true),
                 ComputerAction::First { name } => (on("first_computer", name), false),
                 ComputerAction::Stay => (set(json!({"stay": true})), false),
@@ -171,10 +177,11 @@ fn choices(found: &[Value], remote: bool) -> String {
 fn computers(out: &mut String, all: &Value) {
     let name = |it: &Value| it["name"].as_str().unwrap_or_default().to_owned();
     if let Some(from) = all["asks"].as_object() {
-        let from = from["name"].as_str().unwrap_or_default();
+        let word = |key: &str| from[key].as_str().unwrap_or_default();
+        let (from, code) = (word("name"), word("code"));
         let _ = writeln!(
             out,
-            "[WAIT] {from} wants to share its Jake with this computer: noyce jake computer allow, or refuse."
+            "[WAIT] {from} wants to share its Jake with this computer: noyce jake computer allow {code} --yes, or refuse {code}."
         );
     }
     let list = |key: &str| all[key].as_array().cloned().unwrap_or_default();
@@ -237,13 +244,16 @@ mod tests {
         let found = json!({"computers": [{"name": "Desk", "remote": true, "online": true}], "remote": true});
         assert_eq!(text(&found), "Desk (online)\n");
         assert!(text(&json!({"computers": [], "remote": false})).starts_with("Turn on Remote"));
-        let asks = json!({"settings": {}, "machines": {"asks": {"name": "Desk"}}});
-        assert!(text(&asks).contains("Desk wants to share"));
+        let asks =
+            json!({"settings": {}, "machines": {"asks": {"name": "Desk", "code": "1a2b3c4d"}}});
+        assert!(text(&asks).contains("computer allow 1a2b3c4d --yes"));
         let remove = ComputerAction::Remove {
             name: "Desk".into(),
         };
         assert!(request(&JakeAction::Computer { action: remove }).1);
-        let allow = ComputerAction::Allow;
+        let allow = ComputerAction::Allow {
+            code: "1a2b3c4d".into(),
+        };
         assert!(request(&JakeAction::Computer { action: allow }).1);
     }
 

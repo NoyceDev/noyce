@@ -69,8 +69,8 @@ export function taskWords({ task }: JakeTask): string {
 export type JakeComputer = { id: string; name: string; away?: string | null };
 /** Where he can run. With only this computer there is no `list`. */
 export type JakeMachines = {
-  me?: string; on?: string | null; arriving?: boolean; trouble?: string | null;
-  list?: JakeComputer[]; waiting?: JakeComputer[]; asks?: JakeComputer | null;
+  me?: string; on?: string | null; arriving?: boolean; /** Let in, and nothing has arrived yet. */ joining?: boolean; trouble?: string | null;
+  list?: JakeComputer[]; waiting?: JakeComputer[]; asks?: (JakeComputer & { code: string }) | null;
 };
 
 /** The other computer he is on now, by name. */

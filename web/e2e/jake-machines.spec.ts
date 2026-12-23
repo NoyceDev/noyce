@@ -198,7 +198,13 @@ test('when his computer dies the other one goes on with his work', async () => {
     await expect.poll(async () => (await jake(here, 'computers')).computers?.find((it: { name: string }) => it.name === 'Tower')?.remote, { timeout: 60_000 }).toBe(true);
     await jake(here, 'add_computer', { computer: 'Tower' });
     await expect.poll(async () => (await jake(there, 'state')).machines.asks?.name, { timeout: 60_000 }).toBe('Laptop');
-    await jake(there, 'allow_computer', { on: true });
+    // A no is heard, and does not come back by itself.
+    await jake(there, 'allow_computer', { on: false, code: (await jake(there, 'state')).machines.asks.code });
+    await expect.poll(async () => (await jake(here, 'state')).machines.waiting?.length ?? 0, { timeout: 60_000 }).toBe(0);
+    expect((await jake(there, 'state')).machines.asks).toBeNull();
+    await jake(here, 'add_computer', { computer: 'Tower' });
+    await expect.poll(async () => (await jake(there, 'state')).machines.asks?.name, { timeout: 60_000 }).toBe('Laptop');
+    await jake(there, 'allow_computer', { on: true, code: (await jake(there, 'state')).machines.asks.code });
     const packed = path.join(there.home, 'jake-work');
     await expect.poll(() => existsSync(packed) && readdirSync(packed).length, { timeout: 90_000 }).toBe(1);
 
@@ -208,6 +214,9 @@ test('when his computer dies the other one goes on with his work', async () => {
     expect((await jake(there, 'state')).away).toBeTruthy();
     await expect.poll(() => on(there), { timeout: 150_000 }).toBe('c'.repeat(32));
     await expect.poll(() => folderOf(there, run), { timeout: 30_000 }).toContain('half done');
+    // He is only here now, so he cannot be taken off here.
+    expect((await jake(there, 'remove_computer', { computer: 'Tower' })).message).toContain('He would forget');
+    expect(await on(there)).toBe('c'.repeat(32));
   } finally {
     await Promise.all([here.stop(), there.stop()]);
     rmSync(repo.root, { recursive: true, force: true });
