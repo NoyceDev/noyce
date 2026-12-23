@@ -4,6 +4,7 @@
 import { DemoAutomations } from './demoAutomations';
 import { DemoSpotify } from './demoSpotify';
 import { DEMO_DEVICE_MESSAGES, DemoDevice } from './demo-device';
+import { DemoJake } from './demo-jake';
 import { DemoPlugins } from './demo-plugins';
 import { demoAgentGraph, demoAgentGraphSession } from './demo-graph';
 import type { ActivityDismissRequest, ActivityFeedPage, ActivityFeedQuery, ActivityItem, Agent, Approval, Change, Chat, DeleteChatOptions, Insights, Message, Model, Project, ProviderLimits, Range, Reply, Source, PreparedHandoff, SwitchResult, Today } from './source';
@@ -291,6 +292,7 @@ export class DemoSource implements Source {
   readonly demo = true;
   readonly desktop = null;
   private automations = new DemoAutomations();
+  private jake = new DemoJake();
   private plugins = new DemoPlugins();
   private spotify = new DemoSpotify();
   private device = new DemoDevice();
@@ -631,6 +633,7 @@ export class DemoSource implements Source {
       case 'pr_review_diff': return r({ number: 128, diff: demoDiff(), truncated: false });
       case 'pr_review_check_log': return r({ log: 'FAIL src/checkout/checkout.test.tsx\n  checkout > picks a saved address with the keyboard\n    Expected: "12 Mall Road"\n    Received: null\n\nTests: 1 failed, 23 passed\n##[error]Process completed with exit code 1.' });
       case 'git_write_commit_message': return r({ message: 'Add keyboard navigation to the checkout form\n\nArrow keys move between saved addresses and Enter picks one.', written: { source: 'template', agent: null, note: `Template: ${DEMO_NOTE}` }, staged: false });
+      case 'jake': return r({ ...this.jake.command(request, DEMO_NOTE) });
       default: {
         const device = this.device.command(request);
         if (device) return r(device);
