@@ -49,6 +49,16 @@ export function isWrite(type: unknown): boolean {
   return typeof type !== 'string' || !(READ_ONLY.has(type) || HARMLESS.has(type));
 }
 
+/** True for what can wait for a link that is just coming back: everything but a terminal, which shows what it took. */
+export function canWait(type: unknown): boolean {
+  return type !== 'terminal_input' && !HARMLESS.has(String(type));
+}
+
+/** True for what may be asked twice: a read, and a message, which the desktop knows again by its id. */
+export function canRepeat(value: Record<string, unknown>): boolean {
+  return value.type === 'prompt' ? typeof value.id === 'string' : READ_ONLY.has(String(value.type));
+}
+
 /** A key for a read that may share an in-flight answer; null for anything else. */
 export function dedupeKey(value: Record<string, unknown>, replyType: string): string | null {
   const type = value.type;

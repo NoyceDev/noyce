@@ -42,10 +42,10 @@ test('phone (390px): reads saved chats offline with disabled composer, missing a
     (window as unknown as { __setOfflineLinkState: (s: string) => void }).__setOfflineLinkState(s);
   }, state);
 
-  // A link that is coming back: nothing is said at first, then a small pill; typing goes on, sending waits.
+  // A link that is coming back: nothing is said at first, then a small pill; the box works as ever.
   await link('connecting');
   await page.locator('#composer-input').fill('Keep this');
-  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled();
   await expect(page.locator('.link-pill')).toHaveCount(0);
   const pill = page.locator('.link-pill-word');
   await expect(pill).toHaveText('Connecting');

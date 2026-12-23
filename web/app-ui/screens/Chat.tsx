@@ -908,7 +908,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   }, [handoff, messages]);
   useLayoutEffect(() => { if (toast) setNoteNewer(true); }, [toast]);
   useLayoutEffect(() => { if (error) setNoteNewer(false); }, [error]);
-  // The box stays open for typing while the link comes back; only sending waits for it.
+  // While the link comes back the box works as ever: what is sent then goes out once it is there.
   const linkDown = isOffline && linkTone(linkState) !== 'pending';
   const offlineSaveProblem = source.offlineSaveProblem?.(chat.id);
   // A card above answers the agent here, so a banner sending you to its terminal would ask twice.
@@ -1156,8 +1156,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           placeholder={linkDown ? 'Offline. You can read, not send.' : 'Reply, @ to mention files, / for commands'}
           running={((chat.state === 'running' && !settled) || Boolean(setup?.busy)) && !setup?.blocker && !setup?.limitMessage}
           hasQueued={Boolean(chat.queuedCount) && !setup?.blocker && !setup?.limitMessage}
-          sendBlocked={Boolean(setup?.blocker) || isOffline}
-          sendBlockedBy={isOffline ? 'link-pill' : setup?.blocker && setupShown ? blockedId : undefined}
+          sendBlocked={Boolean(setup?.blocker) || linkDown}
+          sendBlockedBy={linkDown ? 'link-pill' : setup?.blocker && setupShown ? blockedId : undefined}
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt').finally(reloadSetup)}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}
@@ -2099,7 +2099,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   return (
     <div className="chat-workspace" ref={workspaceRoot} {...paneDrop.events} data-drop-pane={paneDrop.hint?.pane} data-drop-placement={paneDrop.hint?.placement} data-drop-label={paneDrop.hint?.label} data-dock={layout.edge} data-overview={panelOpen}
       data-split-tree={String(!layout.maximized)} data-maximized={panelOpen && layout.maximized} style={{ '--overview-size': layout.ratio * 100 + '%' } as CSSProperties}>
-      {splitPanes.activePane !== 'chat' && splitPanes.activePane !== 'overview' && !splitPanes.activePane.startsWith('browser:') && <nav className="mobile-tool-nav" aria-label="Tool navigation"><button type="button" className="btn" onClick={() => activatePane('chat')}><Icon name="back" size={16} />Back to chat</button><span className="grow ellipsis">{paneLabels[splitPanes.activePane]}</span></nav>}
+      {splitPanes.activePane !== 'chat' && splitPanes.activePane !== 'overview' && !splitPanes.activePane.startsWith('browser:') && <nav className="mobile-tool-nav" aria-label="Tool navigation"><button type="button" data-back className="btn" onClick={() => activatePane('chat')}><Icon name="back" size={16} />Back to chat</button><span className="grow ellipsis">{paneLabels[splitPanes.activePane]}</span></nav>}
       {titlebarSlot ? createPortal(moveControl, titlebarSlot) : moveControl}
       {splitPanes.groups.map(({ tabs, active, position }) => (
         <div key={tabs[0]} className="split-pane-tabs tab-strip" ref={(el) => revealActiveTab(el, active)} style={{ left: `calc(${position.left} + 4px)`, top: `calc(${position.top} + 4px)`, width: `calc(${position.width} - 8px)` }} role="group" aria-label="Grouped panes" data-tab-pane={active}>

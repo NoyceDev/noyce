@@ -2,9 +2,7 @@ package dev.gnomcode.app;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.Context;
-import android.content.Intent;
 import android.graphics.BitmapFactory;
 import android.os.Build;
 import android.util.Base64;
@@ -23,6 +21,8 @@ import org.json.JSONObject;
 public class SealedMessagingService extends MessagingService {
     private static final String PREFS = "noyce_push";
     private static final String JAKE = "jake";
+    /** Android gives an urgent push about 20 seconds. */
+    private static final int WAKE_SECONDS = 12;
 
     /** Keeps the key the page made; the page gives it to the computer over the encrypted link. */
     static void keepKey(Context context, String key) {
@@ -49,6 +49,8 @@ public class SealedMessagingService extends MessagingService {
             android.util.Log.w("Noyce", "A notification could not be opened");
         }
         show(title, body, data.getOrDefault("url", "/console"), data.getOrDefault("tag", "noyce"), message.getMessageId());
+        // Shown first; then what it is about is saved, so it is there when the person opens the app.
+        MainActivity.wakePage(WAKE_SECONDS);
     }
 
     private void show(String title, String body, String url, String tag, String id) {
@@ -58,11 +60,6 @@ public class SealedMessagingService extends MessagingService {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(new NotificationChannel(channel, jake ? "Jake" : "Agents", NotificationManager.IMPORTANCE_HIGH));
         }
-        // The push plugin takes a tap from these two.
-        Intent open = new Intent(this, MainActivity.class)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra("google.message_id", id == null ? tag : id)
-            .putExtra("url", url);
         NotificationCompat.Builder it = new NotificationCompat.Builder(this, channel)
             .setSmallIcon(R.drawable.ic_stat_gnomcode)
             .setColor(ContextCompat.getColor(this, R.color.notification_accent))
@@ -71,7 +68,7 @@ public class SealedMessagingService extends MessagingService {
             .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
-            .setContentIntent(PendingIntent.getActivity(this, tag.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            .setContentIntent(MainActivity.opens(this, url, id == null ? tag : id));
         if (jake) it.setLargeIcon(BitmapFactory.decodeResource(getResources(), R.drawable.jake));
         manager.notify(tag, 0, it.build());
     }

@@ -4,6 +4,7 @@
 // Works the same on the desktop and on a phone over Remote.
 import { useEffect, useState } from 'react';
 import type { Source } from '../data/source';
+import { useDataChanged } from '../data/changes';
 import { Group, Row, Segmented } from './Settings';
 
 export type AgentToolProvider = 'github' | 'gitlab' | 'bitbucket' | 'jira' | 'linear' | 'slack' | 'discord';
@@ -35,6 +36,9 @@ export function AgentToolsRow({ source, provider, name }: { source: Source; prov
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [lapsed, setLapsed] = useState(false);
+  // Opened before the desktop answered: read again once the link is there.
+  const [link, setLink] = useState(0);
+  useDataChanged(source, [], () => setLink((n) => n + 1));
   const postsOnly = provider === 'slack' || provider === 'discord';
 
   useEffect(() => {
@@ -47,7 +51,7 @@ export function AgentToolsRow({ source, provider, name }: { source: Source; prov
       })
       .catch((e: unknown) => { if (live) setError(`Could not load the Agent tools setting: ${message(e, 'Noyce did not answer')}. Reopen Settings to try again.`); });
     return () => { live = false; };
-  }, [source, provider]);
+  }, [source, provider, link]);
 
   const choose = async (next: Policy) => {
     if (next === policy || saving) return;

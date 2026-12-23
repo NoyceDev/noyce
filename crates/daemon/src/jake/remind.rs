@@ -25,6 +25,7 @@ const LATE: chrono::Duration = chrono::Duration::minutes(5);
 
 /// Keeps the time for as long as Noyce runs.
 pub(super) async fn serve(db: Arc<Mutex<Database>>) {
+    let mut looked = None;
     loop {
         if !super::hop::here() {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -39,12 +40,18 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>) {
             let now = Local::now();
             let greeted = greet(db, &now, desk)?;
             let (rang, next) = ring(db, now)?;
-            Ok((rang || greeted, next))
+            if rang {
+                super::desk::busy();
+            }
+            Ok((rang || greeted, next, super::control::look(db)?.2))
         });
         let next = match due.await {
-            Ok((rang, next)) => {
-                if rang {
+            Ok((rang, next, wears)) => {
+                // Clothes also change with the clock, when nothing else does.
+                if rang || looked.replace(wears) != Some(wears) {
                     crate::changes::notify(&["jake"], Vec::new());
+                }
+                if rang {
                     super::chat::spawn(&db);
                 }
                 next
@@ -61,6 +68,20 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>) {
     }
 }
 
+/// The id of the good morning of a day.
+fn morning_id(day: chrono::NaiveDate) -> String {
+    format!("{MORNING}-{day}")
+}
+
+/// Whether he said good morning in the last hour.
+pub(super) fn greeted<Z: chrono::TimeZone>(
+    db: &Database,
+    now: &DateTime<Z>,
+) -> Result<bool, Error> {
+    let at = db.jake_message_at(&morning_id(now.naive_local().date()))?;
+    Ok(at.is_some_and(|at| now.to_utc() - at < chrono::Duration::hours(1)))
+}
+
 /// The id of today's good morning, when it is time for it and the person asked for one.
 fn morning_due<Z: chrono::TimeZone>(
     db: &Database,
@@ -71,7 +92,7 @@ fn morning_due<Z: chrono::TimeZone>(
     };
     let local = now.naive_local();
     let late = local - local.date().and_time(at);
-    let id = format!("{MORNING}-{}", local.date());
+    let id = morning_id(local.date());
     if late < chrono::Duration::zero() || late > STILL_MORNING || db.jake_message_exists(&id)? {
         return Ok(None);
     }
@@ -321,6 +342,12 @@ mod tests {
         assert!(!greet("2026-12-23T08:29:00+05:00"));
         assert!(greet("2026-12-23T08:30:10+05:00"));
         assert!(!greet("2026-12-23T08:31:00+05:00"), "once a day");
+        let greeted = |now: &str| super::greeted(&db, &at(now)).unwrap();
+        assert!(greeted("2026-12-23T08:31:00+05:00"));
+        assert!(
+            !greeted("2026-12-23T09:31:00+05:00"),
+            "an hour later it is just a day"
+        );
         assert!(!greet("2026-12-24T11:31:00+05:00"), "the morning is over");
         assert!(
             greet("2026-12-25T11:00:00+05:00"),

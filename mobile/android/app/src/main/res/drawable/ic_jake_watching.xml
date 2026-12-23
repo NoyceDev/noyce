@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Jake while he is watching, as scripts/generate-jake-tray.mjs draws him, for the status bar: Android tints it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="220" android:viewportHeight="220">
+    <group android:translateX="-40" android:translateY="-34">
+        <group android:rotation="0" android:pivotX="150" android:pivotY="234">
+            <group android:rotation="0" android:pivotX="95" android:pivotY="128"><path android:fillColor="#FFFFFF" android:pathData="M60 132L82 50L134 102Z" /></group>
+            <group android:rotation="0" android:pivotX="205" android:pivotY="128"><path android:fillColor="#FFFFFF" android:pathData="M240 132L218 50L166 102Z" /></group>
+            <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M56 138q0-42 44-42h100q44 0 44 42v52a44 44 0 0 1-44 44H100a44 44 0 0 1-44-44ZM99 152a17 17 0 0 1 34 0v20a17 17 0 0 1 -34 0ZM167 152a17 17 0 0 1 34 0v20a17 17 0 0 1 -34 0Z" />
+        </group>
+    </group>
+</vector>
