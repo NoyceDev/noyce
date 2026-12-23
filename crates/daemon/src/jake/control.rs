@@ -566,14 +566,9 @@ pub(super) mod tests {
                 id: "s".into(),
                 task_id: task.id,
                 kind,
-                seq: 0,
-                agent: None,
-                model: None,
-                run_id: None,
-                machine_id: None,
                 started_at: now,
                 finished_at: done.then_some(now),
-                verdict: None,
+                ..Default::default()
             })
             .unwrap();
         };

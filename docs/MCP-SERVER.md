@@ -80,7 +80,7 @@ The server exposes eleven Noyce tools, plus one typed tool for each connected se
   reminders and timers, reading a file or picture the user sent him, and reacting to a message. It
   cannot approve or send anything.
 - `noyce_steps`: Only in the chat that speaks as Jake: a task for several agents or computers, one
-  after the other. `start` takes the `project` or `ticket`, `what` the user said and the `steps`; each
+  after the other. `start` takes the `project` or `ticket`, `what` the user said, a short `title` and the `steps`; each
   step has its own words (`what`), whether it may edit (`changes`) and, when the user named them, the
   `agent`, `model`, `effort` and computer (`on`). `checks` is the number of the step it checks, and
   `from_chat` a chat whose plan or answer it needs. `again` and `anyway` pass on the user's answer about

@@ -730,7 +730,7 @@ async fn several_agents_in_order_are_one_task_and_its_steps_can_be_given_away() 
     let dir = tempfile::tempdir().unwrap();
     let db = home(&dir);
     let jake = async |args: Value| work(&db, &args, &Apis::live()).await;
-    let start = |steps: Value| json!({"op":"start","project":"shop","what":"Codex checks the plan, then Antigravity builds it","steps":steps});
+    let start = |steps: Value| json!({"op":"start","project":"shop","title":"Export the cart","what":"Codex checks the plan, then Antigravity builds it","steps":steps});
     for (wrong, says) in [
         (json!([]), "at least one"),
         (json!([{"what":"Build it"}]), "Step 1: pass changes"),
@@ -763,6 +763,7 @@ async fn several_agents_in_order_are_one_task_and_its_steps_can_be_given_away() 
     .await
     .unwrap();
     let task = db.lock().await.jake_tasks(true).unwrap().remove(0);
+    assert_eq!(task.title, "Export the cart");
     let steps = task.wanted.unwrap().steps;
     let who: Vec<_> = steps
         .iter()

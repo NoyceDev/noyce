@@ -31,6 +31,7 @@ pub(super) fn definition() -> Value {
             "properties": {
                 "op": { "type": "string", "enum": ["start", "again", "anyway", "hand"] },
                 "project": word, "ticket": word, "task": word,
+                "title": { "type": "string", "description": "What it is about, in a few words" },
                 "what": { "type": "string", "description": "All they said, in their words." },
                 "steps": { "type": "array", "items": {
                     "type": "object",

@@ -805,7 +805,7 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
         let what = word(args, "what").ok_or("Pass ticket, or project and what.")?;
         let name = word(args, "project");
         let name = Some(name.ok_or("Pass project: where the work is.")?);
-        let title = title(what);
+        let title = title(word(args, "title").unwrap_or(what));
         let short: Vec<&str> = title.split_whitespace().take(5).collect();
         let mut key = branch_for(&short.join(" "))
             .trim_start_matches("jake/")
