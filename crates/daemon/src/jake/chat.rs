@@ -3,17 +3,19 @@
 //! Jake's answer.
 
 use super::engine::installed;
+use super::limits;
 use super::memory::{self, ME};
 use super::outbox::Outbox;
 use crate::HandoffError;
 use crate::automation::store;
 use chrono::{DateTime, Local, Utc};
 use noyce_core::jake::{
-    BriefKind, DUE, JakeSettings, Pick, PickPolicy, Quote, SAID, TaskStatus, ThreadMessage,
-    chat_prompt, is_emoji, memory_digest, news_line, pick_agent, says_send, thread,
+    BriefKind, DUE, JakeEvent, JakeSettings, PickPolicy, Quote, SAID, TaskStatus, ThreadMessage,
+    chat_prompt, is_emoji, memory_digest, news_line, news_together, says_send, thread,
 };
+use noyce_core::notifications::agent_display_name;
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{Database, Error, JakeChat};
+use noyce_store::{BriefItemRow, Database, Error, JakeChat};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,6 +33,12 @@ pub(super) static SINCE: std::sync::LazyLock<DateTime<Utc>> = std::sync::LazyLoc
 const THREAD_DAYS: i64 = 14;
 /// How long an agent may take to start, or to end what it is doing.
 const PATIENCE: Duration = Duration::from_secs(600);
+
+/// An agent that does not start is gone by then.
+const STARTS_WITHIN: Duration = Duration::from_secs(10);
+
+/// One that waits longer than this for something, such as a sign-in, does not get ready.
+const READY_WITHIN: chrono::Duration = chrono::Duration::seconds(60);
 
 /// One message is handed over at a time, in order.
 static TALKING: Mutex<()> = Mutex::const_new(());
@@ -169,14 +177,20 @@ pub(super) fn wake(db: &Arc<Mutex<Database>>) {
     let db = Arc::clone(db);
     tokio::spawn(async move {
         if let Ok(_one) = TALKING.try_lock() {
-            let _ = agent(&db).await;
+            let _ = agent(&db, &[]).await;
         }
     });
 }
 
-/// Stops his agent when nobody has written for a while.
+/// Stops his agent when nobody has written for a while, and says so when it quit without an answer.
 pub(super) async fn rest(db: &Arc<Mutex<Database>>) {
     let Ok(_one) = TALKING.try_lock() else { return };
+    if let Some(quit) = quit(db).await
+        // One that was stopped has none.
+        && noyce_pty::read_last_words(&quit.chat.host_id).is_some()
+    {
+        note(db, quit.ids, Err(stopped(&quit.chat))).await;
+    }
     let last = store(db, |db| {
         let Some(chat) = db.jake_chat()? else {
             return Ok(None);
@@ -221,39 +235,155 @@ async fn hand_over(db: &Arc<Mutex<Database>>) {
     if !super::hop::here() {
         return;
     }
+    let begun = Utc::now();
     let mut since = tokio::time::Instant::now();
+    let mut given = None;
+    // Agents that quit instead of answering. The next one tries.
+    let mut quitters: Vec<String> = Vec::new();
     loop {
-        let waiting = match store(db, Database::jake_unanswered).await {
-            Ok(waiting) if !waiting.is_empty() => waiting,
-            _ => return,
+        let Ok(waiting) = store(db, Database::jake_unanswered).await else {
+            return;
         };
+        if waiting.is_empty() {
+            // One that cannot start does so in its first seconds, after it took the message.
+            if given.is_none_or(|at: tokio::time::Instant| at.elapsed() > STARTS_WITHIN) {
+                return;
+            }
+            if let Some(quit) = quit(db).await {
+                tracing::warn!(
+                    agent = quit.chat.agent,
+                    "Jake's agent quit without an answer"
+                );
+                quitters.push(quit.chat.agent.clone());
+                let why = stopped(&quit.chat);
+                let others = others(db, &quitters).await;
+                note(db, quit.ids, if others { Ok(None) } else { Err(why) }).await;
+                if !others {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            continue;
+        }
         let ids: Vec<String> = waiting.iter().map(|it| it.id.clone()).collect();
-        let result = match give(db, waiting).await {
+        // One started for this that is gone again, or does not get ready, is not started twice.
+        if let Some(chat) = failed(db, begun).await
+            && !quitters.contains(&chat.agent)
+        {
+            tracing::warn!(agent = chat.agent, "Jake's agent did not start");
+            quitters.push(chat.agent.clone());
+            if !others(db, &quitters).await {
+                note(db, ids, Err(stopped(&chat))).await;
+                return;
+            }
+        }
+        let result = match give(db, waiting, &quitters).await {
             Err(Trouble::NotYet) if since.elapsed() < PATIENCE => {
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 continue;
             }
             Err(Trouble::NotYet) => Err("I could not get to this. Try it again.".to_owned()),
             Err(Trouble::Said(why)) => Err(redact_chat_content(&why)),
-            Ok(session) => Ok(session),
+            Ok(session) => Ok(Some(session)),
         };
-        let saved = store(db, move |db| {
-            for id in &ids {
-                match &result {
-                    Ok(session) => db.jake_message_given(id, session)?,
-                    Err(why) => db.jake_message_failed(id, why)?,
-                }
-            }
-            Ok(())
-        })
-        .await;
         since = tokio::time::Instant::now();
-        crate::changes::notify(&["jake"], Vec::new());
-        if let Err(error) = saved {
-            tracing::warn!("a message to Jake could not be noted: {error}");
+        given = result.is_ok().then_some(since);
+        if !note(db, ids, result).await {
             return;
         }
     }
+}
+
+/// Notes who got these messages, that they wait again, or why nobody answers them.
+async fn note(
+    db: &Arc<Mutex<Database>>,
+    ids: Vec<String>,
+    result: Result<Option<String>, String>,
+) -> bool {
+    let saved = store(db, move |db| {
+        for id in &ids {
+            match &result {
+                Ok(Some(session)) => db.jake_message_given(id, session)?,
+                Ok(None) => db.jake_message_waits(id)?,
+                Err(why) => db.jake_message_failed(id, why)?,
+            }
+        }
+        Ok(())
+    })
+    .await;
+    crate::changes::notify(&["jake"], Vec::new());
+    if let Err(error) = &saved {
+        tracing::warn!("a message to Jake could not be noted: {error}");
+    }
+    saved.is_ok()
+}
+
+/// His agent quit, and these messages got no answer.
+struct Quit {
+    chat: JakeChat,
+    ids: Vec<String>,
+}
+
+/// The agent he had last, when it was started after `from` and does not run any more.
+async fn gone(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeChat> {
+    let chat = store(db, Database::jake_chat).await.ok()??;
+    let gone = matches!(noyce_pty::host_is_running(&chat.host_id), Ok(false));
+    (gone && chat.started_at >= from).then_some(chat)
+}
+
+/// The agent started after `from` that never took a message: gone, or not ready for a minute.
+async fn failed(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeChat> {
+    let chat = store(db, Database::jake_chat).await.ok()??;
+    let session = chat.session_id.clone();
+    let given = store(db, move |db| db.jake_messages_given(&session)).await;
+    if chat.started_at < from || given.ok()?.0 > 0 {
+        return None;
+    }
+    if gone(db, from).await.is_some() {
+        return Some(chat);
+    }
+    if Utc::now() - chat.started_at < READY_WITHIN {
+        return None;
+    }
+    if let Err(error) = noyce_pty::stop_session(&chat.host_id).await {
+        tracing::warn!("Jake's agent could not be stopped: {error}");
+    }
+    Some(chat)
+}
+
+async fn quit(db: &Arc<Mutex<Database>>) -> Option<Quit> {
+    let chat = gone(db, DateTime::UNIX_EPOCH).await?;
+    let session = chat.session_id.clone();
+    let ids = store(db, move |db| no_answer(db, &session)).await.ok()?;
+    (!ids.is_empty()).then_some(Quit { chat, ids })
+}
+
+/// What a session was given and did not answer, in words or with a reaction.
+fn no_answer(db: &Database, session: &str) -> Result<Vec<String>, Error> {
+    let (thread, _) = read(db, false)?;
+    let answered = |it: &&ThreadMessage| {
+        !it.mine && it.about.is_none() || it.mine && it.reactions.iter().any(|on| !on.mine)
+    };
+    let last = thread.iter().rfind(answered);
+    db.jake_given_since(session, last.map_or(DateTime::UNIX_EPOCH, |it| it.at))
+}
+
+fn stopped(chat: &JakeChat) -> String {
+    let name = agent_display_name(&chat.agent);
+    format!(
+        "{name}, which I think with, stopped before I could answer. Try again, or choose another in my settings."
+    )
+}
+
+/// Whether there is an agent to try that is none of `quitters`.
+async fn others(db: &Arc<Mutex<Database>>, quitters: &[String]) -> bool {
+    let settings = store(db, Database::jake_settings).await;
+    let agents = tokio::task::spawn_blocking(installed).await;
+    let (Ok(settings), Ok(agents)) = (settings, agents) else {
+        return false;
+    };
+    let may = may_speak(&agents, &settings);
+    may.iter().any(|it| quitters.iter().all(|no| no != it))
 }
 
 enum Trouble {
@@ -272,8 +402,9 @@ impl From<String> for Trouble {
 async fn give(
     db: &Arc<Mutex<Database>>,
     mut waiting: Vec<ThreadMessage>,
+    quitters: &[String],
 ) -> Result<String, Trouble> {
-    let chat = agent(db).await?;
+    let chat = agent(db, quitters).await?;
     let first = waiting.first().map_or_else(Utc::now, |it| it.at);
     let session = chat.session_id.clone();
     let (fresh, before, waiting) = store(db, move |db| {
@@ -317,19 +448,21 @@ async fn give(
 }
 
 /// The agent Jake talks through: the one he has, while it can go on, else a new one.
-async fn agent(db: &Arc<Mutex<Database>>) -> Result<JakeChat, Trouble> {
+async fn agent(db: &Arc<Mutex<Database>>, quitters: &[String]) -> Result<JakeChat, Trouble> {
     let (settings, quotas, chat, tools) = store(db, |db| {
         let chat = match db.jake_chat()? {
             Some(chat) => {
-                let given = db.jake_messages_given(&chat.session_id)?;
-                Some((chat, given))
+                let given = db.jake_messages_given(&chat.session_id)?.0;
+                let launch = db.conversation_launch(&chat.session_id)?;
+                Some((chat, given, launch.and_then(|it| it.model)))
             }
             None => None,
         };
         let tools = db.get_feature_toggles()?.agent_tools_enabled;
         Ok((
             db.jake_settings()?,
-            db.get_latest_quota_snapshots()?,
+            // He runs on this computer, not in WSL or on another machine.
+            limits::of(db.get_latest_quota_snapshots()?, ""),
             chat,
             tools,
         ))
@@ -344,7 +477,8 @@ async fn agent(db: &Arc<Mutex<Database>>) -> Result<JakeChat, Trouble> {
     let agents = tokio::task::spawn_blocking(installed)
         .await
         .map_err(|_| "Noyce could not look for your agents.".to_owned())?;
-    let agents = may_speak(&agents, &settings);
+    let mut agents = may_speak(&agents, &settings);
+    agents.retain(|it| quitters.iter().all(|no| no != it));
     if agents.is_empty() {
         return Err(Trouble::Said(
             "I have no agent to think with. Choose one in my settings, or install one.".into(),
@@ -356,18 +490,19 @@ async fn agent(db: &Arc<Mutex<Database>>) -> Result<JakeChat, Trouble> {
         claude_chosen: settings.chat_agent.is_some(),
         prefer_not: None,
     };
-    let pick = |from: &[&str]| {
-        let from: Vec<(&str, &str)> = from.iter().map(|it| (*it, "@default")).collect();
-        pick_agent(&from, &quotas, &policy, now)
-    };
-    if let Some((chat, (count, _))) = chat {
+    // A model belongs to the agent it was chosen with.
+    let wanted = settings.chat_agent.as_ref().and(settings.chat_model);
+    if let Some((chat, count, on)) = chat {
         let running = !matches!(noyce_pty::host_is_running(&chat.host_id), Ok(false));
-        let goes_on = running
+        let same = running
             && count < MOST_MESSAGES
             && chat.started_at >= *SINCE
             && agents.contains(&chat.agent.as_str())
-            && matches!(pick(&[chat.agent.as_str()]), Pick::Agent { .. });
-        if goes_on {
+            && (wanted.is_none() || on == wanted);
+        let of = [chat.agent.as_str()];
+        let room = limits::choose(db, &of, on.as_deref(), &quotas, &policy, now);
+        // On a default that may be used up it goes on with a model that has room.
+        if same && room.await.is_ok_and(|it| it.model == on) {
             return Ok(chat);
         }
         if running {
@@ -383,21 +518,33 @@ async fn agent(db: &Arc<Mutex<Database>>) -> Result<JakeChat, Trouble> {
             }
         }
     }
-    let agent = match pick(&agents) {
-        Pick::Agent { agent, .. } => agent,
-        Pick::Wait { resumes_at } => return Err(Trouble::Said(used_up(resumes_at))),
-    };
-    start(db, agent, settings.chat_model).await
+    match limits::choose(db, &agents, wanted.as_deref(), &quotas, &policy, now).await {
+        Ok(it) => start(db, it.agent, it.model).await,
+        Err(back) => Err(Trouble::Said(used_up(&agents, wanted.is_some(), back))),
+    }
 }
 
-fn used_up(resumes_at: Option<DateTime<Utc>>) -> String {
-    let when = resumes_at.map_or_else(String::new, |at| {
-        format!(
-            " The first is back {}.",
-            at.with_timezone(&Local).format("%A at %H:%M")
-        )
-    });
-    format!("All the agents I can think with have used up their limits.{when}")
+/// Why nobody can answer now, and when that ends.
+fn used_up(agents: &[&str], model: bool, back: Option<DateTime<Utc>>) -> String {
+    let back = back.map(|at| at.with_timezone(&Local).format("%A at %H:%M"));
+    let (who, back) = match agents {
+        [only] => {
+            let name = agent_display_name(only);
+            let what = if model {
+                "The model I think with on "
+            } else {
+                ""
+            };
+            let back =
+                back.map(|at| format!(" It is back {at}, or choose another in my settings."));
+            (format!("{what}{name} has used up its limit."), back)
+        }
+        _ => (
+            "All the agents I can think with have used up their limits.".to_owned(),
+            back.map(|at| format!(" The first is back {at}.")),
+        ),
+    };
+    who + &back.unwrap_or_default()
 }
 
 /// Agents that may speak as Jake: the chosen one, else all but Claude Code, which the person has
@@ -474,7 +621,62 @@ pub(super) fn read_from(
 ) -> Result<(Vec<ThreadMessage>, Option<String>), Error> {
     let news = db.jake_brief_items(true)?;
     let news = news.into_iter().filter(|it| it.created_at >= from);
-    let news = news.map(|it| ThreadMessage {
+    let mut kept = db.jake_messages(from)?;
+    // What he was asked to do now is no message to the person, unless nobody could do it.
+    kept.retain(|it| it.about.as_deref() != Some(DUE) || it.error.is_some());
+    let said = db.jake_said(from)?;
+    // Said on another machine it is a row, and back on the one where he said it there are both.
+    kept.retain_mut(|it| {
+        let elsewhere = it.about.as_deref() == Some(SAID);
+        it.about.take_if(|_| elsewhere);
+        !elsewhere || said.iter().all(|other| other.id != it.id)
+    });
+    let (mut thread, doing) = thread(kept, &said, news_messages(news.collect()), typing);
+    db.jake_marks(&mut thread)?;
+    Ok((thread, doing))
+}
+
+/// His news as messages. What he learned at once is said at once: a source that was just
+/// connected shows all the person's tickets in one look.
+pub(super) fn news_messages(news: Vec<BriefItemRow>) -> Vec<ThreadMessage> {
+    let mut together: Vec<Vec<BriefItemRow>> = Vec::new();
+    for it in news {
+        let same = |all: &&mut Vec<BriefItemRow>| {
+            let first = &all[0];
+            (first.kind, first.created_at) == (it.kind, it.created_at)
+                && (it.kind != BriefKind::Unmapped || place(&first.event) == place(&it.event))
+        };
+        match together.iter_mut().find(same) {
+            Some(all) => all.push(it),
+            None => together.push(vec![it]),
+        }
+    }
+    let mut said = Vec::new();
+    for all in together {
+        let titles: Vec<&str> = all.iter().map(|it| it.event.title.as_str()).collect();
+        let text = news_together(all[0].kind, place(&all[0].event), &titles);
+        let mut each = all.into_iter().map(news_message);
+        match text {
+            Some(text) => said.extend(each.next_back().map(|first| ThreadMessage {
+                text,
+                task_id: None,
+                chat_id: None,
+                several: true,
+                ..first
+            })),
+            None => said.extend(each),
+        }
+    }
+    said
+}
+
+/// Where a ticket is from, as the person maps it to a project.
+pub(super) fn place(event: &JakeEvent) -> Option<&str> {
+    event.project_key.as_deref().or(event.repo.as_deref())
+}
+
+fn news_message(it: BriefItemRow) -> ThreadMessage {
+    ThreadMessage {
         id: format!("news-{}", it.id),
         mine: false,
         text: {
@@ -488,20 +690,7 @@ pub(super) fn read_from(
         chat_id: super::chats::chat_of(&it.event.external_id),
         task_id: it.task_id,
         ..ThreadMessage::default()
-    });
-    let mut kept = db.jake_messages(from)?;
-    // What he was asked to do now is no message to the person, unless nobody could do it.
-    kept.retain(|it| it.about.as_deref() != Some(DUE) || it.error.is_some());
-    let said = db.jake_said(from)?;
-    // Said on another machine it is a row, and back on the one where he said it there are both.
-    kept.retain_mut(|it| {
-        let elsewhere = it.about.as_deref() == Some(SAID);
-        it.about.take_if(|_| elsewhere);
-        !elsewhere || said.iter().all(|other| other.id != it.id)
-    });
-    let (mut thread, doing) = thread(kept, &said, news.collect(), typing);
-    db.jake_marks(&mut thread)?;
-    Ok((thread, doing))
+    }
 }
 
 /// Most messages a search shows.
@@ -636,6 +825,41 @@ mod tests {
             assert_eq!((&it["id"], &it["starred"]), (&json!("r1"), &json!(true)));
             assert_eq!(it["reactions"][0]["emoji"], "\u{1f44d}");
         }
+    }
+
+    #[tokio::test]
+    async fn what_his_agent_did_not_answer_is_known_and_can_be_tried_again() {
+        let shared = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
+        let db = shared.lock().await;
+        let at = |minutes| Utc::now() - chrono::Duration::minutes(minutes);
+        for (id, minutes) in [("m1", 9), ("m2", 5), ("m3", 4)] {
+            db.jake_add_message(id, "hi", at(minutes)).unwrap();
+            db.jake_message_given(id, "jake-1").unwrap();
+        }
+        assert_eq!(no_answer(&db, "jake-1").unwrap(), ["m1", "m2", "m3"]);
+        assert!(no_answer(&db, "jake-2").unwrap().is_empty());
+        // News he brings on his own answers nothing.
+        db.jake_add_own("r", noyce_core::jake::REMINDER, "Tea", at(1))
+            .unwrap();
+        assert_eq!(no_answer(&db, "jake-1").unwrap().len(), 3);
+        db.jake_add_own("a", SAID, "Hello.", at(7)).unwrap();
+        assert_eq!(no_answer(&db, "jake-1").unwrap(), ["m2", "m3"]);
+
+        db.jake_message_failed("m3", "It stopped.").unwrap();
+        db.jake_message_waits("m2").unwrap();
+        let waiting = |db: &Database| -> Vec<String> {
+            let all = db.jake_unanswered().unwrap();
+            all.into_iter().map(|it| it.id).collect()
+        };
+        assert_eq!(waiting(&db), ["m2"]);
+        // Trying again gives it to an agent once more.
+        db.jake_add_message("m3", "hi", Utc::now()).unwrap();
+        assert_eq!(waiting(&db), ["m2", "m3"]);
+
+        db.jake_message_given("m3", "jake-1").unwrap();
+        db.jake_react("m3", false, Some("\u{1f44d}"), Utc::now())
+            .unwrap();
+        assert!(no_answer(&db, "jake-1").unwrap().is_empty(), "a reaction");
     }
 
     #[tokio::test]

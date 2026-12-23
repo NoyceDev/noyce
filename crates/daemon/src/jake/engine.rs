@@ -1,6 +1,7 @@
 //! Works on tasks: one step after another, each a run of one of the person's own agents.
 
 use super::intake::today;
+use super::limits;
 use super::memory;
 use super::outbox::Outbox;
 use crate::automation::store;
@@ -9,9 +10,9 @@ use crate::worktree_session::{self as worktrees, WorktreeError, WorktreeRecord};
 use chrono::{DateTime, Datelike as _, Utc};
 use noyce_core::jake::{
     AlertScope, BriefKind, BudgetVerdict, EventKind, EventSource, JakeSettings, LoadSnapshot,
-    MemorySection, Pick, PickPolicy, StepKind, StepVerdict, TaskStatus, Ticket, WaitReason,
-    alerts_crossed, branch_for, budget_verdict, may_start_step, next_step, pick_agent, remember,
-    step_prompt, step_verdict,
+    MemorySection, PickPolicy, StepKind, StepVerdict, TaskStatus, Ticket, WaitReason,
+    alerts_crossed, branch_for, budget_verdict, may_start_step, next_step, remember, step_prompt,
+    step_verdict,
 };
 use noyce_core::ledger::{Mark, MarkKind, Origin};
 use noyce_store::{Database, Error, JakeStepRow, JakeTask};
@@ -499,6 +500,11 @@ impl Engine {
         let in_wsl = at
             .as_ref()
             .is_some_and(|it| noyce_core::wsl::distro_of(it).is_some());
+        // The limits are those of the account there.
+        let home = projects.iter().find(|it| it.id == task.project_id);
+        let place = at.as_deref().or(home.map(|it| it.repo_root.as_str()));
+        let origin = place.map_or_else(String::new, noyce_core::quota::workspace_origin);
+        let quotas = limits::of(quotas, &origin);
         let agents = if in_wsl {
             AGENTS.map(|(slug, _)| slug).to_vec()
         } else {
@@ -536,11 +542,7 @@ impl Engine {
         let (model, effort) = wanted
             .as_ref()
             .map_or((None, None), |it| (it.model.clone(), it.effort.clone()));
-        let candidates: Vec<(&str, &str)> = usable
-            .into_iter()
-            .filter(|agent| !limited(agent))
-            .map(|agent| (agent, model.as_deref().unwrap_or("@default")))
-            .collect();
+        let usable: Vec<&str> = usable.into_iter().filter(|it| !limited(it)).collect();
         let wrote = steps
             .iter()
             .rfind(|it| it.kind == StepKind::Implement && it.verdict.as_deref() == Some(DONE));
@@ -550,9 +552,11 @@ impl Engine {
             claude_chosen: claude,
             prefer_not: wrote.and_then(|it| it.agent.clone()),
         };
-        let agent = match pick_agent(&candidates, &quotas, &policy, now) {
-            Pick::Agent { agent, .. } => agent,
-            Pick::Wait { resumes_at } => {
+        let choice =
+            limits::choose(&self.db, &usable, model.as_deref(), &quotas, &policy, now).await;
+        let (agent, model) = match choice {
+            Ok(choice) => (choice.agent, choice.model),
+            Err(resumes_at) => {
                 wait(WaitReason::Quota { resumes_at }).await?;
                 return Ok(false);
             }

@@ -15,6 +15,8 @@
 - Jake can start by himself when the checks of a main branch fail: Settings > Jake > Starts without asking > Failed checks.
 - You can talk to Jake: ask him things, have him keep lists, set reminders and timers, do something later or every week, and start or change work on a ticket. He uses one of your agents with Noyce's tools only, so nothing goes through apps your agent account is connected to.
 - Jake has his own screen, on the computer and on your phone when you allow it. It is a conversation: reply to a message, react to it, star it, search, send pictures and files. What he finished waits there with its text, ready to send or throw away. He has no terminal; for work in a project he sets an agent going and reports back.
+- Choose the model Jake thinks with, next to the agent (Settings > Jake > Thinks with).
+- Tell Jake which project a team's tickets are for ("SHOP is the shop app"). The tickets that waited for it can be started then.
 - Jake says who is on it when work starts, and a tap opens that chat, on your phone too: every work chat he starts can be opened there.
 - Name who does it and where: "do SHOP-42 with Claude Opus on high, in WSL". Without a name he takes an agent that has room.
 - Jake can use your chats as you do: find, read, open, write in, stop or switch them, with any agent, and he tells you the answer when it is there. He never writes to an agent that skips all permissions.
@@ -42,6 +44,11 @@
 
 ### Fixes
 
+- Jake answers on a computer where Codex has MCP servers of its own; Codex did not start for him there.
+- When the agent Jake thinks with quits without an answer, another one takes over, and if there is none he says so. He was silent before.
+- A source you just connected gives one message for each team, not one for each ticket.
+- A used up limit counts for its own models only. On Antigravity, Jake goes on with Gemini when the limit of Claude and GPT is reached, and the other way round.
+- "Tell me which one and I will do it" is no promise Jake reminds you of.
 - A chat that goes on with another agent keeps its sources and subagents. Sources also lists files sent long ago, not only those in the messages on screen.
 - The phone shows one small pill when the computer cannot be reached, instead of several banners, and only after a moment. A connection that drops or was in the background comes back quietly, one that still works is kept, and while the app starts it shows loading instead of an empty list or "offline".
 - A chat in WSL says so also when its agent has stopped, with the limits and models of that distribution, and this computer has one name in the overview and the status bar.

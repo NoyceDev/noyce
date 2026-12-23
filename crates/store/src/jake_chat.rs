@@ -261,10 +261,39 @@ impl Database {
     /// Returns [`Error`] if persistence fails.
     pub fn jake_message_failed(&self, id: &str, why: &str) -> Result<(), Error> {
         self.conn.execute(
-            "UPDATE jake_message SET error = ?2 WHERE id = ?1",
+            "UPDATE jake_message SET error = ?2, session_id = NULL WHERE id = ?1",
             [id, why],
         )?;
         Ok(())
+    }
+
+    /// Lets a message wait for an agent again.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if persistence fails.
+    pub fn jake_message_waits(&self, id: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE jake_message SET error = NULL, session_id = NULL WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// The messages a session got that were written after `after`, oldest first.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn jake_given_since(
+        &self,
+        session_id: &str,
+        after: DateTime<Utc>,
+    ) -> Result<Vec<String>, Error> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT id FROM jake_message WHERE session_id = ?1 AND created_at > ?2
+             ORDER BY created_at, rowid",
+        )?;
+        let rows = query.query_map(params![session_id, after], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// How many messages a session got, and when the last was written.

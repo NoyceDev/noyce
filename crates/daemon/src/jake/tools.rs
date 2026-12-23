@@ -9,8 +9,8 @@ use crate::automation::store;
 use crate::integration_tools::{Apis, Tool, run_approved};
 use chrono::Utc;
 use noyce_core::jake::{
-    EventKind, EventSource, JakeEvent, MemorySection, OutboxState, TaskStatus, Template, Wanted,
-    branch_for, forget, map_project, memory_items, news_line, remember, search_memory,
+    EventKind, EventSource, JakeEvent, MemorySection, OutboxState, SourceMapping, TaskStatus,
+    Template, Wanted, branch_for, forget, map_project, memory_items, remember, search_memory,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, JakeTask, ListItem};
@@ -51,18 +51,18 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_jake",
             "annotations": own,
-            "description": "Jake's work, lists and reminders. status: all that is going on. task: one task and its drafts. start: work on a ticket, or on project and what. cancel. edit: reword a draft (part, text). list, add, done, undo, remove: the person's lists. remind (text, and at or in_minutes; repeat; act), reminders, unremind (text): timers, anything for later. read (file, page): a file or picture they sent. react (text: one emoji): on their last message.",
+            "description": "Jake's work, lists and reminders. status: all that is going on. task: one task and its drafts. start: work on a ticket, or on project and what. belongs (text: team or owner/repo): its tickets are for project. cancel. edit: reword a draft (part, text). list, add, done, undo, remove: their lists. remind (text, at or in_minutes; repeat; act), reminders, unremind (text): for later. read (file, page): what they sent. react (text: one emoji): on their last message.",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],
                 "properties": {
-                    "op": { "type": "string", "enum": ["status", "task", "start", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "read", "react"] },
+                    "op": { "type": "string", "enum": ["status", "task", "start", "belongs", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "read", "react"] },
                     "task": { "type": "string", "description": "Its key or name." },
-                    "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or an address, also a pull request's." },
+                    "ticket": { "type": "string", "description": "NOY-42, owner/repo#7 or an address." },
                     "project": word,
                     "what": { "type": "string", "description": "What to do, in their words." },
                     "how": { "type": "string", "enum": ["fix", "implement_only", "investigate_only", "review"], "description": "fix (default): a second agent checks it. review: a pull request." },
-                    "agent": { "type": "string", "description": "Only when named; it, model, effort: see noyce_targets." },
+                    "agent": { "type": "string", "description": "Only when named; see noyce_targets." },
                     "model": word,
                     "effort": word,
                     "on": { "type": "string", "description": "Only when they name a computer or WSL." },
@@ -333,6 +333,7 @@ pub(super) async fn work(
             Ok(out)
         }
         "start" => start(db, args, apis).await,
+        "belongs" => belongs(&*db.lock().await, args),
         "cancel" => {
             let guard = db.lock().await;
             let task = find(&guard, named()?)?;
@@ -500,10 +501,10 @@ fn overview(db: &Database) -> Result<String, noyce_store::Error> {
         }
     }
     out.push_str("News, newest first:\n");
-    for item in db.jake_brief_items(false)?.iter().take(20) {
-        let at = item.created_at.with_timezone(&chrono::Local);
-        let said = news_line(item.kind, &item.event.title, &item.event.payload_redacted);
-        let _ = writeln!(out, "- {}: {said}", at.format("%a %-d %b %H:%M"));
+    let news = super::chat::news_messages(db.jake_brief_items(false)?);
+    for it in news.iter().take(20) {
+        let at = it.at.with_timezone(&chrono::Local);
+        let _ = writeln!(out, "- {}: {}", at.format("%a %-d %b %H:%M"), it.text);
     }
     let used = db.jake_usage(None, today(now))?.input_tokens;
     let _ = writeln!(out, "Used today: {used} input tokens");
@@ -596,6 +597,49 @@ fn ticket(said: &str) -> Option<(Option<EventSource>, String)> {
 }
 
 /// Puts work on: a ticket Jake knows, one he looks up, or what the person asked for.
+/// Notes which project the tickets of a team, a Jira project or a repository are for.
+fn belongs(db: &Database, args: &Value) -> Result<String, String> {
+    let said = word(args, "text").ok_or("Pass text: the team's key, like NOY, or owner/repo.")?;
+    let project = project(db, word(args, "project"))?;
+    let known = db.jake_brief_items(true).map_err(text)?;
+    let from = known.iter().map(|it| &it.event).find(|it| {
+        let is = |key: &Option<String>| {
+            key.as_deref()
+                .is_some_and(|key| key.eq_ignore_ascii_case(said))
+        };
+        is(&it.project_key) || is(&it.repo) || it.external_id.eq_ignore_ascii_case(said)
+    });
+    let Some((source, key)) = from.and_then(|it| Some((it.source, super::chat::place(it)?))) else {
+        let mut keys: Vec<&str> = known
+            .iter()
+            .filter_map(|it| super::chat::place(&it.event))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        return Err(format!(
+            "No ticket is from {said}. There is: {}",
+            keys.join(", ")
+        ));
+    };
+    super::control::update(db, |settings| {
+        settings
+            .mappings
+            .retain(|it| it.source != source || !it.key.eq_ignore_ascii_case(key));
+        settings.mappings.push(SourceMapping {
+            source,
+            key: key.to_owned(),
+            project_id: project.id.clone(),
+        });
+        Ok(())
+    })?;
+    let offered = super::intake::placed(db, Utc::now()).map_err(text)?;
+    crate::changes::notify(&["jake"], Vec::new());
+    Ok(format!(
+        "Noted: {key} is {}. Tickets of it that can be started now: {offered}. The person is told which.",
+        project.name
+    ))
+}
+
 async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<String, String> {
     let mut how = word(args, "how").and_then(Template::parse);
     let begun = |task: &JakeTask| {

@@ -398,6 +398,47 @@ test.describe('after a day with him', () => {
     await expect(page.getByText('I fixed the order and added a test.')).toBeVisible();
   });
 
+  test('all the tickets of a source that was just connected are one message, with a way to answer', async ({ page }) => {
+    const db = day(daemon.home);
+    const at = new Date().toISOString();
+    const event = db.prepare("INSERT INTO jake_event(id, source, kind, external_id, project_key, title, url, labels_json, payload_redacted, updated_at, seen_at) VALUES (?, 'linear', 'assigned', ?, 'OPS', ?, 'https://linear.app/x', '[]', '', ?, ?)");
+    const news = db.prepare("INSERT INTO jake_brief_item(id, event_id, kind, created_at) VALUES (?, ?, 'unmapped', ?)");
+    ['Export has no header', 'Search forgets the filter', 'The date is a day off', 'Totals are not rounded', 'A long name is cut'].forEach((title, i) => { event.run(200 + i, `OPS-${i}`, title, at, at); news.run(200 + i, 200 + i, at); });
+    db.close();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page);
+    const said = page.locator('.jake-row').filter({ hasText: 'in OPS' });
+    await expect(said).toHaveCount(1);
+    await expect(said).toContainText('You have 5 open tickets in OPS');
+    await expect(said).toContainText('and 2 more');
+    await expect(said.getByRole('button', { name: 'Open', exact: true })).toHaveCount(0);
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/tickets-390.png` });
+    await said.getByRole('button', { name: 'Choose the project' }).click();
+    await expect(page.getByRole('combobox', { name: 'Agent he thinks with' })).toBeVisible();
+  });
+
+  test('the person chooses the model he thinks with', async ({ page }) => {
+    await page.route('**/api/v1/model-catalog*', (route) => route.fulfill({ json: { providers: [
+      { agent: 'antigravity', status: 'configured', models: [{ model: '@default', display_name: 'Default' }, { model: 'gemini-4-neon-high', display_name: 'Gemini Neon (High)' }] },
+      { agent: 'codex', status: 'configured', models: [{ model: 'gpt-6.1-sol', display_name: 'GPT-6.1 Sol' }] },
+    ] } }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page);
+    await page.locator('.jake-who').click();
+    await page.getByRole('button', { name: 'Jake’s settings' }).click();
+    const chosen = async () => { const { settings } = await (await askJake('state', {})).json() as { settings: { chat_agent: string | null; chat_model: string | null } }; return [settings.chat_agent, settings.chat_model]; };
+    const choose = async (what: string, name: string) => { await page.getByRole('combobox', { name: what }).click(); await page.getByRole('option', { name, exact: true }).click(); };
+    await expect(page.getByRole('combobox', { name: 'Model he thinks with' })).toHaveCount(0);
+    await choose('Agent he thinks with', 'Antigravity');
+    await choose('Model he thinks with', 'Gemini Neon (High)');
+    await expect.poll(chosen).toEqual(['antigravity', 'gemini-4-neon-high']);
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/model-390.png` });
+    // Another agent has other models.
+    await choose('Agent he thinks with', 'Codex');
+    await expect.poll(chosen).toEqual(['codex', null]);
+    await askJake('settings', { settings: { chat_agent: null } });
+  });
+
   for (const theme of ['dark', 'light']) {
     test(`it fits every width and passes the accessibility checks (${theme})`, async ({ page }) => {
       await open(page);

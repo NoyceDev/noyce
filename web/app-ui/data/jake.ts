@@ -11,6 +11,8 @@ export type JakeMessage = {
   id: string; mine: boolean; text: string; at: string;
   about: string | null; task_id: string | null; /** The chat it is about, when it is about no task. */ chat_id?: string | null; error: string | null;
   reply_to: JakeQuote | null; reactions: { mine: boolean; emoji: string }[]; starred: boolean;
+  /** He speaks of several things at once, so no one link is meant. */
+  several?: boolean;
   /** Files on their way: only in a message this window is sending. */
   files?: File[];
 };
@@ -90,7 +92,10 @@ export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: Ja
   if (message.chat_id) return ['open-chat'];
   if (!message.about || !state) return [];
   const item = state.brief.find((it) => `news-${it.id}` === message.id);
-  if (!message.task_id) return item?.event.url ? ['open-link'] : [];
+  const link: JakeReply[] = item?.event.url && !message.several ? ['open-link'] : [];
+  // Answered once the project is chosen: then the item is gone.
+  if (message.about === 'unmapped') return item ? ['settings', ...link] : [];
+  if (!message.task_id) return link;
   if (message.about === 'working') return state.tasks.some((it) => it.task.id === message.task_id && it.steps.some((step) => step.run_id)) ? ['open-chat'] : [];
   if (thread.findLast((it) => it.task_id === message.task_id)?.id !== message.id) return [];
   const about = state.tasks.find((it) => it.task.id === message.task_id);
@@ -100,7 +105,7 @@ export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: Ja
   if (status === 'waiting' && wait?.reason === 'approval') return about.outbox.some((it) => it.state === 'draft' || it.state === 'failed') ? ['send', 'discard'] : ['open-chat'];
   if (status === 'proposed') {
     if (message.about === 'review_requested') return item?.event.url ? ['start', 'open-link', 'later'] : ['start', 'later'];
-    return message.about === 'unmapped' ? ['settings', 'later'] : ['start', 'later'];
+    return ['start', 'later'];
   }
   return [];
 }

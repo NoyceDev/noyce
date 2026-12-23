@@ -46,10 +46,31 @@ pub fn promise(text: &str) -> Option<&str> {
     let own = text
         .lines()
         .filter(|line| !line.trim_start().starts_with('>'));
-    own.flat_map(|line| line.split(['.', '!', '?', ',', ';', ':']))
-        .map(str::trim)
-        .find(|said| promises(&said.to_lowercase().replace('\u{2019}', "'")))
+    own.flat_map(|line| line.split(['.', '!', '?', ';', ':']))
+        .find_map(|sentence| {
+            // "Tell me which one and I'll do it" waits for them.
+            let mut before = String::new();
+            sentence.split(',').map(str::trim).find(|part| {
+                let part = part.to_lowercase().replace('\u{2019}', "'");
+                let at = part.find("i'll ").or_else(|| part.find("i will "));
+                before.push_str(&part[..at.unwrap_or(0)]);
+                let waits = CONDITIONS.iter().any(|it| before.contains(it));
+                before.push_str(&part[at.unwrap_or(0)..]);
+                before.push(' ');
+                !waits && promises(&part)
+            })
+        })
 }
+
+/// What comes after these is only done once somebody else did something.
+const CONDITIONS: [&str; 6] = [
+    "if you ",
+    "tell me",
+    "let me know",
+    "send me",
+    "once you ",
+    "when you ",
+];
 
 fn promises(said: &str) -> bool {
     let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -108,6 +129,7 @@ mod tests {
             "Thanks. I\u{2019}ll have a look",
             "I will review this today",
             "Yes, I'm on it",
+            "I'll fix it and let me know if it works",
         ] {
             assert!(promise(said).is_some(), "{said}");
         }
@@ -119,6 +141,9 @@ mod tests {
             "I will not merge this",
             "I'll be away",
             "I'll looksmaxx",
+            "so tell me which one and I will do it",
+            "If you send the logs, I'll look",
+            "Let me know and I'll fix it",
             "",
         ] {
             assert_eq!(promise(said), None, "{said}");

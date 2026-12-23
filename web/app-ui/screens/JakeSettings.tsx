@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { askJake, type JakeAccount, type JakeMachines, type JakeState } from '../data/jake';
 import { useDataChanged } from '../data/changes';
-import type { Source } from '../data/source';
+import type { Model, Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { agentName } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -17,7 +17,7 @@ type Rule = { source: string | null; project_id: string | null; label: string | 
 type Use = { template: string; step: string | null };
 export type JakeSettings = {
   enabled: boolean; on_phone: boolean; sources: string[]; mappings: Mapping[]; auto_start: Rule[]; templates: Record<string, string>;
-  chat_agent: string | null; agent_order: string[]; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
+  chat_agent: string | null; chat_model: string | null; agent_order: string[]; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
   task_cap_input_tokens: number | null; day_cap_input_tokens: number | null; alerts: { scope: string; input_tokens: number | null; cost_usd: number | null }[];
   trusted: Record<string, string>; nudges: boolean; /** HH:MM:SS. */ morning_at: string | null; talks_in: { place: string }[]; stay: boolean;
 };
@@ -39,6 +39,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   const [machines, setMachines] = useState<JakeMachines>({});
   const [away, setAway] = useState('');
   const [error, setError] = useState('');
+  const [models, setModels] = useState<Model[]>([]);
   const [asking, setAsking] = useState<{ action: string; name: string } | null>(null);
   const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); setMachines(state.machines ?? {}); setAway(state.away ?? ''); };
   const load = useCallback(() => {
@@ -47,6 +48,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
     source.projects().then((all) => setPlaces(all.flatMap((it) => (it.id ? [{ id: it.id, name: it.name }] : []))), () => undefined);
   }, [source]);
   useEffect(load, [load]);
+  useEffect(() => { source.models().then(setModels, () => undefined); }, [source]);
   useDataChanged(source, ['jake'], load);
   const ask = (op: string, more: Record<string, unknown>) => { setError(''); return askJake(source, op, more).then(take, (e: Error) => setError(e.message)); };
   const set = (patch: Partial<JakeSettings>) => { setValue((it) => it && { ...it, ...patch }); return ask('settings', { settings: patch }).then(() => undefined); };
@@ -57,6 +59,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   const all = SENDS.every(([id]) => value.trusted[id]);
   const trust = (action: string, on: boolean) => ask('trust', { action, on, confirmed: on });
   const claude = value.claude_for.length > 0;
+  const his = models.filter((it) => it.agent === value.chat_agent);
   const daily = value.alerts.find((it) => it.scope === 'day')?.input_tokens ?? null;
   return (
     <>
@@ -65,11 +68,20 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
         <Row title="Take on tickets" desc="Off, he still answers and reminds you."><Switch label="Take on tickets" on={value.enabled} onChange={(enabled) => void set({ enabled })} /></Row>
         <Row title="On my phone" desc={phone ? 'Changed at your computer.' : 'Text him from paired phones.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
         <Row title="Thinks with">
-          <Select aria-label="Agent he thinks with" value={value.chat_agent ?? ''} onValueChange={(it) => void set({ chat_agent: it || null })}>
+          <Select aria-label="Agent he thinks with" value={value.chat_agent ?? ''} onValueChange={(it) => void set({ chat_agent: it || null, chat_model: null })}>
             <SelectOption value="">Whoever has room</SelectOption>
             {AGENTS.map((it) => <SelectOption key={it} value={it}>{agentName(it)}</SelectOption>)}
           </Select>
         </Row>
+        {value.chat_agent && his.length > 0 && (
+          <Row title="Model">
+            <Select aria-label="Model he thinks with" value={value.chat_model ?? ''} onValueChange={(it) => void set({ chat_model: it || null })}>
+              <SelectOption value="">{agentName(value.chat_agent)}’s default</SelectOption>
+              {value.chat_model && !his.some((it) => it.id === value.chat_model) && <SelectOption value={value.chat_model}>{value.chat_model}</SelectOption>}
+              {his.map((it) => <SelectOption key={it.id} value={it.id}>{it.name}</SelectOption>)}
+            </Select>
+          </Row>
+        )}
       </Group>
 
       <Group title="Speaks up">

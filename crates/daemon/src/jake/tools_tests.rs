@@ -6,7 +6,7 @@ use super::{call, memory};
 use crate::connections::{Endpoints, Provider, connect_for_test};
 use crate::integration_tools::Apis;
 use chrono::Utc;
-use noyce_core::jake::{OutboxState, TaskStatus, TrustedAction};
+use noyce_core::jake::{EventKind, EventSource, OutboxState, TaskStatus, TrustedAction};
 use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::{Database, OutboxRow};
 use serde_json::{Value, json};
@@ -332,6 +332,86 @@ async fn a_list_is_kept_and_ticked_off_by_what_is_on_it() {
     );
     let wrong = jake(json!({"op":"done","text":"milk"})).await.unwrap_err();
     assert!(wrong.contains("Write the notes"), "{wrong}");
+}
+
+/// Linear, just connected, shows all the person has: one question a team, and the answer counts.
+#[tokio::test]
+async fn a_source_that_was_just_connected_is_one_message_and_its_project_can_be_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let settings = noyce_core::jake::JakeSettings {
+        enabled: true,
+        sources: vec![EventSource::Linear],
+        ..Default::default()
+    };
+    db.lock().await.jake_set_settings(&settings).unwrap();
+    let ticket = |team: &str, number: u32| {
+        let id = format!("{team}-{number}");
+        let now = Utc::now();
+        let mut it =
+            crate::jake::watch::event(EventSource::Linear, EventKind::Assigned, &id, &id, now);
+        it.project_key = Some(team.into());
+        it.url = Some("https://linear.app/x".into());
+        it
+    };
+    let mut open: Vec<_> = (1..=6).map(|it| ticket("WEB", it)).collect();
+    open.push(ticket("OPS", 1));
+    let look = async |open: Vec<noyce_core::jake::JakeEvent>| {
+        crate::jake::watch::save(&db, EventSource::Linear, settings.clone(), move |seen| {
+            seen.tickets(EventSource::Linear, open, true, Utc::now())
+        })
+        .await
+        .unwrap();
+    };
+    look(open.clone()).await;
+    let told = async || {
+        let from = chrono::DateTime::UNIX_EPOCH;
+        let all = super::chat::read_from(&*db.lock().await, false, from);
+        let all = all.unwrap().0.into_iter();
+        all.map(|it| (it.about.unwrap(), it.several, it.text))
+            .collect::<Vec<_>>()
+    };
+    let said = told().await;
+    assert_eq!(said.len(), 2, "{said:?}");
+    let many = said.iter().find(|it| it.1).unwrap();
+    assert!(many.2.contains("6 open tickets in WEB"), "{many:?}");
+
+    // Two were closed before the person answered.
+    open.drain(..2);
+    look(open.clone()).await;
+    look(open).await;
+    let belongs = |to: &str| json!({"op":"belongs","text":to,"project":"shop"});
+    let none = ask(&db, "his", "noyce_jake", belongs("ABC")).await;
+    assert!(none.unwrap_err().contains("OPS, WEB"));
+    let noted = ask(&db, "his", "noyce_jake", belongs("web")).await.unwrap();
+    assert!(
+        noted.contains("WEB is shop") && noted.contains(": 4."),
+        "{noted}"
+    );
+    let offered = db.lock().await.jake_tasks(true).unwrap();
+    assert_eq!(offered.len(), 4);
+    let said = told().await;
+    assert!(
+        said.iter()
+            .any(|it| it.2.starts_with("I can take 4 tickets:")),
+        "{said:?}"
+    );
+    // The question is answered; the one about the other team is not.
+    let left = db.lock().await.jake_brief_items(false).unwrap();
+    let left = left
+        .iter()
+        .filter(|it| it.kind == noyce_core::jake::BriefKind::Unmapped);
+    assert_eq!(left.count(), 1);
+    // Chosen in the settings, it is the same.
+    let mut mappings =
+        serde_json::to_value(db.lock().await.jake_settings().unwrap()).unwrap()["mappings"].clone();
+    let shop = mappings[0]["project_id"].clone();
+    let ops = json!({"source":"linear","key":"OPS","project_id":shop});
+    mappings.as_array_mut().unwrap().push(ops);
+    let change = json!({"type":"jake","op":"settings","settings":{"mappings":mappings}});
+    let origin = crate::remote::CommandOrigin::Local;
+    crate::remote::dispatch_with_origin(&db, change, origin).await;
+    assert_eq!(db.lock().await.jake_tasks(true).unwrap().len(), 5);
 }
 
 #[tokio::test]

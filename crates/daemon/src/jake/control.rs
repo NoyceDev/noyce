@@ -199,7 +199,8 @@ async fn answer(
             if phone && change.contains_key("on_phone") {
                 return Err(ONLY_AT_COMPUTER.to_owned());
             }
-            update(&*db.lock().await, |settings| {
+            let db = db.lock().await;
+            update(&db, |settings| {
                 let mut all = serde_json::to_value(&*settings).map_err(|e| e.to_string())?;
                 for (key, value) in change {
                     let slot = all.get_mut(key);
@@ -209,6 +210,9 @@ async fn answer(
                 *settings = serde_json::from_value(all).map_err(|e| e.to_string())?;
                 Ok(())
             })?;
+            if change.contains_key("mappings") {
+                super::intake::placed(&db, Utc::now()).map_err(|error| error.to_string())?;
+            }
         }
         "link" => {
             if phone {
@@ -366,7 +370,7 @@ async fn seen(
     Ok(Some(rows))
 }
 
-fn update(
+pub(super) fn update(
     db: &Database,
     change: impl FnOnce(&mut JakeSettings) -> Result<(), String>,
 ) -> Result<(), String> {
