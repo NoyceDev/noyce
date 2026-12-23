@@ -286,7 +286,9 @@ async function stayConnected(page, ready) {
   await sleep(1500);
   shot('live-update-open');
   adb('shell', 'cmd', 'statusbar', 'collapse');
-  writeFileSync(path.join(outDir, 'android-notification.json'), JSON.stringify({ promoted: /PROMOTED_ONGOING/.test(posted()) }));
+  const promoted = /PROMOTED_ONGOING/.test(posted());
+  writeFileSync(path.join(outDir, 'android-notification.json'), JSON.stringify({ promoted, sdk: adb('shell', 'getprop', 'ro.build.version.sdk_full').trim(), notification: posted() }, null, 2));
+  if (!promoted) throw new Error('Android did not promote the status to a live update');
   await sleep(30_000);
   if (!(await page.evaluate(`!!document.querySelector(${JSON.stringify(ready)})`))) throw new Error('the link did not hold in the background');
   adb('shell', 'am', 'start', '-n', `${appId}/.MainActivity`);
