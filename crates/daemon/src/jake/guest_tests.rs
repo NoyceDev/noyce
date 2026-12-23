@@ -43,6 +43,8 @@ pub(super) fn clones() -> tempfile::TempDir {
     for name in ["here", "there"] {
         let to = home.path().join(name);
         sh(&origin, &["clone", "-q", ".", &to.to_string_lossy()]);
+        sh(&to, &["config", "user.name", "T"]);
+        sh(&to, &["config", "user.email", "t@example.com"]);
     }
     home
 }

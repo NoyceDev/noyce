@@ -90,7 +90,10 @@ async fn two(name: &str, there: &Host, steps: Vec<WantedStep>) -> Two {
     };
     let settings = JakeSettings {
         enabled: true,
-        machines: vec![machine("laptop", "Laptop"), machine("mini", "Mac mini")],
+        machines: vec![
+            machine("laptop", &crate::bot_lease::machine_name()),
+            machine("mini", "Mac mini"),
+        ],
         ..JakeSettings::default()
     };
     let id = format!("{name}-{}", std::process::id());
@@ -294,7 +297,7 @@ async fn a_step_given_to_another_computer_ends_on_the_first_and_is_not_mixed_in(
     two.line(DOWN);
     two.tick().await;
     let other = WantedStep {
-        on: Some("Laptop".into()),
+        on: Some(crate::bot_lease::machine_name()),
         ..WantedStep::default()
     };
     name_another(
