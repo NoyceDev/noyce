@@ -305,10 +305,10 @@ mod tests {
             "chat-1",
             json!({ "action": "list" }),
             dir.path(),
-            Duration::from_secs(5),
+            REQUEST_TIMEOUT,
         )
         .await;
-        assert_eq!(ok["type"], "browser_agent");
+        assert_eq!(ok["type"], "browser_agent", "{ok}");
         assert_eq!(ok["result"]["profile"], "work");
         assert_eq!(ok["result"]["session"], "chat-1");
         assert!(
@@ -326,7 +326,7 @@ mod tests {
             "chat-1",
             json!({ "action": "fail" }),
             dir.path(),
-            Duration::from_secs(5),
+            REQUEST_TIMEOUT,
         )
         .await;
         assert_eq!(err["type"], "error");
@@ -358,10 +358,10 @@ mod tests {
             "chat-2",
             json!({ "action": "open" }),
             dir.path(),
-            Duration::from_secs(5),
+            REQUEST_TIMEOUT,
         )
         .await;
-        assert_eq!(recovered["type"], "browser_agent");
+        assert_eq!(recovered["type"], "browser_agent", "{recovered}");
         assert_eq!(recovered["result"]["profile"], "default");
 
         shutdown_state(&state).await;
