@@ -10,7 +10,7 @@ import { offlineChatStore } from './offline-history';
 import { ago } from '../ui/format';
 import { REMOTE_SWITCH_PLACE } from '../ui/remote-toggle';
 import { CommandError } from './source';
-import { dedupeKey, isWrite, requestPriority, RequestLane } from './request-lane';
+import { canRepeat, canWait, dedupeKey, isWrite, requestPriority, RequestLane } from './request-lane';
 import { remoteTiming } from './remote-timing';
 
 export type LinkState = 'signed-out' | 'finding' | 'no-desktop' | 'approving' | 'connecting' | 'ready' | 'offline';
@@ -23,7 +23,9 @@ type Sealed = { seal(value: unknown): Promise<unknown>; open(frame: unknown): Pr
 export const RECONNECT_AFTER_AWAY_MS = 8000;
 
 /** How long that link gets to show it still works before it is rebuilt. */
-export const STILL_THERE_MS = 3000;
+export const STILL_THERE_MS = 700;
+/** How often a phone says hello until the desktop hears it. */
+export const HELLO_MS = 500;
 /** A start, a return to the app or a drop is not "offline" yet: it gets this long to come back. */
 export const QUIET_MS = 15000;
 
@@ -84,6 +86,26 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
+const NOT_CONNECTED = 'Your desktop is not connected.';
+const LOST = 'Connection lost';
+
+const LINK_ID_KEY = 'noyce-link-id';
+/**
+ * What this phone calls itself at the relay, so the connection it left behind makes way at once.
+ * The app keeps it for good. A browser tab makes a new one each time: a copied tab must not be
+ * taken for the one it was copied from.
+ */
+function linkId(): string {
+  const fresh = crypto.randomUUID();
+  const shell = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (!shell?.isNativePlatform?.()) return fresh;
+  try {
+    const kept = localStorage.getItem(LINK_ID_KEY) || fresh;
+    localStorage.setItem(LINK_ID_KEY, kept);
+    return kept;
+  } catch { return fresh; }
+}
+
 const ACTIVE_HOST_KEY = 'noyce-active-host';
 // Matches the Devices list. The heartbeat is every 5 s but stamped by the desktop's own clock, so
 // this is only a hint: it never stops a phone that is already approved from trying the relay.
@@ -108,6 +130,7 @@ export function remoteOffReason(desktop: string): string {
 }
 
 export class RemoteLink {
+  private readonly id = linkId();
   state: LinkState = 'finding';
   desktopName = '';
   desktopId = '';
@@ -287,13 +310,21 @@ export class RemoteLink {
    * bulk reads wait their turn, so one screen's burst never holds up the chat being opened.
    */
   request(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
-    if (this.state !== 'ready') return Promise.reject(new Error('Your desktop is not connected.'));
+    if (this.state !== 'ready') {
+      if (!canWait(value.type)) return Promise.reject(new Error(NOT_CONNECTED));
+      return this.back().then(() => this.request(value, type, match, timeoutMs));
+    }
     const write = isWrite(value.type);
     if (write && !this.writesOpen) {
       return new Promise<void>((resolve) => this.writeWaiters.push(resolve)).then(() => this.request(value, type, match, timeoutMs));
     }
     const key = dedupeKey(value, type);
-    const send = () => this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
+    const ask = () => this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
+    // Sent into a connection that broke: nobody knows whether it arrived.
+    const send = () => !canRepeat(value) ? ask() : ask().catch((error: Error) => {
+      if (error.message !== LOST) throw error;
+      return this.back().then(ask);
+    });
     if (write) {
       // What this changes makes any read still in flight out of date: a read asked after it must not join one.
       this.markReadsStale();
@@ -316,6 +347,22 @@ export class RemoteLink {
     return entry.promise;
   }
 
+  /** Waits for a link that is being made. One that is down, or that takes too long, is not waited for. */
+  back(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const settle = (waited = false) => {
+        if (!waited && (this.state === 'connecting' || this.state === 'finding')) return;
+        clearTimeout(timer);
+        this.listeners.delete(look);
+        if (this.state === 'ready') resolve(); else reject(new Error(NOT_CONNECTED));
+      };
+      const look = () => settle();
+      const timer = setTimeout(() => settle(true), QUIET_MS);
+      this.listeners.add(look);
+      settle();
+    });
+  }
+
   private markReadsStale() {
     this.inflightReads.forEach((entry) => { if (entry.started) entry.stale = true; });
   }
@@ -335,7 +382,7 @@ export class RemoteLink {
 
   protected dispatch(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
     return new Promise((resolve, reject) => {
-      if (this.state !== 'ready') return reject(new Error('Your desktop is not connected.'));
+      if (this.state !== 'ready') return reject(new Error(NOT_CONNECTED));
       // The desktop echoes this back, so a reply is matched to the request that asked for it. Two
       // requests of one type about one chat (two files in the editor) answer out of order when the
       // desktop reads them concurrently, and `type` alone would hand one the other's answer.
@@ -517,7 +564,7 @@ export class RemoteLink {
     const epoch = ++this.epoch;
     if (this.retry) clearTimeout(this.retry);
     // The old socket's close callback belongs to the previous epoch and cannot settle these.
-    this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
+    this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error(LOST)); });
     this.socket?.close();
     this.socket = null;
     this.channel = null;
@@ -619,7 +666,7 @@ export class RemoteLink {
   private async openSocket(epoch: number, owner: string, link: DeviceOffer, savedProof: CryptoKey | null, enrollment: Awaited<ReturnType<typeof generateKeyPair>> | undefined): Promise<WebSocket> {
     let proofKey = savedProof;
     const keys = proofKey ? await this.deps.generateKeyPair() : enrollment!;
-    const ws = this.deps.openSocket(`${link.relay.replace(/\/$/, '')}/${link.room}?role=phone`);
+    const ws = this.deps.openSocket(`${link.relay.replace(/\/$/, '')}/${link.room}?role=phone&id=${this.id}`);
     ws.binaryType = 'arraybuffer';
     this.socket = ws;
     // A socket that opens but never finishes the handshake would sit at "connecting" for good.
@@ -629,7 +676,7 @@ export class RemoteLink {
     let helloTimer: ReturnType<typeof setInterval> | undefined;
     const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
     let opened = false;
-    ws.onopen = () => { opened = true; console.info('[remote] relay socket open'); remoteTiming.markSocketOpen(); hello(); helloTimer = setInterval(hello, 2000); };
+    ws.onopen = () => { opened = true; console.info('[remote] relay socket open'); remoteTiming.markSocketOpen(); hello(); helloTimer = setInterval(hello, HELLO_MS); };
     ws.onmessage = (event) => {
       this.incoming = this.incoming.then(async () => {
         if (ws !== this.socket || epoch !== this.epoch) return;
@@ -678,7 +725,7 @@ export class RemoteLink {
       clearInterval(helloTimer);
       clearTimeout(handshake);
       if (ws !== this.socket || epoch !== this.epoch) return;
-      this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error('Connection lost')); });
+      this.waiters.splice(0).forEach((w) => { clearTimeout(w.timer); w.reject(new Error(LOST)); });
       // A working link that dropped mostly comes right back.
       if (this.state === 'ready') this.quietUntil = Date.now() + QUIET_MS;
       // The very first handshake timing out is not "offline": try again quietly in 2 s.

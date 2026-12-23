@@ -14,18 +14,19 @@ export function JakeMark({ size = 18 }: { size?: number }) {
   );
 }
 
-export function JakeFace({ mood, size, follow = false, close = false }: { mood: JakeMood; size: number; follow?: boolean; /** Only his head, as an icon. */ close?: boolean }) {
+export function JakeFace({ mood, outfit, size, follow = false, close = false }: { mood: JakeMood; /** What the desktop says he wears; nothing while it has not said. */ outfit?: string; size: number; follow?: boolean; /** Only his head, as an icon. */ close?: boolean }) {
   const box = useRef<HTMLSpanElement>(null);
   const face = useRef<ReturnType<typeof mountJake> | null>(null);
-  const first = useRef(mood);
+  const first = useRef({ mood, outfit });
   useEffect(() => {
     if (!box.current) return undefined;
-    face.current = mountJake(box.current, { mood: first.current, followPointer: follow, close });
+    face.current = mountJake(box.current, { ...first.current, followPointer: follow, close });
     return () => { face.current?.destroy(); face.current = null; };
   }, [follow, close]);
   useEffect(() => {
     if (face.current && face.current.mood !== mood) face.current.setMood(mood);
-    first.current = mood;
-  }, [mood]);
+    if (outfit) face.current?.setOutfit(outfit);
+    first.current = { mood, outfit };
+  }, [mood, outfit]);
   return <span ref={box} className="jake-face" style={{ width: size, height: size }} aria-hidden="true" />;
 }

@@ -38,7 +38,7 @@ export type JakeTask = {
 export type JakeReminder = { id: number; text: string; repeat: string; act: boolean; due_at: string };
 export type JakeListItem = { id: number; list: string; text: string; done_at: string | null };
 export type JakeState = {
-  mood: JakeMood; line: string; chats: string[];
+  mood: JakeMood; line: string; /** What he wears. An older desktop does not say. */ outfit?: string; chats: string[];
   settings: Record<string, unknown> & { met: boolean; enabled: boolean; paused: boolean };
   tasks: JakeTask[];
   brief: { id: number; kind: string; task_id: string | null; event: { url: string | null } }[];
@@ -173,6 +173,9 @@ export function moodOfAll(jake: JakeState | null, chats: { state?: string }[] | 
   if (jake?.mood === 'waiting' || chats?.some((it) => it.state === 'waiting')) return 'waiting';
   return jake?.mood === 'working' || chats?.some((it) => it.state === 'running') ? 'working' : 'watching';
 }
+
+/** What he wears: himself when the desktop does not say, nothing yet while it has not answered. */
+export const outfitOf = (jake: JakeState | null) => (jake ? jake.outfit ?? 'plain' : undefined);
 
 /** The thread, and saying something in it. */
 export function useJakeThread(source: Source) {

@@ -25,6 +25,7 @@ import { playOnThisComputer } from '../ui/spotify';
 import { syncNativeBars } from '../../lib/theme';
 import { usePluginThemeSync } from '../data/plugins';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
+import { closeTop } from '../ui/back';
 import { shouldCollapseSidebar, sidebarOpenFor } from '../ui/sidebar-resize';
 import { Home } from '../screens/Home';
 import { shouldHoldNotFound, type InitialLaunch } from '../screens/new-chat-seed';
@@ -35,7 +36,8 @@ import { desktopAccountState, onDesktopAccountChanged, type DesktopAccountSessio
 import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Jake } from '../screens/Jake';
-import { moodOfAll, useJakeState } from '../data/jake';
+import { usePhoneStatus } from '../ui/StayConnected';
+import { moodOfAll, outfitOf, useJakeState } from '../data/jake';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
@@ -452,7 +454,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   }, [source]);
   useEffect(() => {
     refreshActivityCount();
-    const timer = window.setInterval(refreshActivityCount, 10000);
+    const timer = window.setInterval(() => { if (!document.hidden) refreshActivityCount(); }, 10000);
     return () => window.clearInterval(timer);
   }, [refreshActivityCount]);
   useRefreshOnReturn(refreshActivityCount);
@@ -798,7 +800,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   useEffect(() => {
     refresh();
     source.userName().then(setName).catch(() => undefined);
-    const timer = window.setInterval(refresh, 15000);
+    // Out of sight only what the computer says has changed is read; a return reads it all.
+    const timer = window.setInterval(() => { if (!document.hidden) refresh(); }, 15000);
     const onHash = () => { if (!embedded) setRoute(readRoute()); };
     window.addEventListener('hashchange', onHash);
     return () => {
@@ -821,6 +824,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     return his.size ? chats?.filter((c) => !his.has(c.id) && !his.has(c.hostedId ?? '')) ?? null : chats;
   }, [chats, link, jake.state?.chats]);
   const jakeMood = moodOfAll(jake.state, chats);
+  usePhoneStatus(source, ownChats, jake.state);
   const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => chatMatches(c, route.chatId!)) : null;
   // A list read over a wobbly connection can briefly leave out the open chat; keep showing it
   // rather than blanking the screen. A chat that is really gone disappears on the next good read.
@@ -872,6 +876,16 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   const backToChats = isPhone && Boolean(current) && route.view === 'chat' && !sidebarOpen && !panelOpen;
   // Icon-only bar buttons also carry their name as text: Android's WebView reported some of them
   // with no name from aria-label alone.
+  useEffect(() => {
+    const shell = window as { noyceBack?: () => boolean };
+    shell.noyceBack = () => {
+      if (closeTop()) return true;
+      if (!phone() || sidebarOpen || route.view === 'home') return false;
+      go('home');
+      return true;
+    };
+    return () => { delete shell.noyceBack; };
+  });
   const sidebarLabel = phoneOverviewOpen ? 'Back to chat' : backToChats ? 'Back to chats' : isPhone ? (sidebarOpen ? 'Hide sidebar' : 'Show sidebar') : (sidebarOpen ? 'Unpin sidebar' : 'Pin sidebar open');
   return (
     <div className="app">
@@ -879,7 +893,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           overflow menu; search and the computer move into that menu (see .titlebar[data-chat]). */}
       <header className="titlebar" data-jake={route.view === 'jake' && !settingsOpen ? 'true' : undefined} data-chat={Boolean(current && route.view === 'chat')} data-settings={settingsOpen ? 'true' : undefined}>
         <Mark />
-        {!settingsOpen && <button type="button" ref={sidebarToggleRef} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarLabel} title={isPhone ? sidebarLabel : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /><span className="sr-only">{sidebarLabel}</span></button>}
+        {!settingsOpen && <button type="button" ref={sidebarToggleRef} data-back={phoneOverviewOpen || backToChats || undefined} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarLabel} title={isPhone ? sidebarLabel : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /><span className="sr-only">{sidebarLabel}</span></button>}
         <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && !settingsOpen && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
@@ -1067,7 +1081,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           onFocus={() => { if (!sidebarOpen && !phone()) schedulePeek(true, 0); }}
           onBlur={(event) => { if (!sidebarOpen && !event.currentTarget.contains(event.relatedTarget as Node | null)) schedulePeek(false, 120); }}
           onKeyDown={(event) => { if (event.key === 'Escape' && sidebarPeek && !sidebarOpen) { setPeek(false); sidebarToggleRef.current?.focus(); } }}>
-          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} onChanged={chatChanged} chats={ownChats} jakeWaits={jake.state?.mood === 'waiting'} jakeMood={jakeMood} projects={projects} searchContent={searchContent} width={sidebarWidth}
+          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} onChanged={chatChanged} chats={ownChats} jakeWaits={jake.state?.mood === 'waiting'} jakeMood={jakeMood} jakeOutfit={outfitOf(jake.state)} jakeLine={jake.state?.line} projects={projects} searchContent={searchContent} width={sidebarWidth}
             onNewChatIn={(p) => { setStartIn(p); go('home'); }}
             onArchive={(p, archived) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))}
             onDeleteChats={(list, options) => void deleteChats(list, options)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} />
@@ -1165,7 +1179,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
       {/* Inside a chat the phone gives the tabs' height to the conversation; Show sidebar brings them back. */}
       <nav className="tabs" aria-label="Main" data-in-chat={route.view === 'chat' && !sidebarOpen && !settingsOpen ? 'true' : undefined}>
         <button type="button" className="tab" aria-current={tab === 'chats' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setPanelOpen(false); setActivityOpen(false); setSidebarOpen(true); }}><Icon name="chats" size={21} />Chats</button>
-        <button type="button" className="tab" aria-current={tab === 'jake' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('jake'); }}><span className="jake-spot" data-waits={jake.state?.mood === 'waiting' || undefined}><JakeFace mood={jakeMood} size={21} close /></span>Jake{jake.state?.mood === 'waiting' && <span className="sr-only">, needs you</span>}</button>
+        <button type="button" className="tab" aria-description={jake.state?.line} aria-current={tab === 'jake' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); go('jake'); }}><span className="jake-spot" data-waits={jake.state?.mood === 'waiting' || undefined}><JakeFace mood={jakeMood} outfit={outfitOf(jake.state)} size={21} close /></span>Jake{jake.state?.mood === 'waiting' && <span className="sr-only">, needs you</span>}</button>
         <button type="button" className="tab" aria-current={tab === 'tasks' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('tasks'); }}><Icon name="issue" size={21} />Tasks</button>
         <button type="button" className="tab" aria-current={tab === 'hosts' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
         <button type="button" className="tab" aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>

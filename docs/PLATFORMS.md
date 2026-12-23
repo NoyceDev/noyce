@@ -145,6 +145,15 @@ Stop is offered for a container only while it runs and only when its Compose, De
 - **Git:** Every git command Noyce runs in a project passes `core.fsmonitor=false`, `gc.autoDetach=false` and `maintenance.autoDetach=false`, so no git background process keeps a project or worktree folder in use.
 - **`noyce doctor` device check:** Runs `adb version` and counts devices only when an adb server is already listening (asked over adb's loopback port, `ANDROID_ADB_SERVER_PORT` or 5037). It never starts one; otherwise it says "adb server not running; open the Device pane to start it".
 
+## Android app
+
+- **Back:** Swiping back closes what is open, then goes from a chat to the list, and then puts the app in the background. It does not end it, so it is there at once when opened again.
+- **Notifications:** A push is shown first. If the app is still in memory it then makes its link again and saves what is new, for up to 12 seconds. When Android has ended the app nothing is started in the background: opening it shows the saved chats, and connects.
+- **Stay connected:** Off until it is turned on in Settings > Notifications. It is a foreground service of the type `remoteMessaging` with an ongoing, silent notification. It starts only while the app is on screen, as Android requires, and ends when nothing works any more (While agents work), when it is turned off, or when the app is closed. The name of a chat is hidden on a locked screen that hides private notifications.
+- **Live update:** From Android 16 the notification asks to be shown as a live update. Whether and where it shows is up to the phone and its maker, and the person can turn it off. Older versions show the ordinary notification.
+- **Power saving:** Some makers end apps in the background whatever they ask for. The setting links to the phone's page for Noyce, where background activity can be allowed.
+- **iPhone, browsers and the installed web app** have no such service. They connect again when opened.
+
 ## Device pane (Android and iOS Simulator)
 
 - **Android (Windows, macOS, Linux):** Uses `adb` from PATH, or else from `platform-tools` in `ANDROID_HOME`, `ANDROID_SDK_ROOT` or the Android Studio default SDK folder (`%LOCALAPPDATA%\Android\Sdk`, `~/Library/Android/sdk`, `~/Android/Sdk`), for device discovery (USB, emulator, `host:port` Wi-Fi, and mDNS wireless debugging serials), screenshot fallback, `uiautomator` compact UI tree, input, APK install/launch, and logcat crash detection. Local desktop/console sessions stream H.264 video via the bundled `scrcpy-server` v3.1 (WebCodecs) and fall back automatically to screenshot polling if the encoder is unavailable, the stream stalls (> 3s), or the viewer is on Remote.

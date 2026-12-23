@@ -4,7 +4,7 @@ import test, { mock } from 'node:test';
 import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
-const { RemoteLink, FIRST_RETRY_MS, FIRST_HANDSHAKE_MS, QUIET_MS, STILL_THERE_MS } = await import(new URL('../app-ui/data/remote.ts', import.meta.url));
+const { RemoteLink, FIRST_RETRY_MS, FIRST_HANDSHAKE_MS, QUIET_MS, STILL_THERE_MS, HELLO_MS } = await import(new URL('../app-ui/data/remote.ts', import.meta.url));
 
 const ROOM = 'room_0123456789abcdef';
 const KEY = 'a'.repeat(64);
@@ -169,7 +169,7 @@ test('a setup failure is retried after 2 seconds, not 15', async () => {
   } finally { teardown(); }
 });
 
-test('identical reads in flight share one frame; requests go out when the link drops mid-request', async () => {
+test('identical reads in flight share one frame; a read is asked again when the link drops mid-request', async () => {
   setup();
   try {
     const { link } = build();
@@ -184,11 +184,18 @@ test('identical reads in flight share one frame; requests go out when the link d
     assert.equal(a, b);
     await tick(20);
     assert.equal(socket.sent.length - before, 1);
-    const lost = assert.rejects(a, /Connection lost/);
+    // The link drops before the answer: the read is asked again once it is back.
     socket.close();
-    await lost;
-    // A later request is asked afresh, not answered by the dead one.
-    assert.notEqual(link.request({ type: 'sessions', page: 1 }, 'sessions').catch(() => undefined), a);
+    await tick(40);
+    mock.timers.tick(FIRST_RETRY_MS);
+    await tick(80);
+    const next = FakeSocket.all.at(-1);
+    await next.handshake();
+    await tick(40);
+    const again = next.sent.filter((it) => it.type === 'sessions');
+    assert.equal(again.length, 1);
+    await next.answer({ type: 'sessions', sessions: [], request_id: again[0].request_id });
+    assert.equal((await a).type, 'sessions');
   } finally { teardown(); }
 });
 
@@ -328,5 +335,67 @@ test('coming back to the app keeps a link that still answers and rebuilds one th
     await tick(80);
     assert.equal(socket.closed, true);
     assert.ok(!states.includes('offline'));
+  } finally { teardown(); }
+});
+
+test('the same phone says it is the same one each time it connects, and says hello until it is heard', async () => {
+  setup();
+  try {
+    const link = await readyLink();
+    const id = (socket) => new URL(socket.url).searchParams.get('id');
+    const first = FakeSocket.all.at(-1);
+    assert.match(id(first), /^[a-zA-Z0-9-]{16,}$/);
+    link.reconnect();
+    await tick(80);
+    const second = FakeSocket.all.at(-1);
+    assert.notEqual(second, first);
+    assert.equal(id(second), id(first));
+    second.open();
+    mock.timers.tick(HELLO_MS * 2);
+    assert.equal(second.sent.filter((it) => it.type === 'hello').length, 3);
+    build().link.reconnect();
+    await tick(80);
+    assert.notEqual(id(FakeSocket.all.at(-1)), id(first));
+  } finally { teardown(); }
+});
+
+test('what the person does while the link comes back is done once it is, and a message is never lost on the way', async () => {
+  setup();
+  try {
+    const link = await readyLink();
+    const old = FakeSocket.all.at(-1);
+    const prompt = link.request({ type: 'prompt', session_id: 'c1', text: 'hi', id: 'ui-1' }, 'prompt_ack');
+    const once = link.request({ type: 'git_commit', session_id: 'c1' }, 'git_commit');
+    const refused = assert.rejects(once, /Connection lost/);
+    await tick(20);
+    link.reconnect();
+    // Only what the desktop recognises a second time is sent a second time.
+    await refused;
+    const typed = link.request({ type: 'interrupt', session_id: 'c1' }, 'interrupt_ack');
+    await tick(80);
+    const socket = FakeSocket.all.at(-1);
+    assert.notEqual(socket, old);
+    await socket.handshake();
+    await tick(60);
+    const sent = socket.sent.filter((it) => it.session_id);
+    assert.deepEqual(sent.map((it) => it.type).sort(), ['interrupt', 'prompt']);
+    assert.equal(sent.find((it) => it.type === 'prompt').id, 'ui-1');
+    for (const it of sent) await socket.answer({ type: `${it.type}_ack`, session_id: 'c1', request_id: it.request_id });
+    assert.equal((await prompt).type, 'prompt_ack');
+    assert.equal((await typed).type, 'interrupt_ack');
+  } finally { teardown(); }
+});
+
+test('nothing waits for a computer that is away, nor for longer than a link may take', async () => {
+  setup();
+  try {
+    const link = await readyLink();
+    FakeSocket.all.at(-1).close();
+    await tick(40);
+    const waits = assert.rejects(link.request({ type: 'interrupt', session_id: 'c1' }, 'interrupt_ack'), /not connected/);
+    for (let i = 0; i < 4; i++) { mock.timers.tick(QUIET_MS); await tick(80); FakeSocket.all.at(-1).close(); await tick(40); }
+    await waits;
+    assert.equal(link.state, 'offline');
+    await assert.rejects(link.request({ type: 'interrupt', session_id: 'c1' }, 'interrupt_ack'), /not connected/);
   } finally { teardown(); }
 });

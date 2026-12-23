@@ -48,6 +48,33 @@ test('messages() preserves full conversation when offline history is disabled', 
   }
 });
 
+test('a push wakes the app: the link is made again, and the new messages are saved before it says so', async () => {
+  supabase.auth.getSession = async () => ({ data: { session: { user: { id: 'u1', user_metadata: {} } } } });
+  const kept = {};
+  for (const name of ['getTopic', 'saveTopic', 'getChat', 'saveChat', 'pruneDeletedChats']) kept[name] = offlineChatStore[name];
+  const saved = [];
+  offlineChatStore.getTopic = async () => null;
+  offlineChatStore.saveTopic = async () => undefined;
+  offlineChatStore.pruneDeletedChats = async () => undefined;
+  offlineChatStore.getChat = async () => null;
+  offlineChatStore.saveChat = async (_scope, chat, messages) => { saved.push([chat.id, messages.at(-1).text]); return { saved: true, savedAt: new Date().toISOString() }; };
+  try {
+    const source = new AccountSource();
+    sources.push(source);
+    quiet(source.link);
+    source.link.desktopId = 'd1';
+    source.link.state = 'offline';
+    let made = 0;
+    source.link.connect = async () => { made += 1; source.link.state = 'connecting'; setTimeout(() => { source.link.state = 'ready'; source.link.listeners.forEach((fn) => fn()); }, 20); };
+    source.link.request = async (req) => (req.type === 'sessions'
+      ? { type: 'sessions', sessions: [{ id: 'c1', agent: 'codex', title: 'Cart', last_activity_at: '2026-12-10T00:00:00Z' }], cursor: '1' }
+      : { type: 'chat', session_id: 'c1', events: [makeEvent('e1', 1, 'All tests pass')], cursor: '1:1' });
+    await source.wake();
+    assert.equal(made, 1);
+    assert.deepEqual(saved, [['c1', 'All tests pass']]);
+  } finally { Object.assign(offlineChatStore, kept); }
+});
+
 test('messages() does not set delta cursor from a short-limit read', async () => {
   supabase.auth.getSession = async () => ({ data: { session: { user: { id: 'u1', user_metadata: {} } } } });
   const origGetChat = offlineChatStore.getChat.bind(offlineChatStore);

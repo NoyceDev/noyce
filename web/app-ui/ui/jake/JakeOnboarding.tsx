@@ -150,7 +150,7 @@ export function JakeOnboarding({ source, state, onState }: { source: Source; sta
             {error && <p className="error" role="alert">{error}</p>}
           </div>
           <footer className="meet-foot">
-            {place > 0 && <button type="button" className="icon-btn" aria-label="Back" title="Back" onClick={() => go(MEET_STEPS[place - 1])}><Icon name="back" size={18} /></button>}
+            {place > 0 && <button type="button" data-back className="icon-btn" aria-label="Back" title="Back" onClick={() => go(MEET_STEPS[place - 1])}><Icon name="back" size={18} /></button>}
             <span className="meet-dots" role="img" aria-label={`Step ${place + 1} of ${MEET_STEPS.length}`}>{MEET_STEPS.map((it) => <i key={it} data-on={it === step || undefined} />)}</span>
             {step !== 'ready' && <button type="button" className="btn ghost" disabled={busy} onClick={() => void finish(false)}>Not now</button>}
             {step === 'ready'

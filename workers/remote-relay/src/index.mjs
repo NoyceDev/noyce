@@ -42,13 +42,36 @@ export default {
   },
 };
 
+/** Who may come back at once and who may stay is the same as in `../fly/server.mjs`: see `id` and `stays` there. */
 export class RelayRoom {
   peers = new Map();
+  /** What a peer said about itself, and how many phones a staying desktop has not let go of yet. */
+  about = new WeakMap();
+
+  leave(ws) {
+    if (!this.peers.delete(ws)) return;
+    for (const peer of this.peers.keys()) {
+      const it = this.about.get(peer);
+      if (it.stays) {
+        it.settling += 1;
+        try { peer.send('left'); } catch { /* Closing. */ }
+        continue;
+      }
+      this.peers.delete(peer);
+      try { peer.close(1000, 'Peer disconnected'); } catch { /* Already closed. */ }
+    }
+  }
 
   async fetch(request) {
     const url = new URL(request.url);
     const role = url.searchParams.get('role');
     if (role !== 'desktop' && role !== 'phone') return new Response('Invalid role', { status: 400 });
+    const about = { id: url.searchParams.get('id'), stays: role === 'desktop' && url.searchParams.get('stays') === '1', settling: 0 };
+    for (const [old, was] of this.peers) {
+      if (role !== 'phone' || was !== role || !about.id || this.about.get(old).id !== about.id) continue;
+      this.leave(old);
+      try { old.close(1000, 'Replaced'); } catch { /* Already closed. */ }
+    }
     if (this.peers.size >= 2 || [...this.peers.values()].includes(role)) {
       return new Response('Room full', { status: 409 });
     }
@@ -59,14 +82,20 @@ export class RelayRoom {
 
     server.accept();
     this.peers.set(server, role);
+    this.about.set(server, about);
 
     server.addEventListener('message', (event) => {
+      if (about.stays && typeof event.data === 'string') {
+        about.settling = Math.max(0, about.settling - 1);
+        return;
+      }
       const size = event.data instanceof ArrayBuffer ? event.data.byteLength : -1;
       if (size < 1 || size > 65536) {
         server.close(1009, 'Frame too large');
         cleanup();
         return;
       }
+      if (about.settling || !this.peers.has(server)) return;
       // Forward raw sealed ciphertext frame to any other peer in this room
       for (const [peer] of this.peers) {
         if (peer !== server) {
@@ -80,13 +109,7 @@ export class RelayRoom {
       }
     });
 
-    const cleanup = () => {
-      if (!this.peers.delete(server)) return;
-      for (const peer of this.peers.keys()) {
-        this.peers.delete(peer);
-        try { peer.close(1000, 'Peer disconnected'); } catch { /* Already closed. */ }
-      }
-    };
+    const cleanup = () => this.leave(server);
 
     server.addEventListener('close', cleanup);
     server.addEventListener('error', cleanup);

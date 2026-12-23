@@ -38,6 +38,8 @@
         <service android:name=".SealedMessagingService" android:exported="false">
             <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
         </service>
+        <!-- "Stay connected": carries messages between this phone and the person's computer. Off until they turn it on. -->
+        <service android:name=".StayConnectedService" android:exported="false" android:foregroundServiceType="remoteMessaging" />
         <service android:name="com.capacitorjs.plugins.pushnotifications.MessagingService" tools:node="remove" />
 
         <provider
@@ -73,4 +75,7 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 </manifest>

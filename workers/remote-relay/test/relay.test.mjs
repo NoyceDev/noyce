@@ -57,6 +57,38 @@ test('relay closes the other peer when a device disconnects', async () => {
   } finally { globalThis.Response = NativeResponse; delete globalThis.WebSocketPair; }
 });
 
+test('a phone that comes back takes its own place, and a desktop that can start over stays', async () => {
+  const sockets = [];
+  class FakeSocket extends EventTarget { sent = []; closed = null; accept() {} send(data) { this.sent.push(data); } close(code) { this.closed = code; } }
+  globalThis.WebSocketPair = class { constructor() { this[0] = new FakeSocket(); this[1] = new FakeSocket(); sockets.push(this[1]); } };
+  const NativeResponse = globalThis.Response;
+  globalThis.Response = class extends NativeResponse { constructor(body, init) { super(body, init.status === 101 ? { status: 200 } : init); } };
+  const says = (socket, data) => socket.dispatchEvent(new MessageEvent('message', { data }));
+  const frame = (n) => new Uint8Array([n]).buffer;
+  try {
+    const room = new RelayRoom();
+    const join = async (query) => (await room.fetch(new Request(`https://relay.example/relay/0123456789abcdef?${query}`))).status;
+    await join('role=desktop&stays=1');
+    await join('role=phone&id=phone-one-1234567');
+    assert.equal(await join('role=phone&id=phone-two-1234567'), 409);
+    assert.equal(await join('role=phone&id=phone-one-1234567'), 200);
+    const [desktop, old, back] = sockets;
+    assert.notEqual(old.closed, null);
+    assert.equal(desktop.closed, null);
+    assert.deepEqual(desktop.sent, ['left']);
+    says(desktop, frame(1));
+    assert.equal(back.sent.length, 0);
+    says(desktop, 'left');
+    says(desktop, frame(2));
+    assert.equal(back.sent.length, 1);
+    says(old, frame(3));
+    assert.equal(desktop.sent.length, 1);
+    back.dispatchEvent(new Event('close'));
+    assert.deepEqual(desktop.sent, ['left', 'left']);
+    assert.equal(desktop.closed, null);
+  } finally { globalThis.Response = NativeResponse; delete globalThis.WebSocketPair; }
+});
+
 test('relay health endpoint returns ok', async () => {
   const request = new Request('https://relay.noyce.internal/health');
   assert.equal(request.method, 'GET');

@@ -502,6 +502,7 @@ async fn an_event_is_added_changed_and_removed_after_a_yes() {
     let it = Desk::connected().await;
     let add = json!({"op":"add","title":"Lunch; with Sam","start":"2026-12-24 12:00","end":"2026-12-24 13:00","place":"Caf\u{e9}"});
     let said = it.ask("noyce_calendar", add).await.unwrap();
+    assert!(super::desk::is_busy(), "his clothes show it");
     assert!(
         said.contains("Nothing happened yet") && said.contains("Add to Work & more"),
         "{said}"

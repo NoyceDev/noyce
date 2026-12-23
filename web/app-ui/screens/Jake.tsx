@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  askJake, dayName, dueWords, elsewhere, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
+  askJake, dayName, dueWords, elsewhere, outfitOf, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
   type JakeDraft, type JakeListItem, type JakeMessage, type JakeQuote, type JakeReply, type JakeState, type JakeStep, type JakeTask,
 } from '../data/jake';
 import { announceChange, useDataChanged } from '../data/changes';
@@ -167,7 +167,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
       <section className="jake-talk" aria-label="Conversation with Jake">
         {bar && createPortal(<>
           <button type="button" className="jake-who" aria-expanded={about} aria-controls={about ? 'jake-about' : undefined} onClick={() => setAbout(!about)}>
-            <JakeFace mood={typing ? 'working' : mood} size={40} follow />
+            <JakeFace mood={typing ? 'working' : mood} outfit={outfitOf(state)} size={40} follow />
             <span className="jake-name"><strong>Jake</strong><span className="jake-online" data-off={!here || state?.away ? true : undefined}><i aria-hidden="true" /><span className="ellipsis" role="status">{line}</span></span></span>
           </button>
           <button type="button" className="icon-btn" aria-label="Search messages" title="Search" aria-expanded={finding} onClick={() => setFinding(!finding)}><Icon name="search" size={18} /></button>
@@ -381,7 +381,7 @@ function About({ source, state, run, onTick, busy, onClose, onOpenSettings }: { 
   const lists = [...new Set(state.lists.map((it) => it.list))].map((name): [string, JakeListItem[]] => [name, state.lists.filter((it) => it.list === name)]);
   return (
     <aside className="jake-about" id="jake-about" aria-label="About Jake">
-      <div className="jake-about-head"><h2 ref={head} tabIndex={-1}>Jake</h2><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></div>
+      <div className="jake-about-head"><h2 ref={head} tabIndex={-1}>Jake</h2><button type="button" data-back className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></div>
       <div className="jake-toggle">
         <span><strong>Take on tickets</strong><span>{settings.enabled ? settings.paused ? 'Paused. He starts nothing new.' : 'He watches the sources you chose.' : 'Off. You can still text him.'}</span></span>
         <Switch label="Take on tickets" on={settings.enabled} disabled={busy === 'enabled'} onChange={(enabled) => void run('enabled', 'settings', { settings: { enabled } })} />

@@ -14,6 +14,43 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     private static final int DEFAULT_BACKGROUND = 0xFF000000;
     private static final String AUTH_PAGE = "https://noyce.dev/auth";
+    /** The page, while there is one: a push can ask it to fetch what is new. */
+    private static java.lang.ref.WeakReference<MainActivity> open = new java.lang.ref.WeakReference<>(null);
+    private static volatile java.util.concurrent.CountDownLatch waking;
+
+    /** Lets the page save what is new. Holds the caller, and so the app, until it has or {@code seconds} pass. */
+    static void wakePage(int seconds) {
+        MainActivity here = open.get();
+        if (here == null) return;
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        waking = done;
+        here.runOnUiThread(() -> {
+            WebView web = here.bridge == null ? null : here.bridge.getWebView();
+            if (web == null) { done.countDown(); return; }
+            web.evaluateJavascript("window.noyceWake ? (window.noyceWake(), true) : false", (asked) -> { if (!"true".equals(asked)) done.countDown(); });
+        });
+        try {
+            done.await(seconds, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** The page has saved what is new. */
+    static void woke() {
+        java.util.concurrent.CountDownLatch done = waking;
+        if (done != null) done.countDown();
+    }
+
+    /** Opens {@code url} in the page. The push plugin takes the tap from these two extras. */
+    static android.app.PendingIntent opens(android.content.Context context, String url, String id) {
+        Intent open = new Intent(context, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("google.message_id", id)
+            .putExtra("url", url);
+        return android.app.PendingIntent.getActivity(context, id.hashCode(), open,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -21,6 +58,7 @@ public class MainActivity extends BridgeActivity {
         // Read before anything below writes it: "bars" only exists if an earlier build already ran.
         boolean ranBefore = getSharedPreferences("bars", MODE_PRIVATE).contains("color");
         super.onCreate(savedInstanceState);
+        open = new java.lang.ref.WeakReference<>(this);
         explainMoveOnce(ranBefore);
         // The last colors the page asked for, so a light theme does not start with dark bars.
         android.content.SharedPreferences saved = getSharedPreferences("bars", MODE_PRIVATE);
@@ -28,7 +66,29 @@ public class MainActivity extends BridgeActivity {
         boolean topDark = saved.getBoolean("dark", true);
         paintSystemBars(this, top, topDark, saved.getInt("navColor", top), saved.getBoolean("navDark", topDark));
         keepClearOfSystemBars();
+        askThePageBeforeLeaving();
         handleAuthReturn(getIntent());
+    }
+
+    /**
+     * A swipe back closes what is open on the page, and from a chat goes to the chats. When the page
+     * has nothing left to close the app goes to the background as it is: it is not closed, so it is
+     * there at once the next time.
+     */
+    private void askThePageBeforeLeaving() {
+        getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView web = bridge == null ? null : bridge.getWebView();
+                if (web == null) { moveTaskToBack(true); return; }
+                web.evaluateJavascript("window.noyceBack ? window.noyceBack() : null", (closed) -> {
+                    if ("true".equals(closed)) return;
+                    // Not the console: signing in, or a page from before it could be asked.
+                    if (!"false".equals(closed) && web.canGoBack()) web.goBack();
+                    else moveTaskToBack(true);
+                });
+            }
+        });
     }
 
     /**
@@ -94,6 +154,11 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         WebView web = bridge == null ? null : bridge.getWebView();
+        if (open.get() == this) {
+            open.clear();
+            // Its page held the link.
+            StayConnectedService.show(this, null);
+        }
         super.onDestroy();
         if (web == null) return;
         if (web.getParent() instanceof ViewGroup) ((ViewGroup) web.getParent()).removeView(web);

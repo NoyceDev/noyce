@@ -25,6 +25,12 @@
 - Name who does it and where: "do SHOP-42 with Claude Opus on high, in WSL". Without a name he takes an agent that has room.
 - Jake can use your chats as you do: find, read, open, write in, stop or switch them, with any agent, and he tells you the answer when it is there. He never writes to an agent that skips all permissions.
 - Ask Jake for what you would click in Noyce: make a folder, clone a repository by its address or by its name in your account, look at changes, commit, push, open or merge a pull request, tidy up chats. Pushing, merging and deleting always ask you first.
+- Jake dresses for what he is doing: a hard hat while an agent of his changes code, glasses for a review, a magnifying glass while something is looked into, a headset for your calendar, mail and lists, a night cap in your quiet hours, and dark glasses when something waits for your yes.
+- Your phone is back with your computer about a second after you unlock it, instead of up to eight. What you send while it connects goes out once it is there.
+- Android: swiping back closes what is open, then goes from a chat to your chats. It only leaves the app when nothing is open, and the app stays as it was.
+- Android: a notification from Noyce also brings the app up to date in the background, so what it is about is there when you open it.
+- Android: Stay connected, in Settings > Notifications, keeps the link to your computer while agents work, or always. A small notification with Jake's face says who is working and who needs you, with progress when the agent keeps a task list. On Android 16 it is a live update next to the clock. It uses more battery and is off until you turn it on.
+- A settings page you open on the phone before your computer has answered fills in by itself.
 - Jake introduces himself. Drag through an example night and see it follow what you choose: what he watches, which agents do the work and what he may do without asking. Nothing is watched or started before you turn him on. Noyce's own setup has the same look and ends with him.
 - The chats Jake starts are in the list like any other, with his icon, and what he asked the agent is marked as his.
 - Settings > Jake: what he watches, which tickets go to which project, what he starts or sends without asking, and how much he may use.
