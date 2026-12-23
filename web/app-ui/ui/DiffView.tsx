@@ -33,6 +33,7 @@ import {
 import { agentName } from './format';
 import { OpenExternalFile } from './OpenExternalFile';
 import { Icon } from './Icon';
+import { FileSelection } from './SendToAgent';
 import { usePref } from './prefs';
 import { Select, SelectOption } from './Select';
 
@@ -924,6 +925,7 @@ export function DiffView({
 
       <div className="diff-body" ref={body} tabIndex={0} role="region"
         aria-label={`Diff lines of ${change.file.split('/').pop()}. Press n or p for the next or previous change, j or k for the next or previous file.`}>
+        <FileSelection root={body} path={live.file} />
         {elsewhere.length > 0 && (
           <details className="diff-elsewhere" open={stripOpen} onToggle={(e) => setStripOpen(e.currentTarget.open)}>
             <summary><Icon name="chevronRight" size={14} /><span>{stripCounts}</span></summary>

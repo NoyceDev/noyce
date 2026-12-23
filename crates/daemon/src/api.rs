@@ -147,6 +147,24 @@ pub fn build_router(state: AppState) -> Router {
                 )
             }),
         )
+        .route(
+            "/vendor/pdf.min.mjs",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../../web/public/vendor/pdf.min.mjs"),
+                )
+            }),
+        )
+        .route(
+            "/vendor/pdf.worker.min.mjs",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../../web/public/vendor/pdf.worker.min.mjs"),
+                )
+            }),
+        )
         .route("/api/v1/limits", get(limits_view_handler))
         .route("/api/v1/limits/{provider}", post(limits_toggle_handler))
         .route("/api/v1/limits/changed", post(limits_changed_handler))
@@ -859,6 +877,12 @@ mod tests {
             ("/theme-init.js", "text/javascript", "noyce-theme"),
             ("/app/app.js", "text/javascript", "createRoot"),
             ("/app/app.css", "text/css", "--canvas"),
+            ("/vendor/pdf.min.mjs", "text/javascript", "getDocument"),
+            (
+                "/vendor/pdf.worker.min.mjs",
+                "text/javascript",
+                "WorkerMessageHandler",
+            ),
         ] {
             let response = app
                 .clone()

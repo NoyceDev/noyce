@@ -3,6 +3,7 @@
 // has buttons and keys for the same. Nothing here uploads or stores the picture.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
+import { AreaPicker, useCanSendArea } from './SendToAgent';
 import { LoadError, SkImage, SlowNotice, useSlowLoading } from './Skeleton';
 
 const MIN_SCALE = 0.02;
@@ -11,7 +12,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 
 /** With `onPrev`/`onNext` the viewer steps through a group: Left and Right (while the picture is
  * fitted), Page Up and Page Down, the toolbar buttons or a swipe. `position` reads like "3 of 8". */
-export function ImageViewer({ src, alt, position, onPrev, onNext, onEscape, autoFocus = false }: { src: string; alt: string; position?: string; onPrev?: () => void; onNext?: () => void; onEscape?: () => void; autoFocus?: boolean }) {
+export function ImageViewer({ src, alt, path = alt, position, onPrev, onNext, onEscape, autoFocus = false }: { src: string; alt: string; /** The picture's path, said to the agent with an area of it. */ path?: string; position?: string; onPrev?: () => void; onNext?: () => void; onEscape?: () => void; autoFocus?: boolean }) {
   const stage = useRef<HTMLDivElement>(null);
   // Load results are tied to the src they belong to, so a reset for a new picture can never
   // erase the result of one that already finished loading (small data URLs load before effects run).
@@ -32,6 +33,10 @@ export function ImageViewer({ src, alt, position, onPrev, onNext, onEscape, auto
   const gesture = useRef<{ dist: number; zoom: number } | null>(null);
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const browsing = Boolean(onPrev && onNext);
+  const canSend = useCanSendArea();
+  const image = useRef<HTMLImageElement>(null);
+  const [selecting, setSelecting] = useState(false);
+  const selected = () => { setSelecting(false); stage.current?.focus({ preventScroll: true }); };
   useEffect(() => { if (autoFocus) stage.current?.focus({ preventScroll: true }); }, [autoFocus]);
   const apply = useCallback((nextChosen: number | null, nextOffset: { x: number; y: number }) => {
     offsetRef.current = nextOffset;
@@ -39,7 +44,7 @@ export function ImageViewer({ src, alt, position, onPrev, onNext, onEscape, auto
     setOffset(nextOffset);
   }, []);
 
-  useEffect(() => { apply(null, { x: 0, y: 0 }); }, [src, apply]);
+  useEffect(() => { apply(null, { x: 0, y: 0 }); setSelecting(false); }, [src, apply]);
   useEffect(() => {
     const el = stage.current;
     if (!el) return;
@@ -172,6 +177,7 @@ export function ImageViewer({ src, alt, position, onPrev, onNext, onEscape, auto
           </div>
         )}
         <img
+          ref={image}
           key={`${src}:${retryKey}`}
           src={src}
           alt={alt}
@@ -180,6 +186,8 @@ export function ImageViewer({ src, alt, position, onPrev, onNext, onEscape, auto
           onError={() => setFailedSrc(src)}
           style={{ width: natural?.w, height: natural?.h, transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px) scale(${scale})`, visibility: natural ? 'visible' : 'hidden' }}
         />
+        {selecting && natural && <AreaPicker path={path} natural={natural} drawing={src.startsWith('data:image/svg')} picture={() => image.current} autoFocus onDone={selected}
+          style={{ width: natural.w * scale, height: natural.h * scale, transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px)` }} />}
       </div>
       {!(failed && !natural) && <div className="img-tools" role="toolbar" aria-label={browsing ? 'Images and zoom' : 'Zoom'}>
         {browsing && <>
@@ -193,6 +201,10 @@ export function ImageViewer({ src, alt, position, onPrev, onNext, onEscape, auto
         <button type="button" className="icon-btn" aria-label="Zoom in" title="Zoom in (+)" onClick={() => zoomAt(scaleRef.current * 1.25)}><Icon name="plus" size={16} /></button>
         <button type="button" className="img-chip" aria-label="Fit to pane" title="Fit to pane (0)" onClick={reset}>Fit</button>
         <button type="button" className="img-chip" aria-label="Actual size" title="Actual size (1)" onClick={actualSize}>1:1</button>
+        {canSend && natural && <>
+          <span className="img-sep" aria-hidden="true" />
+          <button type="button" className="img-chip" aria-pressed={selecting} title="Select part of this picture and send it to the agent" onClick={() => setSelecting((on) => !on)}><Icon name="area" size={15} />Select area</button>
+        </>}
       </div>}
     </div>
   );

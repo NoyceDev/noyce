@@ -51,12 +51,15 @@ export function DevicePane({
   onClose,
   layoutControl,
   onToast,
+  onScreenshot,
 }: {
   source: Source;
   chat: Chat;
   onClose: () => void;
   layoutControl: ReactNode;
   onToast?: (message: string) => void;
+  /** Opens a screenshot as a picture, to save it or send part of it to the agent. */
+  onScreenshot?: (dataUrl: string) => void;
 }) {
   const uid = useId();
   const [kind, setKind] = useState<DeviceKind>('android');
@@ -465,8 +468,9 @@ export function DevicePane({
         ? await source.command({ type: 'android_action', serial: deviceId, action: 'screenshot' }, 'android_action_ack', 12000)
         : await source.command({ type: 'ios_action', udid: deviceId, action: 'screenshot' }, 'ios_action_ack', 12000);
       if (typeof res.png_base64 === 'string' && res.png_base64) {
-        setFrameSrc(`data:image/png;base64,${res.png_base64}`);
-        onToast?.('Captured device screenshot.');
+        const dataUrl = `data:image/png;base64,${res.png_base64}`;
+        setFrameSrc(dataUrl);
+        if (onScreenshot) onScreenshot(dataUrl); else onToast?.('Captured device screenshot.');
       }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Screenshot failed');

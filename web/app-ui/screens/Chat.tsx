@@ -66,9 +66,11 @@ import { SpendLimitNotice } from '../ui/SpendLimitNotice';
 import { HabitNotice } from '../ui/HabitNotice';
 import { GitPane } from '../ui/GitPane';
 import { DockTargets, layoutText, MovePaneControl, OverviewDivider, OverviewLayout, paneLabels, paneTitles, PaneDragHandle, SplitDividers, startPaneDrag, usePaneDrop, useSplitPanes, type useWorkspaceLayout } from '../ui/WorkspaceLayout';
-import { Composer } from '../shell/Composer';
+import { Composer, seedComposer } from '../shell/Composer';
+import { drafts } from '../ui/drafts';
 import { SelectionToolbar } from '../ui/SelectionToolbar';
-import { isSentMessage, ownWords, quoteBlocked, sideChatTitle, splitSideContext, watchOnly as isWatchOnly } from '../ui/side-chat';
+import { insertQuote, isSentMessage, ownWords, quoteBlocked, sideChatTitle, splitSideContext, watchOnly as isWatchOnly } from '../ui/side-chat';
+import { type AgentTarget, putInChat, SendToAgent } from '../ui/SendToAgent';
 import { quoteIntoBox, SideChatBanner, SideChatStatus, SideContextChip, useSideChats } from '../ui/SideChat';
 import { McpSection } from '../shell/McpSection';
 import { DeviceSection } from '../shell/DeviceSection';
@@ -1541,6 +1543,20 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     else if (from === 'source') void openWorkspaceFile(source, chat.hostedId || chat.id, picture.path).then((file) => openFilePane({ ...file, gallery: shown.gallery }), () => openFilePane(picture));
     else openFilePane(picture);
   };
+  // What is selected in an open file goes to the chat that pane belongs to. A box that is not open
+  // keeps it as an unsent message, so nothing selected is lost.
+  const agentTarget = (target: ChatT): AgentTarget => ({
+    blocked: quoteBlocked(isWatchOnly(target, KNOWN_MANAGED.get(target.id)) ? { ...target, managed: false } : target, isRemoteChat(target)),
+    notice: setToast,
+    add: (text, files) => {
+      const pane = target.id === chat.id ? 'chat' as const : `chat:${target.id}` as const;
+      if (putInChat(target, text, files)) { if (matchMedia('(max-width: 760px)').matches) activatePane(pane); return; }
+      const key = conversationKey(target);
+      seedComposer(key, insertQuote(drafts.get(key), text).text, files);
+      setToast(`Added to your unsent message in ${target.title || target.project}. Open that chat to send it.`);
+    },
+    side: (text, files) => { void sideChats.ask(target, '', undefined, { quote: text, files }); },
+  });
   const updatePreview = (p: Preview) => {
     setLightbox((shown) => (shown?.path === p.path ? p : shown));
     setPreviews((items) => items.some((item) => item.path === p.path) ? items.map((item) => item.path === p.path ? p : item) : items);
@@ -2199,7 +2215,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       )}
 
       {gitPaneOpen && (
-        <GitPane
+        <SendToAgent.Provider value={agentTarget(targetChatFor('git'))}><GitPane
           source={source}
           chat={targetChatFor('git')}
           changes={sessionChanges}
@@ -2217,7 +2233,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           layoutControl={<><PaneDragHandle pane="git" />{pinControl('git')}</>}
           onToast={setToast}
           onClose={() => setGitPaneOpen(false)}
-        />
+        /></SendToAgent.Provider>
       )}
 
       {replacePickerOpen && (
@@ -2255,18 +2271,18 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
             onSendFeedback={(feedback, id, targetId) => act(() => deliverReview(targetId, feedback, id))} newChat={reviewNewChat} reviewNote={reviewNote}
             layoutControl={<><PaneDragHandle pane="diff" />{pinControl('diff')}{toolControl}</>} />,
         };
-        return <>
+        return <SendToAgent.Provider value={agentTarget(diffTarget)}>
           <Resizer width={toolIsVertical ? diffWidth : toolHeight} onChange={toolIsVertical ? setDiffWidth : setToolHeight}
             className="tool-divider" side={toolDock} label={visible === 'file' ? 'Resize file view' : visible === 'diff' ? 'Resize diff view' : 'Resize terminal'} />
           <div className="workspace-tool-width" style={{ width: diffWidth, '--tool-height': toolHeight + 'px' } as CSSProperties}>
             <WorkspaceToolTabs tools={tools} order={toolOrder} active={visible} activate={setActiveTool}
               reorder={(order) => layout.setTools({ order })} split={splitTools} positions={splitPanes.positions} />
           </div>
-        </>;
+        </SendToAgent.Provider>;
       })()}
       {previews.map((item) => <div key={item.path} className="workspace-tool-panel instance-pane" data-pane={`file:${item.path}`} style={splitPanes.positions[`file:${item.path}`]}>
-        <FileView source={source} chat={targetChatFor(`file:${item.path}`)} preview={item} width={diffWidth} onClose={() => closePreview(item.path)} onOpenFile={openPreview} onOpenUrl={openBrowser} onDirtyChange={(dirty) => fileDirty(item.path, dirty)}
-          layoutControl={<><PaneDragHandle pane={`file:${item.path}`} />{pinControl(`file:${item.path}`)}{toolControl}</>} />
+        <SendToAgent.Provider value={agentTarget(targetChatFor(`file:${item.path}`))}><FileView source={source} chat={targetChatFor(`file:${item.path}`)} preview={item} width={diffWidth} onClose={() => closePreview(item.path)} onOpenFile={openPreview} onOpenUrl={openBrowser} onDirtyChange={(dirty) => fileDirty(item.path, dirty)}
+          layoutControl={<><PaneDragHandle pane={`file:${item.path}`} />{pinControl(`file:${item.path}`)}{toolControl}</>} /></SendToAgent.Provider>
       </div>)}
       {terminalViews.map((view) => {
         const termPane = `terminal:${view.id}` as WorkspacePane;
@@ -2340,12 +2356,13 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onOpenGraph={openGraphPane} onOpenDiff={openGraphDiff} onToast={setToast} />
       ))}
       {prViews.map((n) => (
-        <PrTab key={n} source={source} chat={targetChatFor(`pr:${n}`)} number={n} paneId={`pr:${n}`} position={splitPanes.positions[`pr:${n}`]}
-          layoutControl={<><PaneDragHandle pane={`pr:${n}`} />{pinControl(`pr:${n}`)}</>} onClose={() => closePane(`pr:${n}`)} onCreated={prCreated} onSendToAgent={sendPrPrompt} onToast={setToast} />
+        <SendToAgent.Provider key={n} value={agentTarget(targetChatFor(`pr:${n}`))}><PrTab source={source} chat={targetChatFor(`pr:${n}`)} number={n} paneId={`pr:${n}`} position={splitPanes.positions[`pr:${n}`]}
+          layoutControl={<><PaneDragHandle pane={`pr:${n}`} />{pinControl(`pr:${n}`)}</>} onClose={() => closePane(`pr:${n}`)} onCreated={prCreated} onSendToAgent={sendPrPrompt} onToast={setToast} /></SendToAgent.Provider>
       ))}
       {devicePaneOpen && (
         <div className="workspace-tool-panel instance-pane" data-pane="device" style={splitPanes.positions.device}>
-          <DevicePane source={source} chat={chat} onClose={() => closePane('device')} layoutControl={<PaneDragHandle pane="device" />} onToast={setToast} />
+          <DevicePane source={source} chat={chat} onClose={() => closePane('device')} layoutControl={<PaneDragHandle pane="device" />} onToast={setToast}
+            onScreenshot={(dataUrl) => setLightbox({ path: 'device-screen.png', name: 'Device screen.png', kind: 'image', language: '', truncated: false, dataUrl })} />
         </div>
       )}
       {/* A closed browser pane stays mounted but hidden, and its page views hide with it. */}
@@ -2375,8 +2392,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} terminalDisabled={conv.isOffline} onToast={setToast} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} onOpenDevice={openDevicePane} deviceOpen={devicePaneOpen} onOpenMachines={onOpenMachineSettings} onOpenAccount={onOpenAccountSettings} />
         </>
       )}
-      {lightbox?.dataUrl && <Lightbox image={{ name: lightbox.name, dataUrl: lightbox.dataUrl, gallery: lightbox.gallery, chatGallery: lightbox.chatGallery }} onClose={() => setLightbox(null)}
-        onOpenInPane={(shown) => paneFromLightbox(lightbox, shown)} />}
+      {lightbox?.dataUrl && <SendToAgent.Provider value={agentTarget(chat)}><Lightbox image={{ name: lightbox.name, path: lightbox.path, dataUrl: lightbox.dataUrl, gallery: lightbox.gallery, chatGallery: lightbox.chatGallery }} onClose={() => setLightbox(null)}
+        onOpenInPane={(shown) => paneFromLightbox(lightbox, shown)} /></SendToAgent.Provider>}
       <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={closePane} />
       <DockTargets layout={layout} />
     </div>

@@ -1,10 +1,11 @@
 // The Git pane's line view of one changed file: stage, unstage or discard a hunk, or pick
 // single lines. The desktop rebuilds every patch from git's own diff and refuses a selection
 // made on a diff that has since changed.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Source } from '../data/source';
 import { commandReply } from '../data/source';
 import { Confirm } from './Confirm';
+import { FileSelection } from './SendToAgent';
 import {
   changedLines, discardLinesText, lineKey, lineLabel, lineSign, picksFromSelection, plural, toggleHunkLines, toggleLine,
   type DiffSide, type FileDiff, type FileDiffs, type LineSelection,
@@ -63,6 +64,7 @@ export function GitHunks({ source, chatId, path, disabled, onChanged, onToast }:
     }
   };
 
+  const root = useRef<HTMLDivElement>(null);
   const busy = Boolean(working) || Boolean(disabled);
 
   const section = (side: DiffSide, diff: FileDiff) => {
@@ -101,12 +103,12 @@ export function GitHunks({ source, chatId, path, disabled, onChanged, onToast }:
               </div>
               <div className="git-hunk-lines">
                 {hunk.lines.map((line, li) => line.kind === 'ctx' ? (
-                  <div key={li} className="git-hunk-line ctx">
+                  <div key={li} className="git-hunk-line ctx" data-line={`new:${line.new ?? 0}`}>
                     <span className="git-hunk-pick" aria-hidden="true" />
                     <code>{` ${line.text}`}</code>
                   </div>
                 ) : (
-                  <label key={li} className={`git-hunk-line ${line.kind}`}>
+                  <label key={li} className={`git-hunk-line ${line.kind}`} data-line={line.kind === 'del' ? `old:${line.old ?? 0}` : `new:${line.new ?? 0}`}>
                     <input
                       type="checkbox"
                       className="control-check"
@@ -143,7 +145,7 @@ export function GitHunks({ source, chatId, path, disabled, onChanged, onToast }:
   const confirmText = discard ? discardLinesText(path, discard.lines, discard.wholeHunk) : null;
 
   return (
-    <div className="git-hunks" role="region" aria-label={`Lines of ${path}`} aria-busy={loading || Boolean(working) || undefined}>
+    <div ref={root} className="git-hunks" role="region" aria-label={`Lines of ${path}`} aria-busy={loading || Boolean(working) || undefined}>
       {error && (
         <div className="error small git-hunks-error" role="alert">
           <span className="grow">{error}</span>
@@ -155,6 +157,7 @@ export function GitHunks({ source, chatId, path, disabled, onChanged, onToast }:
       {diffs && !diffs.staged && !diffs.unstaged && !loading && <p className="small faint">No line changes in this file now. Refresh the Git pane.</p>}
       {diffs?.unstaged && section('unstaged', diffs.unstaged)}
       {diffs?.staged && section('staged', diffs.staged)}
+      <FileSelection root={root} path={path} />
       {discard && confirmText && (
         <Confirm
           title={confirmText.title}

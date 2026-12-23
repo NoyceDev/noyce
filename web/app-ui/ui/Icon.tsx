@@ -5,6 +5,7 @@ const PATHS: Record<string, string> = {
   effort: 'M4 18h3v-4H4zM10.5 18h3v-8h-3zM17 18h3V6h-3z',
   shield: 'M12 3l7 3v6c0 4.2-3 7.6-7 9-4-1.4-7-4.8-7-9V6z',
   minus: 'M5 12h14',
+  area: 'M4 8V4h4M12 4h.01M16 4h4v4M20 12v.01M20 16v4h-4M12 20h.01M8 20H4v-4M4 12v.01',
   download: 'M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14',
   export: 'M12 15V4M7.5 8.5 12 4l4.5 4.5M5 13v7h14v-7',
   sidebar: 'M3 4h18v16H3zM9 4v16',

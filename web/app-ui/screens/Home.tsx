@@ -11,6 +11,9 @@ import { Mark } from '../ui/Icon';
 import { Composer, effortLabel, profileState, seedComposer, type SendOptions } from '../shell/Composer';
 import { RepoPicker, RepoPrepProgress } from './RepoSource';
 import type { RepoChoice, RepoPrep } from '../ui/repo-prep';
+import { FileContents } from '../ui/FileContents';
+import { Lightbox } from '../ui/Lightbox';
+import { putInBox, SendToAgent } from '../ui/SendToAgent';
 import { attachmentPayload, FolderBrowser, previewLocalFile, withAttachments, type Preview } from './ChatTools';
 import { reason } from '../ui/format';
 import { Confirm } from '../ui/Confirm';
@@ -511,20 +514,17 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         {picking && <RepoPicker source={source} distro={target.distro} machine={target.ssh ? target.label : null} initial={repo}
           onClose={() => setPicking(false)}
           onUse={(choice) => { setRepo(choice); setStartFrom('repo'); setError(''); launched.current = null; setPicking(false); }} />}
-        {preview && (
+        {preview && <SendToAgent.Provider value={{ blocked: null, notice: setError, add: (text, files) => { setPreview(null); putInBox('new', text, files); } }}>{preview.kind === 'image' && preview.dataUrl ? <Lightbox image={{ name: preview.name, dataUrl: preview.dataUrl }} onClose={() => setPreview(null)} /> : (
           <div className="modal-backdrop" role="presentation" onClick={() => setPreview(null)}>
-            <div className="modal" role="dialog" aria-modal="true" aria-label={preview.name} style={{ width: 'min(760px, 94vw)', maxHeight: '75vh', display: 'flex', flexDirection: 'column', gap: 'var(--s3)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal" role="dialog" aria-modal="true" aria-label={preview.name} style={{ width: 'min(760px, 94vw)', height: preview.kind === 'binary' ? undefined : '75vh', display: 'flex', flexDirection: 'column', gap: 'var(--s3)' }} onClick={(e) => e.stopPropagation()}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <strong className="ellipsis">{preview.name}</strong>
                 <button type="button" className="btn" onClick={() => setPreview(null)}>Close</button>
               </div>
-              {preview.kind === 'image' && preview.dataUrl && <img src={preview.dataUrl} alt={preview.name} style={{ maxWidth: '100%', maxHeight: '62vh', objectFit: 'contain' }} />}
-              {preview.kind === 'pdf' && preview.dataUrl && <iframe title={preview.name} src={preview.dataUrl} sandbox="" style={{ width: '100%', height: '60vh', border: 0 }} />}
-              {preview.kind === 'text' && <pre style={{ margin: 0, overflow: 'auto', maxHeight: '62vh', fontSize: 12 }}>{preview.content || ''}</pre>}
-              {preview.kind === 'binary' && <p className="small faint">Noyce can't show this file type here. It is still attached, and the agent can read it once you send.</p>}
+              <FileContents file={preview} text={preview.content} otherwise={<p className="small faint">Noyce can&apos;t show this file type here. It is still attached, and the agent can read it once you send.</p>} />
             </div>
           </div>
-        )}
+        )}</SendToAgent.Provider>}
         {noTmux && <Confirm title="Start without tmux?" body={noTmux.message} action="Start without tmux" tone="primary"
           onCancel={() => setNoTmux(null)} onConfirm={() => { const { text, files, folder: there } = noTmux; setNoTmux(null); void startRemote(text, false, files, there); }} />}
         {trustAsk && <ProjectTrustDialog source={source} folder={trustAsk.folder} name={trustAsk.name} mode="first" initial={trustAsk.state}
