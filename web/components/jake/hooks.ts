@@ -42,3 +42,38 @@ export function useStepper(count: number, ms: number, playing: boolean, initial 
   }, [step, playing, manual, count, ms]);
   return { step, auto: playing && !manual, choose: (next: number) => { setManual(true); setStep(next); } };
 }
+
+/**
+ * Plays each part's entrance the first time it scrolls into view, and never again. Parts are only hidden once
+ * this runs, so the page is whole without scripts, with reduced motion and for anything already on screen.
+ * The opening is marked in the page itself and plays while it loads; here it is only cleared away.
+ */
+export function useEntrances(root: RefObject<HTMLElement | null>, parts: string) {
+  useEffect(() => {
+    const opening = root.current?.querySelector<HTMLElement>('[data-enter="now"]');
+    const timer = window.setTimeout(() => { if (opening) delete opening.dataset.enter; }, 4200);
+    return () => window.clearTimeout(timer);
+  }, [root]);
+  useEffect(() => {
+    if (!root.current || typeof IntersectionObserver === "undefined" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const timers: number[] = [];
+    const nodes = [...root.current.querySelectorAll<HTMLElement>(parts)].filter((it) => it.getBoundingClientRect().top > window.innerHeight);
+    const observer = new IntersectionObserver((entries) => {
+      for (const { isIntersecting, target, boundingClientRect } of entries) {
+        if (!isIntersecting) continue;
+        observer.unobserve(target);
+        const node = target as HTMLElement;
+        // Side by side, they come in from left to right.
+        node.style.setProperty("--wait", `${Math.max(0, boundingClientRect.left / window.innerWidth) * 0.32}s`);
+        node.dataset.enter = "now";
+        timers.push(window.setTimeout(() => { delete node.dataset.enter; }, 3000));
+      }
+    }, { rootMargin: "0px 0px -14% 0px" });
+    for (const node of nodes) { node.dataset.enter = "wait"; observer.observe(node); }
+    return () => {
+      observer.disconnect();
+      timers.forEach((it) => window.clearTimeout(it));
+      for (const node of nodes) delete node.dataset.enter;
+    };
+  }, [root, parts]);
+}

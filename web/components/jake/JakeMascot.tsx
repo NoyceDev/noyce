@@ -1,28 +1,43 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { mountJake, type JakeHandle, type JakeMood } from "../../lib/jake-motion";
+import type { JakeOutfit } from "../../lib/jake-outfits";
 
-const MOOD_WORDS: Record<JakeMood, string> = { watching: "watching", working: "working", waiting: "waiting for you", done: "done" };
+const MOOD_WORDS: Partial<Record<JakeMood, string>> = { waiting: "waiting for you", love: "purring", sleepy: "asleep" };
 
-/** Jake, drawn and animated in the browser. Clicking him makes him hop. */
-export default function JakeMascot({ mood = "watching", className, followPointer = true }: { mood?: JakeMood; className?: string; followPointer?: boolean }) {
+type Props = {
+  mood?: JakeMood;
+  outfit?: JakeOutfit;
+  className?: string;
+  followPointer?: boolean;
+  /** Set when something next to him already says what he is doing. */
+  decorative?: boolean;
+  /** For callers that make him hop, spin or catch something. */
+  handle?: RefObject<JakeHandle | null>;
+};
+
+/** Jake, drawn and animated in the browser. Clicking him makes him hop, unless the caller plays with him itself. */
+export default function JakeMascot({ mood = "watching", outfit = "plain", className, followPointer = true, decorative = false, handle }: Props) {
   const host = useRef<HTMLDivElement>(null);
-  const jake = useRef<JakeHandle | null>(null);
+  const own = useRef<JakeHandle | null>(null);
+  const jake = handle ?? own;
+  const words = `Jake, ${MOOD_WORDS[mood] ?? mood}`;
 
   useEffect(() => {
     if (!host.current) return;
-    const handle = mountJake(host.current, { mood, followPointer, label: `Jake, ${MOOD_WORDS[mood]}` });
-    jake.current = handle;
-    return () => { handle.destroy(); jake.current = null; };
-    // Mounted once; mood changes go through setMood below.
+    const mounted = mountJake(host.current, { mood, outfit, followPointer, label: words });
+    jake.current = mounted;
+    return () => { mounted.destroy(); jake.current = null; };
+    // Mounted once; mood and outfit changes go through the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followPointer]);
 
   useEffect(() => {
     jake.current?.setMood(mood);
-    host.current?.querySelector("svg")?.setAttribute("aria-label", `Jake, ${MOOD_WORDS[mood]}`);
-  }, [mood]);
+    host.current?.querySelector("svg")?.setAttribute("aria-label", words);
+  }, [jake, mood, words]);
+  useEffect(() => { jake.current?.setOutfit(outfit); }, [jake, outfit]);
 
-  return <div ref={host} className={`jk-mascot${className ? ` ${className}` : ""}`} onClick={() => jake.current?.hop()} />;
+  return <div ref={host} aria-hidden={decorative || undefined} className={`jk-mascot${className ? ` ${className}` : ""}`} onClick={handle ? undefined : () => jake.current?.hop()} />;
 }

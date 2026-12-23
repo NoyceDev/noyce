@@ -1,0 +1,604 @@
+/* noyce.dev/jake. One loud thing (Jake and his jobs), everything around him quiet. Shared pieces are in jake.css. */
+
+@property --jk-tint { syntax: "<color>"; inherits: true; initial-value: #dd9064; }
+
+.jk-page { --jk-spring: cubic-bezier(.3, 1.45, .5, 1); --jk-tile: #0a0f0e; background: #000; }
+.jk-page h1, .jk-page h2 { font-family: var(--pm-display); font-weight: 650; letter-spacing: -.035em; color: #fff; text-wrap: balance; }
+.jk-page h2 { font-size: clamp(32px, 4.2vw, 56px); line-height: 1.06; }
+
+/* ---------- top ---------- */
+/* The opening always fits the window: the words take what they need, the stage gets the rest. */
+.jk-top { position: relative; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: 100svh; min-height: 640px; max-height: 1240px; padding-top: clamp(84px, 22svh - 70px, 168px); text-align: center; overflow: clip; }
+.jk-top-copy { display: grid; justify-items: center; position: relative; z-index: 5; }
+.jk-page h1 { font-size: clamp(34px, min(5.3vw, 9svh), 80px); line-height: 1; }
+.jk-top-copy > p:not(.jk-fine, .jk-meet) { max-width: 590px; margin-top: 16px; font-size: clamp(16px, 1.35vw, 19px); line-height: 1.5; color: var(--pm-text-2); text-wrap: balance; }
+.jk-try { margin-top: 20px; border-radius: 999px; padding-inline: 28px; }
+.jk-page .jk-fine { margin-top: 11px; font-size: 13.5px; color: var(--pm-text-3); text-wrap: balance; }
+.jk-fine a { color: var(--pm-text-2); text-decoration: underline; text-underline-offset: 3px; }
+.jk-fine a:hover { color: #fff; }
+.jk-keep { white-space: nowrap; }
+.jk-meet { margin-bottom: 10px; font-size: clamp(15px, 1.25vw, 17.5px); font-weight: 550; color: #e9a27b; }
+
+/* "Text Jake": the words step aside, he and the phone get the whole window */
+.jk-top[data-texting] .jk-top-copy { position: absolute; left: 0; right: 0; visibility: hidden; }
+.jk-top[data-texting] .jk-stage { grid-row: 1 / -1; --jk-sink: 110px; --jk-dark: 100%; }
+.jk-top[data-texting] .jk-center { --keep: 76px; }
+.jk-top[data-texting] .ap-write { visibility: hidden; }
+.jk-top[data-texting] .ap-thread { overflow-y: auto; scrollbar-width: none; }
+.jk-notes, .jk-ask, .jk-jobs, .jk-dock { transition: opacity .35s, visibility .35s; }
+.jk-top[data-texting] :is(.jk-notes, .jk-ask, .jk-jobs, .jk-dock) { opacity: 0; visibility: hidden; }
+.ap-turn { display: contents; }
+.ap-thread:focus:not(:focus-visible) { outline: none; }
+.ap-thread:focus-visible { outline-offset: -3px; }
+.ap-bar button.ap-ico { width: 44px; padding: 0; border: 0; border-radius: 50%; background: none; color: #f5eee5; cursor: pointer; }
+.ap-bar button.ap-ico:hover { background: #1f1f1f; }
+.ap-picks { display: grid; gap: 8px; justify-items: end; align-self: flex-end; margin-top: 4px; }
+.ap-picks button { min-height: 44px; padding: 9px 16px; border: 0; border-radius: 22px; background: none; box-shadow: inset 0 0 0 1.5px #8fb7be; color: #cfe6ea; font: 500 15px/1.35 var(--pm-sans); text-align: left; cursor: pointer; transition: background-color .2s, color .2s, scale .2s var(--pm-ease); }
+.ap-picks button:hover { background: #8fb7be; color: #07171d; }
+.ap-picks button:active, .ap-get a:active { scale: .96; }
+.ap-get { display: grid; gap: 7px; justify-items: start; }
+.ap-get a { display: inline-flex; align-items: center; height: 48px; padding: 0 24px; border-radius: 999px; background: var(--pm-copper-fill); color: var(--pm-on-copper); font-size: 16px; font-weight: 600; transition: scale .2s var(--pm-ease); }
+.ap-get span { font-size: 13px; color: #aba49b; }
+
+/* ---------- the stage ---------- */
+.jk-stage { --jk-tint: #f4b63f; position: relative; display: flex; flex-direction: column; justify-content: flex-end; container-type: size; width: min(1320px, 100%); margin: 0 auto; clip-path: inset(-400px -100vw 0); transition: --jk-tint .9s var(--pm-ease); }
+.jk-stage[data-who="detective"] { --jk-tint: #b98a5e; }
+.jk-stage[data-who="reviewer"] { --jk-tint: #d9553f; }
+.jk-stage[data-who="night"] { --jk-tint: #4a63d8; }
+.jk-stage[data-who="secretary"] { --jk-tint: #35a596; }
+.jk-stage[data-who="bouncer"] { --jk-tint: #8d5bd1; }
+.jk-stage-light { position: absolute; left: 50%; top: 40px; width: min(1080px, 150%); height: 940px; translate: -50% 0; background: radial-gradient(closest-side, color-mix(in oklab, var(--jk-tint) 42%, transparent), color-mix(in oklab, var(--jk-tint) 12%, transparent) 55%, transparent); pointer-events: none; }
+
+/* --w his width, --top how far down the phone starts, --keep what the fade and the crew cover */
+.jk-center { --s: .86; --w: clamp(150px, 36cqh, 274px); --top: calc(var(--w) * .79 + 25px); --keep: 124px; position: absolute; left: 50%; top: 0; width: calc(393px * var(--s) + 26px); translate: -50% 0; }
+.jk-lead { transform-origin: 50% 84%; position: relative; z-index: 2; display: block; width: var(--w); margin: 12px auto 0; padding: 0; border: 0; background: none; cursor: grab; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.jk-page .jk-lead:focus-visible { border-radius: 60px; }
+.jk-lead .jk-mascot { pointer-events: none; }
+/* He leans on the phone, so his floor shadow would land on its screen. */
+.jk-lead svg > ellipse { display: none; }
+/* only ever seen while the page opens */
+.jk-ufo { display: none; position: absolute; z-index: 0; left: 50%; top: 26px; width: 104px; margin-left: -52px; pointer-events: none; }
+.jk-ufo svg { display: block; width: 100%; }
+.jk-says { position: absolute; z-index: 3; left: calc(100% - 94px); top: 10px; width: max-content; max-width: 290px; margin: 0; padding: 11px 17px 12px; border-radius: 20px 20px 20px 5px; background: #fff; color: #10100f; font: 650 17px/1.25 var(--pm-display); letter-spacing: -.01em; text-align: left; rotate: 5deg; transform-origin: 0 100%; box-shadow: 0 16px 34px -14px rgb(0 0 0 / .8); }
+
+/* an iPhone: titanium edge, black bezel, the app's own screen at 393 x 852 */
+.jk-iphone { position: relative; z-index: 1; width: calc(393px * var(--s) + 26px); height: calc(852px * var(--s) + 26px); margin: calc(var(--w) * -.153) auto 0; padding: 4px; border-radius: calc(55px * var(--s) + 13px); background: linear-gradient(90deg, #8d8983, #3f3d3a 2.5%, #57534e 50%, #3f3d3a 97.5%, #8d8983); box-shadow: inset 0 0 2px 1px rgb(255 255 255 / .28), 0 60px 90px -40px #000; }
+.jk-glass { width: 100%; height: 100%; padding: 9px; border-radius: calc(55px * var(--s) + 9px); background: #000; box-shadow: inset 0 0 0 1.5px #1d1c1b; }
+.jk-key { position: absolute; z-index: -1; width: 5px; border-radius: 2px; background: linear-gradient(90deg, #7d7973, #3b3936); }
+.jk-key:not(.is-power) { left: -3px; }
+.jk-key.is-action { top: 17%; height: 4%; }
+.jk-key.is-up { top: 24%; height: 7.5%; }
+.jk-key.is-down { top: 33.5%; height: 7.5%; }
+.jk-key.is-power { right: -3px; top: 27%; height: 12%; rotate: 180deg; }
+
+.ap { position: relative; display: flex; flex-direction: column; width: 393px; height: 852px; overflow: hidden; border-radius: 55px; background: #050505; color: #f5eee5; font: 400 14.5px/1.4 var(--pm-sans); text-align: left; scale: var(--s); transform-origin: 0 0; }
+.ap-status { display: grid; grid-template-columns: 1fr 124px 1fr; align-items: center; justify-items: center; height: 58px; padding-top: 5px; background: #000; color: #fff; }
+.ap-status b { font-size: 17px; font-weight: 600; }
+.ap-island { width: 124px; height: 36px; border-radius: 18px; background: #000; }
+.ap-bar { display: grid; grid-template-columns: 44px 40px 1fr 44px 44px; column-gap: 4px; align-items: center; height: 54px; padding: 0 8px; background: #000; }
+.ap-bar p { padding-left: 4px; }
+.ap-bar b { display: block; font-size: 15px; font-weight: 600; line-height: 20px; }
+.ap-bar p span { display: flex; gap: 6px; align-items: center; font-size: 13px; line-height: 18px; color: #aba49b; }
+.ap-bar p i { width: 8px; height: 8px; border-radius: 50%; background: #2fae66; }
+.ap-ico { display: grid; place-items: center; height: 44px; color: #aba49b; }
+/* As tall as what is left on the screen, with the newest message always in sight; older ones move up. */
+.ap-thread { display: flex; flex: none; flex-direction: column-reverse; height: clamp(96px, calc((100cqh - var(--top) - var(--keep)) / var(--s) - 112px), 580px); overflow: hidden; }
+.ap-lines { display: flex; flex: none; flex-direction: column; gap: 10px; align-items: flex-start; margin-bottom: auto; padding: 18px 16px; }
+.ap-day { align-self: center; font-size: 12px; font-weight: 500; color: #aba49b; }
+.ap-bub { max-width: 85%; padding: 7px 12px 8px; border-radius: 18px 18px 18px 6px; background: #1f1f1f; font-size: 15px; line-height: 21px; transform-origin: 0 100%; }
+.ap-bub time { float: right; margin: 4px -2px -3px 11px; font-size: 11px; line-height: 15px; color: #c1c0bb; }
+.ap-bub.is-you { align-self: flex-end; border-radius: 18px 18px 6px 18px; background: #8fb7be; color: #07171d; transform-origin: 100% 100%; }
+.ap-bub.is-you time { color: #283d44; }
+.ap-bub.is-typing { padding: 11px 14px; }
+.ap-card { display: grid; grid-template-columns: 16px 1fr 14px; gap: 12px; align-items: center; width: 85%; min-height: 56px; padding: 8px 14px; border-radius: 16px; background: #171717; color: #aba49b; }
+.ap-card .ap-card-body { grid-column: 1 / -1; margin: -2px 0 6px; font-size: 14.5px; line-height: 1.5; color: #ddd6cc; }
+.ap-card b { display: block; overflow: hidden; font-size: 14px; font-weight: 600; line-height: 20px; color: #f5eee5; text-overflow: ellipsis; white-space: nowrap; }
+.ap-card span { font-size: 13px; line-height: 18px; }
+.ap-acts { display: flex; gap: 6px; }
+.ap-acts button { display: inline-flex; gap: 6px; align-items: center; height: 44px; padding: 0 17px; border: 0; border-radius: 999px; background: none; color: #f5eee5; box-shadow: inset 0 0 0 1px #353535; font: 500 14.5px var(--pm-sans); cursor: pointer; transition: background-color .2s, scale .2s var(--pm-ease); }
+.ap-acts button:hover { background: #1f1f1f; }
+.ap-acts button:active { scale: .96; }
+.ap-acts .is-go, .ap-acts .is-go:hover { background: #8fb7be; color: #07171d; box-shadow: none; }
+.ap-write { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; justify-items: center; height: 54px; margin: auto 12px 12px; padding: 5px; border-radius: 27px; background: #0d0d0d; box-shadow: inset 0 0 0 1px #2c2c2c; color: #aba49b; font-size: 16px; }
+.ap-write span { justify-self: start; padding-left: 4px; }
+.ap-tabs { display: grid; grid-template-columns: repeat(5, 1fr); height: 84px; padding-top: 11px; border-top: 1px solid #1c1c1c; background: #000; font-size: 11px; color: #9c958c; }
+.ap-tabs span { display: grid; grid-template-rows: 24px auto; gap: 3px; align-content: start; place-items: center; }
+.ap-tabs .is-on { color: #f5eee5; }
+.ap-home { position: absolute; left: 50%; bottom: 8px; width: 138px; height: 5px; border-radius: 3px; background: #f5eee5; translate: -50% 0; }
+.ap .jk-face { border-radius: 0; }
+
+/* his texts, stacked like a lock screen */
+.jk-notes { position: absolute; z-index: 1; left: 5.5%; top: 118px; width: 330px; height: 250px; }
+.jk-note { position: absolute; inset: 0 0 auto; display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 12px; align-items: start; min-height: 74px; padding: 14px 16px 14px 14px; border-radius: 24px; background: #17191a; box-shadow: inset 0 1px 0 rgb(255 255 255 / .09), 0 20px 40px -24px #000; text-align: left; }
+.jk-note p { font-size: 14px; line-height: 1.36; color: rgb(255 255 255 / .78); }
+.jk-note b { display: block; font-size: 14.5px; font-weight: 600; color: #fff; }
+.jk-note time { font-size: 12.5px; color: rgb(255 255 255 / .6); }
+.jk-note[data-place="1"] { transform: translateY(88px); opacity: .8; }
+.jk-note[data-place="2"] { transform: translateY(176px) scale(.98); opacity: .42; }
+.jk-note[data-place="3"] { transform: translateY(224px) scale(.92); opacity: 0; }
+
+/* what waits for you */
+.jk-ask { position: absolute; z-index: 3; right: 6.5%; top: 236px; width: 306px; padding: 20px; border-radius: 28px; background: #17191a; box-shadow: inset 0 1px 0 rgb(255 255 255 / .1), 0 30px 60px -30px #000; text-align: left; }
+.jk-ask-q { min-height: 2.6em; font: 600 19px/1.3 var(--pm-display); letter-spacing: -.015em; color: #fff; text-wrap: balance; }
+.jk-ask-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 16px; }
+.jk-ask button { height: 44px; border: 0; border-radius: 999px; background: rgb(255 255 255 / .11); color: #fff; font: 550 15px var(--pm-sans); cursor: pointer; transition: background-color .2s, scale .2s var(--pm-ease); }
+.jk-ask button:hover { background: rgb(255 255 255 / .18); }
+.jk-ask button:active { scale: .96; }
+.jk-ask .is-yes { background: #fff; color: #10100f; }
+.jk-ask .is-yes:hover { background: #ffe6d8; }
+.jk-ask .jk-ask-again { width: 100%; margin-top: 16px; }
+
+/* jobs: die-cut stickers you can throw at him */
+.jk-job { position: absolute; z-index: 4; }
+.jk-job button { display: block; padding: 5px; border: 0; border-radius: 17px; background: #fff; cursor: grab; touch-action: manipulation; user-select: none; -webkit-user-select: none; filter: drop-shadow(0 12px 16px rgb(0 0 0 / .55)); }
+.jk-job span { display: block; padding: 9px 15px 10px; border-radius: 12px; font: 700 16px/1.15 var(--pm-display); letter-spacing: -.02em; white-space: nowrap; transition: scale .35s var(--jk-spring); }
+.jk-job button.is-held { cursor: grabbing; z-index: 9; }
+.jk-job.is-builder { left: 7%; top: 30px; rotate: -7deg; }
+.jk-job.is-builder span { background: #f4b63f; color: #221704; }
+.jk-job.is-night { left: 24.5%; top: 72px; rotate: 6deg; }
+.jk-job.is-night span { background: #3a50a8; color: #fff; }
+.jk-job.is-detective { right: 8%; top: 40px; rotate: 6deg; }
+.jk-job.is-detective span { background: #6b503d; color: #fff; }
+.jk-job.is-reviewer { right: 17%; top: 150px; rotate: -5deg; }
+.jk-job.is-reviewer span { background: #c43d2a; color: #fff; }
+.jk-job.is-secretary { left: 13%; top: 402px; rotate: 5deg; }
+.jk-job.is-secretary span { background: #1f7d72; color: #fff; }
+.jk-job.is-bouncer { right: 12%; top: 418px; rotate: -4deg; }
+.jk-job.is-bouncer span { background: #17161c; color: #fff; }
+
+/* the crew */
+/* The phone and the light behind it sink into the dark where the section ends. */
+.jk-stage::after { content: ""; position: absolute; z-index: 3; left: 50%; bottom: 0; width: 100vw; height: var(--jk-sink, clamp(130px, 32cqh, 290px)); translate: -50% 0; background: linear-gradient(rgb(0 0 0 / 0) calc(var(--jk-dark, 100%) * 0), rgb(0 0 0 / 0.04) calc(var(--jk-dark, 100%) * 0.12), rgb(0 0 0 / 0.14) calc(var(--jk-dark, 100%) * 0.25), rgb(0 0 0 / 0.3) calc(var(--jk-dark, 100%) * 0.38), rgb(0 0 0 / 0.5) calc(var(--jk-dark, 100%) * 0.5), rgb(0 0 0 / 0.7) calc(var(--jk-dark, 100%) * 0.62), rgb(0 0 0 / 0.86) calc(var(--jk-dark, 100%) * 0.75), rgb(0 0 0 / 0.965) calc(var(--jk-dark, 100%) * 0.88), rgb(0 0 0 / 1) calc(var(--jk-dark, 100%) * 1)); pointer-events: none; }
+/* Three stand on each side of the phone. */
+.jk-dock { position: absolute; z-index: 4; left: 4.5%; right: 4.5%; bottom: clamp(14px, 24cqh - 110px, 130px); display: grid; grid-template-columns: repeat(3, 1fr) 390px repeat(3, 1fr); pointer-events: none; }
+.jk-dock button { display: grid; justify-items: center; gap: 4px; padding: 14px 4px 10px; border: 0; border-radius: 26px; background: none; color: rgb(255 255 255 / .74); font: 500 14px/1.2 var(--pm-sans); cursor: pointer; pointer-events: auto; transition: background-color .3s, color .3s; }
+.jk-dock button:nth-child(4) { grid-column: 5; }
+.jk-dock .jk-mascot { width: clamp(52px, 6.4vw, 92px); pointer-events: none; transform-origin: 50% 90%; transition: scale .4s var(--jk-spring), translate .4s var(--jk-spring); }
+.jk-dock button:hover .jk-mascot { scale: 1.14; translate: 0 -5px; }
+.jk-dock button[aria-pressed="true"] { background: rgb(255 255 255 / .13); color: #fff; }
+.jk-pause { position: absolute; z-index: 5; left: 50%; bottom: 6px; translate: -50% 0; display: inline-flex; gap: 7px; align-items: center; height: 32px; padding: 0 12px; border: 0; border-radius: 999px; background: none; color: var(--pm-text-3); font: 500 13px var(--pm-sans); cursor: pointer; }
+.jk-pause:hover { color: #fff; }
+
+/* ---------- sections ---------- */
+.jk-sec { padding-top: clamp(104px, 13vw, 184px); }
+.jk-sec-head { display: grid; justify-items: center; max-width: 780px; margin: 0 auto clamp(36px, 4.5vw, 60px); text-align: center; }
+.jk-sec-head p { max-width: 560px; margin-top: 16px; font-size: 18px; line-height: 1.5; color: var(--pm-text-2); text-wrap: balance; }
+
+/* ---------- three desks, one Jake ---------- */
+.jk-crew { position: relative; display: flex; flex-direction: column; height: clamp(600px, 78svh, 660px); overflow: hidden; border-radius: 40px; --desk: 262px; background: linear-gradient(#092120, #0c2b2a) 0 100% / 100% calc(var(--desk) + 34px) no-repeat, linear-gradient(#1f6a64, #18514d 70%); isolation: isolate; }
+.jk-tray { position: relative; z-index: 4; display: flex; flex-wrap: wrap; gap: 12px 14px; justify-content: center; padding: 32px 24px 0; }
+.jk-tray li:nth-child(odd) { rotate: -3deg; }
+.jk-tray li:nth-child(even) { rotate: 2.5deg; }
+.jk-tag { display: block; padding: 4px; border: 0; border-radius: 15px; background: #fff; filter: drop-shadow(0 8px 10px rgb(0 0 0 / .32)); }
+.jk-tag > span { display: block; padding: 8px 14px 9px; border-radius: 11px; background: var(--back); color: var(--ink); font: 700 15.5px/1.15 var(--pm-display); letter-spacing: -.02em; white-space: nowrap; }
+.jk-tray .jk-tag { cursor: grab; touch-action: manipulation; user-select: none; -webkit-user-select: none; transition: opacity .3s, scale .4s var(--jk-spring); }
+.jk-tray .jk-tag:hover { scale: 1.07; }
+.jk-tray .jk-tag:active { cursor: grabbing; }
+.jk-tray .jk-tag[aria-disabled="true"] { opacity: .22; scale: .94; cursor: default; }
+.jk-room { position: relative; flex: 1; }
+.jk-desk { position: absolute; bottom: calc(var(--desk) - 84px); width: 30%; display: grid; justify-items: center; translate: -50% 0; left: 18%; }
+.jk-desk:nth-child(2) { left: 50%; }
+.jk-desk:nth-child(3) { left: 82%; }
+.jk-screen { position: relative; display: grid; gap: 12px; place-items: center; align-content: center; width: min(236px, 90%); aspect-ratio: 1.3; border: 9px solid #e8e2d8; border-radius: 22px; background: #fff; transform-origin: 50% 100%; transition: background-color .4s; }
+.jk-screen img { width: 33%; height: auto; transition: opacity .4s; }
+.jk-bar { width: 62%; height: 7px; overflow: hidden; border-radius: 4px; background: #dfe5e3; }
+.jk-bar i { display: block; height: 100%; border-radius: 4px; background: #2b8c66; transform-origin: 0 50%; transition: scale .1s linear; }
+.jk-tick { position: absolute; right: -20px; top: -20px; width: 46px; height: 46px; padding: 9px; border-radius: 50%; background: #2b8c66; color: #fff; scale: 0; transition: scale .4s var(--jk-spring); }
+.jk-desk[data-state="done"] .jk-tick { scale: 1; }
+.jk-desk[data-state="free"] .jk-bar { opacity: 0; }
+.jk-desk[data-state="asleep"] .jk-screen { background: #8fa3a0; rotate: 4deg; }
+.jk-desk[data-state="asleep"] img { opacity: .5; }
+.jk-screen { transition: background-color .4s, rotate .5s var(--jk-spring); }
+.jk-zz { position: absolute; right: 46px; top: -26px; font: 700 20px/1 var(--pm-display); color: #fff; opacity: 0; }
+.jk-desk[data-state="asleep"] .jk-zz { opacity: 1; }
+.jk-zz i { position: absolute; font-style: normal; }
+.jk-zz i:nth-child(2) { left: 13px; bottom: 6px; font-size: 26px; }
+.jk-zz i:nth-child(3) { left: 30px; bottom: 26px; font-size: 32px; }
+.jk-tag.is-on { position: absolute; z-index: 1; top: calc(100% - 78px); rotate: -3deg; }
+.jk-board { width: 100%; margin-top: 8px; padding: 9px 0 10px; border-radius: 12px; background: #e8e2d8; color: #1c2b29; font: 650 16px/1 var(--pm-display); text-align: center; }
+.jk-desk::after { content: ""; width: 82%; height: 84px; background: linear-gradient(90deg, #b9b2a6 11px, transparent 11px calc(100% - 11px), #b9b2a6 calc(100% - 11px)); }
+.jk-runner { position: absolute; z-index: 3; bottom: 2px; left: calc(18% + var(--at) * 32%); width: 232px; margin-left: -116px; transition: left .62s cubic-bezier(.5, 0, .2, 1); }
+.jk-runner .jk-mascot { cursor: default; }
+.jk-runner .jk-says { left: 86%; top: 34px; font-size: 17px; }
+.jk-runner[data-at="2"] .jk-says { left: auto; right: 86%; border-radius: 20px 20px 5px 20px; rotate: -5deg; transform-origin: 100% 100%; }
+/* on the flat of his head, between the ears */
+.jk-stack { position: absolute; z-index: 2; left: 0; right: 0; bottom: 67%; display: flex; flex-direction: column-reverse; align-items: center; }
+.jk-stack .jk-tag { margin-top: -3px; }
+.jk-stack .jk-tag:nth-child(odd) { rotate: -4deg; }
+.jk-stack .jk-tag:nth-child(even) { rotate: 5deg; }
+
+/* ---------- more than code ---------- */
+.jk-any { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 24px 48px; align-items: center; }
+.jk-any-asks { display: grid; gap: 10px; justify-items: end; }
+.jk-any-asks button { padding: 13px 20px 14px; border: 0; border-radius: 25px 25px 7px 25px; background: #1b2120; color: rgb(255 255 255 / .84); font: 450 clamp(16px, 1.5vw, 19px)/1.35 var(--pm-sans); text-align: right; cursor: pointer; transform-origin: 100% 50%; transition: background-color .3s, color .3s, scale .4s var(--jk-spring); }
+.jk-any-asks button:hover { background: #28302e; }
+.jk-any-asks button[aria-pressed="true"] { background: var(--pm-copper-fill); color: #fff; scale: 1.05; }
+.jk-any-answer { display: grid; justify-items: center; align-content: end; min-height: 370px; }
+.jk-any-answer .jk-mascot { width: min(350px, 86%); }
+.jk-says.is-below { position: relative; left: 0; top: 0; max-width: 310px; margin-bottom: 22px; padding: 15px 21px 16px; border-radius: 24px 24px 24px 6px; font-size: 21px; rotate: -2deg; }
+
+/* ---------- the wall ---------- */
+.jk-wall { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: 356px; gap: 14px; }
+.jk-tile { position: relative; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; border-radius: 32px; background: var(--jk-tile); isolation: isolate; }
+.jk-tile-copy { position: relative; z-index: 2; padding: 0 26px 26px; }
+.jk-tile h3 { font: 620 22px/1.18 var(--pm-display); letter-spacing: -.022em; color: #fff; text-wrap: balance; }
+.jk-tile-copy p { max-width: 34em; margin-top: 7px; font-size: 15.5px; line-height: 1.45; color: rgb(255 255 255 / .72); text-wrap: pretty; }
+.jk-tile-art { position: relative; flex: 1; min-height: 0; }
+.jk-tile-art .jk-mascot { position: absolute; cursor: default; }
+.jk-tile.is-night { grid-column: span 4; grid-row: span 2; background: linear-gradient(180deg, #0a1030, #1c2a6b); }
+.jk-tile.is-broke { grid-column: span 5; background: #2a1d07; }
+.jk-tile.is-timer { grid-column: span 3; }
+.jk-tile.is-words { grid-column: span 4; }
+.jk-tile.is-limit { grid-column: span 4; }
+.jk-tile.is-move { grid-column: span 7; }
+.jk-tile.is-memory { grid-column: span 5; background: #32130d; }
+.jk-tile.is-morning { grid-column: span 6; background: linear-gradient(180deg, #7c3517, #c4683a); }
+.jk-tile.is-morning .jk-tile-copy p { color: #fff; }
+.jk-tile.is-day { grid-column: span 6; background: #06211e; }
+
+.is-night .jk-mascot { width: 88%; left: 7%; bottom: 34px; }
+.jk-clock { position: absolute; left: 26px; top: 20px; font: 600 76px/1 var(--pm-display); letter-spacing: -.045em; color: rgb(255 255 255 / .92); font-variant-numeric: tabular-nums; }
+.jk-moon { position: absolute; right: -46px; top: 74px; width: 156px; height: 156px; border-radius: 50%; background: #f4dfa0; }
+.is-broke .jk-mascot { width: 242px; right: 14px; bottom: -4px; }
+.jk-checks { position: absolute; left: 26px; top: 44px; display: grid; gap: 9px; }
+.jk-checks span { display: flex; gap: 11px; align-items: center; width: max-content; padding: 10px 18px 10px 13px; border-radius: 999px; background: rgb(255 255 255 / .1); color: #fff; font-size: 15px; font-weight: 500; }
+.jk-checks i { width: 11px; height: 11px; border-radius: 50%; background: #7bd39a; }
+.jk-dial { position: absolute; inset: 24px 0 auto; display: grid; place-content: center; justify-items: center; width: 176px; aspect-ratio: 1; margin: auto; border-radius: 50%; background: radial-gradient(closest-side, var(--jk-tile) 86%, transparent 87%), conic-gradient(var(--pm-copper) calc(var(--p) * 1turn), #232b29 0); }
+.jk-dial b { font: 600 39px/1 var(--pm-display); letter-spacing: -.035em; color: #fff; font-variant-numeric: tabular-nums; }
+.jk-dial small { margin-top: 5px; font-size: 14px; color: rgb(255 255 255 / .7); }
+.jk-relay { position: absolute; inset: 0 26px; display: flex; justify-content: space-between; align-items: center; }
+.jk-relay > span { display: grid; justify-items: center; gap: 14px; width: 86px; padding: 20px 0 16px; border-radius: 24px; background: #fff; }
+.jk-relay i { width: 54px; height: 11px; border-radius: 6px; background: linear-gradient(90deg, #2f8f59 78%, #cfd6d4 0); }
+.jk-relay .is-empty { opacity: .5; }
+.jk-relay .is-empty i { background: linear-gradient(90deg, #c43d2a 7%, #cfd6d4 0); }
+.is-limit .jk-mascot { width: 142px; left: calc(50% - 71px); top: 72px; }
+/* a real phone, cut off by the card's own text */
+.is-words .jk-tile-art { overflow: hidden; margin-bottom: -40px; mask-image: linear-gradient(#000 74%, rgb(0 0 0 / .82) 80%, rgb(0 0 0 / .5) 87%, rgb(0 0 0 / .16) 94%, transparent); }
+.is-words > :not(.jk-tile-art) { position: relative; }
+.is-words .jk-iphone { --s: .67; --w: 0px; margin: 18px auto 0; box-shadow: inset 0 0 2px 1px rgb(255 255 255 / .28); }
+.ap.is-lock { background: radial-gradient(120% 60% at 20% 0, #c4683a, transparent 70%), radial-gradient(120% 70% at 100% 30%, #2e6b73, transparent 70%), #0b2229; color: #fff; text-align: center; }
+.is-lock .ap-status { background: none; }
+.ap-date { margin-top: 6px; font-size: 21px; font-weight: 550; line-height: 1.2; }
+.ap-clock { font: 650 100px/1 var(--pm-display); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.ap-push { display: flex; gap: 12px; align-items: center; margin: 14px 12px 0; padding: 14px; border-radius: 26px; background: rgb(20 26 28 / .62); text-align: left; }
+.ap-push p { flex: 1; font-size: 16px; line-height: 1.3; }
+.ap-push b { display: flex; justify-content: space-between; font-weight: 600; }
+.ap-push time { font-size: 14px; font-weight: 400; color: rgb(255 255 255 / .8); }
+.ap-push .jk-face { border-radius: 10px; }
+
+/* from the laptop to the server; every scene starts where the last one ended */
+.jk-move { --lw: 206px; --jw: 128px; --sw: 164px; --sh: 100px; --out: calc(var(--lw) / 2 + var(--jw) / 2 + 8px); --far: calc(100cqw - var(--sw) / 2 - var(--lw) / 2 - 20px); position: absolute; inset: 0 34px 26px; container-type: inline-size; border-bottom: 4px solid #26302e; }
+.jk-laptop { position: absolute; left: 10px; bottom: 0; width: var(--lw); }
+.jk-lid { display: block; width: 88%; aspect-ratio: 1.5; margin: 0 auto; padding: 7px; border-radius: 12px 12px 3px 3px; background: #a3adab; transform-origin: 50% 100%; }
+.jk-lid i { display: block; height: 100%; border-radius: 6px; background: linear-gradient(160deg, #2a7a78, #0f3534); }
+.jk-base { position: relative; display: block; height: 13px; border-radius: 3px 3px 10px 10px; background: #c3cbc9; }
+.jk-server { position: absolute; right: 10px; bottom: 0; display: grid; gap: 5px; width: var(--sw); height: var(--sh); padding: 8px; border-radius: 13px; background: #3a4644; }
+.jk-server span { display: flex; gap: 7px; align-items: center; padding: 0 11px; border-radius: 6px; background: #161d1c; }
+.jk-server i { width: 8px; height: 8px; border-radius: 50%; background: #45524f; transition: background-color .3s; }
+.jk-server b { flex: 1; height: 8px; margin-left: 12px; border-radius: 4px; background: #2a3432; }
+.jk-move:is([data-scene="home"], [data-scene="leave"]) .jk-server i { background: #7bd39a; }
+.jk-mover { position: absolute; left: calc(10px + var(--lw) / 2 - var(--jw) / 2); bottom: 13px; width: var(--jw); }
+.jk-hopper { transform-origin: 50% 92%; }
+.is-move .jk-mover .jk-mascot { position: static; }
+.is-move .jk-mover svg > ellipse { display: none; }
+/* shut on him: the lid rests on his flat body until he is out */
+.jk-move[data-scene="close"] .jk-lid { transform: translateY(-15px) scaleY(.075); }
+.jk-move[data-scene="close"] .jk-hopper { scale: 1.42 .17; }
+.jk-move:is([data-scene="squeeze"], [data-scene="run"], [data-scene="home"], [data-scene="leave"]) .jk-lid { transform: scaleY(.075); }
+.jk-move[data-scene="squeeze"] .jk-mover { translate: var(--out) 13px; }
+.jk-move:is([data-scene="run"], [data-scene="home"], [data-scene="leave"]) .jk-mover { translate: var(--far) calc(26px - var(--sh)); }
+.jk-move[data-scene="leave"] .jk-hopper { scale: .5 0; }
+.is-memory .jk-mascot { width: 236px; right: 8px; bottom: -4px; }
+.jk-sticky { position: absolute; left: 30px; top: 36px; width: 186px; min-height: 152px; padding: 22px 18px; background: #ffd98a; color: #2b1c05; font: 600 20px/1.25 var(--pm-display); letter-spacing: -.015em; rotate: -4deg; box-shadow: 0 18px 28px -14px rgb(0 0 0 / .6); }
+.is-morning .jk-mascot { width: 252px; right: 14px; bottom: -4px; }
+.jk-brief { position: absolute; left: 26px; top: 34px; display: grid; gap: 9px; justify-items: start; }
+.jk-tile .jk-brief li { padding: 11px 17px; border-radius: 20px 20px 20px 6px; background: #fff; color: #2b130a; font-size: 15px; font-weight: 500; line-height: 1.3; }
+.is-day .jk-mascot { width: 246px; right: 16px; bottom: -2px; }
+.jk-dayline { position: absolute; left: 26px; top: 30px; display: grid; gap: 7px; width: 250px; }
+.jk-dayline span { display: flex; gap: 13px; align-items: center; height: 42px; padding: 0 16px; border-radius: 14px; background: rgb(255 255 255 / .12); color: #fff; font-size: 15px; font-weight: 500; }
+.jk-dayline b { width: 44px; font-weight: 500; color: rgb(255 255 255 / .76); font-variant-numeric: tabular-nums; }
+.jk-dayline .is-free { height: 84px; background: #35a596; color: #04110f; }
+.jk-dayline .is-free b { color: #04110f; }
+
+/* ---------- the door ---------- */
+.jk-door { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px 64px; align-items: center; max-width: 1040px; margin-inline: auto; }
+.jk-door-man { position: relative; display: grid; justify-items: center; padding-top: 44px; }
+.jk-door-man .jk-mascot { width: min(450px, 100%); }
+.jk-door-man .jk-says { max-width: 320px; left: 52%; top: 0; font-size: 20px; }
+.jk-door .jk-trust { overflow: clip; border-radius: 30px; background: var(--jk-tile); box-shadow: none; }
+.jk-door .jk-trust input:checked { background: var(--pm-copper-fill); }
+.jk-door .jk-trust .is-on .jk-trust-state { color: #ffb38a; }
+.jk-never { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px 28px; margin-top: clamp(52px, 6vw, 80px); }
+.jk-never li { font-size: 15.5px; line-height: 1.45; color: var(--pm-text-2); text-wrap: pretty; }
+
+/* ---------- the end ---------- */
+/* The last screen: the footer takes what it needs, his name grows into what is left. */
+.jk-last { display: flex; flex-direction: column; min-height: 100svh; padding-top: 65px; }
+.jk-end { flex: 1; display: flex; flex-direction: column; gap: clamp(16px, 3.4svh, 40px); padding-block: clamp(18px, 5svh, 64px) clamp(16px, 3.4svh, 40px); text-align: center; overflow: clip; }
+.jk-end-copy { display: grid; justify-items: center; }
+.jk-page .jk-end h2 { font-size: clamp(34px, min(6.4vw, 8.4svh), 88px); line-height: 1; }
+.jk-end .jk-try { margin-top: clamp(14px, 2.6svh, 26px); }
+.jk-end-room { flex: 1; position: relative; min-height: 68px; }
+/* Laid out on its own, so its size is known before the name is measured against it. */
+.jk-end-fit { position: absolute; inset: 0; container-type: size; display: grid; place-items: center; }
+.jk-end-name { --letter: min(430px, 29cqw, 128cqh); position: relative; display: grid; place-items: center; grid-template-columns: repeat(4, 1fr); width: calc(var(--letter) * 3.1); }
+.jk-end-name > span { font: 800 var(--letter)/.74 var(--pm-display); letter-spacing: -.02em; color: #171b1a; }
+/* All of him, shoulder to shoulder across the middle of his name: every second one a step in front. */
+.jk-end-crew { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+.jk-end-crew .jk-mascot { flex: none; width: 14.6%; margin-inline: -1.15%; translate: 0 -9%; }
+.jk-end-crew .jk-mascot:nth-child(2n) { z-index: 1; translate: 0 13%; }
+.jk-end-crew svg > ellipse { display: none; }
+
+/* ---------- movement ---------- */
+@media (prefers-reduced-motion: no-preference) {
+  html:has(.jk-page) { scroll-behavior: smooth; }
+  .jk-says { animation: jk-say .5s var(--jk-spring) both; }
+  .ap-bub, .ap-card, .ap-acts, .ap-picks, .ap-get { animation: jk-say .42s var(--pm-ease) both; }
+  .jk-note { transition: transform .8s var(--pm-ease), opacity .6s; }
+  .jk-ask { animation: jk-card .6s var(--pm-ease) both; }
+  .jk-job { animation: jk-drift 7s ease-in-out infinite alternate; }
+  .jk-job:nth-child(2n) { animation-duration: 9s; animation-direction: alternate-reverse; }
+  .jk-job:nth-child(3n) { animation-duration: 11s; }
+  .jk-job:hover { animation-play-state: paused; }
+  .jk-job button:hover span { scale: 1.05; }
+  .jk-zz i { animation: jk-snore 3s ease-in-out infinite; }
+  .jk-zz i:nth-child(2) { animation-delay: .5s; }
+  .jk-zz i:nth-child(3) { animation-delay: 1s; }
+  .jk-desk[data-state="busy"] .jk-screen { animation: jk-busy .5s ease-in-out infinite; }
+  .jk-tag.is-on { animation: jk-land .45s var(--jk-spring) both; }
+  .jk-lid { transition: transform .62s cubic-bezier(.6, 0, .85, .4); }
+  .jk-move[data-scene="open"] .jk-lid { transition: transform .8s var(--jk-spring); }
+  .jk-move[data-scene="open"] .jk-hopper { animation: jk-popup .75s var(--jk-spring) .12s both; }
+  .jk-move[data-scene="close"] .jk-hopper { animation: jk-squash .62s cubic-bezier(.6, 0, .85, .4) both; }
+  .jk-move[data-scene="squeeze"] .jk-lid { animation: jk-lid .9s both; }
+  .jk-move[data-scene="squeeze"] .jk-mover { animation: jk-out-x .9s both; }
+  .jk-move[data-scene="squeeze"] .jk-hopper { animation: jk-out .9s both; }
+  .jk-move[data-scene="run"] .jk-mover { animation: jk-run-x 1.45s linear both; }
+  .jk-move[data-scene="run"] .jk-hopper { animation: jk-run 1.45s both; }
+  .jk-move[data-scene="leave"] .jk-hopper { animation: jk-dive .4s ease-in both; }
+  .jk-move[data-scene="home"] .jk-server i { animation: jk-blink .9s steps(1) infinite; }
+  .jk-move .jk-server i:nth-child(2) { animation-delay: .35s !important; }
+  .jk-move .jk-server span:nth-child(2) i { animation-duration: 1.3s !important; }
+  .jk-checks .is-bad i { animation: jk-mend 6s steps(1) infinite; }
+  .jk-steam { animation: jk-drift 3s ease-in-out infinite alternate; }
+  [data-jake-still] .jk-page * { animation-play-state: paused !important; }
+}
+/* These must be readable even while the page holds still. */
+[data-jake-still] :is(.jk-says, .ap-bub, .ap-card, .ap-acts, .ap-picks, .ap-get, .jk-ask, .jk-tag.is-on) { animation: none !important; }
+@keyframes jk-say { from { opacity: 0; transform: scale(.6); } }
+@keyframes jk-card { from { opacity: 0; transform: translateY(18px) scale(.97); } }
+@keyframes jk-drift { from { transform: translateY(-7px); } to { transform: translateY(8px); } }
+@keyframes jk-swap { from { transform: scale(.3) rotate(-40deg); } }
+@keyframes jk-walk { 0%, 12% { left: 90px; } 62%, 88% { left: calc(100% - 90px); } 100% { left: 90px; } }
+@keyframes jk-lid { 0% { transform: translateY(-15px) scaleY(.075); } 12% { transform: translateY(-19px) rotate(-1.5deg) scaleY(.075); } 24% { transform: translateY(-14px) rotate(1deg) scaleY(.075); } 52% { transform: translateY(-15px) rotate(2deg) scaleY(.075); animation-timing-function: ease-in; } 72% { transform: scaleY(.075); } 80% { transform: translateY(-4px) scaleY(.075); } 100% { transform: scaleY(.075); } }
+@keyframes jk-snore { 0% { opacity: 0; transform: translate(-6px, 10px); } 40% { opacity: .9; } 100% { opacity: 0; transform: translate(8px, -16px); } }
+@keyframes jk-busy { 0%, 100% { transform: none; } 50% { transform: scale(1.025, .965); } }
+@keyframes jk-land { from { transform: translateY(150px) scale(.8); } }
+@keyframes jk-popup { from { scale: .5 0; } }
+@keyframes jk-squash { 0%, 38% { scale: 1; } 100% { scale: 1.42 .17; } }
+/* flat as the lid, a thin end first, then he pops back to shape */
+@keyframes jk-out-x { 0%, 22% { translate: 0 0; animation-timing-function: cubic-bezier(.5, 0, .2, 1); } 34% { translate: -7px 0; } 72%, 100% { translate: var(--out) 13px; } }
+@keyframes jk-out { 0% { scale: 1.42 .17; } 12% { scale: 1.34 .2; } 24% { scale: 1.46 .15; } 52% { scale: 1.75 .13; } 72% { scale: .74 1.3; } 86% { scale: 1.12 .9; } 100% { scale: 1; } }
+@keyframes jk-run-x { 0% { translate: var(--out) 13px; } 62% { translate: calc(var(--out) + (var(--far) - var(--out)) * .58) 13px; } 100% { translate: var(--far) calc(26px - var(--sh)); } }
+@keyframes jk-run {
+  0%, 31%, 62% { transform: none; scale: 1.14 .84; animation-timing-function: cubic-bezier(.2, .6, .4, 1); }
+  15%, 46% { transform: translateY(-46px) rotate(7deg); scale: .94 1.08; animation-timing-function: cubic-bezier(.6, 0, .8, .4); }
+  80% { transform: translateY(-54px) rotate(-6deg); scale: .92 1.1; animation-timing-function: cubic-bezier(.6, 0, .8, .4); }
+  94% { transform: none; scale: 1.2 .78; } 100% { transform: none; scale: 1; }
+}
+@keyframes jk-dive { 40% { scale: 1.1 .9; } 100% { scale: .5 0; } }
+@keyframes jk-blink { 0% { background: #7bd39a; } 60% { background: #2d5c40; } }
+@keyframes jk-mend { 0% { background: #ff6a52; } 60% { background: #7bd39a; } }
+
+/* ---------- smaller screens ---------- */
+/* Shorter windows: a smaller phone, and only what fits beside it. */
+@media (max-height: 1000px) { .jk-center { --s: .76; --keep: 108px; } .jk-dock { grid-template-columns: repeat(3, 1fr) 350px repeat(3, 1fr); } }
+@media (max-height: 800px) { .jk-center { --s: .7; --keep: 94px; } .jk-says { font-size: 15px; } }
+@container (max-height: 700px) and (min-width: 1000px) { .jk-job:is(.is-secretary, .is-bouncer) { display: none; } }
+@container (max-height: 600px) {
+  .jk-notes { top: 104px; }
+  .jk-note[data-place="2"] { opacity: 0; }
+  .jk-job.is-reviewer { top: 104px; }
+  .jk-ask { top: 172px; padding: 16px; }
+  .jk-ask-row { margin-top: 8px; }
+}
+/* A very short window keeps Jake, his phone and the crew. */
+@container (max-height: 430px) { .jk-notes, .jk-ask { display: none; } }
+@container (max-height: 360px) { .jk-stage::after { height: 190px; --jk-dark: 62%; } }
+/* ---------- entrances ---------- */
+/* Each part arrives in its own way, once (useEntrances in hooks.ts). They animate transform only, so nothing here
+   fights the placement of what it moves, and "backwards" leaves no trace when it is over. */
+@media screen and (prefers-reduced-motion: no-preference) {
+  [data-enter="wait"] { opacity: 0; }
+  [data-enter="now"] { --out: cubic-bezier(.16, 1, .3, 1); }
+
+  /* the opening: the words, the phone rises, he is dropped off on it, and his jobs fly out around him */
+  .jk-top[data-enter] h1 { animation: jk-in-line 1s var(--out) backwards; }
+  .jk-top[data-enter] .jk-top-copy > :not(h1) { animation: jk-in-soft .9s var(--out) .18s backwards; }
+  .jk-top[data-enter] .jk-center { --toss: clamp(96px, 17vw, 250px); }
+  .jk-top[data-enter] .jk-iphone { animation: jk-in-phone 1.05s var(--out) .15s backwards, jk-thud .5s ease-out 1.98s; }
+  .jk-top[data-enter] .jk-ufo { display: block; animation: jk-ufo-pass 1.5s linear .6s both; }
+  .jk-top[data-enter] .jk-ufo svg { animation: jk-ufo-kick 1.5s linear .6s both; }
+  /* across at an even speed, up and down with gravity, and turning over on the way */
+  .jk-top[data-enter] .jk-lead { animation: jk-toss-x .8s cubic-bezier(.2, .5, .6, 1) 1.2s backwards, jk-toss-y .8s 1.2s backwards; }
+  .jk-top[data-enter] .jk-lead .jk-mascot { animation: jk-toss-turn .8s cubic-bezier(.3, .4, .6, 1) 1.2s backwards, jk-toss-land .62s 2s; }
+  /* nothing else moves until he has landed */
+  .jk-top[data-enter] .jk-stage-light { animation: jk-in-glow 1.1s ease-out 1.98s backwards; }
+  .jk-top[data-enter] .jk-says { animation-delay: 2.6s; }
+  .jk-top[data-enter] .jk-job button { --from: -260px; animation: jk-in-fling .8s var(--jk-spring) calc(2.05s + var(--i, 0s)) backwards; }
+  .jk-top[data-enter] .jk-job:is(.is-builder, .is-night, .is-secretary) button { --from: 260px; }
+  .jk-top[data-enter] .jk-notes { animation: jk-in-side 1s var(--out) 2.1s backwards; }
+  .jk-top[data-enter] .jk-ask { animation-delay: 2.15s; }
+  .jk-top[data-enter] .jk-dock button { animation: jk-in-up .75s var(--jk-spring) calc(2.05s + var(--i, 0s)) backwards; }
+  .jk-top[data-enter] .jk-job:nth-child(1) { --i: 0.00s; }
+  .jk-top[data-enter] .jk-job:nth-child(2) { --i: 0.07s; }
+  .jk-top[data-enter] .jk-job:nth-child(3) { --i: 0.14s; }
+  .jk-top[data-enter] .jk-job:nth-child(4) { --i: 0.21s; }
+  .jk-top[data-enter] .jk-job:nth-child(5) { --i: 0.28s; }
+  .jk-top[data-enter] .jk-job:nth-child(6) { --i: 0.35s; }
+  .jk-top[data-enter] .jk-dock button:nth-child(1) { --i: 0.180s; }
+  .jk-top[data-enter] .jk-dock button:nth-child(2) { --i: 0.090s; }
+  .jk-top[data-enter] .jk-dock button:nth-child(3) { --i: 0.000s; }
+  .jk-top[data-enter] .jk-dock button:nth-child(4) { --i: 0.000s; }
+  .jk-top[data-enter] .jk-dock button:nth-child(5) { --i: 0.090s; }
+  .jk-top[data-enter] .jk-dock button:nth-child(6) { --i: 0.180s; }
+
+  /* words rise out of their own line */
+  [data-enter="now"]:is(.jk-sec-head, .jk-end-copy) > h2 { animation: jk-in-line 1.1s var(--out) backwards; }
+  [data-enter="now"]:is(.jk-sec-head, .jk-end-copy) > :not(h2) { animation: jk-in-soft .9s var(--out) .22s backwards; }
+
+  /* the room opens, jobs drop from the ceiling, desks pop up and Jake lands last */
+  .jk-crew[data-enter="now"] { animation: jk-in-room 1.2s var(--out) backwards; }
+  .jk-crew[data-enter="now"] .jk-tray li { animation: jk-in-drop .7s var(--jk-spring) calc(.35s + var(--i, 0s)) backwards; }
+  .jk-crew[data-enter="now"] .jk-desk { animation: jk-in-pop .8s var(--jk-spring) calc(.3s + var(--i, 0s)) backwards; }
+  .jk-crew[data-enter="now"] .jk-runner { animation: jk-in-land .8s cubic-bezier(.3, 0, .5, 1) .85s backwards; }
+  .jk-tray li:nth-child(1) { --i: 0.00s; }
+  .jk-tray li:nth-child(2) { --i: 0.06s; }
+  .jk-tray li:nth-child(3) { --i: 0.12s; }
+  .jk-tray li:nth-child(4) { --i: 0.18s; }
+  .jk-tray li:nth-child(5) { --i: 0.24s; }
+  .jk-tray li:nth-child(6) { --i: 0.30s; }
+  .jk-desk:nth-child(1) { --i: 0.00s; }
+  .jk-desk:nth-child(2) { --i: 0.12s; }
+  .jk-desk:nth-child(3) { --i: 0.24s; }
+
+  /* texts fly in like texts do, and he pops up to answer */
+  .jk-any[data-enter="now"] li { animation: jk-in-text .75s var(--jk-spring) var(--i, 0s) backwards; }
+  .jk-any[data-enter="now"] .jk-any-answer { animation: jk-in-up .9s var(--jk-spring) .4s backwards; }
+  .jk-any-asks li:nth-child(1) { --i: 0.00s; }
+  .jk-any-asks li:nth-child(2) { --i: 0.08s; }
+  .jk-any-asks li:nth-child(3) { --i: 0.16s; }
+  .jk-any-asks li:nth-child(4) { --i: 0.24s; }
+  .jk-any-asks li:nth-child(5) { --i: 0.32s; }
+  .jk-any-asks li:nth-child(6) { --i: 0.40s; }
+
+  /* cards tip up from the floor, then what is on them */
+  .jk-tile[data-enter="now"] { transform-origin: 50% 100%; animation: jk-in-card 1.1s var(--out) var(--wait, 0s) backwards; }
+  .jk-tile[data-enter="now"]:not(.is-move) .jk-mascot, .jk-tile[data-enter="now"] .jk-iphone { animation: jk-in-up .9s var(--jk-spring) calc(.3s + var(--wait, 0s)) backwards; }
+
+  /* the bouncer steps in from the side and the list lines up in front of him */
+  .jk-door[data-enter="now"] .jk-door-man { animation: jk-in-side 1s var(--jk-spring) backwards; }
+  .jk-door[data-enter="now"] .jk-trust { animation: jk-in-soft .9s var(--out) .2s backwards; }
+  .jk-door[data-enter="now"] .jk-trust li { animation: jk-in-row .7s var(--out) calc(.35s + var(--i, 0s)) backwards; }
+  .jk-never[data-enter="now"] li { animation: jk-in-soft .8s var(--out) var(--i, 0s) backwards; }
+  :is(.jk-trust, .jk-never) li:nth-child(1) { --i: 0.00s; }
+  :is(.jk-trust, .jk-never) li:nth-child(2) { --i: 0.08s; }
+  :is(.jk-trust, .jk-never) li:nth-child(3) { --i: 0.16s; }
+  :is(.jk-trust, .jk-never) li:nth-child(4) { --i: 0.24s; }
+  :is(.jk-trust, .jk-never) li:nth-child(5) { --i: 0.32s; }
+
+  /* his name grows out of the floor, letter by letter, and each of him climbs on top */
+  .jk-end-name[data-enter="now"] span { animation: jk-in-letter 1.1s var(--out) var(--i, 0s) backwards; }
+  .jk-end-name > span:nth-child(1) { --i: 0.00s; }
+  .jk-end-name > span:nth-child(2) { --i: 0.11s; }
+  .jk-end-name > span:nth-child(3) { --i: 0.22s; }
+  .jk-end-name > span:nth-child(4) { --i: 0.33s; }
+  .jk-end-crew .jk-mascot:nth-child(1) { --i: 0.00s; }
+  .jk-end-crew .jk-mascot:nth-child(2) { --i: 0.07s; }
+  .jk-end-crew .jk-mascot:nth-child(3) { --i: 0.14s; }
+  .jk-end-crew .jk-mascot:nth-child(4) { --i: 0.21s; }
+  .jk-end-crew .jk-mascot:nth-child(5) { --i: 0.28s; }
+  .jk-end-crew .jk-mascot:nth-child(6) { --i: 0.35s; }
+  .jk-end-crew .jk-mascot:nth-child(7) { --i: 0.42s; }
+  .jk-end-crew .jk-mascot:nth-child(8) { --i: 0.49s; }
+  .jk-end-name[data-enter="now"] .jk-mascot { animation: jk-in-climb .8s var(--jk-spring) calc(.65s + var(--i, 0s)) backwards; }
+
+  /* With motion paused, everything is simply there. */
+  [data-jake-still] [data-enter], [data-jake-still] [data-enter] * { animation: none !important; }
+  [data-jake-still] [data-enter="wait"] { opacity: 1; }
+  [data-jake-still] .jk-ufo { display: none !important; }
+}
+@keyframes jk-in-line { from { transform: translateY(70%); clip-path: inset(-10% -5% 100%); } to { transform: none; clip-path: inset(-10% -5% -25%); } }
+@keyframes jk-in-glow { from { opacity: 0; } }
+@keyframes jk-in-phone { from { opacity: 0; transform: translateY(420px) scale(.94); } }
+@keyframes jk-toss-x { from { translate: calc(var(--toss) * -1) 0; } }
+@keyframes jk-toss-y { 0% { opacity: 0; transform: translateY(-24%); animation-timing-function: cubic-bezier(.2, .7, .5, 1); } 5% { opacity: 1; } 36% { transform: translateY(-33%); animation-timing-function: cubic-bezier(.55, 0, .9, .55); } 100% { transform: none; } }
+@keyframes jk-toss-turn { from { rotate: -380deg; scale: .16; transform-origin: 50% 58%; } 45% { scale: .5; } to { rotate: 0deg; scale: 1; transform-origin: 50% 58%; } }
+@keyframes jk-toss-land { 0% { transform: none; transform-origin: 50% 84%; animation-timing-function: ease-out; } 16% { transform: scale(1.24, .68); animation-timing-function: ease-in-out; } 42% { transform: scale(.9, 1.12); animation-timing-function: ease-in-out; } 68% { transform: scale(1.05, .95); animation-timing-function: ease-in-out; } 100% { transform: none; transform-origin: 50% 84%; } }
+@keyframes jk-thud { 20% { translate: 0 13px; } 55% { translate: 0 -4px; } 100% { translate: 0 0; } }
+/* comes in from the left, lets him go, and carries on out to the right */
+@keyframes jk-ufo-pass { 0% { translate: calc(-50vw - 80px) 34px; animation-timing-function: cubic-bezier(.2, .6, .5, 1); } 40% { translate: calc(var(--toss) * -1) 0; animation-timing-function: cubic-bezier(.6, 0, .9, .5); } 100% { translate: calc(50vw + 80px) 22px; } }
+@keyframes jk-ufo-kick { 0% { transform: rotate(16deg); } 30% { transform: rotate(-9deg); } 38% { transform: rotate(-14deg); animation-timing-function: ease-out; } 48% { transform: translateY(-9px) rotate(13deg); animation-timing-function: ease-in-out; } 70%, 100% { transform: rotate(9deg) scaleX(1.12); } }
+@keyframes jk-in-fling { from { opacity: 0; transform: translate(var(--from), 90px) rotate(-40deg) scale(.2); } }
+@keyframes jk-in-soft { from { opacity: 0; transform: translateY(26px); filter: blur(8px); } }
+@keyframes jk-in-room { from { opacity: 0; transform: translateY(90px) scale(.86); clip-path: inset(18% 12% round 80px); } to { transform: none; clip-path: inset(0 round 40px); } }
+@keyframes jk-in-drop { from { opacity: 0; transform: translateY(-120px) rotate(-14deg); } }
+@keyframes jk-in-pop { from { opacity: 0; transform: translateY(130px) scale(.7); } }
+@keyframes jk-in-land { 0% { transform: translateY(-760px) scale(.9, 1.12); } 60% { transform: none; } 72% { transform: translateY(8px) scale(1.18, .8); } 100% { transform: none; } }
+@keyframes jk-in-text { from { opacity: 0; transform: translateX(110px) scale(.7); } }
+@keyframes jk-in-up { from { opacity: 0; transform: translateY(90px) scale(.82); } }
+@keyframes jk-in-card { from { opacity: 0; transform: perspective(1100px) translateY(110px) rotateX(-24deg) scale(.92); } }
+@keyframes jk-in-side { from { opacity: 0; transform: translateX(-160px) rotate(-12deg); } }
+@keyframes jk-in-row { from { opacity: 0; transform: translateX(60px); } }
+@keyframes jk-in-letter { from { opacity: 0; transform: translateY(75%) scaleY(.5); } }
+@keyframes jk-in-climb { from { opacity: 0; transform: translateY(70%) scale(.7); } }
+
+@media (max-width: 1180px) {
+  .jk-notes { left: 2%; width: 280px; }
+  .jk-ask { right: 2%; width: 262px; }
+}
+@media (max-width: 1000px) {
+  .jk-job.is-detective { top: 96px; }
+  .jk-notes { display: none; }
+  .jk-ask { display: none; }
+  .jk-center { --s: .72; }
+  .jk-dock { left: 12px; right: 12px; grid-template-columns: repeat(3, 1fr) 330px repeat(3, 1fr); white-space: nowrap; }
+  .jk-dock button { font-size: 13px; }
+  .jk-job.is-secretary { left: 5%; top: 208px; }
+  .jk-job.is-reviewer { right: 5%; top: 164px; }
+  .jk-job.is-bouncer { right: 6%; top: 232px; }
+  .jk-job.is-night { left: 6%; top: 120px; }
+  .jk-wall { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .jk-tile.jk-tile { grid-column: span 1; }
+  .jk-tile.is-move, .jk-tile.is-day { grid-column: span 2; }
+  .jk-never { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .jk-any { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; }
+}
+@media (max-width: 700px) {
+  .jk-crew { --desk: 236px; height: 590px; border-radius: 32px; }
+  .jk-tray { gap: 8px; padding: 22px 12px 0; }
+  .jk-tag > span { padding: 7px 10px 8px; font-size: 13.5px; }
+  .jk-screen { border-width: 5px; border-radius: 16px; }
+  .jk-screen .jk-tick { right: -10px; top: -16px; width: 34px; height: 34px; padding: 7px; }
+  .jk-board { padding: 7px 0 8px; font-size: 13px; }
+  .jk-zz { right: 34px; }
+  .jk-tag.is-on > span { padding: 6px 7px 7px; font-size: 12px; }
+  .jk-runner { width: 152px; margin-left: -76px; bottom: 14px; }
+  .jk-runner .jk-says { font-size: 14px; }
+  .jk-runner[data-at="1"] .jk-says { left: 78%; }
+  .jk-page .jk-top-copy > p:not(.jk-fine, .jk-meet) { margin-top: 12px; font-size: 15.5px; line-height: 1.45; }
+  .jk-try { margin-top: 16px; }
+  .jk-fine-more { display: none; }
+  .jk-stage { --jk-sink: 250px; --jk-dark: 52%; }
+  .jk-center { --s: .76; --w: clamp(136px, 32cqh, 210px); --keep: 196px; top: 22px; }
+  .jk-dock { inset: auto 8px 34px; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .jk-dock button { gap: 3px; padding: 8px 0 7px; border-radius: 16px; font-size: 11px; }
+  .jk-dock button:nth-child(4) { grid-column: auto; }
+  .jk-dock .jk-mascot { width: 46px; }
+  .jk-pause { bottom: 2px; height: 28px; font-size: 12px; }
+  .jk-says { font-size: 15px; }
+  .jk-center .jk-says { left: auto; right: -12px; top: -14px; }
+  .jk-move { --lw: 118px; --jw: 80px; --sw: 92px; --sh: 84px; inset-inline: 16px; }
+  .is-words .jk-iphone { --s: .63; }
+  /* Two jobs beside his head, the rest in the dock. */
+  .jk-job { display: none; }
+  .jk-job:is(.is-builder, .is-detective) { display: block; }
+  .jk-job.is-builder { left: 2%; top: 6px; }
+  .jk-job.is-detective { left: 2%; right: auto; top: 76px; }
+  .jk-job span { font-size: 14px; padding: 7px 11px 8px; }
+  .jk-any, .jk-door { grid-template-columns: minmax(0, 1fr); }
+  .jk-any-answer { min-height: 310px; }
+  .jk-any-answer .jk-mascot { width: 250px; }
+  .jk-wall { grid-template-columns: minmax(0, 1fr); grid-auto-rows: 336px; }
+  .jk-tile.jk-tile { grid-column: auto; }
+  .jk-tile.is-night { grid-row: span 1; grid-row-end: span 1; height: 460px; }
+  .jk-wall { grid-auto-rows: auto; }
+  .jk-tile:not(.is-night) { height: 336px; }
+  .is-morning .jk-mascot, .is-memory .jk-mascot, .is-day .jk-mascot, .is-broke .jk-mascot { width: 172px; right: 0; }
+  .jk-dayline { width: 210px; }
+  .jk-never { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .jk-door-man .jk-says { left: auto; right: 0; }
+  .jk-any-asks button[aria-pressed="true"] { scale: none; }
+}
+/* Nothing drifts with reduced motion on, so there is nothing to pause. */
+@media (prefers-reduced-motion: reduce) { .jk-pause { display: none; } }
