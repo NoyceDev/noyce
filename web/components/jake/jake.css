@@ -213,7 +213,6 @@
 .jk-trust input::before { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #f5eee5; box-shadow: 0 1px 3px rgb(0 0 0 / .4); transition: transform .3s var(--pm-ease); }
 .jk-trust input:checked { background: var(--pm-accent); }
 .jk-trust input:checked::before { transform: translateX(18px); }
-.jk-trust .is-on .jk-trust-state.is-caveat { color: #f5bd99; }
 .jk-never { display: grid; gap: 10px; margin: 28px 0 0; padding: 0; list-style: none; }
 .jk-never li { position: relative; padding-left: 26px; font-size: 15.5px; line-height: 1.5; color: var(--pm-text-2); }
 .jk-never li::before { content: ""; position: absolute; left: 2px; top: .42em; width: 11px; height: 6px; border-left: 2px solid var(--jk-ok); border-bottom: 2px solid var(--jk-ok); rotate: -45deg; }
@@ -323,7 +322,7 @@
 
 /* ---------- smaller screens ---------- */
 @media (max-width: 900px) {
-  .jk-final .pm-width { grid-template-columns: 1fr; }
+  .jk-final .pm-width { grid-template-columns: minmax(0, 1fr); }
   .jk-perch { justify-self: center; }
   .jk-scenes { flex-direction: column; }
   .jk-scenes-col > .jk-scene:last-child, .jk-scenes-col > .jk-scene:last-child > * { flex: none; }
@@ -340,6 +339,7 @@
   .jk-waitlist-row .pm-btn { width: 100%; }
   .jk-perch-jake { --jw: 110px; left: 50%; top: -70px; translate: -50% 0; rotate: 0deg; }
   .jk-perch { margin-top: 74px; }
+  .jk-final .jk-final-links { flex-wrap: wrap; gap: 8px 24px; }
   .jk-perch-card { padding: 22px 18px 18px; }
   .jk-perch-card .jk-waitlist-row::before { display: none; }
   .jk-perch-card .jk-waitlist-row { align-items: stretch; margin-top: 40px; padding: 0; border-bottom: 0; }

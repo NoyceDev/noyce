@@ -270,7 +270,13 @@ async fn answer(
         "trust" => {
             let on = flag("on").ok_or("Say on or off.")?;
             let kinds = match word("action") {
-                Some("everything") => TrustedAction::ALL.to_vec(),
+                Some("everything") => {
+                    if on {
+                        TrustedAction::TRUSTABLE.to_vec()
+                    } else {
+                        TrustedAction::ALL.to_vec()
+                    }
+                }
                 Some(kind) => vec![TrustedAction::parse(kind).ok_or("Jake cannot do that.")?],
                 None => return Err("Say what to trust Jake with.".to_owned()),
             };
@@ -279,6 +285,9 @@ async fn answer(
             }
             if on && kinds[..] == [TrustedAction::Mail] {
                 return Err("A mail always waits for your yes.".to_owned());
+            }
+            if on && !kinds.iter().all(|it| TrustedAction::TRUSTABLE.contains(it)) {
+                return Err("Jake cannot do that yet.".to_owned());
             }
             if on && flag("confirmed") != Some(true) {
                 return Err("Trusting Jake with this has to be confirmed first.".to_owned());
@@ -539,13 +548,15 @@ mod tests {
         let db = jake().await;
         let here = CommandOrigin::Local;
         let trust = |action: &str, on: bool, confirmed: bool| json!({"op": "trust", "action": action, "on": on, "confirmed": confirmed});
-        let reply = ask(&db, here, trust("merge", true, false)).await;
+        let reply = ask(&db, here, trust("pr_ready", true, false)).await;
         assert_eq!(reply["type"], "error");
-        let state = ask(&db, here, trust("merge", true, true)).await;
-        assert!(state["settings"]["trusted"]["merge"].is_string());
+        let state = ask(&db, here, trust("pr_ready", true, true)).await;
+        assert!(state["settings"]["trusted"]["pr_ready"].is_string());
+        let early = ask(&db, here, trust("merge", true, true)).await;
+        assert_eq!(early["message"], "Jake cannot do that yet.");
         let state = ask(&db, here, trust("everything", true, true)).await;
         let all = state["settings"]["trusted"].as_object().unwrap().len();
-        assert_eq!(all, TrustedAction::ALL.len());
+        assert_eq!(all, TrustedAction::TRUSTABLE.len());
         let state = ask(&db, here, trust("everything", false, false)).await;
         assert_eq!(state["settings"]["trusted"], json!({}));
     }

@@ -31,7 +31,7 @@ function Countdown() {
   const mm = String(Math.floor(left / 60)).padStart(2, "0");
   const ss = String(left % 60).padStart(2, "0");
   return <div ref={ref} className="jk-timer" role="img" aria-label="Timer counting down from 20 minutes" style={{ "--p": `${left / 1200}` } as CSSProperties}>
-    <span className="jk-timer-dial" aria-hidden="true"><b>{mm}:{ss}</b><small>then post on LIN-90</small></span>
+    <span className="jk-timer-dial" aria-hidden="true"><b>{mm}:{ss}</b><small>then LIN-90</small></span>
   </div>;
 }
 
@@ -67,13 +67,13 @@ const SCENES: Scene[] = [
     body: "He sorts the week's issues on a schedule you set.",
     top: <div className="jk-cal" role="img" aria-label="Calendar page, Monday the 28th"><span className="jk-cal-rings" aria-hidden="true" /><p className="jk-cal-month">December</p><p className="jk-cal-day">28</p></div>,
     extra: <p className="jk-cal-event"><time>9:00</time>Jake sorts the issues</p>,
-    message: <p>5 new issues. 2 look urgent, and I put them on top.</p>,
+    message: <p>5 new issues. 2 look urgent, so they come first.</p>,
   },
   {
     id: "timer", title: "Post it in 20 minutes.", mood: "watching", time: "3:42 PM",
-    body: "Ask for a timer, a reminder or a job at a set time. He keeps the clock for you.",
+    body: "Ask for a timer, a reminder or a job at a set time. He keeps the clock, and you say yes to what goes out.",
     top: <Countdown />,
-    message: <p>Time&apos;s up. Posted the release note on LIN-90, like you asked.</p>,
+    message: <p>Time&apos;s up. The release note for LIN-90 is ready. Send it?</p>,
   },
   {
     id: "limit", title: "Codex ran out. Claude Code took over.", mood: "working", time: "4:12 PM",
@@ -83,14 +83,20 @@ const SCENES: Scene[] = [
       <Battery label="Claude Code" level={64} note="About 64% left" />
       <span className="jk-dash-move" aria-hidden="true"><i>LIN-90</i></span>
     </div>,
-    message: <p>Moved to Claude Code. About 64% of your plan is left.</p>,
+    message: <p>Codex reached its limit. Claude Code goes on with LIN-90.</p>,
   },
   {
-    id: "laptop", title: "New laptop.", mood: "done", time: "9:14 AM",
-    body: "Sign in and he picks up where you left off, with the same memory and the same rules.",
+    id: "laptop", title: "Laptop closed.", mood: "working", time: "9:14 AM",
+    body: "He goes on from another computer of yours, with the same memory and the work he had started.",
     top: <p className="jk-screen-bar" aria-hidden="true"><i /><i /><i /></p>,
-    extra: <ul className="jk-restore" aria-label="Restored on this laptop"><li>Memory</li><li>Rules</li><li>2 waiting</li></ul>,
-    message: <p>Picked up where we left off.</p>,
+    extra: <ul className="jk-restore" aria-label="What moved with him"><li>Memory</li><li>Reminders</li><li>LIN-88</li></ul>,
+    message: <p>I&apos;m on your server now. LIN-88 goes on here.</p>,
+  },
+  {
+    id: "day", title: "What does Thursday look like?", mood: "watching", time: "6:05 PM",
+    body: "Connect your calendar and mail, and he answers from them. New mail is drafted, never sent on its own.",
+    extra: <div><p className="jk-cal-event"><time>10:00</time>Dentist</p><p className="jk-cal-event"><time>3:00</time>Demo with Sam</p></div>,
+    message: <p>Dentist at 10, the demo at 3. You&apos;re free from 11 until then.</p>,
   },
 ];
 
@@ -123,9 +129,8 @@ function SceneCard({ scene }: { scene: Scene }) {
 }
 
 const MORE = [
-  "Chat in Slack or Discord", "Approve from your phone", "A morning brief", "Reminders and timers",
-  "Two agents check each other", "Moves work when a limit hits", "Remembers your rules",
-  "Desktop apps, with your say", "Stops after three tries", "Off until you turn him on",
+  "Chat in Slack or Discord", "Approve from your phone", "A morning message", "Lists",
+  "Remembers your rules", "GitHub, GitLab, Linear and Jira", "Off until you turn him on",
 ];
 
 /** The last card: a sheet of stickers for everything else he does. */
@@ -144,7 +149,7 @@ function MoreCard() {
 }
 
 /** Three columns balanced by measured card height, so they end at about the same line. */
-const COLUMNS = [["flight", "asleep", "promise"], ["monday", "limit", "laptop"], ["timer", "more"]];
+const COLUMNS = [["flight", "timer", "promise"], ["monday", "limit", "laptop"], ["asleep", "day", "more"]];
 
 /** Scenes from a week with Jake, each drawn as the thing it is about, laid out like objects on a desk. */
 export default function JakeScenes() {

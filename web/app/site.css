@@ -287,7 +287,8 @@
   .pm-dl { flex-direction: column; align-items: flex-start; gap: 4px; padding-block: 12px; }
   .pm-dl small { max-width: none; text-align: left; }
   .pm-related, .pm-docs .sp-guide-related { grid-template-columns: minmax(0, 1fr); }
-  .pm-footer-grid { grid-template-columns: repeat(2, 1fr); }
+  .pm-footer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pm-footer nav[aria-label="Resources"] { columns: 1; }
   .pm-docs .sp-docs-label-list > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 html.pm-menu-open { overflow: hidden; }

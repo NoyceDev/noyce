@@ -14,7 +14,7 @@ import "../../components/jake/jake.css";
 const NEVER = [
   "He never skips permissions.",
   "He does nothing until you turn him on.",
-  "He stops after three failed tries and tells you why.",
+  "He stops when the same check fails three times, and tells you why.",
   "He uses your own agents and plans, with no API keys and no second bill.",
   "He runs on your machine, with no telemetry, open source.",
 ];
@@ -27,7 +27,7 @@ export default function JakeClient() {
       <JakeMascot mood={joined ? "done" : "watching"} className="jk-hero-jake" />
       <div className="jk-hero-copy pm-width">
         <h1 id="jake-title">Meet Jake.</h1>
-        <p className="jk-lede">He keeps working when you stop. Jake watches your tickets, CI and agent limits, does the work on the coding agents you already use, and waits for your OK. He is not out yet, so get on the list.</p>
+        <p className="jk-lede">He keeps working when you stop. Jake watches your tickets, CI and agent limits, does the work on the coding agents you already use, and waits for your OK. Text him about the rest of your day too. He is not out yet, so get on the list.</p>
         <JakeWaitlist onJoined={() => setJoined(true)} />
       </div>
       <a className="jk-scroll" href="#morning"><span className="jk-scroll-mouse" aria-hidden="true" />See what he does</a>
@@ -47,7 +47,7 @@ export default function JakeClient() {
     <section className="jk-section pm-width" aria-labelledby="scenes-title">
       <div className="jk-head">
         <h2 id="scenes-title">While you&apos;re away.</h2>
-        <p>Scenes from Jake&apos;s design. The names and numbers are examples.</p>
+        <p>A week with Jake. The names and numbers are examples.</p>
       </div>
       <JakeScenes />
     </section>
@@ -66,7 +66,7 @@ export default function JakeClient() {
       <div className="jk-split">
         <div className="jk-head">
           <h2 id="trust-title">You decide what needs a yes.</h2>
-          <p>Everything waits for your OK until you say otherwise. Trust one kind of action at a time, and take it back whenever you like.</p>
+          <p>Everything waits for your OK until you say otherwise. Trust one kind of action at a time, and take it back whenever you like. A mail always waits.</p>
           <ul className="jk-never">{NEVER.map((line) => <li key={line}>{line}</li>)}</ul>
         </div>
         <JakeTrust />

@@ -265,11 +265,15 @@ word_enum! {
 }
 
 impl TrustedAction {
-    /// Whether trusting it needs the warning that names the risk.
-    #[must_use]
-    pub const fn strong_warning(self) -> bool {
-        matches!(self, Self::Merge | Self::Deploy | Self::DesktopStep)
-    }
+    /// What the person can trust him with. A mail always waits for a yes, and nothing drafts a
+    /// message, a merge, a deploy or a desktop step yet.
+    pub const TRUSTABLE: [Self; 5] = [
+        Self::DraftPrEarly,
+        Self::PrReady,
+        Self::PrComment,
+        Self::IssueComment,
+        Self::Event,
+    ];
 }
 
 word_enum! {
@@ -565,23 +569,6 @@ mod tests {
         assert!(read.trusts(TrustedAction::PrReady) && !read.trusts(TrustedAction::Merge));
         let text = serde_json::to_string(&read).unwrap();
         assert_eq!(serde_json::from_str::<JakeSettings>(&text).unwrap(), read);
-    }
-
-    #[test]
-    fn risky_kinds_get_the_strong_warning() {
-        let strong: Vec<_> = TrustedAction::ALL
-            .iter()
-            .copied()
-            .filter(|it| it.strong_warning())
-            .collect();
-        assert_eq!(
-            strong,
-            [
-                TrustedAction::Merge,
-                TrustedAction::Deploy,
-                TrustedAction::DesktopStep
-            ]
-        );
     }
 
     #[test]

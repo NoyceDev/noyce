@@ -5,12 +5,12 @@ import JakeMascot from "./JakeMascot";
 import { JakeMessage, Typing } from "./JakeChat";
 import { useInView, useReducedMotion } from "./hooks";
 
-type Reply = null | "approve" | "open" | "later";
+type Reply = null | "send" | "show" | "wait";
 
 const REPLIES: Record<Exclude<Reply, null>, { you: string; jake: string }> = {
-  approve: { you: "Approve", jake: "Published. The pull request for LIN-88 is ready for review." },
-  open: { you: "Open", jake: "Opened LIN-88 in Noyce, with the diff and the test run." },
-  later: { you: "Later", jake: "Got it. I'll ask again at noon." },
+  send: { you: "Send it", jake: "Sent. The pull request for LIN-88 is ready for review." },
+  show: { you: "Show me", jake: "Here is the pull request as it would go out, with what the second agent checked." },
+  wait: { you: "Not yet", jake: "Fine. It stays here until you say so." },
 };
 
 /** The morning message: he types it once when it comes on screen, and the buttons answer. */
@@ -29,19 +29,19 @@ export default function JakeMorning() {
 
   return <div ref={ref} className={`jk-morning${shown ? " is-shown" : ""}`}>
     <div className="jk-morning-sky" aria-hidden="true" />
-    <JakeMascot mood={reply === "approve" ? "done" : shown ? "waiting" : "working"} className="jk-morning-jake" followPointer={false} />
+    <JakeMascot mood={reply === "send" ? "done" : shown ? "waiting" : "working"} className="jk-morning-jake" followPointer={false} />
     <div className="jk-thread" aria-live="polite">
       {!shown ? <div className="jk-msg is-typing"><Typing /><span className="pm-sr">Jake is writing</span></div> : <JakeMessage time="8:02 AM" className="jk-brief">
         <p>Morning. Here&apos;s your night.</p>
         <ul>
-          <li><span className="jk-dot is-danger" aria-hidden="true" />3 tickets went critical in Linear.</li>
+          <li><span className="jk-dot is-danger" aria-hidden="true" />3 new tickets in Linear.</li>
           <li><span className="jk-dot is-warn" aria-hidden="true" />CI failed on main at 2:14. The fix is drafted.</li>
           <li><span className="jk-dot is-ok" aria-hidden="true" />LIN-88 is done and needs a yes.</li>
         </ul>
         {reply ? null : <div className="jk-actions" role="group" aria-label="Answer Jake">
-          <button type="button" className="is-primary" onClick={() => setReply("approve")}>Approve</button>
-          <button type="button" onClick={() => setReply("open")}>Open</button>
-          <button type="button" onClick={() => setReply("later")}>Later</button>
+          <button type="button" className="is-primary" onClick={() => setReply("send")}>Send it</button>
+          <button type="button" onClick={() => setReply("show")}>Show me</button>
+          <button type="button" onClick={() => setReply("wait")}>Not yet</button>
         </div>}
       </JakeMessage>}
       {reply ? <>

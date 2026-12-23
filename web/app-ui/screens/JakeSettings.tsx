@@ -26,10 +26,8 @@ type Place = { id: string; name: string };
 const TICKETS: [id: string, name: string, key: string][] = [['linear', 'Linear', 'Team, such as NOY'], ['github', 'GitHub', 'owner/repo'], ['gitlab', 'GitLab', 'gitlab.com/group/app'], ['jira', 'Jira', 'Project, such as SHOP']];
 export const SOURCES: [string, string, string][] = [['linear', 'Linear', 'Tickets assigned to you'], ['github', 'GitHub', 'Issues and reviews waiting for you'], ['gitlab', 'GitLab', 'Issues and reviews waiting for you'], ['bitbucket', 'Bitbucket', 'Reviews waiting for you'], ['jira', 'Jira', 'Tickets assigned to you'], ['ci', 'Checks', 'When checks on your branches fail or pass']];
 const HOW: [string, string][] = [['fix', 'Do it, then check'], ['implement_only', 'Do it'], ['investigate_only', 'Look into it']];
-const SENDS: [id: string, name: string, warning?: string][] = [
-  ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['message', 'Send messages'], ['event', 'Put things in my calendar'],
-  ['merge', 'Merge', 'Merged work reaches everyone on the project before you have seen it.'], ['deploy', 'Deploy', 'What he deploys is live before you have seen it.'],
-  ['desktop_step', 'Final steps in desktop apps', 'Some of them cannot be taken back.'],
+const SENDS: [id: string, name: string][] = [
+  ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['event', 'Put things in my calendar'],
 ];
 const AGENTS = ['codex', 'antigravity', 'opencode', 'claude-code'];
 const nameOf = (id: string) => TICKETS.find(([it]) => it === id)?.[1] ?? id;
@@ -41,7 +39,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   const [machines, setMachines] = useState<JakeMachines>({});
   const [away, setAway] = useState('');
   const [error, setError] = useState('');
-  const [asking, setAsking] = useState<{ action: string; name: string; warning?: string } | null>(null);
+  const [asking, setAsking] = useState<{ action: string; name: string } | null>(null);
   const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); setMachines(state.machines ?? {}); setAway(state.away ?? ''); };
   const load = useCallback(() => {
     setError('');
@@ -126,8 +124,8 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       </Group>
 
       <Group title="Sends without asking">
-        {SENDS.map(([id, name, warning]) => <Row key={id} title={name}><Switch label={name} on={Boolean(value.trusted[id])} disabled={phone && !value.trusted[id]} onChange={(on) => { if (on) setAsking({ action: id, name, warning }); else void trust(id, false); }} /></Row>)}
-        <Row title="Everything" desc={phone ? 'Turned on at your computer.' : 'Mail and invitations still wait for your yes.'}><Switch label="Everything" on={all} disabled={phone && !all} onChange={(on) => { if (on) setAsking({ action: 'everything', name: 'Everything', warning: 'That includes merging, deploying and steps that cannot be taken back.' }); else void trust('everything', false); }} /></Row>
+        {SENDS.map(([id, name]) => <Row key={id} title={name}><Switch label={name} on={Boolean(value.trusted[id])} disabled={phone && !value.trusted[id]} onChange={(on) => { if (on) setAsking({ action: id, name }); else void trust(id, false); }} /></Row>)}
+        <Row title="Everything" desc={phone ? 'Turned on at your computer.' : 'Mail and invitations still wait for your yes.'}><Switch label="Everything" on={all} disabled={phone && !all} onChange={(on) => { if (on) setAsking({ action: 'everything', name: 'Everything' }); else void trust('everything', false); }} /></Row>
       </Group>
 
       <Group><Row title="Meet Jake again" desc="His introduction, with what you chose."><button type="button" className="btn sm outline" onClick={() => void ask('settings', { settings: { met: false } }).then(onMeet)}>Show</button></Row></Group>
@@ -144,7 +142,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
         </Group>
       </AdvancedArea>
 
-      {asking && <Confirm tone={asking.warning ? 'danger' : 'primary'} title={`${asking.name}: without asking?`} body={`Jake will do this on his own and tell you afterwards.${asking.warning ? ` ${asking.warning}` : ''}`} action="Trust Jake"
+      {asking && <Confirm tone="primary" title={`${asking.name}: without asking?`} body="Jake will do this on his own and tell you afterwards." action="Trust Jake"
         onCancel={() => setAsking(null)} onConfirm={async () => { await trust(asking.action, true); setAsking(null); }} />}
     </>
   );

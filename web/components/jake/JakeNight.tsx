@@ -11,7 +11,7 @@ export const NIGHT: Beat[] = [
   { time: "11:48 PM", mood: "watching", title: "You log off. Jake keeps watch.", body: "He checks your issues, pull requests, CI and agent limits on a schedule. Watching runs no model and spends no tokens." },
   { time: "3:02 AM", mood: "working", title: "A ticket lands. He starts it.", body: "LIN-88 is assigned to you. Jake opens a fresh worktree and builds the fix with Claude Code, on the plan you already pay for." },
   { time: "3:41 AM", mood: "waiting", title: "Codex checks it. Then he waits.", body: "A second agent reviews the change and runs the tests. Jake drafts the pull request and the ticket comment, and holds both for you." },
-  { time: "8:15 AM", mood: "done", title: "You approve over coffee.", body: "Your morning brief says what happened overnight. One tap on your phone publishes the pull request and the comment." },
+  { time: "8:15 AM", mood: "done", title: "You approve over coffee.", body: "His morning message says what happened overnight. One tap on your phone sends the pull request and the comment." },
 ];
 
 /** The 3 AM story: Jake's mood follows the step, and the steps play while the section is on screen. */
