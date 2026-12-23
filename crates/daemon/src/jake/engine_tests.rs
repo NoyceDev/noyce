@@ -26,7 +26,11 @@ pub(super) fn log(path: &str) -> noyce_store::SourceCheckpoint {
 
 /// The agent of `run` wrote `text` and stopped, or is still at it, as its own log says.
 pub(super) fn wrote(db: &mut Database, run: &AutomationRun, text: &str, state: SessionState) {
-    let id = format!("codex:{}", run.id);
+    spoke(db, &run.id, &run.session_id, text, state);
+}
+
+pub(super) fn spoke(db: &mut Database, run: &str, host: &str, text: &str, state: SessionState) {
+    let id = format!("codex:{run}");
     let now = Utc::now();
     let session = noyce_core::Session {
         id: id.clone(),
@@ -41,7 +45,7 @@ pub(super) fn wrote(db: &mut Database, run: &AutomationRun, text: &str, state: S
         started_at: now,
         last_event_at: now,
     };
-    db.commit_batch(&[], &[session], &[], &[], &[], &log(&run.id))
+    db.commit_batch(&[], &[session], &[], &[], &[], &log(run))
         .unwrap();
     db.insert_chat_event(&noyce_core::ChatEvent {
         event_id: format!("{id}/{text}"),
@@ -54,7 +58,7 @@ pub(super) fn wrote(db: &mut Database, run: &AutomationRun, text: &str, state: S
         created_at: now,
     })
     .unwrap();
-    db.bind_conversation_host(&run.session_id, &id).unwrap();
+    db.bind_conversation_host(host, &id).unwrap();
 }
 
 /// Jake on a computer the test makes up. No agent starts: the test says how each run goes.

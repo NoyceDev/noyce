@@ -431,6 +431,12 @@ fn no_answer(db: &Database, session: &str, typing: bool) -> Result<Vec<String>, 
     db.jake_given_since(session, last.map_or(DateTime::UNIX_EPOCH, |it| it.at))
 }
 
+/// The same while its host runs. What it said last is the answer once its turn is over.
+fn left_open(db: &Database, session: &str, turn: Option<&Turn>) -> Result<Vec<String>, Error> {
+    let over = turn.is_some_and(|it| it.state == Some(SessionState::Idle));
+    no_answer(db, session, !over)
+}
+
 /// How a turn of his agent ended without an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
@@ -472,11 +478,9 @@ async fn broke(db: &Arc<Mutex<Database>>) -> Option<(Quit, String, bool)> {
     let host = host.await.ok()??;
     let session = chat.session_id.clone();
     let (turn, last, ids) = store(db, move |db| {
-        Ok((
-            db.jake_turn(&session)?,
-            db.jake_messages_given(&session)?.1,
-            no_answer(db, &session, true)?,
-        ))
+        let turn = db.jake_turn(&session)?;
+        let ids = left_open(db, &session, turn.as_ref())?;
+        Ok((turn, db.jake_messages_given(&session)?.1, ids))
     })
     .await
     .ok()?;
@@ -1022,6 +1026,33 @@ mod tests {
             assert_eq!((&it["id"], &it["starred"]), (&json!("r1"), &json!(true)));
             assert_eq!(it["reactions"][0]["emoji"], "\u{1f44d}");
         }
+    }
+
+    #[test]
+    fn an_answer_stays_one_when_nothing_is_said_after_it() {
+        let mut db = Database::open_in_memory().unwrap();
+        let project = noyce_core::Project {
+            id: "p".into(),
+            canonical_key: "p".into(),
+            repo_root: "/p".into(),
+            name: "p".into(),
+            git_branch: None,
+        };
+        let file = super::super::engine_tests::log("projects");
+        db.commit_batch(&[project], &[], &[], &[], &[], &file)
+            .unwrap();
+        let before = Utc::now() - chrono::Duration::minutes(1);
+        db.jake_add_message("m1", "hi", before).unwrap();
+        db.jake_message_given("m1", "jake-1").unwrap();
+        db.jake_add_session("jake-1", None, "chat", "codex")
+            .unwrap();
+        let mut open = |text, state| {
+            super::super::engine_tests::spoke(&mut db, "a", "jake-1", text, state);
+            let turn = db.jake_turn("jake-1").unwrap();
+            left_open(&db, "jake-1", turn.as_ref()).unwrap()
+        };
+        assert_eq!(open("Let me look.", SessionState::Tool), ["m1"]);
+        assert!(open("It is done.", SessionState::Idle).is_empty());
     }
 
     #[tokio::test]

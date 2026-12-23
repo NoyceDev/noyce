@@ -66,6 +66,7 @@
 ### Fixes
 
 - Jake answers on a computer where Codex has MCP servers of its own; Codex did not start for him there.
+- Jake no longer says that he ended without an answer after he did answer.
 - When the agent Jake thinks with quits without an answer, another one takes over, and if there is none he says so. He was silent before.
 - A source you just connected gives one message for each team, not one for each ticket.
 - A used up limit counts for its own models only. On Antigravity, Jake goes on with Gemini when the limit of Claude and GPT is reached, and the other way round.
