@@ -7,7 +7,7 @@
 // packages) and npm-release-build.yml on it, checks each run builds HEAD, and deletes the branch when it stops; or it
 // reuses the runs given with --package-run, --ci-run and --npm-run that built HEAD (and deletes a branch an earlier
 // prepare left). Stopped by Ctrl-C or SIGTERM, it cancels the runs it started and deletes the branch. It waits for all three to pass
-// (the first failed job stops it and cancels the runs that have not passed),
+// (the first failed job stops it and cancels the runs that have not passed; a job GitHub had no machine for is re-run),
 // checks the Windows x64 and arm64 noyce.exe embed the update public key, and copies the Windows
 // files from the release-build.yml run into web/public/downloads: Noyce-Setup.exe, Noyce-Setup-arm64.exe,
 // noyce.exe, Noyce-vX.Y.Z-windows-x64.zip, THIRD_PARTY_NOTICES.html and SHA256SUMS-vX.Y.Z.txt.
@@ -24,7 +24,7 @@ import { cpSync, readFileSync, rmSync } from 'node:fs';
 import { constants } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunsBuilt, prepareFailureHint, RUN_WORKFLOWS, staleTagMessage, startRun, stopSignal, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRuns, npmState, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunBuilt, assertRunsBuilt, prepareFailureHint, RUN_WORKFLOWS, staleTagMessage, startRun, stopSignal, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRuns, npmState, releaseState } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const downloads = path.join(root, 'web/public/downloads');
@@ -133,6 +133,8 @@ try {
     const work = tempDir(`noyce-windows-release-v${version}`);
     try {
       execFileSync('gh', downloadArgs(runs['--package-run'], ARTIFACTS.windows, work), { cwd: root, stdio: 'inherit' });
+      // Artifacts belong to a run, not an attempt: a re-run started since it passed may have replaced them.
+      assertRunBuilt(runs['--package-run'], commit, RUN_WORKFLOWS['--package-run'], attempts['--package-run']);
       // Each setup is built in the same job as the noyce.exe beside it, which check-inputs.cjs ties to the staged copy.
       assertEmbedsKey(path.join(work, 'release-windows-x64', 'noyce.exe'), key);
       assertEmbedsKey(path.join(work, 'release-windows-arm64', 'noyce.exe'), key);
