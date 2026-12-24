@@ -1,6 +1,5 @@
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
-import { test, expect, setTheme } from './fixtures';
+import { AxeBuilder, test, expect, setTheme } from './fixtures';
 
 // The State section and the marks on messages, against the real daemon and its fixture chats.
 

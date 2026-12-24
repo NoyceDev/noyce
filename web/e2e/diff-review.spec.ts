@@ -1,6 +1,5 @@
-import AxeBuilder from '@axe-core/playwright';
 import path from 'node:path';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
 
 // Diff pane review tools against mocked commands: Change n of N with n/p and F7, j/k between files,

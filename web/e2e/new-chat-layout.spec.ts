@@ -1,9 +1,8 @@
 // Issue #709: the new chat screen opens on the message box. The last folder and agent are already
 // picked, so a returning person types and sends; every other choice is one click away.
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page, Route } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 
 const APP_JS = process.env.NOYCE_E2E_APP_JS || path.resolve(__dirname, '../../crates/daemon/src/app-ui.js');
 const SITE = process.platform === 'win32' ? 'C:\\work\\site' : '/work/site';

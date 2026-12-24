@@ -1,6 +1,5 @@
-import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 
 // Settings > Appearance: true black by default, and colours of their own for Light and Dark.
 const openAppearance = async (page: Page) => {

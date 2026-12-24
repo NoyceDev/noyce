@@ -1,8 +1,7 @@
 import path from 'node:path';
 import { access, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import AxeBuilder from '@axe-core/playwright';
 import { startDaemon } from './daemon';
-import { test, expect } from './fixtures';
+import { AxeBuilder, test, expect } from './fixtures';
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));

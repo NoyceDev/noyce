@@ -1,7 +1,6 @@
-import AxeBuilder from '@axe-core/playwright';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect, setTheme } from './fixtures';
+import { AxeBuilder, test, expect, setTheme } from './fixtures';
 
 for (const width of [1440, 960, 390]) {
   for (const stress of [false, true]) {

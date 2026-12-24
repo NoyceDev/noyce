@@ -2,10 +2,9 @@
 // show it. The database holds the task, so no agent starts here.
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { type Daemon, startDaemon } from './daemon';
-import { expect, setTheme, test } from './fixtures';
+import { AxeBuilder, expect, setTheme, test } from './fixtures';
 
 const ASKED = 'Looks good. Get Codex to check the plan, then have Antigravity build it on the Mac mini.';
 const jake = (at: Daemon, op: string, more: Record<string, unknown> = {}) => fetch(`${at.base}/api/v1/command`, { method: 'POST', headers: { Authorization: `Bearer ${at.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'jake', op, ...more }) }).then((it) => it.json());

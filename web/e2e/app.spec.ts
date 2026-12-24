@@ -1,6 +1,5 @@
-import AxeBuilder from '@axe-core/playwright';
 import path from 'node:path';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
 import { startDaemon } from './daemon';
 // Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).

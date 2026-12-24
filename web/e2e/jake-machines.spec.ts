@@ -1,14 +1,13 @@
 // Jake on two computers of the same person: he runs on one, the other has the same conversation,
 // and he moves over with everything when that one is the better place.
 import { DatabaseSync } from 'node:sqlite';
-import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { type Daemon } from './daemon';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 import { type Away, startCloud, startComputer } from './machines';
 
 const DESK = 'd'.repeat(32);

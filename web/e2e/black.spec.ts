@@ -1,6 +1,5 @@
-import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 
 // The dark theme on every main screen: black, with no blue left in a surface, and text that reads
 // at 4.5:1 or better, with Noyce's accent and with two of the person's own.
