@@ -36,7 +36,7 @@ import { desktopAccountState, onDesktopAccountChanged, type DesktopAccountSessio
 import { Compare } from '../screens/Compare';
 import { Insights } from '../screens/Insights';
 import { Jake } from '../screens/Jake';
-import { usePhoneStatus } from '../ui/StayConnected';
+import { usePhoneStatus, useWidgets } from '../ui/StayConnected';
 import { moodOfAll, outfitOf, useJakeState } from '../data/jake';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { Automations } from '../screens/Automations';
@@ -825,6 +825,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   }, [chats, link, jake.state?.chats]);
   const jakeMood = moodOfAll(jake.state, chats);
   usePhoneStatus(source, ownChats, jake.state);
+  useWidgets(source, ownChats, jake.state);
   const found = route.chatId ? (chats || []).flatMap((c) => [c, ...c.subagents]).find((c) => chatMatches(c, route.chatId!)) : null;
   // A list read over a wobbly connection can briefly leave out the open chat; keep showing it
   // rather than blanking the screen. A chat that is really gone disappears on the next good read.

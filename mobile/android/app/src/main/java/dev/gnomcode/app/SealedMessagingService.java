@@ -71,5 +71,6 @@ public class SealedMessagingService extends MessagingService {
             .setContentIntent(MainActivity.opens(this, url, id == null ? tag : id));
         if (jake) it.setLargeIcon(BitmapFactory.decodeResource(getResources(), R.drawable.jake));
         manager.notify(tag, 0, it.build());
+        if (jake && !MainActivity.onScreen) WidgetData.jakeWrote(this, true);
     }
 }

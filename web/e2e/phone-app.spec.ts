@@ -32,7 +32,7 @@ async function share(count: number): Promise<void> {
   }
 }
 
-type Phone = { told: (null | { title: string; chip: string; face: string })[]; woke: number; opened: string[]; allowed: boolean };
+type Phone = { told: (null | { title: string; chip: string; face: string })[]; woke: number; opened: string[]; allowed: boolean; widgets: null | Record<string, unknown> };
 const phone = (page: Page) => page.evaluate(() => (window as unknown as { phone: Phone }).phone);
 
 /** How many chats the phone holds for when its computer is away. */
@@ -54,7 +54,10 @@ async function openPhone(page: Page): Promise<void> {
     const url = new URL(asked.url());
     if (!url.pathname.startsWith('/rest/v1/')) return route.fulfill({ json: {} });
     const answer = await fetch(`http://${cloud.url}${url.pathname}${url.search}`, { method: asked.method(), body: asked.postData() ?? undefined });
-    return route.fulfill({ status: answer.status, json: await answer.json(), headers: { 'access-control-allow-origin': '*' } });
+    const rows = await answer.json();
+    // Usage is not published to the account, which is how Noyce comes.
+    if (Array.isArray(rows)) for (const row of rows) delete row.live_snapshot;
+    return route.fulfill({ status: answer.status, json: rows, headers: { 'access-control-allow-origin': '*' } });
   });
   await page.route(`${desk.base}/console`, async (route) => {
     const html = await (await fetch(desk.consoleUrl)).text();
@@ -63,13 +66,13 @@ async function openPhone(page: Page): Promise<void> {
   await page.addInitScript((owner) => {
     const user = { id: owner, email: 'person@example.com', user_metadata: {} };
     localStorage.setItem('sb-jjnuxngvhuvxkxrfmnqx-auth-token', JSON.stringify({ access_token: 'test', refresh_token: 'test', expires_at: 4102444800, expires_in: 3600, token_type: 'bearer', user }));
-    const it: Phone = { told: [], woke: 0, opened: [], allowed: true };
+    const it: Phone = { told: [], woke: 0, opened: [], allowed: true, widgets: null };
     Object.assign(window, {
       phone: it,
       Capacitor: { isNativePlatform: () => true, Plugins: {
         WidgetBridge: {
           setStatus: async ({ json }: { json: string | null }) => { it.told.push(json ? JSON.parse(json) : null); return { on: Boolean(json) }; },
-          setSystemBars: async () => undefined, setPushKey: async () => undefined, setSnapshot: async () => undefined,
+          setSystemBars: async () => undefined, setPushKey: async () => undefined, setSnapshot: async ({ json }: { json: string }) => { it.widgets = JSON.parse(json); },
           woke: async () => { it.woke += 1; },
           liveUpdates: async () => ({ blocked: true }),
           openSettings: async ({ page: which }: { page: string }) => { it.opened.push(which); },
@@ -101,6 +104,16 @@ test('a push has the page make its link again and says when it is up to date', a
   // By the time it says so, and Android may stop the app, the new chat is on the phone.
   await page.waitForFunction(() => (window as unknown as { phone: Phone }).phone.woke === 1, undefined, { timeout: 12_000 });
   expect(await savedChats(page)).toBe(3);
+});
+
+test('the home-screen widgets are filled from the computer, with nothing published to the account', async ({ page }) => {
+  await openPhone(page);
+  await expect.poll(async () => (await phone(page)).widgets, { timeout: 20_000 }).not.toBe(null);
+  const { widgets } = await phone(page);
+  expect(widgets).toMatchObject({ host_name: 'Laptop', remote_enabled: true });
+  expect((widgets?.heatmap as { days: unknown[] }).days.length).toBeGreaterThan(0);
+  expect(widgets?.today).toMatchObject({ tokens: expect.any(Number) });
+  expect(JSON.stringify(widgets)).not.toContain('title');
 });
 
 test('Stay connected is off until it is chosen, and says what it costs', async ({ page }) => {

@@ -45,7 +45,7 @@ public class WidgetProvidersInstrumentedTest {
     }
 
     @Test
-    public void allFourWidgetProvidersAreRegistered() {
+    public void allWidgetProvidersAreRegistered() {
         Context ctx = targetContext();
         AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
         Set<String> classes = new HashSet<>();
@@ -58,6 +58,7 @@ public class WidgetProvidersInstrumentedTest {
         assertTrue(classes.contains(LimitsWidgetProvider.class.getName()));
         assertTrue(classes.contains(TodayWidgetProvider.class.getName()));
         assertTrue(classes.contains(WaitingWidgetProvider.class.getName()));
+        assertTrue(classes.contains(JakeWidgetProvider.class.getName()));
     }
 
     @Test
@@ -134,6 +135,28 @@ public class WidgetProvidersInstrumentedTest {
         View vmRoot = inflate(ctx, WaitingWidgetProvider.buildViews(ctx, vmWaiting));
         assertEquals("1 agent needs you", ((TextView) vmRoot.findViewById(R.id.headline)).getText().toString());
         assertEquals("[Oracle VM · Work] Claude Code · infra", ((TextView) vmRoot.findViewById(R.id.detail)).getText().toString());
+    }
+
+    private String text(View root, int id) {
+        return ((TextView) root.findViewById(id)).getText().toString();
+    }
+
+    @Test
+    public void jakeWidgetSaysHowHeIsAndThatHeWrote() throws Exception {
+        Context ctx = targetContext();
+        JSONObject jake = new JSONObject().put("mood", "working").put("outfit", "builder").put("working", 2).put("waiting", 0).put("next_reminder", JSONObject.NULL);
+        JSONObject snap = new JSONObject().put("generated_at", Instant.now().toString()).put("jake", jake);
+        View root = inflate(ctx, JakeWidgetProvider.buildViews(ctx, snap, false));
+        assertEquals("Jake is working", text(root, R.id.headline));
+        assertEquals("2 tasks in work", text(root, R.id.detail));
+        jake.put("mood", "waiting").put("waiting", 1).put("working", 0);
+        root = inflate(ctx, JakeWidgetProvider.buildViews(ctx, snap, false));
+        assertEquals("Jake needs you", text(root, R.id.headline));
+        assertEquals("1 waits for you", text(root, R.id.detail));
+        assertEquals("Jake texted you", text(inflate(ctx, JakeWidgetProvider.buildViews(ctx, snap, true)), R.id.headline));
+        // Nothing read yet: never that the person is signed out.
+        assertEquals("Not connected yet", text(inflate(ctx, JakeWidgetProvider.buildViews(ctx, null, false)), R.id.detail));
+        assertEquals("Open Noyce to fill this in", text(inflate(ctx, WaitingWidgetProvider.buildViews(ctx, null)), R.id.detail));
     }
 
     @Test

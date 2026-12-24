@@ -23,8 +23,8 @@ public class WaitingWidgetProvider extends AppWidgetProvider {
         String headline;
         String detail;
         if (snap == null) {
-            headline = "Not synced";
-            detail = "Sign in to Noyce Remote";
+            headline = "Not connected yet";
+            detail = "Open Noyce to fill this in";
         } else if (WidgetData.isRemoteOff(snap)) {
             String hostName = snap.optString("host_name", "").trim();
             if ("null".equals(hostName) || hostName.isEmpty()) hostName = "This computer";

@@ -18,6 +18,7 @@ public class MainActivity extends BridgeActivity {
     /** The page, while there is one: a push can ask it to fetch what is new. */
     private static java.lang.ref.WeakReference<MainActivity> open = new java.lang.ref.WeakReference<>(null);
     private static volatile java.util.concurrent.CountDownLatch waking;
+    static volatile boolean onScreen;
 
     /** Lets the page save what is new. Holds the caller, and so the app, until it has or {@code seconds} pass. */
     static void wakePage(int seconds) {
@@ -216,6 +217,19 @@ public class MainActivity extends BridgeActivity {
         if (web == null) return;
         if (web.getParent() instanceof ViewGroup) ((ViewGroup) web.getParent()).removeView(web);
         web.destroy();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        onScreen = true;
+        WidgetData.jakeWrote(this, false);
+    }
+
+    @Override
+    public void onPause() {
+        onScreen = false;
+        super.onPause();
     }
 
     @Override

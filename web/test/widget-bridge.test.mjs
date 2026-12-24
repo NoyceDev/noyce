@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { widgetSnapshot, publishWidgetSnapshot } from '../lib/widget-bridge.ts';
+import { clearWidgets, widgetSnapshot, publishWidgetSnapshot } from '../lib/widget-bridge.ts';
 
 const quota = [
   { provider: 'codex', used_pct: 20, resets_at: '2026-11-29T00:00:00Z', basis: 'exact', observed_at: 'x' },
@@ -97,4 +97,26 @@ test('suppresses waiting items when non-headless Remote is OFF and retains VM wa
   assert.deepEqual(vmWaiting.waiting, [
     { agent: 'claude-code', project: 'infra', host_name: 'Oracle VM', profile_name: 'Work', remaining_secs: 90 },
   ]);
+});
+
+test('a limit without a reading is left out, never shown as full', () => {
+  const snap = widgetSnapshot('2026-11-28T10:00:00Z', heatmap, [{ provider: 'codex', used_pct: null, remaining_pct: null, resets_at: null, basis: 'unknown' }], []);
+  assert.deepEqual(snap.limits, []);
+});
+
+test('an older copy never replaces a newer one, and signing out empties the widgets', () => {
+  const kept = new Map(), sent = [];
+  globalThis.localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+  globalThis.Capacitor = { isNativePlatform: () => true, Plugins: { WidgetBridge: { setSnapshot: async ({ json }) => { sent.push(JSON.parse(json)); } } } };
+  try {
+    const jake = { mood: 'working', outfit: 'builder', working: 1, waiting: 0, next_reminder: null };
+    publishWidgetSnapshot('2026-11-28T10:00:00Z', heatmap, quota, sessions, undefined, { jake });
+    publishWidgetSnapshot('2026-11-28T09:00:00Z', heatmap, quota, sessions);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].jake, jake);
+    clearWidgets();
+    assert.equal(sent[1], null);
+    publishWidgetSnapshot('2026-11-28T09:00:00Z', heatmap, quota, sessions);
+    assert.equal(sent.length, 3);
+  } finally { delete globalThis.localStorage; delete globalThis.Capacitor; }
 });
