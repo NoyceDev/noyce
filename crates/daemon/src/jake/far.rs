@@ -228,7 +228,7 @@ impl Engine {
     ) -> Result<WorktreeRecord, String> {
         let (id, project) = (task.id.clone(), task.project_id.clone());
         let (steps, repo) = store(&self.db, move |db| {
-            let mut all = db.list_projects()?.into_iter();
+            let mut all = crate::folders::projects(db)?.into_iter();
             Ok((db.jake_steps(&id)?, all.find(|it| it.id == project)))
         })
         .await?;

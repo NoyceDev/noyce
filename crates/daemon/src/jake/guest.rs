@@ -264,7 +264,7 @@ async fn tree_of(run: &AutomationRun) -> Option<WorktreeRecord> {
 async fn repo(db: &Arc<Mutex<Database>>, id: &str, name: &str) -> Result<PathBuf, String> {
     let id = id.to_owned();
     let found = store(db, move |db| {
-        let mut all = db.list_projects()?.into_iter();
+        let mut all = crate::folders::projects(db)?.into_iter();
         Ok(all.find(|it| it.id == id))
     });
     let folder = found.await?.map(|it| PathBuf::from(it.repo_root));

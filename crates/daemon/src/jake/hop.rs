@@ -483,7 +483,7 @@ async fn bring(db: &Arc<Mutex<Database>>, all: bool) {
         }
         let runs = crate::automation_runs::load(db).unwrap_or_default();
         let runs: Vec<_> = runs.into_iter().map(|it| it.id).collect();
-        Ok((tasks, db.list_projects()?, runs))
+        Ok((tasks, crate::folders::projects(db)?, runs))
     });
     let Ok((tasks, projects, runs)) = known.await else {
         return;

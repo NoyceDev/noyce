@@ -88,6 +88,21 @@ test('an empty conversation says hello and offers a start', async ({ page }) => 
 test.describe('after a day with him', () => {
   test.beforeAll(() => seedDay(daemon.home));
 
+  test('every message keeps its time when more follow', async ({ page }) => {
+    const db = day(daemon.home);
+    const at = new Date(Date.now() - 12 * 60_000 + 2000).toISOString();
+    db.prepare("INSERT INTO jake_event(id, source, kind, external_id, title, labels_json, payload_redacted, updated_at, seen_at) VALUES (77, 'ci', 'checks_failed', 'acme/shop#7', 'Add export', '[]', 'Failed: lint', ?, ?)").run(at, at);
+    db.prepare("INSERT INTO jake_brief_item(id, event_id, kind, created_at) VALUES (77, 77, 'ci_red', ?)").run(at);
+    await open(page);
+    const bubbles = page.locator('.jake-bubble');
+    await expect(page.getByText('Checks failed: Add export.')).toBeVisible();
+    await expect(page.getByText('Failed: lint')).toBeVisible();
+    expect(await page.locator('.jake-row:not([data-last])').count()).toBeGreaterThan(0);
+    await expect(bubbles.locator('time')).toHaveCount(await bubbles.count());
+    db.exec('DELETE FROM jake_brief_item WHERE id = 77; DELETE FROM jake_event WHERE id = 77');
+    db.close();
+  });
+
   test('it reads as one conversation', async ({ page }) => {
     await open(page);
     const thread = page.getByRole('log', { name: 'Messages' });
