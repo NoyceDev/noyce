@@ -182,6 +182,7 @@ pub(crate) fn handles(kind: &str) -> bool {
             | "ssh_resume"
             | "ssh_detach"
             | "ssh_end"
+            | "ssh_folders"
             | "ssh_worktrees"
             | "ssh_worktree_remove"
             | "ssh_machine_terminal"
@@ -387,6 +388,34 @@ cwd=$wt
 if [ -n "$rel" ] && [ -d "$wt/$rel" ]; then cwd=$wt/${{rel%/}}; fi
 printf '\036NOYCE-WT\036\npath=%s\ncwd=%s\nbase=%s\nrepo=%s\nbranch=%s\n' "$wt" "$cwd" "$base" "$top" "$b""#
     )
+}
+
+/// Prints the folder `$1`, the folders in it and the repositories up to six levels below it.
+/// Hidden folders and installed packages are left out.
+const FOLDERS_SCRIPT: &str = r#"case $1 in "~") d=$HOME;; "~/"*) d=$HOME/${1#"~/"};; *) d=$1;; esac
+cd "$d" 2>/dev/null || exit 97
+printf '\036NOYCE-LS\036\npath=%s\n' "$(pwd -P)"
+for f in */; do [ -d "$f" ] && printf 'folder=%s\n' "${f%/}"; done | head -n 201
+find . -maxdepth 6 \( -name node_modules -o -name '.?*' ! -name .git \) -prune -o -name .git -print -prune 2>/dev/null | sed 's|^\./||; s|/*\.git$||; s|^$|.|; s|^|repo=|' | sort | head -n 201
+exit 0"#;
+
+/// What [`FOLDERS_SCRIPT`] printed; `cut` when there is more than is listed.
+fn parse_folders(stdout: &str) -> Value {
+    let lines = stdout
+        .split("\u{1e}NOYCE-LS\u{1e}")
+        .nth(1)
+        .unwrap_or_default();
+    let of = |key: &str| -> Vec<&str> {
+        lines
+            .lines()
+            .filter_map(|line| line.strip_prefix(key))
+            .collect()
+    };
+    let (mut folders, mut repositories) = (of("folder="), of("repo="));
+    let cut = folders.len() > 200 || repositories.len() > 200;
+    folders.truncate(200);
+    repositories.truncate(200);
+    json!({"type": "ssh_folders", "path": of("path=").first(), "folders": folders, "repositories": repositories, "cut": cut})
 }
 
 fn worktree_list_script() -> String {
@@ -1689,6 +1718,20 @@ pub(crate) async fn remote_command(db: &Db, request: &Value) -> Value {
                 return json!({"type": "error", "message": "Choose a chat first."});
             };
             end(db, id).await
+        }
+        "ssh_folders" => {
+            let Some(target) = target_from(db, request).await else {
+                return no_target();
+            };
+            let path = request.get("path").and_then(Value::as_str).map(str::trim);
+            let path = path.filter(|it| !it.is_empty()).unwrap_or("~");
+            match run(&target, FOLDERS_SCRIPT, &[path], CHECK_TIMEOUT).await {
+                Ok(stdout) => parse_folders(&stdout),
+                Err(RunError::Remote(97, _)) => {
+                    json!({"type": "error", "message": format!("The folder {path} was not found on {}.", label(&target))})
+                }
+                Err(error) => error.reply(),
+            }
         }
         "ssh_worktrees" => {
             let Some(target) = target_from(db, request).await else {
@@ -4314,6 +4357,45 @@ exec /bin/sh -c "$cmd"
             let setup = agent_setup(agent.cli);
             assert!(!setup.install.contains('\u{2014}') && !setup.sign_in.contains('\u{2014}'));
         }
+    }
+
+    /// "Which repos are on my VM?": Jake could name the machine and nothing on it.
+    #[cfg(unix)]
+    #[test]
+    fn the_folders_and_repositories_on_a_machine_are_listed() {
+        let home = tempfile::tempdir().expect("home");
+        for path in [
+            "my shop/.git",
+            "code/api/.git",
+            "code/api/node_modules/dep/.git",
+            "notes",
+            ".cache/tool/.git",
+        ] {
+            std::fs::create_dir_all(home.path().join(path)).expect(path);
+        }
+        std::fs::write(home.path().join("todo.txt"), "x").expect("file");
+        let list = |folder: &str| {
+            let line = remote_sh(FOLDERS_SCRIPT, &[folder]);
+            let home = sh_quote(&home.path().to_string_lossy());
+            let out = local_sh(&format!("HOME={home}; export HOME; {line}"));
+            (
+                out.status.code(),
+                parse_folders(&String::from_utf8_lossy(&out.stdout)),
+            )
+        };
+        let (code, found) = list("~");
+        assert_eq!(code, Some(0));
+        assert_eq!(found["folders"], json!(["code", "my shop", "notes"]));
+        assert_eq!(found["repositories"], json!(["code/api", "my shop"]));
+        assert_eq!(
+            found["path"],
+            json!(home.path().canonicalize().expect("real"))
+        );
+        assert_eq!(found["cut"], false);
+        let (_, inside) = list("~/my shop");
+        assert_eq!(inside["folders"], json!([]));
+        assert_eq!(inside["repositories"], json!(["."]));
+        assert_eq!(list("~/gone").0, Some(97));
     }
 
     #[test]
