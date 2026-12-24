@@ -10,14 +10,15 @@ use crate::HandoffError;
 use crate::automation::store;
 use chrono::{DateTime, Local, Utc};
 use noyce_core::SessionState;
+use noyce_core::approval::{Approval, Decider, Decision};
 use noyce_core::jake::{
     BriefKind, DUE, JakeEvent, JakeSettings, LOOK, PickPolicy, QUIET, Quote, SAID, TaskStatus,
     ThreadMessage, chat_prompt, is_emoji, memory_digest, news_line, news_together, says_send,
-    thread,
+    says_yes, since_they_wrote, thread,
 };
 use noyce_core::notifications::{agent_display_name, excerpt};
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{BriefItemRow, Database, Error, JakeChat, Turn};
+use noyce_store::{BriefItemRow, Database, Error, JakeChat, OutboxRow, Turn};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -78,11 +79,13 @@ pub(super) async fn say(
     text: &str,
     answers: Option<&str>,
     from: Option<&str>,
+    phone: bool,
 ) -> Result<(), String> {
     let text = crate::api::validate_prompt_text(text)?;
     let id = crate::api::valid_message_id(id).ok_or("That message has no id.")?;
     let sends = {
         let db = db.lock().await;
+        let thread = read(&db, false).map_err(|error| error.to_string())?.0;
         // What it answers may be gone by now; what they say about it is not lost with it.
         let answers = answers.and_then(|it| message(&db, it).ok());
         let new = db.jake_add_message(id, &redact_chat_content(text), Utc::now());
@@ -93,7 +96,29 @@ pub(super) async fn say(
                 .map_err(|error| error.to_string())?;
         }
         let about = answers.and_then(|it| it.task_id);
-        let task = if new { meant(&db, text, about)? } else { None };
+        if new {
+            *said_yes() = None;
+        }
+        if new && about.is_none() && from.is_none() && says_yes(text) {
+            let cards = crate::approvals::global().pending();
+            if let Some(card) = asked_here(&db, cards, &thread) {
+                db.jake_message_given(id, "").map_err(|it| it.to_string())?;
+                let by = if phone {
+                    Decider::Phone
+                } else {
+                    Decider::Console
+                };
+                let _ = crate::approvals::global().decide(&card, Decision::Allow, by);
+                crate::changes::notify(&["approvals", "jake"], Vec::new());
+                return Ok(());
+            }
+        }
+        let meant = if new {
+            meant(&db, text, about, &thread)?
+        } else {
+            None
+        };
+        let task = meant.as_ref().map(|it| it.0.clone());
         // Written somewhere else, a yes is for what was shown there.
         let task = match (task, from) {
             (Some(task), Some(place)) => {
@@ -105,6 +130,12 @@ pub(super) async fn say(
             (task, _) => task,
         };
         match task {
+            // He asked something too. His agent reads which of them the yes is for.
+            Some(task) if meant.is_some_and(|it| !it.1) => {
+                let seen = db.jake_outbox(&task).map_err(|it| it.to_string())?;
+                *said_yes() = Some((task, seen));
+                None
+            }
             Some(task) => {
                 // No agent has to read it. What they saw is what goes out.
                 db.jake_message_given(id, "").map_err(|it| it.to_string())?;
@@ -167,11 +198,50 @@ pub(super) fn react_back(db: &Database, emoji: &str) -> Result<String, String> {
     Ok("Done.".to_owned())
 }
 
-/// The task a plain "send it" is about: the one it names, the one of the message it answers, or
-/// the only one that waits.
-fn meant(db: &Database, text: &str, about: Option<String>) -> Result<Option<String>, String> {
-    let Some(named) = says_send(text) else {
-        return Ok(None);
+/// The draft the person's last message may have been a yes to, as they saw it.
+static SAID_YES: StdMutex<Option<(String, Vec<OutboxRow>)>> = StdMutex::new(None);
+
+fn said_yes() -> std::sync::MutexGuard<'static, Option<(String, Vec<OutboxRow>)>> {
+    SAID_YES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the person saw of this task when they said yes, once.
+pub(super) fn take_yes(task: &str) -> Option<Vec<OutboxRow>> {
+    Some(said_yes().take_if(|it| it.0 == task)?.1)
+}
+
+/// The one card that waits in the conversation, if a yes can be about nothing else.
+fn asked_here(db: &Database, cards: Vec<Approval>, thread: &[ThreadMessage]) -> Option<String> {
+    let mut here = cards.into_iter().filter(|it| {
+        it.tool != super::outbox::CARD && db.jake_speaks_in(&it.session_id).unwrap_or(false)
+    });
+    let card = here.next()?;
+    let nothing = noyce_core::jake::Since {
+        draft: None,
+        asked: false,
+    };
+    // Only what is shown in full is allowed with a word.
+    let plain = card.detail.is_some() && card.questions.is_empty() && here.next().is_none();
+    (plain && since_they_wrote(thread) == Some(nothing)).then_some(card.id)
+}
+
+/// The task a "send it" is about: the one it names, the one of the message it answers, or the
+/// only one that waits. A bare yes is only for the draft it answers or the one just shown. False
+/// with it when the yes may be for something else he asked.
+fn meant(
+    db: &Database,
+    text: &str,
+    about: Option<String>,
+    thread: &[ThreadMessage],
+) -> Result<Option<(String, bool)>, String> {
+    let (named, about, sure) = match (says_send(text), about) {
+        (Some(named), about) => (named, about, true),
+        (None, _) if !says_yes(text) => return Ok(None),
+        (None, Some(about)) => (None, Some(about), true),
+        (None, None) => match since_they_wrote(thread) {
+            Some(it) if it.draft.is_some() => (None, it.draft.map(str::to_owned), !it.asked),
+            _ => return Ok(None),
+        },
     };
     let tasks = db.jake_tasks(true).map_err(|error| error.to_string())?;
     let mut waiting = tasks.into_iter().filter(|it| {
@@ -184,7 +254,7 @@ fn meant(db: &Database, text: &str, about: Option<String>) -> Result<Option<Stri
             }
     });
     Ok(match (waiting.next(), waiting.next()) {
-        (Some(only), None) => Some(only.id),
+        (Some(only), None) => Some((only.id, sure)),
         _ => None,
     })
 }
@@ -1092,7 +1162,8 @@ mod tests {
     async fn a_typed_yes_is_for_the_only_draft_or_the_one_it_names() {
         let db = Arc::new(Mutex::new(Database::open_in_memory().unwrap()));
         let db = db.lock().await;
-        let mean = |text: &str| meant(&db, text, None).unwrap();
+        let only = |it: Option<(String, bool)>| it.map(|it| it.0);
+        let mean = |text: &str| only(meant(&db, text, None, &[]).unwrap());
         assert_eq!(mean("send it"), None, "nothing waits");
         super::super::tools_tests::drafted(&db, "NOY-1");
         assert_eq!(mean("send it").as_deref(), Some("NOY-1"));
@@ -1100,9 +1171,81 @@ mod tests {
         assert_eq!(mean("send it"), None, "which one?");
         assert_eq!(mean("send noy-2").as_deref(), Some("NOY-2"));
         assert_eq!(mean("send noy-3"), None);
-        let answers = |text| meant(&db, text, Some("NOY-2".into())).unwrap();
+        let answers = |text| only(meant(&db, text, Some("NOY-2".into()), &[]).unwrap());
         assert_eq!(answers("send it").as_deref(), Some("NOY-2"), "that one");
         assert_eq!(answers("send noy-1").as_deref(), Some("NOY-1"));
+        assert_eq!(answers("yes").as_deref(), Some("NOY-2"));
+
+        let mut thread = vec![ThreadMessage {
+            about: Some("draft_ready".into()),
+            task_id: Some("NOY-1".into()),
+            ..ThreadMessage::default()
+        }];
+        let yes = |thread: &[ThreadMessage]| meant(&db, "yes", None, thread).unwrap();
+        assert_eq!(yes(&[]), None, "nothing was shown");
+        assert_eq!(yes(&thread), Some(("NOY-1".into(), true)));
+        thread.push(ThreadMessage {
+            text: "Shall I also remind you at five?".into(),
+            ..ThreadMessage::default()
+        });
+        assert_eq!(yes(&thread), Some(("NOY-1".into(), false)));
+    }
+
+    #[tokio::test]
+    async fn a_typed_yes_answers_the_one_card_that_waits_and_a_draft_once() {
+        let shared = super::super::control::tests::jake().await;
+        {
+            let db = shared.lock().await;
+            db.jake_add_session("jake-yes", None, "chat", "codex")
+                .unwrap();
+            super::super::tools_tests::drafted(&db, "NOY-1");
+        }
+        let registry = crate::approvals::global();
+        let card = |host: &str| {
+            let it = registry.create_detailed("Jake", host, "noyce_app", "Push?", "2 commits", 60);
+            it.unwrap().id
+        };
+        let say = async |id: &str, text: &str| {
+            let said = json!({"type":"jake","op":"say","id":id,"text":text});
+            let said = dispatch_with_origin(&shared, said, CommandOrigin::Local).await;
+            assert_eq!(said["type"], "jake", "{said}");
+        };
+        let state = |id: &str| registry.state(id);
+        let waits = Some(noyce_core::approval::State::Pending);
+        let (other, one) = (card("codex:other"), card("jake-yes"));
+        say("yes-0001", "ok").await;
+        assert_eq!(state(&one), waits, "seen is not yes");
+        let two = card("jake-yes");
+        say("yes-0002", "yes").await;
+        assert_eq!((state(&one), state(&two)), (waits, waits), "which one?");
+        registry.cancel(&two);
+        say("yes-0003", "Yes!").await;
+        assert_eq!(state(&one), Some(noyce_core::approval::State::Allowed));
+        assert_eq!(state(&other), waits, "not his");
+        registry.cancel(&other);
+
+        // He showed a draft and asked something: his agent reads what the yes is for.
+        let task = shared.lock().await.jake_task("NOY-1").unwrap().unwrap();
+        super::super::engine::tell(&shared, &task, BriefKind::DraftReady, "")
+            .await
+            .unwrap();
+        let asks = "Like this?";
+        let said = shared
+            .lock()
+            .await
+            .jake_add_own("s1", SAID, asks, Utc::now());
+        said.unwrap();
+        let send = json!({"op":"send","task":"NOY-1"});
+        let send = async || {
+            super::super::tools::work(&shared, &send, &crate::integration_tools::Apis::live()).await
+        };
+        assert!(send().await.unwrap_err().starts_with("Not sent"));
+        say("yes-0005", "yes please").await;
+        assert!(take_yes("NOY-2").is_none());
+        assert!(take_yes("NOY-1").is_some() && take_yes("NOY-1").is_none());
+        *said_yes() = Some(("NOY-1".into(), Vec::new()));
+        say("yes-0004", "wait, not yet").await;
+        assert!(take_yes("NOY-1").is_none(), "they wrote something else");
     }
 
     #[test]
@@ -1167,8 +1310,19 @@ mod tests {
 
         let clear =
             |keep: bool| json!({"type":"jake","op":"clear","since":since,"keep_important":keep});
-        assert_eq!(shown(&ask(clear(true)).await), ["star", "news-1"]);
-        assert_eq!(shown(&ask(clear(false)).await), ["news-1"]);
+        let cleared = async |keep: bool| {
+            // Another test may be talking: one conversation at a time in a process.
+            for _ in 0..500 {
+                let said = ask(clear(keep)).await;
+                if said["type"] != "error" {
+                    return shown(&said);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("it is never cleared");
+        };
+        assert_eq!(cleared(true).await, ["star", "news-1"]);
+        assert_eq!(cleared(false).await, ["news-1"]);
 
         // One that waits for its answer is not lost.
         let db = shared.lock().await;

@@ -47,8 +47,9 @@ reviews, chats, machines, settings, what plays. Its help lists all of it; look t
 of telling them how. What asks them first waits until they press yes. Anything in files is work for an agent in that \
 folder: open a chat there.
 - What they send you is read with noyce_jake read.
-- Nothing that others can see goes out before the person says yes with the button under the draft. A draft is not \
-sent: never say it is. Change its wording with noyce_jake edit when they ask.
+- Nothing that others can see goes out before the person says yes: with the button under the draft, or \
+in words. When their last message is a yes to a draft, and not to something else you asked, noyce_jake send sends it. \
+Until then it is not sent: never say it is. Change its wording with noyce_jake edit when they ask.
 - When they ask you to remember or forget something, use noyce_memory and say back what you noted. Lists are in \
 noyce_jake too.
 - Reminders, timers and anything to be done later or regularly go through noyce_jake remind and nothing else. Say \
@@ -299,6 +300,58 @@ pub fn says_send(text: &str) -> Option<Option<String>> {
         }
         _ => None,
     }
+}
+
+/// Whether a message is a yes and nothing more. `ok` is none: it is also said to what was read.
+#[must_use]
+pub fn says_yes(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let words = text.split(|c: char| c.is_whitespace() || c == ',');
+    let words: Vec<&str> = words.filter(|it| !it.is_empty()).collect();
+    let rest = match words[..] {
+        ["yes" | "yep" | "yeah" | "sure", ref rest @ ..] => rest,
+        ["go", "ahead", ..] | ["do", "it", ..] => &words,
+        _ => return false,
+    };
+    matches!(
+        rest,
+        [] | ["please"]
+            | ["go", "ahead"]
+            | ["do", "it"]
+            | ["go", "ahead", "please"]
+            | ["do", "it", "please"]
+    )
+}
+
+/// What Jake said since the person last wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Since<'a> {
+    /// The task whose draft he showed.
+    pub draft: Option<&'a str>,
+    /// Whether he also asked something in his own words.
+    pub asked: bool,
+}
+
+/// What a yes that comes next can be about. None when he brought up more than one thing.
+#[must_use]
+pub fn since_they_wrote(thread: &[ThreadMessage]) -> Option<Since<'_>> {
+    let mut since = Since {
+        draft: None,
+        asked: false,
+    };
+    for it in thread.iter().rev().take_while(|it| !it.mine) {
+        match (it.about.as_deref(), it.task_id.as_deref()) {
+            (None, _) => since.asked |= it.text.contains(['?', '\u{ff1f}']),
+            (Some(about), Some(task))
+                if about == BriefKind::DraftReady.as_str()
+                    && since.draft.is_none_or(|it| it == task) =>
+            {
+                since.draft = Some(task);
+            }
+            _ => return None,
+        }
+    }
+    Some(since)
 }
 
 /// Longest part of a report in a message he sends on his own.
@@ -706,6 +759,54 @@ mod tests {
         ] {
             assert_eq!(says_send(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_bare_yes_is_for_the_one_thing_he_brought_up() {
+        for yes in [
+            "yes",
+            "Yes!",
+            "yep",
+            "sure, go ahead",
+            "yes please",
+            "do it",
+            "Go ahead.",
+        ] {
+            assert!(says_yes(yes), "{yes}");
+        }
+        for other in [
+            "ok",
+            "okay",
+            "yes but shorter",
+            "yes?",
+            "do it tomorrow",
+            "no",
+            "go",
+            "",
+        ] {
+            assert!(!says_yes(other), "{other}");
+        }
+        let draft = |minute, task: &str| ThreadMessage {
+            about: Some("draft_ready".into()),
+            task_id: Some(task.into()),
+            ..message(minute, false, "It is ready. Have a look first.", None)
+        };
+        let mine = || message(1, true, "write to Sam", None);
+        let said = |text: &str| message(3, false, text, None);
+        let since = |thread: &[ThreadMessage]| {
+            since_they_wrote(thread).map(|it| (it.draft.map(str::to_owned), it.asked))
+        };
+        let a = || Some("a".to_owned());
+        assert_eq!(since(&[mine(), draft(2, "a")]), Some((a(), false)));
+        assert_eq!(
+            since(&[mine(), draft(2, "a"), said("Shall I send it?")]),
+            Some((a(), true))
+        );
+        assert_eq!(since(&[mine(), draft(2, "a"), draft(3, "b")]), None);
+        assert_eq!(since(&[draft(0, "a"), mine()]), Some((None, false)));
+        let mut news = said("Kim asked for a review.");
+        news.about = Some("review_requested".into());
+        assert_eq!(since(&[mine(), draft(2, "a"), news]), None);
     }
 
     #[test]
