@@ -89,8 +89,6 @@ export interface Chat {
   sendNowMode?: string;
   /** True when the session host can move the active foreground task to the background. */
   canBackground?: boolean;
-  /** Read-only messages queued inside the agent's own terminal UI. */
-  nativeQueue?: { id: string; text: string }[];
   /** Number of pending scheduled/queued prompts on this chat. */
   queuedCount?: number;
   /** Whether this chat is exposed to paired Remote/mobile devices when Desktop Remote is on. */

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Chat, Source } from '../data/source';
 import { when } from '../ui/format';
 import { Icon } from '../ui/Icon';
-import { normalizeNativeQueue, sendAllQueued, sendNowLabel, sendNowReceipt } from '../ui/queue';
+import { normalizeNativeQueue, type NativeQueueItem, sendAllQueued, sendNowLabel, sendNowReceipt } from '../ui/queue';
 import { LoadError } from '../ui/Skeleton';
 
 type Queued = { id: string; text: string; due_at: number; status: string };
@@ -17,9 +17,9 @@ const scheduledLater = (q: Queued) => q.due_at * 1000 > Date.now() + 60000;
 /** A Unix time as the value a datetime-local field shows, in this device's time zone. */
 const localInput = (seconds: number) => { const d = new Date(seconds * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 
-export function QueuedMessages({ source, chat, bubble, onSent }: { source: Source; chat: Chat; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string) => void }) {
+export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTaken }: { source: Source; chat: Chat; /** Your newest message in the chat: a new one may be one that waited. */ lastYours?: string; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string) => void; /** The agent took one out of its own queue: the chat has it. */ onTaken: () => void }) {
   const [items, setItems] = useState<Queued[]>([]);
-  const [native, setNative] = useState(() => chat.nativeQueue ?? []);
+  const [native, setNative] = useState<NativeQueueItem[]>([]);
   const [mode, setMode] = useState(chat.sendNowMode);
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -35,8 +35,11 @@ export function QueuedMessages({ source, chat, bubble, onSent }: { source: Sourc
   const latest = useRef(0);
   const shown = useRef<Queued[]>([]);
   shown.current = items;
+  const agentHeld = useRef<NativeQueueItem[]>([]);
   const sent = useRef(onSent);
   sent.current = onSent;
+  const taken = useRef(onTaken);
+  taken.current = onTaken;
 
   const load = useCallback(() => {
     if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
@@ -45,17 +48,21 @@ export function QueuedMessages({ source, chat, bubble, onSent }: { source: Sourc
       if (turn !== latest.current) return;
       // The desktop lists the newest first.
       const all = ((r.messages as Queued[]) || []).slice().reverse();
-      for (const was of shown.current) if (waits(was) && all.some((it) => it.id === was.id && it.status === 'delivered')) sent.current(was.text);
+      const inAgent = normalizeNativeQueue(r.native_queue);
+      const holds = (id: string) => inAgent.some((it) => it.id === id);
+      // Typed into the agent's own queue it is delivered, but it still waits: not in the chat yet.
+      for (const was of shown.current) if (waits(was) && !holds(was.id) && all.some((it) => it.id === was.id && it.status === 'delivered')) sent.current(was.text);
+      if (agentHeld.current.some((was) => !holds(was.id))) taken.current();
+      agentHeld.current = inAgent;
       setItems(all.filter((it) => waits(it) || (unsure(it) && it.text)));
       setHeld(r.held_after_stop === true);
       setMode(typeof r.send_now_mode === 'string' ? r.send_now_mode : chat.sendNowMode);
-      setNative(normalizeNativeQueue(r.native_queue ?? chat.nativeQueue));
+      setNative(inAgent);
       setFailed(false);
     }).catch(() => { if (turn === latest.current) setFailed(true); });
-  }, [source, chat.id, chat.nativeQueue, chat.sendNowMode]);
+  }, [source, chat.id, chat.sendNowMode]);
 
-  useEffect(() => { setNative(chat.nativeQueue ?? []); }, [chat.nativeQueue]);
-  useEffect(() => { void load(); }, [load, chat.queuedCount]);
+  useEffect(() => { void load(); }, [load, chat.queuedCount, lastYours]);
   // Only a chat with something waiting is asked again and again.
   const some = items.length + native.length > 0 || Boolean(chat.queuedCount);
   useEffect(() => {

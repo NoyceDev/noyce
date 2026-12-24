@@ -4,6 +4,7 @@ import MarkdownIt from 'markdown-it';
 import { useMemo } from 'react';
 import { copyText } from './Copy';
 import { highlightLines, isCode } from './highlight';
+import { type LoadPicture, MarkdownHtml, picturesAsLinks } from './MarkdownHtml';
 
 const md = new MarkdownIt({
   html: false,
@@ -21,6 +22,7 @@ const md = new MarkdownIt({
 const linkCheck = md as unknown as { validateLink: (url: string) => boolean };
 const validateLink = linkCheck.validateLink.bind(md);
 linkCheck.validateLink = (url: string) => validateLink(url) || /^file:\/\//i.test(url.trim());
+picturesAsLinks(md);
 const renderInlineCode = md.renderer.rules.code_inline;
 md.renderer.rules.code_inline = (tokens, index, options, env, renderer) => {
   const code = renderInlineCode(tokens, index, options, env, renderer);
@@ -39,10 +41,11 @@ for (const rule of ['fence', 'code_block'] as const) {
     render(tokens, index, options, env, renderer).replace(/^<pre(?=[ >])/, '<pre tabindex="0"') + '</div>';
 }
 
-export function ReplyMarkdown({ text, thought = false, className }: { text: string; thought?: boolean; className?: string }) {
-  const html = useMemo(() => ({ __html: md.render(text) }), [text]);
+export function ReplyMarkdown({ text, thought = false, className, picture }: { text: string; thought?: boolean; className?: string; /** Loads the pictures the text names; without it only their names show. */ picture?: LoadPicture }) {
+  const words = !picture;
+  const html = useMemo(() => md.render(text, { words }), [text, words]);
   const cls = [thought ? 'thought md' : 'md', className].filter(Boolean).join(' ');
-  return <div className={cls} dangerouslySetInnerHTML={html} onClick={(event) => {
+  return <MarkdownHtml className={cls} html={html} picture={picture} onClick={(event) => {
     const target = event.target;
     if (!(target instanceof HTMLButtonElement) || !target.classList.contains('snippet-copy')) return;
     const code = target.closest('.reply-snippet')?.querySelector('pre > code');

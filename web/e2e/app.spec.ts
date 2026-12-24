@@ -431,6 +431,50 @@ test('a queued message lists in send order and Send now asks the computer to sen
   await expect.poll(() => sentNow).toMatchObject({ type: 'send_now', id: 'q-2' });
 });
 
+test('a message the agent still holds in its own queue is shown once', async ({ page, openApp }) => {
+  let status = 'pending';
+  let native: { id: string; text: string }[] = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type !== 'schedules') return route.continue();
+    return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, native_queue: native, messages: [{ id: 'q-1', text: 'the logo, not the mascot', due_at: 0, status }] } });
+  });
+  let taken = false;
+  await page.route('**/api/v1/sessions/*/chat?*', async (route) => {
+    const events = (await (await route.fetch()).json()) as { event_id: string; role: string; created_at: string }[];
+    const mine = events.find((e) => e.role === 'user');
+    // The agent stamps it with the time it was typed, long before it takes it.
+    if (taken && mine) events.push({ ...mine, event_id: `${mine.event_id}-taken`, content: 'the logo, not the mascot', created_at: new Date(Date.now() - 300_000).toISOString() } as typeof mine);
+    await route.fulfill({ json: events });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const words = page.locator('.chat-scroll .bubble-wrap', { hasText: 'the logo, not the mascot' });
+  await expect(words).toHaveCount(1);
+  // Send now typed it into the agent, which takes it at its next step.
+  native = [{ id: 'q-1', text: 'the logo, not the mascot' }];
+  status = 'delivered';
+  await expect(words.filter({ hasText: 'own queue' })).toHaveCount(1, { timeout: 15_000 });
+  await expect(words).toHaveCount(1);
+  // The agent has it: from here only its own copy counts.
+  taken = true;
+  native = [];
+  await expect(words.filter({ hasText: 'own queue' })).toHaveCount(0, { timeout: 15_000 });
+  await expect(words).toHaveCount(1);
+});
+
+test('a queue that Stop paused says so', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type !== 'schedules') return route.continue();
+    return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, held_after_stop: true, messages: [{ id: 'q-1', text: 'then the docs', due_at: 0, status: 'pending' }] } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await expect(page.getByText('Paused because you pressed Stop. Send a message to continue.')).toBeVisible();
+});
+
 test.describe('the queue on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test('a tap shows what can be done with a queued message, and a sent one joins the chat', async ({ page, openApp }, testInfo) => {
@@ -1011,6 +1055,44 @@ test('links in a reply never replace the app: files open in the file pane, web l
   await text.getByRole('link', { name: 'GitHub' }).click();
   await popup;
   expect(page.url()).toBe(before);
+});
+
+test('a reply and a Markdown file show the pictures they name', async ({ page, openApp }) => {
+  const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const reply = '**App** ![App before and after](/home/a/shop/out/app.png)\n\n![Gone](file:///home/a/shop/gone.png) ![Web](https://example.com/x.png) [notes](docs/notes.md)';
+  const asked: string[] = [];
+  await page.route(/\/api\/v1\/sessions(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const chat of body.sessions ?? body) chat.repo_path = '\\\\wsl.localhost\\Ubuntu-22.04\\home\\a\\shop';
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [{ event_id: 'a-1', role: 'assistant', content: reply, tool_name: null, created_at: new Date().toISOString() }],
+  }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type !== 'repo_file') return route.continue();
+    asked.push(body.path);
+    if (body.path.endsWith('.md')) return route.fulfill({ json: { type: 'repo_file', path: 'docs/notes.md', kind: 'markdown', language: 'markdown', content: '![Plan](../out/plan.png)', revision: 'r1' } });
+    if (body.path.includes('gone')) return route.fulfill({ status: 404, json: { type: 'error', message: 'Path not found in workspace' } });
+    return route.fulfill({ json: { type: 'repo_file', path: 'out/app.png', kind: 'image', data_url: PIXEL } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const text = page.locator('.reply .md').filter({ hasText: 'App' });
+  const picture = text.getByRole('img', { name: 'App before and after' });
+  await expect(picture).toHaveAttribute('src', PIXEL);
+  // One that cannot be loaded, or is on the web, stays a link: never a broken picture, never fetched by itself.
+  await expect(text.getByRole('link', { name: 'Gone' })).toBeVisible();
+  await expect(text.getByRole('link', { name: 'Web' })).toHaveAttribute('href', 'https://example.com/x.png');
+  await expect(text.locator('img')).toHaveCount(1);
+  await picture.click();
+  await expect(page.getByRole('dialog').getByRole('img').first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await text.getByRole('link', { name: 'notes' }).click();
+  await expect(page.locator('.file-md').getByRole('img', { name: 'Plan' })).toHaveAttribute('src', PIXEL);
+  expect(asked).toContain('out/plan.png');
 });
 
 test('file:/// links and web addresses in inline code are links that never replace the app', async ({ page, openApp }) => {
