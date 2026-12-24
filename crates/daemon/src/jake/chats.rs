@@ -69,8 +69,7 @@ pub(super) async fn work(db: &Arc<Mutex<Database>>, args: &Value) -> Result<Stri
                 "session_id": chat["id"],
                 "request_id": super::accounts::new_id(),
             });
-            said(dispatch(db, request).await)?;
-            Ok(format!("Stopped: {}", name(&chat)))
+            stopped(&said(dispatch(db, request).await)?, name(&chat))
         }
         "switch" => {
             let model = word(args, "model").ok_or("Pass model, as in noyce_targets.")?;
@@ -95,6 +94,21 @@ pub(super) fn said(reply: Value) -> Result<Value, String> {
         return Err(why.unwrap_or("Noyce could not do that.").to_owned());
     }
     Ok(reply)
+}
+
+/// What came of a stop: Noyce can answer that there was nothing to stop.
+fn stopped(reply: &Value, chat: &str) -> Result<String, String> {
+    if reply["sent"] == true {
+        Ok(format!("Stopped: {chat}"))
+    } else if reply["waiting"].is_null() {
+        Err(format!(
+            "Nothing was stopped: no turn that can be stopped runs in {chat}. Read the chat to see where it is."
+        ))
+    } else {
+        Err(format!(
+            "Not stopped: the agent in {chat} waits for an answer in its terminal."
+        ))
+    }
 }
 
 pub(super) fn name(chat: &Value) -> &str {
@@ -635,4 +649,19 @@ async fn trust(
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn he_says_stopped_only_when_it_was() {
+        let of = |reply| stopped(&reply, "Shop");
+        assert_eq!(of(json!({"sent": true})).unwrap(), "Stopped: Shop");
+        let nothing = of(json!({"sent": false})).unwrap_err();
+        assert!(nothing.starts_with("Nothing was stopped"), "{nothing}");
+        let waits = of(json!({"sent": false, "waiting": "trust"})).unwrap_err();
+        assert!(waits.starts_with("Not stopped"), "{waits}");
+    }
 }
