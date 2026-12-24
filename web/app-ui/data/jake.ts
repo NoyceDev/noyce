@@ -184,7 +184,8 @@ export function moodOfAll(jake: JakeState | null, chats: { state?: string }[] | 
 
 /** What his home-screen widget shows: how many, never what they are called. */
 export function widgetJake(jake: JakeState | null): WidgetJake | null {
-  if (!jake?.settings.enabled) return null;
+  // An answer can come without his settings; every page reads this, so it must not throw.
+  if (!jake?.settings?.enabled) return null;
   const count = (...at: string[]) => jake.tasks.filter((it) => at.includes(it.task.status)).length;
   return {
     mood: jake.mood, outfit: jake.outfit ?? 'plain', working: count('running', 'publishing'), waiting: count('drafted'),

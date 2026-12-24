@@ -54,7 +54,7 @@ export function usePhoneStatus(source: Source, chats: Chat[] | null, jake: { moo
 /** Keeps the home-screen widgets up to date while the app is open. Does nothing outside the Android app. */
 export function useWidgets(source: Source, chats: Chat[] | null, jake: JakeState | null): void {
   const waits = JSON.stringify(chats?.filter((c) => c.state === 'waiting' && !c.archived).map((c) => [c.agent, c.project]));
-  const his = JSON.stringify(widgetJake(jake));
+  const his = JSON.stringify(hasWidgets() ? widgetJake(jake) : null);
   const now = useRef(chats);
   now.current = chats;
   useEffect(() => {
