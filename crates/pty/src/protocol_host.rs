@@ -922,7 +922,7 @@ where
                     };
                     let mut params = json!({
                         "threadId": remote_id,
-                        "input": [{"type": "text", "text": prompt, "text_elements": []}],
+                        "input": codex_input(&prompt),
                     });
                     if let Some(model) = &model {
                         params["model"] = json!(model);
@@ -1012,8 +1012,17 @@ fn plan_command(prompt: &str) -> Option<bool> {
     }
 }
 
+/// A message as Codex takes it. The pictures attached to it go along, so Codex sees them at once
+/// and makes large ones smaller itself.
+fn codex_input(text: &str) -> Value {
+    let mut input = vec![json!({"type": "text", "text": text, "text_elements": []})];
+    let files = noyce_core::file_preview::attached_pictures(text);
+    input.extend(files.map(|path| json!({"type": "localImage", "path": path})));
+    Value::Array(input)
+}
+
 fn steer_params(thread: &str, turn: &str, text: &str) -> Value {
-    json!({"threadId": thread, "expectedTurnId": turn, "input": [{"type":"text", "text":text, "text_elements":[]}]})
+    json!({"threadId": thread, "expectedTurnId": turn, "input": codex_input(text)})
 }
 
 /// Codex `collaborationMode` for a turn; it needs a model name, so `None` without one.
@@ -1896,7 +1905,7 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 let (reply, answer) = tokio::sync::oneshot::channel();
                 let sent = steer_tx.send(crate::Steer {
-                    text: "Keep working".into(),
+                    text: "Keep working\n\nAttached files:\n- /a/shot.PNG\n- /a/note.txt".into(),
                     reply,
                 });
                 assert!(sent.is_ok(), "steer");
@@ -1906,7 +1915,14 @@ mod tests {
                         .expect("steering reaches the wire");
                 assert_eq!(steer["method"], "turn/steer");
                 assert_eq!(steer["params"]["expectedTurnId"], "active-turn");
-                assert_eq!(steer["params"]["input"][0]["text"], "Keep working");
+                let input = &steer["params"]["input"];
+                assert!(
+                    input[0]["text"]
+                        .as_str()
+                        .is_some_and(|it| it.starts_with("Keep working"))
+                );
+                assert_eq!(input[1], json!({"type":"localImage","path":"/a/shot.PNG"}));
+                assert_eq!(input.as_array().map(Vec::len), Some(2));
                 // Acknowledged only once Codex answers the steer request.
                 to_host.write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":steer["id"],"result":{"turnId":"active-turn"}})).as_bytes()).await.expect("w");
                 assert_eq!(answer.await.expect("answer"), Ok(()));

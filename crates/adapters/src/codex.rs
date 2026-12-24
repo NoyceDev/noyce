@@ -319,6 +319,13 @@ impl SourceAdapter for CodexAdapter {
                                     _ => None,
                                 }
                             })
+                            // Codex puts a tag before and after each picture.
+                            .filter(|text| {
+                                role != noyce_core::ChatRole::User
+                                    || !(*text == "</image>"
+                                        || text.starts_with("<image name=")
+                                            && text.find('>') == Some(text.len() - 1))
+                            })
                             .map(|text| {
                                 if role == noyce_core::ChatRole::User {
                                     clean_user_message(text)
@@ -336,6 +343,9 @@ impl SourceAdapter for CodexAdapter {
                                 part.get("type").and_then(Value::as_str) == Some("input_image")
                             })
                             .count();
+                        // The ones Noyce attached are shown as files.
+                        let attached = noyce_core::file_preview::attached_pictures(&text).count();
+                        let images = images.saturating_sub(attached);
                         let text = noyce_core::chat_meta::with_image_markers(text, images);
                         if !text.is_empty() {
                             batch.chat_events.push(noyce_core::ChatEvent {

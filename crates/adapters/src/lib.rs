@@ -417,6 +417,20 @@ mod tests {
         assert_eq!(batch.projects[0].repo_root, "/workspace/audit");
     }
     #[test]
+    fn a_picture_of_a_codex_message_is_shown_once_and_without_its_tags() {
+        use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        let bytes = include_bytes!("../../../fixtures/codex/v0.179/pictures-in-messages.jsonl");
+        let batch = CodexAdapter::new().parse(&FileCtx::default(), bytes);
+        let said: Vec<_> = batch.chat_events.iter().map(|it| &*it.content).collect();
+        assert_eq!(
+            said,
+            [
+                "What does it say?\n\nAttached files:\n- /data/shot.png\n- /data/notes.txt",
+                "And this one?\n\n[Image]"
+            ]
+        );
+    }
+    #[test]
     fn codex_attachment_transport_is_not_displayed_as_chat_text() {
         use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
         let text = "# Files mentioned by the user:\n## image.png: C:/example/image.png\nImage attachment: true\n## My request:\nExplain this screenshot.\n<image name=[Image #1] path=\"C:/example/image.png\"> </image>";
