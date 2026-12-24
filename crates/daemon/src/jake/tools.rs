@@ -839,7 +839,7 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
     let how = how.unwrap_or_else(|| settings.template_for(&place));
     if find_named(&guard, &event.external_id)?.is_some_and(|it| it.status.is_active()) {
         return Err(
-            "Something with that name is being worked on. Say it in other words.".to_owned(),
+            "Something with that name is open. again in noyce_steps tries it once more. For other work pass another title.".to_owned(),
         );
     }
     let task = offer(&guard, &event, place, how, Utc::now()).map_err(text)?;

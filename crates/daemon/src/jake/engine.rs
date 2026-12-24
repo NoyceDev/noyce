@@ -23,6 +23,7 @@ use noyce_core::jake::{
 use noyce_core::ledger::{Mark, MarkKind, Origin};
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, Error, JakeStepRow, JakeTask};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -76,6 +77,34 @@ fn his_worktrees() -> u32 {
     let trees = worktrees::record_index(&worktrees::managed_root());
     let his = |it: &&WorktreeRecord| it.branch.starts_with("jake/") && is_there(it);
     u32::try_from(trees.values().filter(his).count()).unwrap_or(u32::MAX)
+}
+
+/// His folders that no `open` run needs and no chat works in.
+pub(super) fn over(
+    trees: Vec<WorktreeRecord>,
+    open: &HashSet<String>,
+    busy: &[String],
+) -> Vec<WorktreeRecord> {
+    let works = |it: &WorktreeRecord| busy.iter().any(|at| Path::new(at).starts_with(&it.path));
+    let his = |it: &WorktreeRecord| it.branch.starts_with("jake/") && is_there(it);
+    let trees = trees.into_iter();
+    trees
+        .filter(|it| his(it) && !open.contains(&it.session_id) && !works(it))
+        .collect()
+}
+
+/// Removes the folder of an ended task. What nobody saved goes on its branch first.
+pub(super) async fn make_room(tree: &WorktreeRecord) -> Result<(), String> {
+    let path = Path::new(&tree.path);
+    if !super::work::git(path, &["status", "--porcelain"])
+        .await?
+        .is_empty()
+    {
+        let (_, saved) = super::work::save(path, &tree.session_id).await?;
+        super::work::git(path, &["update-ref", "HEAD", &saved]).await?;
+    }
+    let gone = worktrees::put_away(&worktrees::managed_root(), tree).await;
+    gone.map_err(|error| error.to_string())
 }
 
 fn look() -> Computer {
@@ -361,6 +390,40 @@ impl Engine {
             .await
     }
 
+    /// Removes the folders of tasks that ended.
+    async fn clear_up(&self, tasks: &[JakeTask]) -> Result<(), String> {
+        let ids: Vec<_> = tasks.iter().map(|it| it.id.clone()).collect();
+        let open = store(&self.db, move |db| {
+            let mut open = HashSet::new();
+            for id in ids {
+                for step in db.jake_steps(&id)? {
+                    open.extend(step.tree.into_iter().chain(step.run_id));
+                }
+            }
+            // A step for another computer is cleared up on its own.
+            for run in crate::automation_runs::load(db).unwrap_or_default() {
+                if run.status.active() || run.request.source == crate::automation_runs::GUEST {
+                    open.extend(run.request.worktree_of);
+                    open.insert(run.session_id);
+                }
+            }
+            Ok(open)
+        });
+        let open = open.await?;
+        let over = tokio::task::spawn_blocking(move || {
+            let trees = worktrees::record_index(&worktrees::managed_root());
+            let running = noyce_pty::list_active_sessions().into_iter();
+            let busy: Vec<_> = running.map(|it| it.repo_path).collect();
+            over(trees.into_values().collect(), &open, &busy)
+        });
+        for tree in over.await.map_err(|error| error.to_string())? {
+            if let Err(error) = make_room(&tree).await {
+                tracing::warn!("the folder of an ended task could not be removed: {error}");
+            }
+        }
+        Ok(())
+    }
+
     async fn start_due(&self, settings: &JakeSettings) -> Result<(), String> {
         let tasks = store(&self.db, |db| db.jake_tasks(true)).await?;
         let due = |task: &&JakeTask| {
@@ -370,10 +433,16 @@ impl Engine {
         if !tasks.iter().any(|task| due(&task)) {
             return Ok(());
         }
-        let look = Arc::clone(&self.look);
-        let mut computer = tokio::task::spawn_blocking(move || look())
-            .await
-            .map_err(|error| error.to_string())?;
+        let look = async || {
+            let look = Arc::clone(&self.look);
+            let look = tokio::task::spawn_blocking(move || look()).await;
+            look.map_err(|error| error.to_string())
+        };
+        let mut computer = look().await?;
+        if computer.load.jake_worktrees >= settings.max_worktrees {
+            self.clear_up(&tasks).await?;
+            computer = look().await?;
+        }
         let running = tasks.iter().filter(|it| it.status == TaskStatus::Running);
         computer.load.running_steps = u8::try_from(running.count()).unwrap_or(u8::MAX);
         // Oldest first.
@@ -1394,8 +1463,16 @@ fn open_list(db: &Database, id: &str) -> Result<JakeTask, String> {
         .ok_or_else(|| "That task has no steps that are still to be done.".to_owned())
 }
 
-/// The person decided about a check that did not say yes: one `more` round, or on without it.
+/// The person decided about a check that did not say yes: one `more` round, or on without it. A
+/// step that waits for them because its agent stopped is tried again.
 pub(crate) fn go_on(db: &Database, id: &str, more: bool, now: DateTime<Utc>) -> Result<(), String> {
+    let task = db.jake_task(id).map_err(|error| error.to_string())?;
+    if more && let Some(task) = task.filter(|it| it.wait == Some(WaitReason::Approval)) {
+        let steps = db.jake_steps(id).map_err(|error| error.to_string())?;
+        if !matches!(next(&task, &steps), Next::Ask { .. }) {
+            return start_task(db, id, now);
+        }
+    }
     let mut task = open_list(db, id)?;
     let steps = db.jake_steps(id).map_err(|error| error.to_string())?;
     let Next::Ask { place } = next(&task, &steps) else {

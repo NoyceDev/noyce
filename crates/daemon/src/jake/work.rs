@@ -103,7 +103,7 @@ impl Pack {
     }
 }
 
-async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     git_with(dir, args, &[]).await
 }
 
@@ -197,7 +197,7 @@ impl Drop for Scratch {
 }
 
 /// Files everything in `tree` as a commit under `name`, without touching its index or branch.
-async fn save(tree: &Path, name: &str) -> Result<(String, String), String> {
+pub(super) async fn save(tree: &Path, name: &str) -> Result<(String, String), String> {
     let head = git(tree, &["rev-parse", "HEAD"]).await?;
     // A copy of the real index, so files that did not change are not read again.
     let index = Scratch::new(tree).await?;

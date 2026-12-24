@@ -69,6 +69,7 @@ export const taskName = ({ task }: JakeTask) => (task.source === 'local' ? task.
 export function taskWords({ task }: JakeTask): string {
   const why: Record<string, string> = {
     quota: 'Waiting for an agent\u2019s limit to come back', memory: 'Waiting for free memory', disk: 'Waiting for free disk space',
+    answers: 'Next, once you answered other tasks',
     user_active: 'Waiting until you are done here', concurrency: 'Next in line', budget: 'Today\u2019s token cap is reached',
     approval: 'Needs you', machine: 'Another computer has it',
   };

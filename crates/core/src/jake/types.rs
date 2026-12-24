@@ -217,8 +217,10 @@ pub enum WaitReason {
     },
     /// Too little free memory.
     Memory,
-    /// Too little free disk, or too many of Jake's worktrees.
+    /// Too little free disk.
     Disk,
+    /// As many tasks as may be open wait for the person.
+    Answers,
     /// The person is using a laptop on battery.
     UserActive,
     /// Other steps are running.
