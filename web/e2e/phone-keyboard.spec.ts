@@ -24,6 +24,11 @@ async function sent(page: Page): Promise<Record<string, unknown>[]> {
   return all;
 }
 
+// Touching his message box wakes his agent, which is a real one.
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/v1/command', (route) => ((route.request().postData() ?? '').includes('"wake"') ? route.fulfill({ json: { type: 'jake', data: {} } }) : route.fallback()));
+});
+
 test('one tap sends in a chat and closes the keyboard', async ({ page, openApp }) => {
   let started = 0;
   await page.route('**/api/v1/sessions/launch', (route) => { started += 1; return route.fulfill({ json: { session_id: 'phone-1' } }); });
@@ -67,3 +72,44 @@ test('one tap sends to Jake and closes the keyboard, and so does Enter', async (
   await expect.poll(() => all.length).toBe(2);
   await expect(box).not.toBeFocused();
 });
+
+for (const place of ['home', 'chat', 'jake'] as const) {
+  test(`the message box glides with the keyboard of the Android app: ${place}`, async ({ page, daemon, openApp }) => {
+    await fetch(`${daemon.base}/api/v1/command`, { method: 'POST', headers: { Authorization: `Bearer ${daemon.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'jake', op: 'meet', on: false }) });
+    // A chat Noyce runs has a message box.
+    await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json() as { sessions?: { managed?: boolean }[] };
+      for (const s of body.sessions ?? []) s.managed = true;
+      return route.fulfill({ response, json: body });
+    });
+    await openApp(place === 'jake' ? '#jake' : undefined);
+    if (place === 'chat') {
+      await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).tap();
+      await page.locator('.chat-row').first().tap();
+      await expect(page.locator('.chat-scroll')).toBeVisible();
+    }
+    const box = page.locator({ home: '.composer-wrap', chat: '.chat-composer', jake: '.jake-write' }[place]).last();
+    await box.locator('textarea').tap();
+    await page.waitForTimeout(300);
+    const { width, height } = page.viewportSize()!;
+    const bottom = async () => { const at = (await box.boundingBox())!; return Math.round(at.y + at.height); };
+    // The keyboard comes up over the tabs, and they are gone once it is there.
+    const tabs = (await page.locator('.app > .tabs').boundingBox())?.height ?? 0;
+    const rest = await bottom() + tabs;
+    // What the app does: it says how far and how long, and gives the page its new size at the end.
+    const says = (by: number) => page.evaluate((by) => (window as unknown as { noyceKeyboard?(by: number, ms: number, curve: string): boolean }).noyceKeyboard?.(by, 200, 'linear(0, 0.700, 1)') ?? false, by);
+    expect(await says(300)).toBe(true);
+    await page.waitForTimeout(260);
+    expect(Math.abs(await bottom() - (rest - 300))).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width, height: height - 300 });
+    await expect.poll(bottom).toBe(rest - 300);
+    // Closing, the page is given its size first and lets the box down.
+    await box.locator('textarea').evaluate((el) => (el as HTMLElement).blur());
+    await page.waitForTimeout(100);
+    const up = await bottom();
+    expect(await says(-300)).toBe(true);
+    await page.setViewportSize({ width, height });
+    await expect.poll(bottom).toBeGreaterThan(up + 200);
+  });
+}

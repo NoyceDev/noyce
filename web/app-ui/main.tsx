@@ -1,5 +1,5 @@
 import { installTooltipGuard } from './ui/tooltip-guard';
-import { installTouchKeyboard } from './ui/touch-keyboard';
+import { followKeyboard, installTouchKeyboard } from './ui/touch-keyboard';
 import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AccountSource } from './data/account';
@@ -44,6 +44,7 @@ function mount(): void {
   applyTextSize(readTextSize());
   installTooltipGuard();
   installTouchKeyboard();
+  followKeyboard();
   const root = document.getElementById('noyce-app');
   if (!root) return;
   // The page says which reader it needs: the desktop serves "local", the website "account".

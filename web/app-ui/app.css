@@ -1095,10 +1095,9 @@ a.btn { text-decoration: none; cursor: pointer; }
   .chat-workspace .pane-actions, .chat-workspace .add-pane, .titlebar .history-button { display: none; }
   /* In an open chat the tabs are hidden; Show sidebar opens the chat list, where they return. */
   .tabs[data-in-chat='true'] { display: none; }
-  /* While the message box has focus on a touch screen the keyboard is open; the tabs step aside so the
-     composer sits right above it. A composer button opens no keyboard, and hiding the tabs as it takes
-     focus would move it from under the pointer before the click lands. */
-  @media (pointer: coarse) { .app:has(.composer textarea:focus) > .tabs { display: none; } }
+  /* While the keyboard is open (ui/touch-keyboard.ts) the tabs step aside, so the message box sits
+     right above it. */
+  :root[data-keyboard] .app > .tabs { display: none; }
   /* Compact composer: one row when idle (attach, input, send); expands on focus. */
   .composer[data-compact='true']:not([data-expanded='true']) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px; }
   .composer[data-compact='true']:not([data-expanded='true']) textarea { order: 2; flex: 1 1 0; min-width: 0; width: auto; min-height: 44px; padding: 10px 4px; }
@@ -4911,7 +4910,6 @@ html[data-resizing='true'] body { user-select: none; }
   .titlebar[data-jake] :is(.bar-secondary, .profile-switcher-wrap), .titlebar[data-jake] > :is(.spacer, .profile-switcher-wrap) { display: none; }
   .titlebar[data-jake] > .sidebar-toggle { margin-left: 0 !important; }
   .titlebar-jake { flex: 1; justify-content: space-between; margin-left: 0; }
-  @media (pointer: coarse) { .app:has(.jake-write textarea:focus) > .tabs { display: none; } }
 }
 @media (prefers-reduced-motion: reduce) {
   .jake-row, .jake-row .jake-bubble, .jake-reactions > *, .jake-menu, .jake-ghosts i, .jake-about { animation: none !important; }
