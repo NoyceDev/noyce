@@ -2908,6 +2908,18 @@ pub(crate) async fn call_handler(
         WRITE_HOLD_SECS,
     )
     .await;
+    let failed = reply.as_ref().err().cloned();
+    let outcome = reply.as_ref().ok().and_then(|it| it["outcome"].as_str());
+    let why_not = match outcome {
+        Some("timed out") => Some("Nobody said yes in time, so nothing was sent.".to_owned()),
+        _ => failed,
+    };
+    if why_not.is_some() || outcome == Some("approved and done") {
+        let name = Tool::from_tool_name(&body.tool).map_or("", Tool::name);
+        let action = body.arguments["action"].as_str().unwrap_or("request");
+        let what = format!("{name} {}", action.replace('_', " "));
+        crate::jake::late(&state.db, &body.session_id, &what, why_not.as_deref()).await;
+    }
     Ok(Json(match reply {
         Ok(content) => json!({ "ok": true, "content": content }),
         Err(message) => json!({ "ok": false, "error": message }),

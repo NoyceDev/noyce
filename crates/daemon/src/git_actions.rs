@@ -243,7 +243,7 @@ fn valid_path(path: &str) -> Result<&str> {
     Ok(path)
 }
 
-async fn current_branch(top: &Path) -> Result<String> {
+pub(crate) async fn current_branch(top: &Path) -> Result<String> {
     git(top, &["symbolic-ref", "--short", "-q", "HEAD"])
         .await
         .map_err(|_| WorktreeError::DetachedHead.into())

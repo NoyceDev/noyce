@@ -449,6 +449,25 @@ async fn note(
     Ok(())
 }
 
+/// Tells how something went that waited for the person's yes, if he had stopped writing in `host`
+/// by then: his agent does not hear it any more.
+pub(crate) async fn late(db: &Arc<Mutex<Database>>, host: &str, what: &str, why_not: Option<&str>) {
+    let id = host.to_owned();
+    let chat = store(db, move |db| {
+        Ok(db
+            .jake_chat()?
+            .filter(|_| db.jake_speaks_in(&id).unwrap_or(false)))
+    });
+    let Ok(Some(chat)) = chat.await else { return };
+    if super::chat::is_busy(db, Some(&chat)).await {
+        return;
+    }
+    let kind = why_not.map_or(BriefKind::Sent, |_| BriefKind::ApprovalWaiting);
+    if let Err(error) = note(db, "", what, kind, why_not.unwrap_or_default()).await {
+        tracing::warn!(%error, "could not tell what came of a yes");
+    }
+}
+
 /// What a message about this chat is filed under.
 pub(super) fn about(id: &str) -> String {
     format!("{CHAT}{id}")
@@ -456,7 +475,8 @@ pub(super) fn about(id: &str) -> String {
 
 /// The chat a message of his is about.
 pub(super) fn chat_of(external_id: &str) -> Option<String> {
-    external_id.strip_prefix(CHAT).map(str::to_owned)
+    let id = external_id.strip_prefix(CHAT)?;
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 /// Tells the answers that came in the chats he wrote to, and what an agent there waits for.

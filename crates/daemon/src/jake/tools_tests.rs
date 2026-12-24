@@ -219,6 +219,29 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
             .is_some()
     );
 
+    // His turn was over before the person said yes: he tells how it went. A no is known.
+    let told = async || {
+        let all = super::chat::read_from(
+            &*db.lock().await,
+            false,
+            Utc::now() - chrono::Duration::hours(1),
+        )
+        .unwrap();
+        all.0.into_iter().map(|it| it.text).collect::<Vec<_>>()
+    };
+    assert_eq!(told().await, Vec::<String>::new());
+    let push = json!({"command":"git_push","with":{"session_id":"other"}});
+    let (said, card) = tokio::join!(app(push), answer(Decision::Allow));
+    assert_eq!(card, "Push the branch \u{201c}Carts\u{201d}?");
+    let why = said.unwrap_err();
+    let last = told().await.pop().unwrap();
+    assert!(last.starts_with("I need you for Push the branch"), "{last}");
+    assert!(last.contains(&why), "{last}");
+    let (said, _) = tokio::join!(app(delete), answer(Decision::Allow));
+    said.unwrap();
+    let last = told().await.pop().unwrap();
+    assert_eq!(last, "Done: Delete the chat \u{201c}Carts\u{201d}.");
+
     // "Start my Linear bugs on your own": said in the chat, and theirs to allow.
     let rules = async || db.lock().await.jake_settings().unwrap().auto_start;
     let alone = |on: bool| {

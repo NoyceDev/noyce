@@ -8,6 +8,7 @@ use noyce_core::redact::redact_chat_content;
 use noyce_store::Database;
 use serde_json::{Map, Value, json};
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -295,24 +296,45 @@ pub(super) async fn work(
     host: &str,
     args: &Value,
 ) -> Result<String, String> {
+    let mut asked = None;
+    let said = run(db, host, args, &mut asked).await;
+    if let Some(what) = asked {
+        super::chats::late(db, host, &what, said.as_ref().err().map(String::as_str)).await;
+    }
+    said
+}
+
+/// What the person was `asked` and did not say no to is left there.
+async fn run(
+    db: &Arc<Mutex<Database>>,
+    host: &str,
+    args: &Value,
+    asked: &mut Option<String>,
+) -> Result<String, String> {
     if word(args, "command") == Some("help") {
         let all: Vec<_> = COMMANDS.iter().map(usage).collect();
         return Ok(all.join("\n"));
     }
     let (command, mut with) = read(args)?;
     if command.0 == STARTS_ALONE {
-        return starts_alone(db, host, &with).await;
+        return starts_alone(db, host, &with, asked).await;
     }
     if command.0 == SETTINGS || command.0 == NOTICES {
-        return settings(db, host, command.0 == SETTINGS, &with).await;
+        return settings(db, host, command.0 == SETTINGS, &with, asked).await;
     }
-    let mut about = String::new();
+    let (mut about, mut project) = (String::new(), String::new());
     if let Some(named) = with.get("session_id").and_then(Value::as_str) {
         let chat = super::chats::find(db, &json!({"chat": named})).await?;
         let _ = write!(about, " \u{201c}{}\u{201d}", super::chats::name(&chat));
+        if let Some(path) = chat["repo_path"].as_str() {
+            let _ = writeln!(project, "Folder: {path}");
+            if let Ok(branch) = crate::git_actions::current_branch(Path::new(path)).await {
+                let _ = writeln!(project, "Branch: {branch}");
+            }
+        }
         with.insert("session_id".into(), chat["id"].clone());
     }
-    let asked = match (command.0, with.get("action").and_then(Value::as_str)) {
+    let question = match (command.0, with.get("action").and_then(Value::as_str)) {
         ("chat_presentation", Some("delete")) => Some(DELETE),
         ("chat_presentation", Some("rename" | "pin" | "unpin" | "archive" | "restore")) => None,
         ("chat_presentation", _) => {
@@ -320,7 +342,7 @@ pub(super) async fn work(
         }
         _ => command.2,
     };
-    if let Some(asked) = asked {
+    if let Some(question) = question {
         let mut detail = String::new();
         for (key, value) in with
             .iter()
@@ -332,13 +354,20 @@ pub(super) async fn work(
             let _ = writeln!(detail, "{key}: {value}");
         }
         if detail.is_empty() {
-            detail.push_str(if asked == DELETE {
+            detail.push_str(if question == DELETE {
                 "An agent still working there is stopped first. The agent's own history stays."
             } else {
-                "It happens in that chat's project."
+                &project
             });
         }
-        yes(db, host, &format!("{asked}{about}?"), detail.trim_end()).await?;
+        yes(
+            db,
+            host,
+            &format!("{question}{about}?"),
+            detail.trim_end(),
+            asked,
+        )
+        .await?;
     }
     let id = with.get("session_id").and_then(Value::as_str);
     let id = id.unwrap_or_default().to_owned();
@@ -372,6 +401,7 @@ async fn settings(
     host: &str,
     his: bool,
     with: &Map<String, Value>,
+    asked: &mut Option<String>,
 ) -> Result<String, String> {
     let change = match with.get("change") {
         Some(Value::Object(change)) => change.clone(),
@@ -388,7 +418,14 @@ async fn settings(
                 .iter()
                 .map(|it| format!("{}: {}", it.0, it.1))
                 .collect();
-            yes(db, host, "Change Jake's settings?", &lines.join("\n")).await?;
+            yes(
+                db,
+                host,
+                "Change Jake's settings?",
+                &lines.join("\n"),
+                asked,
+            )
+            .await?;
         }
         if change.is_empty() {
             json!({"type": "jake", "op": "state"})
@@ -424,6 +461,7 @@ async fn starts_alone(
     db: &Arc<Mutex<Database>>,
     host: &str,
     with: &Map<String, Value>,
+    asked: &mut Option<String>,
 ) -> Result<String, String> {
     let said = |key: &str| {
         with.get(key)
@@ -461,7 +499,7 @@ async fn starts_alone(
         let detail = format!(
             "{what}. At most {most} a day. What I may send does not change by this. You can take it back in my settings."
         );
-        yes(db, host, "Start tickets without asking?", &detail).await?;
+        yes(db, host, "Start tickets without asking?", &detail, asked).await?;
     }
     let mut left = 0;
     super::control::update(&*db.lock().await, |settings| {
@@ -513,6 +551,7 @@ async fn yes(
     host: &str,
     summary: &str,
     detail: &str,
+    asked: &mut Option<String>,
 ) -> Result<(), String> {
     let registry = crate::approvals::global();
     let card = registry
@@ -524,7 +563,11 @@ async fn yes(
         crate::automation::notify_held_approval(&notes, "Jake", &chat).await;
     });
     let _withdraw = crate::approvals::CancelOnDrop(card.id.clone());
-    match registry.wait(&card.id).await {
+    let said = registry.wait(&card.id).await;
+    if said != crate::approvals::Outcome::Deny {
+        *asked = Some(summary.trim_end_matches('?').to_owned());
+    }
+    match said {
         crate::approvals::Outcome::Allow | crate::approvals::Outcome::AllowForProviderSession => {
             Ok(())
         }
