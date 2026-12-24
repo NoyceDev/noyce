@@ -154,6 +154,8 @@ public class WidgetProvidersInstrumentedTest {
         assertEquals("Jake needs you", text(root, R.id.headline));
         assertEquals("1 waits for you", text(root, R.id.detail));
         assertEquals("Jake texted you", text(inflate(ctx, JakeWidgetProvider.buildViews(ctx, snap, true)), R.id.headline));
+        snap.remove("jake");
+        assertEquals("No news from him yet", text(inflate(ctx, JakeWidgetProvider.buildViews(ctx, snap, false)), R.id.detail));
         // Nothing read yet: never that the person is signed out.
         assertEquals("Not connected yet", text(inflate(ctx, JakeWidgetProvider.buildViews(ctx, null, false)), R.id.detail));
         assertEquals("Open Noyce to fill this in", text(inflate(ctx, WaitingWidgetProvider.buildViews(ctx, null)), R.id.detail));

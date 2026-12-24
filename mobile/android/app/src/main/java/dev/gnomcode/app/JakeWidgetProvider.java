@@ -29,6 +29,7 @@ public class JakeWidgetProvider extends AppWidgetProvider {
         String detail;
         if (snap == null) detail = "Not connected yet";
         else if (wrote) detail = "Tap to read it";
+        else if (jake == null) detail = "No news from him yet";
         else if (waiting > 0) detail = working > 0 ? waiting + " waiting, " + working + " in work" : waiting + (waiting == 1 ? " waits for you" : " wait for you");
         else if (working > 0) detail = working + (working == 1 ? " task" : " tasks") + " in work";
         else if (!reminder.isEmpty()) detail = "Next reminder " + reminder;

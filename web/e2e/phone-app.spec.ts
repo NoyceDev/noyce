@@ -47,7 +47,7 @@ const savedChats = (page: Page) => page.evaluate((name) => new Promise<number>((
   };
 }), 'noyce-offline-history-v1');
 
-async function openPhone(page: Page): Promise<void> {
+async function openPhone(page: Page, published = false): Promise<void> {
   // The account's directory, wherever the page looks for it.
   await page.route(/supabase\.co\//, async (route) => {
     const asked = route.request();
@@ -55,8 +55,8 @@ async function openPhone(page: Page): Promise<void> {
     if (!url.pathname.startsWith('/rest/v1/')) return route.fulfill({ json: {} });
     const answer = await fetch(`http://${cloud.url}${url.pathname}${url.search}`, { method: asked.method(), body: asked.postData() ?? undefined });
     const rows = await answer.json();
-    // Usage is not published to the account, which is how Noyce comes.
-    if (Array.isArray(rows)) for (const row of rows) delete row.live_snapshot;
+    // Usage is not published to the account unless the person turns that on.
+    if (!published && Array.isArray(rows)) for (const row of rows) delete row.live_snapshot;
     return route.fulfill({ status: answer.status, json: rows, headers: { 'access-control-allow-origin': '*' } });
   });
   await page.route(`${desk.base}/console`, async (route) => {
@@ -106,11 +106,10 @@ test('a push has the page make its link again and says when it is up to date', a
   expect(await savedChats(page)).toBe(3);
 });
 
-test('the home-screen widgets are filled from the computer, with nothing published to the account', async ({ page }) => {
-  await openPhone(page);
-  await expect.poll(async () => (await phone(page)).widgets, { timeout: 20_000 }).not.toBe(null);
+for (const published of [false, true]) test(`the home-screen widgets are filled from the computer, with usage ${published ? '' : 'not '}published to the account`, async ({ page }) => {
+  await openPhone(page, published);
+  await expect.poll(async () => (await phone(page)).widgets, { timeout: 20_000 }).toMatchObject({ host_name: 'Laptop', remote_enabled: true });
   const { widgets } = await phone(page);
-  expect(widgets).toMatchObject({ host_name: 'Laptop', remote_enabled: true });
   expect((widgets?.heatmap as { days: unknown[] }).days.length).toBeGreaterThan(0);
   expect(widgets?.today).toMatchObject({ tokens: expect.any(Number) });
   expect(JSON.stringify(widgets)).not.toContain('title');

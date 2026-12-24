@@ -84,6 +84,7 @@ export class AccountSource implements Source {
       await offlineChatStore?.clearAll?.().catch(() => undefined);
       drafts.clearAll();
       writeLastLink(null);
+      this.widgetJake = null;
       clearWidgets();
       await supabase.auth.signOut();
       this.chatCursors.clear();
@@ -317,6 +318,8 @@ export class AccountSource implements Source {
         profile_name: s.active_profile_name ?? null,
         remote_enabled: s.remote_enabled ?? null,
         headless: s.headless ?? null,
+        // The account's copy says nothing about him.
+        jake: this.widgetJake,
         ...(Array.isArray(s.waiting)
           ? {
               waiting: s.waiting.map((item) => ({
