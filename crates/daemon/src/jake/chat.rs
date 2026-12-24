@@ -222,11 +222,7 @@ pub(super) async fn rest(db: &Arc<Mutex<Database>>) {
         && matches!(noyce_pty::host_is_running(&stuck.chat.host_id), Ok(true))
     {
         let _ = noyce_pty::stop_session(&stuck.chat.host_id).await;
-        let name = agent_display_name(&stuck.chat.agent);
-        let why = format!(
-            "{name}, which I think with, does not take my messages. Open it once to see whether it is signed in, or choose another in my settings."
-        );
-        note(db, stuck.ids, Err(why)).await;
+        note(db, stuck.ids, Err(not_ready(&stuck.chat))).await;
     }
     let last = store(db, |db| {
         let Some(chat) = db.jake_chat()? else {
@@ -310,13 +306,13 @@ async fn hand_over(db: &Arc<Mutex<Database>>, mut quitters: Vec<String>) {
         }
         let ids: Vec<String> = waiting.iter().map(|it| it.id.clone()).collect();
         // One started for this that is gone again, or does not get ready, is not started twice.
-        if let Some(chat) = failed(db, begun).await
+        if let Some((chat, why)) = failed(db, begun).await
             && !quitters.contains(&chat.agent)
         {
             tracing::warn!(agent = chat.agent, "Jake's agent did not start");
             quitters.push(chat.agent.clone());
             if !others(db, &quitters).await {
-                note(db, ids, Err(stopped(&chat))).await;
+                note(db, ids, Err(why)).await;
                 return;
             }
         }
@@ -391,8 +387,9 @@ async fn gone(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeChat
     (gone && chat.started_at >= from).then_some(chat)
 }
 
-/// The agent started after `from` that never took a message: gone, or not ready for a minute.
-async fn failed(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeChat> {
+/// The agent started after `from` that never took a message, and why: gone, or not ready for a
+/// minute.
+async fn failed(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<(JakeChat, String)> {
     let chat = store(db, Database::jake_chat).await.ok()??;
     let session = chat.session_id.clone();
     let given = store(db, move |db| db.jake_messages_given(&session)).await;
@@ -400,7 +397,8 @@ async fn failed(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeCh
         return None;
     }
     if gone(db, from).await.is_some() {
-        return Some(chat);
+        let why = stopped(&chat);
+        return Some((chat, why));
     }
     if Utc::now() - chat.started_at < READY_WITHIN {
         return None;
@@ -408,7 +406,8 @@ async fn failed(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeCh
     if let Err(error) = noyce_pty::stop_session(&chat.host_id).await {
         tracing::warn!("Jake's agent could not be stopped: {error}");
     }
-    Some(chat)
+    let why = not_ready(&chat);
+    Some((chat, why))
 }
 
 async fn quit(db: &Arc<Mutex<Database>>) -> Option<Quit> {
@@ -550,6 +549,14 @@ fn stuck(db: &Database, now: DateTime<Utc>) -> Result<Option<Quit>, Error> {
     }
     let ids = no_answer(db, &chat.session_id, false)?;
     Ok((!ids.is_empty()).then_some(Quit { chat, ids }))
+}
+
+/// It runs, and shows a sign-in or first-run page of its own.
+fn not_ready(chat: &JakeChat) -> String {
+    let name = agent_display_name(&chat.agent);
+    format!(
+        "{name}, which I think with, does not take my messages. Open it once to see whether it is set up and signed in, or choose another in my settings."
+    )
 }
 
 fn stopped(chat: &JakeChat) -> String {

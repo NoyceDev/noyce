@@ -24,6 +24,11 @@ use tokio::sync::{broadcast, mpsc};
 pub type DaemonEndpoint = Arc<dyn Fn() -> Option<(u16, String)> + Send + Sync>;
 
 const SETTINGS_FILE: &str = "protocol-approvals.json";
+
+/// What Jake's agent is told when a refused request ended its turn.
+const GO_ON: &str = "(From Noyce, not from the person: that was refused and nothing happened. You have no terminal and no files here. Go on with their message: use Noyce's tools, or answer in words.)";
+/// How often it is told so for one message.
+const MOST_NUDGES: u8 = 2;
 /// Longest prompt the terminal line editor accepts.
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
@@ -260,6 +265,12 @@ pub async fn run_protocol_host(
     };
     let plan = managed.clone().unwrap_or_default();
     let tools = crate::agent_tools::current_server(session_id, repo);
+    let talks = std::env::var(crate::PROJECT_TRUST_ENV).is_ok_and(|level| level == crate::TALK);
+    let server_name = if talks {
+        crate::agent_tools::JAKE_KEY
+    } else {
+        noyce_core::integration::MCP_KEY
+    };
     let mut arguments = match kind {
         Kind::Codex => {
             let own = only.then(|| crate::agent_tools::own_names(agent, repo));
@@ -286,10 +297,11 @@ pub async fn run_protocol_host(
                 crate::agent_tools::sync_antigravity_managed(repo, &serde_json::Map::new());
             }
             let mut acp = Vec::new();
-            if let Some(entry) = tools
+            if let Some(mut entry) = tools
                 .as_ref()
                 .map(crate::agent_tools::ToolServer::acp_entry)
             {
+                entry["name"] = json!(server_name);
                 acp.push(entry);
             }
             acp.extend(plan.acp.iter().cloned());
@@ -304,7 +316,7 @@ pub async fn run_protocol_host(
         );
     }
     // Both take these before the subcommand (checked live with codex and agy).
-    if std::env::var(crate::PROJECT_TRUST_ENV).is_ok_and(|level| level == crate::TALK) {
+    if talks {
         arguments.extend(crate::talk_args(agent));
     }
     arguments.push(subcommand.to_owned());
@@ -396,11 +408,16 @@ pub async fn run_protocol_host(
         cwd: protocol_cwd(repo),
         model: model.map(ToOwned::to_owned),
         daemon,
-        tools_note: crate::agent_tools::first_prompt_note(agent, tools.is_some()),
+        tools_note: crate::agent_tools::first_prompt_note(
+            agent,
+            tools.is_some().then_some(server_name),
+        ),
         skip_all_permissions: matches!(
             std::env::var(crate::PROJECT_TRUST_ENV).ok().as_deref(),
             Some("skip_all" | "yolo")
         ) && std::env::var(crate::UNATTENDED_ENV).is_err(),
+        talks,
+        refused: AtomicBool::new(false),
         resume: resume.map(ToOwned::to_owned),
     };
     let driver_term = term.clone();
@@ -466,6 +483,10 @@ struct Context {
     tools_note: Option<String>,
     /// Explicit user-confirmed `SkipAll` project trust: never enabled by unattended runs.
     skip_all_permissions: bool,
+    /// The agent speaks as Jake ([`crate::TALK`]): Noyce's own tools are his, nothing else is.
+    talks: bool,
+    /// Something Jake asked for was refused in this turn.
+    refused: AtomicBool,
     /// The agent's own id of a saved conversation to continue instead of starting a new one.
     resume: Option<String>,
 }
@@ -748,6 +769,7 @@ where
     let mut turn_request: Option<u64> = None;
     let mut active_turn: Option<String> = None;
     let mut queued: VecDeque<String> = VecDeque::new();
+    let mut nudges = 0;
     // Steers sent and waiting for the agent's answer, by request id.
     let mut steering: std::collections::HashMap<
         u64,
@@ -781,6 +803,7 @@ where
             }
             prompt = prompts.recv(), if !busy || ctx.kind == Kind::Codex => {
                 let Some(prompt) = prompt else { return Ok(()) };
+                nudges = 0;
                 queued.push_back(prompt);
             }
             steer = steers.recv() => {
@@ -828,6 +851,10 @@ where
                 // Messages already handed to this host are kept: Stop ends the turn, it does not
                 // discard what the person sent next.
             }
+        }
+        if !busy && ctx.refused.swap(false, Ordering::Relaxed) && nudges < MOST_NUDGES {
+            nudges += 1;
+            queued.push_front(GO_ON.to_owned());
         }
         busy_flag.store(busy, Ordering::Relaxed);
         while !busy {
@@ -1162,9 +1189,15 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
     if ctx.kind == Kind::Acp
         && let Some(request) = acp_approvals::parse_permission_request(message)
     {
-        if ctx.skip_all_permissions {
+        let his_tool = ctx.talks && request.noyce_tool;
+        if ctx.skip_all_permissions || his_tool {
+            let why = if his_tool {
+                "Noyce's own tool"
+            } else {
+                "skipped permission prompt (Skip all)"
+            };
             term.emit(&format!(
-                "\r\n[ALLOW] skipped permission prompt (Skip all): {} {}\r\n",
+                "\r\n[ALLOW] {why}: {} {}\r\n",
                 request.tool, request.summary
             ));
             return wire
@@ -1196,6 +1229,9 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
             AcpApprovalOutcome::Deny => "[DENY] denied\r\n",
             AcpApprovalOutcome::NoDecision => "[CANCEL] no decision; request cancelled\r\n",
         });
+        if ctx.talks && outcome != AcpApprovalOutcome::Allow {
+            ctx.refused.store(true, Ordering::Relaxed);
+        }
         return wire
             .send(&acp_approvals::build_permission_response(&request, outcome))
             .await;
@@ -1513,6 +1549,8 @@ mod tests {
             daemon,
             tools_note: None,
             skip_all_permissions: false,
+            talks: false,
+            refused: AtomicBool::new(false),
             resume: None,
         }
     }
@@ -2113,5 +2151,117 @@ mod tests {
         assert_eq!(sent["id"], 99);
         assert_eq!(sent["result"]["outcome"]["outcome"], "selected");
         assert_eq!(sent["result"]["outcome"]["optionId"], "opt-allow");
+    }
+
+    /// Antigravity asks before each MCP tool, whatever its `--settings` allow (agy 1.6.3). Jake
+    /// has nobody to ask, so Noyce's own tools are answered here, and only those, only for him.
+    #[tokio::test]
+    async fn jake_on_antigravity_may_use_noyces_tools_and_nothing_else() {
+        let answer = async |talks: bool, name: &str, args: Value| {
+            let mut ctx = context(Kind::Acp, Arc::new(|| None));
+            ctx.talks = talks;
+            let mut wire = Wire {
+                out: Vec::<u8>::new(),
+                next_id: 1,
+            };
+            let request = json!({
+                "jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
+                "params": {
+                    "toolCall": {"kind": "execute", "title": "MCP Tool noyce_jake", "name": name,
+                        "args": args.clone(), "rawInput": args},
+                    "options": [
+                        {"optionId": "allow", "kind": "allow_once"},
+                        {"optionId": "deny", "kind": "reject_once"}
+                    ]
+                }
+            });
+            answer_server_request(&ctx, &term(), &mut wire, &request)
+                .await
+                .expect("answer");
+            let sent: Value = serde_json::from_slice(&wire.out).expect("json");
+            sent["result"]["outcome"]["optionId"] == "allow"
+        };
+        let on = |server: &str| json!({"ServerName": server, "ToolName": "noyce_jake"});
+        assert!(answer(true, "call_mcp_tool", on("noyce")).await);
+        assert!(answer(true, "call_mcp_tool", on("noyce-jake")).await);
+        assert!(!answer(true, "call_mcp_tool", on("other")).await);
+        assert!(!answer(true, "call_mcp_tool", json!({})).await);
+        assert!(!answer(true, "run_command", on("noyce")).await);
+        assert!(!answer(false, "call_mcp_tool", on("noyce")).await);
+    }
+
+    /// Antigravity ends the turn when a request is refused (agy 1.6.3), so Jake said nothing. He
+    /// is told to go on without it, but not for ever.
+    #[tokio::test]
+    async fn jake_goes_on_after_a_refusal_ended_his_turn() {
+        async fn read(lines: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+            let line =
+                tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line()).await;
+            serde_json::from_str(&line.expect("in time").expect("io").expect("line")).expect("json")
+        }
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (mut agent, host_in) = duplex(64 * 1024);
+        let (prompts, prompt_rx) = mpsc::unbounded_channel();
+        let (_cancel, cancel_rx) = mpsc::unbounded_channel::<()>();
+        let (_steer, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
+        let mut ctx = context(Kind::Acp, Arc::new(|| None));
+        ctx.talks = true;
+        prompts.send("remind me".to_owned()).expect("prompt");
+        let driver = tokio::spawn(drive(
+            ctx,
+            term(),
+            BufReader::new(host_in),
+            host_out,
+            prompt_rx,
+            cancel_rx,
+            steer_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(crate::PlanMode::default()),
+        ));
+        let mut lines = BufReader::new(agent_in).lines();
+        for result in [json!({}), json!({"sessionId": "s1"})] {
+            let id = read(&mut lines).await["id"].clone();
+            let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+            agent
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .expect("write");
+        }
+        let mut asked = Vec::new();
+        for _ in 0..=super::MOST_NUDGES {
+            let turn = read(&mut lines).await;
+            assert_eq!(turn["method"], "session/prompt");
+            asked.push(
+                turn["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+            let ask = json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+                "params": {"toolCall": {"kind": "execute", "title": "ls", "name": "run_command"},
+                    "options": [{"optionId": "allow", "kind": "allow_once"},
+                        {"optionId": "deny", "kind": "reject_once"}]}});
+            agent
+                .write_all(format!("{ask}\n").as_bytes())
+                .await
+                .expect("write");
+            assert_eq!(
+                read(&mut lines).await["result"]["outcome"]["outcome"],
+                "cancelled"
+            );
+            let done =
+                json!({"jsonrpc": "2.0", "id": turn["id"], "result": {"stopReason": "cancelled"}});
+            agent
+                .write_all(format!("{done}\n").as_bytes())
+                .await
+                .expect("write");
+        }
+        assert_eq!(asked[0], "remind me");
+        assert!(asked[1..].iter().all(|it| it == super::GO_ON));
+        // Next is what the person says, not one more try.
+        prompts.send("hello?".to_owned()).expect("prompt");
+        let next = read(&mut lines).await;
+        assert_eq!(next["params"]["prompt"][0]["text"], "hello?");
+        driver.abort();
     }
 }

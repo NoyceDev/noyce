@@ -6846,7 +6846,8 @@ mod tests {
 
     #[test]
     fn enter_follow_up_matches_a_prompt_that_starts_with_the_multi_line_tools_note() {
-        let note = crate::agent_tools::first_prompt_note("antigravity", true).expect("note");
+        let note =
+            crate::agent_tools::first_prompt_note("antigravity", Some("noyce")).expect("note");
         let prompt = format!("{note}\n\nfix the build");
         assert!(prompt.lines().count() > 3);
         // The composer shows the pasted note from its first line, wrapped across rows.
