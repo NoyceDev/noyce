@@ -156,7 +156,9 @@ pub fn in_checkouts(path: &Path) -> Option<String> {
     let (_, linux) = noyce_core::wsl::unc_to_linux(&path.to_string_lossy())?;
     let rest = linux.strip_prefix(home_of(&linux)?)?;
     let rest = rest.strip_prefix(CHECKOUTS)?.strip_prefix('/')?;
-    (!rest.is_empty()).then(|| rest.to_owned())
+    // Never out of there again: what is in there may be deleted.
+    let inside = !rest.is_empty() && rest.split('/').all(|it| it != "..");
+    inside.then(|| rest.to_owned())
 }
 
 /// Drops roots already listed under another spelling (`wsl$` vs `wsl.localhost`, case).
@@ -1177,6 +1179,7 @@ mod tests {
         for other in [
             format!(r"{home}\.noyce\worktrees\checkouts"),
             format!(r"{home}\code\.noyce\worktrees\checkouts\codex-1\shop"),
+            format!(r"{home}\.noyce\worktrees\checkouts\codex-1\..\..\..\..\code"),
             format!(r"{home}\code\shop"),
             "/home/ada/.noyce/worktrees/checkouts/codex-1/shop".to_owned(),
         ] {
