@@ -228,6 +228,13 @@ async fn answer(
             let db = db.lock().await;
             update(&db, |settings| {
                 let mut all = serde_json::to_value(&*settings).map_err(|e| e.to_string())?;
+                // A model is one of the agent it was chosen for.
+                if change
+                    .get("chat_agent")
+                    .is_some_and(|it| *it != all["chat_agent"])
+                {
+                    all["chat_model"] = Value::Null;
+                }
                 for (key, value) in change {
                     let slot = all.get_mut(key);
                     *slot.ok_or_else(|| format!("Jake has no setting called {key}."))? =
@@ -623,6 +630,16 @@ pub(super) mod tests {
         }
         let settings = db.lock().await.jake_settings().unwrap();
         assert!(settings.paused && settings.trusted.is_empty());
+
+        let both = json!({"chat_agent": "codex", "chat_model": "gpt"});
+        for (change, model) in [
+            (both, json!("gpt")),
+            (json!({"chat_agent": "codex"}), json!("gpt")),
+            (json!({"chat_agent": "antigravity"}), Value::Null),
+        ] {
+            let state = ask(&db, here, set(change)).await;
+            assert_eq!(state["settings"]["chat_model"], model);
+        }
     }
 
     #[tokio::test]
