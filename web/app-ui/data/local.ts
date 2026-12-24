@@ -1,6 +1,5 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
 import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type DeleteChatOptions, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
-import { normalizeNativeQueue } from '../ui/queue';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
 function token(): string {
@@ -183,11 +182,10 @@ export type RawSession = {
   worker_label?: string | null;
   hibernated?: boolean;
   freed_memory_bytes?: number | null;
-  live?: { state?: string; send_now_mode?: string | null; can_background?: boolean; native_queue?: unknown };
+  live?: { state?: string; send_now_mode?: string | null; can_background?: boolean };
   status?: string;
   send_now_mode?: string | null;
   can_background?: boolean;
-  native_queue?: unknown;
   delivery_capability?: { queued_count?: number };
   last_event_at?: string;
   total_cost_usd?: number;
@@ -260,7 +258,6 @@ export function chatFromRow(raw: RawSession): Chat {
     ...((typeof raw.can_background === 'boolean' || typeof raw.live?.can_background === 'boolean') && {
       canBackground: Boolean(raw.can_background ?? raw.live?.can_background),
     }),
-    ...((raw.native_queue || raw.live?.native_queue) ? { nativeQueue: normalizeNativeQueue(raw.native_queue ?? raw.live?.native_queue) } : {}),
     ...(typeof raw.delivery_capability?.queued_count === 'number' && { queuedCount: raw.delivery_capability.queued_count }),
     agent: (raw.agent || 'unknown') as Agent,
     model: raw.model || undefined,

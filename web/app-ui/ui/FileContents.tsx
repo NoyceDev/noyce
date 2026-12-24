@@ -6,6 +6,7 @@ import MarkdownIt from 'markdown-it';
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef } from 'react';
 import { highlightLines, isCode } from './highlight';
 import { ImageViewer } from './ImageViewer';
+import { type LoadPicture, MarkdownHtml, picturesAsLinks } from './MarkdownHtml';
 import { PdfView } from './PdfView';
 import { type FileKind, SELECTS } from './send-to-agent';
 import { type EditorPick, FileSelection } from './SendToAgent';
@@ -18,10 +19,18 @@ export function onlyWebLinks(md: MarkdownIt): void {
 // html: false escapes any HTML in the file, so rendering it is safe.
 const md = new MarkdownIt({ html: false, linkify: true, highlight: (code, lang) => (isCode(lang, '') ? highlightLines(code, lang).join(String.fromCharCode(10)) : '') });
 onlyWebLinks(md);
+picturesAsLinks(md);
 // Each block keeps the lines it was written on, so text selected in it can say where it is.
 md.core.ruler.push('source_lines', (state) => {
   for (const token of state.tokens) if (token.map && token.nesting >= 0) token.attrSet('data-lines', `${token.map[0] + 1}-${Math.max(token.map[0] + 1, token.map[1])}`);
 });
+
+/** A Markdown file as it reads, with the pictures it names. */
+function MarkdownView({ text, onLink, picture }: { text: string; onLink?: (event: React.MouseEvent) => void; picture?: LoadPicture }) {
+  const words = !picture;
+  const html = useMemo(() => md.render(text, { words }), [text, words]);
+  return <MarkdownHtml className="md file-md" html={html} picture={picture} onClick={onLink} />;
+}
 
 /** A file's text with line numbers and syntax colors, like an editor shows it. */
 function CodeView({ text, language, path }: { text: string; language: string; path: string }) {
@@ -62,7 +71,7 @@ function PageView({ name, text }: { name: string; text: string }) {
 }
 
 export interface ShownFile { path: string; name: string; kind: string; language: string; dataUrl?: string }
-type Viewer = (file: ShownFile, text: string | null | undefined, more: { onLink?: (event: React.MouseEvent) => void; onEscape?: () => void }) => ReactNode;
+type Viewer = (file: ShownFile, text: string | null | undefined, more: { onLink?: (event: React.MouseEvent) => void; picture?: LoadPicture; onEscape?: () => void }) => ReactNode;
 
 const code: Viewer = (file, text) => text != null && <CodeView text={text} language={file.language} path={file.path} />;
 const picture: Viewer = (file, _text, { onEscape }) => file.dataUrl && <ImageViewer src={file.dataUrl} alt={file.name} path={file.path} onEscape={onEscape} />;
@@ -72,7 +81,7 @@ const VIEWERS: Record<FileKind, Viewer> = {
   json: code,
   csv: code,
   other: code,
-  markdown: (_file, text, { onLink }) => text != null && <div className="md file-md" onClick={onLink} dangerouslySetInnerHTML={{ __html: md.render(text) }} />,
+  markdown: (_file, text, { onLink, picture: load }) => text != null && <MarkdownView text={text} onLink={onLink} picture={load} />,
   html: (file, text) => text != null && <PageView name={file.name} text={text} />,
   image: picture,
   svg: picture,
@@ -84,12 +93,14 @@ const VIEWERS: Record<FileKind, Viewer> = {
  * The contents of `file`, or `otherwise` when Noyce cannot show it. `children` replaces the viewer
  * (the editor, a picture out of a group) and keeps the selection.
  */
-export function FileContents({ file, text, asCode = false, onLink, onEscape, otherwise, note, editor, children }: {
+export function FileContents({ file, text, asCode = false, onLink, picture: load, onEscape, otherwise, note, editor, children }: {
   file: ShownFile;
   text?: string | null;
   /** Shows the file's text rather than what it draws. */
   asCode?: boolean;
   onLink?: (event: React.MouseEvent) => void;
+  /** Loads the pictures a Markdown file names. */
+  picture?: LoadPicture;
   onEscape?: () => void;
   otherwise: ReactNode;
   /** Said with the lines, such as that the text has edits not saved yet. */
@@ -101,7 +112,7 @@ export function FileContents({ file, text, asCode = false, onLink, onEscape, oth
   const kind = file.kind in SELECTS ? (file.kind as FileKind) : 'other';
   // Selected text of another file must not linger over this one.
   useEffect(() => () => { window.getSelection()?.removeAllRanges(); }, [file.path]);
-  const shown = children ?? ((asCode ? code : VIEWERS[kind])(file, text, { onLink, onEscape }) || null);
+  const shown = children ?? ((asCode ? code : VIEWERS[kind])(file, text, { onLink, picture: load, onEscape }) || null);
   if (!shown) return otherwise;
   return (
     <div ref={root} className="file-body">
