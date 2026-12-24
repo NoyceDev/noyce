@@ -476,4 +476,45 @@ test.describe('after a day with him', () => {
       }
     });
   }
+
+  test('the chat is cleared after asking, and what is important or waits stays', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await askJake('star', { id: 'j2', on: true });
+    await open(page);
+    const thread = page.getByRole('log', { name: 'Messages' });
+    await expect(thread.getByText('Will do, at 17:00.')).toBeAttached();
+    await page.locator('.jake-who').click();
+    const about = page.getByRole('complementary', { name: 'About Jake' });
+    await about.getByRole('button', { name: 'Clear chat' }).click();
+    const sure = page.getByRole('alertdialog', { name: 'Clear the chat with Jake?' });
+    await expect(sure.getByRole('checkbox', { name: 'Keep important messages' })).toBeChecked();
+    // It fades in; the colors count once it is there.
+    await sure.evaluate((el) => Promise.all(el.parentElement!.getAnimations({ subtree: true }).map((it) => it.finished)));
+    const found = await new AxeBuilder({ page }).include('[role="alertdialog"]').analyze();
+    expect(found.violations.map((v) => `${v.id}: ${v.nodes.map((n) => `${n.target} ${n.failureSummary}`).join(' ')}`)).toEqual([]);
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/clear-390.png` });
+    await sure.getByRole('button', { name: 'Cancel' }).click();
+    await expect(thread.getByText('The nightly tests passed.')).toBeAttached();
+    await about.getByRole('button', { name: 'Clear chat' }).click();
+    await sure.getByRole('button', { name: 'Clear chat' }).click();
+    await expect(sure).toHaveCount(0);
+    await expect(thread.getByText('Will do, at 17:00.')).toBeVisible();
+    await expect(thread.getByText('The nightly tests passed.')).toHaveCount(0);
+    // The offer that waits for an answer, and what he keeps for them.
+    await expect(thread.getByText(/Prices show the wrong currency/).first()).toBeVisible();
+    await page.locator('.jake-who').click();
+    await expect(about.getByRole('checkbox', { name: 'Stamps' })).toBeVisible();
+
+    await about.getByRole('button', { name: 'Jake’s settings' }).click();
+    await page.getByRole('combobox', { name: 'Delete old messages' }).click();
+    await page.getByRole('option', { name: 'After a month' }).click();
+    await expect.poll(async () => (await (await askJake('state', {})).json() as { settings: { keep_days: number | null } }).settings.keep_days).toBe(30);
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/clear-settings-390.png` });
+    await page.getByRole('dialog').getByRole('button', { name: 'Clear chat' }).click();
+    await sure.getByRole('checkbox', { name: 'Keep important messages' }).uncheck();
+    await sure.getByRole('button', { name: 'Clear chat' }).click();
+    await expect(sure).toHaveCount(0);
+    await open(page);
+    await expect(thread.getByText('Will do, at 17:00.')).toHaveCount(0);
+  });
 });

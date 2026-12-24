@@ -615,7 +615,7 @@ export class DemoSource implements Source {
       case 'wsl_distros': return r({ distros: [] });
       case 'media': return r({ status: { supported: true, players: [], now: null } });
       case 'spotify': return r(this.spotify.command(request));
-      case 'notification_settings': return r({ settings: { approval_waiting: true, turn_finished: true, turn_finished_min_minutes: 2, limit_low: true, limit_reset: true, session_stopped: true, needs_attention: true, budget_alert: true, managed_only: false } });
+      case 'notification_settings': return r({ settings: { approval_waiting: true, turn_finished: true, turn_finished_min_minutes: 2, limit_low: true, limit_reset: true, session_stopped: true, needs_attention: true, budget_alert: true, background_finished: true, background_failed: true, limit_running_out: true, preview: true, managed_only: false } });
       case 'terminal_screen': return r({ terminal_data: Array.from(new TextEncoder().encode(request.after ? '' : '\x1b[1mclaude\x1b[0m  ~/code/storefront\r\n\r\n> Writing the keyboard navigation test...\r\n')), cursor: 1, reset: !request.after });
       case 'git_branches': return r({ branches: ['main', 'feat/checkout-a11y'], dirty: id === 'checkout', details: [{ name: 'main', upstream: 'origin/main', ahead: 0, behind: 0, current: id !== 'checkout' }, { name: 'feat/checkout-a11y', upstream: 'origin/feat/checkout-a11y', ahead: 1, behind: 0, current: id === 'checkout' }] });
       case 'git_stashes': return r({ stashes: [{ reference: 'stash@{0}', sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', message: 'wip checkout form', branch: 'main', created_at: new Date(Date.now() - 3_600_000).toISOString(), noyce: false }] });

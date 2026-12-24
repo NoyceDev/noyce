@@ -541,7 +541,7 @@ const WORKING_TREE_SCRIPT: &str = r#"cd "$1" 2>/dev/null || exit 97
 idx=$(git rev-parse --git-path index) || exit 1
 t=$(mktemp "${TMPDIR:-/tmp}/noyce-index.XXXXXX") || exit 1
 trap 'rm -f "$t"' EXIT
-cp "$idx" "$t" || exit 1
+cp -p "$idx" "$t" || exit 1
 GIT_INDEX_FILE=$t git add -A >/dev/null 2>&1 || exit 1
 GIT_INDEX_FILE=$t git write-tree"#;
 

@@ -19,9 +19,10 @@ use noyce_core::notifications::{agent_display_name, excerpt};
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{BriefItemRow, Database, Error, JakeChat, Turn};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 /// After this long without a word his agent is stopped. A fresh one goes on from the thread.
@@ -222,11 +223,7 @@ pub(super) async fn rest(db: &Arc<Mutex<Database>>) {
         && matches!(noyce_pty::host_is_running(&stuck.chat.host_id), Ok(true))
     {
         let _ = noyce_pty::stop_session(&stuck.chat.host_id).await;
-        let name = agent_display_name(&stuck.chat.agent);
-        let why = format!(
-            "{name}, which I think with, does not take my messages. Open it once to see whether it is signed in, or choose another in my settings."
-        );
-        note(db, stuck.ids, Err(why)).await;
+        note(db, stuck.ids, Err(not_ready(&stuck.chat))).await;
     }
     let last = store(db, |db| {
         let Some(chat) = db.jake_chat()? else {
@@ -310,13 +307,13 @@ async fn hand_over(db: &Arc<Mutex<Database>>, mut quitters: Vec<String>) {
         }
         let ids: Vec<String> = waiting.iter().map(|it| it.id.clone()).collect();
         // One started for this that is gone again, or does not get ready, is not started twice.
-        if let Some(chat) = failed(db, begun).await
+        if let Some((chat, why)) = failed(db, begun).await
             && !quitters.contains(&chat.agent)
         {
             tracing::warn!(agent = chat.agent, "Jake's agent did not start");
             quitters.push(chat.agent.clone());
             if !others(db, &quitters).await {
-                note(db, ids, Err(stopped(&chat))).await;
+                note(db, ids, Err(why)).await;
                 return;
             }
         }
@@ -391,8 +388,9 @@ async fn gone(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeChat
     (gone && chat.started_at >= from).then_some(chat)
 }
 
-/// The agent started after `from` that never took a message: gone, or not ready for a minute.
-async fn failed(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeChat> {
+/// The agent started after `from` that never took a message, and why: gone, or not ready for a
+/// minute.
+async fn failed(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<(JakeChat, String)> {
     let chat = store(db, Database::jake_chat).await.ok()??;
     let session = chat.session_id.clone();
     let given = store(db, move |db| db.jake_messages_given(&session)).await;
@@ -400,7 +398,8 @@ async fn failed(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeCh
         return None;
     }
     if gone(db, from).await.is_some() {
-        return Some(chat);
+        let why = stopped(&chat);
+        return Some((chat, why));
     }
     if Utc::now() - chat.started_at < READY_WITHIN {
         return None;
@@ -408,7 +407,8 @@ async fn failed(db: &Arc<Mutex<Database>>, from: DateTime<Utc>) -> Option<JakeCh
     if let Err(error) = noyce_pty::stop_session(&chat.host_id).await {
         tracing::warn!("Jake's agent could not be stopped: {error}");
     }
-    Some(chat)
+    let why = not_ready(&chat);
+    Some((chat, why))
 }
 
 async fn quit(db: &Arc<Mutex<Database>>) -> Option<Quit> {
@@ -429,6 +429,13 @@ fn no_answer(db: &Database, session: &str, typing: bool) -> Result<Vec<String>, 
     };
     let last = thread.iter().rfind(answered);
     db.jake_given_since(session, last.map_or(DateTime::UNIX_EPOCH, |it| it.at))
+}
+
+/// Whether an answer to the person is still on its way at `now`.
+fn answer_due(db: &Database, session: &str, now: DateTime<Utc>) -> Result<bool, Error> {
+    let last = db.jake_messages_given(session)?.1;
+    Ok(last.is_some_and(|it| now - it < BEGINS_WITHIN)
+        && !no_answer(db, session, false)?.is_empty())
 }
 
 /// The same while its host runs. What it said last is the answer once its turn is over.
@@ -552,7 +559,24 @@ fn stuck(db: &Database, now: DateTime<Utc>) -> Result<Option<Quit>, Error> {
     Ok((!ids.is_empty()).then_some(Quit { chat, ids }))
 }
 
+/// It runs, and shows a sign-in or first-run page of its own.
+fn not_ready(chat: &JakeChat) -> String {
+    let name = agent_display_name(&chat.agent);
+    format!(
+        "{name}, which I think with, does not take my messages. Open it once to see whether it is set up and signed in, or choose another in my settings."
+    )
+}
+
 fn stopped(chat: &JakeChat) -> String {
+    let words = noyce_pty::read_last_words(&chat.host_id);
+    why_stopped(chat, words.as_deref().unwrap_or_default())
+}
+
+/// `words` is the error it showed at the end.
+fn why_stopped(chat: &JakeChat, words: &str) -> String {
+    if noyce_pty::claude_token::is_auth_failure(words) {
+        return crate::vendor_limits::signed_out_run(&chat.agent);
+    }
     let name = agent_display_name(&chat.agent);
     format!(
         "{name}, which I think with, stopped before I could answer. Try again, or choose another in my settings."
@@ -687,7 +711,7 @@ async fn agent(db: &Arc<Mutex<Database>>, quitters: &[String]) -> Result<JakeCha
             && agents.contains(&chat.agent.as_str())
             && (wanted.is_none() || on == wanted);
         let of = [chat.agent.as_str()];
-        let room = limits::choose(db, &of, on.as_deref(), &quotas, &policy, now);
+        let room = limits::choose_to_the_end(db, &of, on.as_deref(), &quotas, &policy, now);
         // On a default that may be used up it goes on with a model that has room.
         if same && room.await.is_ok_and(|it| it.model == on) {
             return Ok(chat);
@@ -705,7 +729,7 @@ async fn agent(db: &Arc<Mutex<Database>>, quitters: &[String]) -> Result<JakeCha
             }
         }
     }
-    match limits::choose(db, &agents, wanted.as_deref(), &quotas, &policy, now).await {
+    match limits::choose_to_the_end(db, &agents, wanted.as_deref(), &quotas, &policy, now).await {
         Ok(it) => start(db, it.agent, it.model).await,
         Err(back) => Err(Trouble::Said(used_up(&agents, wanted.is_some(), back))),
     }
@@ -832,8 +856,29 @@ fn all_from(
         it.about.take_if(|_| elsewhere);
         !elsewhere || said.iter().all(|other| other.id != it.id)
     });
-    let (mut thread, doing) = thread(kept, &said, news_messages(news.collect()), typing);
+    let news: Vec<BriefItemRow> = news.collect();
+    let gone = db.jake_settings()?.gone_before(Utc::now());
+    let old = |at| gone.is_some_and(|gone| at < gone);
+    let mut waits = HashSet::new();
+    for it in news.iter().filter(|it| old(it.created_at)) {
+        // What needs their answer stays until they give it.
+        if it.dismissed_at.is_none()
+            && let Some(task) = &it.task_id
+            && db.jake_task(task)?.is_some_and(|task| {
+                matches!(
+                    task.status,
+                    TaskStatus::Proposed | TaskStatus::Waiting | TaskStatus::Drafted
+                )
+            })
+        {
+            waits.insert(format!("news-{}", it.id));
+        }
+    }
+    let (mut thread, doing) = thread(kept, &said, news_messages(news), typing);
     db.jake_marks(&mut thread)?;
+    thread.retain(|it| {
+        !it.id.starts_with("news-") || !old(it.at) || it.starred || waits.contains(&it.id)
+    });
     Ok((thread, doing))
 }
 
@@ -862,6 +907,7 @@ pub(super) fn news_messages(news: Vec<BriefItemRow>) -> Vec<ThreadMessage> {
                 text,
                 task_id: None,
                 chat_id: None,
+                link: None,
                 several: true,
                 ..first
             })),
@@ -889,9 +935,78 @@ fn news_message(it: BriefItemRow) -> ThreadMessage {
         at: it.created_at,
         about: Some(it.kind.as_str().to_owned()),
         chat_id: super::chats::chat_of(&it.event.external_id),
+        link: it.event.url,
         task_id: it.task_id,
         ..ThreadMessage::default()
     }
+}
+
+/// Clears the conversation, and has him start anew: the agent he thinks with still knows it.
+pub(super) async fn clear(
+    db: &Arc<Mutex<Database>>,
+    keep_important: bool,
+    since: Option<DateTime<Utc>>,
+) -> Result<Value, String> {
+    const WRITES: &str = "Jake is still writing. Clear the chat when he is done.";
+    {
+        let _one = TALKING.try_lock().map_err(|_| WRITES)?;
+        let (chat, waiting) = store(db, |db| Ok((db.jake_chat()?, db.jake_unanswered()?))).await?;
+        if !waiting.is_empty() || is_busy(db, chat.as_ref()).await {
+            return Err(WRITES.to_owned());
+        }
+        leave(db).await;
+        let now = Utc::now();
+        store(db, move |db| {
+            db.jake_clear_chat(now, keep_important)?;
+            let mut settings = db.jake_settings()?;
+            settings.cleared_at = Some(now);
+            db.jake_set_settings(&settings)
+        })
+        .await?;
+        drop_files(db, now).await?;
+    }
+    crate::changes::notify(&["jake"], Vec::new());
+    show(db, since).await
+}
+
+/// Deletes messages the person does not want kept this long.
+pub(super) async fn tidy(db: &Arc<Mutex<Database>>) -> Result<(), String> {
+    static LAST: StdMutex<Option<Instant>> = StdMutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(3600)) {
+            return Ok(());
+        }
+        *last = Some(Instant::now());
+    }
+    let days = store(db, |db| Ok(db.jake_settings()?.keep_days)).await?;
+    let Some(days) = days else { return Ok(()) };
+    let before = Utc::now() - chrono::Duration::days(i64::from(days));
+    store(db, move |db| db.jake_clear_chat(before, true)).await?;
+    drop_files(db, before).await
+}
+
+/// Deletes the files sent before `before` that no message names any more.
+async fn drop_files(db: &Arc<Mutex<Database>>, before: DateTime<Utc>) -> Result<(), String> {
+    let kept = store(db, |db| db.jake_messages(DateTime::UNIX_EPOCH)).await?;
+    let work = move || {
+        for file in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
+            let old = file.metadata().is_ok_and(|it| {
+                it.is_file()
+                    && it
+                        .modified()
+                        .is_ok_and(|at| DateTime::<Utc>::from(at) < before)
+            });
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if old && !kept.iter().any(|it| it.text.contains(&*name)) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    };
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Most messages a search shows.
@@ -934,7 +1049,11 @@ pub(super) async fn show(
 ) -> Result<Value, String> {
     let (chat, waiting) = store(db, |db| Ok((db.jake_chat()?, db.jake_unanswered()?))).await?;
     let busy = is_busy(db, chat.as_ref()).await;
-    let typing = busy || !waiting.is_empty();
+    let due = store(db, |db| match db.jake_chat()? {
+        Some(chat) => answer_due(db, &chat.session_id, Utc::now()),
+        None => Ok(false),
+    });
+    let typing = busy || !waiting.is_empty() || due.await?;
     let lately = Utc::now() - chrono::Duration::days(THREAD_DAYS);
     let from = since.map_or(lately, |it| it.min(lately));
     let (messages, doing, first) = store(db, move |db| {
@@ -984,6 +1103,78 @@ mod tests {
         let answers = |text| meant(&db, text, Some("NOY-2".into())).unwrap();
         assert_eq!(answers("send it").as_deref(), Some("NOY-2"), "that one");
         assert_eq!(answers("send noy-1").as_deref(), Some("NOY-1"));
+    }
+
+    #[test]
+    fn an_agent_that_stopped_because_it_is_signed_out_says_so() {
+        let chat = JakeChat {
+            session_id: "jake-1".into(),
+            host_id: "jake-1".into(),
+            agent: "antigravity".into(),
+            started_at: Utc::now(),
+        };
+        let said = why_stopped(
+            &chat,
+            "ERROR] protocol session ended: process error: Antigravity is not signed in on t",
+        );
+        assert!(
+            said.starts_with("Antigravity is signed out on this computer.")
+                && said.contains("sign in"),
+            "{said}"
+        );
+        assert!(why_stopped(&chat, "error: broken pipe").contains("stopped before I could answer"));
+    }
+
+    #[tokio::test]
+    async fn a_cleared_chat_is_empty_but_for_what_is_important_or_waits() {
+        let shared = super::super::control::tests::jake().await;
+        let old = Utc::now() - chrono::Duration::days(40);
+        {
+            let db = shared.lock().await;
+            for (id, at) in [("old", old), ("star", old), ("new", Utc::now())] {
+                db.jake_add_own(id, noyce_core::jake::REMINDER, id, at)
+                    .unwrap();
+            }
+            db.jake_star("star", true, old).unwrap();
+            for (id, kind, task) in [
+                ("x1", BriefKind::TaskProposed, Some("linear:NOY-42")),
+                ("x2", BriefKind::ReviewRequested, None),
+            ] {
+                let event = super::super::watch::event(
+                    noyce_core::jake::EventSource::Linear,
+                    noyce_core::jake::EventKind::Assigned,
+                    id,
+                    id,
+                    old,
+                );
+                let event = db.jake_insert_event(&event).unwrap().unwrap();
+                db.jake_add_brief_item(event, kind, task, old).unwrap();
+            }
+        }
+        let ask = |body: Value| dispatch_with_origin(&shared, body, CommandOrigin::Local);
+        let shown = |thread: &Value| -> Vec<String> {
+            let all = thread["messages"].as_array().expect("messages").iter();
+            all.map(|it| it["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let since = old.to_rfc3339();
+        let thread = json!({"type":"jake","op":"thread","since":since});
+        assert_eq!(shown(&ask(thread.clone()).await).len(), 5);
+
+        ask(json!({"type":"jake","op":"settings","settings":{"keep_days":30}})).await;
+        tidy(&shared).await.unwrap();
+        assert_eq!(shown(&ask(thread).await), ["star", "news-1", "new"]);
+
+        let clear =
+            |keep: bool| json!({"type":"jake","op":"clear","since":since,"keep_important":keep});
+        assert_eq!(shown(&ask(clear(true)).await), ["star", "news-1"]);
+        assert_eq!(shown(&ask(clear(false)).await), ["news-1"]);
+
+        // One that waits for its answer is not lost.
+        let db = shared.lock().await;
+        db.jake_add_message("asked", "hello?", Utc::now()).unwrap();
+        drop(db);
+        assert_eq!(ask(clear(false)).await["type"], "error");
     }
 
     #[tokio::test]
@@ -1065,6 +1256,11 @@ mod tests {
             db.jake_message_given(id, "jake-1").unwrap();
         }
         assert_eq!(no_answer(&db, "jake-1", false).unwrap(), ["m1", "m2", "m3"]);
+        // His agent is done, and its answer is not read yet: he still types.
+        let given = db.jake_messages_given("jake-1").unwrap().1.unwrap();
+        assert!(answer_due(&db, "jake-1", given).unwrap());
+        assert!(!answer_due(&db, "jake-1", given + BEGINS_WITHIN).unwrap());
+        assert!(!answer_due(&db, "jake-2", given).unwrap());
         assert!(no_answer(&db, "jake-2", false).unwrap().is_empty());
         // News he brings on his own answers nothing.
         db.jake_add_own("r", noyce_core::jake::REMINDER, "Tea", at(1))

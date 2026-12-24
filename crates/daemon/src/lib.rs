@@ -86,6 +86,7 @@ mod mcp_servers;
 pub mod model_catalog;
 pub mod onboarding;
 mod orchestration;
+pub mod pdf;
 mod playwright_preset;
 mod plugins;
 pub mod pr_loop;
@@ -1026,7 +1027,10 @@ fn first_prompt_tools_note(
     let tools_attached =
         noyce_pty::mcp_servers::read_record(&noyce_platform::noyce_home(), &record.session_id)
             .map_or(tools_enabled, |r| r.noyce_tools);
-    noyce_pty::agent_tools::first_prompt_note(&record.agent, tools_attached)
+    noyce_pty::agent_tools::first_prompt_note(
+        &record.agent,
+        tools_attached.then_some(noyce_core::integration::MCP_KEY),
+    )
 }
 
 /// Keeps signed-in GitHub, GitLab, Linear, Jira and Bitbucket tokens renewed ahead of expiry.

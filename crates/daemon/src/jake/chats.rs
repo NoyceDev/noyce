@@ -6,6 +6,7 @@ use super::tools::{one, title, word};
 use crate::automation::store;
 use crate::remote::dispatch;
 use chrono::{DateTime, Utc};
+use noyce_core::approval::Approval;
 use noyce_core::jake::{BriefKind, EventKind, EventSource};
 use noyce_core::redact::redact_chat_content;
 use noyce_store::Database;
@@ -449,6 +450,25 @@ async fn note(
     Ok(())
 }
 
+/// Tells how something went that waited for the person's yes, if he had stopped writing in `host`
+/// by then: his agent does not hear it any more.
+pub(crate) async fn late(db: &Arc<Mutex<Database>>, host: &str, what: &str, why_not: Option<&str>) {
+    let id = host.to_owned();
+    let chat = store(db, move |db| {
+        Ok(db
+            .jake_chat()?
+            .filter(|_| db.jake_speaks_in(&id).unwrap_or(false)))
+    });
+    let Ok(Some(chat)) = chat.await else { return };
+    if super::chat::is_busy(db, Some(&chat)).await {
+        return;
+    }
+    let kind = why_not.map_or(BriefKind::Sent, |_| BriefKind::ApprovalWaiting);
+    if let Err(error) = note(db, "", what, kind, why_not.unwrap_or_default()).await {
+        tracing::warn!(%error, "could not tell what came of a yes");
+    }
+}
+
 /// What a message about this chat is filed under.
 pub(super) fn about(id: &str) -> String {
     format!("{CHAT}{id}")
@@ -456,13 +476,23 @@ pub(super) fn about(id: &str) -> String {
 
 /// The chat a message of his is about.
 pub(super) fn chat_of(external_id: &str) -> Option<String> {
-    external_id.strip_prefix(CHAT).map(str::to_owned)
+    let id = external_id.strip_prefix(CHAT)?;
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 /// Tells the answers that came in the chats he wrote to, and what an agent there waits for.
 pub(super) async fn look(db: &Arc<Mutex<Database>>) -> Result<(), String> {
-    let (answers, waiting) = store(db, |db| {
+    let mut cards = crate::approvals::global().pending();
+    // What he asks himself has a message of its own.
+    cards.retain(|it| it.agent != "Jake");
+    let (answers, waiting, asks) = store(db, move |db| {
         let (mut answers, mut waiting) = (Vec::new(), Vec::new());
+        // What an agent of the person's own chats asks is between the two of them.
+        let his = db.jake_working_chats()?;
+        let asks: Vec<_> = cards
+            .iter()
+            .filter_map(|it| Some((his.get(&it.session_id)?.clone(), it.clone())))
+            .collect();
         for it in db.jake_brief_items(false)? {
             let chat = chat_of(&it.event.external_id).filter(|_| it.kind == BriefKind::Working);
             let Some(chat) = chat else { continue };
@@ -471,17 +501,42 @@ pub(super) async fn look(db: &Arc<Mutex<Database>>) -> Result<(), String> {
             if answer.is_some() || late {
                 db.jake_dismiss_brief_item(it.id, Utc::now())?;
             } else {
-                waiting.push((chat.clone(), it.event.title.clone()));
+                let root = db.conversation_id(&chat)?;
+                let carded = cards.iter().any(|card| {
+                    db.conversation_id(&card.session_id)
+                        .is_ok_and(|it| it == root)
+                });
+                waiting.push((chat.clone(), it.event.title.clone(), carded));
             }
             answers.extend(answer.map(|text| (chat, it.event.title, text)));
         }
-        Ok((answers, waiting))
+        Ok((answers, waiting, asks))
     })
     .await?;
     for (chat, title, text) in answers {
         note(db, &chat, &title, BriefKind::Sent, &text).await?;
     }
-    for (chat, title) in waiting {
+    for (title, card) in asks {
+        // Its card is in its own chat; this only says so, once.
+        if asked().insert(card.id.clone(), String::new()).is_none() {
+            let what = wants(&card);
+            note(
+                db,
+                &card.session_id,
+                &title,
+                BriefKind::ApprovalWaiting,
+                &what,
+            )
+            .await?;
+        }
+    }
+    for (chat, title, carded) in waiting {
+        if carded {
+            // Told just now. It stays the same question in the agent's terminal once the card
+            // is gone.
+            asked().entry(chat).or_default();
+            continue;
+        }
         let setup = crate::session_setup::status(db, &chat).await;
         let agent = setup["agent"].as_str().unwrap_or("The agent");
         let known = asked().contains_key(&chat);
@@ -490,9 +545,10 @@ pub(super) async fn look(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                 let folder = setup["folder"].as_str().unwrap_or("this folder");
                 trust(db, chat, agent, folder).await?;
             }
-            Some("setup") if !known => {
+            Some("setup" | "permission") if !known => {
                 asked().insert(chat.clone(), String::new());
-                let what = format!("{agent} wants to be set up first. Open its chat to do that.");
+                let what =
+                    format!("{agent} waits for an answer only you can give. Open its chat for it.");
                 note(db, &chat, &title, BriefKind::ApprovalWaiting, &what).await?;
             }
             // Answered in the chat itself.
@@ -506,7 +562,28 @@ pub(super) async fn look(db: &Arc<Mutex<Database>>) -> Result<(), String> {
     Ok(())
 }
 
-/// The chats whose agent's question was brought to the person, each with its card.
+/// What an agent asks the person, in a line.
+fn wants(card: &Approval) -> String {
+    let agent = noyce_core::capabilities::display_name(&card.agent).unwrap_or("The agent");
+    let Some(asks) = card.questions.first() else {
+        let what = [&card.summary, &card.tool];
+        let what = what.into_iter().find(|it| !it.is_empty());
+        let what = what.map_or("", String::as_str);
+        return format!("{agent} asks for your OK: {what}\n\nAnswer it in its chat.");
+    };
+    let options: Vec<_> = asks.options.iter().map(|it| it.label.as_str()).collect();
+    let options = match options.as_slice() {
+        [] => String::new(),
+        some => format!(" ({})", some.join(", ")),
+    };
+    format!(
+        "{agent} asks: {}{options}\n\nAnswer it in its chat.",
+        asks.text
+    )
+}
+
+/// The chats whose agent's question was brought to the person, each with its card, and the cards of
+/// agents that were told.
 fn asked() -> MutexGuard<'static, BTreeMap<String, String>> {
     static ASKED: StdMutex<BTreeMap<String, String>> = StdMutex::new(BTreeMap::new());
     ASKED.lock().unwrap_or_else(PoisonError::into_inner)

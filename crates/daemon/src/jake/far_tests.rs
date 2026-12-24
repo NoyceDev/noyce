@@ -502,6 +502,34 @@ async fn a_used_up_plan_there_is_waited_for_and_said_with_its_time() {
 }
 
 #[tokio::test]
+async fn a_plan_there_that_is_not_used_up_does_what_it_was_named_for() {
+    let steps = vec![
+        on("codex", None, false, None),
+        on("antigravity", Some("Mac mini"), true, None),
+    ];
+    let two = two("plan", &host(ALL), steps).await;
+    let now = Utc::now();
+    let reading = noyce_core::QuotaSnapshot {
+        provider: "antigravity".into(),
+        limit_id: "antigravity".into(),
+        window: noyce_core::QuotaWindow::FiveHour,
+        used_pct: 90.0,
+        resets_at: Some(now + Duration::hours(2)),
+        plan: None,
+        basis: noyce_core::TrustLevel::Exact,
+        observed_at: now,
+        origin: String::new(),
+    };
+    let mut db = two.mini.lock().await;
+    db.commit_batch(&[], &[], &[], &[], &[reading], &log("limits"))
+        .unwrap();
+    drop(db);
+    two.ends(&two.here, "Fine.", None).await;
+    two.tick().await;
+    assert_eq!(all(&two.mini).await.len(), 1, "{:?}", two.asked().await);
+}
+
+#[tokio::test]
 async fn what_is_missing_anywhere_is_said_before_the_first_step() {
     let there = host(&["codex"]);
     let steps = vec![

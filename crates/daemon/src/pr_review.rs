@@ -2234,6 +2234,39 @@ pub(crate) async fn check_log(ctx: &ForgeCtx, job_id: &str) -> R<String> {
     ))
 }
 
+/// Failed checks an agent gets the end of the log of, in one answer.
+const MAX_LOGS: usize = 3;
+
+/// The checks of a pull request for an agent: failed ones first, each with the end of its log.
+pub(crate) async fn checks(ctx: &ForgeCtx, number: u64) -> R<Value> {
+    let mut pr = view(ctx, number).await?;
+    pr.checks
+        .sort_by_key(|check| check.state != CheckState::Failed);
+    let mut checks = Vec::new();
+    for (at, check) in pr.checks.iter().enumerate() {
+        let mut line = json!({
+            "name": check.name,
+            "state": check.state,
+            "conclusion": check.conclusion,
+            "seconds": check.duration_secs,
+            "url": check.details_url,
+        });
+        if check.state == CheckState::Failed && at < MAX_LOGS {
+            let log = check_log(ctx, check.run_id.as_deref().unwrap_or_default()).await;
+            line["log"] = json!(log.unwrap_or_else(|why| why));
+        }
+        checks.push(line);
+    }
+    Ok(json!({
+        "number": number,
+        "title": pr.title,
+        "url": pr.url,
+        "state": pr.state,
+        "head": pr.head_branch,
+        "checks": checks,
+    }))
+}
+
 fn error(message: impl Into<String>) -> Value {
     json!({ "type": "error", "message": message.into() })
 }

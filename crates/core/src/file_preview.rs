@@ -267,6 +267,12 @@ pub fn attached_files(text: &str) -> Vec<&str> {
     files
 }
 
+/// The pictures among them.
+pub fn attached_pictures(text: &str) -> impl Iterator<Item = &str> {
+    let files = attached_files(text).into_iter();
+    files.filter(|path| classify(path, &[]).kind == PreviewKind::Image)
+}
+
 /// Local Markdown link destinations referenced by a conversation, independent of provider.
 /// Network links and fragment-only links never become file access requests.
 #[must_use]

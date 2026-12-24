@@ -375,6 +375,19 @@ pub(crate) fn parse_linear_issues_json(
             .pointer("/assignee/name")
             .and_then(Value::as_str)
             .map(|s| sanitize_task_text(s, 64));
+        // The project first: it says what an issue belongs to, like a label does.
+        let labels = node
+            .get("project")
+            .into_iter()
+            .chain(
+                node.pointer("/labels/nodes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            )
+            .filter_map(|it| it.get("name").and_then(Value::as_str))
+            .map(|name| sanitize_task_text(name, 64))
+            .collect();
         let updated_at = node
             .get("updatedAt")
             .and_then(Value::as_str)
@@ -388,7 +401,7 @@ pub(crate) fn parse_linear_issues_json(
             summary,
             state,
             url,
-            labels: Vec::new(),
+            labels,
             assignee,
             updated_at,
         });
@@ -489,7 +502,7 @@ async fn fetch_github_tasks(
 
 /// Linear issue filter for the Tasks filters: assigned to me, open or closed, and a title or
 /// identifier (ENG-42) search.
-fn linear_filter(state: &str, query: &str, mine: bool) -> Value {
+pub(crate) fn linear_filter(state: &str, query: &str, mine: bool) -> Value {
     let mut and = Vec::new();
     if mine {
         and.push(json!({ "assignee": { "isMe": { "eq": true } } }));
@@ -497,11 +510,17 @@ fn linear_filter(state: &str, query: &str, mine: bool) -> Value {
     match state {
         "closed" => and.push(json!({ "state": { "type": { "in": ["completed", "canceled"] } } })),
         "all" => {}
-        _ => and.push(json!({ "state": { "type": { "nin": ["completed", "canceled"] } } })),
+        "open" => and.push(json!({ "state": { "type": { "nin": ["completed", "canceled"] } } })),
+        name => and.push(json!({ "state": { "name": { "eqIgnoreCase": name } } })),
     }
     let q = query.trim();
     if !q.is_empty() {
-        let mut or = vec![json!({ "title": { "containsIgnoreCase": q } })];
+        let mut or = vec![
+            json!({ "title": { "containsIgnoreCase": q } }),
+            json!({ "project": { "name": { "containsIgnoreCase": q } } }),
+            json!({ "labels": { "name": { "containsIgnoreCase": q } } }),
+            json!({ "team": { "name": { "containsIgnoreCase": q } } }),
+        ];
         if let Some((team, num)) = q.split_once('-')
             && let Ok(n) = num.trim().parse::<u32>()
         {
@@ -525,7 +544,7 @@ async fn fetch_linear_tasks(
       query($first: Int!, $after: String, $filter: IssueFilter) {
         issues(first: $first, after: $after, orderBy: updatedAt, filter: $filter) {
           pageInfo { hasNextPage endCursor }
-          nodes { id identifier title description url updatedAt state { name } assignee { name } }
+          nodes { id identifier title description url updatedAt state { name } assignee { name } project { name } labels(first: 10) { nodes { name } } }
         }
       }
     "#;
@@ -920,9 +939,10 @@ mod tests {
         assert_eq!(parsed[0].title, "Auth");
         assert!(parsed[0].url.is_none()); // forged link stripped
 
-        let lin = r#"{"data":{"issues":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{"id":"1","identifier":"ENG-9","title":"Fix","description":"Desc","url":"https://linear.app/t/issue/ENG-9","updatedAt":"2026-12-01T00:00:00Z","state":{"name":"Todo"},"assignee":{"name":"Ada"}}]}}}"#;
+        let lin = r#"{"data":{"issues":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{"id":"1","identifier":"ENG-9","title":"Fix","description":"Desc","url":"https://linear.app/t/issue/ENG-9","updatedAt":"2026-12-01T00:00:00Z","state":{"name":"Todo"},"assignee":{"name":"Ada"},"project":{"name":"Shop"},"labels":{"nodes":[{"name":"bug"}]}}]}}}"#;
         let (lin_items, cursor) = parse_linear_issues_json(lin).expect("linear");
         assert_eq!(lin_items[0].key, "ENG-9");
+        assert_eq!(lin_items[0].labels, ["Shop", "bug"]);
         assert_eq!(cursor.as_deref(), Some("c1"));
         assert!(is_auth_revoked("HTTP 401: Bad credentials"));
     }
@@ -960,8 +980,12 @@ mod tests {
         );
         let or = and[2]["or"].as_array().unwrap();
         assert_eq!(or[0]["title"]["containsIgnoreCase"], "nq-817");
-        assert_eq!(or[1]["and"][0]["number"]["eq"], 817);
-        assert_eq!(or[1]["and"][1]["team"]["key"]["eqIgnoreCase"], "nq");
+        // By the project, label or team it is in, too: a person names the work, not its title.
+        assert_eq!(or[1]["project"]["name"]["containsIgnoreCase"], "nq-817");
+        assert_eq!(or[2]["labels"]["name"]["containsIgnoreCase"], "nq-817");
+        assert_eq!(or[3]["team"]["name"]["containsIgnoreCase"], "nq-817");
+        assert_eq!(or[4]["and"][0]["number"]["eq"], 817);
+        assert_eq!(or[4]["and"][1]["team"]["key"]["eqIgnoreCase"], "nq");
 
         let all = linear_filter("all", "", false);
         assert!(all["and"].as_array().unwrap().is_empty());
@@ -970,6 +994,6 @@ mod tests {
             closed["and"][0]["state"]["type"]["in"],
             json!(["completed", "canceled"])
         );
-        assert_eq!(closed["and"][1]["or"].as_array().unwrap().len(), 1);
+        assert_eq!(closed["and"][1]["or"].as_array().unwrap().len(), 4);
     }
 }

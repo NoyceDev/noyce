@@ -1183,3 +1183,39 @@ async fn live_bitbucket_inline_comments_parse_from_a_public_pull_request() {
             .any(|t| t.path.is_some() && !t.diff_hunk.is_empty())
     );
 }
+
+#[tokio::test]
+async fn what_failed_comes_with_the_end_of_its_log() {
+    let log = "Run cargo test\nerror[E0425]: cannot find value `x`\n##[error]Process completed with exit code 101.\n";
+    let (base, _) = serve(vec![
+        canned(
+            "POST",
+            "/graphql",
+            200,
+            json!({ "data": gh_view_data(false) }).to_string(),
+        ),
+        canned("GET", "/repos/acme/widget/actions/jobs/222/logs", 200, log),
+        canned("GET", GL_MR, 200, r#"{"iid":5,"title":"Widget","state":"opened","head_pipeline":{"id":900}}"#),
+        canned("GET", &format!("{GL_MR}/discussions"), 200, "[]"),
+        canned(
+            "GET",
+            "/api/v4/projects/group%2Fwidget/pipelines/900/jobs",
+            200,
+            r#"[{"id":31,"name":"rspec","status":"failed","allow_failure":false},{"id":32,"name":"lint","status":"success"}]"#,
+        ),
+        canned("GET", "/api/v4/projects/group%2Fwidget/jobs/31/trace", 200, log),
+    ])
+    .await;
+    for (ctx, number, failed, passed) in [
+        (ForgeCtx::Github(gh_ctx(&base)), 7, "test", "ci/legacy"),
+        (ForgeCtx::Gitlab(gl_ctx(&base)), 5, "rspec", "lint"),
+    ] {
+        let seen = checks(&ctx, number).await.unwrap();
+        assert_eq!(seen["checks"][0]["name"], failed, "failed ones first");
+        assert_eq!(seen["checks"][0]["state"], "failed");
+        assert_eq!(seen["checks"][1]["name"], passed);
+        let end = seen["checks"][0]["log"].as_str().unwrap();
+        assert!(end.contains("cannot find value"), "{end}");
+        assert!(seen["checks"][1].get("log").is_none());
+    }
+}

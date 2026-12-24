@@ -286,6 +286,9 @@ enum Commands {
     },
     /// Run the local MCP server for browser actions, session status, quota and handoff proposals.
     McpServer,
+    /// Internal: prints the words of a PDF.
+    #[command(hide = true)]
+    PdfText { file: PathBuf },
     /// Internal session host process.
     #[command(hide = true)]
     PtyHost {
@@ -302,8 +305,20 @@ enum Commands {
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// The app's own commands are deep futures: one that an agent sends through several others came
+/// to 2 MB, all a thread has by default, and running out ends the daemon. Reserved, not used.
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
+}
+
+fn main() -> Result<()> {
+    runtime()?.block_on(run())
+}
+
+async fn run() -> Result<()> {
     if !matches!(
         std::env::args().nth(1).as_deref(),
         Some("daemon" | "pty-host" | "hook" | "statusline")
@@ -431,6 +446,11 @@ async fn main() -> Result<()> {
             noyce_daemon::mcp_server::run_stdio(&shared)
                 .await
                 .map_err(Into::into)
+        }
+        Commands::PdfText { file } => {
+            let words = noyce_daemon::pdf::text(&std::fs::read(file)?);
+            let words = words.ok_or_else(|| anyhow::anyhow!("There are no words in it."))?;
+            std::io::Write::write_all(&mut std::io::stdout(), words.as_bytes()).map_err(Into::into)
         }
         Commands::PtyHost {
             session_id,
@@ -2797,5 +2817,21 @@ mod host_cli_tests {
                 }
             })
         ));
+    }
+    #[test]
+    fn a_thread_has_room_for_the_deepest_command() {
+        // About 4 MB, twice what a thread has by default.
+        fn deep(left: usize) -> usize {
+            let frame = [0_u8; 4096];
+            let used = std::hint::black_box(&frame).len() / 4096;
+            if left == 1 {
+                used
+            } else {
+                used + deep(left - 1)
+            }
+        }
+        let runtime = runtime().expect("runtime");
+        let went = runtime.block_on(async { tokio::spawn(async { deep(1000) }).await });
+        assert_eq!(went.expect("room"), 1000);
     }
 }

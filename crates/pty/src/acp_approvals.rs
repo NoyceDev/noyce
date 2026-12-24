@@ -37,6 +37,8 @@ pub struct AcpPermissionRequest {
     pub deny_option_id: Option<String>,
     /// The files the tool call names (`toolCall.locations` and its diffs' `path`), for an edit.
     pub paths: Vec<String>,
+    /// The call is one of Noyce's own tools, by the server the agent names, not by its title.
+    pub noyce_tool: bool,
 }
 
 /// Extracts an ADR 0032 approval request from an ACP JSON-RPC `session/request_permission` message.
@@ -102,6 +104,13 @@ pub fn parse_permission_request(msg: &Value) -> Option<AcpPermissionRequest> {
             .filter_map(|item| item.get("path").and_then(Value::as_str))
             .map(str::to_owned)
             .collect(),
+        noyce_tool: tool_call.get("name").and_then(Value::as_str) == Some("call_mcp_tool")
+            && matches!(
+                tool_call
+                    .pointer("/rawInput/ServerName")
+                    .and_then(Value::as_str),
+                Some(crate::agent_tools::JAKE_KEY | noyce_core::integration::MCP_KEY)
+            ),
     })
 }
 

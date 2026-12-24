@@ -135,10 +135,27 @@ async fn he_uses_the_chats_of_the_person_and_tells_what_came_back() {
     };
     let on_it = "On it. Codex is working on Empty carts.";
     assert_eq!(news().await, [on_it], "what it said before is no answer");
+    // What its agent asks on the way is passed on in its words, and only once.
+    let options = json!([{"label":"Small","description":""},{"label":"Big","description":""}]);
+    let size = json!({"id":"size","text":"Which size?","options":options});
+    let size = serde_json::from_value(size).unwrap();
+    let cards = crate::approvals::global();
+    let card = cards
+        .ask("codex", "codex:cart", "ask", &[size], 60)
+        .unwrap();
+    let needs = "I need you for Empty carts.\n\nCodex asks";
+    let size = format!("{needs}: Which size? (Small, Big)\n\nAnswer it in its chat.");
+    assert_eq!(news().await, [on_it, &size]);
+    cards.cancel(&card.id);
+    let push = cards.create("codex", "codex:cart", "Bash", "git push", 60);
+    let ok = format!("{needs} for your OK: git push\n\nAnswer it in its chat.");
+    assert_eq!(news().await, [on_it, &size, &ok]);
+    assert_eq!(news().await, [on_it, &size, &ok], "told once");
+    cards.cancel(&push.unwrap().id);
     says(Assistant, "I look at it now.", 60, SessionState::Thinking).await;
-    assert_eq!(news().await, [on_it], "it is not done");
+    assert_eq!(news().await, [on_it, &size, &ok], "it is not done");
     says(Assistant, "Fixed.", 70, SessionState::Idle).await;
-    let done = [on_it, "Done: Empty carts.\n\nFixed."];
+    let done = [on_it, &size, &ok, "Done: Empty carts.\n\nFixed."];
     assert_eq!(news().await, done);
     assert_eq!(news().await, done, "told once");
 }
@@ -165,6 +182,34 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
     assert!(new.join(".git").exists());
     let seen = app(json!({"command":"projects"})).await.unwrap();
     assert!(seen.contains("new shop"), "{seen}");
+    // Its files and Git, without a chat in it.
+    std::fs::write(new.join("cart.js"), "1").unwrap();
+    let there = async |command: &str, more: Value| {
+        let mut with = json!({"session_id":new});
+        let more = more.as_object().unwrap().clone();
+        with.as_object_mut().unwrap().extend(more);
+        app(json!({"command":command,"with":with})).await
+    };
+    for (command, more, part) in [
+        ("git_repo_state", json!({}), "branch"),
+        ("git_branches", json!({}), "branches"),
+        ("repo_files", json!({}), "cart.js"),
+        ("repo_file", json!({"path":"cart.js"}), "cart.js"),
+        ("session_changes", json!({}), "cart.js"),
+        ("git_stage", json!({"path":"cart.js"}), "ok"),
+    ] {
+        let said = there(command, more).await;
+        assert!(
+            said.as_ref().is_ok_and(|it| it.contains(part)),
+            "{command}: {said:?}"
+        );
+    }
+    // A chat's own things need a chat, and only he names a folder this way.
+    let why = there("chat_compact", json!({})).await.unwrap_err();
+    assert!(why.contains("new shop"), "{why}");
+    let asked = json!({"type":"git_repo_state","session_id":new});
+    let reply = crate::remote::dispatch(&db, asked).await;
+    assert_eq!(reply["type"], "error", "{reply}");
     // Work can go there by its folder, also one Noyce has not seen.
     let found = super::tools::project(&*db.lock().await, dir.path().to_str()).unwrap();
     assert_eq!(Path::new(&found.repo_root), dir.path());
@@ -219,6 +264,29 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
             .is_some()
     );
 
+    // His turn was over before the person said yes: he tells how it went. A no is known.
+    let told = async || {
+        let all = super::chat::read_from(
+            &*db.lock().await,
+            false,
+            Utc::now() - chrono::Duration::hours(1),
+        )
+        .unwrap();
+        all.0.into_iter().map(|it| it.text).collect::<Vec<_>>()
+    };
+    assert_eq!(told().await, Vec::<String>::new());
+    let push = json!({"command":"git_push","with":{"session_id":"other"}});
+    let (said, card) = tokio::join!(app(push), answer(Decision::Allow));
+    assert_eq!(card, "Push the branch \u{201c}Carts\u{201d}?");
+    let why = said.unwrap_err();
+    let last = told().await.pop().unwrap();
+    assert!(last.starts_with("I need you for Push the branch"), "{last}");
+    assert!(last.contains(&why), "{last}");
+    let (said, _) = tokio::join!(app(delete), answer(Decision::Allow));
+    said.unwrap();
+    let last = told().await.pop().unwrap();
+    assert_eq!(last, "Done: Delete the chat \u{201c}Carts\u{201d}.");
+
     // "Start my Linear bugs on your own": said in the chat, and theirs to allow.
     let rules = async || db.lock().await.jake_settings().unwrap().auto_start;
     let alone = |on: bool| {
@@ -269,18 +337,41 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
     set("notification_settings", json!({"nope":1}))
         .await
         .unwrap_err();
+    // What is not set yet cannot be copied: how it is written is told.
+    let why = set("notification_settings", json!({"quiet":{"from":"23:00"}}))
+        .await
+        .unwrap_err();
+    assert!(why.contains("expected a tuple of size 2"), "{why}");
+    let told = r#"["23:00","07:00"]"#;
+    let tool = super::app::definition();
+    assert!(tool["description"].as_str().unwrap().contains(told));
+    let quiet: Value = serde_json::from_str(told).unwrap();
+    set("notification_settings", json!({"quiet":quiet}))
+        .await
+        .unwrap();
+    let now = db.lock().await.get_notification_settings().unwrap();
+    assert!(now.quiet.is_some());
+}
+
+/// Work without a ticket is called what the agent calls it, so it can say so.
+#[test]
+fn work_can_be_given_a_short_name() {
+    let tools = definitions();
+    let jake = tools.iter().find(|it| it["name"] == "noyce_jake").unwrap();
+    assert!(jake["inputSchema"]["properties"]["title"].is_object());
 }
 
 /// Whatever the app can do he can do, unless it is written down here why not.
 #[test]
 fn every_command_of_the_app_is_his_or_kept_for_the_person() {
+    // Each of these is there under another name: in noyce_chat, noyce_jake, noyce_automation,
+    // noyce_targets, in a command of noyce_app (repo_clone, git_open_pr, session_changes), or
+    // in the tool of a service (tickets).
     const OTHER_TOOLS: &str = "prompt interrupt launch switch sessions chat approvals handoff_prepare \
-        jake jira_issues tasks task_preview automation_jobs_list automation_job_run \
-        automation_job_pause automation_runs_list automation_run_action models repo_prepare \
-        running local_ports schedule worktree_open_pr \
-        orchestration_run workers_start ssh_launch ssh_reattach continue_here restart_agent \
-        repo_prep_status repo_prep_retry repo_prep_cancel save_repo_file git_apply_selection \
-        chat_handoff spotify upload_attachment";
+        jake tasks jira_issues task_preview automation_jobs_list automation_job_run \
+        automation_job_pause automation_runs_list models repo_prepare repo_prep_status \
+        worktree_open_pr ssh_launch continue_here chat_handoff handoff_summarize upload_attachment \
+        changes export_chat orchestration_create orchestration_run";
     // Permissions, sign-ins, keys, terminals, devices, code that runs in Noyce, and what only
     // makes sense on the screen.
     const THEIRS: &str = "\
@@ -291,6 +382,13 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         spending_limit_hits spending_limit_resume \
         discord_app_id_save discord_settings discord_test bot_connector_delete bot_connectors_list \
         bot_defaults_save bot_memory_export bot_memory_get bot_memory_save \
+        restart_agent save_repo_file git_apply_selection approval activity_dismiss activity_undo \
+        discord_notifications_save discord_notify_test discord_take_over discord_token_remove \
+        discord_token_save bot_connector_save bot_memory_clear bot_memory_delete device_bind device_readiness \
+        unified_profile_save unified_profile_delete unified_profile_agent_enabled \
+        unified_profile_agent_unlink save_profile ssh_target_save ssh_always_on_setup \
+        host_capabilities worktree_setup_consent worktree_setup_retry worktree_setup_status \
+        agent_graph side_chat_link side_chat_plan plugin_stage \
         agent_exit reopen_in_terminal ssh_machine_terminal ssh_machine_terminal_close ssh_session \
         terminal_input terminal_screen terminal_shell_default terminal_shells terminal_subscribe \
         terminal_unsubscribe workspace_terminal workspace_terminals close_workspace_terminal \
@@ -303,6 +401,9 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         dictation_configure dictation_status dictation_transcribe folder_place habit_notice_dismiss \
         habit_notices lsp_cancel lsp_diagnostics pr_loop_draft review_drafts side_chat_info \
         switch_target";
+    let answers = include_str!("../remote.rs");
+    // Of a line in a comparison, and of the link to a phone.
+    const NO_COMMANDS: [&str; 4] = ["add", "enroll", "hello", "resume"];
     let mut left = Vec::new();
     let mut folders = vec![std::path::PathBuf::from("../../web/app-ui")];
     while let Some(folder) = folders.pop() {
@@ -312,8 +413,13 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
                 folders.push(path);
             } else if path.extension().is_some_and(|it| it == "ts" || it == "tsx") {
                 let code = std::fs::read_to_string(&path).unwrap();
-                for part in code.split("command({ type: '").skip(1) {
+                // However the call is written: only what Noyce answers counts.
+                for part in code.split("type: '").skip(1) {
                     let name = part.split('\'').next().unwrap();
+                    let asks = answers.contains(&format!("\"{name}\""));
+                    if !asks || NO_COMMANDS.contains(&name) {
+                        continue;
+                    }
                     let known = OTHER_TOOLS
                         .split_whitespace()
                         .chain(THEIRS.split_whitespace());
@@ -384,6 +490,24 @@ async fn he_reads_what_the_person_sent_and_nothing_else() {
         json!({"type":"jake_agent","session_id":"his","tool":"noyce_jake","args":read(&shot)});
     let picture = call(&db, &request).await;
     assert_eq!(picture["picture"]["kind"], "image/png");
+    // A photo of a phone is larger than what a preview shows.
+    let photo = format!("{id}-photo.jpg");
+    std::fs::write(folder.join(&photo), vec![7_u8; 3_000_000]).unwrap();
+    let mut asked = request.clone();
+    asked["args"] = read(&photo);
+    let picture = call(&db, &asked).await;
+    let sent = picture["picture"]["data"].as_str().unwrap();
+    assert_eq!(sent.len(), 4_000_000);
+    // Not every agent can open a PDF by itself.
+    let (brief, scan) = (format!("{id}-brief.pdf"), format!("{id}-scan.pdf"));
+    std::fs::write(folder.join(&brief), crate::pdf::tests::BRIEF).unwrap();
+    std::fs::write(folder.join(&scan), "%PDF-1.4 torn").unwrap();
+    let text = ask(&db, "his", "noyce_jake", read(&brief)).await.unwrap();
+    assert!(text.contains("The budget is 4,250 pounds."), "{text}");
+    let why = ask(&db, "his", "noyce_jake", read(&scan))
+        .await
+        .unwrap_err();
+    assert!(why.contains("picture of the page"), "{why}");
     // Another chat gets no picture, and there is no way out of the folder.
     let mut other = request;
     other["session_id"] = json!("other");
@@ -391,7 +515,7 @@ async fn he_reads_what_the_person_sent_and_nothing_else() {
     for file in ["../../state.db", "..", "/etc/hostname"] {
         ask(&db, "his", "noyce_jake", read(file)).await.unwrap_err();
     }
-    for file in [note, shot] {
+    for file in [note, shot, photo, brief, scan] {
         std::fs::remove_file(folder.join(file)).unwrap();
     }
 }

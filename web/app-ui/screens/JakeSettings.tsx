@@ -6,6 +6,7 @@ import type { Model, Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { agentName } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { ClearChat } from '../ui/jake/ClearChat';
 import { LoadingState } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
 import { SkSettings } from '../ui/Skeleton';
@@ -19,7 +20,7 @@ export type JakeSettings = {
   enabled: boolean; on_phone: boolean; sources: string[]; mappings: Mapping[]; auto_start: Rule[]; templates: Record<string, string>;
   chat_agent: string | null; chat_model: string | null; agent_order: string[]; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
   task_cap_input_tokens: number | null; day_cap_input_tokens: number | null; alerts: { scope: string; input_tokens: number | null; cost_usd: number | null }[];
-  trusted: Record<string, string>; nudges: boolean; /** HH:MM:SS. */ morning_at: string | null; talks_in: { place: string }[]; stay: boolean;
+  trusted: Record<string, string>; nudges: boolean; /** HH:MM:SS. */ morning_at: string | null; keep_days?: number | null; talks_in: { place: string }[]; stay: boolean;
 };
 type Place = { id: string; name: string };
 
@@ -29,6 +30,8 @@ const HOW: [string, string][] = [['implement_only', 'Do it'], ['fix', 'Do it, th
 const SENDS: [id: string, name: string][] = [
   ['draft_pr_early', 'Open draft pull requests'], ['pr_ready', 'Open pull requests for review'], ['pr_comment', 'Comment on pull requests'], ['issue_comment', 'Comment on tickets'], ['event', 'Put things in my calendar'],
 ];
+/** Days he keeps messages. */
+const KEEPS: [number, string][] = [[7, 'After a week'], [30, 'After a month'], [90, 'After 3 months'], [365, 'After a year']];
 const AGENTS = ['codex', 'antigravity', 'opencode', 'claude-code'];
 const nameOf = (id: string) => TICKETS.find(([it]) => it === id)?.[1] ?? id;
 
@@ -90,6 +93,17 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
         </Row>
         {value.morning_at && <Row title="At"><Clock label="Good morning at" value={value.morning_at.slice(0, 5)} onSave={(it) => void set({ morning_at: `${it}:00` })} /></Row>}
         <Row title="Things you may have forgotten" desc="Reviews and questions waiting for you, and what you said you’d do."><Switch label="Things you may have forgotten" on={value.nudges} onChange={(nudges) => void set({ nudges })} /></Row>
+      </Group>
+
+      <Group title="Chat">
+        <Row title="Delete old messages" desc="Important messages always stay.">
+          <Select aria-label="Delete old messages" value={String(value.keep_days ?? '')} onValueChange={(it) => void set({ keep_days: it ? Number(it) : null })}>
+            <SelectOption value="">Never</SelectOption>
+            {KEEPS.map(([days, name]) => <SelectOption key={days} value={String(days)}>{name}</SelectOption>)}
+            {value.keep_days && !KEEPS.some(([days]) => days === value.keep_days) && <SelectOption value={String(value.keep_days)}>After {value.keep_days} days</SelectOption>}
+          </Select>
+        </Row>
+        <Row title="Clear chat" desc="Starts again with an empty conversation."><ClearChat source={source} className="btn sm outline" /></Row>
       </Group>
 
       <Group title="Text him from">
@@ -256,7 +270,7 @@ export function Clock({ label, value, onSave }: { label: string; value: string; 
 }
 
 /** A number, saved when the person leaves it. */
-function Count({ title, unit, value, min, max, none, onSave }: { title: string; unit?: string; value: number | null; min: number; max?: number; /** Empty means no such figure. */ none?: boolean; onSave: (value: number | null) => void }) {
+export function Count({ title, unit, value, min, max, none, onSave }: { title: string; unit?: string; value: number | null; min: number; max?: number; /** Empty means no such figure. */ none?: boolean; onSave: (value: number | null) => void }) {
   const [text, setText] = useState(String(value ?? ''));
   useEffect(() => setText(String(value ?? '')), [value]);
   const save = () => {

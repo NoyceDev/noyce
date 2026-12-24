@@ -6,7 +6,7 @@ import { AgentToolsRow, type AgentToolProvider } from './AgentToolsRow';
 import { onRovingKey } from '../ui/roving';
 import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
-import { type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, RemoteToggleState, Source } from '../data/source';
 import { REMOTE_ON_LOCK, REMOTE_SWITCH } from '../ui/remote-toggle';
 import { ProjectTrustList } from '../ui/ProjectTrust';
@@ -44,7 +44,7 @@ import { MachinesSettings } from './MachinesSettings';
 import { SignInSync } from './SignInSync';
 import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
-import { Clock, JakeSettings } from './JakeSettings';
+import { Clock, Count, JakeSettings } from './JakeSettings';
 import { SlackSettings } from './SlackSettings';
 import { DiscordSettings } from './DiscordSettings';
 import { ProfilesSettings } from './ProfilesSettings';
@@ -974,7 +974,10 @@ const NOTIFY: [string, string, string][] = [
   ['needs_attention', 'An agent hit an error', 'When it stops and needs you.'],
   ['turn_finished', 'Long work finished', 'When a turn that took a while is done.'],
   ['session_stopped', 'An agent stopped', 'When a running chat ends.'],
-  ['limit_low', 'A limit is low or running out', 'Once per limit window.'],
+  ['background_finished', 'A background task finished', 'A command or helper the agent left running.'],
+  ['background_failed', 'A background task failed', 'The agent may already be dealing with it.'],
+  ['limit_low', 'A limit is low', 'Once per limit window.'],
+  ['limit_running_out', 'A limit runs out soon', 'When you use it faster than it lasts.'],
   ['limit_reset', 'A limit reset', 'When you can use that agent again.'],
   ['budget_alert', 'Budget warnings and limits', 'When an orchestration or session budget nears or hits its limit.'],
 ];
@@ -982,8 +985,9 @@ const NOTIFY: [string, string, string][] = [
 /** The alert types, grouped by what they are about, so a long list of switches is scannable. */
 const NOTIFY_GROUPS: [string, string[]][] = [
   ['An agent needs you', ['approval_waiting', 'needs_attention']],
-  ['Progress', ['turn_finished', 'session_stopped']],
-  ['Limits and budgets', ['limit_low', 'limit_reset', 'budget_alert']],
+  ['Chats', ['turn_finished', 'session_stopped']],
+  ['Background tasks', ['background_finished', 'background_failed']],
+  ['Limits and budgets', ['limit_low', 'limit_running_out', 'limit_reset', 'budget_alert']],
 ];
 
 /** Background notifications for this browser or phone (web push or the Android app). */
@@ -1049,10 +1053,20 @@ function Notifications({ source }: { source: Source }) {
       {NOTIFY_GROUPS.map(([heading, keys]) => (
         <Group key={heading} title={heading}>
           {NOTIFY.filter(([key]) => keys.includes(key)).map(([key, title, desc]) => (
-            <Row key={key} title={title} desc={desc}><Switch label={title} on={Boolean(n.value?.[key])} onChange={(on) => set({ [key]: on })} /></Row>
+            <Fragment key={key}>
+              <Row title={title} desc={desc}><Switch label={title} on={Boolean(n.value?.[key])} onChange={(on) => set({ [key]: on })} /></Row>
+              {key === 'turn_finished' && value.turn_finished && (
+                <Count title="Counts as long after" unit="minutes" value={Number(value.turn_finished_min_minutes ?? 2)} min={0} max={1440} onSave={(it) => set({ turn_finished_min_minutes: it })} />
+              )}
+            </Fragment>
           ))}
         </Group>
       ))}
+      <Group title="What they say">
+        <Row title="Show what the agent said" desc="The start of its answer or question. When off, only that it is done or asks.">
+          <Switch label="Show what the agent said" on={value.preview !== false} onChange={(on) => set({ preview: on })} />
+        </Row>
+      </Group>
       <Group title="Jake">
         <Row title="Messages from Jake" desc="When you are not looking at his chat. Reminders you asked for always come.">
           <Switch label="Messages from Jake" on={n.value?.jake !== false} onChange={(on) => set({ jake: on })} />

@@ -144,25 +144,56 @@ pub(crate) fn release_hold(root: &str) {
 
 /// Messages Send now typed into a terminal agent's own queue (Claude Code shows them as
 /// `Queued`), by conversation. The agent holds them until its next step, so the Queued panel
-/// keeps showing them while the agent's screen shows its queue. Kept in memory: the agent's
-/// queue lives only as long as its terminal does.
-static IN_AGENT_QUEUE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, Vec<Value>>>,
-> = std::sync::LazyLock::new(Default::default);
+/// keeps showing them while the agent's screen shows its queue and the chat does not have them.
+/// Each with where the chat ended when it was sent. Kept in memory: the agent's queue lives only
+/// as long as its terminal does.
+static IN_AGENT_QUEUE: std::sync::LazyLock<std::sync::Mutex<AgentQueues>> =
+    std::sync::LazyLock::new(Default::default);
 
-fn in_agent_queue() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Vec<Value>>>
-{
+type AgentQueues = std::collections::HashMap<String, Vec<(i64, Value)>>;
+
+/// Takes out what the chat has by now. The screen alone does not tell: it shows a queue for the
+/// end of a background command too.
+fn drop_taken(waiting: &mut Vec<(i64, Value)>, chat: &[(i64, noyce_core::ChatEvent)]) {
+    let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The same words sent twice are two messages.
+    let mut after = 0;
+    waiting.retain_mut(|(sent, item)| {
+        *sent = after.max(*sent);
+        let text = plain(item["text"].as_str().unwrap_or_default());
+        let taken = chat.iter().find(|(seq, it)| {
+            let said = plain(&it.content);
+            *seq > *sent
+                && it.role == noyce_core::ChatRole::User
+                // Claude Code puts a paste in a tag.
+                && (said == text || said.starts_with("<pasted_content") && said.contains(&text))
+        });
+        after = taken.map_or(after, |it| it.0);
+        taken.is_none()
+    });
+}
+
+fn in_agent_queue() -> std::sync::MutexGuard<'static, AgentQueues> {
     IN_AGENT_QUEUE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// What still waits in the agent's own queue. The agent's screen is the evidence: once it no
-/// longer shows a queue (or the host is gone), the agent took the messages.
+/// What still waits in the agent's own queue: not in the chat yet, and the agent's screen still
+/// shows a queue (its host is not gone).
 async fn agent_queue_items(db: &Arc<Mutex<Database>>, conversation: &str) -> Vec<Value> {
-    if !in_agent_queue().contains_key(conversation) {
+    let sent = in_agent_queue()
+        .get(conversation)
+        .and_then(|it| it.iter().map(|it| it.0).min());
+    let Some(sent) = sent else {
         return Vec::new();
-    }
+    };
+    let id = conversation.to_owned();
+    let chat = store(db, move |db| {
+        db.conversation_chat_after_seq(&id, sent, 5000)
+    })
+    .await
+    .unwrap_or_default();
     let host = store(db, {
         let conversation = conversation.to_owned();
         move |db| {
@@ -181,9 +212,15 @@ async fn agent_queue_items(db: &Arc<Mutex<Database>>, conversation: &str) -> Vec
         None => Some(false),
     };
     let mut waiting = in_agent_queue();
+    if let Some(items) = waiting.get_mut(conversation) {
+        drop_taken(items, &chat);
+    }
     match queued {
         // An unreachable host proves nothing either way: keep showing them.
-        Some(true) | None => waiting.get(conversation).cloned().unwrap_or_default(),
+        Some(true) | None => waiting
+            .get(conversation)
+            .map(|items| items.iter().map(|it| it.1.clone()).collect())
+            .unwrap_or_default(),
         Some(false) => {
             waiting.remove(conversation);
             Vec::new()
@@ -342,20 +379,18 @@ async fn native_send(
     record: &noyce_pty::SessionRecord,
     action: &str,
 ) -> Result<&'static str, String> {
-    let message = store(db, {
+    let (sent, message) = store(db, {
         let conversation = conversation.to_owned();
         let id = id.to_owned();
         move |db| {
+            let sent = db.last_chat_seq()?;
             let message = db.get_scheduled_message(&conversation, &id)?;
-            Ok(if db.claim_message(&id)? {
-                message
-            } else {
-                None
-            })
+            let claimed = db.claim_message(&id)?;
+            Ok((sent, message.filter(|_| claimed)))
         }
     })
-    .await?
-    .ok_or("That message was already sent.")?;
+    .await?;
+    let message = message.ok_or("That message was already sent.")?;
     let id = id.to_owned();
     let Some(words) = message.deliverable_text() else {
         store(db, move |db| db.finish_message(&id, "failed")).await?;
@@ -368,7 +403,7 @@ async fn native_send(
                 in_agent_queue()
                     .entry(conversation.to_owned())
                     .or_default()
-                    .push(json!({"id": id, "text": message.text}));
+                    .push((sent, json!({"id": id, "text": message.text})));
             }
             store(db, move |db| db.finish_message(&id, "delivered")).await?;
             Ok("delivered")
@@ -837,6 +872,7 @@ async fn record_batch_notice(
     }
     let recorded = store(db, move |db| {
         let his = db.jake_sessions()?;
+        let preview = db.get_notification_settings()?.preview;
         for mut it in batch.decisions {
             let chat = &it.conversation_id;
             let ended = matches!(
@@ -851,10 +887,11 @@ async fn record_batch_notice(
                 it.payload.session_title = title;
             }
             let said = match it.payload.event {
-                NotificationEventKind::TurnFinished => {
+                NotificationEventKind::TurnFinished if preview => {
                     db.finished_answer(chat, chrono::Utc::now() - JUST_NOW)?
                 }
-                NotificationEventKind::ApprovalWaiting => asked_in(db, chat)?,
+                NotificationEventKind::ApprovalWaiting if preview => asked_in(db, chat)?,
+                NotificationEventKind::ApprovalWaiting => None,
                 _ => it.detail,
             };
             let words = noyce_core::notifications::notice(&it.payload, said.as_deref());
@@ -889,10 +926,13 @@ fn asked_in(db: &Database, chat: &str) -> Result<Option<String>, noyce_store::Er
 
 pub(crate) async fn notification_preferences(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     if let Some(value) = request.get("settings") {
-        let Ok(settings) = serde_json::from_value::<noyce_core::notifications::NotificationSettings>(
-            value.clone(),
-        ) else {
-            return json!({"type":"error","message":"Invalid notification preferences."});
+        let read = serde_json::from_value::<noyce_core::notifications::NotificationSettings>;
+        let settings = match read(value.clone()) {
+            Ok(settings) => settings,
+            Err(why) => {
+                let message = format!("Invalid notification preferences: {why}.");
+                return json!({"type":"error","message":message});
+            }
         };
         if store(db, move |db| db.save_notification_settings(&settings))
             .await
@@ -2532,6 +2572,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_notice_keeps_what_the_agent_said_to_itself_when_asked() {
+        use noyce_core::notifications as n;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let now = chrono::Utc::now();
+        let project = noyce_core::Project::from_origin(None, "/work/shop", None);
+        let session = noyce_core::Session {
+            id: "codex:said".into(),
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Empty carts".into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let read = noyce_store::SourceCheckpoint {
+            file_path: "said".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: String::new(),
+            last_ingested_at: now,
+        };
+        let said = noyce_core::ChatEvent {
+            event_id: "said:1".into(),
+            session_id: session.id.clone(),
+            turn_index: 1,
+            role: noyce_core::ChatRole::Assistant,
+            content: "The cart keeps its items.".into(),
+            tool_name: None,
+            status: None,
+            created_at: now,
+        };
+        db.lock()
+            .await
+            .commit_batch_with_chat(&[project], &[session], &[], &[], &[], &read, &[said])
+            .expect("chat");
+        for (preview, body) in [
+            (true, "The cart keeps its items."),
+            (false, "Codex is done."),
+        ] {
+            db.lock()
+                .await
+                .save_notification_settings(&n::NotificationSettings {
+                    preview,
+                    ..Default::default()
+                })
+                .expect("settings");
+            let decision = n::NotificationDecision {
+                dedup_id: format!("completed:said:{preview}"),
+                conversation_id: "codex:said".into(),
+                payload: n::RedactedNotificationPayload {
+                    event: n::NotificationEventKind::TurnFinished,
+                    agent: "Codex".into(),
+                    session_title: "Empty carts".into(),
+                },
+                detail: None,
+            };
+            record_batch_notice(
+                &db,
+                n::NotificationBatch {
+                    decisions: vec![decision],
+                },
+            )
+            .await;
+            let notices = db.lock().await.claim_automation_notices().expect("notices");
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].message, body);
+        }
+    }
+
+    #[tokio::test]
     async fn editing_a_scheduled_message_can_move_its_time_but_never_into_the_past() {
         let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
         let later = chrono::Utc::now().timestamp() + 3600;
@@ -2776,6 +2890,62 @@ mod tests {
         assert_eq!(
             listed["native_queue"],
             json!([{"id":"m1","text":"check the subagent"}]),
+            "{listed}"
+        );
+
+        // The agent took this one. Its screen still shows a queue: something else waits there,
+        // a second message or the end of a background command.
+        let now = chrono::Utc::now().timestamp();
+        db.lock()
+            .await
+            .schedule_message("m2", &host_id, "and the logo", now + 600)
+            .expect("queue");
+        let send = json!({"type":"send_now","session_id":host_id,"id":"m2"});
+        assert_eq!(command(&db, send).await["delivery"], "delivered");
+        let at = chrono::Utc::now();
+        let project = noyce_core::Project::from_origin(None, &repo.path().to_string_lossy(), None);
+        let session = noyce_core::Session {
+            id: host_id.clone(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Thinking,
+            pid: None,
+            started_at: at,
+            last_event_at: at,
+        };
+        let checkpoint = noyce_store::SourceCheckpoint {
+            file_path: "fixture".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: at,
+        };
+        db.lock()
+            .await
+            .commit_batch(&[project], &[session], &[], &[], &[], &checkpoint)
+            .expect("session");
+        db.lock()
+            .await
+            .insert_chat_event(&noyce_core::ChatEvent {
+                event_id: "taken".into(),
+                session_id: host_id.clone(),
+                turn_index: 1,
+                role: noyce_core::ChatRole::User,
+                content: "<pasted_content id=\"a1\">\ncheck the  subagent\n</pasted_content>"
+                    .into(),
+                tool_name: None,
+                status: None,
+                created_at: chrono::Utc::now(),
+            })
+            .expect("chat");
+        let listed = command(&db, json!({"type":"schedules","session_id":host_id})).await;
+        assert_eq!(
+            listed["native_queue"],
+            json!([{"id":"m2","text":"and the logo"}]),
             "{listed}"
         );
 

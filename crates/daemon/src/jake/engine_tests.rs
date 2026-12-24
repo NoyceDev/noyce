@@ -297,6 +297,23 @@ async fn whoever_only_reads_gets_read_access() {
 }
 
 #[tokio::test]
+async fn an_agent_the_person_named_uses_what_is_left_of_its_limit() {
+    for (named, starts) in [(Some("codex"), true), (None, false)] {
+        let night = night(JakeSettings::default(), FIX).await;
+        night.computer.lock().unwrap().agents = vec!["codex"];
+        night.limit("codex", 90.0).await;
+        let mut task = night.task("NOY-42").await;
+        task.wanted = Some(Wanted {
+            agent: named.map(str::to_owned),
+            ..Wanted::default()
+        });
+        night.db.lock().await.jake_save_task(&task).unwrap();
+        night.tick().await;
+        assert_eq!(night.runs().await.len() == 1, starts, "{named:?}");
+    }
+}
+
+#[tokio::test]
 async fn an_agent_that_reaches_its_limit_hands_over_and_the_last_one_waits() {
     let night = night(JakeSettings::default(), FIX).await;
     night.tick().await;
@@ -803,6 +820,59 @@ async fn a_folder_that_is_gone_takes_no_room() {
     assert!(super::engine::is_there(&tree));
     std::fs::remove_dir_all(&tree.path).unwrap();
     assert!(!super::engine::is_there(&tree));
+}
+
+#[tokio::test]
+async fn an_ended_task_makes_room_and_its_unsaved_work_stays_on_the_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q", "-b", "main"]);
+    git(repo, &["config", "user.name", "t"]);
+    git(repo, &["config", "user.email", "t@example.com"]);
+    git(repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let id = |n: u8| format!("jake-room-{n}-{}", std::process::id());
+    let mut trees = Vec::new();
+    for n in 0..4 {
+        let tree = new_worktree(repo, &id(n), &format!("jake/room-{n}")).await;
+        trees.push(tree.unwrap());
+    }
+    // One belongs to an open task, a chat runs in another, and one is not his.
+    trees[3].branch = "feature".into();
+    let (open, busy) = ([id(1)].into(), [trees[2].path.clone()]);
+    let mut over = super::engine::over(trees.clone(), &open, &busy);
+    assert_eq!(over.len(), 1);
+    let tree = over.remove(0);
+    assert_eq!(tree.session_id, id(0));
+    std::fs::write(Path::new(&tree.path).join("half"), "done\n").unwrap();
+    super::engine::make_room(&tree).await.unwrap();
+    assert!(!Path::new(&tree.path).exists());
+    assert_eq!(git(repo, &["show", "jake/room-0:half"]), "done");
+    let root = crate::worktree_session::managed_root();
+    trees[3].branch = "jake/room-3".into();
+    for tree in &trees[1..] {
+        crate::worktree_session::discard(&root, tree).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_task_whose_agent_stopped_is_tried_again_when_asked() {
+    let night = night(
+        JakeSettings::default(),
+        &[("NOY-42", Template::ImplementOnly)],
+    )
+    .await;
+    let mut task = night.task("NOY-42").await;
+    let db = night.db.lock().await;
+    task.status = TaskStatus::Waiting;
+    task.wait = Some(WaitReason::Quota { resumes_at: None });
+    db.jake_save_task(&task).unwrap();
+    go_on(&db, &task.id, true, Utc::now()).unwrap_err();
+    task.wait = Some(WaitReason::Approval);
+    db.jake_save_task(&task).unwrap();
+    go_on(&db, &task.id, false, Utc::now()).unwrap_err();
+    go_on(&db, &task.id, true, Utc::now()).unwrap();
+    let now = db.jake_task(&task.id).unwrap().unwrap();
+    assert_eq!((now.status, now.wait), (TaskStatus::Queued, None));
 }
 
 /// A step of the person's own list.

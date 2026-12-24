@@ -56,6 +56,7 @@ mod tools_tests;
 
 pub(crate) use accounts::hosts;
 pub(crate) use chat::{HERE, folder};
+pub(crate) use chats::late;
 pub(crate) use control::{NOT_ON_PHONE, command};
 pub(crate) use engine::{new_worktree, working};
 pub(crate) use hop::answer;
@@ -96,6 +97,9 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
             continue;
         }
         chat::rest(&db).await;
+        if let Err(error) = chat::tidy(&db).await {
+            tracing::warn!("Jake's old messages could not be deleted: {error}");
+        }
         if let Err(error) = watcher.tick().await {
             tracing::warn!("Jake could not look for news: {error}");
         }

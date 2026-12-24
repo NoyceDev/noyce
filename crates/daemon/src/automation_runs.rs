@@ -1038,9 +1038,27 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                     }
                 }
             }
+            // Noyce was closed in between. The agent runs on by itself, and a running one is
+            // looked at: a task it did not get is given to it again.
+            RunStatus::Launching | RunStatus::Delivering
+                if noyce_pty::host_is_running(&run.session_id).unwrap_or(false) =>
+            {
+                let now = Some(chrono::Utc::now().to_rfc3339());
+                run.launched = true;
+                run.started_at = run.started_at.take().or_else(|| now.clone());
+                run.status = if status == RunStatus::Delivering {
+                    run.submitted_at = now;
+                    RunStatus::Running
+                } else {
+                    after_start(&run.request)
+                };
+            }
             RunStatus::Launching | RunStatus::Delivering => {
                 run.status = RunStatus::Failed;
-                run.error = Some("Execution was interrupted. Inspect the linked terminal before retrying; the task was not replayed.".into());
+                run.error = Some(
+                    "Noyce was closed while the agent started. Try again; what is in its folder stays."
+                        .into(),
+                );
             }
             RunStatus::Stopping => stop_owned(db, &mut run).await,
             RunStatus::Running if over_time_limit(db, &mut run).await => {}
@@ -1194,12 +1212,13 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                                 chrono::Utc::now(),
                             )
                             .is_some();
-                            if seen.fresh_idle
-                                || stalled
-                                || run.saw_busy
-                                    && (busy == Some(false)
-                                        || seen.state == Some(noyce_core::SessionState::Idle))
-                            {
+                            // What it shows on its screen goes before what its log seems to say.
+                            let quiet = busy != Some(true)
+                                && (seen.fresh_idle
+                                    || run.saw_busy
+                                        && (busy == Some(false)
+                                            || seen.state == Some(noyce_core::SessionState::Idle)));
+                            if quiet || stalled {
                                 let held = crate::spend_watch::held_limit(
                                     &*db.lock().await,
                                     &run.session_id,
@@ -2270,6 +2289,22 @@ mod tests {
             load(&*db.lock().await).expect("runs").pop().expect("run")
         };
 
+        // Noyce was closed while it started the agent or gave it the task: the agent lives on.
+        for (at, goes_on) in [
+            (RunStatus::Launching, RunStatus::WaitingForAgent),
+            (RunStatus::Delivering, RunStatus::Running),
+        ] {
+            let mut cut = run.clone();
+            cut.status = at;
+            cut.launched = false;
+            cut.submitted_at = None;
+            save_one(&*db.lock().await, &cut).expect("cut off");
+            tick(&db).await.expect("restart");
+            let now = current(db.clone()).await;
+            assert_eq!((now.status, now.error), (goes_on, None));
+            assert!(now.launched);
+        }
+
         // Codex 0.179 asks about the folder only after it took the prompt.
         *health.lock().expect("health") = json!({"busy": null, "setup": "trust_folder"});
         tick(&db).await.expect("trust");
@@ -2320,6 +2355,39 @@ mod tests {
         *health.lock().expect("health") = json!({"busy": true, "setup": null});
         tick(&db).await.expect("working");
         assert!(current(db.clone()).await.needs_you.is_none());
+        // Its log can look finished before it is: what it shows on its screen goes first.
+        let now = chrono::Utc::now();
+        let mut run = current(db.clone()).await;
+        run.native_id = Some("claude-code:mid-turn".into());
+        let project = noyce_core::Project::from_origin(None, "/work/shop", None);
+        let session = noyce_core::Session {
+            id: "claude-code:mid-turn".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let read = noyce_store::SourceCheckpoint {
+            file_path: "mid-turn".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: String::new(),
+            last_ingested_at: now,
+        };
+        {
+            let mut db = db.lock().await;
+            save_one(&db, &run).expect("bound");
+            db.commit_batch(&[project], &[session], &[], &[], &[], &read)
+                .expect("session");
+        }
+        tick(&db).await.expect("still working");
+        assert_eq!(current(db.clone()).await.status, RunStatus::Running);
         *health.lock().expect("health") = json!({"busy": false, "setup": null});
         tick(&db).await.expect("done");
         let done = current(db.clone()).await;

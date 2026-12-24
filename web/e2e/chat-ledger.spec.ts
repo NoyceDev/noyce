@@ -52,6 +52,43 @@ test('marks on messages show in State, can be closed, reopened and removed, and 
   await expect(decisions).toHaveCount(0);
 });
 
+test('State of a long chat shows the latest of each part, a line for each command', async ({ page, openApp }, testInfo) => {
+  const at = '2020-01-01T00:00:00Z';
+  const many = <T,>(n: number, one: (i: number) => T) => Array.from({ length: n }, (_, i) => one(i));
+  const state = {
+    topics: [{ id: 't', label: 'Release' }], current_topic: 0, recorded_since: null,
+    requests: many(40, (i) => ({ id: `r${i}`, kind: 'added', state: 'open', text: `request ${i} ${'and also this '.repeat(40)}` })),
+    tasks: many(30, (i) => ({ text: `task ${i}`, status: i < 28 ? 'done' : 'open' })),
+    tests: many(143, (i) => ({ command: `cd /home/dev/app && cargo test -p shop --lib part_${i} ${'--with-a-long-option '.repeat(8)}`, at, state: 'failing', passed: 3, failed: 1, failing: [], changed_since: [] })),
+    failures: many(12, (i) => ({ command: `make ${i}`, at, error: 'no rule '.repeat(60), resolved: false })),
+    decisions: many(9, (i) => ({ id: `d${i}`, text: `decision ${i}`, origin: 'user_pinned' })),
+    files: many(50, (i) => ({ path: `src/file_${i}.rs`, changes: 1 })),
+  };
+  await page.route('**/api/v1/command', (route) => route.request().postDataJSON().type === 'chat_state'
+    ? route.fulfill({ json: { type: 'chat_state', state, handoff: null } })
+    : route.fallback());
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  await overview.getByRole('button', { name: /^State/ }).click();
+  const part = (name: string) => overview.locator('.state-part', { has: page.getByRole('heading', { name }) });
+  const ran = part('Tests and commands').locator('.state-ran');
+  await expect(ran).toHaveCount(10);
+  await expect(ran.first()).toContainText(/^cargo test -p shop --lib part_0 /);
+  expect((await ran.first().locator('code').boundingBox())!.height).toBeLessThan(24);
+  // The latest request comes first, however long the chat is.
+  await expect(part('Requests').getByRole('checkbox')).toHaveCount(5);
+  await expect(part('Requests').locator('.state-row').first()).toContainText('request 39');
+  await expect(part('Tasks')).toContainText('28 done');
+  await expect(part('Files changed').locator('.state-line')).toHaveCount(5);
+  const body = (await overview.locator('.state-body').boundingBox())!;
+  expect(body.height).toBeLessThan(1700);
+  await page.screenshot({ path: testInfo.outputPath('state-long.png') });
+  await overview.locator('.state-body').screenshot({ path: testInfo.outputPath('state-long-body.png') });
+  await part('Tests and commands').getByRole('button', { name: '138 more' }).click();
+  await expect(ran).toHaveCount(30);
+});
+
 test('a topic is renamed from State', async ({ page, openApp }) => {
   await openApp();
   await page.locator('.chat-row').first().click();

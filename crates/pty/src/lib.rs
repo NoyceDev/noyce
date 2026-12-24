@@ -234,6 +234,10 @@ fn keep_resume_mode(
     launch
 }
 
+/// Codex's own option, for this launch only, not to ask at its start whether to update. The
+/// question holds the first message until somebody answers it in the terminal.
+pub const CODEX_NO_UPDATE_QUESTION: [&str; 2] = ["-c", "check_for_update_on_startup=false"];
+
 fn launch_with_effort(
     agent: &str,
     repo: &Path,
@@ -245,6 +249,11 @@ fn launch_with_effort(
         Some(id) => resume_command_with_model(agent, repo, id, model)?,
         None => launch_command(agent, repo, model)?,
     };
+    if agent == "codex" {
+        launch
+            .arguments
+            .extend(CODEX_NO_UPDATE_QUESTION.map(str::to_owned));
+    }
     if let Some(effort) = effort {
         validate_effort(agent, effort)?;
         if matches!(agent, "claude" | "claude-code") {
@@ -2475,6 +2484,7 @@ fn permission_marks(agent: &str) -> &'static [&'static str] {
 /// print those words with "Yes" highlighted, so a typed Enter could confirm something else.
 const TERMINAL_TRUST_MARKS: &[&str] = &[
     "yes, i trust this folder",
+    "yes, i trust this repository",
     "do you trust the contents of this directory",
     "trust this folder? codex",
     "do you trust the contents of this project?",
@@ -2483,7 +2493,8 @@ const TERMINAL_TRUST_MARKS: &[&str] = &[
 /// The question each agent asks before first working in a folder (lower-cased screen text).
 fn trust_marks(agent: &str) -> &'static [&'static str] {
     match agent {
-        "claude" | "claude-code" => &["yes, i trust this folder"],
+        // Claude Code 2.1.357 names the repository a worktree belongs to.
+        "claude" | "claude-code" => &["yes, i trust this folder", "yes, i trust this repository"],
         // Codex 0.172 and later: "Folder access ... Trust this folder? ... 1. Trust and continue".
         "codex" => &[
             "do you trust the contents of this directory",
@@ -2517,6 +2528,7 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
             &[
                 "quick safety check",
                 "yes, i trust this folder",
+                "yes, i trust this repository",
                 "yes, i accept",
                 "select login method",
                 "paste code here if prompted",
@@ -4649,6 +4661,27 @@ mod tests {
         }
     }
 
+    /// Codex asks at its start whether to update, and holds the first message until somebody
+    /// answers (seen live, 0.179.0): a task nobody watches never began.
+    #[test]
+    fn codex_does_not_ask_about_an_update_before_it_works() {
+        for resume in [None, Some("native-session")] {
+            let launch = |agent| {
+                launch_with_effort(agent, Path::new("."), None, resume, None)
+                    .unwrap()
+                    .arguments
+            };
+            assert!(
+                launch("codex")
+                    .windows(2)
+                    .any(|pair| pair == ["-c", "check_for_update_on_startup=false"])
+            );
+            for other in ["claude-code", "antigravity"] {
+                assert!(!launch(other).iter().any(|arg| arg == "-c"), "{other}");
+            }
+        }
+    }
+
     #[test]
     fn claude_effort_is_a_per_launch_flag_including_resumes() {
         for agent in ["claude", "claude-code"] {
@@ -5565,6 +5598,17 @@ mod tests {
         let moved = b"Quick safety check\r\n   No, exit\r\n > Yes, I trust this folder\r\n Enter to confirm";
         assert_eq!(trust("claude-code", moved), Some(true));
         assert_eq!(trust("claude-code", CLAUDE_READY), None);
+        // Claude Code 2.1.357 asks about the repository a worktree belongs to.
+        let repository = "Trust this repository?\r\n\r\n \u{2502} /work/shop\r\n \u{2502} Opened from /tmp/checkouts/shop\r\n\r\n Files here can run code without asking.\r\n Learn more: https://code.claude.com/docs/en/permissions\r\n\r\n \u{276f} No, exit\r\n   Yes, I trust this repository\r\n\r\n enter to confirm \u{b7} esc to cancel";
+        assert_eq!(
+            blocker("claude-code", repository.as_bytes()),
+            Some(SetupBlocker::TrustFolder)
+        );
+        assert_eq!(trust("claude-code", repository.as_bytes()), Some(false));
+        let chosen = repository
+            .replace("\u{276f} No", "  No")
+            .replace("  Yes", "\u{276f} Yes");
+        assert_eq!(trust("claude-code", chosen.as_bytes()), Some(true));
         // Codex 0.172 asks in other words, with "Trust and continue" first.
         let folder_access = "  Folder access\r\n  C:\\work\\app\r\n  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings.\r\n\u{203a} 1. Trust and continue\r\n  2. Back to Agent Command Center\r\n  enter continue \u{b7} esc back";
         assert_eq!(
@@ -5582,6 +5626,7 @@ mod tests {
         for screen in [
             CLAUDE_TRUST,
             moved,
+            repository.as_bytes(),
             folder_access.as_bytes(),
             codex.as_bytes(),
             agy,
@@ -6846,7 +6891,8 @@ mod tests {
 
     #[test]
     fn enter_follow_up_matches_a_prompt_that_starts_with_the_multi_line_tools_note() {
-        let note = crate::agent_tools::first_prompt_note("antigravity", true).expect("note");
+        let note =
+            crate::agent_tools::first_prompt_note("antigravity", Some("noyce")).expect("note");
         let prompt = format!("{note}\n\nfix the build");
         assert!(prompt.lines().count() > 3);
         // The composer shows the pasted note from its first line, wrapped across rows.
@@ -7221,6 +7267,8 @@ mod launch_effort_tests {
             [
                 "--model",
                 "gpt-6.2-sol",
+                "-c",
+                "check_for_update_on_startup=false",
                 "-c",
                 "model_reasoning_effort=\"low\""
             ]

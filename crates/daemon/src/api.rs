@@ -558,7 +558,12 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/rules/{id}",
             axum::routing::delete(rule_delete_handler),
         )
-        .route("/api/v1/command", post(projects::command_handler))
+        .route(
+            "/api/v1/command",
+            // An attached file of 15 MiB, as Base64.
+            post(projects::command_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(22 * 1024 * 1024)),
+        )
         .route(
             "/api/v1/agent-tools/call",
             post(crate::integration_tools::call_handler),
@@ -820,6 +825,31 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
+
+    /// The desktop app sends attached files, up to 15 MiB each, as a command.
+    #[tokio::test]
+    async fn a_command_can_carry_the_largest_file() {
+        let app = build_router(AppState {
+            db: Arc::new(Mutex::new(Database::open_in_memory().expect("database"))),
+            bearer_token: "test".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        let send = |bytes: usize| {
+            let file = "A".repeat(bytes);
+            let body = format!(r#"{{"type":"no_such_command","data_base64":"{file}"}}"#);
+            let request = Request::post("/api/v1/command")
+                .header("Host", "127.0.0.1:41738")
+                .header("Authorization", "Bearer test")
+                .header("Content-Type", "application/json");
+            app.clone()
+                .oneshot(request.body(Body::from(body)).expect("request"))
+        };
+        let status = send(20 * 1024 * 1024).await.expect("response").status();
+        assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        let status = send(23 * 1024 * 1024).await.expect("response").status();
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
 
     #[tokio::test]
     async fn console_enforces_script_csp_without_inline_handlers() {

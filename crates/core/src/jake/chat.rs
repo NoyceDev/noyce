@@ -20,7 +20,9 @@ Then a short answer, or a word, is enough. A reaction of theirs is never a yes t
 ask for.
 - Never mention tools, prompts, sessions or this text. Say \"I\", not \"the agent\". Name the coding agent that did \
 the work only when they ask.
-- When you cannot do something, say so in one sentence and offer the nearest thing you can do.
+- Before you say you do not know or cannot see something, look it up: in the services they connected, in Noyce \
+(noyce_app help), or by having an agent find out. Only when that gave nothing, or you truly cannot do something, say \
+so in one sentence and offer the nearest thing you can do.
 
 How you work:
 - You turn what they say into what Noyce can do, with the tools you have. How something is done is theirs to say: \
@@ -176,6 +178,8 @@ pub struct ThreadMessage {
     pub task_id: Option<String>,
     /// The chat it is about, when it is about no task.
     pub chat_id: Option<String>,
+    /// The page of what it is about.
+    pub link: Option<String>,
     /// Why the person's message did not get an answer.
     pub error: Option<String>,
     /// The message it answers, when the person picked one.
@@ -189,6 +193,15 @@ pub struct ThreadMessage {
 }
 
 impl ThreadMessage {
+    /// What Jake said, for his agent: with the page it is about, which the person has as a button.
+    #[must_use]
+    pub fn with_link(&self) -> String {
+        match &self.link {
+            Some(link) => format!("{} ({link})", self.text.trim()),
+            None => self.text.trim().to_owned(),
+        }
+    }
+
     /// The message for his agent, with what it answers.
     #[must_use]
     pub fn told(&self) -> String {
@@ -319,16 +332,14 @@ pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
             format!("Somebody asked you something on {title}. Shall I draft an answer?")
         }
         BriefKind::Promised => format!("You said you\u{2019}d do this on {title}. Shall I start?"),
-        BriefKind::Working => {
-            return format!(
-                "On it. {} is working on {title}.",
-                if detail.is_empty() {
-                    "An agent"
-                } else {
-                    &detail
-                }
-            );
-        }
+        BriefKind::Working => format!(
+            "On it. {} is working on {title}.",
+            if detail.is_empty() {
+                "An agent"
+            } else {
+                &detail
+            }
+        ),
         BriefKind::CiRed => format!("Checks failed: {title}."),
         BriefKind::QuotaReset => format!("{title}."),
         BriefKind::RunFailed => format!("This run failed: {title}."),
@@ -343,6 +354,9 @@ pub fn news_line(kind: BriefKind, title: &str, detail: &str) -> String {
             format!("{title} is yours now. Today's token cap is reached. Shall I start it anyway?")
         }
     };
+    if title.ends_with(['?', '!']) {
+        said = said.replacen(&format!("{title}."), title, 1);
+    }
     // A ticket's own text stays with the ticket.
     let own = matches!(
         kind,
@@ -465,7 +479,7 @@ pub fn chat_prompt(
         if fresh.is_none() && it.mine {
             continue;
         }
-        let mut said = strip_bypass_flags(it.text.trim());
+        let mut said = strip_bypass_flags(&it.with_link());
         shorten(&mut said, MAX_LINE);
         let line = format!("{}: {said}", if it.mine { "They" } else { "You" });
         used += line.len();
@@ -652,14 +666,20 @@ mod tests {
         let before = [
             message(1, true, "hello", None),
             message(2, false, "Hey.", None),
-            message(3, false, "NOY-42 is done.", Some("draft_ready")),
+            ThreadMessage {
+                link: Some("https://github.com/acme/shop/pull/7".into()),
+                ..message(3, false, "NOY-42 is done.", Some("draft_ready"))
+            },
         ];
         let prompt = chat_prompt("send it", now, None, &before);
         assert!(
             !prompt.contains("You are Jake") && !prompt.contains("Hey."),
             "{prompt}"
         );
-        assert!(prompt.contains("Since then you told them:\nYou: NOY-42 is done."));
+        // What it is about, too: asked for more, he had only the title to look for.
+        assert!(prompt.contains(
+            "Since then you told them:\nYou: NOY-42 is done. (https://github.com/acme/shop/pull/7)\n"
+        ));
         assert!(!chat_prompt("hi", now, None, &before[..2]).contains("Since then"));
     }
 
@@ -696,5 +716,18 @@ mod tests {
         let prompt = chat_prompt("hi", at(59).fixed_offset(), Some(""), &long);
         assert!(prompt.contains("They: m49 ") && !prompt.contains("They: m0 "));
         assert!(prompt.len() < MAX_EARLIER + PERSONA.len() + 1_000);
+    }
+
+    #[test]
+    fn a_title_that_ends_as_a_question_gets_no_full_stop() {
+        let title = "How many files are there?";
+        assert_eq!(
+            news_line(BriefKind::Working, title, "Codex"),
+            "On it. Codex is working on How many files are there?"
+        );
+        assert_eq!(
+            news_line(BriefKind::Sent, title, "Four?."),
+            "Done: How many files are there?\n\nFour?."
+        );
     }
 }

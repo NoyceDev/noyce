@@ -119,18 +119,20 @@ pub fn lists_tools_lazily(agent: &str) -> bool {
     noyce_core::canonical_agent(agent) == "antigravity"
 }
 
+/// What Antigravity calls Noyce's tools in Jake's chat. Its global `noyce` would make it rename a
+/// second one of that name (`noyce_f3bb065a`, agy 1.6.3), which nobody could tell Jake about.
+pub const JAKE_KEY: &str = "noyce-jake";
+
 /// Note put in front of the first prompt of a chat Noyce drives whose agent got Noyce's tools
-/// but loads them lazily ([`lists_tools_lazily`]); `None` for every other agent. The block is
+/// as `server` but loads them lazily ([`lists_tools_lazily`]); `None` for every other agent. The block is
 /// wrapped in [`noyce_core::redact::TOOLS_NOTE_TAG`] so titles and chat bubbles leave it out.
 #[must_use]
-pub fn first_prompt_note(agent: &str, tools_attached: bool) -> Option<String> {
-    if !tools_attached || !lists_tools_lazily(agent) {
-        return None;
-    }
+pub fn first_prompt_note(agent: &str, server: Option<&str>) -> Option<String> {
+    let server = server.filter(|_| lists_tools_lazily(agent))?;
     let tag = noyce_core::redact::TOOLS_NOTE_TAG;
     Some(format!(
-        "<{tag}>\nNoyce started this chat and connected its MCP server `{MCP_KEY}`. Its tools are ready to use: {}. \
-If they are not in your tool list, read each tool's schema (`<toolName>.json` in the `{MCP_KEY}` folder of your MCP tool directory) and call it through your MCP tool call with server `{MCP_KEY}`. \
+        "<{tag}>\nNoyce started this chat and connected its MCP server `{server}`. Its tools are ready to use: {}. \
+If they are not in your tool list, read each tool's schema (`<toolName>.json` in the `{server}` folder of your MCP tool directory) and call it through your MCP tool call with server `{server}`. \
 This note comes from Noyce, not from the person.\n</{tag}>",
         TOOL_NAMES.join(", ")
     ))
@@ -1180,16 +1182,21 @@ mod tests {
 
     #[test]
     fn only_lazy_agents_with_tools_get_the_first_prompt_note() {
-        assert!(first_prompt_note("claude", true).is_none());
-        assert!(first_prompt_note("codex", true).is_none());
-        assert!(first_prompt_note("opencode", true).is_none());
-        assert!(first_prompt_note("antigravity", false).is_none());
-        assert!(first_prompt_note("agy", true).is_some());
+        assert!(first_prompt_note("claude", Some(MCP_KEY)).is_none());
+        assert!(first_prompt_note("codex", Some(MCP_KEY)).is_none());
+        assert!(first_prompt_note("opencode", Some(MCP_KEY)).is_none());
+        assert!(first_prompt_note("antigravity", None).is_none());
+        assert!(first_prompt_note("agy", Some(MCP_KEY)).is_some());
     }
 
     #[test]
     fn the_antigravity_note_names_every_tool_and_is_hidden_from_display() {
-        let note = first_prompt_note("antigravity", true).expect("note");
+        let jake = first_prompt_note("antigravity", Some(JAKE_KEY)).expect("note");
+        assert!(
+            jake.contains("`noyce-jake`") && !jake.contains("`noyce`"),
+            "{jake}"
+        );
+        let note = first_prompt_note("antigravity", Some(MCP_KEY)).expect("note");
         for &name in TOOL_NAMES {
             assert!(note.contains(name), "{name}");
         }

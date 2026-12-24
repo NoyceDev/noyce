@@ -53,7 +53,13 @@ export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: stri
 
 /** Asks Jake for something. Throws what the desktop said when it could not. */
 export async function askJake<T = JakeState>(source: Source, op: string, more: Record<string, unknown> = {}): Promise<T> {
-  return await source.command({ type: 'jake', op, ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T;
+  try {
+    return await source.command({ type: 'jake', op, ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T;
+  } catch (error) {
+    // What Noyce before 2.4.4 answers. The phone's own console is newer than the computer it shows.
+    if (error instanceof Error && /unsupported remote command/i.test(error.message)) throw new Error('The Noyce on this computer is from before Jake. Update it there, then try again.');
+    throw error;
+  }
 }
 
 /** What the person calls a task. */
@@ -63,6 +69,7 @@ export const taskName = ({ task }: JakeTask) => (task.source === 'local' ? task.
 export function taskWords({ task }: JakeTask): string {
   const why: Record<string, string> = {
     quota: 'Waiting for an agent\u2019s limit to come back', memory: 'Waiting for free memory', disk: 'Waiting for free disk space',
+    answers: 'Next, once you answered other tasks',
     user_active: 'Waiting until you are done here', concurrency: 'Next in line', budget: 'Today\u2019s token cap is reached',
     approval: 'Needs you', machine: 'Another computer has it',
   };

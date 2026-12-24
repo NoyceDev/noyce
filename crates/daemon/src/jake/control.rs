@@ -120,6 +120,10 @@ async fn answer(
             crate::changes::notify(&["jake"], Vec::new());
             return super::chat::show(db, since).await;
         }
+        "clear" => {
+            let keep = flag("keep_important") != Some(false);
+            return super::chat::clear(db, keep, since).await;
+        }
         "search" => {
             let text = word("text").unwrap_or_default();
             return super::chat::search(db, text, flag("starred") == Some(true)).await;

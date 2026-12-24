@@ -103,7 +103,7 @@ impl Pack {
     }
 }
 
-async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     git_with(dir, args, &[]).await
 }
 
@@ -149,15 +149,14 @@ impl Scratch {
         Ok(Self { name, file, there })
     }
 
-    /// Fills it with a file that Git named.
+    /// Fills it with the index that Git named.
     async fn copy_of(&self, dir: &Path, real: &str) -> Result<(), String> {
-        let copy = scoped_script(r#"cp -- "$1" "$2""#, &[real, &self.name], None).await;
+        let copy = scoped_script(r#"cp -p -- "$1" "$2""#, &[real, &self.name], None).await;
         if let Some(copied) = copy {
             return copied.map(|_| ());
         }
         let real = noyce_platform::executables::path_in_workspace(dir, real);
-        let copied = std::fs::copy(real, &self.file);
-        copied.map(|_| ()).map_err(|error| error.to_string())
+        crate::conflicts::copy_index(&real, &self.file).map_err(|error| error.to_string())
     }
 
     async fn write(&self, bytes: Vec<u8>) -> Result<(), String> {
@@ -198,7 +197,7 @@ impl Drop for Scratch {
 }
 
 /// Files everything in `tree` as a commit under `name`, without touching its index or branch.
-async fn save(tree: &Path, name: &str) -> Result<(String, String), String> {
+pub(super) async fn save(tree: &Path, name: &str) -> Result<(String, String), String> {
     let head = git(tree, &["rev-parse", "HEAD"]).await?;
     // A copy of the real index, so files that did not change are not read again.
     let index = Scratch::new(tree).await?;
@@ -386,6 +385,33 @@ mod tests {
         sh(origin, &["clone", "-q", ".", &to.to_string_lossy()]);
         sh(to, &["config", "user.name", "T"]);
         sh(to, &["config", "user.email", "t@example.com"]);
+    }
+
+    #[tokio::test]
+    async fn an_edit_of_the_same_length_right_after_a_checkout_is_saved() {
+        let home = tempfile::tempdir().unwrap();
+        let (tree, plan) = (home.path(), home.path().join("plan"));
+        sh(tree, &["init", "-q", "-b", "main"]);
+        // Changed times are all a test can set.
+        sh(tree, &["config", "core.trustctime", "false"]);
+        sh(tree, &["config", "user.name", "T"]);
+        sh(tree, &["config", "user.email", "t@example.com"]);
+        // An edit of the same length in the moment of a checkout: Git reads such a file again
+        // only while the index is not newer than the file.
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let set = |at: &Path| {
+            let file = std::fs::OpenOptions::new().write(true).open(at).unwrap();
+            file.set_modified(then).unwrap();
+        };
+        std::fs::write(&plan, "one\n").unwrap();
+        set(&plan);
+        sh(tree, &["add", "-A"]);
+        sh(tree, &["commit", "-qm", "first"]);
+        std::fs::write(&plan, "two\n").unwrap();
+        set(&plan);
+        set(&tree.join(".git/index"));
+        let (_, work) = save(tree, "t").await.unwrap();
+        assert_eq!(sh(tree, &["show", &format!("{work}:plan")]), "two");
     }
 
     #[tokio::test]

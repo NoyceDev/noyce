@@ -323,7 +323,13 @@ pub(super) async fn check(
         prefer_not: who.prefer_not.clone(),
     };
     let model = who.model.as_deref();
-    let choice = limits::choose(db, &able, model, &quotas, &policy, Utc::now()).await;
+    let now = Utc::now();
+    // Only one is asked for when the person named it.
+    let choice = if who.agents.len() == 1 {
+        limits::choose_to_the_end(db, &able, model, &quotas, &policy, now).await
+    } else {
+        limits::choose(db, &able, model, &quotas, &policy, now).await
+    };
     Ok(match choice {
         Ok(it) => Said::Ready {
             agent: it.agent,

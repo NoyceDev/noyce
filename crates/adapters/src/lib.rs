@@ -417,6 +417,20 @@ mod tests {
         assert_eq!(batch.projects[0].repo_root, "/workspace/audit");
     }
     #[test]
+    fn a_picture_of_a_codex_message_is_shown_once_and_without_its_tags() {
+        use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
+        let bytes = include_bytes!("../../../fixtures/codex/v0.179/pictures-in-messages.jsonl");
+        let batch = CodexAdapter::new().parse(&FileCtx::default(), bytes);
+        let said: Vec<_> = batch.chat_events.iter().map(|it| &*it.content).collect();
+        assert_eq!(
+            said,
+            [
+                "What does it say?\n\nAttached files:\n- /data/shot.png\n- /data/notes.txt",
+                "And this one?\n\n[Image]"
+            ]
+        );
+    }
+    #[test]
     fn codex_attachment_transport_is_not_displayed_as_chat_text() {
         use super::{FileCtx, SourceAdapter, codex::CodexAdapter};
         let text = "# Files mentioned by the user:\n## image.png: C:/example/image.png\nImage attachment: true\n## My request:\nExplain this screenshot.\n<image name=[Image #1] path=\"C:/example/image.png\"> </image>";
@@ -624,9 +638,16 @@ mod tests {
         for start in 0..lines.len() {
             let chunk = lines[start..].concat();
             let batch = ClaudeAdapter::new().parse(&FileCtx::default(), &chunk);
-            let session = &batch.sessions[0];
-            assert_eq!(session.id, child, "tail starting at line {start}");
-            assert_eq!(session.parent_session_id.as_deref(), Some(parent));
+            // Bookkeeping alone says nothing, not even that there is a session.
+            let speaks = lines[start..].iter().any(|line| {
+                let line = String::from_utf8_lossy(line);
+                line.contains(r#""type":"user""#) || line.contains(r#""type":"assistant""#)
+            });
+            assert_eq!(batch.sessions.len(), usize::from(speaks), "line {start}");
+            for session in &batch.sessions {
+                assert_eq!(session.id, child, "tail starting at line {start}");
+                assert_eq!(session.parent_session_id.as_deref(), Some(parent));
+            }
         }
         // The file name alone identifies the child even when no line carries agentId.
         let ctx = FileCtx {
@@ -634,7 +655,7 @@ mod tests {
             ..FileCtx::default()
         };
         let bare =
-            br#"{"type":"api-request","sessionId":"id_0003","timestamp":"2026-11-12T13:14:40.121Z"}
+            br#"{"type":"user","message":{"role":"user","content":"Look"},"sessionId":"id_0003","timestamp":"2026-11-12T13:14:40.121Z"}
 "#;
         let batch = ClaudeAdapter::new().parse(&ctx, bare);
         assert_eq!(batch.sessions[0].id, child);

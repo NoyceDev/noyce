@@ -1,5 +1,6 @@
 // Jake: one lasting conversation, like texting a person. What he found, finished or needs comes
 // as a message of his and is answered under it; everything else about him is behind his name.
+import { sentFrom } from '../ui/touch-keyboard';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -15,6 +16,7 @@ import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { type AgentTarget, putInBox, SendToAgent } from '../ui/SendToAgent';
 import { insertQuote } from '../ui/side-chat';
 import { Bubble, Quoted, plain, quoteOf } from '../ui/jake/Bubble';
+import { ClearChat } from '../ui/jake/ClearChat';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { JakeOnboarding } from '../ui/jake/JakeOnboarding';
 import { stepChatId } from '../data/step-chat';
@@ -162,16 +164,16 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
   if (state && !state.settings.met) return <JakeOnboarding source={source} state={state} onState={setState} />;
   const mood = state?.mood ?? 'watching';
   const here = !source.connection || source.connection.state === 'ready';
-  const line = !here ? (linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there.name}` : 'online';
-  const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
   const failed = !loaded && (error || stateError);
+  const line = !here ? (linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : failed ? 'not available' : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there.name}` : 'online';
+  const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
   return (
     <main className="panel jake" data-about={about || undefined}>
       <section className="jake-talk" aria-label="Conversation with Jake">
         {bar && createPortal(<>
           <button type="button" className="jake-who" aria-expanded={about} aria-controls={about ? 'jake-about' : undefined} onClick={() => setAbout(!about)}>
             <JakeFace mood={typing ? 'working' : mood} outfit={outfitOf(state)} size={40} follow />
-            <span className="jake-name"><strong>Jake</strong><span className="jake-online" data-off={!here || state?.away ? true : undefined}><i aria-hidden="true" /><span className="ellipsis" role="status">{line}</span></span></span>
+            <span className="jake-name"><strong>Jake</strong><span className="jake-online" data-off={!here || failed || state?.away ? true : undefined}><i aria-hidden="true" /><span className="ellipsis" role="status">{line}</span></span></span>
           </button>
           <button type="button" className="icon-btn" aria-label="Search messages" title="Search" aria-expanded={finding} onClick={() => setFinding(!finding)}><Icon name="search" size={18} /></button>
         </>, bar)}
@@ -220,7 +222,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
         <Write onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />
       </section>
       {picture && <SendToAgent.Provider value={TO_JAKE}><Lightbox image={picture} onClose={() => setPicture(null)} /></SendToAgent.Provider>}
-      {about && <About source={source} state={state} run={run} onTick={tick} busy={busy} onClose={() => setAbout(false)} onOpenSettings={onOpenSettings} />}
+      {about && <About source={source} state={state} run={run} onTick={tick} busy={busy} onClose={() => setAbout(false)} onCleared={() => { setAbout(false); void reload(); }} onOpenSettings={onOpenSettings} />}
     </main>
   );
 }
@@ -359,7 +361,7 @@ function Write({ onSend, onWake, answering, onAnswerNot }: { onSend: (text: stri
     return () => window.removeEventListener(COMPOSER_HANDOFF, take);
   });
   const ready = Boolean(text.trim() || files.length);
-  const send = () => { if (!ready) return; onSend(text.trim(), files); setText(''); setFiles([]); setProblem(''); box.current?.focus(); };
+  const send = () => { if (!ready) return; onSend(text.trim(), files); setText(''); setFiles([]); setProblem(''); sentFrom(box.current); };
   return (
     <form ref={form} className="jake-write" data-over={over || undefined} onSubmit={(e) => { e.preventDefault(); send(); }}
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }} onDragLeave={() => setOver(false)}
@@ -385,7 +387,7 @@ function Write({ onSend, onWake, answering, onAnswerNot }: { onSend: (text: stri
 type Run = (key: string, op: string, more: Record<string, unknown>) => Promise<void>;
 
 /** Behind his name: what he works on, will remind of, keeps and remembers. */
-function About({ source, state, run, onTick, busy, onClose, onOpenSettings }: { source: Source; state: JakeState | null; run: Run; onTick: (id: number, done: boolean) => void; busy: string; onClose: () => void; onOpenSettings: () => void }) {
+function About({ source, state, run, onTick, busy, onClose, onCleared, onOpenSettings }: { source: Source; state: JakeState | null; run: Run; onTick: (id: number, done: boolean) => void; busy: string; onClose: () => void; onCleared: () => void; onOpenSettings: () => void }) {
   const [, redraw] = useState(0);
   useEffect(() => { const timer = window.setInterval(() => redraw((n) => n + 1), 30_000); return () => window.clearInterval(timer); }, []);
   const head = useRef<HTMLHeadingElement>(null);
@@ -434,7 +436,10 @@ function About({ source, state, run, onTick, busy, onClose, onOpenSettings }: { 
       ))}
       <Memory source={source} />
       <p className="jake-used">{used.input_tokens + used.output_tokens === 0 ? 'No tokens used today.' : `Used today: ${compact(used.input_tokens + used.output_tokens)} tokens${used.cost_usd === null ? ', cost not known' : `, about ${money(used.cost_usd, 'exact')} at API prices`}.`}</p>
-      <button type="button" className="btn outline" onClick={onOpenSettings}><Icon name="settings" size={15} />Jake&rsquo;s settings</button>
+      <div className="jake-about-foot">
+        <button type="button" className="btn outline" onClick={onOpenSettings}><Icon name="settings" size={15} />Jake&rsquo;s settings</button>
+        <ClearChat source={source} className="btn outline" onDone={onCleared} />
+      </div>
     </aside>
   );
 }

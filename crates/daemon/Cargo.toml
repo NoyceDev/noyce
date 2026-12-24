@@ -37,6 +37,7 @@ roxmltree = { workspace = true }
 async-imap = { workspace = true }
 mail-parser = { workspace = true }
 lettre = { workspace = true }
+lopdf = { workspace = true }
 tokio-rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 

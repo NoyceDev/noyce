@@ -35,10 +35,11 @@ pub fn may_start_step(
     if short(load.available_memory, settings.min_free_memory_bytes) {
         return Err(WaitReason::Memory);
     }
-    if short(load.free_disk, settings.min_free_disk_bytes)
-        || load.jake_worktrees >= settings.max_worktrees
-    {
+    if short(load.free_disk, settings.min_free_disk_bytes) {
         return Err(WaitReason::Disk);
+    }
+    if load.jake_worktrees >= settings.max_worktrees {
+        return Err(WaitReason::Answers);
     }
     if load.running_steps >= settings.concurrency {
         return Err(WaitReason::Concurrency);
@@ -95,7 +96,7 @@ mod tests {
                     jake_worktrees: 5,
                     ..roomy()
                 },
-                WaitReason::Disk,
+                WaitReason::Answers,
             ),
             (
                 LoadSnapshot {

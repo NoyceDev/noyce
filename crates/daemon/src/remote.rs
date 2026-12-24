@@ -1737,6 +1737,10 @@ async fn dispatch_request(
         }
         // OS media controls (footer player) are desktop only: a phone or browser must not play,
         // skip or read what the desktop is playing.
+        // Jake looks around on a machine from the person's own computer; a phone asks him.
+        Some("ssh_folders") if origin == CommandOrigin::Remote => {
+            json!({"type":"error","message":crate::remote_scope::UNKNOWN_FOLDER})
+        }
         Some("media") if origin == CommandOrigin::Remote => json!({
             "type": "error",
             "message": "Media controls work only in Noyce on your desktop."
@@ -2762,6 +2766,7 @@ async fn dispatch_request(
             | "ssh_resume"
             | "ssh_detach"
             | "ssh_end"
+            | "ssh_folders"
             | "ssh_worktrees"
             | "ssh_worktree_remove"
             | "ssh_machine_terminal"
@@ -8058,6 +8063,9 @@ mod remote_sharing_tests {
     #[tokio::test]
     async fn a_phone_browses_only_inside_known_projects() {
         let db = fixture();
+        // Nor does it look around on another machine.
+        let far = remote(&db, json!({"type":"ssh_folders","target_id":"vm"})).await;
+        assert!(refused(&far, crate::remote_scope::UNKNOWN_FOLDER), "{far}");
         let dir = tempfile::tempdir().expect("tempdir");
         let project = dir.path().join("project");
         std::fs::create_dir_all(project.join("src")).expect("project");

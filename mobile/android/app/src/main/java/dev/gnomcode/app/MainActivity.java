@@ -8,6 +8,7 @@ import android.view.ViewGroup;
 import android.webkit.WebView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsAnimationCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 
@@ -135,14 +136,66 @@ public class MainActivity extends BridgeActivity {
             : android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         final int types = WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
             | (marginHandlesKeyboard ? WindowInsetsCompat.Type.ime() : 0);
+        // While the keyboard moves the page follows it (web/app-ui/ui/touch-keyboard.ts) and is given its
+        // new size once: at the end when the keyboard opens, at the start when it closes.
+        final Insets[] wanted = { null };
+        final boolean[] moving = { false };
         ViewCompat.setOnApplyWindowInsetsListener(web, (view, insets) -> {
-            Insets bars = insets.getInsets(types);
-            ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) view.getLayoutParams();
-            params.setMargins(bars.left, bars.top, bars.right, bars.bottom);
-            view.setLayoutParams(params);
+            wanted[0] = insets.getInsets(types);
+            if (!moving[0]) setMargins(view, wanted[0]);
             return WindowInsetsCompat.CONSUMED;
         });
+        if (marginHandlesKeyboard) ViewCompat.setWindowInsetsAnimationCallback(web, new WindowInsetsAnimationCompat.Callback(WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_STOP) {
+            private WindowInsetsAnimationCompat keyboard;
+
+            @Override
+            public void onPrepare(WindowInsetsAnimationCompat animation) {
+                if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) == 0) return;
+                keyboard = animation;
+                moving[0] = true;
+            }
+
+            @Override
+            public WindowInsetsAnimationCompat.BoundsCompat onStart(WindowInsetsAnimationCompat animation, WindowInsetsAnimationCompat.BoundsCompat bounds) {
+                if (animation != keyboard || wanted[0] == null) return bounds;
+                int by = wanted[0].bottom - ((ViewGroup.MarginLayoutParams) web.getLayoutParams()).bottomMargin;
+                String call = String.format(java.util.Locale.ROOT, "window.noyceKeyboard ? window.noyceKeyboard(%.2f, %d, '%s') : false",
+                    by / getResources().getDisplayMetrics().density, animation.getDurationMillis(), easing(animation.getInterpolator()));
+                ((WebView) web).evaluateJavascript(call, (follows) -> {
+                    if (animation == keyboard && (by < 0 || !"true".equals(follows))) setMargins(web, wanted[0]);
+                });
+                return bounds;
+            }
+
+            @Override
+            public WindowInsetsCompat onProgress(WindowInsetsCompat insets, java.util.List<WindowInsetsAnimationCompat> running) {
+                return insets;
+            }
+
+            @Override
+            public void onEnd(WindowInsetsAnimationCompat animation) {
+                if (animation != keyboard) return;
+                keyboard = null;
+                moving[0] = false;
+                if (wanted[0] != null) setMargins(web, wanted[0]);
+            }
+        });
         ViewCompat.requestApplyInsets(web);
+    }
+
+    private static void setMargins(View view, Insets bars) {
+        ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) view.getLayoutParams();
+        if (params.leftMargin == bars.left && params.topMargin == bars.top && params.rightMargin == bars.right && params.bottomMargin == bars.bottom) return;
+        params.setMargins(bars.left, bars.top, bars.right, bars.bottom);
+        view.setLayoutParams(params);
+    }
+
+    /** The curve this phone moves its keyboard with, as a CSS easing. */
+    private static String easing(android.view.animation.Interpolator curve) {
+        if (curve == null) return "linear";
+        StringBuilder css = new StringBuilder("linear(0");
+        for (int i = 1; i < 20; i++) css.append(String.format(java.util.Locale.ROOT, ", %.3f", curve.getInterpolation(i / 20f)));
+        return css.append(", 1)").toString();
     }
 
     /**

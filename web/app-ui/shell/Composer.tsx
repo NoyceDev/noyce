@@ -1,6 +1,7 @@
 // The message box. The agent picker shows every provider's limits where you choose.
 // Attach files, "/" for quick actions and the agent's skills and commands, "@" to mention a file, and send later all live here,
 // and behave the same on desktop, web and phone because they go through the Source.
+import { sentFrom } from '../ui/touch-keyboard';
 import { Select, SelectOption } from '../ui/Select';
 import { validateAttachmentFiles } from './sources';
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
@@ -1288,6 +1289,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 if (choice) { pickSlash(choice); return; }
               }
               send();
+              sentFrom(area.current);
             }
           }}
         />

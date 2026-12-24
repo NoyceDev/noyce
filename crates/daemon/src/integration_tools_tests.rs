@@ -93,6 +93,21 @@ async fn fake() -> (Apis, Writes) {
             }),
         )
         .route(
+            "/github/graphql",
+            post(|| async {
+                AxJson(json!({"data": {"repository": {"pullRequest": {"number": 8, "title": "Add retries",
+                    "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
+                        {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS", "databaseId": 1},
+                        {"__typename": "CheckRun", "name": "test (macos)", "status": "COMPLETED", "conclusion": "FAILURE",
+                         "detailsUrl": "https://github.com/acme/app/actions/runs/11/job/222", "databaseId": 222}
+                    ]}}}}]}}}}}))
+            }),
+        )
+        .route(
+            "/github/repos/{o}/{r}/actions/jobs/{id}/logs",
+            get(|headers: HeaderMap| async move { format!("error: the save test failed {}", auth(&headers)) }),
+        )
+        .route(
             "/github/user",
             get(|| async { AxJson(json!({"login": "cli-user"})) }),
         )
@@ -156,7 +171,11 @@ async fn fake() -> (Apis, Writes) {
         })
         .route(
             "/gitlab/projects/{p}/issues",
-            post({
+            get(|axum::extract::RawQuery(query): axum::extract::RawQuery| async move {
+                assert!(query.unwrap().contains("state=opened"));
+                AxJson(json!([{"iid": 5, "title": "Flaky test", "state": "opened", "labels": ["ci"], "assignees": [{"username": "ada"}]}]))
+            })
+            .post({
                 let w = Arc::clone(&writes);
                 move |Path(p): Path<String>, AxJson(body): AxJson<Value>| {
                     let w = Arc::clone(&w);
@@ -279,10 +298,12 @@ fn linear_fake(w: &Writes, key: &str, body: &Value) -> axum::response::Response 
     let query = body["query"].as_str().unwrap_or_default();
     let vars = &body["variables"];
     let state = |id: &str, name: &str| json!({"id": id, "name": name});
-    let data = if query.contains("assignedIssues") {
-        json!({"viewer": {"assignedIssues": {"nodes": [
-            {"identifier": "ENG-12", "title": format!("Polish {key}"), "url": "https://linear.app/acme/issue/ENG-12", "state": {"name": "Todo"}, "team": {"key": "ENG"}}
-        ]}}})
+    let data = if query.contains("issues(") {
+        w.lock().unwrap().push(format!("linear issues {vars}"));
+        json!({"issues": {"pageInfo": {"hasNextPage": true, "endCursor": "c1"}, "nodes": [
+            {"identifier": "ENG-12", "title": format!("Polish {key}"), "url": "https://linear.app/acme/issue/ENG-12", "state": {"name": "Todo"}, "team": {"key": "ENG"},
+             "assignee": {"name": "Ada"}, "project": {"name": "Shop"}, "labels": {"nodes": [{"name": "bug"}]}}
+        ]}})
     } else if query.contains("issueUpdate") {
         w.lock().unwrap().push(format!(
             "linear issueUpdate {} {}",
@@ -449,7 +470,20 @@ async fn github_reads_use_the_chats_sign_in_and_never_return_the_token() {
     .await
     .expect("pull request");
     assert_eq!(pr["head"], "feat/retries");
-    for result in [&list, &issue, &pr] {
+    // Asked which check failed, an agent could only tell that one did.
+    let checks = call(
+        &db,
+        &apis,
+        &host,
+        "noyce_github",
+        json!({"action": "get_checks", "repo": "acme/app", "number": 8}),
+    )
+    .await
+    .expect("checks");
+    assert_eq!(checks["checks"][0]["name"], "test (macos)");
+    let log = checks["checks"][0]["log"].as_str().unwrap();
+    assert!(log.contains("the save test failed"), "{log}");
+    for result in [&list, &issue, &pr, &checks] {
         no_token(result, &["gh-token-read-1"]);
     }
     let bad = call(
@@ -738,7 +772,10 @@ async fn each_chat_uses_only_its_own_profile_and_says_what_is_missing() {
             "noyce_jira",
             json!({"action": "search", "jql": "project = ENG"}),
         ),
-        ("noyce_linear", json!({"action": "list_my_issues"})),
+        (
+            "noyce_linear",
+            json!({"action": "list_issues", "mine": true}),
+        ),
         (
             "noyce_slack",
             json!({"action": "post_message", "channel": "#builds", "text": "hi"}),
@@ -922,11 +959,46 @@ async fn the_other_providers_read_and_write_through_their_own_clients() {
         &apis,
         &host,
         "noyce_linear",
-        json!({"action": "list_my_issues"}),
+        json!({"action": "list_issues", "mine": true}),
     )
     .await
     .expect("linear, with the pasted key");
     assert_eq!(mine["issues"][0]["id"], "ENG-12");
+
+    // Everyone's, by a word or a state of their own: what an agent cannot see it calls impossible.
+    let args = json!({"action": "list_issues", "state": "Todo", "query": "shop", "after": "c0", "limit": 1});
+    let all = call(&db, &apis, &host, "noyce_linear", args)
+        .await
+        .expect("everyone's");
+    let issue = &all["issues"][0];
+    assert_eq!(
+        (&issue["assignee"], &issue["project"], &issue["labels"]),
+        (&json!("Ada"), &json!("Shop"), &json!(["bug"]))
+    );
+    assert_eq!(all["next"], "c1", "{all}");
+    let asked = writes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|it| it.starts_with("linear issues"))
+        .cloned()
+        .collect::<Vec<_>>();
+    writes
+        .lock()
+        .unwrap()
+        .retain(|it| !it.starts_with("linear issues"));
+    assert!(asked[0].contains("isMe"), "{asked:?}");
+    assert!(!asked[1].contains("isMe"), "{asked:?}");
+    for part in ["\"eqIgnoreCase\":\"Todo\"", "\"shop\"", "\"after\":\"c0\""] {
+        assert!(asked[1].contains(part), "{part}: {asked:?}");
+    }
+    let args = json!({"action": "list_issues", "project": "group/app", "limit": 1});
+    let gitlab = call(&db, &apis, &host, "noyce_gitlab", args)
+        .await
+        .expect("gitlab issues");
+    assert_eq!(gitlab["issues"][0]["iid"], 5);
+    // A full page is not the whole list, and is never told as one.
+    assert!(gitlab["note"].as_str().unwrap().contains("first 1"));
 
     let posted = call(
         &db,
@@ -1106,7 +1178,8 @@ fn off_hides_write_actions_and_removes_write_only_tools() {
             "list_issues",
             "get_issue",
             "list_pull_requests",
-            "get_pull_request"
+            "get_pull_request",
+            "get_checks"
         ])
     );
     assert_eq!(github["annotations"]["readOnlyHint"], true);
@@ -1131,7 +1204,7 @@ fn off_hides_write_actions_and_removes_write_only_tools() {
     assert_eq!(
         linear["inputSchema"]["properties"]["action"]["enum"],
         json!([
-            "list_my_issues",
+            "list_issues",
             "get_issue",
             "comment",
             "create_issue",

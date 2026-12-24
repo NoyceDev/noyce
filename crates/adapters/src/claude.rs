@@ -103,6 +103,21 @@ impl SourceAdapter for ClaudeAdapter {
                 continue;
             }
 
+            // The same with a time (`call-started`, `api-request`, most attachments), when nothing
+            // before it in this chunk says what the agent does. A message handed to the agent in
+            // the middle of its turn does count.
+            let queued = obj
+                .get("attachment")
+                .is_some_and(|it| it.get("prompt").is_some());
+            let says_nothing = !queued
+                && !matches!(
+                    obj.get("type").and_then(Value::as_str),
+                    Some("user" | "assistant" | "system" | "result" | "rate_limit_event")
+                );
+            if says_nothing && sessions.is_empty() {
+                continue;
+            }
+
             // Session-less bookkeeping (for example `file-history-snapshot`) belongs to the
             // session already open in this chunk; it never opens one of its own.
             if obj.get("sessionId").is_none() && path_agent.is_none() && !sessions.is_empty() {
@@ -222,6 +237,17 @@ impl SourceAdapter for ClaudeAdapter {
             }
 
             let initial_ts = parsed_ts.unwrap_or_else(Utc::now);
+            // Claude tries again, makes room by itself or takes a message only within a turn.
+            let mid_turn = queued
+                || match obj.get("subtype").and_then(Value::as_str) {
+                    Some("api_error") => true,
+                    Some("compact_boundary") => {
+                        val.pointer("/compactMetadata/trigger")
+                            .and_then(Value::as_str)
+                            == Some("auto")
+                    }
+                    _ => false,
+                };
             let index = if let Some(index) = sessions.iter().position(|s| s.id == session_id) {
                 index
             } else {
@@ -233,7 +259,11 @@ impl SourceAdapter for ClaudeAdapter {
                     parent_session_id: parent_for_session.clone(),
                     model: None,
                     title: parent_for_session.as_ref().and(self.subagent_title.clone()),
-                    state: SessionState::Idle,
+                    state: if mid_turn {
+                        SessionState::Thinking
+                    } else {
+                        SessionState::Idle
+                    },
                     pid: None,
                     started_at: initial_ts,
                     last_event_at: initial_ts,
@@ -1215,6 +1245,54 @@ mod tests {
             later.sessions.is_empty(),
             "a chunk of bookkeeping leaves the session as the prompt left it"
         );
+    }
+
+    /// Seen in 2.1.358: while a command runs or Claude thinks, the newest line can be a timed one
+    /// that says nothing about the turn. Read alone it made the session idle: a task was ended in
+    /// the middle, and the person was told that a turn had finished.
+    #[test]
+    fn a_timed_line_in_the_middle_of_a_turn_leaves_the_session_working() {
+        let line = |rest: &str| {
+            format!(
+                "{{{rest},\"timestamp\":\"2026-12-24T03:58:16.191Z\",\"sessionId\":\"mid-turn\"}}\n"
+            )
+        };
+        for (rest, state) in [
+            (
+                r#""type":"call-started","toolUseId":"t1","name":"Bash""#,
+                None,
+            ),
+            (r#""type":"api-request","agentId":"a1""#, None),
+            (r#""type":"pr-link","prNumber":1"#, None),
+            (r#""type":"queue-operation","operation":"enqueue""#, None),
+            (
+                r#""type":"attachment","attachment":{"type":"hook_success","content":""}"#,
+                None,
+            ),
+            (
+                r#""type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"Also the docs"}"#,
+                Some(SessionState::Thinking),
+            ),
+            (
+                r#""type":"system","subtype":"api_error","retryAttempt":1,"maxRetries":9"#,
+                Some(SessionState::Thinking),
+            ),
+            (
+                r#""type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}"#,
+                Some(SessionState::Thinking),
+            ),
+            (
+                r#""type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual"}"#,
+                Some(SessionState::Idle),
+            ),
+            (
+                r#""type":"system","subtype":"turn_duration","durationMs":5"#,
+                Some(SessionState::Idle),
+            ),
+        ] {
+            let batch = ClaudeAdapter::new().parse(&FileCtx::default(), line(rest).as_bytes());
+            assert_eq!(batch.sessions.first().map(|it| it.state), state, "{rest}");
+        }
     }
 
     /// Issue: a subagent that handed its report back stayed "Working · Using SubagentHandback"

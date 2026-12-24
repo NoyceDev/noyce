@@ -248,8 +248,9 @@ a { color: var(--accent); text-underline-offset: 3px; }
 code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); color: var(--code); padding: 1px 6px; border-radius: 5px; }
 
 /* Shell */
-/* clip, not hidden: a wide pane or an open menu must never make the whole window scroll. */
-.app { height: 100%; display: flex; flex-direction: column; overflow: clip; }
+/* clip, not hidden: a wide pane or an open menu must never make the whole window scroll.
+   relative: so it also clips a .sr-only label far down a scroller, which is placed absolutely. */
+.app { position: relative; height: 100%; display: flex; flex-direction: column; overflow: clip; }
 .titlebar { height: 52px; flex-shrink: 0; display: flex; align-items: center; gap: var(--s1); padding: 0 var(--s4); -webkit-app-region: drag; }
 .titlebar > * { -webkit-app-region: no-drag; }
 .gc-desktop-win32 .titlebar, .gc-desktop-linux .titlebar { padding-right: 150px; }
@@ -411,7 +412,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s2); flex-wrap: wrap; }
 .confirm-field { display: grid; gap: var(--s2); font-size: calc(13px * var(--text-scale, 1)); color: var(--muted); }
 .confirm-field input { height: var(--h-md); padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
-.btn.danger-solid { background: var(--danger); color: #fff; font-weight: 500; }
+/* Red reads on the panel in every theme, so the panel's color reads on red. */
+.btn.danger-solid { background: var(--danger); color: var(--panel); font-weight: 500; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 32px); padding: 10px 16px; border-radius: var(--r-md); background: var(--surface-floating); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); border: 1px solid var(--hairline); box-shadow: var(--shadow-float); animation: toast 4.5s ease-out forwards; }
 .toast.toast-corner { left: auto; right: 20px; bottom: 24px; transform: none; animation: none; display: flex; align-items: center; gap: var(--s2); padding: 8px 10px 8px 12px; max-width: min(360px, calc(100% - 32px)); }
 .toast-corner-body { display: flex; align-items: center; gap: var(--s2); flex: 1; min-width: 0; border: 0; background: transparent; padding: 2px 4px 2px 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -1094,10 +1096,9 @@ a.btn { text-decoration: none; cursor: pointer; }
   .chat-workspace .pane-actions, .chat-workspace .add-pane, .titlebar .history-button { display: none; }
   /* In an open chat the tabs are hidden; Show sidebar opens the chat list, where they return. */
   .tabs[data-in-chat='true'] { display: none; }
-  /* While the message box has focus on a touch screen the keyboard is open; the tabs step aside so the
-     composer sits right above it. A composer button opens no keyboard, and hiding the tabs as it takes
-     focus would move it from under the pointer before the click lands. */
-  @media (pointer: coarse) { .app:has(.composer textarea:focus) > .tabs { display: none; } }
+  /* While the keyboard is open (ui/touch-keyboard.ts) the tabs step aside, so the message box sits
+     right above it. */
+  :root[data-keyboard] .app > .tabs { display: none; }
   /* Compact composer: one row when idle (attach, input, send); expands on focus. */
   .composer[data-compact='true']:not([data-expanded='true']) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px; }
   .composer[data-compact='true']:not([data-expanded='true']) textarea { order: 2; flex: 1 1 0; min-width: 0; width: auto; min-height: 44px; padding: 10px 4px; }
@@ -4063,7 +4064,11 @@ html[data-resizing='true'] body { user-select: none; }
 .state-row label { display: flex; align-items: flex-start; gap: var(--s2); cursor: pointer; }
 .state-row > .btn, .state-row > .icon-btn { flex: none; }
 .state-line { padding: 3px 0; overflow-wrap: anywhere; }
-.state-line code { font: calc(12.5px * var(--text-scale, 1))/1.5 var(--mono); }
+.state-ran { display: grid; padding: 3px 0; }
+.state-ran code { padding: 0; background: none; color: var(--text); font: calc(12.5px * var(--text-scale, 1))/1.5 var(--mono); }
+.state-ran > span { font-size: calc(12px * var(--text-scale, 1)); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.state-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.state-part .see-more { justify-self: start; margin-left: -10px; }
 .state-origin { display: block; font-size: calc(12px * var(--text-scale, 1)); }
 .state-bad { color: var(--danger); }
 .handoff-remember { display: inline-flex; align-items: center; gap: 8px; font-size: calc(13px * var(--text-scale, 1)); color: var(--text-2); cursor: pointer; min-height: 36px; }
@@ -4866,6 +4871,7 @@ html[data-resizing='true'] body { user-select: none; }
 .jake-part ul { margin: 0; padding: 0; list-style: none; }
 .jake-part li { display: flex; align-items: center; gap: var(--s2); min-height: 44px; padding: 6px 0; border-top: 1px solid var(--hairline); }
 .jake-part li:first-child { border-top: 0; }
+.jake-about-foot { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .jake-check { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s3); min-height: 32px; font-size: calc(14px * var(--text-scale, 1)); overflow-wrap: anywhere; }
 .jake-check[data-done] > span { color: var(--muted); text-decoration: line-through; }
 .jake-memory { width: 100%; min-height: 110px; margin-top: var(--s1); padding: 10px 12px; field-sizing: content; max-height: 320px; resize: vertical; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--raised); color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.5; }
@@ -4906,7 +4912,6 @@ html[data-resizing='true'] body { user-select: none; }
   .titlebar[data-jake] :is(.bar-secondary, .profile-switcher-wrap), .titlebar[data-jake] > :is(.spacer, .profile-switcher-wrap) { display: none; }
   .titlebar[data-jake] > .sidebar-toggle { margin-left: 0 !important; }
   .titlebar-jake { flex: 1; justify-content: space-between; margin-left: 0; }
-  @media (pointer: coarse) { .app:has(.jake-write textarea:focus) > .tabs { display: none; } }
 }
 @media (prefers-reduced-motion: reduce) {
   .jake-row, .jake-row .jake-bubble, .jake-reactions > *, .jake-menu, .jake-ghosts i, .jake-about { animation: none !important; }
