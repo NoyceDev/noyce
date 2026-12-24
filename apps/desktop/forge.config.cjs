@@ -28,7 +28,7 @@ const linuxOptions = {
   categories: ['Development'],
   icon: {
     ...Object.fromEntries([16, 24, 32, 48, 64, 128, 256, 512].map(size => [`${size}x${size}`, path.join(icons, `noyce-${size}.png`)])),
-    scalable: path.join(__dirname, '../../web/public/noyce-mark.svg'),
+    scalable: path.join(__dirname, '../../web/public/noyce-icon.svg'),
   },
 };
 

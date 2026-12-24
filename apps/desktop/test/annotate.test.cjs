@@ -93,7 +93,7 @@ function annotatedPage() {
 test('a note added on the page is pictured at its zoomed rect, numbered, and cleared when the page changes', async () => {
   const page = annotatedPage();
   await page.controller.open('repo', 'http://localhost:3000/', { x: 0, y: 0, width: 800, height: 600 });
-  assert.equal(await page.controller.setAnnotate(true, { accent: '#dd9064' }), true);
+  assert.equal(await page.controller.setAnnotate(true, { accent: '#c9f24b' }), true);
   assert.deepEqual(page.controller.state().annotate, { active: true, count: 0, revision: 1 });
   page.push({ type: 'add', id: 'n1', kind: 'element', note: 'Bigger', selector: 'button.cta', tagName: 'BUTTON', markup: '<button>Go</button>', styles: { color: 'red' } });
   page.push({ type: 'add', id: 'n2', kind: 'area', note: 'Cramped' });

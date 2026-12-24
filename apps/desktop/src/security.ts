@@ -90,8 +90,8 @@ export function isAllowedSpotifyUri(input: unknown): input is string {
 }
 
 export function windowChrome(platform: string, dark: boolean): Pick<Electron.BrowserWindowConstructorOptions, 'titleBarStyle' | 'titleBarOverlay' | 'autoHideMenuBar' | 'backgroundColor'> {
-  return {autoHideMenuBar:true,backgroundColor:dark ? '#000000' : '#f5eee5',titleBarStyle:platform === 'darwin' ? 'hiddenInset' : 'hidden',
-    ...(platform === 'darwin' ? {} : {titleBarOverlay:{color:'#00000000',symbolColor:dark ? '#f5eee5' : '#07171d',height:52}})};
+  return {autoHideMenuBar:true,backgroundColor:dark ? '#000000' : '#f6f6ec',titleBarStyle:platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    ...(platform === 'darwin' ? {} : {titleBarOverlay:{color:'#00000000',symbolColor:dark ? '#f5eee5' : '#14180a',height:52}})};
 }
 
 export function workspaceLaunchHash(args:string[]):string | null {

@@ -16,19 +16,21 @@ $notifyIcon=New-Object System.Windows.Forms.NotifyIcon
 $baseIcon=New-Object System.Drawing.Icon((Join-Path $PSScriptRoot '../scripts/noyce.ico'),32,32)
 $baseBitmap=$baseIcon.ToBitmap()
 $corner=$baseBitmap.GetPixel(0,0)
-# Petrol & Copper: an opaque black canvas with the copper (#dd9064) mark.
-if ($corner.R -ne 0 -or $corner.G -ne 0 -or $corner.B -ne 0 -or $corner.A -ne 255) { throw 'Windows icon must have an opaque black canvas' }
-$markPixels=@(for ($y=0;$y -lt 32;$y++) { for ($x=0;$x -lt 32;$x++) { $pixel=$baseBitmap.GetPixel($x,$y); if ($pixel.R -gt 200 -and $pixel.G -lt 170 -and $pixel.B -lt 125) { [pscustomobject]@{X=$x;Y=$y} } } })
+# Lime & Moss: a lime (#c9f24b) N on a black tile whose rounded corners are transparent.
+if ($corner.A -ne 0) { throw 'Windows icon must have transparent rounded corners' }
+$edge=$baseBitmap.GetPixel(16,1)
+if ($edge.G -gt 80 -or $edge.A -ne 255) { throw 'Windows icon tile must be black to its edge' }
+$markPixels=@(for ($y=0;$y -lt 32;$y++) { for ($x=0;$x -lt 32;$x++) { $pixel=$baseBitmap.GetPixel($x,$y); if ($pixel.A -gt 200 -and $pixel.G -gt 150) { [pscustomobject]@{X=$x;Y=$y} } } })
 $boundsX=$markPixels | Measure-Object X -Minimum -Maximum
 $boundsY=$markPixels | Measure-Object Y -Minimum -Maximum
-# 0.65 x 32 = 21 px mark, inset 5 px; allow one pixel of antialiasing at each edge.
-if ($markPixels.Count -eq 0 -or $boundsX.Minimum -lt 5 -or $boundsY.Minimum -lt 5 -or $boundsX.Maximum -gt 26 -or $boundsY.Maximum -gt 26 -or ($boundsX.Maximum-$boundsX.Minimum+1) -gt 21 -or ($boundsY.Maximum-$boundsY.Minimum+1) -gt 21 -or [Math]::Abs($boundsX.Minimum-(31-$boundsX.Maximum)) -gt 2 -or [Math]::Abs($boundsY.Minimum-(31-$boundsY.Maximum)) -gt 2) { throw 'Windows mark must use the centered 0.65x asset scale' }
+# The N takes 0.74 x 0.81 of the 32 px tile, about 19 px, centred.
+if ($markPixels.Count -eq 0 -or $boundsX.Minimum -lt 5 -or $boundsY.Minimum -lt 5 -or $boundsX.Maximum -gt 26 -or $boundsY.Maximum -gt 26 -or ($boundsX.Maximum-$boundsX.Minimum+1) -gt 21 -or ($boundsY.Maximum-$boundsY.Minimum+1) -gt 21 -or [Math]::Abs($boundsX.Minimum-(31-$boundsX.Maximum)) -gt 2 -or [Math]::Abs($boundsY.Minimum-(31-$boundsY.Maximum)) -gt 2) { throw 'Windows mark must use be centered on the tile' }
 $baseBitmap.Dispose()
 $baseIcon.Dispose()
 $baseIcon=New-Object System.Drawing.Icon((Join-Path $PSScriptRoot '../scripts/noyce-tray.ico'),32,32)
 $trayBitmap=$baseIcon.ToBitmap()
-$trayPixel=$trayBitmap.GetPixel(6,6)
-if ($trayPixel.R -lt 200 -or $trayPixel.B -gt 125) { throw 'Tray mark must retain its full original scale' }
+$trayPixel=$trayBitmap.GetPixel(3,16)
+if ($trayPixel.G -gt 80 -or $trayPixel.A -ne 255) { throw 'Tray icon must fill its box with the tile' }
 $trayBitmap.Dispose()
 $badgeIcon=$null
 Update-TrayIconBadge 1

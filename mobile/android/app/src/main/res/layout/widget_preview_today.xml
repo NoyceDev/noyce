@@ -4,6 +4,6 @@
     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="$4.82" android:textColor="#F5EEE5" android:textSize="26sp" android:textStyle="bold" android:layout_marginTop="4dp" />
     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="1.2M tokens" android:textColor="#F5EEE5" android:textSize="13sp" />
     <View android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
-    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Claude Code, Codex" android:textColor="#8FB7BE" android:textSize="12sp" />
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Claude Code, Codex" android:textColor="#C9F24B" android:textSize="12sp" />
     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Updated 2 min ago" android:textColor="#ABA49B" android:textSize="11sp" android:layout_marginTop="2dp" />
 </LinearLayout>
