@@ -136,3 +136,5 @@
 
 /* Commands in running copy stay whole and read as commands. */
 .pm-home dd code { font: .88em/1 var(--pm-mono); color: var(--pm-text); white-space: nowrap; }
+#demo { scroll-margin-top: 80px; }
+#demo > :first-child { scroll-margin-top: 64px; }

@@ -23,6 +23,8 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - Jake said an agent was stopped when nothing ran, and offered a pull request for a project that is on no server.
 - Jake could not start work in a project whose last folder was deleted, or with an own copy of a WSL project.
 - Every message in the chat with Jake keeps its time.
+- Jake with Antigravity did not answer until its folder question was answered in a terminal. A question an agent asks in its terminal can be answered through him.
+- A Noyce that was started from inside a chat with Skip all passed that on to the Codex and Antigravity chats it opened.
 - In a narrow window the song in the footer covered the last agent's limit, and the chat's top row showed through the Overview.
 
 ## 2.5.1 - 2026-12-24

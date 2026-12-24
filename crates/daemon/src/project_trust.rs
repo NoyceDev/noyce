@@ -1880,6 +1880,12 @@ mod tests {
             !answers("missing", &dir.path().join("elsewhere").to_string_lossy()).await,
             "an unknown chat"
         );
+        let his = crate::jake::folder();
+        let of = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
+        assert!(answers("d", &of(his.clone())).await, "Jake's own folder");
+        assert!(!answers("e", &of(his.join("x"))).await, "nothing in it");
+        let beside = his.parent().unwrap().join("other");
+        assert!(!answers("f", &of(beside)).await, "nothing beside it");
         cache().write().unwrap().clear();
     }
 

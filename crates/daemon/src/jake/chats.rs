@@ -564,10 +564,15 @@ pub(super) async fn look(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                 let folder = setup["folder"].as_str().unwrap_or("this folder");
                 trust(db, chat, agent, folder).await?;
             }
-            Some("setup" | "permission") if !known => {
+            Some(blocker @ ("setup" | "permission")) if !known => {
                 asked().insert(chat.clone(), String::new());
-                let what =
-                    format!("{agent} waits for an answer only you can give. Open its chat for it.");
+                let what = if blocker == "permission" {
+                    format!(
+                        "{agent} asks for your OK in its terminal. Tell me, or answer it in its chat."
+                    )
+                } else {
+                    format!("{agent} waits for an answer only you can give. Open its chat for it.")
+                };
                 note(db, &chat, &title, BriefKind::ApprovalWaiting, &what).await?;
             }
             // Answered in the chat itself.

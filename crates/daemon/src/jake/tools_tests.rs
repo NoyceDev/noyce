@@ -423,6 +423,12 @@ async fn he_shows_a_chat_on_the_phone_and_answers_what_its_agent_asks() {
     let reply = |with: Value| json!({"command":"approval","with":with});
     let none = app(reply(json!({"session_id":"other","decision":"allow"}))).await;
     assert!(none.unwrap_err().contains("Nothing waits"));
+    let key = json!({"session_id":"other","key":"1"});
+    let none = app(reply(key)).await;
+    assert!(
+        none.unwrap_err().contains("Nothing waits"),
+        "nor in its terminal"
+    );
     let options = json!([{"label":"Small","description":""},{"label":"Big","description":""}]);
     let size = json!({"id":"size","text":"Which size?","options":options});
     let size = serde_json::from_value(size).unwrap();

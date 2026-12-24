@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef } from "react";
+import { useRef, type MouseEvent } from "react";
 import branding from "../branding.json";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
@@ -56,6 +56,16 @@ const privacy = [
   { title: "Open source", body: "Anyone can read the code, change it and use it at no cost." },
 ];
 
+// The whole laptop in the middle of what the header leaves free. On a screen it does not fit, the
+// link jumps to its top as any other.
+function toDemo(event: MouseEvent) {
+  const laptop = document.querySelector("#demo > *");
+  if (!laptop || laptop.getBoundingClientRect().height > innerHeight - 96) return;
+  event.preventDefault();
+  history.pushState(null, "", "#demo");
+  laptop.scrollIntoView({ block: "center" });
+}
+
 export default function LandingPage() {
   const downloadLabel = useDownloadLabel();
   const page = useRef<HTMLDivElement>(null);
@@ -72,7 +82,7 @@ export default function LandingPage() {
           <p>Claude Code, Codex, Antigravity and more in one app. When one runs out, switch to the next. When you leave your desk, carry on from your phone.</p>
           <div className="nl-ctas">
             <Link className="pm-btn pm-btn-primary pm-btn-lg" href="/downloads">{downloadLabel}</Link>
-            <a className="pm-btn pm-btn-ghost pm-btn-lg" href="#demo">Try it here</a>
+            <a className="pm-btn pm-btn-ghost pm-btn-lg" href="#demo" onClick={toDemo}>Try it here</a>
           </div>
           <p className="nl-fine">{branding.description}. Windows, Mac, Linux and Android.</p>
         </div>

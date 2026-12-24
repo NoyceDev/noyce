@@ -35,6 +35,8 @@ pub fn tool_definitions() -> Value {
     let mut tools = json!([
         {
             "name": "ask_question",
+            // It changes nothing: an agent need not ask whether it may ask.
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
             "description": "Ask the user a question in the current Noyce chat and wait for their answer. Use this when a choice or clarification is needed. Do not ask for passwords, tokens or verification codes. If the card is unavailable, ask in a normal chat reply.",
             "inputSchema": {
                 "type": "object",

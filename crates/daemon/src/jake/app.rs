@@ -252,7 +252,7 @@ const COMMANDS: &[Command] = &[
     ),
     ("media", "action player position on mode", None),
     ("provider_usage", "", None),
-    (ANSWER, "session_id! decision answers", None),
+    (ANSWER, "session_id! decision answers key", None),
     ("integrations", "", None),
     ("agent_tool_policy", "", None),
     (
@@ -758,7 +758,9 @@ async fn answer(
         cards.find(|it| it.agent != "Jake" && root(&it.session_id) == here)
     };
     let title = super::chats::name(&chat);
-    let card = card.ok_or_else(|| format!("Nothing waits for an answer in {title}."))?;
+    let Some(card) = card else {
+        return press(db, host, &id, title, with, asked).await;
+    };
     let failed = |error| format!("That was not taken: {error:?}. Look what waits there now.");
     if card.questions.is_empty() {
         let decision = with.get("decision").and_then(Value::as_str);
@@ -808,6 +810,82 @@ async fn answer(
         .answer(&card.id, &answers, Decider::Console)
         .map_err(failed)?;
     Ok(format!("Answered in {title}."))
+}
+
+/// Answers what an agent asks in its terminal, where no card shows it: the person sees the
+/// question and the key, and says yes. Only while the same question is there.
+async fn press(
+    db: &Arc<Mutex<Database>>,
+    host: &str,
+    id: &str,
+    title: &str,
+    with: &Map<String, Value>,
+    asked: &mut Option<String>,
+) -> Result<String, String> {
+    let nothing = || format!("Nothing waits for an answer in {title}.");
+    let record = crate::session_setup::host_of(db, id).await;
+    let record = record.ok_or_else(nothing)?;
+    let waiting = asks_in_terminal(&record).await.ok_or_else(nothing)?;
+    let Some(key) = with.get("key").and_then(Value::as_str) else {
+        return Err(format!(
+            "The agent asks in its terminal. Pass key, what to press there: a digit, y, n, enter or esc. It shows:\n{waiting}"
+        ));
+    };
+    let input = key_input(key).ok_or("Pass one key: a digit, y, n, enter or esc.")?;
+    let question = format!("Answer the agent in \u{201c}{title}\u{201d}?");
+    let detail = format!("Press: {key}\n\n{waiting}");
+    yes(db, host, &question, &detail, asked).await?;
+    // What moves on the screen while it waits is no other question.
+    let words = |it: &str| {
+        it.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+    };
+    let now = asks_in_terminal(&record).await.unwrap_or_default();
+    if words(&now) != words(&waiting) {
+        return Err(
+            "It asks something else by now, so nothing was pressed. Look again.".to_owned(),
+        );
+    }
+    let sent = noyce_pty::send_input(&record, input.as_bytes()).await;
+    sent.map_err(|error| error.to_string())?;
+    Ok(format!("Pressed {key} in {title}."))
+}
+
+fn key_input(key: &str) -> Option<String> {
+    match key.to_ascii_lowercase().as_str() {
+        "enter" => Some("\r".to_owned()),
+        "esc" => Some("\u{1b}".to_owned()),
+        one if one.len() == 1
+            && one
+                .chars()
+                .all(|it| it.is_ascii_digit() || "yn".contains(it)) =>
+        {
+            Some(one.to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// The end of the screen of an agent that asks for permission in its terminal.
+async fn asks_in_terminal(record: &noyce_pty::SessionRecord) -> Option<String> {
+    let blocker = noyce_pty::setup_blocker(record).await?;
+    if blocker != noyce_pty::SetupBlocker::Permission {
+        return None;
+    }
+    let shown = noyce_pty::terminal_output(record, Some(u64::MAX), None, None);
+    let shown = shown.await.ok()?;
+    let lines: Vec<_> = shown["screen"]
+        .as_str()?
+        .lines()
+        .map(str::trim_end)
+        .collect();
+    let lines: Vec<_> = lines
+        .into_iter()
+        .filter(|it| !it.trim().is_empty())
+        .collect();
+    let end = lines[lines.len().saturating_sub(24)..].join("\n");
+    Some(redact_chat_content(&end))
 }
 
 /// Adds or removes a rule for what he starts without asking. Adding one needs a yes.
@@ -930,5 +1008,21 @@ async fn yes(
         }
         crate::approvals::Outcome::Deny => Err("The person said no. Nothing was done.".to_owned()),
         crate::approvals::Outcome::NoDecision => Err(NO_YES.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn he_presses_one_plain_key_and_nothing_else() {
+        assert_eq!(key_input("1").as_deref(), Some("1"));
+        assert_eq!(key_input("Y").as_deref(), Some("y"));
+        assert_eq!(key_input("Enter").as_deref(), Some("\r"));
+        assert_eq!(key_input("esc").as_deref(), Some("\u{1b}"));
+        for no in ["", "12", "x", "\r", "rm -rf ."] {
+            assert_eq!(key_input(no), None, "{no}");
+        }
     }
 }
