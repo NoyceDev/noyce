@@ -407,6 +407,10 @@ pub struct JakeSettings {
     pub nudges: bool,
     /// When he says good morning, in the person's own time. Without one he does not.
     pub morning_at: Option<NaiveTime>,
+    /// Deletes messages after this many days, but never important ones. Without it they stay.
+    pub keep_days: Option<u32>,
+    /// When the person last cleared the conversation: older news is not shown any more.
+    pub cleared_at: Option<DateTime<Utc>>,
     /// Sources to watch. Only what Noyce already knows, until the person adds one.
     pub sources: Vec<EventSource>,
     /// Tickets to start without asking.
@@ -478,6 +482,8 @@ impl Default for JakeSettings {
             stay: false,
             nudges: true,
             morning_at: None,
+            keep_days: None,
+            cleared_at: None,
             sources: vec![EventSource::Quota, EventSource::Local],
             auto_start: Vec::new(),
             mappings: Vec::new(),
@@ -511,6 +517,7 @@ impl JakeSettings {
         self.max_worktrees = self.max_worktrees.max(1);
         self.step_timeout_minutes = self.step_timeout_minutes.max(1);
         self.repeat_failure_limit = self.repeat_failure_limit.max(1);
+        self.keep_days = self.keep_days.map(|days| days.clamp(1, 3650));
         self.task_cap_input_tokens = self.task_cap_input_tokens.map(|cap| cap.max(1));
         self.day_cap_input_tokens = self.day_cap_input_tokens.map(|cap| cap.max(1));
         self.min_left_pct = if self.min_left_pct.is_finite() {
@@ -519,6 +526,13 @@ impl JakeSettings {
             Self::default().min_left_pct
         };
         self
+    }
+
+    /// What was said before this is gone, if anything is.
+    #[must_use]
+    pub fn gone_before(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let old = |days| now - chrono::Duration::days(i64::from(days));
+        self.cleared_at.max(self.keep_days.map(old))
     }
 
     /// What to do with a ticket of `project_id`.

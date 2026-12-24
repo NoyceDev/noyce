@@ -19,9 +19,10 @@ use noyce_core::notifications::{agent_display_name, excerpt};
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{BriefItemRow, Database, Error, JakeChat, Turn};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 /// After this long without a word his agent is stopped. A fresh one goes on from the thread.
@@ -846,8 +847,29 @@ fn all_from(
         it.about.take_if(|_| elsewhere);
         !elsewhere || said.iter().all(|other| other.id != it.id)
     });
-    let (mut thread, doing) = thread(kept, &said, news_messages(news.collect()), typing);
+    let news: Vec<BriefItemRow> = news.collect();
+    let gone = db.jake_settings()?.gone_before(Utc::now());
+    let old = |at| gone.is_some_and(|gone| at < gone);
+    let mut waits = HashSet::new();
+    for it in news.iter().filter(|it| old(it.created_at)) {
+        // What needs their answer stays until they give it.
+        if it.dismissed_at.is_none()
+            && let Some(task) = &it.task_id
+            && db.jake_task(task)?.is_some_and(|task| {
+                matches!(
+                    task.status,
+                    TaskStatus::Proposed | TaskStatus::Waiting | TaskStatus::Drafted
+                )
+            })
+        {
+            waits.insert(format!("news-{}", it.id));
+        }
+    }
+    let (mut thread, doing) = thread(kept, &said, news_messages(news), typing);
     db.jake_marks(&mut thread)?;
+    thread.retain(|it| {
+        !it.id.starts_with("news-") || !old(it.at) || it.starred || waits.contains(&it.id)
+    });
     Ok((thread, doing))
 }
 
@@ -908,6 +930,74 @@ fn news_message(it: BriefItemRow) -> ThreadMessage {
         task_id: it.task_id,
         ..ThreadMessage::default()
     }
+}
+
+/// Clears the conversation, and has him start anew: the agent he thinks with still knows it.
+pub(super) async fn clear(
+    db: &Arc<Mutex<Database>>,
+    keep_important: bool,
+    since: Option<DateTime<Utc>>,
+) -> Result<Value, String> {
+    const WRITES: &str = "Jake is still writing. Clear the chat when he is done.";
+    {
+        let _one = TALKING.try_lock().map_err(|_| WRITES)?;
+        let (chat, waiting) = store(db, |db| Ok((db.jake_chat()?, db.jake_unanswered()?))).await?;
+        if !waiting.is_empty() || is_busy(db, chat.as_ref()).await {
+            return Err(WRITES.to_owned());
+        }
+        leave(db).await;
+        let now = Utc::now();
+        store(db, move |db| {
+            db.jake_clear_chat(now, keep_important)?;
+            let mut settings = db.jake_settings()?;
+            settings.cleared_at = Some(now);
+            db.jake_set_settings(&settings)
+        })
+        .await?;
+        drop_files(db, now).await?;
+    }
+    crate::changes::notify(&["jake"], Vec::new());
+    show(db, since).await
+}
+
+/// Deletes messages the person does not want kept this long.
+pub(super) async fn tidy(db: &Arc<Mutex<Database>>) -> Result<(), String> {
+    static LAST: StdMutex<Option<Instant>> = StdMutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(3600)) {
+            return Ok(());
+        }
+        *last = Some(Instant::now());
+    }
+    let days = store(db, |db| Ok(db.jake_settings()?.keep_days)).await?;
+    let Some(days) = days else { return Ok(()) };
+    let before = Utc::now() - chrono::Duration::days(i64::from(days));
+    store(db, move |db| db.jake_clear_chat(before, true)).await?;
+    drop_files(db, before).await
+}
+
+/// Deletes the files sent before `before` that no message names any more.
+async fn drop_files(db: &Arc<Mutex<Database>>, before: DateTime<Utc>) -> Result<(), String> {
+    let kept = store(db, |db| db.jake_messages(DateTime::UNIX_EPOCH)).await?;
+    let work = move || {
+        for file in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
+            let old = file.metadata().is_ok_and(|it| {
+                it.is_file()
+                    && it
+                        .modified()
+                        .is_ok_and(|at| DateTime::<Utc>::from(at) < before)
+            });
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if old && !kept.iter().any(|it| it.text.contains(&*name)) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    };
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Most messages a search shows.
@@ -1004,6 +1094,58 @@ mod tests {
         let answers = |text| meant(&db, text, Some("NOY-2".into())).unwrap();
         assert_eq!(answers("send it").as_deref(), Some("NOY-2"), "that one");
         assert_eq!(answers("send noy-1").as_deref(), Some("NOY-1"));
+    }
+
+    #[tokio::test]
+    async fn a_cleared_chat_is_empty_but_for_what_is_important_or_waits() {
+        let shared = super::super::control::tests::jake().await;
+        let old = Utc::now() - chrono::Duration::days(40);
+        {
+            let db = shared.lock().await;
+            for (id, at) in [("old", old), ("star", old), ("new", Utc::now())] {
+                db.jake_add_own(id, noyce_core::jake::REMINDER, id, at)
+                    .unwrap();
+            }
+            db.jake_star("star", true, old).unwrap();
+            for (id, kind, task) in [
+                ("x1", BriefKind::TaskProposed, Some("linear:NOY-42")),
+                ("x2", BriefKind::ReviewRequested, None),
+            ] {
+                let event = super::super::watch::event(
+                    noyce_core::jake::EventSource::Linear,
+                    noyce_core::jake::EventKind::Assigned,
+                    id,
+                    id,
+                    old,
+                );
+                let event = db.jake_insert_event(&event).unwrap().unwrap();
+                db.jake_add_brief_item(event, kind, task, old).unwrap();
+            }
+        }
+        let ask = |body: Value| dispatch_with_origin(&shared, body, CommandOrigin::Local);
+        let shown = |thread: &Value| -> Vec<String> {
+            let all = thread["messages"].as_array().expect("messages").iter();
+            all.map(|it| it["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let since = old.to_rfc3339();
+        let thread = json!({"type":"jake","op":"thread","since":since});
+        assert_eq!(shown(&ask(thread.clone()).await).len(), 5);
+
+        ask(json!({"type":"jake","op":"settings","settings":{"keep_days":30}})).await;
+        tidy(&shared).await.unwrap();
+        assert_eq!(shown(&ask(thread).await), ["star", "news-1", "new"]);
+
+        let clear =
+            |keep: bool| json!({"type":"jake","op":"clear","since":since,"keep_important":keep});
+        assert_eq!(shown(&ask(clear(true)).await), ["star", "news-1"]);
+        assert_eq!(shown(&ask(clear(false)).await), ["news-1"]);
+
+        // One that waits for its answer is not lost.
+        let db = shared.lock().await;
+        db.jake_add_message("asked", "hello?", Utc::now()).unwrap();
+        drop(db);
+        assert_eq!(ask(clear(false)).await["type"], "error");
     }
 
     #[tokio::test]

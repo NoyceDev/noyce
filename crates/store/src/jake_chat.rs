@@ -466,6 +466,71 @@ impl Database {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Deletes what was said in the conversation before `before`. Important messages stay when
+    /// `keep_important`, and so do those that no agent has got yet.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the change fails.
+    pub fn jake_clear_chat(
+        &self,
+        before: DateTime<Utc>,
+        keep_important: bool,
+    ) -> Result<(), Error> {
+        const HIS: &str = "session_id IN (SELECT m.host_id FROM jake_session j
+                JOIN conversation_member m ON j.run_id IN (m.conversation_id, m.host_id)
+                WHERE j.kind = 'chat'
+            UNION SELECT m.native_id FROM jake_session j
+                JOIN conversation_member m ON j.run_id IN (m.conversation_id, m.host_id)
+                WHERE j.kind = 'chat')";
+        let old = "julianday(created_at) < julianday(?1)";
+        let chats = self.jake_chats()?;
+        let tx = self.conn.unchecked_transaction()?;
+        if !keep_important {
+            tx.execute(&format!("DELETE FROM jake_star WHERE {old}"), [before])?;
+        }
+        // An answer is found by what was asked before it. Kept alone, it is a row of its own.
+        tx.execute(
+            &format!(
+                "INSERT OR IGNORE INTO jake_message(id, text, created_at, session_id, about)
+                 SELECT event_id, content, created_at, '', ?2 FROM chat_event
+                 WHERE {HIS} AND {old} AND event_id IN (SELECT message_id FROM jake_star)"
+            ),
+            params![before, noyce_core::jake::SAID],
+        )?;
+        crate::mark_deleted(
+            &tx,
+            &format!("SELECT event_id FROM chat_event WHERE {HIS} AND {old}"),
+            [before],
+        )?;
+        tx.execute(
+            &format!("DELETE FROM chat_event WHERE {HIS} AND {old}"),
+            [before],
+        )?;
+        tx.execute(
+            &format!(
+                "DELETE FROM jake_message WHERE {old}
+                 AND (session_id IS NOT NULL OR error IS NOT NULL)
+                 AND id NOT IN (SELECT message_id FROM jake_star)"
+            ),
+            [before],
+        )?;
+        tx.execute_batch(
+            "DELETE FROM jake_reply WHERE message_id NOT IN (SELECT id FROM jake_message);
+             DELETE FROM jake_reaction WHERE message_id NOT LIKE 'news-%'
+                AND message_id NOT IN (SELECT id FROM jake_message)
+                AND message_id NOT IN (SELECT event_id FROM chat_event);",
+        )?;
+        // What he used on the way, for the sessions nothing is left of.
+        for chat in chats {
+            let left = "SELECT EXISTS(SELECT 1 FROM chat_event WHERE session_id = ?1)";
+            if !tx.query_row(left, [&chat], |row| row.get::<_, bool>(0))? {
+                crate::ledger::delete(&tx, &chat)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Where the turn of a chat of his stands: the state of its agent, when that last did
     /// something, and what that was.
     ///
@@ -862,5 +927,59 @@ mod tests {
         assert_eq!((&*chat.session_id, &*chat.host_id), ("h1", "h1-again"));
         assert!(db.jake_speaks_in("h1-again").unwrap());
         assert!(db.jake_speaks_in("h1").unwrap() && !db.jake_speaks_in("h2").unwrap());
+    }
+
+    #[test]
+    fn a_cleared_chat_keeps_what_is_important_and_what_still_waits() {
+        for keep in [true, false] {
+            let db = Database::open_in_memory().unwrap();
+            db.conn
+                .execute_batch(
+                    "INSERT INTO project(id,canonical_key,repo_root,name) VALUES('p','p','/p','p');
+                     INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at) VALUES
+                        ('codex:a','codex','cli','p','idle','2026-12-23T09:00:00Z','2026-12-23T09:00:00Z'),
+                        ('codex:b','codex','cli','p','idle','2026-12-23T09:00:00Z','2026-12-23T09:00:00Z');
+                     INSERT INTO conversation_member(host_id,conversation_id,native_id,position) VALUES
+                        ('h1','h1','codex:a',0),('h2','h2','codex:b',0);
+                     INSERT INTO chat_event(event_id,session_id,turn_index,role,content,created_at) VALUES
+                        ('1','codex:a',0,'user','one','2026-12-23T09:01:00Z'),
+                        ('2','codex:a',1,'assistant','First.','2026-12-23T09:02:00Z'),
+                        ('3','codex:a',2,'user','two','2026-12-23T09:03:00Z'),
+                        ('4','codex:a',3,'assistant','Second.','2026-12-23T09:04:00Z'),
+                        ('5','codex:a',4,'assistant','Later.','2026-12-23T11:00:00Z'),
+                        ('6','codex:b',0,'assistant','Not Jake.','2026-12-23T09:03:00Z');",
+                )
+                .unwrap();
+            db.jake_add_session("h1", None, "chat", "codex").unwrap();
+            for (id, given) in [("m1", true), ("m2", true), ("m3", false)] {
+                db.jake_add_message(id, id, at(1)).unwrap();
+                if given {
+                    db.jake_message_given(id, "h1").unwrap();
+                }
+            }
+            for id in ["m2", "2", "4"] {
+                db.jake_star(id, true, at(1)).unwrap();
+            }
+            db.jake_react("m1", true, Some("\u{1f44d}"), at(1)).unwrap();
+            let before = "2026-12-23T10:00:00Z".parse().unwrap();
+            db.jake_clear_chat(before, keep).unwrap();
+
+            let all = |sql: &str| -> Vec<String> {
+                let mut query = db.conn.prepare(sql).unwrap();
+                let rows = query.query_map([], |row| row.get(0)).unwrap();
+                rows.collect::<Result<_, _>>().unwrap()
+            };
+            let kept: &[&str] = if keep {
+                &["2", "4", "m2", "m3"]
+            } else {
+                &["m3"]
+            };
+            assert_eq!(all("SELECT id FROM jake_message ORDER BY id"), kept);
+            assert_eq!(
+                all("SELECT event_id FROM chat_event ORDER BY event_id"),
+                ["5", "6"]
+            );
+            assert!(all("SELECT message_id FROM jake_reaction").is_empty());
+        }
     }
 }

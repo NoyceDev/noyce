@@ -22,7 +22,7 @@ export class DemoJake {
   private reminders = [{ id: 1, text: 'Call the plumber', repeat: 'none', act: false, due_at: new Date(new Date().setHours(17, 0, 0, 0) + (new Date().getHours() >= 17 ? 86_400_000 : 0)).toISOString() }];
   private lists = ['Milk', 'Stamps'].map((text, id) => ({ id, list: 'today', text, done_at: null as string | null }));
   private settings = {
-    met: true, enabled: true, paused: false, on_phone: true, talks_in: [], machines: [], stay: false, nudges: true, morning_at: null, sources: ['quota', 'local'], auto_start: [], mappings: [],
+    met: true, enabled: true, paused: false, on_phone: true, talks_in: [], machines: [], stay: false, nudges: true, morning_at: null, keep_days: null, sources: ['quota', 'local'], auto_start: [], mappings: [],
     templates: {}, agent_order: [], claude_for: [], chat_agent: null, chat_model: null, daily_auto_start_cap: 5, task_cap_input_tokens: null, day_cap_input_tokens: null, trusted: {}, alerts: [],
   };
 
@@ -51,6 +51,7 @@ export class DemoJake {
         return thread();
       case 'react': return change({ reactions: request.emoji ? [{ mine: true, emoji: String(request.emoji) }] : [] });
       case 'star': return change({ starred: request.on === true });
+      case 'clear': this.messages = this.messages.filter((it) => it.id === 'news-2' || (request.keep_important && it.starred)); return thread();
       case 'search': {
         const text = String(request.text ?? '').toLowerCase();
         return { messages: this.messages.filter((it) => (!request.starred || it.starred) && it.text.toLowerCase().includes(text)) };

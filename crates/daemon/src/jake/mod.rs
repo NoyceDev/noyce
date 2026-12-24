@@ -96,6 +96,9 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
             continue;
         }
         chat::rest(&db).await;
+        if let Err(error) = chat::tidy(&db).await {
+            tracing::warn!("Jake's old messages could not be deleted: {error}");
+        }
         if let Err(error) = watcher.tick().await {
             tracing::warn!("Jake could not look for news: {error}");
         }

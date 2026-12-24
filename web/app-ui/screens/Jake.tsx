@@ -16,6 +16,7 @@ import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { type AgentTarget, putInBox, SendToAgent } from '../ui/SendToAgent';
 import { insertQuote } from '../ui/side-chat';
 import { Bubble, Quoted, plain, quoteOf } from '../ui/jake/Bubble';
+import { ClearChat } from '../ui/jake/ClearChat';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { JakeOnboarding } from '../ui/jake/JakeOnboarding';
 import { stepChatId } from '../data/step-chat';
@@ -221,7 +222,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
         <Write onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />
       </section>
       {picture && <SendToAgent.Provider value={TO_JAKE}><Lightbox image={picture} onClose={() => setPicture(null)} /></SendToAgent.Provider>}
-      {about && <About source={source} state={state} run={run} onTick={tick} busy={busy} onClose={() => setAbout(false)} onOpenSettings={onOpenSettings} />}
+      {about && <About source={source} state={state} run={run} onTick={tick} busy={busy} onClose={() => setAbout(false)} onCleared={() => { setAbout(false); void reload(); }} onOpenSettings={onOpenSettings} />}
     </main>
   );
 }
@@ -386,7 +387,7 @@ function Write({ onSend, onWake, answering, onAnswerNot }: { onSend: (text: stri
 type Run = (key: string, op: string, more: Record<string, unknown>) => Promise<void>;
 
 /** Behind his name: what he works on, will remind of, keeps and remembers. */
-function About({ source, state, run, onTick, busy, onClose, onOpenSettings }: { source: Source; state: JakeState | null; run: Run; onTick: (id: number, done: boolean) => void; busy: string; onClose: () => void; onOpenSettings: () => void }) {
+function About({ source, state, run, onTick, busy, onClose, onCleared, onOpenSettings }: { source: Source; state: JakeState | null; run: Run; onTick: (id: number, done: boolean) => void; busy: string; onClose: () => void; onCleared: () => void; onOpenSettings: () => void }) {
   const [, redraw] = useState(0);
   useEffect(() => { const timer = window.setInterval(() => redraw((n) => n + 1), 30_000); return () => window.clearInterval(timer); }, []);
   const head = useRef<HTMLHeadingElement>(null);
@@ -435,7 +436,10 @@ function About({ source, state, run, onTick, busy, onClose, onOpenSettings }: { 
       ))}
       <Memory source={source} />
       <p className="jake-used">{used.input_tokens + used.output_tokens === 0 ? 'No tokens used today.' : `Used today: ${compact(used.input_tokens + used.output_tokens)} tokens${used.cost_usd === null ? ', cost not known' : `, about ${money(used.cost_usd, 'exact')} at API prices`}.`}</p>
-      <button type="button" className="btn outline" onClick={onOpenSettings}><Icon name="settings" size={15} />Jake&rsquo;s settings</button>
+      <div className="jake-about-foot">
+        <button type="button" className="btn outline" onClick={onOpenSettings}><Icon name="settings" size={15} />Jake&rsquo;s settings</button>
+        <ClearChat source={source} className="btn outline" onDone={onCleared} />
+      </div>
     </aside>
   );
 }
