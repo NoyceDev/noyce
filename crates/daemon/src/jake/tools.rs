@@ -54,19 +54,19 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_jake",
             "annotations": own,
-            "description": "status: all going on. task: one task and its drafts. start: work on a ticket, or project, what and title. belongs (text: team or owner/repo): its tickets are for project. cancel. edit: reword a draft (part, text). list, add, done, undo, remove: their lists. remind (text, at or in_minutes; repeat; act), reminders, unremind (text): for later. read (file, page): what they sent. react (text: one emoji) to their last message.",
+            "description": "status: all tasks. task: one and its drafts. start: work on a ticket, or project, what and title. belongs (text: team or owner/repo): tickets for project. cancel. edit: reword a draft (part, text). send: a draft they just said yes to. list, add, done, undo, remove: their lists. remind (text, at or in_minutes; repeat; act), reminders, unremind (text): for later. read (file, page): what they sent. react (text: one emoji).",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],
                 "properties": {
-                    "op": { "type": "string", "enum": ["status", "task", "start", "belongs", "cancel", "edit", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "read", "react"] },
+                    "op": { "type": "string", "enum": ["status", "task", "start", "belongs", "cancel", "edit", "send", "list", "add", "done", "undo", "remove", "remind", "reminders", "unremind", "read", "react"] },
                     "task": { "type": "string", "description": "Key or name." },
                     "ticket": { "type": "string", "description": "NOY-42, owner/repo#7, address" },
                     "project": word,
                     "what": { "type": "string", "description": "All they said, in their words, also about a ticket." },
                     "title": word,
                     "how": { "type": "string", "enum": ["implement_only", "investigate_only", "review"], "description": "else implement_only; review: a pull request" },
-                    "check": { "type": "string", "description": "Only if they want it checked: an agent, or any" },
+                    "check": { "type": "string", "description": "If they want a check: an agent, or any" },
                     "agent": { "type": "string", "description": "Only if named; see noyce_targets" },
                     "model": word,
                     "effort": word,
@@ -378,7 +378,16 @@ pub(super) async fn work(
             }
             drop(guard);
             super::outbox::Outbox::shared(db).withdraw(&task.id);
-            Ok("Changed. The person sees the new draft and sends it with the button.".to_owned())
+            Ok("Changed. The person sees the new draft and sends it with the button, or by writing \u{201c}send it\u{201d}.".to_owned())
+        }
+        "send" => {
+            let task = find(&*db.lock().await, named()?)?;
+            let seen = super::chat::take_yes(&task.id).ok_or(
+                "Not sent: their last message is no yes to this draft as it is now. They can press the button or write \u{201c}send it\u{201d}.",
+            )?;
+            let outbox = super::outbox::Outbox::shared(db);
+            outbox.publish(&task.id, None, Some(&seen)).await?;
+            Ok("Sent.".to_owned())
         }
         "list" => {
             let only = word(args, "list").map(str::to_owned);

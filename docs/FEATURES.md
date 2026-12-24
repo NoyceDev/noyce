@@ -335,7 +335,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Claude model versions.** The model menu names Claude models by the version your chats ran, such as Opus 5.5.
 - **Your colors.** A true black dark theme, the default, and a warm light one. Settings > Appearance has a preset, background, text and accent color for each, and a font size.
 - **Waiting messages.** What you send while the agent works waits at the end of the chat. Send it now, edit it or remove it there.
-- **Notifications.** They name the chat and start with what the agent said, encrypted for your phone. Choose what you hear about, and set quiet hours.
+- **Notifications.** They name the chat and start with what the agent said, encrypted for your phone. Each kind has its own switch, and you can set quiet hours.
 - **Stay connected on Android.** Optional: keep the link while agents work, with a small notification that says who is working and who needs you.
 - **Agent habits.** Ask every agent to check its limits before long work, globally or per project.
 - **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity, on that agent's card in Settings > Agents.

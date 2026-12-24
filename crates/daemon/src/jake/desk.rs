@@ -604,7 +604,7 @@ async fn draft(
     }
     tell(db, &task, BriefKind::DraftReady, "").await?;
     Ok(format!(
-        "Written down as {key}. Nothing happened yet: the person sees it now and says yes with the button. Change it with noyce_jake edit (task {key}, text: all of it in this form).\n\n{body}"
+        "Written down as {key}. Nothing happened yet: the person sees it now, and sends it with the button or by saying yes. Change it with noyce_jake edit (task {key}, text: all of it in this form).\n\n{body}"
     ))
 }
 
