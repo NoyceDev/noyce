@@ -1,7 +1,7 @@
 // AccountSource: the website and phone app. Live over the encrypted Remote channel while the
 // desktop is reachable; otherwise the last snapshot the desktop published to the account.
 import { supabase } from '../../lib/supabase';
-import { publishWidgetSnapshot } from '../../lib/widget-bridge';
+import { clearWidgets, hasWidgets, publishWidgetSnapshot, type WidgetJake } from '../../lib/widget-bridge';
 import { forgetDevice } from '../../lib/remote-device';
 import { removeDevicePushBeforeSignOut } from '../../lib/notifications';
 import { RECONNECT_AFTER_AWAY_MS, RemoteLink } from './remote';
@@ -84,6 +84,8 @@ export class AccountSource implements Source {
       await offlineChatStore?.clearAll?.().catch(() => undefined);
       drafts.clearAll();
       writeLastLink(null);
+      this.widgetJake = null;
+      clearWidgets();
       await supabase.auth.signOut();
       this.chatCursors.clear();
       this.ownerId = '';
@@ -316,6 +318,8 @@ export class AccountSource implements Source {
         profile_name: s.active_profile_name ?? null,
         remote_enabled: s.remote_enabled ?? null,
         headless: s.headless ?? null,
+        // The account's copy says nothing about him.
+        jake: this.widgetJake,
         ...(Array.isArray(s.waiting)
           ? {
               waiting: s.waiting.map((item) => ({
@@ -436,8 +440,41 @@ export class AccountSource implements Source {
     this.link.cameBack(RECONNECT_AFTER_AWAY_MS + 1);
     await this.link.back();
     await this.saving;
-    await this.chats();
+    const chats = await this.chats();
     await this.saving;
+    await this.fillWidgets(chats);
+  }
+
+  /** The slower part of the widgets, usage and limits, as last read from the computer. */
+  private widgetUsage: { host: string; at: number; usage: Reply | null; limits: Reply | null } | null = null;
+  private widgetJake: WidgetJake | null = null;
+
+  /**
+   * Fills the Android home-screen widgets from the computer itself, so they do not need usage to be
+   * published to the account. Usage is asked for again after five minutes, the rest is what is known.
+   */
+  async fillWidgets(chats: Chat[], jake?: WidgetJake | null): Promise<void> {
+    if (jake !== undefined) this.widgetJake = jake;
+    if (!hasWidgets() || !this.live) return;
+    const host = this.link.desktopId || '';
+    if (this.widgetUsage?.host !== host || Date.now() - this.widgetUsage.at > 300_000) {
+      const ask = (request: Record<string, unknown>, reply: string) => this.link.request(request, reply, undefined, 60000).catch(() => null);
+      const [usage, limits] = await Promise.all([ask({ type: 'insights', range: 'today' }, 'insights'), ask({ type: 'provider_usage' }, 'provider_usage')]);
+      if ((this.link.desktopId || '') !== host || (!usage && !limits)) return;
+      this.widgetUsage = { host, at: Date.now(), usage, limits };
+    }
+    const { usage, limits } = this.widgetUsage;
+    type Sent = Parameters<typeof publishWidgetSnapshot>;
+    const quota = ((limits?.providers as RawProvider[] | undefined) ?? []).filter((p) => p.enabled !== false).flatMap((p): Record<string, unknown>[] => {
+      if (p.auth_state) return [{ provider: p.provider, expired: true }];
+      const tightest = p.headline_window == null ? undefined : p.windows[p.headline_window];
+      return tightest && !tightest.reset_passed ? [{ ...tightest, provider: p.provider }] : [];
+    });
+    publishWidgetSnapshot(new Date().toISOString(), usage?.activity_heatmap as Sent[1], quota as unknown as Sent[2], [], usage?.timeline as Sent[4], {
+      host_name: this.link.desktopName || null,
+      waiting: chats.filter((c) => c.state === 'waiting' && !c.archived).map((c) => ({ agent: c.agent, project: c.project })),
+      jake: this.widgetJake,
+    }, true);
   }
 
   private async reconcileAndSyncOffline(chats: Chat[]): Promise<void> {

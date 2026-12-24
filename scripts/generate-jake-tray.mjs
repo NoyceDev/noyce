@@ -1,9 +1,9 @@
 // Draws the frames of Jake's tray icon into scripts/jake-tray. The shape, colours and poses are
 // those of web/app-ui/ui/jake/motion.mjs, with larger eyes so he reads at 16 px. Which frames
 // play, and for how long, is in apps/desktop/src/tray-jake.ts. Also draws his picture for
-// notifications. Run after npm ci --prefix web.
+// notifications and his outfits for the Android widget. Run after npm ci --prefix web.
 import { createRequire } from 'node:module';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 const sharp = createRequire(new URL('../web/package.json', import.meta.url))('sharp');
 
@@ -43,3 +43,11 @@ const tile = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="192" he
 const picture = await sharp(tile).composite([{ input: head, top: 26, left: 28 }]).png({ palette: true }).toBuffer();
 for (const to of ['../web/public/icons/jake-192.png', '../mobile/android/app/src/main/res/drawable-nodpi/jake.png'])
   await sharp(picture).toFile(fileURLToPath(new URL(to, import.meta.url)));
+
+// In each outfit, for his home-screen widget.
+for (const outfit of ['plain', 'builder', 'detective', 'reviewer', 'night', 'assistant', 'bouncer', 'morning']) {
+  // Room for what he holds and its light, which reach past the drawing.
+  const svg = (await readFile(new URL(`../docs/brand/jake/${outfit}.svg`, import.meta.url), 'utf8')).replace('viewBox="0 0 300 280"', 'viewBox="-30 -12 336 314"');
+  await sharp(Buffer.from(svg), { density: 200 }).resize(240, 224, { fit: 'contain', background: '#0000' }).png({ palette: true })
+    .toFile(fileURLToPath(new URL(`../mobile/android/app/src/main/res/drawable-nodpi/jake_${outfit === 'assistant' ? 'secretary' : outfit}.png`, import.meta.url)));
+}

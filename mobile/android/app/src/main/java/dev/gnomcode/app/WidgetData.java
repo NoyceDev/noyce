@@ -23,12 +23,24 @@ import java.util.Locale;
 final class WidgetData {
     private static final String PREFS = "gnomcode_widgets";
     private static final String KEY = "snapshot";
+    private static final String JAKE_WROTE = "jake_wrote";
     static final int[] LEVELS = {0xFF0D0D0D, 0xFF1F2B08, 0xFF4C650C, 0xFF8CB518, 0xFFC9F24B};
 
     private WidgetData() {}
 
     static void save(Context context, String json) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json).apply();
+    }
+
+    /** Jake wrote while the app was not on screen; until the person opens it. */
+    static void jakeWrote(Context context, boolean wrote) {
+        if (wrote == jakeWrote(context)) return;
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(JAKE_WROTE, wrote).apply();
+        refreshAll(context);
+    }
+
+    static boolean jakeWrote(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(JAKE_WROTE, false);
     }
 
     static JSONObject load(Context context) {
@@ -47,6 +59,7 @@ final class WidgetData {
         LimitsWidgetProvider.updateAll(context, mgr, mgr.getAppWidgetIds(new ComponentName(context, LimitsWidgetProvider.class)));
         TodayWidgetProvider.updateAll(context, mgr, mgr.getAppWidgetIds(new ComponentName(context, TodayWidgetProvider.class)));
         WaitingWidgetProvider.updateAll(context, mgr, mgr.getAppWidgetIds(new ComponentName(context, WaitingWidgetProvider.class)));
+        JakeWidgetProvider.updateAll(context, mgr, mgr.getAppWidgetIds(new ComponentName(context, JakeWidgetProvider.class)));
     }
 
     static PendingIntent openApp(Context context) {

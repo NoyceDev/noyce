@@ -8,4 +8,5 @@
     <string name="widget_limits_desc">Remaining limits for each agent</string>
     <string name="widget_today_desc">Cost, tokens and agents waiting today</string>
     <string name="widget_waiting_desc">Agents waiting for you</string>
+    <string name="widget_jake_desc">What Jake is doing</string>
 </resources>

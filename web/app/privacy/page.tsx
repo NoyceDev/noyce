@@ -211,7 +211,8 @@ export default function Page() {
           read-only while your desktop is off. That copy never leaves your device, is never added to account sync, and
           is cleared automatically on sign-out, device removal, or from Settings &gt; Security. The Android app keeps a
           small summary on the phone for its home-screen
-          widgets (today&apos;s usage, limits, and agents waiting for you, with project names). It is excluded from
+          widgets (today&apos;s usage, limits, agents waiting for you, with project names, and how many things Jake is
+          working on and when his next reminder is). It is excluded from
           phone backups and asks for no permission beyond internet access.
         </p>
       </section>

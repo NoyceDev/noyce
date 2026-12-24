@@ -32,7 +32,11 @@ export type WidgetMeta = {
   headless?: boolean | null;
   waiting?: WidgetWaitingItem[];
   enabled_agents?: string[];
+  jake?: WidgetJake | null;
 };
+
+/** How Jake is, without what his work is called. */
+export type WidgetJake = { mood: string; outfit: string; working: number; waiting: number; next_reminder: string | null };
 
 type Bridge = { setSnapshot(options: { json: string }): Promise<void> };
 
@@ -66,6 +70,8 @@ export function widgetSnapshot(
   const headline = new Map<string, Quota>();
   for (const q of quota) {
     if (enabledSet && !enabledSet.has(q.provider)) continue;
+    // No reading is not a full limit.
+    if (!isQuotaExpired(q) && typeof q.used_pct !== 'number' && typeof q.remaining_pct !== 'number') continue;
     const seen = headline.get(q.provider);
     if (!seen) {
       headline.set(q.provider, q);
@@ -144,8 +150,14 @@ export function widgetSnapshot(
       };
     }),
     waiting,
+    jake: meta?.jake ?? null,
   };
 }
+
+const SENT_KEY = 'noyce-widgets-at';
+
+/** Whether there are widgets to fill: only in the Android app. */
+export const hasWidgets = (): boolean => bridge() !== undefined;
 
 /** Sends the snapshot to the widgets when running in the Android app. Fails silently. */
 export function publishWidgetSnapshot(
@@ -155,8 +167,21 @@ export function publishWidgetSnapshot(
   sessions: Session[],
   today?: Today,
   meta?: WidgetMeta,
+  /** Straight from the computer, not the account's copy. */
+  live = false,
 ): void {
   const target = bridge();
   if (!target || !generatedAt) return;
+  try {
+    // The account's copy can be older than what the computer itself said last.
+    if (!live && Date.parse(localStorage.getItem(SENT_KEY) ?? '') > Date.parse(generatedAt)) return;
+    localStorage.setItem(SENT_KEY, generatedAt);
+  } catch { /* storage unavailable */ }
   target.setSnapshot({ json: JSON.stringify(widgetSnapshot(generatedAt, heatmap, quota, sessions, today, meta)) }).catch(() => undefined);
+}
+
+/** After signing out the widgets show nothing of the account. */
+export function clearWidgets(): void {
+  try { localStorage.removeItem(SENT_KEY); } catch { /* storage unavailable */ }
+  bridge()?.setSnapshot({ json: 'null' }).catch(() => undefined);
 }

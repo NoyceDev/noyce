@@ -10,10 +10,12 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - Lime marks the main action, moss what is selected or switched on, and amber what needs you, in the dark and the light theme.
 - Dragging a pane shows the exact place it will take, for every kind of pane. Drop it on most of another pane, or on its header, and both become tabs; drop it near an edge to split. Swapping two panes is in the Move workspace pane menu.
 - Pictures that a reply or a Markdown file names are shown in place.
+- A home-screen widget for Jake on Android: what he is doing, dressed for it.
 
 ### Fixes
 
 - A message the agent still held was shown twice.
+- The Android home-screen widgets said "Sign in" although you were signed in. They are filled from your computer now, also when no usage is published to your account.
 - In a narrow window the song in the footer covered the last agent's limit, and the chat's top row showed through the Overview.
 
 ## 2.5.1 - 2026-12-24

@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { phoneBridge, phoneStatus, setStayMode, showPhoneStatus, stayMode, type StayMode, type TaskCount } from '../../lib/phone-status';
 import { getNotificationPermission, requestNotificationPermission } from '../../lib/notifications';
+import { hasWidgets, type WidgetJake } from '../../lib/widget-bridge';
 import type { AccountSource } from '../data/account';
+import { type JakeState, widgetJake } from '../data/jake';
 import { useDataChanged } from '../data/changes';
 import type { Chat, Source } from '../data/source';
 import { Group, Row, Segmented } from '../screens/Settings';
@@ -47,6 +49,22 @@ export function usePhoneStatus(source: Source, chats: Chat[] | null, jake: { moo
     if (!phone || !chats) return;
     void showPhoneStatus(phoneStatus(chats, agentName, tasks, { waits: jake?.mood === 'waiting', line: jake?.line ?? '' }), source.connection?.desktopName ?? '');
   }, [phone, source, chats, tasks, jake?.mood, jake?.line, looks]);
+}
+
+/** Keeps the home-screen widgets up to date while the app is open. Does nothing outside the Android app. */
+export function useWidgets(source: Source, chats: Chat[] | null, jake: JakeState | null): void {
+  const waits = JSON.stringify(chats?.filter((c) => c.state === 'waiting' && !c.archived).map((c) => [c.agent, c.project]));
+  const his = JSON.stringify(widgetJake(jake));
+  const now = useRef(chats);
+  now.current = chats;
+  useEffect(() => {
+    if (source.kind !== 'account' || !hasWidgets() || !waits) return undefined;
+    const fill = () => { void (source as AccountSource).fillWidgets(now.current ?? [], JSON.parse(his) as WidgetJake | null); };
+    // The list and Jake arrive one after the other.
+    const soon = window.setTimeout(fill, 500);
+    const later = window.setInterval(fill, 300_000);
+    return () => { window.clearTimeout(soon); window.clearInterval(later); };
+  }, [source, waits, his]);
 }
 
 /** Settings > Notifications, in the Android app only. */

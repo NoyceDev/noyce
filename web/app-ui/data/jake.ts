@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { announceChange, useDataChanged } from './changes';
 import type { Source } from './source';
 import { withAttachments } from '../ui/attachment-upload';
+import type { WidgetJake } from '../../lib/widget-bridge';
 
 export type JakeMood = 'watching' | 'working' | 'waiting' | 'done';
 
@@ -179,6 +180,16 @@ export function useJakeState(source: Source, enabled = true) {
 export function moodOfAll(jake: JakeState | null, chats: { state?: string }[] | null): JakeMood {
   if (jake?.mood === 'waiting' || chats?.some((it) => it.state === 'waiting')) return 'waiting';
   return jake?.mood === 'working' || chats?.some((it) => it.state === 'running') ? 'working' : 'watching';
+}
+
+/** What his home-screen widget shows: how many, never what they are called. */
+export function widgetJake(jake: JakeState | null): WidgetJake | null {
+  if (!jake?.settings.enabled) return null;
+  const count = (...at: string[]) => jake.tasks.filter((it) => at.includes(it.task.status)).length;
+  return {
+    mood: jake.mood, outfit: jake.outfit ?? 'plain', working: count('running', 'publishing'), waiting: count('drafted'),
+    next_reminder: jake.reminders.map((it) => it.due_at).filter((at) => Date.parse(at) > Date.now()).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null,
+  };
 }
 
 /** What he wears: himself when the desktop does not say, nothing yet while it has not answered. */

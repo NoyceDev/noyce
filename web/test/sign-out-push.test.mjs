@@ -66,7 +66,7 @@ test('AccountSource signs out after removing the push address, even when removal
   '../../lib/supabase':{supabase},
   '../../lib/notifications':{removeDevicePushBeforeSignOut:async()=>{steps.push('removePush');return false;}},
   '../../lib/remote-device':{forgetDevice:async()=>{steps.push('forgetDevice');throw new Error('storage blocked');}},
-  '../../lib/widget-bridge':{publishWidgetSnapshot(){}},
+  '../../lib/widget-bridge':{publishWidgetSnapshot(){},clearWidgets(){},hasWidgets:()=>false},
   './remote':{RemoteLink:class{desktopId='';start(){}reconnect(){steps.push('reconnect');}}},
   '../ui/drafts':{drafts:{clearAll(){steps.push('clearDrafts');}}},
  };
