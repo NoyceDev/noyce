@@ -260,6 +260,15 @@ impl Database {
         Ok(inserted)
     }
 
+    /// Where the stored chats end now, for [`Database::conversation_chat_after_seq`].
+    ///
+    /// # Errors
+    /// Returns an error if history cannot be read.
+    pub fn last_chat_seq(&self) -> Result<i64, Error> {
+        let last = "SELECT COALESCE(MAX(rowid), 0) FROM chat_event";
+        Ok(self.conn.query_row(last, [], |row| row.get(0))?)
+    }
+
     /// Full-text searches chat messages (user prompts, agent replies, and tool output summaries)
     /// across all non-deleted chats using the SQLite FTS5 index.
     ///
