@@ -3031,6 +3031,25 @@ test('push notifications: budget category opt-in, settings persistence, and axe 
   await budgetSwitch.click();
   await expect(budgetSwitch).toHaveAttribute('aria-checked', initial === 'true' ? 'false' : 'true');
 
+  // Each kind has its own switch: background tasks go quiet and long work still tells.
+  const background = dialog.getByRole('switch', { name: 'A background task finished' });
+  const finished = dialog.getByRole('switch', { name: 'Long work finished' });
+  const minutes = dialog.getByRole('spinbutton', { name: 'Counts as long after' });
+  await background.click();
+  await expect(background).toHaveAttribute('aria-checked', 'false');
+  await expect(finished).toHaveAttribute('aria-checked', 'true');
+  await minutes.fill('15');
+  await minutes.press('Enter');
+  await dialog.getByRole('switch', { name: 'Show what the agent said' }).click();
+  if (process.env.JAKE_SHOTS) for (const width of [390, 1280]) { await page.setViewportSize({ width, height: 1500 }); await page.screenshot({ path: `${process.env.JAKE_SHOTS}/notify-${width}.png` }); }
+  await dialog.getByRole('button', { name: 'Appearance', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Notifications', exact: true }).click();
+  await expect(background).toHaveAttribute('aria-checked', 'false');
+  await expect(minutes).toHaveValue('15');
+  await expect(dialog.getByRole('switch', { name: 'Show what the agent said' })).toHaveAttribute('aria-checked', 'false');
+  await finished.click();
+  await expect(minutes).toHaveCount(0);
+
   const axe = await new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
   expect(axe.violations).toEqual([]);
 });

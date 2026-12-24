@@ -256,7 +256,7 @@ export function Clock({ label, value, onSave }: { label: string; value: string; 
 }
 
 /** A number, saved when the person leaves it. */
-function Count({ title, unit, value, min, max, none, onSave }: { title: string; unit?: string; value: number | null; min: number; max?: number; /** Empty means no such figure. */ none?: boolean; onSave: (value: number | null) => void }) {
+export function Count({ title, unit, value, min, max, none, onSave }: { title: string; unit?: string; value: number | null; min: number; max?: number; /** Empty means no such figure. */ none?: boolean; onSave: (value: number | null) => void }) {
   const [text, setText] = useState(String(value ?? ''));
   useEffect(() => setText(String(value ?? '')), [value]);
   const save = () => {

@@ -872,6 +872,7 @@ async fn record_batch_notice(
     }
     let recorded = store(db, move |db| {
         let his = db.jake_sessions()?;
+        let preview = db.get_notification_settings()?.preview;
         for mut it in batch.decisions {
             let chat = &it.conversation_id;
             let ended = matches!(
@@ -886,10 +887,11 @@ async fn record_batch_notice(
                 it.payload.session_title = title;
             }
             let said = match it.payload.event {
-                NotificationEventKind::TurnFinished => {
+                NotificationEventKind::TurnFinished if preview => {
                     db.finished_answer(chat, chrono::Utc::now() - JUST_NOW)?
                 }
-                NotificationEventKind::ApprovalWaiting => asked_in(db, chat)?,
+                NotificationEventKind::ApprovalWaiting if preview => asked_in(db, chat)?,
+                NotificationEventKind::ApprovalWaiting => None,
                 _ => it.detail,
             };
             let words = noyce_core::notifications::notice(&it.payload, said.as_deref());
@@ -2564,6 +2566,80 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn a_notice_keeps_what_the_agent_said_to_itself_when_asked() {
+        use noyce_core::notifications as n;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let now = chrono::Utc::now();
+        let project = noyce_core::Project::from_origin(None, "/work/shop", None);
+        let session = noyce_core::Session {
+            id: "codex:said".into(),
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: Some("Empty carts".into()),
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let read = noyce_store::SourceCheckpoint {
+            file_path: "said".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: String::new(),
+            last_ingested_at: now,
+        };
+        let said = noyce_core::ChatEvent {
+            event_id: "said:1".into(),
+            session_id: session.id.clone(),
+            turn_index: 1,
+            role: noyce_core::ChatRole::Assistant,
+            content: "The cart keeps its items.".into(),
+            tool_name: None,
+            status: None,
+            created_at: now,
+        };
+        db.lock()
+            .await
+            .commit_batch_with_chat(&[project], &[session], &[], &[], &[], &read, &[said])
+            .expect("chat");
+        for (preview, body) in [
+            (true, "The cart keeps its items."),
+            (false, "Codex is done."),
+        ] {
+            db.lock()
+                .await
+                .save_notification_settings(&n::NotificationSettings {
+                    preview,
+                    ..Default::default()
+                })
+                .expect("settings");
+            let decision = n::NotificationDecision {
+                dedup_id: format!("completed:said:{preview}"),
+                conversation_id: "codex:said".into(),
+                payload: n::RedactedNotificationPayload {
+                    event: n::NotificationEventKind::TurnFinished,
+                    agent: "Codex".into(),
+                    session_title: "Empty carts".into(),
+                },
+                detail: None,
+            };
+            record_batch_notice(
+                &db,
+                n::NotificationBatch {
+                    decisions: vec![decision],
+                },
+            )
+            .await;
+            let notices = db.lock().await.claim_automation_notices().expect("notices");
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].message, body);
+        }
     }
 
     #[tokio::test]

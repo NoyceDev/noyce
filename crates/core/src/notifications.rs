@@ -51,7 +51,7 @@ pub enum NotificationEventKind {
     /// Provider quota reset (`reset_passed` followed by a fresh reading).
     LimitReset,
     /// At the current pace a provider quota runs out within [`RUN_OUT_WARNING_MINUTES`], before it
-    /// resets. Shares the `limit_low` setting.
+    /// resets.
     LimitRunningOut,
     /// A working or waiting session's process exited or the session ended.
     SessionStopped,
@@ -115,6 +115,14 @@ pub struct NotificationSettings {
     pub limit_low: bool,
     /// Notify when a provider quota window passes reset and receives a fresh reading.
     pub limit_reset: bool,
+    /// Notify when a provider quota runs out soon at the current pace.
+    pub limit_running_out: bool,
+    /// Notify when a background task an agent started is done.
+    pub background_finished: bool,
+    /// Notify when a background task an agent started failed.
+    pub background_failed: bool,
+    /// Say what the agent said or asks in the notification, not only that it did.
+    pub preview: bool,
     /// Notify when a session stops.
     pub session_stopped: bool,
     /// Notify when a session reports an error.
@@ -137,6 +145,10 @@ impl Default for NotificationSettings {
             turn_finished_min_minutes: 2,
             limit_low: true,
             limit_reset: true,
+            limit_running_out: true,
+            background_finished: true,
+            background_failed: true,
+            preview: true,
             session_stopped: true,
             needs_attention: true,
             budget_alert: true,
@@ -165,18 +177,14 @@ impl NotificationSettings {
     pub const fn is_enabled(&self, kind: NotificationEventKind) -> bool {
         match kind {
             NotificationEventKind::ApprovalWaiting => self.approval_waiting,
-            NotificationEventKind::TurnFinished | NotificationEventKind::BackgroundTaskFinished => {
-                self.turn_finished
-            }
-            NotificationEventKind::LimitLow | NotificationEventKind::LimitRunningOut => {
-                self.limit_low
-            }
+            NotificationEventKind::TurnFinished => self.turn_finished,
+            NotificationEventKind::BackgroundTaskFinished => self.background_finished,
+            NotificationEventKind::BackgroundTaskFailed => self.background_failed,
+            NotificationEventKind::LimitLow => self.limit_low,
+            NotificationEventKind::LimitRunningOut => self.limit_running_out,
             NotificationEventKind::LimitReset => self.limit_reset,
-            // Conversation lifecycle events can be configured independently.
             NotificationEventKind::SessionStopped => self.session_stopped,
-            NotificationEventKind::NeedsAttention | NotificationEventKind::BackgroundTaskFailed => {
-                self.needs_attention
-            }
+            NotificationEventKind::NeedsAttention => self.needs_attention,
             NotificationEventKind::BudgetWarning | NotificationEventKind::BudgetExceeded => {
                 self.budget_alert
             }
@@ -1220,6 +1228,24 @@ mod tests {
     }
 
     #[test]
+    fn background_tasks_and_running_out_have_their_own_switches() {
+        use NotificationEventKind as Kind;
+        let off = NotificationSettings {
+            limit_running_out: false,
+            background_finished: false,
+            background_failed: false,
+            ..Default::default()
+        };
+        for (still_on, off_now) in [
+            (Kind::TurnFinished, Kind::BackgroundTaskFinished),
+            (Kind::NeedsAttention, Kind::BackgroundTaskFailed),
+            (Kind::LimitLow, Kind::LimitRunningOut),
+        ] {
+            assert!(off.is_enabled(still_on) && !off.is_enabled(off_now));
+        }
+    }
+
+    #[test]
     fn error_and_stop_preferences_are_independent_of_approval_and_finish() {
         let settings = NotificationSettings {
             approval_waiting: true,
@@ -1680,6 +1706,7 @@ mod tests {
             turn_finished_min_minutes: 2,
             limit_low: false,
             limit_reset: false,
+            limit_running_out: false,
             ..Default::default()
         };
         let t0 = base_time();

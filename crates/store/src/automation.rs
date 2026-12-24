@@ -514,6 +514,8 @@ impl Database {
         let mut settings = row.unwrap_or_default();
         settings.session_stopped = settings.turn_finished;
         settings.needs_attention = settings.approval_waiting;
+        settings.background_finished = settings.turn_finished;
+        settings.limit_running_out = settings.limit_low;
         let raw: Option<String> = self
             .conn
             .query_row(
@@ -531,6 +533,12 @@ impl Database {
             settings.needs_attention = value["needs_attention"]
                 .as_bool()
                 .unwrap_or(settings.needs_attention);
+            // Saved before they had a switch of their own, these go by the one they shared.
+            let or = |key: &str, shared: bool| value[key].as_bool().unwrap_or(shared);
+            settings.background_finished = or("background_finished", settings.turn_finished);
+            settings.background_failed = or("background_failed", settings.needs_attention);
+            settings.limit_running_out = or("limit_running_out", settings.limit_low);
+            settings.preview = or("preview", true);
             settings.budget_alert = value["budget_alert"].as_bool().unwrap_or(true);
             settings.managed_only = value["managed_only"].as_bool().unwrap_or(false);
             settings.jake = value["jake"].as_bool().unwrap_or(true);
@@ -568,7 +576,7 @@ impl Database {
                 Utc::now().to_rfc3339()
             ],
         )?;
-        let filters = serde_json::json!({"session_stopped":s.session_stopped,"needs_attention":s.needs_attention,"budget_alert":s.budget_alert,"managed_only":s.managed_only,"jake":s.jake,"quiet":s.quiet});
+        let filters = serde_json::json!({"session_stopped":s.session_stopped,"needs_attention":s.needs_attention,"budget_alert":s.budget_alert,"managed_only":s.managed_only,"jake":s.jake,"quiet":s.quiet,"background_finished":s.background_finished,"background_failed":s.background_failed,"limit_running_out":s.limit_running_out,"preview":s.preview});
         tx.execute("INSERT INTO desktop_preferences(key,value) VALUES ('notification_filters',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [filters.to_string()])?;
         tx.commit()?;
         Ok(())
@@ -766,6 +774,10 @@ mod tests {
             budget_alert: false,
             limit_low: false,
             limit_reset: true,
+            limit_running_out: true,
+            background_finished: false,
+            background_failed: true,
+            preview: false,
             jake: false,
             quiet: Some((
                 NaiveTime::from_hms_opt(22, 0, 0).unwrap(),
@@ -774,6 +786,15 @@ mod tests {
         };
         db.save_notification_settings(&updated).expect("save");
         assert_eq!(db.get_notification_settings().expect("reload"), updated);
+        db.conn
+            .execute(
+                "UPDATE desktop_preferences SET value = '{\"needs_attention\":false}' WHERE key = 'notification_filters'",
+                [],
+            )
+            .expect("as an older Noyce saved it");
+        let older = db.get_notification_settings().expect("older");
+        assert!(older.background_finished && !older.background_failed);
+        assert!(!older.limit_running_out && older.preview);
         db.save_notification_settings(&defaults).expect("loud");
 
         let payload = noyce_core::notifications::RedactedNotificationPayload {

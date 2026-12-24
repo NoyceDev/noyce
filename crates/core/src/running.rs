@@ -1277,7 +1277,7 @@ mod notification_tests {
                 .is_none()
         );
         let settings = NotificationSettings {
-            needs_attention: false,
+            background_failed: false,
             ..NotificationSettings::default()
         };
         assert!(
