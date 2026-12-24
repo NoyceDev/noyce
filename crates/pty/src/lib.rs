@@ -234,6 +234,10 @@ fn keep_resume_mode(
     launch
 }
 
+/// Codex's own option, for this launch only, not to ask at its start whether to update. The
+/// question holds the first message until somebody answers it in the terminal.
+pub const CODEX_NO_UPDATE_QUESTION: [&str; 2] = ["-c", "check_for_update_on_startup=false"];
+
 fn launch_with_effort(
     agent: &str,
     repo: &Path,
@@ -245,6 +249,11 @@ fn launch_with_effort(
         Some(id) => resume_command_with_model(agent, repo, id, model)?,
         None => launch_command(agent, repo, model)?,
     };
+    if agent == "codex" {
+        launch
+            .arguments
+            .extend(CODEX_NO_UPDATE_QUESTION.map(str::to_owned));
+    }
     if let Some(effort) = effort {
         validate_effort(agent, effort)?;
         if matches!(agent, "claude" | "claude-code") {
@@ -4649,6 +4658,27 @@ mod tests {
         }
     }
 
+    /// Codex asks at its start whether to update, and holds the first message until somebody
+    /// answers (seen live, 0.179.0): a task nobody watches never began.
+    #[test]
+    fn codex_does_not_ask_about_an_update_before_it_works() {
+        for resume in [None, Some("native-session")] {
+            let launch = |agent| {
+                launch_with_effort(agent, Path::new("."), None, resume, None)
+                    .unwrap()
+                    .arguments
+            };
+            assert!(
+                launch("codex")
+                    .windows(2)
+                    .any(|pair| pair == ["-c", "check_for_update_on_startup=false"])
+            );
+            for other in ["claude-code", "antigravity"] {
+                assert!(!launch(other).iter().any(|arg| arg == "-c"), "{other}");
+            }
+        }
+    }
+
     #[test]
     fn claude_effort_is_a_per_launch_flag_including_resumes() {
         for agent in ["claude", "claude-code"] {
@@ -7222,6 +7252,8 @@ mod launch_effort_tests {
             [
                 "--model",
                 "gpt-6.2-sol",
+                "-c",
+                "check_for_update_on_startup=false",
                 "-c",
                 "model_reasoning_effort=\"low\""
             ]

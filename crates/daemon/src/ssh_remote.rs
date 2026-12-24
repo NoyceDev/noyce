@@ -77,7 +77,12 @@ pub(crate) const AGENTS: &[RemoteAgent] = &[
         name: "Codex",
         model_flag: true,
         first_message: FirstMessage::Argument,
-        resume: &["resume", "--last"],
+        resume: &[
+            "resume",
+            "--last",
+            noyce_pty::CODEX_NO_UPDATE_QUESTION[0],
+            noyce_pty::CODEX_NO_UPDATE_QUESTION[1],
+        ],
     },
     RemoteAgent {
         id: "antigravity",
@@ -147,6 +152,9 @@ pub(crate) fn launch_words(
     prompt: Option<&str>,
 ) -> Vec<String> {
     let mut words = Vec::new();
+    if agent.id == "codex" {
+        words.extend(noyce_pty::CODEX_NO_UPDATE_QUESTION.map(str::to_owned));
+    }
     if let Some(model) = model.filter(|_| agent.model_flag) {
         words.extend(["--model".to_owned(), model.to_owned()]);
     }
@@ -4180,7 +4188,7 @@ exec /bin/sh -c "$cmd"
         );
         assert_eq!(
             line_for("codex", None, Some("-v please")),
-            "/home/dev/bin/codex -- '-v please'"
+            "/home/dev/bin/codex -c check_for_update_on_startup=false -- '-v please'"
         );
     }
 
@@ -4198,8 +4206,8 @@ exec /bin/sh -c "$cmd"
             ),
             (
                 "codex",
-                "/home/dev/bin/codex --model m 'hi there'",
-                "codex resume --last",
+                "/home/dev/bin/codex -c check_for_update_on_startup=false --model m 'hi there'",
+                "codex resume --last -c check_for_update_on_startup=false",
             ),
             ("antigravity", "/home/dev/bin/agy --model m", "agy"),
             ("opencode", "/home/dev/bin/opencode --model m", "opencode"),
