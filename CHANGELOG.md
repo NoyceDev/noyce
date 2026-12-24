@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.5.1 - Unreleased
+
+Jake works with every agent, and what 2.5.0 got wrong is fixed.
+
+### New
+
+- Settings > Notifications has a switch for each kind: long work done, an agent stopped, background tasks done or failed, limits low, running out or reset, and budgets.
+- Clear your chat with Jake, or let him delete old messages after a time. Important messages, reminders, lists and what waits for you stay.
+- Jake reads PDFs and large pictures you send him, with Claude Code, Codex and Antigravity.
+- Jake can say which check failed, find tickets that are not assigned to you, and list the folders on your SSH machines.
+- When an agent in a chat Jake opened asks you something, he passes the question on.
+
+### Fixes
+
+- Jake with Antigravity: reminders, lists and tasks failed with "permission was denied".
+- Pictures you attach reach Codex with your message.
+- Files over 1.5 MB could not be attached in the desktop app.
+- On the phone, one tap sends, the keyboard closes after it, and the page no longer jumps.
+- A message that was delivered was still shown as waiting in the agent's queue.
+- A Claude Code turn counted as done while it still worked, so a task could end early.
+- Five folders of ended tasks stopped Jake from starting new work. He makes room by himself now, and unsaved work is kept on the branch.
+- A task whose agent stopped can be tried again, and a task goes on when Noyce restarts while its agent starts.
+- Jake says when his agent is signed out, and tells what came of a yes you gave later.
+- Jake said an agent's limit was used up while some was left.
+- Codex's update question and Claude Code's "Trust this repository?" no longer stop work nobody watches.
+- A waiting Antigravity chat used a full processor core.
+- An edit of the same length made right after a checkout could be missed when work was saved.
+- The Insights page scrolled the whole window, and State could fill up with long commands.
+- A phone linked to an older Noyce says that the computer needs an update.
+- A deep command could end the background service.
+
 ## 2.5.0 - 2026-12-24
 
 Jake, the sidekick you text: he puts your agents to work, on one computer or several, and asks before anything goes out. Switching agents hands over a brief built from what really happened in the chat. The Android app connects in about a second, and true black is the new look.
