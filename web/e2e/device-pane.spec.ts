@@ -1,9 +1,8 @@
-import AxeBuilder from '@axe-core/playwright';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { componentFixture } from './component-fixture';
-import { test, expect, setTheme } from './fixtures';
+import { AxeBuilder, test, expect, setTheme } from './fixtures';
 
 const ONE_PIXEL_PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';

@@ -1,5 +1,4 @@
-import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
 
 // The Overview has one Workers row; it opens the Workers pane, which lists one-task workers

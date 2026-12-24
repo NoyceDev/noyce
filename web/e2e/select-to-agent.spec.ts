@@ -1,8 +1,7 @@
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
 import { SELECTS } from '../app-ui/ui/send-to-agent';
-import { test, expect } from './fixtures';
+import { AxeBuilder, test, expect } from './fixtures';
 
 // A new chat has no message box on a computer without an agent, as the CI machines are.
 test.use({ claudeInstalled: true });

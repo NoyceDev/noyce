@@ -3,10 +3,9 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { type Daemon, startDaemon } from './daemon';
-import { expect, setTheme, test } from './fixtures';
+import { AxeBuilder, expect, setTheme, test } from './fixtures';
 
 const SESSION = 'his-session';
 const PR = '# Keep items in the cart when the page reloads\n\nThe cart was only kept in memory. It is now stored with the session.\n\n- Tests: 214 passed\n- Checked by a second agent';

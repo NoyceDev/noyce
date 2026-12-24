@@ -1,9 +1,8 @@
 // Jake's introduction: an example night that follows each choice. Nothing is watched, started or
 // trusted by it before the person says so.
-import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { type Daemon, startDaemon } from './daemon';
-import { expect, setTheme, test } from './fixtures';
+import { AxeBuilder, expect, setTheme, test } from './fixtures';
 
 let daemon: Daemon;
 test.beforeEach(async () => { daemon = await startDaemon({ noAgents: true }); });

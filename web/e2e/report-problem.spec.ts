@@ -1,7 +1,6 @@
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
 import type { Page, Route } from '@playwright/test';
-import { test, expect } from './fixtures';
+import { AxeBuilder, test, expect } from './fixtures';
 
 // Settings > Report a problem: opened from the footer icon, opt-in attachments with a preview of the
 // exact text, a draft that survives a failed send, and a success message that says where replies go.

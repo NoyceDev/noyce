@@ -1,3 +1,4 @@
+import Axe from '@axe-core/playwright';
 import { type Page, test as base, expect } from '@playwright/test';
 import { type Daemon, startDaemon } from './daemon';
 
@@ -25,13 +26,9 @@ export async function reportInstalled(page: Page, origin: string, agents: string
   });
 }
 
-/**
- * Switches the console to `theme` and waits until its colour transitions have finished, so a check
- * that reads colours (axe colour contrast, a screenshot) never sees a mid-transition blend.
- */
-export async function setTheme(page: Page, theme: string): Promise<void> {
-  await page.evaluate(async (value) => {
-    document.documentElement.dataset.theme = value;
+/** Waits until what fades or slides in now has done so. */
+function settled(page: Page): Promise<void> {
+  return page.evaluate(async () => {
     // Reading layout applies the new styles now, so their transitions are running below.
     void document.documentElement.offsetHeight;
     // Endless animations (loading shimmer) never finish, nor do those on elements that are not
@@ -39,7 +36,44 @@ export async function setTheme(page: Page, theme: string): Promise<void> {
     const ending = document.getAnimations().filter((a) => Number.isFinite(Number(a.effect?.getComputedTiming().endTime))
       && ((a.effect as KeyframeEffect | null)?.target?.checkVisibility() ?? true));
     await Promise.all(ending.map((a) => a.finished.catch(() => undefined)));
-  }, theme);
+  });
+}
+
+/**
+ * Switches the console to `theme` and waits until its colour transitions have finished, so a check
+ * that reads colours (axe colour contrast, a screenshot) never sees a mid-transition blend.
+ */
+export async function setTheme(page: Page, theme: string): Promise<void> {
+  await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+  await settled(page);
+}
+
+/**
+ * axe, which reads colours: a button that becomes enabled while it looks has its new colours at
+ * once, not a blend of both.
+ */
+export class AxeBuilder extends Axe {
+  readonly #view: Page;
+
+  constructor(options: { page: Page }) {
+    super(options);
+    this.#view = options.page;
+  }
+
+  override async analyze(): ReturnType<Axe['analyze']> {
+    const sheet = await this.#view.evaluateHandle(() => {
+      const still = new CSSStyleSheet();
+      still.replaceSync('*, ::before, ::after { transition: none !important; }');
+      document.adoptedStyleSheets.push(still);
+      return still;
+    });
+    await settled(this.#view);
+    try {
+      return await super.analyze();
+    } finally {
+      await sheet.evaluate((still) => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((it) => it !== still); });
+    }
+  }
 }
 
 /** One real daemon per worker; every test opens the app in a fresh browser context. */

@@ -1,7 +1,6 @@
-import AxeBuilder from '@axe-core/playwright';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 
 // Settings > Agents: each agent's card has a Limits row with the same exact-limits switch.
 // The list itself comes from the real daemon; turning one on is answered here so the test

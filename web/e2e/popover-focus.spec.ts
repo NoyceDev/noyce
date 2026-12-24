@@ -1,9 +1,8 @@
 // A popover opened from a button takes focus when it opens and gives it back to that button when it
 // closes (Escape or its Close button), so a keyboard or screen reader user is never left on the page.
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 // The new chat's message box shows only with an agent installed (fixtures.ts).
 test.use({ claudeInstalled: true });
 

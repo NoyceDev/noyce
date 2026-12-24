@@ -1,7 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 // Tests here use the new chat's message box, which shows only with an agent installed (fixtures.ts).
 test.use({ claudeInstalled: true });
 

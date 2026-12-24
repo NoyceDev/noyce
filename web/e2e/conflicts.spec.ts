@@ -1,5 +1,4 @@
-import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 
 const entry = {
   session_id: 'wt-a', branch: 'noyce/wt-a', base_branch: 'main', uncommitted: 'not_included',

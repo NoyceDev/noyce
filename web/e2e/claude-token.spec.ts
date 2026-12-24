@@ -1,10 +1,9 @@
-import AxeBuilder from '@axe-core/playwright';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { startDaemon } from './daemon';
-import { expect, test } from './fixtures';
+import { AxeBuilder, expect, test } from './fixtures';
 
 // Settings > Agents > "Use a long-lived Claude token for every Claude run in Noyce". The token is sent
 // once and never comes back: the desktop answers with configured, a four-character hint and

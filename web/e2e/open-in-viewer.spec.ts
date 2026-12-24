@@ -1,7 +1,6 @@
 import path from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { test, expect } from './fixtures';
+import { AxeBuilder, test, expect } from './fixtures';
 
 // Files Noyce cannot render get an "Open in external app" button; web links (pdf and html too) open in
 // Noyce's own browser pane on the desktop app, with a right-click menu for the system browser.

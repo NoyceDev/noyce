@@ -1,6 +1,5 @@
-import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { setTheme } from './fixtures';
+import { AxeBuilder, setTheme } from './fixtures';
 import fs from 'node:fs';
 import path from 'node:path';
 

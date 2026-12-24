@@ -1,8 +1,7 @@
 import path from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { startDaemon } from './daemon';
-import { test, expect, setTheme } from './fixtures';
-import AxeBuilder from '@axe-core/playwright';
+import { AxeBuilder, test, expect, setTheme } from './fixtures';
 
 for (const pane of ['spotify', 'pr:123']) {
   for (const action of ['detach', 'drag', 'menu']) {
