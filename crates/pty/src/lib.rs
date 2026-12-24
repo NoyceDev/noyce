@@ -3706,7 +3706,7 @@ async fn start_host(
 
 /// The host's process. What its agent may do comes from this launch alone: a Noyce that was started
 /// in a chat has that chat's access in its environment, and never passes it on.
-fn host_command(exe: &Path, args: &[String], env: &[(String, String)]) -> std::process::Command {
+fn host_command(exe: &Path, args: &[String], env: &[&(String, String)]) -> std::process::Command {
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args)
         .env_remove("CARGO_TARGET_DIR")
@@ -6642,15 +6642,15 @@ mod tests {
 
     #[test]
     fn the_access_of_the_chat_noyce_was_started_in_is_not_passed_on() {
-        let trust = |env: &[(String, String)]| {
+        let trust = |env: &[&(String, String)]| {
             let cmd = host_command(Path::new("noyce"), &[], env);
             let given: std::collections::HashMap<_, _> = cmd.get_envs().collect();
             [UNATTENDED_ENV, PROJECT_TRUST_ENV]
                 .map(|key| given[std::ffi::OsStr::new(key)].map(std::ffi::OsStr::to_owned))
         };
         assert_eq!(trust(&[]), [None, None], "taken out, not left as it is");
-        let own = [(PROJECT_TRUST_ENV.to_owned(), "edits".to_owned())];
-        assert_eq!(trust(&own), [None, Some("edits".into())]);
+        let own = (PROJECT_TRUST_ENV.to_owned(), "edits".to_owned());
+        assert_eq!(trust(&[&own]), [None, Some("edits".into())]);
     }
 
     #[test]
