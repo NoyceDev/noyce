@@ -16,6 +16,7 @@
 use crate::api::{AppState, validate_auth};
 use crate::connections::{self, Endpoints, Provider};
 use crate::forge::ForgeAuth as _;
+use crate::pr_review::{BitbucketCtx, ForgeCtx, GithubCtx, GitlabCtx, checks};
 use axum::{
     Json,
     extract::State,
@@ -129,11 +130,18 @@ impl Tool {
                 "get_issue",
                 "list_pull_requests",
                 "get_pull_request",
+                "get_checks",
             ],
-            Self::Gitlab => &["list_merge_requests", "get_merge_request", "get_issue"],
-            Self::Bitbucket => &["list_pull_requests", "get_pull_request"],
+            Self::Gitlab => &[
+                "list_issues",
+                "get_issue",
+                "list_merge_requests",
+                "get_merge_request",
+                "get_checks",
+            ],
+            Self::Bitbucket => &["list_pull_requests", "get_pull_request", "get_checks"],
             Self::Jira => &["search", "get_issue"],
-            Self::Linear => &["list_my_issues", "get_issue"],
+            Self::Linear => &["list_issues", "get_issue"],
             Self::Slack | Self::Discord => &[],
         }
     }
@@ -347,7 +355,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         schema(
             Tool::Github,
             &format!(
-                "Read and update GitHub as the account this chat's profile signed in with in Noyce. Reads: list_issues, get_issue, list_pull_requests, get_pull_request. Writes: comment (on an issue or pull request), create_issue, and set_issue_state (close or reopen an issue or pull request). {ASKS} {DATA}"
+                "Read and update GitHub as the account this chat's profile signed in with in Noyce. Reads: list_issues, get_issue, list_pull_requests, get_pull_request, get_checks (the checks of a pull request, failed ones first with the end of their log). Writes: comment (on an issue or pull request), create_issue, and set_issue_state (close or reopen an issue or pull request). {ASKS} {DATA}"
             ),
             json!({
                 "repo": { "type": "string", "description": "owner/name, for example acme/app." },
@@ -362,13 +370,13 @@ pub(crate) fn definitions() -> Vec<Value> {
         schema(
             Tool::Gitlab,
             &format!(
-                "Read and comment on GitLab merge requests, and create, close or reopen GitLab issues, as the account this chat's profile uses in Noyce (gitlab.com sign-in or a saved token, including self-hosted). Reads: list_merge_requests, get_merge_request, get_issue. Writes: comment (on a merge request; on an issue with issue true), create_issue, set_issue_state (close or reopen an issue). {ASKS} {DATA}"
+                "Read and comment on GitLab merge requests, and create, close or reopen GitLab issues, as the account this chat's profile uses in Noyce (gitlab.com sign-in or a saved token, including self-hosted). Reads: list_issues, get_issue, list_merge_requests, get_merge_request, get_checks (the pipeline jobs of a merge request, failed ones first with the end of their log). Writes: comment (on a merge request; on an issue with issue true), create_issue, set_issue_state (close or reopen an issue). {ASKS} {DATA}"
             ),
             json!({
                 "project": { "type": "string", "description": "Project path such as group/app, or its numeric ID." },
-                "iid": { "type": "integer", "minimum": 1, "description": "Number (IID) in the project: of the merge request for get_merge_request and comment, of the issue for get_issue, set_issue_state and comment with issue true." },
+                "iid": { "type": "integer", "minimum": 1, "description": "Number (IID) in the project: of the merge request for get_merge_request, get_checks and comment, of the issue for get_issue, set_issue_state and comment with issue true." },
                 "issue": { "type": "boolean", "description": "For comment: the number is an issue's." },
-                "state": { "type": "string", "enum": ["opened", "merged", "closed", "all"], "description": "For list_merge_requests: which ones, default opened. For set_issue_state: opened (reopen) or closed." },
+                "state": { "type": "string", "enum": ["opened", "merged", "closed", "all"], "description": "For list actions: which ones, default opened (merged: merge requests only). For set_issue_state: opened (reopen) or closed." },
                 "limit": limit,
                 "title": { "type": "string", "description": "For create_issue." },
                 "body": { "type": "string", "description": "For comment and create_issue: Markdown text." }
@@ -378,7 +386,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         schema(
             Tool::Bitbucket,
             &format!(
-                "Read and comment on Bitbucket Cloud pull requests as the account this chat's profile uses in Noyce. Reads: list_pull_requests, get_pull_request. Write: comment. {ASKS} {DATA}"
+                "Read and comment on Bitbucket Cloud pull requests as the account this chat's profile uses in Noyce. Reads: list_pull_requests, get_pull_request, get_checks (the builds of a pull request, failed ones first). Write: comment. {ASKS} {DATA}"
             ),
             json!({
                 "repo": { "type": "string", "description": "workspace/repo_slug, for example acme/app." },
@@ -409,13 +417,16 @@ pub(crate) fn definitions() -> Vec<Value> {
         schema(
             Tool::Linear,
             &format!(
-                "Read, comment on, move and create Linear issues as the account this chat's profile uses in Noyce. Reads: list_my_issues (open issues assigned to that account), get_issue. Writes: comment, set_issue_state (move an issue to a workflow state of its team, by name such as Done or by ID), create_issue. {ASKS} {DATA}"
+                "Read, comment on, move and create Linear issues as the account this chat's profile uses in Noyce. Reads: list_issues (everyone's, or with mine only those assigned to that account), get_issue. Writes: comment, set_issue_state (move an issue to a workflow state of its team, by name such as Done or by ID), create_issue. {ASKS} {DATA}"
             ),
             json!({
                 "id": { "type": "string", "description": "Issue identifier such as ENG-12." },
                 "limit": limit,
                 "body": { "type": "string", "description": "For comment: Markdown text. For create_issue: the description, Markdown." },
-                "state": { "type": "string", "description": "For set_issue_state: the workflow state's name (such as In Progress or Done) or ID." },
+                "query": { "type": "string", "description": "For list_issues: only issues with this in their title, project, label or team. Names are often spelled another way, so when it finds nothing, list without it and look yourself." },
+                "mine": { "type": "boolean" },
+                "after": { "type": "string", "description": "For list_issues: next of the page before." },
+                "state": { "type": "string", "description": "For list_issues: open (default), closed, all, or a workflow state's name such as Todo. For set_issue_state: the state's name (such as In Progress or Done) or ID." },
                 "team": { "type": "string", "description": "For create_issue: the team's key (such as ENG), name or ID." },
                 "title": { "type": "string", "description": "For create_issue." },
                 "assignee": { "type": "string", "description": "For create_issue: me, or the person's email or name." },
@@ -758,6 +769,12 @@ async fn call(ctx: Ctx<'_>, args: &Value) -> Result<Value, String> {
         Tool::Slack => slack(&ctx, args).await,
         Tool::Discord => discord(&ctx, args).await,
     };
+    let out = out.map(|mut value| {
+        if action.starts_with("list_") || action == "search" {
+            say_when_cut(&mut value, args);
+        }
+        value
+    });
     let secrets = ctx.secrets.lock().map(|s| s.clone()).unwrap_or_default();
     match out {
         Ok(mut value) | Err(Fail::Stopped(mut value)) => {
@@ -765,6 +782,26 @@ async fn call(ctx: Ctx<'_>, args: &Value) -> Result<Value, String> {
             Ok(value)
         }
         Err(Fail::Msg(message)) => Err(scrub_text(&message, &secrets)),
+    }
+}
+
+/// A page as long as was asked for is seldom the whole list, and an agent would tell it as that.
+fn say_when_cut(value: &mut Value, args: &Value) {
+    let default = if args["action"] == "search" {
+        10
+    } else {
+        DEFAULT_LIMIT
+    };
+    let most = args["limit"].as_u64().unwrap_or(u64::from(default));
+    let longest = |it: &serde_json::Map<String, Value>| {
+        let lists = it.values().filter_map(Value::as_array);
+        lists.map(Vec::len).max().unwrap_or_default()
+    };
+    let len = value.as_object().map_or(0, longest);
+    if len > 0 && (len as u64 >= most || value.get("next").is_some()) {
+        value["note"] = json!(format!(
+            "Only the first {len}. There may be more: narrow it down, raise limit, or pass next as after when there is one."
+        ));
     }
 }
 
@@ -1011,6 +1048,10 @@ enum GithubCall {
         repo: String,
         number: u64,
     },
+    GetChecks {
+        repo: String,
+        number: u64,
+    },
     Comment {
         repo: String,
         number: u64,
@@ -1244,6 +1285,19 @@ async fn github(ctx: &Ctx<'_>, args: &Value) -> Out {
             out["body"] = json!(clip(s(&pr["body"]), MAX_BODY_CHARS));
             Ok(out)
         }
+        GithubCall::GetChecks { repo, number } => {
+            let repo = check_repo(&repo, "owner/name")?;
+            let (owner, name) = repo.split_once('/').unwrap_or_default();
+            let rest = gh.base.trim_end_matches('/');
+            let forge = ForgeCtx::Github(GithubCtx {
+                graphql: format!("{}/graphql", rest.strip_suffix("/v3").unwrap_or(rest)),
+                rest: rest.to_owned(),
+                owner: owner.to_owned(),
+                repo: name.to_owned(),
+                token: gh.token.clone(),
+            });
+            checks(&forge, number).await.map_err(Fail::Msg)
+        }
         GithubCall::Comment { repo, number, body } => {
             let repo = check_repo(&repo, "owner/name")?;
             check_text("body", &body, MAX_WRITE_CHARS)?;
@@ -1360,12 +1414,21 @@ fn open_or_closed<'a>(state: &str, open_word: &'a str) -> Result<(&'a str, &'sta
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum GitlabCall {
+    ListIssues {
+        project: String,
+        state: Option<String>,
+        limit: Option<u32>,
+    },
     ListMergeRequests {
         project: String,
         state: Option<String>,
         limit: Option<u32>,
     },
     GetMergeRequest {
+        project: String,
+        iid: u64,
+    },
+    GetChecks {
         project: String,
         iid: u64,
     },
@@ -1487,6 +1550,43 @@ async fn gitlab(ctx: &Ctx<'_>, args: &Value) -> Out {
     let gl = gitlab_cred(ctx).await?;
     let get = reqwest::Method::GET;
     match call {
+        GitlabCall::ListIssues {
+            project,
+            state,
+            limit: n,
+        } => {
+            let project = check_project(&project)?;
+            let state = match state.as_deref().unwrap_or("opened") {
+                "opened" | "open" => "opened",
+                "closed" => "closed",
+                "all" => "all",
+                other => {
+                    return Err(Fail::Msg(format!(
+                        "state '{other}' is not one of opened, closed or all."
+                    )));
+                }
+            };
+            let n = limit(n, MAX_LIMIT, DEFAULT_LIMIT);
+            let encoded = crate::forge::encode_project_path(&project);
+            let path = format!(
+                "/projects/{encoded}/issues?state={state}&per_page={n}&order_by=updated_at&sort=desc"
+            );
+            let list = send(Tool::Gitlab, gl.request(get, &path)).await?;
+            let line = |it: &Value| {
+                let who = it["assignees"].as_array().into_iter().flatten();
+                json!({
+                    "iid": it["iid"],
+                    "title": clip(s(&it["title"]), MAX_TITLE_CHARS),
+                    "state": it["state"],
+                    "labels": it["labels"],
+                    "assignees": who.map(|it| &it["username"]).collect::<Vec<_>>(),
+                    "updated_at": it["updated_at"],
+                    "url": it["web_url"],
+                })
+            };
+            let items: Vec<Value> = list.as_array().into_iter().flatten().map(line).collect();
+            Ok(json!({ "project": project, "state": state, "issues": items }))
+        }
         GitlabCall::ListMergeRequests {
             project,
             state,
@@ -1564,6 +1664,14 @@ async fn gitlab(ctx: &Ctx<'_>, args: &Value) -> Out {
             out["description"] = json!(clip(s(&mr["description"]), MAX_BODY_CHARS));
             out["recent_comments"] = json!(recent);
             Ok(out)
+        }
+        GitlabCall::GetChecks { project, iid } => {
+            let forge = ForgeCtx::Gitlab(GitlabCtx {
+                api_base: gl.base.clone(),
+                project: check_project(&project)?,
+                token: gl.token.clone(),
+            });
+            checks(&forge, iid).await.map_err(Fail::Msg)
         }
         GitlabCall::GetIssue { project, iid } => {
             let project = check_project(&project)?;
@@ -1708,6 +1816,10 @@ enum BitbucketCall {
         limit: Option<u32>,
     },
     GetPullRequest {
+        repo: String,
+        id: u64,
+    },
+    GetChecks {
         repo: String,
         id: u64,
     },
@@ -1868,6 +1980,15 @@ async fn bitbucket(ctx: &Ctx<'_>, args: &Value) -> Out {
             out["description"] = json!(clip(s(&pr["description"]), MAX_BODY_CHARS));
             out["recent_comments"] = json!(recent);
             Ok(out)
+        }
+        BitbucketCall::GetChecks { repo, id } => {
+            let forge = ForgeCtx::Bitbucket(BitbucketCtx {
+                api_base: bb.base.clone(),
+                project: check_repo(&repo, "workspace/repo_slug")?,
+                user: bb.user.clone(),
+                token: bb.token.clone(),
+            });
+            checks(&forge, id).await.map_err(Fail::Msg)
         }
         BitbucketCall::Comment { repo, id, body } => {
             let repo = check_repo(&repo, "workspace/repo_slug")?;
@@ -2134,7 +2255,12 @@ async fn jira(ctx: &Ctx<'_>, args: &Value) -> Out {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum LinearCall {
-    ListMyIssues {
+    ListIssues {
+        #[serde(default)]
+        mine: bool,
+        state: Option<String>,
+        query: Option<String>,
+        after: Option<String>,
         limit: Option<u32>,
     },
     GetIssue {
@@ -2317,22 +2443,40 @@ async fn linear(ctx: &Ctx<'_>, args: &Value) -> Out {
     let call: LinearCall = parse(Tool::Linear, args)?;
     let ln = linear_cred(ctx).await?;
     match call {
-        LinearCall::ListMyIssues { limit: n } => {
+        LinearCall::ListIssues {
+            mine,
+            state,
+            query,
+            after,
+            limit: n,
+        } => {
             let n = limit(n, MAX_LIMIT, DEFAULT_LIMIT);
+            let filter = crate::tasks::linear_filter(
+                state.as_deref().unwrap_or("open"),
+                query.as_deref().unwrap_or_default(),
+                mine,
+            );
             let data = ln
                 .query(
-                    "query($n: Int!) { viewer { assignedIssues(first: $n, orderBy: updatedAt, filter: { state: { type: { nin: [\"completed\", \"canceled\"] } } }) { nodes { identifier title url priorityLabel updatedAt state { name } team { key } } } } }",
-                    json!({ "n": n }),
+                    "query($n: Int!, $after: String, $filter: IssueFilter) { issues(first: $n, after: $after, orderBy: updatedAt, filter: $filter) { pageInfo { hasNextPage endCursor } nodes { identifier title url priorityLabel updatedAt state { name } team { key } assignee { name } project { name } labels(first: 10) { nodes { name } } } } }",
+                    json!({ "n": n, "after": after, "filter": filter }),
                 )
                 .await?;
-            let issues: Vec<Value> = data["viewer"]["assignedIssues"]["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .take(n as usize)
-                .map(linear_issue_line)
-                .collect();
-            Ok(json!({ "issues": issues }))
+            let line = |it: &Value| {
+                let mut line = linear_issue_line(it);
+                let labels = linear_nodes(&it["labels"]);
+                line["assignee"] = it["assignee"]["name"].clone();
+                line["project"] = it["project"]["name"].clone();
+                line["labels"] = labels.iter().map(|it| it["name"].clone()).collect();
+                line
+            };
+            let issues: Vec<Value> = linear_nodes(&data["issues"]).iter().map(line).collect();
+            let mut out = json!({ "issues": issues });
+            let page = &data["issues"]["pageInfo"];
+            if page["hasNextPage"] == true {
+                out["next"] = page["endCursor"].clone();
+            }
+            Ok(out)
         }
         LinearCall::GetIssue { id } => {
             let id = check_linear_id(&id)?;
