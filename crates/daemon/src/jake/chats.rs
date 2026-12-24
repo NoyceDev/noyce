@@ -157,12 +157,17 @@ async fn list(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
         );
         let _ = writeln!(
             out,
-            "- {} (id {}): {}, {}, {}{at}",
+            "- {} (id {}): {}, {}, {}{at}{}",
             name(it),
             part("id"),
             part("project_name"),
             part("agent"),
             part("state"),
+            if it["remote_exposed"] == true {
+                ", on their phone"
+            } else {
+                ""
+            },
         );
     }
     if chats.len() > MOST {
@@ -569,7 +574,7 @@ fn wants(card: &Approval) -> String {
         let what = [&card.summary, &card.tool];
         let what = what.into_iter().find(|it| !it.is_empty());
         let what = what.map_or("", String::as_str);
-        return format!("{agent} asks for your OK: {what}\n\nAnswer it in its chat.");
+        return format!("{agent} asks for your OK: {what}\n\nTell me, or answer it in its chat.");
     };
     let options: Vec<_> = asks.options.iter().map(|it| it.label.as_str()).collect();
     let options = match options.as_slice() {
@@ -577,7 +582,7 @@ fn wants(card: &Approval) -> String {
         some => format!(" ({})", some.join(", ")),
     };
     format!(
-        "{agent} asks: {}{options}\n\nAnswer it in its chat.",
+        "{agent} asks: {}{options}\n\nTell me, or answer it in its chat.",
         asks.text
     )
 }

@@ -54,7 +54,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_jake",
             "annotations": own,
-            "description": "status: all tasks. task: one and its drafts. start: work on a ticket, or project, what and title. belongs (text: team or owner/repo): tickets for project. cancel. edit: reword a draft (part, text). send: a draft they just said yes to. list, add, done, undo, remove: their lists. remind (text, at or in_minutes; repeat; act), reminders, unremind (text): for later. read (file, page): what they sent. react (text: one emoji).",
+            "description": "status: all tasks. task: one and its drafts. start: new work: a ticket, or project, what and title. belongs (text: team or owner/repo): tickets for project. cancel. edit: reword a draft (part, text). send: a draft they just said yes to. list, add, done, undo, remove: their lists. remind (text, at or in_minutes; repeat; act), reminders, unremind (text): for later. read (file, page): what they sent. react (text: one emoji).",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],

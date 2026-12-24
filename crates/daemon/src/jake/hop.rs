@@ -481,9 +481,11 @@ async fn bring(db: &Arc<Mutex<Database>>, all: bool) {
         for task in db.jake_tasks(true)? {
             tasks.push((db.jake_steps(&task.id)?, task));
         }
-        Ok((tasks, db.list_projects()?))
+        let runs = crate::automation_runs::load(db).unwrap_or_default();
+        let runs: Vec<_> = runs.into_iter().map(|it| it.id).collect();
+        Ok((tasks, db.list_projects()?, runs))
     });
-    let Ok((tasks, projects)) = known.await else {
+    let Ok((tasks, projects, runs)) = known.await else {
         return;
     };
     let packs: HashMap<String, String> = work::packs().into_iter().collect();
@@ -513,7 +515,7 @@ async fn bring(db: &Arc<Mutex<Database>>, all: bool) {
                 let repo = noyce_pty::mcp_servers::main_checkout(&repo).unwrap_or(repo);
                 work::unpack(&pack, &repo, mine).await.map(|_| ())
             }
-            None if mine.is_some() => continue,
+            None if mine.is_some() || !lost(&steps, &runs) => continue,
             None => Err("it was not saved in time".to_owned()),
         };
         if let Err(error) = done
@@ -522,6 +524,17 @@ async fn bring(db: &Arc<Mutex<Database>>, all: bool) {
             tracing::warn!("a task could not start over: {error}");
         }
     }
+}
+
+/// Whether work was finished on another machine. A step that ran here (`runs`) and has no folder
+/// could not make one, or is still making it: there is nothing to bring, and starting over would
+/// never end.
+fn lost(steps: &[noyce_store::JakeStepRow], runs: &[String]) -> bool {
+    steps.iter().any(|it| {
+        it.kind == StepKind::Implement
+            && it.verdict.as_deref() == Some(super::engine::DONE)
+            && it.run_id.as_ref().is_none_or(|run| !runs.contains(run))
+    })
 }
 
 async fn start_over(
@@ -1660,5 +1673,22 @@ mod tests {
         // It slept: what runs him counts that, what waits for its turn does not.
         assert_eq!(passed(at(500).seen_from(now)), 500);
         assert_eq!(passed(at(500).waited_since(now)), 60);
+    }
+
+    /// A step that could not make its folder, or has not made it yet, started over every time the
+    /// work was saved.
+    #[test]
+    fn only_work_finished_elsewhere_can_be_lost() {
+        let step = |verdict: Option<&str>| noyce_store::JakeStepRow {
+            kind: StepKind::Implement,
+            run_id: Some("run-1".into()),
+            verdict: verdict.map(str::to_owned),
+            ..noyce_store::JakeStepRow::default()
+        };
+        let here = ["run-1".to_owned()];
+        assert!(!lost(&[step(Some("Access is denied."))], &[]));
+        assert!(!lost(&[step(None)], &here), "it still makes its folder");
+        assert!(!lost(&[step(Some(super::super::engine::DONE))], &here));
+        assert!(lost(&[step(Some(super::super::engine::DONE))], &[]));
     }
 }

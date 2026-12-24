@@ -119,6 +119,46 @@ pub fn distro_homes(share: &Path) -> Vec<PathBuf> {
     homes
 }
 
+const CHECKOUTS: &str = "/.noyce/worktrees/checkouts";
+
+/// The home folder a path inside a distro is in: `/root` or `/home/<user>`.
+fn home_of(linux: &str) -> Option<&str> {
+    if linux == "/root" || linux.starts_with("/root/") {
+        return Some("/root");
+    }
+    let user = linux.strip_prefix("/home/")?.split('/').next()?;
+    (!user.is_empty()).then(|| &linux[.."/home/".len() + user.len()])
+}
+
+/// Where the worktrees of a project inside a distro go: in the home folder there. Windows cannot
+/// open its own drives through the distro (`\\wsl.localhost\<distro>\mnt\c`), so a folder on them
+/// could be made and read by one of the two sides only.
+#[must_use]
+pub fn checkouts_for(workspace: &Path) -> Option<PathBuf> {
+    let (distro, linux) = noyce_core::wsl::unc_to_linux(&workspace.to_string_lossy())?;
+    if linux.starts_with("/mnt/") {
+        return None;
+    }
+    let base = match home_of(&linux) {
+        Some(home) => home.to_owned(),
+        None => {
+            let homes = distro_homes(&distro_share(&distro));
+            let user = homes.get(1)?.file_name()?.to_string_lossy().into_owned();
+            format!("/home/{user}")
+        }
+    };
+    noyce_core::wsl::linux_to_unc(&distro, &format!("{base}{CHECKOUTS}")).map(PathBuf::from)
+}
+
+/// The part after [`checkouts_for`] of a path in there, as Linux spells it.
+#[must_use]
+pub fn in_checkouts(path: &Path) -> Option<String> {
+    let (_, linux) = noyce_core::wsl::unc_to_linux(&path.to_string_lossy())?;
+    let rest = linux.strip_prefix(home_of(&linux)?)?;
+    let rest = rest.strip_prefix(CHECKOUTS)?.strip_prefix('/')?;
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
 /// Drops roots already listed under another spelling (`wsl$` vs `wsl.localhost`, case).
 #[must_use]
 pub fn dedupe_roots(roots: Vec<AgentRoot>) -> Vec<AgentRoot> {
@@ -1104,5 +1144,43 @@ mod tests {
                 .map(|r| &r.path)
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// Windows refuses `\\wsl.localhost\<distro>\mnt\c`, so a worktree there cannot be made.
+    #[test]
+    fn worktrees_of_a_project_in_a_distro_stay_in_the_distro() {
+        let of = |path: &str| {
+            checkouts_for(Path::new(path)).map(|it| it.to_string_lossy().replace('\\', "/"))
+        };
+        assert_eq!(
+            of(r"\\wsl.localhost\Ubuntu\home\ada\code\shop").as_deref(),
+            Some("//wsl.localhost/Ubuntu/home/ada/.noyce/worktrees/checkouts")
+        );
+        assert_eq!(
+            of(r"\\wsl.localhost\Ubuntu\root\shop").as_deref(),
+            Some("//wsl.localhost/Ubuntu/root/.noyce/worktrees/checkouts")
+        );
+        for native in [
+            r"C:\code\shop",
+            "/home/ada/shop",
+            r"\\wsl.localhost\Ubuntu\mnt\c\shop",
+        ] {
+            assert_eq!(of(native), None, "{native}");
+        }
+        let rest = |path: &str| in_checkouts(Path::new(path));
+        let home = r"\\wsl.localhost\Ubuntu\home\ada";
+        assert_eq!(
+            rest(&format!(r"{home}\.noyce\worktrees\checkouts\codex-1\shop")).as_deref(),
+            Some("codex-1/shop")
+        );
+        // Nothing else counts as one: what is in there may be deleted.
+        for other in [
+            format!(r"{home}\.noyce\worktrees\checkouts"),
+            format!(r"{home}\code\.noyce\worktrees\checkouts\codex-1\shop"),
+            format!(r"{home}\code\shop"),
+            "/home/ada/.noyce/worktrees/checkouts/codex-1/shop".to_owned(),
+        ] {
+            assert_eq!(rest(&other), None, "{other}");
+        }
     }
 }
