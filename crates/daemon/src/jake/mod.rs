@@ -55,7 +55,7 @@ mod tests;
 mod tools_tests;
 
 pub(crate) use accounts::hosts;
-pub(crate) use chat::{HERE, folder};
+pub(crate) use chat::{HERE, folder, wrote_meanwhile};
 pub(crate) use chats::late;
 pub(crate) use control::{NOT_ON_PHONE, command};
 pub(crate) use engine::{new_worktree, working};

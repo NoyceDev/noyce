@@ -298,6 +298,26 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
     app(alone(false)).await.unwrap();
     assert!(rules().await.is_empty());
 
+    // They wrote again before he asked: he reads that first and holds nothing up.
+    let wrote = db.lock().await;
+    wrote
+        .jake_add_message("meanwhile", "no, leave it", Utc::now())
+        .unwrap();
+    drop(wrote);
+    let limit = std::time::Duration::from_secs(5);
+    let said = tokio::time::timeout(limit, app(alone(true))).await.unwrap();
+    assert!(said.unwrap_err().starts_with("There was no yes"));
+    assert!(
+        !global()
+            .pending()
+            .iter()
+            .any(|it| it.session_id == "his-app")
+    );
+    let read = db.lock().await;
+    read.jake_message_given("meanwhile", "his-app").unwrap();
+    drop(read);
+    assert!(rules().await.is_empty());
+
     // Settings: what widens what he does or who reaches him asks; what he may send is not his to change.
     let set =
         |command: &str, change: Value| app(json!({"command":command,"with":{"change":change}}));

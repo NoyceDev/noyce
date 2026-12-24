@@ -218,6 +218,17 @@ pub(super) fn take_yes(task: &str) -> Option<Vec<OutboxRow>> {
     Some(said_yes().take_if(|it| it.0 == task)?.1)
 }
 
+/// Whether they wrote to him since his turn began, in the conversation `host` speaks in. A card is
+/// up before this looks, and a message takes back the cards it finds: no order of the two leaves
+/// them waiting for each other.
+pub(crate) async fn wrote_meanwhile(db: &Arc<Mutex<Database>>, host: &str) -> bool {
+    let db = db.lock().await;
+    db.jake_speaks_in(host).unwrap_or(false)
+        && db
+            .jake_unanswered()
+            .is_ok_and(|all| all.iter().any(|it| it.about.is_none()))
+}
+
 /// The cards that hold up his turn: of the app and of the services he writes to. The others wait
 /// on their own.
 fn held_up(db: &Database, cards: Vec<Approval>) -> Vec<String> {

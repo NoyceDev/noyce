@@ -445,6 +445,7 @@ const NOTICES: &str = "notification_settings";
 const FREE: [&str; 3] = ["paused", "nudges", "morning_at"];
 
 pub(super) const TOOL: &str = "noyce_app";
+const NO_YES: &str = "There was no yes, so nothing was done. If they wrote something meanwhile, answer that; ask again only if they still want this.";
 
 /// The commands he has.
 #[cfg(test)]
@@ -910,12 +911,15 @@ async fn yes(
     let card = registry
         .create_detailed("Jake", host, TOOL, summary, detail, HOLD_SECS)
         .map_err(|_| "Too many requests wait for the person already.")?;
+    let _withdraw = crate::approvals::CancelOnDrop(card.id.clone());
+    if super::chat::wrote_meanwhile(db, host).await {
+        return Err(NO_YES.to_owned());
+    }
     crate::changes::notify(&["approvals"], Vec::new());
     let (notes, chat) = (Arc::clone(db), host.to_owned());
     tokio::spawn(async move {
         crate::automation::notify_held_approval(&notes, "Jake", &chat).await;
     });
-    let _withdraw = crate::approvals::CancelOnDrop(card.id.clone());
     let said = registry.wait(&card.id).await;
     if said != crate::approvals::Outcome::Deny {
         *asked = Some(summary.trim_end_matches('?').to_owned());
@@ -925,8 +929,6 @@ async fn yes(
             Ok(())
         }
         crate::approvals::Outcome::Deny => Err("The person said no. Nothing was done.".to_owned()),
-        crate::approvals::Outcome::NoDecision => {
-            Err("There was no yes, so nothing was done. If they wrote something meanwhile, answer that; ask again only if they still want this.".to_owned())
-        }
+        crate::approvals::Outcome::NoDecision => Err(NO_YES.to_owned()),
     }
 }
