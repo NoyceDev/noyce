@@ -135,10 +135,27 @@ async fn he_uses_the_chats_of_the_person_and_tells_what_came_back() {
     };
     let on_it = "On it. Codex is working on Empty carts.";
     assert_eq!(news().await, [on_it], "what it said before is no answer");
+    // What its agent asks on the way is passed on in its words, and only once.
+    let options = json!([{"label":"Small","description":""},{"label":"Big","description":""}]);
+    let size = json!({"id":"size","text":"Which size?","options":options});
+    let size = serde_json::from_value(size).unwrap();
+    let cards = crate::approvals::global();
+    let card = cards
+        .ask("codex", "codex:cart", "ask", &[size], 60)
+        .unwrap();
+    let needs = "I need you for Empty carts.\n\nCodex asks";
+    let size = format!("{needs}: Which size? (Small, Big)\n\nAnswer it in its chat.");
+    assert_eq!(news().await, [on_it, &size]);
+    cards.cancel(&card.id);
+    let push = cards.create("codex", "codex:cart", "Bash", "git push", 60);
+    let ok = format!("{needs} for your OK: git push\n\nAnswer it in its chat.");
+    assert_eq!(news().await, [on_it, &size, &ok]);
+    assert_eq!(news().await, [on_it, &size, &ok], "told once");
+    cards.cancel(&push.unwrap().id);
     says(Assistant, "I look at it now.", 60, SessionState::Thinking).await;
-    assert_eq!(news().await, [on_it], "it is not done");
+    assert_eq!(news().await, [on_it, &size, &ok], "it is not done");
     says(Assistant, "Fixed.", 70, SessionState::Idle).await;
-    let done = [on_it, "Done: Empty carts.\n\nFixed."];
+    let done = [on_it, &size, &ok, "Done: Empty carts.\n\nFixed."];
     assert_eq!(news().await, done);
     assert_eq!(news().await, done, "told once");
 }

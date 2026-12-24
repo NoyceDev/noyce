@@ -1051,11 +1051,11 @@ async fn what_an_agent_of_the_persons_own_chat_asks_is_not_his_to_tell() {
     registry
         .create("Jake", "asks-his", "Send", "Send the result", 60)
         .unwrap();
-    let polled = local::poll(&db).await.unwrap();
-    let told: Vec<_> = polled
-        .states
+    super::chats::look(&db).await.unwrap();
+    let items = db.lock().await.jake_brief_items(false).unwrap();
+    let told: Vec<_> = items
         .iter()
-        .filter(|it| it.event.kind == EventKind::ApprovalWaiting)
+        .filter(|it| it.kind == noyce_core::jake::BriefKind::ApprovalWaiting)
         .map(|it| (it.event.external_id.as_str(), it.event.title.as_str()))
         .collect();
     assert_eq!(told, [("chat:asks-his", "The login button does nothing")]);
