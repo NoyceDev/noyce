@@ -212,6 +212,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "noyce_session_status",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
             "description": "List active and recent agent sessions Noyce knows about: session ID, agent, model, state, title, and API-equivalent cost_usd with its cost_basis trust label (estimated, or unknown with a null cost). No chat content. current_session_id is the session of the chat that started this agent, or null when Noyce did not start it. The session IDs here are the ones the handoff tool takes.",
             "inputSchema": {
                 "type": "object",
@@ -223,6 +224,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "noyce_quota_status",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
             "description": "Read how much of each provider's usage limit is used and when it resets. Every number carries a trust label (exact, api, estimated or unknown); unknown values are null, not zero.",
             "inputSchema": {
                 "type": "object",
@@ -1851,6 +1853,11 @@ mod tests {
             .find(|tool| tool["name"] == "noyce_targets")
             .expect("noyce_targets listed");
         assert_eq!(targets_def["annotations"]["readOnlyHint"], true);
+        for name in ["ask_question", "noyce_session_status", "noyce_quota_status"] {
+            let tools = list["result"]["tools"].as_array().unwrap();
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["annotations"]["readOnlyHint"], true, "{name}");
+        }
         assert_eq!(targets_def["inputSchema"]["additionalProperties"], false);
         assert_eq!(
             targets_def["inputSchema"]["properties"]["kind"]["enum"],
