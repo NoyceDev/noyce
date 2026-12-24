@@ -9,11 +9,32 @@ import { reason } from './format';
 import { useViewportMenu } from './use-viewport-menu';
 import { type ChatState, type DeliveredHandoff, STATE_CHANGED, count, handoffWords, markState, originWords, testWords } from './chat-state';
 
-const FILES_SHOWN = 8;
+/** Rows of a part at first, and how many each press adds: a long chat has hundreds. */
+const SHOWN = 5;
+const MORE = 20;
 const TASK_WORDS = { open: 'To do', in_progress: 'In progress', done: 'Done', dropped: 'Dropped' } as const;
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return <section className="state-part"><h4 className="ov-subhead">{title}</h4>{children}</section>;
+}
+
+function Few<T>({ of, children }: { of: T[]; children: (item: T, index: number) => ReactNode }) {
+  const [shown, setShown] = useState(SHOWN);
+  const left = of.length - shown;
+  return <>
+    {of.slice(0, shown).map(children)}
+    {left > 0 && <button type="button" className="see-more" onClick={() => setShown(shown + MORE)}>{left} more</button>}
+  </>;
+}
+
+/** A command on one line, without the folder it ran in; the whole of it on hover. */
+function Ran({ command, bad, children }: { command: string; bad: boolean; children: ReactNode }) {
+  return (
+    <div className="state-ran">
+      <code className="ellipsis" title={command}>{command.replace(/^cd .*? && /, '')}</code>
+      <span className={bad ? 'state-bad' : 'faint'}>{children}</span>
+    </div>
+  );
 }
 
 export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
@@ -56,11 +77,15 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
       .catch((cause: unknown) => setError(`Could not save that: ${reason(cause, 'the desktop did not answer')}.`));
   };
 
-  const asks = state?.requests.filter((r) => r.kind !== 'constraint') ?? [];
+  // Latest first, like the rest of the pane: only the first few show.
+  const latest = [...state?.requests ?? []].reverse();
+  const asks = latest.filter((r) => r.kind !== 'constraint');
   const waiting = asks.filter((r) => r.state === 'open' || r.state === 'possibly_done');
   const done = asks.filter((r) => r.state === 'done');
-  const rules = state?.requests.filter((r) => r.kind === 'constraint' && r.state === 'open') ?? [];
-  const tasks = state?.tasks.filter((task) => task.status !== 'dropped') ?? [];
+  const rules = latest.filter((r) => r.kind === 'constraint' && r.state === 'open');
+  const decisions = [...state?.decisions ?? []].reverse();
+  const tasks = state?.tasks.filter((task) => task.status === 'open' || task.status === 'in_progress') ?? [];
+  const finished = state?.tasks.filter((task) => task.status === 'done') ?? [];
   const failures = state?.failures.filter((failure) => !failure.resolved) ?? [];
   const files = state?.files.filter((file) => file.changes > 0) ?? [];
   const topic = state?.topics[state.current_topic];
@@ -73,7 +98,7 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
       <label className="grow">
         <input type="checkbox" className="control-check" checked={request.state === 'done'}
           onChange={(event) => change(event.target.checked ? 'close_request' : 'reopen_request', request.id)} />
-        <span>{request.text}{request.state === 'possibly_done' && <span className="faint"> (may be done)</span>}</span>
+        <span className="state-text" title={request.text}>{request.text}{request.state === 'possibly_done' && <span className="faint"> (may be done)</span>}</span>
       </label>
       {request.state !== 'done' && <button type="button" className="icon-btn" aria-label={`Not a request: ${request.text}`} title="Not a request" onClick={() => change('drop_request', request.id)}><Icon name="close" size={14} /></button>}
     </div>
@@ -107,7 +132,7 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
               {earlier.length > 0 && (
                 <details>
                   <summary>{count(earlier.length, 'other topic')}</summary>
-                  {earlier.map((other) => <p key={other.id} className="state-line">{other.label}</p>)}
+                  <Few of={[...earlier].reverse()}>{(other) => <p key={other.id} className="state-line">{other.label}</p>}</Few>
                   {state && state.current_topic > 0 && <button type="button" className="btn sm" onClick={() => change('join_topic', topic.id)}>This is the same topic as before</button>}
                 </details>
               )}
@@ -115,43 +140,43 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
           )}
           {asks.length > 0 && (
             <Part title="Requests">
-              {waiting.map(row)}
-              {done.length > 0 && <details><summary>{done.length} done</summary>{done.map(row)}</details>}
+              <Few of={waiting}>{row}</Few>
+              {done.length > 0 && <details><summary>{done.length} done</summary><Few of={done}>{row}</Few></details>}
             </Part>
           )}
           {rules.length > 0 && (
             <Part title="Rules you set">
-              {rules.map((rule) => (
-                <div key={rule.id} className="state-row"><span className="grow">{rule.text}</span>
+              <Few of={rules}>{(rule) => (
+                <div key={rule.id} className="state-row"><span className="grow"><span className="state-text" title={rule.text}>{rule.text}</span></span>
                   <button type="button" className="icon-btn" aria-label={`Not a rule: ${rule.text}`} title="Not a rule" onClick={() => change('drop_request', rule.id)}><Icon name="close" size={14} /></button>
                 </div>
-              ))}
+              )}</Few>
             </Part>
           )}
-          {tasks.length > 0 && (
+          {tasks.length + finished.length > 0 && (
             <Part title="Tasks">
-              {tasks.map((task, index) => <p key={index} className="state-line"><span className="faint">{TASK_WORDS[task.status as keyof typeof TASK_WORDS]}</span> {task.text}</p>)}
+              <Few of={tasks}>{(task, index) => <p key={index} className="state-line"><span className="faint">{TASK_WORDS[task.status]}</span> {task.text}</p>}</Few>
+              {finished.length > 0 && <details><summary>{finished.length} done</summary><Few of={finished}>{(task, index) => <p key={index} className="state-line">{task.text}</p>}</Few></details>}
             </Part>
           )}
           {(state?.tests.length ?? 0) + failures.length > 0 && (
             <Part title="Tests and commands">
-              {state?.tests.map((test) => <p key={test.command} className="state-line"><code>{test.command}</code> <span className={test.state === 'failing' ? 'state-bad' : 'faint'}>{testWords(test)}</span></p>)}
-              {failures.map((failure) => <p key={failure.command} className="state-line"><code>{failure.command}</code> <span className="state-bad">{failure.error || 'failed'}</span></p>)}
+              <Few of={state?.tests ?? []}>{(test) => <Ran key={`${test.command} ${test.at}`} command={test.command} bad={test.state === 'failing'}>{testWords(test)}</Ran>}</Few>
+              <Few of={failures}>{(failure) => <Ran key={`${failure.command} ${failure.at}`} command={failure.command} bad>{failure.error || 'failed'}</Ran>}</Few>
             </Part>
           )}
-          {(state?.decisions.length ?? 0) > 0 && (
+          {decisions.length > 0 && (
             <Part title="Decisions">
-              {state?.decisions.map((decision) => (
-                <div key={decision.id} className="state-row"><span className="grow">{decision.text}<span className="faint state-origin">{originWords(decision.origin)}</span></span>
+              <Few of={decisions}>{(decision) => (
+                <div key={decision.id} className="state-row"><span className="grow"><span className="state-text" title={decision.text}>{decision.text}</span><span className="faint state-origin">{originWords(decision.origin)}</span></span>
                   <button type="button" className="icon-btn" aria-label={`Remove decision: ${decision.text}`} title="Remove" onClick={() => change('drop_decision', decision.id)}><Icon name="close" size={14} /></button>
                 </div>
-              ))}
+              )}</Few>
             </Part>
           )}
           {files.length > 0 && (
             <Part title="Files changed">
-              {files.slice(0, FILES_SHOWN).map((file) => <p key={file.path} className="state-line ellipsis" title={file.path}>{file.path}</p>)}
-              {files.length > FILES_SHOWN && <p className="state-line faint">{files.length - FILES_SHOWN} more</p>}
+              <Few of={files}>{(file) => <p key={file.path} className="state-line ellipsis" title={file.path}>{file.path}</p>}</Few>
             </Part>
           )}
           {state?.recorded_since && <p className="ov-field-hint">Commands and files are recorded from {new Date(state.recorded_since).toLocaleString()} on. Earlier work is known only from the messages.</p>}

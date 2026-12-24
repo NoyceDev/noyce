@@ -9,14 +9,14 @@ export type ChatRequest = {
   state: 'open' | 'possibly_done' | 'done' | 'withdrawn';
   text: string;
 };
-export type ChatTest = { command: string; state: 'passing' | 'failing' | 'unknown'; passed: number | null; failed: number | null; failing: string[]; changed_since: string[] };
+export type ChatTest = { command: string; at: string; state: 'passing' | 'failing' | 'unknown'; passed: number | null; failed: number | null; failing: string[]; changed_since: string[] };
 export type ChatState = {
   topics: { id: string; label: string }[];
   current_topic: number;
   requests: ChatRequest[];
   tasks: { text: string; status: 'open' | 'in_progress' | 'done' | 'dropped' }[];
   tests: ChatTest[];
-  failures: { command: string; error: string; resolved: boolean }[];
+  failures: { command: string; at: string; error: string; resolved: boolean }[];
   decisions: { id: string; text: string; origin: Origin }[];
   files: { path: string; changes: number }[];
   recorded_since: string | null;

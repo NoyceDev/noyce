@@ -4064,7 +4064,11 @@ html[data-resizing='true'] body { user-select: none; }
 .state-row label { display: flex; align-items: flex-start; gap: var(--s2); cursor: pointer; }
 .state-row > .btn, .state-row > .icon-btn { flex: none; }
 .state-line { padding: 3px 0; overflow-wrap: anywhere; }
-.state-line code { font: calc(12.5px * var(--text-scale, 1))/1.5 var(--mono); }
+.state-ran { display: grid; padding: 3px 0; }
+.state-ran code { padding: 0; background: none; color: var(--text); font: calc(12.5px * var(--text-scale, 1))/1.5 var(--mono); }
+.state-ran > span { font-size: calc(12px * var(--text-scale, 1)); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.state-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.state-part .see-more { justify-self: start; margin-left: -10px; }
 .state-origin { display: block; font-size: calc(12px * var(--text-scale, 1)); }
 .state-bad { color: var(--danger); }
 .handoff-remember { display: inline-flex; align-items: center; gap: 8px; font-size: calc(13px * var(--text-scale, 1)); color: var(--text-2); cursor: pointer; min-height: 36px; }

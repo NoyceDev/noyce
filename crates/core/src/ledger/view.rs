@@ -4,7 +4,9 @@
 use super::requests::{
     RequestKind, RequestState, content_words, detect_requests, detect_withdrawal, share_of,
 };
-use super::types::{StepClass, StepOutcome, TodoItem, TodoStatus, ToolStep, word_enum};
+use super::types::{
+    MAX_COMMAND, StepClass, StepOutcome, TodoItem, TodoStatus, ToolStep, word_enum,
+};
 use crate::handoff::{DECISION_MARKERS, plan_items};
 use crate::{ChatEvent, ChatRole, redact};
 use chrono::{DateTime, Duration, Utc};
@@ -576,6 +578,11 @@ fn prepares(part: &str) -> bool {
         || ["cd ", "export ", "set ", "$env:"]
             .iter()
             .any(|s| part.starts_with(s))
+        // `NAME=value` with no command after it.
+        || part.split_once('=').is_some_and(|(name, value)| {
+            let name_only = name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric());
+            name_only && !name.is_empty() && !value.contains([' ', '"', '\''])
+        })
 }
 
 /// Where the first pipe outside quotes is, and whether the exit code is the main command's: not
@@ -616,8 +623,21 @@ fn shell_shape(command: &str) -> (Option<usize>, bool) {
 /// The folder a command changes to, and the command without what does not change its meaning, so
 /// that reruns are recognised.
 fn same_command(command: &str) -> (String, String) {
-    let command = &command[..shell_shape(command).0.unwrap_or(command.len())];
+    let mut command = &command[..shell_shape(command).0.unwrap_or(command.len())];
     let mut folder = "";
+    // Up to the first command that does something. Quotes there only hold a value or a folder.
+    while let Some((part, rest)) = command.split_once([';', '\n'])
+        && part.split("&&").all(prepares)
+        && part.matches(['"', '\'']).count() % 2 == 0
+    {
+        for to in part
+            .split("&&")
+            .filter_map(|it| it.trim().strip_prefix("cd "))
+        {
+            folder = to.trim();
+        }
+        command = rest;
+    }
     let main: Vec<&str> = command
         .split("&&")
         .map(str::trim)
@@ -715,10 +735,16 @@ fn work(steps: &[ToolStep], topics: &[usize]) -> Work {
             known.push(folder.clone());
         }
         let looks = only_looks(&main);
-        let key = if folder.is_empty() {
+        let shown = if folder.is_empty() {
             main
         } else {
             format!("cd {folder} && {main}")
+        };
+        // Of a command that was cut when it was saved, the part that differs may be gone.
+        let key = if command.chars().count() < MAX_COMMAND {
+            shown.clone()
+        } else {
+            command.clone()
         };
         if let Some(run) = &step.test {
             let state = match step.outcome {
@@ -736,9 +762,9 @@ fn work(steps: &[ToolStep], topics: &[usize]) -> Work {
                 _ => Vec::new(),
             };
             tests.insert(
-                key.clone(),
+                key,
                 TestEntry {
-                    command: key,
+                    command: shown,
                     state,
                     passed: run.passed,
                     failed: run.failed,
@@ -752,9 +778,9 @@ fn work(steps: &[ToolStep], topics: &[usize]) -> Work {
         } else if step.outcome == StepOutcome::Failed {
             if let Some(error) = step.error_line.clone().filter(|_| !looks) {
                 failures.insert(
-                    key.clone(),
+                    key,
                     Failure {
-                        command: key,
+                        command: shown,
                         error,
                         at,
                         topic: *topic,
@@ -1320,6 +1346,29 @@ pub(crate) mod tests {
         );
         assert_eq!(view.tests.len(), 2);
         assert_eq!(view.tests[1].state, TestState::Failing);
+    }
+
+    /// Everything up to the `&&` was taken for the folder, so each run was a test of its own.
+    #[test]
+    fn a_rerun_is_recognised_behind_a_semicolon_and_settings() {
+        let cut = |fill: &str| format!("cd /app; S={}; cargo te", fill.repeat(MAX_COMMAND - 21));
+        let steps = [
+            test(1, "cd /app; cargo test -p shop", &["a"]),
+            test(
+                2,
+                "cd /app; S=/tmp/x; export A=1 B=$S; cargo test -p shop",
+                &["b"],
+            ),
+            test(3, "cd /app && cargo test -p shop 2>&1 | tail -3", &[]),
+            // Two that were cut when they were saved may not be the same.
+            test(4, &cut("x"), &["c"]),
+            test(5, &cut("y"), &[]),
+        ];
+        let view = view(&[user(0, "go")], &steps, &[]);
+        let commands: Vec<_> = view.tests.iter().map(|t| t.command.as_str()).collect();
+        assert_eq!(commands.len(), 3, "{commands:?}");
+        assert_eq!(commands[2], "cd /app && cargo test -p shop");
+        assert_eq!(view.tests[2].failed, Some(0));
     }
 
     #[test]
