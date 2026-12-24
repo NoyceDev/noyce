@@ -16,6 +16,8 @@ export type SessionStats = {
   skills: number;
   mcp: number;
   files_changed: number;
+  /** Shell commands ran too: they may have changed more. */
+  files_at_least?: boolean;
   duration_ms?: number;
   cost_usd?: number;
   cost_trust: CostTrust;
@@ -111,6 +113,7 @@ function parseStats(raw: unknown): SessionStats | undefined {
     skills: num(s.skills),
     mcp: num(s.mcp),
     files_changed: num(s.files_changed),
+    files_at_least: s.files_at_least === true,
     duration_ms: typeof s.duration_ms === 'number' && Number.isFinite(s.duration_ms) ? s.duration_ms : undefined,
     cost_usd: typeof s.cost_usd === 'number' && Number.isFinite(s.cost_usd) ? s.cost_usd : undefined,
     cost_trust: trust,
@@ -471,6 +474,11 @@ export function formatDuration(ms?: number): string {
   return rem ? `${hr}h ${rem}m` : `${hr}h`;
 }
 
+/** "3 files", or "at least 3 files" when shell commands may have changed more. */
+export function filesText({ files_changed: n, files_at_least }: SessionStats): string {
+  return `${files_at_least ? 'at least ' : ''}${n} ${n === 1 ? 'file' : 'files'}`;
+}
+
 /** Compact rolled-up summary for a session or subagent card. */
 export function formatStatsLine(stats: SessionStats): string {
   const parts: string[] = [];
@@ -478,7 +486,7 @@ export function formatStatsLine(stats: SessionStats): string {
   if (stats.tools > 0) parts.push(`${stats.tools} ${stats.tools === 1 ? 'tool' : 'tools'}`);
   if (stats.skills > 0) parts.push(`${stats.skills} ${stats.skills === 1 ? 'skill' : 'skills'}`);
   if (stats.mcp > 0) parts.push(`${stats.mcp} MCP`);
-  if (stats.files_changed > 0) parts.push(`${stats.files_changed} ${stats.files_changed === 1 ? 'file' : 'files'}`);
+  if (stats.files_changed > 0) parts.push(filesText(stats));
   const dur = formatDuration(stats.duration_ms);
   if (dur) parts.push(dur);
   if (stats.cost_usd != null && stats.cost_trust !== 'unknown') {

@@ -523,6 +523,25 @@ fn seeded_turns(turns: usize, steps_in_last: usize) -> Database {
     db
 }
 
+/// A chat of days: the list and the card count the same turns, and the first keeps its number.
+#[test]
+fn a_long_session_lists_the_turns_its_card_counts() {
+    let db = seeded_turns(150, 5_200);
+    let ctx = context(&db);
+    let graph = graph_of(&db, &ctx, "claude-code:long", &Options::chat());
+    let stats = node(&graph, "session:claude-code:long").stats.as_ref();
+    let stats = stats.expect("session stats");
+    assert_eq!(stats.turns, 150);
+    assert!(
+        stats.files_at_least,
+        "a shell command may have changed more"
+    );
+    let detail = respond_session(&db, &json!({"session_id": "claude-code:long"}), &ctx);
+    let turns = detail["turns"].as_array().expect("turns");
+    assert_eq!(turns.len(), 150);
+    assert_eq!(turns[0]["prompt"], "Request 0");
+}
+
 #[test]
 fn session_rolls_totals_and_session_endpoint_lists_turns_and_steps() {
     let db = seeded_turns(52, 20);

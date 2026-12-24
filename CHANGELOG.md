@@ -26,6 +26,8 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - Jake with Antigravity did not answer until its folder question was answered in a terminal. A question an agent asks in its terminal can be answered through him.
 - A Noyce that was started from inside a chat with Skip all passed that on to the Codex and Antigravity chats it opened.
 - Codex and Antigravity asked for your OK before they could ask you a question. The question comes straight away now.
+- The map of a long chat left out its first turns and numbered the rest from one. It says "at least" for changed files when the agent also ran shell commands, which can change files it does not name.
+- The note about a handoff was lost in a chat with more than 1,000 entries.
 - In a narrow window the song in the footer covered the last agent's limit, and the chat's top row showed through the Overview.
 
 ## 2.5.1 - 2026-12-24
