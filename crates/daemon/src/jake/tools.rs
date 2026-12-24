@@ -7,7 +7,9 @@ use super::memory::{self, ME};
 use super::spot::Spot;
 use crate::automation::store;
 use crate::integration_tools::{Apis, Tool, run_approved};
+use crate::workspace_files::{canonical_confined_path, validate_relative_path};
 use chrono::Utc;
+use noyce_core::file_preview::{PreviewKind, PreviewPolicy, classify, encode_base64};
 use noyce_core::jake::{
     EventKind, EventSource, JakeEvent, JakeMachine, MemorySection, OutboxState, SourceMapping,
     TaskStatus, Template, Wanted, WantedStep, branch_for, forget, map_project, memory_items,
@@ -17,7 +19,7 @@ use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, JakeTask, ListItem};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -251,27 +253,31 @@ async fn remembering(
     .map_err(|_| "Noyce could not read the memory. Try again.")?
 }
 
-/// A file the person sent Jake. Only what is in his own folder has a name here.
-async fn sent(args: &Value) -> Result<Value, String> {
+/// A file the person sent Jake, and what is in it. Only what is in his own folder has a name here.
+async fn sent(args: &Value) -> Result<(PathBuf, PreviewPolicy, Vec<u8>), String> {
     let name = word(args, "file").ok_or("Pass file: which one.")?;
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let name = name.to_owned();
     let file = tokio::task::spawn_blocking(move || {
-        crate::workspace_files::preview_workspace_file(&super::chat::folder(), &name)
+        let rel = validate_relative_path(&name, false).ok()?;
+        let (_, path) = canonical_confined_path(&super::chat::folder(), &rel).ok()?;
+        let bytes = std::fs::read(&path).ok()?;
+        let policy = classify(&name, &bytes[..bytes.len().min(8 * 1024)]);
+        Some((path, policy, bytes))
     });
-    file.await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(|| "They sent no file with that name.".to_owned())
+    let file = file.await.ok().flatten();
+    file.ok_or_else(|| "They sent no file with that name.".to_owned())
 }
 
 async fn read_sent(args: &Value) -> Result<String, String> {
-    let file = sent(args).await?;
-    if picture_in(&file).is_some() {
-        return Ok("The picture:".to_owned());
-    }
-    let text = file["content"].as_str().filter(|_| file["lossy"] != true);
-    let text = text.ok_or("That kind of file cannot be read here.")?;
+    let (path, policy, bytes) = sent(args).await?;
+    let text = match policy.kind {
+        PreviewKind::Image => return Ok("The picture:".to_owned()),
+        PreviewKind::Pdf => crate::pdf::read(&path).await.ok_or(
+            "No words can be read in this PDF: it is a scan, locked or damaged. A picture of the page can be read.",
+        )?,
+        _ => String::from_utf8(bytes).map_err(|_| "That kind of file cannot be read here.")?,
+    };
     let page = args["page"].as_u64().unwrap_or(1).max(1);
     let skip = usize::try_from(page - 1).unwrap_or(usize::MAX);
     let mut rest = text.chars().skip(skip.saturating_mul(MAX_PAGE));
@@ -286,19 +292,14 @@ async fn read_sent(args: &Value) -> Result<String, String> {
     })
 }
 
-fn picture_in(file: &Value) -> Option<Value> {
-    let url = file["data_url"].as_str()?.strip_prefix("data:")?;
-    let (kind, data) = url.split_once(";base64,")?;
-    let is = kind.starts_with("image/") && kind != "image/svg+xml";
-    is.then(|| json!({"data": data, "kind": kind}))
-}
-
 /// What `read` found, when it is a picture.
 async fn picture(tool: &str, args: &Value) -> Option<Value> {
     if tool != "noyce_jake" || word(args, "op") != Some("read") {
         return None;
     }
-    picture_in(&sent(args).await.ok()?)
+    let (_, policy, bytes) = sent(args).await.ok()?;
+    let is = policy.kind == PreviewKind::Image;
+    is.then(|| json!({"data": encode_base64(&bytes), "kind": policy.mime_type}))
 }
 
 /// `noyce_jake`.

@@ -422,6 +422,24 @@ async fn he_reads_what_the_person_sent_and_nothing_else() {
         json!({"type":"jake_agent","session_id":"his","tool":"noyce_jake","args":read(&shot)});
     let picture = call(&db, &request).await;
     assert_eq!(picture["picture"]["kind"], "image/png");
+    // A photo of a phone is larger than what a preview shows.
+    let photo = format!("{id}-photo.jpg");
+    std::fs::write(folder.join(&photo), vec![7_u8; 3_000_000]).unwrap();
+    let mut asked = request.clone();
+    asked["args"] = read(&photo);
+    let picture = call(&db, &asked).await;
+    let sent = picture["picture"]["data"].as_str().unwrap();
+    assert_eq!(sent.len(), 4_000_000);
+    // Not every agent can open a PDF by itself.
+    let (brief, scan) = (format!("{id}-brief.pdf"), format!("{id}-scan.pdf"));
+    std::fs::write(folder.join(&brief), crate::pdf::tests::BRIEF).unwrap();
+    std::fs::write(folder.join(&scan), "%PDF-1.4 torn").unwrap();
+    let text = ask(&db, "his", "noyce_jake", read(&brief)).await.unwrap();
+    assert!(text.contains("The budget is 4,250 pounds."), "{text}");
+    let why = ask(&db, "his", "noyce_jake", read(&scan))
+        .await
+        .unwrap_err();
+    assert!(why.contains("picture of the page"), "{why}");
     // Another chat gets no picture, and there is no way out of the folder.
     let mut other = request;
     other["session_id"] = json!("other");
@@ -429,7 +447,7 @@ async fn he_reads_what_the_person_sent_and_nothing_else() {
     for file in ["../../state.db", "..", "/etc/hostname"] {
         ask(&db, "his", "noyce_jake", read(file)).await.unwrap_err();
     }
-    for file in [note, shot] {
+    for file in [note, shot, photo, brief, scan] {
         std::fs::remove_file(folder.join(file)).unwrap();
     }
 }

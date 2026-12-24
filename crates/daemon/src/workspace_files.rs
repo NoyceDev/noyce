@@ -242,7 +242,10 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn canonical_confined_path(root: &Path, rel: &Path) -> Result<(PathBuf, PathBuf), FileAccessError> {
+pub(crate) fn canonical_confined_path(
+    root: &Path,
+    rel: &Path,
+) -> Result<(PathBuf, PathBuf), FileAccessError> {
     let canonical_root = root
         .canonicalize()
         .map_err(|_| FileAccessError::BadPath("Workspace folder is unavailable"))?;

@@ -86,6 +86,7 @@ mod mcp_servers;
 pub mod model_catalog;
 pub mod onboarding;
 mod orchestration;
+pub mod pdf;
 mod playwright_preset;
 mod plugins;
 pub mod pr_loop;
