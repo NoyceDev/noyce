@@ -806,8 +806,8 @@ where
                 nudges = 0;
                 queued.push_back(prompt);
             }
-            steer = steers.recv() => {
-                let Some(steer) = steer else { continue };
+            // Closed for an agent that takes none during a turn: then this waits for the others.
+            Some(steer) = steers.recv() => {
                 // Refused before anything is sent when no turn is running (or it is compacting):
                 // the caller keeps the message queued for the next turn.
                 match (&active_turn, busy) {
@@ -2188,6 +2188,60 @@ mod tests {
         assert!(!answer(true, "call_mcp_tool", json!({})).await);
         assert!(!answer(true, "run_command", on("noyce")).await);
         assert!(!answer(false, "call_mcp_tool", on("noyce")).await);
+    }
+
+    /// Antigravity takes no message during a turn, so nobody holds the other end of `steers`. The
+    /// host then asked the closed channel without a pause and kept a processor busy.
+    #[tokio::test]
+    async fn a_host_that_waits_for_the_person_rests() {
+        struct Counted(tokio::io::DuplexStream, Arc<std::sync::atomic::AtomicUsize>);
+        impl tokio::io::AsyncRead for Counted {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+            }
+        }
+        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (host_out, agent_in) = duplex(64 * 1024);
+        let (mut agent, host_in) = duplex(64 * 1024);
+        let (prompts, prompt_rx) = mpsc::unbounded_channel();
+        prompts.send("hello".to_owned()).expect("prompt");
+        let (_cancel, cancel_rx) = mpsc::unbounded_channel::<()>();
+        let (steer, steer_rx) = mpsc::unbounded_channel::<crate::Steer>();
+        drop(steer);
+        let driver = tokio::spawn(drive(
+            context(Kind::Acp, Arc::new(|| None)),
+            term(),
+            BufReader::new(Counted(host_in, Arc::clone(&looks))),
+            host_out,
+            prompt_rx,
+            cancel_rx,
+            steer_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(crate::PlanMode::default()),
+        ));
+        let mut lines = BufReader::new(agent_in).lines();
+        // Start, open and the one message: after its answer there is nothing left to do.
+        for method in ["initialize", "session/new", "session/prompt"] {
+            let line = lines.next_line().await.expect("io").expect("line");
+            let asked: Value = serde_json::from_str(&line).expect("json");
+            assert_eq!(asked["method"], method);
+            let result = json!({"sessionId": "s1", "stopReason": "end_turn"});
+            let reply = json!({"jsonrpc": "2.0", "id": asked["id"], "result": result});
+            agent
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .expect("write");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!driver.is_finished());
+        let looks = looks.load(Ordering::Relaxed);
+        assert!(looks < 50, "it looked {looks} times with nothing to do");
+        driver.abort();
     }
 
     /// Antigravity ends the turn when a request is refused (agy 1.6.3), so Jake said nothing. He
