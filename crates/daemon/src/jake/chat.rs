@@ -568,6 +568,15 @@ fn not_ready(chat: &JakeChat) -> String {
 }
 
 fn stopped(chat: &JakeChat) -> String {
+    let words = noyce_pty::read_last_words(&chat.host_id);
+    why_stopped(chat, words.as_deref().unwrap_or_default())
+}
+
+/// `words` is the error it showed at the end.
+fn why_stopped(chat: &JakeChat, words: &str) -> String {
+    if noyce_pty::claude_token::is_auth_failure(words) {
+        return crate::vendor_limits::signed_out_run(&chat.agent);
+    }
     let name = agent_display_name(&chat.agent);
     format!(
         "{name}, which I think with, stopped before I could answer. Try again, or choose another in my settings."
@@ -1094,6 +1103,26 @@ mod tests {
         let answers = |text| meant(&db, text, Some("NOY-2".into())).unwrap();
         assert_eq!(answers("send it").as_deref(), Some("NOY-2"), "that one");
         assert_eq!(answers("send noy-1").as_deref(), Some("NOY-1"));
+    }
+
+    #[test]
+    fn an_agent_that_stopped_because_it_is_signed_out_says_so() {
+        let chat = JakeChat {
+            session_id: "jake-1".into(),
+            host_id: "jake-1".into(),
+            agent: "antigravity".into(),
+            started_at: Utc::now(),
+        };
+        let said = why_stopped(
+            &chat,
+            "ERROR] protocol session ended: process error: Antigravity is not signed in on t",
+        );
+        assert!(
+            said.starts_with("Antigravity is signed out on this computer.")
+                && said.contains("sign in"),
+            "{said}"
+        );
+        assert!(why_stopped(&chat, "error: broken pipe").contains("stopped before I could answer"));
     }
 
     #[tokio::test]
