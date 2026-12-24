@@ -1038,9 +1038,27 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                     }
                 }
             }
+            // Noyce was closed in between. The agent runs on by itself, and a running one is
+            // looked at: a task it did not get is given to it again.
+            RunStatus::Launching | RunStatus::Delivering
+                if noyce_pty::host_is_running(&run.session_id).unwrap_or(false) =>
+            {
+                let now = Some(chrono::Utc::now().to_rfc3339());
+                run.launched = true;
+                run.started_at = run.started_at.take().or_else(|| now.clone());
+                run.status = if status == RunStatus::Delivering {
+                    run.submitted_at = now;
+                    RunStatus::Running
+                } else {
+                    after_start(&run.request)
+                };
+            }
             RunStatus::Launching | RunStatus::Delivering => {
                 run.status = RunStatus::Failed;
-                run.error = Some("Execution was interrupted. Inspect the linked terminal before retrying; the task was not replayed.".into());
+                run.error = Some(
+                    "Noyce was closed while the agent started. Try again; what is in its folder stays."
+                        .into(),
+                );
             }
             RunStatus::Stopping => stop_owned(db, &mut run).await,
             RunStatus::Running if over_time_limit(db, &mut run).await => {}
@@ -2270,6 +2288,22 @@ mod tests {
         let current = |db: Arc<Mutex<Database>>| async move {
             load(&*db.lock().await).expect("runs").pop().expect("run")
         };
+
+        // Noyce was closed while it started the agent or gave it the task: the agent lives on.
+        for (at, goes_on) in [
+            (RunStatus::Launching, RunStatus::WaitingForAgent),
+            (RunStatus::Delivering, RunStatus::Running),
+        ] {
+            let mut cut = run.clone();
+            cut.status = at;
+            cut.launched = false;
+            cut.submitted_at = None;
+            save_one(&*db.lock().await, &cut).expect("cut off");
+            tick(&db).await.expect("restart");
+            let now = current(db.clone()).await;
+            assert_eq!((now.status, now.error), (goes_on, None));
+            assert!(now.launched);
+        }
 
         // Codex 0.179 asks about the folder only after it took the prompt.
         *health.lock().expect("health") = json!({"busy": null, "setup": "trust_folder"});
