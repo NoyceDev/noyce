@@ -108,6 +108,17 @@ async fn rev(dir: &Path, spec: &str) -> Option<String> {
     (out.ok && !out.stdout.is_empty()).then_some(out.stdout)
 }
 
+/// Copies Git's index with its time. Git reads a file again only when it is not older than the
+/// index: with a new time, an edit of the same length right after a checkout would be missed.
+pub(crate) fn copy_index(real: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(real, to)?;
+    let at = std::fs::metadata(real)?.modified()?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(to)?
+        .set_modified(at)
+}
+
 /// Builds a temporary tree of the working state without touching the real index or files.
 async fn working_tree(dir: &Path) -> Option<String> {
     if let Some(tree) = crate::ssh_host::scoped_working_tree(dir).await {
@@ -125,7 +136,7 @@ async fn working_tree(dir: &Path) -> Option<String> {
     let real = noyce_platform::executables::path_in_workspace(dir, &index.stdout);
     let temp =
         Path::new(&gitdir.stdout).join(format!("noyce-conflict-index-{}", std::process::id()));
-    std::fs::copy(&real, &temp).ok()?;
+    copy_index(&real, &temp).ok()?;
     let temp_str = temp.to_string_lossy().into_owned();
     let env = [("GIT_INDEX_FILE", temp_str.as_str())];
     let added = wt::run_env("git", dir, &["add", "-A"], &env).await;
