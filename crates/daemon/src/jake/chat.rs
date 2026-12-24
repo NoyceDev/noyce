@@ -113,6 +113,14 @@ pub(super) async fn say(
                 return Ok(());
             }
         }
+        if new && !says_yes(text) {
+            // He waits for a yes and hears nothing until then. Other words are read at once; he
+            // asks again when it is still wanted.
+            for card in held_up(&db, crate::approvals::global().pending()) {
+                crate::approvals::global().cancel(&card);
+                crate::changes::notify(&["approvals"], Vec::new());
+            }
+        }
         let meant = if new {
             meant(&db, text, about, &thread)?
         } else {
@@ -208,6 +216,18 @@ fn said_yes() -> std::sync::MutexGuard<'static, Option<(String, Vec<OutboxRow>)>
 /// What the person saw of this task when they said yes, once.
 pub(super) fn take_yes(task: &str) -> Option<Vec<OutboxRow>> {
     Some(said_yes().take_if(|it| it.0 == task)?.1)
+}
+
+/// The cards that hold up his turn: of the app and of the services he writes to. The others wait
+/// on their own.
+fn held_up(db: &Database, cards: Vec<Approval>) -> Vec<String> {
+    let holds = |it: &Approval| {
+        (it.tool == super::app::TOOL
+            || crate::integration_tools::Tool::from_tool_name(&it.tool).is_some())
+            && db.jake_speaks_in(&it.session_id).unwrap_or(false)
+    };
+    let cards = cards.into_iter().filter(holds);
+    cards.map(|it| it.id).collect()
 }
 
 /// The one card that waits in the conversation, if a yes can be about nothing else.
@@ -1217,7 +1237,10 @@ mod tests {
         let waits = Some(noyce_core::approval::State::Pending);
         let (other, one) = (card("codex:other"), card("jake-yes"));
         say("yes-0001", "ok").await;
-        assert_eq!(state(&one), waits, "seen is not yes");
+        assert_ne!(state(&one), waits, "he reads what they say at once");
+        assert_ne!(state(&one), Some(noyce_core::approval::State::Allowed));
+        assert_eq!(state(&other), waits, "not his");
+        let one = card("jake-yes");
         let two = card("jake-yes");
         say("yes-0002", "yes").await;
         assert_eq!((state(&one), state(&two)), (waits, waits), "which one?");

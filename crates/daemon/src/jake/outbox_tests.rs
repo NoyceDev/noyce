@@ -357,6 +357,25 @@ async fn nothing_leaves_the_computer_before_the_yes_and_then_all_of_it_in_order(
 }
 
 #[tokio::test]
+async fn work_on_a_project_without_a_server_stays_on_its_branch() {
+    let done = done("alone", JakeSettings::default(), Template::Fix).await;
+    let shop = done.dir.path().join("shop");
+    git(&shop, &["remote", "remove", "origin"]);
+    let mut task = done.task().await;
+    task.source = EventSource::Local;
+    done.db.lock().await.jake_save_task(&task).unwrap();
+    done.outbox.settle(ID).await.unwrap();
+    // No card, which could only fail.
+    assert_eq!(done.task().await.status, TaskStatus::Published);
+    assert_eq!(done.asked(), "");
+    let news = done.db.lock().await.jake_brief_items(true).unwrap();
+    let said = &news[0].event.payload_redacted;
+    assert!(said.contains("branch jake/noy-42 in "), "{said}");
+    let commits = git(&shop, &["log", "--format=%s", "main..jake/noy-42"]);
+    assert_eq!(commits.lines().count(), 1, "{commits}");
+}
+
+#[tokio::test]
 async fn a_no_sends_nothing_and_keeps_the_branch() {
     let done = done("no", JakeSettings::default(), Template::Fix).await;
     let card = done.card().await;

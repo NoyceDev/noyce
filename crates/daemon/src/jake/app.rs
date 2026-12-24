@@ -444,7 +444,7 @@ const NOTICES: &str = "notification_settings";
 /// Of his settings, what he may change on their word alone. The rest asks.
 const FREE: [&str; 3] = ["paused", "nudges", "morning_at"];
 
-const TOOL: &str = "noyce_app";
+pub(super) const TOOL: &str = "noyce_app";
 
 /// The commands he has.
 #[cfg(test)]
@@ -594,7 +594,14 @@ async fn run(
             let value = value
                 .as_str()
                 .map_or_else(|| value.to_string(), str::to_owned);
-            let _ = writeln!(detail, "{key}: {value}");
+            // The id of a terminal says nothing to a person; its folder does.
+            let folder = (key == "terminal_id")
+                .then(noyce_pty::list_active_sessions)
+                .and_then(|all| all.into_iter().find(|it| it.session_id == value));
+            let _ = match folder {
+                Some(it) => writeln!(detail, "folder: {}", it.repo_path),
+                None => writeln!(detail, "{key}: {value}"),
+            };
         }
         if detail.is_empty() {
             detail.push_str(if question == DELETE {
@@ -919,7 +926,7 @@ async fn yes(
         }
         crate::approvals::Outcome::Deny => Err("The person said no. Nothing was done.".to_owned()),
         crate::approvals::Outcome::NoDecision => {
-            Err("Nobody said yes in time, so nothing was done.".to_owned())
+            Err("There was no yes, so nothing was done. If they wrote something meanwhile, answer that; ask again only if they still want this.".to_owned())
         }
     }
 }
