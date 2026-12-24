@@ -76,9 +76,7 @@ test('the page has its colours before anything is drawn', () => {
 
 test('the old blue-black is gone everywhere it was a background', () => {
   const found = spawnSync('git', ['grep', '-InoiE', '040D11|0B1C22|0F2127|13262C|15282E|26393F|0D1015|07171D', '--', '.', ':!web/public/downloads', ':!web/test', ':!web/components/jake', ':!crates/daemon/src/app-ui.js'], { cwd: new URL('../../', import.meta.url), encoding: 'utf8' });
-  // 07171D stays the ink of the Light theme and of its window buttons.
-  const ink = /^(web\/app-ui\/app\.css|web\/app\/noyce-tokens\.css|web\/lib\/theme\.ts|web\/e2e\/ui-pass\.spec\.ts|apps\/desktop\/src\/security\.ts|DESIGN\.md):\d+:07171D$/i;
-  assert.deepEqual(found.stdout.trim().split('\n').filter((line) => line && !ink.test(line)), []);
+  assert.equal(found.stdout.trim(), '');
 });
 
 test('any accent keeps the dark theme black, with panels that step up in order', () => {
