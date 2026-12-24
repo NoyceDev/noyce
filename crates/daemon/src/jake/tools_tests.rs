@@ -269,6 +269,28 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
     set("notification_settings", json!({"nope":1}))
         .await
         .unwrap_err();
+    // What is not set yet cannot be copied: how it is written is told.
+    let why = set("notification_settings", json!({"quiet":{"from":"23:00"}}))
+        .await
+        .unwrap_err();
+    assert!(why.contains("expected a tuple of size 2"), "{why}");
+    let told = r#"["23:00","07:00"]"#;
+    let tool = super::app::definition();
+    assert!(tool["description"].as_str().unwrap().contains(told));
+    let quiet: Value = serde_json::from_str(told).unwrap();
+    set("notification_settings", json!({"quiet":quiet}))
+        .await
+        .unwrap();
+    let now = db.lock().await.get_notification_settings().unwrap();
+    assert!(now.quiet.is_some());
+}
+
+/// Work without a ticket is called what the agent calls it, so it can say so.
+#[test]
+fn work_can_be_given_a_short_name() {
+    let tools = definitions();
+    let jake = tools.iter().find(|it| it["name"] == "noyce_jake").unwrap();
+    assert!(jake["inputSchema"]["properties"]["title"].is_object());
 }
 
 /// Whatever the app can do he can do, unless it is written down here why not.

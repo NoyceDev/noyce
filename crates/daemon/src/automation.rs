@@ -926,10 +926,13 @@ fn asked_in(db: &Database, chat: &str) -> Result<Option<String>, noyce_store::Er
 
 pub(crate) async fn notification_preferences(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     if let Some(value) = request.get("settings") {
-        let Ok(settings) = serde_json::from_value::<noyce_core::notifications::NotificationSettings>(
-            value.clone(),
-        ) else {
-            return json!({"type":"error","message":"Invalid notification preferences."});
+        let read = serde_json::from_value::<noyce_core::notifications::NotificationSettings>;
+        let settings = match read(value.clone()) {
+            Ok(settings) => settings,
+            Err(why) => {
+                let message = format!("Invalid notification preferences: {why}.");
+                return json!({"type":"error","message":message});
+            }
         };
         if store(db, move |db| db.save_notification_settings(&settings))
             .await
