@@ -431,6 +431,50 @@ test('a queued message lists in send order and Send now asks the computer to sen
   await expect.poll(() => sentNow).toMatchObject({ type: 'send_now', id: 'q-2' });
 });
 
+test('a message the agent still holds in its own queue is shown once', async ({ page, openApp }) => {
+  let status = 'pending';
+  let native: { id: string; text: string }[] = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type !== 'schedules') return route.continue();
+    return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, native_queue: native, messages: [{ id: 'q-1', text: 'the logo, not the mascot', due_at: 0, status }] } });
+  });
+  let taken = false;
+  await page.route('**/api/v1/sessions/*/chat?*', async (route) => {
+    const events = (await (await route.fetch()).json()) as { event_id: string; role: string; created_at: string }[];
+    const mine = events.find((e) => e.role === 'user');
+    // The agent stamps it with the time it was typed, long before it takes it.
+    if (taken && mine) events.push({ ...mine, event_id: `${mine.event_id}-taken`, content: 'the logo, not the mascot', created_at: new Date(Date.now() - 300_000).toISOString() } as typeof mine);
+    await route.fulfill({ json: events });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const words = page.locator('.chat-scroll .bubble-wrap', { hasText: 'the logo, not the mascot' });
+  await expect(words).toHaveCount(1);
+  // Send now typed it into the agent, which takes it at its next step.
+  native = [{ id: 'q-1', text: 'the logo, not the mascot' }];
+  status = 'delivered';
+  await expect(words.filter({ hasText: 'own queue' })).toHaveCount(1, { timeout: 15_000 });
+  await expect(words).toHaveCount(1);
+  // The agent has it: from here only its own copy counts.
+  taken = true;
+  native = [];
+  await expect(words.filter({ hasText: 'own queue' })).toHaveCount(0, { timeout: 15_000 });
+  await expect(words).toHaveCount(1);
+});
+
+test('a queue that Stop paused says so', async ({ page, openApp }) => {
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type !== 'schedules') return route.continue();
+    return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, held_after_stop: true, messages: [{ id: 'q-1', text: 'then the docs', due_at: 0, status: 'pending' }] } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await expect(page.getByText('Paused because you pressed Stop. Send a message to continue.')).toBeVisible();
+});
+
 test.describe('the queue on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test('a tap shows what can be done with a queued message, and a sent one joins the chat', async ({ page, openApp }, testInfo) => {
