@@ -185,19 +185,33 @@ export function prepareFailureHint(error, { runs, started, passed }) {
   return [`${named} may still be running; reuse them with ${reuse}.`];
 }
 
-/** The run's gating jobs that finished without passing (a skipped job counts: it did not run, unless ci.yml skips it in every release run). */
+/**
+ * The run's gating jobs that finished without passing (a skipped job counts: it did not run, unless ci.yml skips it in every
+ * release run). Not a job marked `noRunner`, nor in its run a skipped one, which may have needed it: a re-run runs both.
+ */
 export function failedJobs(jobs) {
-  return jobs.filter((job) => !NON_GATING_JOB.test(job.name) && job.status === 'completed' && job.conclusion !== 'success'
-    && !(job.conclusion === 'skipped' && SKIPPED_IN_RELEASE_JOB.test(job.name)));
+  const noRunner = jobs.some((job) => job.noRunner);
+  return jobs.filter((job) => !NON_GATING_JOB.test(job.name) && job.status === 'completed' && job.conclusion !== 'success' && !job.noRunner
+    && !(job.conclusion === 'skipped' && (noRunner || SKIPPED_IN_RELEASE_JOB.test(job.name))));
 }
 
 /**
- * 'done', 'failed' or 'pending' for a run, from `gh run view --json status,jobs`. Fails as soon as a gating job fails;
- * done only once the whole run has finished with every `required` job (by name prefix) listed.
+ * Whether GitHub ended the job because no machine took it. Such a job is cancelled with no steps, but so is one a person
+ * cancelled while it was queued: only the annotation tells them apart. A job's id is also its check run's.
+ */
+export function gotNoRunner(jobId) {
+  return JSON.parse(gh(['api', `repos/{owner}/{repo}/check-runs/${jobId}/annotations`])).some(({ message }) => /was not acquired by Runner/i.test(message));
+}
+
+/**
+ * 'done', 'failed', 'no-runner' or 'pending' for a run, from `gh run view --json status,jobs`. Fails as soon as a gating
+ * job fails; 'no-runner' once the whole run has finished and only jobs marked `noRunner` keep it from passing; done only
+ * once the whole run has finished with every `required` job (by name prefix) listed.
  */
 export function releaseRunState({ status, jobs }, required = REQUIRED_JOBS['--ci-run']) {
   if (failedJobs(jobs).length) return 'failed';
   if (status !== 'completed') return 'pending';
+  if (jobs.some((job) => job.noRunner)) return 'no-runner';
   return required.every((prefix) => jobs.some((job) => job.name.startsWith(prefix))) ? 'done' : 'failed';
 }
 
@@ -294,18 +308,28 @@ export function parseRunAttempt(value, flag) {
   return { id: match[1], attempt: match[2] };
 }
 
+// GitHub gives up on a job after 15 to 20 minutes without a machine; preparing 2.5.1 one macOS job met that 7 times in a row.
+const MAX_RERUNS = 10;
+
 /**
  * Polls the runs (RUN_WORKFLOWS flag to run id) together every 30 s, for up to 2 hours, until each has passed every
  * gating job (all but the report-only ones), and resolves to the attempt each passed on, by flag. On the first failed job
  * it cancels every run that has not passed, so none builds on for an hour, and rejects with a RunFailedError naming them.
- * gh run view lists all of a run's jobs.
+ * A job that got no runner cancels nothing: once its run has finished, that job and the ones that need it are re-run, up to
+ * MAX_RERUNS times a run and with 2 more hours each time. gh run view lists all of a run's jobs.
  */
 export async function waitForReleaseRuns(runs, attempts = 240, wait = delay,
-  view = (id) => JSON.parse(gh(['run', 'view', id, '--json', 'status,conclusion,jobs,attempt'])), cancel = (id) => gh(['run', 'cancel', id])) {
+  view = (id) => JSON.parse(gh(['run', 'view', id, '--json', 'status,conclusion,jobs,attempt'])), cancel = (id) => gh(['run', 'cancel', id]),
+  noRunner = gotNoRunner, rerun = (id) => gh(['run', 'rerun', id, '--failed'])) {
   const named = ([flag, id]) => `${RUN_WORKFLOWS[flag]} run ${id}`;
+  // The attempts re-run here, by flag.
+  const reran = Object.fromEntries(Object.keys(runs).map((flag) => [flag, []]));
   for (let attempt = 0; attempt < attempts; attempt++) {
     const states = Object.entries(runs).map(([flag, id]) => {
       const run = view(String(id));
+      // GitHub can still show the finished attempt just after its re-run was asked for.
+      if (reran[flag].includes(run.attempt)) return { flag, id: String(id), run, state: 'pending' };
+      for (const job of failedJobs(run.jobs)) job.noRunner = job.conclusion === 'cancelled' && job.steps?.length === 0 && noRunner(job.databaseId);
       return { flag, id: String(id), run, state: releaseRunState(run, REQUIRED_JOBS[flag]) };
     });
     if (states.every(({ state }) => state === 'done')) return Object.fromEntries(states.map(({ flag, run }) => [flag, String(run.attempt)]));
@@ -325,10 +349,20 @@ export async function waitForReleaseRuns(runs, attempts = 240, wait = delay,
       const why = failed.map(({ flag, id, run }) => `${named([flag, id])}: ${failedJobs(run.jobs).map((job) => `${job.name} (${job.conclusion})`).join(', ')}`);
       throw new RunFailedError(open.map(({ id }) => id), `Did not pass: ${why.join('; ')}. ${notes.join(' ')}`.trim());
     }
+    for (const { flag, id, run } of states.filter(({ state }) => state === 'no-runner')) {
+      const jobs = run.jobs.filter((job) => job.noRunner).map((job) => job.name).join(', ');
+      if (reran[flag].length >= MAX_RERUNS) {
+        throw new RunFailedError(id, `GitHub had no machine for ${jobs} in ${named([flag, id])}, also after ${MAX_RERUNS} re-runs. Nothing failed and no run was cancelled; try again when GitHub has machines free.`);
+      }
+      rerun(id);
+      reran[flag].push(run.attempt);
+      console.log(`GitHub had no machine for ${jobs} in ${named([flag, id])}; re-running (${reran[flag].length} of ${MAX_RERUNS}).`);
+      attempt = 0;
+    }
     // Awaited, so prepare's signal handler can run between polls.
     await wait(30_000);
   }
-  throw new Error(`The runs had not finished after 2 hours; check them with: ${Object.values(runs).map((id) => `gh run view ${id}`).join(', ')}`);
+  throw new Error(`The runs had not finished after 2 hours${Object.values(reran).some((list) => list.length) ? ' since the last re-run' : ''}; check them with: ${Object.values(runs).map((id) => `gh run view ${id}`).join(', ')}`);
 }
 
 /** Waits up to `timeoutMs` (3 hours) for a run and throws unless it succeeded. */

@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, assertRunsBuilt, RUN_WORKFLOWS, cmdArgs, parseRunAttempt, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, stopSignal, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRuns, waitForRun, releaseState } from './release-runs.mjs';
+import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, assertRunsBuilt, RUN_WORKFLOWS, cmdArgs, gotNoRunner, parseRunAttempt, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, stopSignal, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRuns, waitForRun, releaseState } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
 // GitHub names a job of a called workflow "<calling job> / <job>".
@@ -121,6 +121,91 @@ test('waitForReleaseRuns stops at the first failed job and cancels every run not
     (error) => !(error instanceof RunFailedError) && /release-build\.yml run 11 ended as failure without the jobs it must run; start a new one\.$/.test(error.message));
   await assert.rejects(waitForReleaseRuns(runs, 5, () => {}, viewer({ 11: [built[11]], 33: [{ status: 'completed', conclusion: 'success', jobs: [job('rustfmt')] }], 22: [built[22]] }), () => {}),
     /ci\.yml run 33 ended as success without the jobs it must run; start a new one with package=true\./);
+});
+
+// As GitHub answers for a job no machine took (2.5.1, run 51540569482 attempt 11): cancelled, with no steps, and the jobs that need it skipped.
+const unassigned = (name, databaseId) => ({ ...job(name, 'completed', 'cancelled'), databaseId, steps: [] });
+const mac = 'desktop package (macos-15-intel / x64)';
+const linux = job('native archive (x86_64-unknown-linux-gnu)');
+const noMachine = (attempt) => ({ status: 'completed', conclusion: 'failure', attempt, jobs: [linux, unassigned(mac, 5)] });
+
+test('waitForReleaseRuns re-runs only the run whose job got no runner, cancels nothing, and returns the new attempt', async () => {
+  const reruns = [];
+  let waits = 0;
+  const passed = await waitForReleaseRuns(runs, 4, () => waits++, viewer({
+    11: [
+      // Not re-run before the run has finished: GitHub refuses that, and its other jobs are still building.
+      { status: 'in_progress', attempt: 1, jobs: [job('native archive (x86_64-unknown-linux-gnu)', 'in_progress', ''), unassigned(mac, 5)] },
+      noMachine(1),
+      // The old attempt, still shown just after the re-run: not re-run twice.
+      noMachine(1),
+      { status: 'in_progress', attempt: 2, jobs: [linux, job(mac, 'in_progress', '')] },
+      { ...built[11], attempt: 2 },
+    ],
+    33: [
+      { status: 'completed', attempt: 1, jobs: [...packaged.slice(0, 4), unassigned('release build / desktop package (macos-15 / arm64)', 6), job('desktop smoke (macOS ${{ matrix.arch }})', 'completed', 'skipped')] },
+      { status: 'in_progress', attempt: 2, jobs: packaged.slice(0, 4) },
+      built[33],
+    ],
+    22: [built[22]],
+  }), () => assert.fail('nothing to cancel'), (id) => [5, 6].includes(id), (id) => reruns.push(id));
+  assert.deepEqual(reruns, ['33', '11']);
+  assert.deepEqual(passed, { '--package-run': '2', '--ci-run': '2', '--npm-run': '1' });
+  assert.equal(waits, 4);
+});
+
+test('waitForReleaseRuns still stops at once for a real failure beside a job without a runner, or a job someone cancelled', async () => {
+  const wait = (views, noRunner) => {
+    const cancelled = [];
+    return assert.rejects(waitForReleaseRuns(runs, 5, () => assert.fail('waited'), viewer(views), (id) => cancelled.push(id), noRunner, () => assert.fail('re-ran')), (error) => {
+      assert.ok(error instanceof RunFailedError);
+      assert.deepEqual(cancelled, ['33']);
+      // The message names the job that failed, not the one without a machine.
+      assert.match(error.message, /^Did not pass: release-build\.yml run 11: [^,]+ \((failure|cancelled)\)\. Cancelled run 33\.$/);
+      return true;
+    });
+  };
+  const going = { status: 'in_progress', attempt: 1, jobs: packaged.slice(0, 4) };
+  await wait({ 11: [{ status: 'completed', attempt: 1, jobs: [job(linux.name, 'completed', 'failure'), unassigned(mac, 5)] }], 33: [going], 22: [built[22]] }, () => true);
+  // A failure in another run stops a run that waits for its re-run too.
+  await wait({ 11: [{ status: 'completed', attempt: 1, jobs: [job(linux.name, 'completed', 'failure')] }], 33: [{ ...going, jobs: [...going.jobs, unassigned('desktop smoke (macOS arm64)', 6)] }], 22: [built[22]] }, () => true);
+  // Cancelled in the queue by a person: the same answer from gh run view, without the annotation.
+  await wait({ 11: [noMachine(1)], 33: [going], 22: [built[22]] }, () => false);
+  // A job cancelled on its machine is never asked about.
+  await wait({ 11: [{ status: 'completed', attempt: 1, jobs: [{ ...unassigned(mac, 5), steps: [{ name: 'Set up job' }] }] }], 33: [going], 22: [built[22]] }, () => assert.fail('asked'));
+});
+
+test('waitForReleaseRuns gives up on a job that never gets a runner, without cancelling the other runs', async () => {
+  let attempt = 1;
+  // Fewer polls than re-runs: each re-run starts the time limit again.
+  await assert.rejects(waitForReleaseRuns(runs, 3, () => {}, (id) => (id === '11' ? noMachine(attempt) : { status: 'in_progress', attempt: 1, jobs: [] }),
+    () => assert.fail('nothing to cancel'), () => true, () => attempt++),
+  (error) => error instanceof RunFailedError && error.runIds.join() === '11'
+    && error.message.startsWith(`GitHub had no machine for ${mac} in release-build.yml run 11, also after 10 re-runs. Nothing failed and no run was cancelled`));
+  assert.equal(attempt, 11);
+});
+
+test('gotNoRunner reads GitHub\'s annotation on the job, and prepare\'s re-run asks for the failed jobs only', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-gh-'));
+  const PATH = process.env.PATH;
+  try {
+    writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+echo "$*" >> "${dir}/calls"
+case "$*" in
+  *check-runs/5/*) echo '[{"annotation_level":"failure","message":"The job was not acquired by Runner of type hosted even after multiple attempts"},{"annotation_level":"notice","message":"Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."}]' ;;
+  *check-runs/6/*) echo '[{"annotation_level":"failure","message":"The run was canceled by @someone."}]' ;;
+  *) echo '[]' ;;
+esac
+`);
+    chmodSync(path.join(dir, 'gh'), 0o755);
+    process.env.PATH = `${dir}${path.delimiter}${PATH}`;
+    assert.deepEqual([5, 6, 7].map(gotNoRunner), [true, false, false]);
+    await waitForReleaseRuns(runs, 3, () => {}, viewer({ 11: [noMachine(1), { ...built[11], attempt: 2 }], 33: [built[33]], 22: [built[22]] }));
+    assert.match(readFileSync(path.join(dir, 'calls'), 'utf8'), /\nrun rerun 11 --failed\n$/);
+  } finally {
+    process.env.PATH = PATH;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('assertBuiltCommit accepts only a run that built the release commit', () => {
@@ -532,10 +617,10 @@ test('parseRunAttempt takes the <id>@<attempt> prepare prints and nothing else',
 });
 
 // Stand-in git and gh for prepare: main moved past the release commit; runs 11, 33 and 22 are as `runs[id]` or `run` gives
-// (passed by default), and gh refuses to cancel a completed one; the download fails. `remoteBranch` is false when origin has
+// (passed by default), and gh refuses to cancel a completed one; the download fails unless the shell command `download` stands in. `remoteBranch` is false when origin has
 // no release branch to delete; a gh call matching the shell pattern `slow` hangs, as gh does on a slow network, and one
 // matching `fail` fails, as gh does when the network drops.
-function prepareStandIn(dir, { run = { status: 'completed', conclusion: 'success' }, runs = {}, remoteBranch = true, slow, fail } = {}) {
+function prepareStandIn(dir, { run = { status: 'completed', conclusion: 'success' }, runs = {}, remoteBranch = true, slow, fail, download = 'exit 1' } = {}) {
   const commit = 'a'.repeat(40);
   const names = { 11: 'Release build', 33: 'CI', 22: 'Npm additional release targets' };
   const jobs = { 11: ['native archive (x86_64-unknown-linux-gnu)', 'desktop package (windows-latest / x64)'], 33: packaged.map(({ name }) => name), 22: ['npm binary (win32-arm64)'] };
@@ -561,7 +646,7 @@ case "$1 $2" in
   "workflow run") case "$3" in release-build.yml) id=11 ;; ci.yml) id=33 ;; *) id=22 ;; esac; echo "https://github.com/o/r/actions/runs/$id" ;;
   "run view") cat "${dir}/view-$3.json" ;;
   "run cancel") if grep -q '"status":"completed"' "${dir}/view-$3.json"; then echo 'Cannot cancel a workflow run that is completed' >&2; exit 1; fi ;;
-  "run download") exit 1 ;;
+  "run download") ${download} ;;
 esac
 `);
   chmodSync(path.join(dir, 'git'), 0o755);
@@ -610,6 +695,18 @@ test('prepare reusing runs deletes a release branch an earlier prepare left, and
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('prepare refuses files from a run re-run while it downloaded them', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'noyce-prepare-'));
+  try {
+    const { args, env } = prepareStandIn(dir, { download: `sed 's/"attempt":1/"attempt":2/' "${dir}/view-11.json" > "${dir}/new" && mv "${dir}/new" "${dir}/view-11.json"` });
+    const { status, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8', env });
+    assert.equal(status, 1, stderr);
+    assert.match(stderr, /release-build\.yml run 11 was re-run \(attempt 2, not 1 as/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
