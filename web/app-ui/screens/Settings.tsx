@@ -6,7 +6,7 @@ import { AgentToolsRow, type AgentToolProvider } from './AgentToolsRow';
 import { onRovingKey } from '../ui/roving';
 import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
-import { type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, RemoteToggleState, Source } from '../data/source';
 import { REMOTE_ON_LOCK, REMOTE_SWITCH } from '../ui/remote-toggle';
 import { ProjectTrustList } from '../ui/ProjectTrust';
@@ -1053,11 +1053,13 @@ function Notifications({ source }: { source: Source }) {
       {NOTIFY_GROUPS.map(([heading, keys]) => (
         <Group key={heading} title={heading}>
           {NOTIFY.filter(([key]) => keys.includes(key)).map(([key, title, desc]) => (
-            <Row key={key} title={title} desc={desc}><Switch label={title} on={Boolean(n.value?.[key])} onChange={(on) => set({ [key]: on })} /></Row>
+            <Fragment key={key}>
+              <Row title={title} desc={desc}><Switch label={title} on={Boolean(n.value?.[key])} onChange={(on) => set({ [key]: on })} /></Row>
+              {key === 'turn_finished' && value.turn_finished && (
+                <Count title="Counts as long after" unit="minutes" value={Number(value.turn_finished_min_minutes ?? 2)} min={0} max={1440} onSave={(it) => set({ turn_finished_min_minutes: it })} />
+              )}
+            </Fragment>
           ))}
-          {keys.includes('turn_finished') && value.turn_finished && (
-            <Count title="Counts as long after" unit="minutes" value={Number(value.turn_finished_min_minutes ?? 2)} min={0} max={1440} onSave={(it) => set({ turn_finished_min_minutes: it })} />
-          )}
         </Group>
       ))}
       <Group title="What they say">

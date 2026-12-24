@@ -503,7 +503,7 @@ test.describe('after a day with him', () => {
     // The offer that waits for an answer, and what he keeps for them.
     await expect(thread.getByText(/Prices show the wrong currency/).first()).toBeVisible();
     await page.locator('.jake-who').click();
-    await expect(about.getByText('Stand-up with the team')).toBeVisible();
+    await expect(about.getByRole('checkbox', { name: 'Stamps' })).toBeVisible();
 
     await about.getByRole('button', { name: 'Jake’s settings' }).click();
     await page.getByRole('combobox', { name: 'Delete old messages' }).click();
