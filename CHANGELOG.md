@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.5.2 - 2026-12-24
+
+A new logo and a new look: lime on black, with moss as the second colour.
+
+### New
+
+- The N is redrawn, and every icon with it: Windows, macOS, Linux, Android, the tray, notifications and the browser tab. Jake keeps his copper.
+- Lime marks the main action, moss what is selected or switched on, and amber what needs you, in the dark and the light theme.
+- Dragging a pane shows the exact place it will take, for every kind of pane. Drop it on most of another pane, or on its header, and both become tabs; drop it near an edge to split. Swapping two panes is in the Move workspace pane menu.
+- Pictures that a reply or a Markdown file names are shown in place.
+
+### Fixes
+
+- A message the agent still held was shown twice.
+- In a narrow window the song in the footer covered the last agent's limit, and the chat's top row showed through the Overview.
+
 ## 2.5.1 - 2026-12-24
 
 Jake works with every agent, and what 2.5.0 got wrong is fixed.
