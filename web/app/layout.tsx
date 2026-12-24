@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   authors: [{ name: "Wahaj", url: "https://github.com/mwahaj36" }], creator: "Wahaj", publisher: "Noyce",
   robots: { index: true, follow: true, googleBot: { index: true, follow: true } },
   manifest: "/manifest.webmanifest",
-  icons: { icon: "/noyce-mark-small.svg", apple: "/icons/noyce-192.png" },
+  icons: { icon: "/noyce-icon.svg", apple: "/icons/noyce-maskable-192.png" },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
@@ -39,7 +39,7 @@ export default function RootLayout({
         <meta name="theme-color" content="#000000" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-        <link rel="apple-touch-icon" href="/icons/noyce-192.png" />
+        <link rel="apple-touch-icon" href="/icons/noyce-maskable-192.png" />
         {/* Before any app code runs, copy older storage (app lock, theme,
             quick actions, pairing state) to the noyce-* names once, so nobody loses a setting or their lock. */}
         <script dangerouslySetInnerHTML={{ __html: `(function(){[window.localStorage,window.sessionStorage].forEach(function(s){try{var k=[],i,o,n;for(i=0;i<s.length;i++){o=s.key(i);if(o&&o.indexOf('gnomcode')===0)k.push(o);}for(i=0;i<k.length;i++){n='noyce'+k[i].slice(8);if(s.getItem(n)===null)s.setItem(n,s.getItem(k[i]));}}catch(_){}});})();` }} />

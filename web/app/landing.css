@@ -53,7 +53,7 @@
 .pm-show-tabs button:focus-visible { outline: 2px solid var(--pm-accent); outline-offset: 2px; border-radius: 4px; }
 .pm-show-tabs button:not(.is-active) .pm-show-bar { opacity: 0; }
 .pm-show-bar { position: absolute; inset: auto 0 0 0; height: 2px; background: var(--pm-line-2); }
-.pm-show-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--pm-copper-fill), var(--pm-copper)); transition: width .1s linear; }
+.pm-show-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--pm-action), var(--pm-brand)); transition: width .1s linear; }
 .pm-show-tabs button:not(.is-active) .pm-show-bar i { transition: none; }
 .pm-show-stage { max-width: 1060px; margin: 34px auto 0; }
 .pm-show-media { position: relative; flex: 1; }
@@ -95,7 +95,7 @@
 .pm-chips span { font-size: 14.5px; line-height: 1.5; color: var(--pm-text-3); }
 
 @media (max-width: 960px) {
-  /* A scrollbar here is drawn over the copper progress underline on phones, so it is hidden on every
+  /* A scrollbar here is drawn over the lime progress underline on phones, so it is hidden on every
      pointer; touch, wheel and arrow keys still scroll, and an edge fade shows there is more. */
   .pm-show-tabs { justify-content: flex-start; overflow-x: auto; overflow-y: hidden; gap: 20px; scrollbar-width: none; overscroll-behavior-x: contain; --tab-fade: 32px; scroll-padding-inline: var(--tab-fade); }
   .pm-show-tabs::-webkit-scrollbar { display: none; width: 0; height: 0; }

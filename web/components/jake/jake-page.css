@@ -1,6 +1,6 @@
 /* noyce.dev/jake. One loud thing (Jake and his jobs), everything around him quiet. Shared pieces are in jake.css. */
 
-@property --jk-tint { syntax: "<color>"; inherits: true; initial-value: #dd9064; }
+@property --jk-tint { syntax: "<color>"; inherits: true; initial-value: #f4b63f; }
 
 .jk-page { --jk-spring: cubic-bezier(.3, 1.45, .5, 1); --jk-tile: #0a0f0e; background: #000; }
 .jk-page h1, .jk-page h2 { font-family: var(--pm-display); font-weight: 650; letter-spacing: -.035em; color: #fff; text-wrap: balance; }
@@ -17,7 +17,7 @@
 .jk-fine a { color: var(--pm-text-2); text-decoration: underline; text-underline-offset: 3px; }
 .jk-fine a:hover { color: #fff; }
 .jk-keep { white-space: nowrap; }
-.jk-meet { margin-bottom: 10px; font-size: clamp(15px, 1.25vw, 17.5px); font-weight: 550; color: #e9a27b; }
+.jk-meet { margin-bottom: 10px; font-size: clamp(15px, 1.25vw, 17.5px); font-weight: 550; color: var(--pm-brand-text); }
 
 /* "Text Jake": the words step aside, he and the phone get the whole window */
 .jk-top[data-texting] .jk-top-copy { position: absolute; left: 0; right: 0; visibility: hidden; }
@@ -33,11 +33,11 @@
 .ap-bar button.ap-ico { width: 44px; padding: 0; border: 0; border-radius: 50%; background: none; color: #f5eee5; cursor: pointer; }
 .ap-bar button.ap-ico:hover { background: #1f1f1f; }
 .ap-picks { display: grid; gap: 8px; justify-items: end; align-self: flex-end; margin-top: 4px; }
-.ap-picks button { min-height: 44px; padding: 9px 16px; border: 0; border-radius: 22px; background: none; box-shadow: inset 0 0 0 1.5px #8fb7be; color: #cfe6ea; font: 500 15px/1.35 var(--pm-sans); text-align: left; cursor: pointer; transition: background-color .2s, color .2s, scale .2s var(--pm-ease); }
-.ap-picks button:hover { background: #8fb7be; color: #07171d; }
+.ap-picks button { min-height: 44px; padding: 9px 16px; border: 0; border-radius: 22px; background: none; box-shadow: inset 0 0 0 1.5px var(--pm-action); color: var(--pm-on-moss); font: 500 15px/1.35 var(--pm-sans); text-align: left; cursor: pointer; transition: background-color .2s, color .2s, scale .2s var(--pm-ease); }
+.ap-picks button:hover { background: var(--pm-action); color: var(--pm-on-action); }
 .ap-picks button:active, .ap-get a:active { scale: .96; }
 .ap-get { display: grid; gap: 7px; justify-items: start; }
-.ap-get a { display: inline-flex; align-items: center; height: 48px; padding: 0 24px; border-radius: 999px; background: var(--pm-copper-fill); color: var(--pm-on-copper); font-size: 16px; font-weight: 600; transition: scale .2s var(--pm-ease); }
+.ap-get a { display: inline-flex; align-items: center; height: 48px; padding: 0 24px; border-radius: 999px; background: var(--pm-action); color: var(--pm-on-action); font-size: 16px; font-weight: 600; transition: scale .2s var(--pm-ease); }
 .ap-get span { font-size: 13px; color: #aba49b; }
 
 /* ---------- the stage ---------- */
@@ -87,8 +87,8 @@
 .ap-day { align-self: center; font-size: 12px; font-weight: 500; color: #aba49b; }
 .ap-bub { max-width: 85%; padding: 7px 12px 8px; border-radius: 18px 18px 18px 6px; background: #1f1f1f; font-size: 15px; line-height: 21px; transform-origin: 0 100%; }
 .ap-bub time { float: right; margin: 4px -2px -3px 11px; font-size: 11px; line-height: 15px; color: #c1c0bb; }
-.ap-bub.is-you { align-self: flex-end; border-radius: 18px 18px 6px 18px; background: #8fb7be; color: #07171d; transform-origin: 100% 100%; }
-.ap-bub.is-you time { color: #283d44; }
+.ap-bub.is-you { align-self: flex-end; border-radius: 18px 18px 6px 18px; background: var(--pm-action); color: var(--pm-on-action); transform-origin: 100% 100%; }
+.ap-bub.is-you time { color: #33450a; }
 .ap-bub.is-typing { padding: 11px 14px; }
 .ap-card { display: grid; grid-template-columns: 16px 1fr 14px; gap: 12px; align-items: center; width: 85%; min-height: 56px; padding: 8px 14px; border-radius: 16px; background: #171717; color: #aba49b; }
 .ap-card .ap-card-body { grid-column: 1 / -1; margin: -2px 0 6px; font-size: 14.5px; line-height: 1.5; color: #ddd6cc; }
@@ -98,7 +98,7 @@
 .ap-acts button { display: inline-flex; gap: 6px; align-items: center; height: 44px; padding: 0 17px; border: 0; border-radius: 999px; background: none; color: #f5eee5; box-shadow: inset 0 0 0 1px #353535; font: 500 14.5px var(--pm-sans); cursor: pointer; transition: background-color .2s, scale .2s var(--pm-ease); }
 .ap-acts button:hover { background: #1f1f1f; }
 .ap-acts button:active { scale: .96; }
-.ap-acts .is-go, .ap-acts .is-go:hover { background: #8fb7be; color: #07171d; box-shadow: none; }
+.ap-acts .is-go, .ap-acts .is-go:hover { background: var(--pm-action); color: var(--pm-on-action); box-shadow: none; }
 .ap-write { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; justify-items: center; height: 54px; margin: auto 12px 12px; padding: 5px; border-radius: 27px; background: #0d0d0d; box-shadow: inset 0 0 0 1px #2c2c2c; color: #aba49b; font-size: 16px; }
 .ap-write span { justify-self: start; padding-left: 4px; }
 .ap-tabs { display: grid; grid-template-columns: repeat(5, 1fr); height: 84px; padding-top: 11px; border-top: 1px solid #1c1c1c; background: #000; font-size: 11px; color: #9c958c; }
@@ -125,7 +125,7 @@
 .jk-ask button:hover { background: rgb(255 255 255 / .18); }
 .jk-ask button:active { scale: .96; }
 .jk-ask .is-yes { background: #fff; color: #10100f; }
-.jk-ask .is-yes:hover { background: #ffe6d8; }
+.jk-ask .is-yes:hover { background: #eefabf; }
 .jk-ask .jk-ask-again { width: 100%; margin-top: 16px; }
 
 /* jobs: die-cut stickers you can throw at him */
@@ -165,7 +165,7 @@
 .jk-sec-head p { max-width: 560px; margin-top: 16px; font-size: 18px; line-height: 1.5; color: var(--pm-text-2); text-wrap: balance; }
 
 /* ---------- three desks, one Jake ---------- */
-.jk-crew { position: relative; display: flex; flex-direction: column; height: clamp(600px, 78svh, 660px); overflow: hidden; border-radius: 40px; --desk: 262px; background: linear-gradient(#092120, #0c2b2a) 0 100% / 100% calc(var(--desk) + 34px) no-repeat, linear-gradient(#1f6a64, #18514d 70%); isolation: isolate; }
+.jk-crew { position: relative; display: flex; flex-direction: column; height: clamp(600px, 78svh, 660px); overflow: hidden; border-radius: 40px; --desk: 262px; background: linear-gradient(#141c06, #1a2508) 0 100% / 100% calc(var(--desk) + 34px) no-repeat, linear-gradient(#5c7a14, #3f560d 70%); isolation: isolate; }
 .jk-tray { position: relative; z-index: 4; display: flex; flex-wrap: wrap; gap: 12px 14px; justify-content: center; padding: 32px 24px 0; }
 .jk-tray li:nth-child(odd) { rotate: -3deg; }
 .jk-tray li:nth-child(even) { rotate: 2.5deg; }
@@ -212,7 +212,7 @@
 .jk-any-asks { display: grid; gap: 10px; justify-items: end; }
 .jk-any-asks button { padding: 13px 20px 14px; border: 0; border-radius: 25px 25px 7px 25px; background: #1b2120; color: rgb(255 255 255 / .84); font: 450 clamp(16px, 1.5vw, 19px)/1.35 var(--pm-sans); text-align: right; cursor: pointer; transform-origin: 100% 50%; transition: background-color .3s, color .3s, scale .4s var(--jk-spring); }
 .jk-any-asks button:hover { background: #28302e; }
-.jk-any-asks button[aria-pressed="true"] { background: var(--pm-copper-fill); color: #fff; scale: 1.05; }
+.jk-any-asks button[aria-pressed="true"] { background: var(--pm-action); color: var(--pm-on-action); scale: 1.05; }
 .jk-any-answer { display: grid; justify-items: center; align-content: end; min-height: 370px; }
 .jk-any-answer .jk-mascot { width: min(350px, 86%); }
 .jk-says.is-below { position: relative; left: 0; top: 0; max-width: 310px; margin-bottom: 22px; padding: 15px 21px 16px; border-radius: 24px 24px 24px 6px; font-size: 21px; rotate: -2deg; }
@@ -231,10 +231,10 @@
 .jk-tile.is-words { grid-column: span 4; }
 .jk-tile.is-limit { grid-column: span 4; }
 .jk-tile.is-move { grid-column: span 7; }
-.jk-tile.is-memory { grid-column: span 5; background: #32130d; }
-.jk-tile.is-morning { grid-column: span 6; background: linear-gradient(180deg, #7c3517, #c4683a); }
+.jk-tile.is-memory { grid-column: span 5; background: #1f2b08; }
+.jk-tile.is-morning { grid-column: span 6; background: linear-gradient(180deg, #33450a, #6a8b10); }
 .jk-tile.is-morning .jk-tile-copy p { color: #fff; }
-.jk-tile.is-day { grid-column: span 6; background: #06211e; }
+.jk-tile.is-day { grid-column: span 6; background: #141c06; }
 
 .is-night .jk-mascot { width: 88%; left: 7%; bottom: 34px; }
 .jk-clock { position: absolute; left: 26px; top: 20px; font: 600 76px/1 var(--pm-display); letter-spacing: -.045em; color: rgb(255 255 255 / .92); font-variant-numeric: tabular-nums; }
@@ -243,7 +243,7 @@
 .jk-checks { position: absolute; left: 26px; top: 44px; display: grid; gap: 9px; }
 .jk-checks span { display: flex; gap: 11px; align-items: center; width: max-content; padding: 10px 18px 10px 13px; border-radius: 999px; background: rgb(255 255 255 / .1); color: #fff; font-size: 15px; font-weight: 500; }
 .jk-checks i { width: 11px; height: 11px; border-radius: 50%; background: #7bd39a; }
-.jk-dial { position: absolute; inset: 24px 0 auto; display: grid; place-content: center; justify-items: center; width: 176px; aspect-ratio: 1; margin: auto; border-radius: 50%; background: radial-gradient(closest-side, var(--jk-tile) 86%, transparent 87%), conic-gradient(var(--pm-copper) calc(var(--p) * 1turn), #232b29 0); }
+.jk-dial { position: absolute; inset: 24px 0 auto; display: grid; place-content: center; justify-items: center; width: 176px; aspect-ratio: 1; margin: auto; border-radius: 50%; background: radial-gradient(closest-side, var(--jk-tile) 86%, transparent 87%), conic-gradient(var(--pm-brand) calc(var(--p) * 1turn), #232b29 0); }
 .jk-dial b { font: 600 39px/1 var(--pm-display); letter-spacing: -.035em; color: #fff; font-variant-numeric: tabular-nums; }
 .jk-dial small { margin-top: 5px; font-size: 14px; color: rgb(255 255 255 / .7); }
 .jk-relay { position: absolute; inset: 0 26px; display: flex; justify-content: space-between; align-items: center; }
@@ -256,7 +256,7 @@
 .is-words .jk-tile-art { overflow: hidden; margin-bottom: -40px; mask-image: linear-gradient(#000 74%, rgb(0 0 0 / .82) 80%, rgb(0 0 0 / .5) 87%, rgb(0 0 0 / .16) 94%, transparent); }
 .is-words > :not(.jk-tile-art) { position: relative; }
 .is-words .jk-iphone { --s: .67; --w: 0px; margin: 18px auto 0; box-shadow: inset 0 0 2px 1px rgb(255 255 255 / .28); }
-.ap.is-lock { background: radial-gradient(120% 60% at 20% 0, #c4683a, transparent 70%), radial-gradient(120% 70% at 100% 30%, #2e6b73, transparent 70%), #0b2229; color: #fff; text-align: center; }
+.ap.is-lock { background: radial-gradient(120% 60% at 20% 0, #6a8b10, transparent 70%), radial-gradient(120% 70% at 100% 30%, #33450a, transparent 70%), #111904; color: #fff; text-align: center; }
 .is-lock .ap-status { background: none; }
 .ap-date { margin-top: 6px; font-size: 21px; font-weight: 550; line-height: 1.2; }
 .ap-clock { font: 650 100px/1 var(--pm-display); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
@@ -292,7 +292,7 @@
 .jk-sticky { position: absolute; left: 30px; top: 36px; width: 186px; min-height: 152px; padding: 22px 18px; background: #ffd98a; color: #2b1c05; font: 600 20px/1.25 var(--pm-display); letter-spacing: -.015em; rotate: -4deg; box-shadow: 0 18px 28px -14px rgb(0 0 0 / .6); }
 .is-morning .jk-mascot { width: 252px; right: 14px; bottom: -4px; }
 .jk-brief { position: absolute; left: 26px; top: 34px; display: grid; gap: 9px; justify-items: start; }
-.jk-tile .jk-brief li { padding: 11px 17px; border-radius: 20px 20px 20px 6px; background: #fff; color: #2b130a; font-size: 15px; font-weight: 500; line-height: 1.3; }
+.jk-tile .jk-brief li { padding: 11px 17px; border-radius: 20px 20px 20px 6px; background: #fff; color: #1a1f0a; font-size: 15px; font-weight: 500; line-height: 1.3; }
 .is-day .jk-mascot { width: 246px; right: 16px; bottom: -2px; }
 .jk-dayline { position: absolute; left: 26px; top: 30px; display: grid; gap: 7px; width: 250px; }
 .jk-dayline span { display: flex; gap: 13px; align-items: center; height: 42px; padding: 0 16px; border-radius: 14px; background: rgb(255 255 255 / .12); color: #fff; font-size: 15px; font-weight: 500; }
@@ -306,8 +306,8 @@
 .jk-door-man .jk-mascot { width: min(450px, 100%); }
 .jk-door-man .jk-says { max-width: 320px; left: 52%; top: 0; font-size: 20px; }
 .jk-door .jk-trust { overflow: clip; border-radius: 30px; background: var(--jk-tile); box-shadow: none; }
-.jk-door .jk-trust input:checked { background: var(--pm-copper-fill); }
-.jk-door .jk-trust .is-on .jk-trust-state { color: #ffb38a; }
+.jk-door .jk-trust input:checked { background: var(--pm-moss-line); }
+.jk-door .jk-trust .is-on .jk-trust-state { color: var(--pm-brand-text); }
 .jk-never { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px 28px; margin-top: clamp(52px, 6vw, 80px); }
 .jk-never li { font-size: 15.5px; line-height: 1.45; color: var(--pm-text-2); text-wrap: pretty; }
 
