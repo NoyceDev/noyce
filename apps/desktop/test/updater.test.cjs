@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { parseUpdateStatus, verifyStagedInstaller, launchVerifiedInstaller, installerArguments } = require('../dist/updater');
+const { parseUpdateStatus, verifyStagedInstaller, helperArguments, startUpdateHelper } = require('../dist/updater');
 
 test('verifyStagedInstaller accepts matching sha256 inside updates root and rejects tampering or traversal', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-updater-'));
@@ -40,88 +40,33 @@ test('verifyStagedInstaller accepts matching sha256 inside updates root and reje
   }
 });
 
-function fakeChild(events) {
-  const { EventEmitter } = require('node:events');
-  const child = new EventEmitter();
-  child.unrefCalls = 0;
-  child.unref = () => { child.unrefCalls += 1; };
-  setImmediate(() => events(child));
-  return child;
-}
+const script = (code) => (_cmd, _args, opts) => require('node:child_process').spawn(process.execPath, ['-e', code], opts);
 
-test('launchVerifiedInstaller runs the Windows setup silently, detached, and relaunches Noyce', async () => {
-  const calls = [];
-  const ok = await launchVerifiedInstaller('C:\\Users\\test\\updates\\Noyce-Setup.exe', (cmd, args, opts) => {
-    calls.push({ cmd, args, opts });
-    return fakeChild(child => child.emit('spawn'));
-  }, 'win32');
-  assert.deepEqual(ok, { launched: true });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].cmd, 'C:\\Users\\test\\updates\\Noyce-Setup.exe');
-  assert.deepEqual(calls[0].args, ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH']);
-  assert.equal(calls[0].opts.detached, true);
-
-  const failed = await launchVerifiedInstaller('C:\\bad\\Noyce-Setup.exe', () => {
-    throw new Error('ENOENT');
-  }, 'win32');
-  assert.equal(failed.launched, false);
+test('the helper gets the verified package, both versions and the app it replaces', () => {
+  const status = parseUpdateStatus({ state: 'ready', available_version: '2.6.0', downloaded_path: '/u/a.zip', sha256: 'ab', needs: 'password' });
+  assert.equal(status.needs, 'password');
+  assert.deepEqual(helperArguments('/u/a.zip', status, '2.5.2', '/app/noyce', true),
+    ['update-install', '--package', '/u/a.zip', '--sha256', 'ab', '--to', '2.6.0', '--from', '2.5.2', '--app-binary', '/app/noyce', '--quitting']);
+  assert.ok(!helperArguments('/u/a.zip', status, '2.5.2', '/app/noyce', false).includes('--quitting'));
 });
 
-test('launchVerifiedInstaller waits for the asynchronous spawn error instead of reporting success', async () => {
-  const result = await launchVerifiedInstaller('C:\\u\\Noyce-Setup.exe', () => fakeChild(child => {
-    child.emit('error', Object.assign(new Error('spawn EPERM'), { code: 'EPERM' }));
-  }), 'win32');
-  assert.deepEqual(result, { launched: false, reason: 'the operating system refused to run the installer' });
-
-  // An error after a confirmed start is absorbed rather than crashing the main process.
-  let lateChild;
-  const started = await launchVerifiedInstaller('C:\\u\\Noyce-Setup.exe', () => fakeChild(child => {
-    lateChild = child;
-    child.emit('spawn');
-  }), 'win32');
-  assert.deepEqual(started, { launched: true });
-  assert.equal(lateChild.unrefCalls, 1);
-  lateChild.emit('error', new Error('late'));
-
-  // No confirmation at all ends in a clear failure, not a hang.
-  const silent = await launchVerifiedInstaller('C:\\u\\Noyce-Setup.exe', () => fakeChild(() => {}), 'win32', 50);
-  assert.equal(silent.launched, false);
-});
-
-test('launchVerifiedInstaller reports a real missing executable as not launched', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-updater-'));
-  try {
-    const missing = path.join(root, 'gone', 'Noyce-Setup.bin');
-    const result = await launchVerifiedInstaller(missing, undefined, 'linux');
-    assert.deepEqual(result, { launched: false, reason: 'the downloaded installer file is missing' });
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('launchVerifiedInstaller reports a file the OS will not run as not launched', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-updater-'));
-  try {
-    const notProgram = path.join(root, 'Noyce-Setup.bin');
-    fs.writeFileSync(notProgram, 'not a program', { mode: 0o644 });
-    const result = await launchVerifiedInstaller(notProgram, undefined, 'linux');
-    assert.equal(result.launched, false);
-    assert.ok(result.reason.length > 0);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('launchVerifiedInstaller confirms a real program that the OS started', async () => {
-  const result = await launchVerifiedInstaller(process.execPath, undefined, 'linux');
+test('Noyce quits only after the helper says it is ready, and leaves it running', async () => {
+  let child;
+  const result = await startUpdateHelper('noyce', [], 10_000, (...args) => (child = script("setTimeout(() => console.log('ready'), 100); process.stdin.resume()")(...args)));
   assert.deepEqual(result, { launched: true });
+  assert.equal(child.exitCode, null);
+  child.kill();
 });
 
-test('installerArguments passes setup switches only to a Windows .exe', () => {
-  assert.deepEqual(installerArguments('C:\\u\\NOYCE-SETUP.EXE', 'win32'), ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RELAUNCH']);
-  assert.deepEqual(installerArguments('C:\\u\\Noyce.msi', 'win32'), []);
-  assert.deepEqual(installerArguments('/tmp/Noyce-2.0.0-arm64.dmg', 'darwin'), []);
-  assert.deepEqual(installerArguments('/tmp/noyce.deb', 'linux'), []);
+test('a helper that refuses says why, and Noyce keeps running', async () => {
+  assert.deepEqual(await startUpdateHelper('noyce', [], 10_000, script("console.log('there is not enough free disk space')")), { launched: false, reason: 'there is not enough free disk space' });
+  assert.deepEqual(await startUpdateHelper('noyce', [], 10_000, script('')), { launched: false, reason: 'the update helper stopped' });
+  assert.deepEqual(await startUpdateHelper('noyce', [], 300, script('setInterval(() => {}, 1000)')), { launched: false, reason: 'the update helper did not answer' });
+});
+
+test('a helper program that is missing is reported', async () => {
+  const result = await startUpdateHelper(path.join(os.tmpdir(), 'no-such-noyce'), []);
+  assert.deepEqual(result, { launched: false, reason: 'its helper program is missing' });
 });
 
 test('a launched installer is only ever one that passed verification', () => {

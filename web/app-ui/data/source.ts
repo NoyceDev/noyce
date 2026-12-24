@@ -463,7 +463,8 @@ export interface Insights extends Cost {
 /** The desktop's settings API. Local on the desktop; relayed over encrypted Remote elsewhere. */
 export interface DesktopApi {
   get<T>(path: string): Promise<T>;
-  post<T>(path: string, body?: unknown): Promise<T>;
+  /** `timeoutMs` replaces the usual minute for work that takes longer, like a download. */
+  post<T>(path: string, body?: unknown, timeoutMs?: number): Promise<T>;
   put<T>(path: string, body?: unknown): Promise<T>;
   del<T>(path: string, body?: unknown): Promise<T>;
   /** Raw file download (for exports). */

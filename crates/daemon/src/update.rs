@@ -4,22 +4,26 @@
 //! downloads verified installers in the background, and fails open on any error. Never executes
 //! an installer automatically; Electron installs only on explicit user click or quit.
 //!
-//! Only a desktop install whose platform has an installer in the manifest downloads one. A copy
-//! installed by a package manager (npm, Homebrew, AUR), a standalone CLI, or a desktop with no
-//! installer for its platform (macOS and Linux today) still compares versions and reports a
-//! newer one with how to get it, never "up to date".
+//! Every desktop app downloads its new version and installs it on restart; the command on its own
+//! does with `noyce update`. A copy installed by a package manager (npm, Homebrew, AUR) compares
+//! versions and says how to update. [`install`] replaces the app, watches the new version start
+//! and puts the old one back when it does not.
 
-use std::path::Path;
+pub mod install;
+
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::Utc;
 use noyce_core::update::{
-    UPDATE_CHECK_INTERVAL_SECS, UpdateManifest, UpdateMethod, UpdatePlatformAsset, UpdateStateKind,
-    UpdateStatus, VersionSignatureStatus, is_allowed_release_url, is_newer_version,
-    platform_target, safe_asset_filename, verify_ed25519_hex, verify_manifest_asset_signature,
-    verify_manifest_version_signature, verify_sha256_hex,
+    HeldUpdate, UPDATE_CHECK_INTERVAL_SECS, UpdateManifest, UpdateMemory, UpdateMethod,
+    UpdatePlatformAsset, UpdateStateKind, UpdateStatus, VersionSignatureStatus,
+    is_allowed_release_url, is_newer_version, platform_target, safe_asset_filename,
+    verify_ed25519_hex, verify_manifest_asset_signature, verify_manifest_version_signature,
+    verify_sha256_hex,
 };
+use noyce_platform::app_update::{Install, InstallKind};
 use noyce_platform::noyce_home;
 use noyce_store::Database;
 use tokio::sync::{Mutex, RwLock};
@@ -44,16 +48,16 @@ pub(crate) fn shared_state() -> &'static Arc<RwLock<UpdateStatus>> {
 /// How a copy whose executable is at `exe` on `os` updates. Package managers come first: the
 /// npm launcher runs the binary from its platform package under `node_modules`, Homebrew keeps
 /// it in `<prefix>/Cellar/noyce/<version>/`, and the AUR package `noyce-bin` in
-/// `/usr/lib/noyce-bin/`. A Windows desktop install (setup, Scoop or winget all run the same
-/// setup) keeps it in `<app>\resources\bin` and updates in the app. Every other copy, the
-/// macOS and Linux desktop apps and a standalone CLI, is pointed at the downloads page.
+/// `/usr/lib/noyce-bin/`. Every desktop app updates in the app, and the command on its own with
+/// `noyce update`.
 ///
 /// `exe` should be the real path (symlinks resolved): Homebrew links `bin/noyce` and
 /// `opt/noyce` into the Cellar.
 pub(crate) fn update_method_for(os: &str, exe: Option<&Path>) -> UpdateMethod {
-    let parts: Vec<&std::ffi::OsStr> = exe
-        .map(|path| path.components().map(|part| part.as_os_str()).collect())
-        .unwrap_or_default();
+    let Some(exe) = exe else {
+        return UpdateMethod::Download;
+    };
+    let parts: Vec<&std::ffi::OsStr> = exe.components().map(|part| part.as_os_str()).collect();
     if parts.iter().any(|part| *part == "node_modules") {
         return UpdateMethod::Npm;
     }
@@ -63,18 +67,12 @@ pub(crate) fn update_method_for(os: &str, exe: Option<&Path>) -> UpdateMethod {
     {
         return UpdateMethod::Homebrew;
     }
-    if os == "linux" && exe.is_some_and(|path| path.starts_with("/usr/lib/noyce-bin")) {
+    if os == "linux" && exe.starts_with("/usr/lib/noyce-bin") {
         return UpdateMethod::Aur;
     }
-    // `<app>\resources\bin\noyce.exe`: the folder the desktop setup installs and updates.
-    let desktop = parts.len() >= 3 && {
-        let dirs = &parts[parts.len() - 3..parts.len() - 1];
-        dirs[0].eq_ignore_ascii_case("resources") && dirs[1].eq_ignore_ascii_case("bin")
-    };
-    if os == "windows" && desktop {
-        UpdateMethod::InApp
-    } else {
-        UpdateMethod::Download
+    match Install::of(os, exe).kind {
+        InstallKind::Cli => UpdateMethod::Cli,
+        _ => UpdateMethod::InApp,
     }
 }
 
@@ -92,6 +90,33 @@ fn current_method() -> UpdateMethod {
     )
 }
 
+/// This copy of Noyce, by the real path of its binary.
+fn current_install() -> Option<Install> {
+    let exe = std::env::current_exe().ok()?;
+    let real = std::fs::canonicalize(&exe).unwrap_or(exe);
+    Some(Install::of(std::env::consts::OS, &plain(real)))
+}
+
+/// Without the `\\?\` Windows puts before a resolved path, which setup and cmd do not take.
+fn plain(path: PathBuf) -> PathBuf {
+    path.to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|text| text.as_bytes().get(1) == Some(&b':'))
+        .map(PathBuf::from)
+        .unwrap_or(path)
+}
+
+/// The manifest entry for a copy installed as `kind` on this computer.
+pub(crate) fn update_target(kind: InstallKind) -> Option<String> {
+    let base = platform_target(std::env::consts::OS, std::env::consts::ARCH)?;
+    Some(match kind {
+        InstallKind::Setup | InstallKind::MacApp | InstallKind::Folder => base.to_owned(),
+        InstallKind::Deb => format!("{base}-deb"),
+        InstallKind::Cli if cfg!(target_env = "musl") => format!("cli-{base}-musl"),
+        InstallKind::Cli => format!("cli-{base}"),
+    })
+}
+
 fn downloads_page() -> String {
     noyce_core::branding::branding().map_or_else(
         || "https://noyce.dev/downloads".to_owned(),
@@ -104,6 +129,12 @@ fn with_method(mut status: UpdateStatus, method: UpdateMethod) -> UpdateStatus {
     status.method = method;
     status.update_url = (method == UpdateMethod::Download).then(downloads_page);
     status.update_command = method.update_command().map(str::to_owned);
+    // npm on Windows cannot replace a program that runs, and the AUR helper asks questions.
+    status.can_run = match method {
+        UpdateMethod::Npm => !cfg!(windows),
+        UpdateMethod::Homebrew => true,
+        _ => false,
+    };
     status
 }
 
@@ -126,40 +157,80 @@ fn available_status(
     )
 }
 
+/// Waits 30 s for an answer or for the next piece of a download, never for the whole of one: a
+/// slow line needs minutes for an installer.
+fn client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .ok()
+}
+
+pub(crate) fn updates_dir() -> PathBuf {
+    noyce_home().join("updates")
+}
+
+/// Changes what this computer remembers about its updates, and answers it.
+pub(crate) async fn remember(change: impl FnOnce(&mut UpdateMemory)) -> UpdateMemory {
+    let path = updates_dir().join("state.json");
+    let before = tokio::fs::read(&path)
+        .await
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<UpdateMemory>(&raw).ok())
+        .unwrap_or_default();
+    let mut memory = before.clone();
+    change(&mut memory);
+    if memory != before {
+        let saved = async {
+            tokio::fs::create_dir_all(updates_dir()).await?;
+            let part = path.with_extension("part");
+            tokio::fs::write(
+                &part,
+                serde_json::to_vec_pretty(&memory).unwrap_or_default(),
+            )
+            .await?;
+            tokio::fs::rename(&part, &path).await
+        };
+        if let Err(error) = saved.await {
+            tracing::warn!(%error, "could not save the update state");
+        }
+    }
+    memory
+}
+
 /// Starts the fail-open startup + 6-hour background update checker.
 #[must_use]
 pub fn spawn(db: Arc<Mutex<Database>>) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .ok();
-        let Some(client) = client else {
+        let Some(client) = client() else {
             return;
         };
+        remember(|memory| memory.runs(env!("CARGO_PKG_VERSION"))).await;
         let state = Arc::clone(shared_state());
         let mut ticker = tokio::time::interval(Duration::from_secs(UPDATE_CHECK_INTERVAL_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
             let enabled = is_update_enabled(&db).await;
-            let updates_dir = noyce_home().join("updates");
+            let updates_dir = updates_dir();
             let manifest_override = manifest_override_from_env();
             let mut next = check_and_stage_update(
                 &client,
                 &state,
-                Check {
-                    enabled,
-                    manual: false,
-                    method: current_method(),
-                },
+                Check::now(enabled, false).await,
                 manifest_override.as_deref(),
                 &updates_dir,
                 env!("CARGO_PKG_VERSION"),
             )
             .await;
             next.auto_update_enabled = enabled;
-            *state.write().await = next;
+            next = describe(next).await;
+            // A version the person asked to go back to waits for the restart.
+            let mut now = state.write().await;
+            if !is_going_back(&now) {
+                *now = next;
+            }
         }
     })
 }
@@ -169,30 +240,111 @@ pub fn spawn(db: Arc<Mutex<Database>>) -> JoinHandle<()> {
 pub(crate) async fn check_now(db: &Arc<Mutex<Database>>) -> UpdateStatus {
     let enabled = is_update_enabled(db).await;
     let state = Arc::clone(shared_state());
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-    else {
+    let Some(client) = client() else {
         return state.read().await.clone();
     };
-    let updates_dir = noyce_home().join("updates");
+    let updates_dir = updates_dir();
     let manifest_override = manifest_override_from_env();
     let mut next = check_and_stage_update(
         &client,
         &state,
-        Check {
-            enabled,
-            manual: true,
-            method: current_method(),
-        },
+        Check::now(enabled, true).await,
         manifest_override.as_deref(),
         &updates_dir,
         env!("CARGO_PKG_VERSION"),
     )
     .await;
     next.auto_update_enabled = enabled;
+    let next = describe(next).await;
     *state.write().await = next.clone();
     next
+}
+
+/// Adds what only this computer knows: what the person has to do, and what it can go back to.
+async fn describe(mut status: UpdateStatus) -> UpdateStatus {
+    let memory = remember(|_| ()).await;
+    if status.method == UpdateMethod::InApp {
+        status.needs = current_install().and_then(|install| install.needs());
+        status.back_to = memory.back_from(&status.current_version).map(str::to_owned);
+    }
+    status.held = memory
+        .held
+        .filter(|held| status.available_version.as_deref() == Some(held.version.as_str()));
+    status
+}
+
+/// Whether the staged version is older than the running one: the person chose to go back.
+pub(crate) fn is_going_back(status: &UpdateStatus) -> bool {
+    status.state == UpdateStateKind::Ready
+        && status
+            .available_version
+            .as_deref()
+            .is_some_and(|next| is_newer_version(next, &status.current_version))
+}
+
+/// Installs a held version after all: the person asked for it.
+pub(crate) async fn allow_held(db: &Arc<Mutex<Database>>) -> UpdateStatus {
+    remember(|memory| memory.held = None).await;
+    check_now(db).await
+}
+
+/// Downloads the version that ran before this one, to be installed on restart.
+pub(crate) async fn go_back() -> Result<UpdateStatus, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let memory = remember(|_| ()).await;
+    let before = memory
+        .back_from(current)
+        .ok_or("Noyce does not know an earlier version on this computer.")?;
+    let install = current_install().ok_or("Noyce could not find its own app folder.")?;
+    let (path, sha256) = fetch_release(before, install.kind).await?;
+    let mut status = ready_status(current, before, &path, &sha256, &Utc::now().to_rfc3339());
+    status = describe(status).await;
+    *shared_state().write().await = status.clone();
+    Ok(status)
+}
+
+/// Downloads and verifies one earlier release from its own signed manifest.
+pub(crate) async fn fetch_release(
+    version: &str,
+    kind: InstallKind,
+) -> Result<(PathBuf, String), String> {
+    let client = client().ok_or("Noyce could not open a connection.")?;
+    let manifest_override = manifest_override_from_env();
+    let url = match &manifest_override {
+        Some(url) => {
+            let base = url.rsplit_once('/').map_or(url.as_str(), |(base, _)| base);
+            format!("{base}/v{version}/latest.json")
+        }
+        None => {
+            let brand = noyce_core::branding::branding().ok_or("The release page is unknown.")?;
+            format!(
+                "{}/releases/download/v{version}/latest.json",
+                brand.releases_repository.trim_end_matches('/')
+            )
+        }
+    };
+    let manifest = fetch_manifest(&client, &url).await?;
+    if manifest.version != version {
+        return Err("The release page answered with another version.".into());
+    }
+    let (target, asset) = update_target(kind)
+        .and_then(|target| {
+            let asset = manifest.platforms.get(&target)?.clone();
+            Some((target, asset))
+        })
+        .ok_or_else(|| {
+            format!("Noyce {version} cannot be installed by the app here. Get it from the downloads page.")
+        })?;
+    let path = stage(
+        &client,
+        version,
+        &target,
+        &asset,
+        manifest_override.as_deref(),
+        &updates_dir(),
+    )
+    .await?;
+    Ok((path, asset.sha256))
 }
 
 /// Reads the test-only manifest override, honouring it only for loopback hosts so the
@@ -255,13 +407,141 @@ fn verify_asset_signature_with_key(
     }
 }
 
-/// One update check: whether automatic updates are on, whether the person asked for it, and
-/// how this copy updates.
-#[derive(Debug, Clone, Copy)]
+/// One update check: whether automatic updates are on, whether the person asked for it, how this
+/// copy updates, its manifest entry, and a version not to install by itself.
+#[derive(Debug, Clone)]
 struct Check {
     enabled: bool,
     manual: bool,
     method: UpdateMethod,
+    target: Option<String>,
+    held: Option<HeldUpdate>,
+}
+
+impl Check {
+    async fn now(enabled: bool, manual: bool) -> Self {
+        Self {
+            enabled,
+            manual,
+            method: current_method(),
+            target: current_install().and_then(|install| update_target(install.kind)),
+            held: remember(|_| ()).await.held,
+        }
+    }
+}
+
+/// Reads an update manifest and checks the signature of its version.
+async fn fetch_manifest(client: &reqwest::Client, url: &str) -> Result<UpdateManifest, String> {
+    let answer = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| "Update server unreachable.")?;
+    if !answer.status().is_success() {
+        return Err(format!(
+            "Manifest request returned HTTP {}",
+            answer.status().as_u16()
+        ));
+    }
+    let bytes = match answer.bytes().await {
+        Ok(bytes) if bytes.len() <= MAX_MANIFEST_BYTES => bytes,
+        _ => return Err("Invalid update manifest size.".into()),
+    };
+    let manifest: UpdateManifest =
+        serde_json::from_slice(&bytes).map_err(|_| "Malformed update manifest.")?;
+    if let Some(key_hex) = configured_update_public_key() {
+        match verify_manifest_version_signature(&manifest, &key_hex) {
+            VersionSignatureStatus::Valid => {}
+            VersionSignatureStatus::Missing => {
+                tracing::warn!(
+                    version = %manifest.version,
+                    "update manifest is missing version_signature; allowing for backward compatibility"
+                );
+            }
+            VersionSignatureStatus::Invalid => {
+                return Err("Update manifest version signature invalid.".into());
+            }
+        }
+    }
+    Ok(manifest)
+}
+
+/// Downloads `asset` into the updates folder and verifies it; one already there is used again.
+async fn stage(
+    client: &reqwest::Client,
+    version: &str,
+    target: &str,
+    asset: &UpdatePlatformAsset,
+    manifest_override: Option<&str>,
+    updates_dir: &Path,
+) -> Result<PathBuf, String> {
+    verify_asset_signature_with_key(
+        version,
+        target,
+        asset,
+        configured_update_public_key().as_deref(),
+    )?;
+    if !url_is_trusted(&asset.url, manifest_override) {
+        return Err("Update asset URL rejected.".into());
+    }
+    let filename = safe_asset_filename(&asset.url, asset.file_name.as_deref())
+        .ok_or("Unsafe installer file name.")?;
+    let dest_dir = updates_dir.join(format!("v{version}"));
+    let dest_path = dest_dir.join(&filename);
+    if let Ok(existing) = tokio::fs::read(&dest_path).await
+        && verify_downloaded_bytes(&existing, &asset.sha256, asset.signature.as_deref())
+    {
+        return Ok(dest_path);
+    }
+    let answer = match client.get(&asset.url).send().await {
+        Ok(answer) if answer.status().is_success() => answer,
+        _ => return Err("Failed to download update package.".into()),
+    };
+    let bytes = match answer.bytes().await {
+        Ok(bytes) if !bytes.is_empty() && bytes.len() <= MAX_INSTALLER_BYTES => bytes,
+        _ => return Err("Downloaded package size invalid.".into()),
+    };
+    if !verify_downloaded_bytes(&bytes, &asset.sha256, asset.signature.as_deref()) {
+        return Err("Update signature or checksum verification failed.".into());
+    }
+    if tokio::fs::create_dir_all(&dest_dir).await.is_err() {
+        return Err("Could not prepare update directory.".into());
+    }
+    let part_path = dest_dir.join(format!("{filename}.part"));
+    if let Err(error) = async {
+        tokio::fs::write(&part_path, &bytes).await?;
+        tokio::fs::rename(&part_path, &dest_path).await
+    }
+    .await
+    {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(if error.kind() == std::io::ErrorKind::StorageFull {
+            "There is not enough free disk space for the update.".into()
+        } else {
+            "Could not save verified installer.".into()
+        });
+    }
+    Ok(dest_path)
+}
+
+/// Removes the downloads of versions other than `keep`: each holds a whole installer.
+async fn remove_old_downloads(updates_dir: &Path, keep: &[&str]) {
+    let Ok(mut entries) = tokio::fs::read_dir(updates_dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .and_then(|name| name.strip_prefix('v'))
+            .is_some_and(|version| {
+                noyce_core::update::parse_stable_semver(version).is_some()
+                    && !keep.contains(&version)
+            })
+        {
+            let _ = tokio::fs::remove_dir_all(entry.path()).await;
+        }
+    }
 }
 
 async fn check_and_stage_update(
@@ -287,44 +567,10 @@ async fn check_and_stage_update(
         return fail_open(current_version, &now, "Update manifest URL is unavailable.");
     };
 
-    let manifest_res = match client.get(&manifest_url).send().await {
-        Ok(res) if res.status().is_success() => res,
-        Ok(res) => {
-            return fail_open(
-                current_version,
-                &now,
-                &format!("Manifest request returned HTTP {}", res.status().as_u16()),
-            );
-        }
-        Err(_) => return fail_open(current_version, &now, "Update server unreachable."),
+    let manifest = match fetch_manifest(client, &manifest_url).await {
+        Ok(manifest) => manifest,
+        Err(message) => return fail_open(current_version, &now, &message),
     };
-
-    let manifest_bytes = match manifest_res.bytes().await {
-        Ok(bytes) if bytes.len() <= MAX_MANIFEST_BYTES => bytes,
-        _ => return fail_open(current_version, &now, "Invalid update manifest size."),
-    };
-    let manifest: UpdateManifest = match serde_json::from_slice(&manifest_bytes) {
-        Ok(m) => m,
-        Err(_) => return fail_open(current_version, &now, "Malformed update manifest."),
-    };
-    if let Some(key_hex) = configured_update_public_key() {
-        match verify_manifest_version_signature(&manifest, &key_hex) {
-            VersionSignatureStatus::Valid => {}
-            VersionSignatureStatus::Missing => {
-                tracing::warn!(
-                    version = %manifest.version,
-                    "update manifest is missing version_signature; allowing for backward compatibility"
-                );
-            }
-            VersionSignatureStatus::Invalid => {
-                return fail_open(
-                    current_version,
-                    &now,
-                    "Update manifest version signature invalid.",
-                );
-            }
-        }
-    }
 
     // Adopt a republished relay URL on every successful fetch, even when this desktop is
     // already up to date, so a relay migration doesn't need a new release to reach it. A
@@ -354,7 +600,9 @@ async fn check_and_stage_update(
     }
     // No installer for this platform in the manifest: the newer version is still real, so
     // point at the downloads page rather than reporting this copy as current.
-    let Some((target, asset)) = platform_target(std::env::consts::OS, std::env::consts::ARCH)
+    let Some((target, asset)) = check
+        .target
+        .as_deref()
         .and_then(|target| manifest.platforms.get(target).map(|asset| (target, asset)))
     else {
         return available_status(
@@ -364,89 +612,42 @@ async fn check_and_stage_update(
             UpdateMethod::Download,
         );
     };
-    if let Err(message) = verify_asset_signature_with_key(
+    let available = available_status(current_version, &manifest.version, &now, check.method);
+    // Asked by hand with automatic updates off, or a version the person went back from or that
+    // did not start: report it, download nothing.
+    if !check.enabled
+        || check
+            .held
+            .as_ref()
+            .is_some_and(|held| held.version == manifest.version)
+    {
+        return available;
+    }
+    let mut downloading = available;
+    downloading.state = UpdateStateKind::Downloading;
+    *state.write().await = downloading;
+    match stage(
+        client,
         &manifest.version,
         target,
         asset,
-        configured_update_public_key().as_deref(),
-    ) {
-        return fail_open(current_version, &now, message);
-    }
-    // Asked by hand with automatic updates off: report the version, download nothing.
-    if !check.enabled {
-        return available_status(
-            current_version,
-            &manifest.version,
-            &now,
-            UpdateMethod::InApp,
-        );
-    }
-
-    if !url_is_trusted(&asset.url, manifest_override) {
-        return fail_open(current_version, &now, "Update asset URL rejected.");
-    }
-
-    let Some(filename) = safe_asset_filename(&asset.url, asset.file_name.as_deref()) else {
-        return fail_open(current_version, &now, "Unsafe installer file name.");
-    };
-
-    let dest_dir = updates_dir.join(format!("v{}", manifest.version));
-    let dest_path = dest_dir.join(&filename);
-    if let Ok(existing) = tokio::fs::read(&dest_path).await
-        && verify_downloaded_bytes(&existing, &asset.sha256, asset.signature.as_deref())
-    {
-        return ready_status(
-            current_version,
-            &manifest.version,
-            &dest_path,
-            &asset.sha256,
-            &now,
-        );
-    }
-
-    {
-        let mut guard = state.write().await;
-        *guard = UpdateStatus {
-            state: UpdateStateKind::Downloading,
-            ..available_status(current_version, &manifest.version, &now, check.method)
-        };
-    }
-
-    let asset_res = match client.get(&asset.url).send().await {
-        Ok(res) if res.status().is_success() => res,
-        _ => return fail_open(current_version, &now, "Failed to download update package."),
-    };
-    let asset_bytes = match asset_res.bytes().await {
-        Ok(bytes) if !bytes.is_empty() && bytes.len() <= MAX_INSTALLER_BYTES => bytes,
-        _ => return fail_open(current_version, &now, "Downloaded package size invalid."),
-    };
-
-    if !verify_downloaded_bytes(&asset_bytes, &asset.sha256, asset.signature.as_deref()) {
-        return fail_open(
-            current_version,
-            &now,
-            "Update signature or checksum verification failed.",
-        );
-    }
-
-    if tokio::fs::create_dir_all(&dest_dir).await.is_err() {
-        return fail_open(current_version, &now, "Could not prepare update directory.");
-    }
-    let part_path = dest_dir.join(format!("{filename}.part"));
-    if tokio::fs::write(&part_path, &asset_bytes).await.is_err()
-        || tokio::fs::rename(&part_path, &dest_path).await.is_err()
-    {
-        let _ = tokio::fs::remove_file(&part_path).await;
-        return fail_open(current_version, &now, "Could not save verified installer.");
-    }
-
-    ready_status(
-        current_version,
-        &manifest.version,
-        &dest_path,
-        &asset.sha256,
-        &now,
+        manifest_override,
+        updates_dir,
     )
+    .await
+    {
+        Ok(path) => {
+            remove_old_downloads(updates_dir, &[&manifest.version, current_version]).await;
+            ready_status(
+                current_version,
+                &manifest.version,
+                &path,
+                &asset.sha256,
+                &now,
+            )
+        }
+        Err(message) => fail_open(current_version, &now, &message),
+    }
 }
 
 fn configured_update_public_key() -> Option<String> {
@@ -551,6 +752,9 @@ mod tests {
             enabled,
             manual: false,
             method,
+            target: platform_target(std::env::consts::OS, std::env::consts::ARCH)
+                .map(str::to_owned),
+            held: None,
         }
     }
 
@@ -589,12 +793,12 @@ mod tests {
         );
         assert_eq!(
             method("macos", "/opt/homebrew/Cellar/other/1.0/bin/noyce"),
-            UpdateMethod::Download
+            UpdateMethod::Cli
         );
         // A link that was not resolved reads as what it is: a plain copy on PATH.
         assert_eq!(
             method("macos", "/opt/homebrew/bin/noyce"),
-            UpdateMethod::Download
+            UpdateMethod::Cli
         );
         assert_eq!(
             method("linux", "/usr/lib/noyce-bin/noyce"),
@@ -603,22 +807,22 @@ mod tests {
         // Only the folder the package installs to: a checkout named noyce-bin is a plain copy.
         assert_eq!(
             method("linux", "/home/a/src/noyce-bin/target/release/noyce"),
-            UpdateMethod::Download
+            UpdateMethod::Cli
         );
         assert_eq!(
             method(
                 "macos",
                 "/Applications/Noyce.app/Contents/Resources/bin/noyce"
             ),
-            UpdateMethod::Download
+            UpdateMethod::InApp
         );
         assert_eq!(
             method("linux", "/usr/lib/noyce-desktop/resources/bin/noyce"),
-            UpdateMethod::Download
+            UpdateMethod::InApp
         );
         assert_eq!(
             method("linux", "/home/a/.local/bin/noyce"),
-            UpdateMethod::Download
+            UpdateMethod::Cli
         );
         assert_eq!(update_method_for("linux", None), UpdateMethod::Download);
         assert_eq!(update_method_for("windows", None), UpdateMethod::Download);
@@ -638,10 +842,10 @@ mod tests {
             ] {
                 assert_eq!(method("windows", desktop), UpdateMethod::InApp, "{desktop}");
             }
-            // A standalone CLI has no app to run the installer, so it gets the downloads page.
+            // A standalone CLI has no app to run the installer, so it replaces itself.
             assert_eq!(
                 method("windows", r"C:\Tools\noyce\noyce.exe"),
-                UpdateMethod::Download
+                UpdateMethod::Cli
             );
         } else {
             assert_eq!(
@@ -650,7 +854,7 @@ mod tests {
             );
             assert_eq!(
                 method("windows", "/c/Tools/noyce/noyce.exe"),
-                UpdateMethod::Download
+                UpdateMethod::Cli
             );
         }
     }
@@ -696,7 +900,7 @@ mod tests {
         );
         assert_eq!(
             update_method_for_exe("macos", Some(&dir.path().join("missing"))),
-            UpdateMethod::Download
+            UpdateMethod::Cli
         );
     }
 
@@ -874,9 +1078,8 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let state = Arc::new(RwLock::new(UpdateStatus::initial("2.0.0", false)));
         let manual = Check {
-            enabled: false,
             manual: true,
-            method: UpdateMethod::InApp,
+            ..background(false, UpdateMethod::InApp)
         };
         let status =
             check_and_stage_update(&client, &state, manual, Some(&url), temp.path(), "2.0.0").await;

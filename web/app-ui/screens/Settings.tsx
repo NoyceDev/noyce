@@ -1576,6 +1576,8 @@ const ABOUT_LINKS: [string, string][] = [
 ];
 
 function About({ api }: { api: DesktopApi }) {
+  const [working, setWorking] = useState<'' | 'back' | 'run'>('');
+  const [said, setSaid] = useState<{ text: string; error: boolean } | null>(null);
   const u = useSetting<UpdateStatus>(api, 'update/status');
   const bridge = (window as { noyceDesktop?: { restartToUpdate?: () => void } }).noyceDesktop;
   const [checking, setChecking] = useState(false);
@@ -1588,6 +1590,17 @@ function About({ api }: { api: DesktopApi }) {
   const status = u.value;
   const shown = describeUpdate(status, Boolean(bridge?.restartToUpdate));
   const auto = autoUpdateCopy(status.method);
+  // Going back downloads the earlier version; running the package manager takes as long as it takes.
+  const work = async (what: 'back' | 'run') => {
+    setWorking(what);
+    setSaid(null);
+    try {
+      const done = await api.post<UpdateStatus & { updated?: string }>(`update/${what}`, {}, 20 * 60_000);
+      if (what === 'back') u.setValue(done); else setSaid({ text: done.updated || 'Noyce is updated.', error: false });
+    } catch (e) {
+      setSaid({ text: e instanceof Error ? e.message : 'Noyce did not answer. Try again.', error: true });
+    } finally { setWorking(''); }
+  };
   const checkButton = <button type="button" className="btn outline" disabled={checking} onClick={() => void checkNow()}>{checking ? 'Checking...' : 'Check now'}</button>;
   return (
     <Group>
@@ -1598,7 +1611,14 @@ function About({ api }: { api: DesktopApi }) {
         )}
       </>}>
         {shown.action.kind === 'restart' ? (
-          <button type="button" className="btn primary" onClick={() => bridge?.restartToUpdate?.()}>Restart to update</button>
+          <button type="button" className="btn primary" onClick={() => bridge?.restartToUpdate?.()}>{shown.action.label}</button>
+        ) : shown.action.kind === 'install' ? (
+          <button type="button" className="btn outline" onClick={() => u.save(async () => u.setValue(await api.post<UpdateStatus>('update/allow')))}>{shown.action.label}</button>
+        ) : shown.action.kind === 'command' && shown.action.run ? (
+          <span className="row-actions">
+            <button type="button" className="btn primary" disabled={working !== ''} onClick={() => void work('run')}>{working === 'run' ? 'Updating...' : 'Update now'}</button>
+            {checkButton}
+          </span>
         ) : shown.action.kind === 'link' ? (
           <span className="row-actions">
             {/* External: a download page, which must open in the system browser. */}
@@ -1608,6 +1628,12 @@ function About({ api }: { api: DesktopApi }) {
         ) : checkButton}
       </Row>
       {u.error && <p className="error" role="alert">Could not check for updates: {u.error.replace(/\.$/, '')}. Check that Noyce is still running, then select Check now again.</p>}
+      {said && <p className={said.error ? 'error' : 'set-desc about-said'} role={said.error ? 'alert' : 'status'}>{said.text}</p>}
+      {status.back_to && status.state !== 'ready' && (
+        <Row title={`Go back to Noyce ${status.back_to}`} desc="If something stopped working in this version. Your chats and settings stay, and Noyce waits for the next version before it updates again.">
+          <button type="button" className="btn outline" disabled={working !== ''} onClick={() => void work('back')}>{working === 'back' ? 'Downloading...' : 'Go back'}</button>
+        </Row>
+      )}
       <Row title={auto.title} desc={auto.desc}>
         <Switch label={auto.title} on={Boolean(status.auto_update_enabled)} onChange={(on) => u.save(() => api.post('settings/update', { enabled: on }))} />
       </Row>

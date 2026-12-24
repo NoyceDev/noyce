@@ -486,6 +486,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/stats", get(stats_handler))
         .route("/api/v1/update/status", get(update_status_handler))
         .route("/api/v1/update/check", post(update_check_handler))
+        .route("/api/v1/update/back", post(update_back_handler))
+        .route("/api/v1/update/allow", post(update_allow_handler))
+        .route("/api/v1/update/run", post(update_run_handler))
         .route(
             "/api/v1/settings/claude-token",
             get(crate::claude_token::get_handler)

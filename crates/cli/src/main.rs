@@ -80,6 +80,34 @@ enum Commands {
         #[arg(long, conflicts_with = "open")]
         headless: bool,
     },
+    /// Update the noyce command to the newest version.
+    Update {
+        /// Go back to the version that ran before this one.
+        #[arg(long)]
+        back: bool,
+    },
+    /// Install a downloaded update of the desktop app and check that it starts.
+    #[command(hide = true)]
+    UpdateInstall {
+        /// The downloaded and verified package.
+        #[arg(long)]
+        package: PathBuf,
+        /// Its SHA-256.
+        #[arg(long)]
+        sha256: String,
+        /// The version in the package.
+        #[arg(long)]
+        to: String,
+        /// The version that runs now.
+        #[arg(long)]
+        from: String,
+        /// The noyce binary inside the installed app.
+        #[arg(long)]
+        app_binary: PathBuf,
+        /// The person quits the app: do not leave it open afterwards.
+        #[arg(long)]
+        quitting: bool,
+    },
     /// Convenience shortcut: start the daemon and open the local console in your browser.
     Console {
         /// Port to bind the local HTTP server to.
@@ -321,7 +349,7 @@ fn main() -> Result<()> {
 async fn run() -> Result<()> {
     if !matches!(
         std::env::args().nth(1).as_deref(),
-        Some("daemon" | "pty-host" | "hook" | "statusline")
+        Some("daemon" | "pty-host" | "hook" | "statusline" | "update-install")
     ) {
         attach_parent_console();
     }
@@ -381,6 +409,29 @@ async fn run() -> Result<()> {
         Commands::Console { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Open { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Dashboard { port } => cmd_daemon(&db_path, port, true, false).await,
+        Commands::Update { back } => noyce_daemon::update::install::update_command(back)
+            .await
+            .map(|said| println!("{said}"))
+            .map_err(anyhow::Error::msg),
+        Commands::UpdateInstall {
+            package,
+            sha256,
+            to,
+            from,
+            app_binary,
+            quitting,
+        } => {
+            let done = noyce_daemon::update::install::run(noyce_daemon::update::install::Job {
+                package,
+                sha256,
+                version: to,
+                from,
+                exe: app_binary,
+                quitting,
+            })
+            .await;
+            std::process::exit(i32::from(!done));
+        }
         Commands::Install => cmd_install(&db_path),
         Commands::SignInCode => noyce_daemon::sign_in_sync_code()
             .map(|code| println!("This machine's sign-in sync code: {code}\nType it on the computer that approves this machine, under Settings > Machines > Sign-in sync."))
