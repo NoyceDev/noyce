@@ -624,9 +624,16 @@ mod tests {
         for start in 0..lines.len() {
             let chunk = lines[start..].concat();
             let batch = ClaudeAdapter::new().parse(&FileCtx::default(), &chunk);
-            let session = &batch.sessions[0];
-            assert_eq!(session.id, child, "tail starting at line {start}");
-            assert_eq!(session.parent_session_id.as_deref(), Some(parent));
+            // Bookkeeping alone says nothing, not even that there is a session.
+            let speaks = lines[start..].iter().any(|line| {
+                let line = String::from_utf8_lossy(line);
+                line.contains(r#""type":"user""#) || line.contains(r#""type":"assistant""#)
+            });
+            assert_eq!(batch.sessions.len(), usize::from(speaks), "line {start}");
+            for session in &batch.sessions {
+                assert_eq!(session.id, child, "tail starting at line {start}");
+                assert_eq!(session.parent_session_id.as_deref(), Some(parent));
+            }
         }
         // The file name alone identifies the child even when no line carries agentId.
         let ctx = FileCtx {
@@ -634,7 +641,7 @@ mod tests {
             ..FileCtx::default()
         };
         let bare =
-            br#"{"type":"api-request","sessionId":"id_0003","timestamp":"2026-11-12T13:14:40.121Z"}
+            br#"{"type":"user","message":{"role":"user","content":"Look"},"sessionId":"id_0003","timestamp":"2026-11-12T13:14:40.121Z"}
 "#;
         let batch = ClaudeAdapter::new().parse(&ctx, bare);
         assert_eq!(batch.sessions[0].id, child);

@@ -1194,12 +1194,13 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>) -> Result<(), String> {
                                 chrono::Utc::now(),
                             )
                             .is_some();
-                            if seen.fresh_idle
-                                || stalled
-                                || run.saw_busy
-                                    && (busy == Some(false)
-                                        || seen.state == Some(noyce_core::SessionState::Idle))
-                            {
+                            // What it shows on its screen goes before what its log seems to say.
+                            let quiet = busy != Some(true)
+                                && (seen.fresh_idle
+                                    || run.saw_busy
+                                        && (busy == Some(false)
+                                            || seen.state == Some(noyce_core::SessionState::Idle)));
+                            if quiet || stalled {
                                 let held = crate::spend_watch::held_limit(
                                     &*db.lock().await,
                                     &run.session_id,
@@ -2320,6 +2321,39 @@ mod tests {
         *health.lock().expect("health") = json!({"busy": true, "setup": null});
         tick(&db).await.expect("working");
         assert!(current(db.clone()).await.needs_you.is_none());
+        // Its log can look finished before it is: what it shows on its screen goes first.
+        let now = chrono::Utc::now();
+        let mut run = current(db.clone()).await;
+        run.native_id = Some("claude-code:mid-turn".into());
+        let project = noyce_core::Project::from_origin(None, "/work/shop", None);
+        let session = noyce_core::Session {
+            id: "claude-code:mid-turn".into(),
+            agent: noyce_core::AgentId::ClaudeCode,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: now,
+            last_event_at: now,
+        };
+        let read = noyce_store::SourceCheckpoint {
+            file_path: "mid-turn".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: String::new(),
+            last_ingested_at: now,
+        };
+        {
+            let mut db = db.lock().await;
+            save_one(&db, &run).expect("bound");
+            db.commit_batch(&[project], &[session], &[], &[], &[], &read)
+                .expect("session");
+        }
+        tick(&db).await.expect("still working");
+        assert_eq!(current(db.clone()).await.status, RunStatus::Running);
         *health.lock().expect("health") = json!({"busy": false, "setup": null});
         tick(&db).await.expect("done");
         let done = current(db.clone()).await;
