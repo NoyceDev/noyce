@@ -1,5 +1,5 @@
 {
   "_comment": "The release install.sh and the download links serve for macOS and Linux (unix) and the Windows on ARM command-line zip. bump-version.mjs sets each to the new version, since every platform ships in each release; with --pre-release it leaves them at the last stable release.",
-  "unix": "2.5.0",
-  "windowsArm64Cli": "2.5.0"
+  "unix": "2.5.1",
+  "windowsArm64Cli": "2.5.1"
 }

@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.5.1 - Unreleased
+## 2.5.1 - 2026-12-24
 
 Jake works with every agent, and what 2.5.0 got wrong is fixed.
 
@@ -11,6 +11,8 @@ Jake works with every agent, and what 2.5.0 got wrong is fixed.
 - Jake reads PDFs and large pictures you send him, with Claude Code, Codex and Antigravity.
 - Jake can say which check failed, find tickets that are not assigned to you, and list the folders on your SSH machines.
 - When an agent in a chat Jake opened asks you something, he passes the question on.
+- A typed "yes" to Jake counts, as well as the button.
+- Jake can look at the files, branches and commits of any project you opened, also without a chat in it.
 
 ### Fixes
 
