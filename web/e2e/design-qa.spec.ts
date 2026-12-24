@@ -752,5 +752,18 @@ for (const [screen, hash, width, height, theme] of [
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow, `horizontal overflow on ${screen} ${width}px`).toBeLessThanOrEqual(0);
     await page.screenshot({ path: path.join(screenshotDir, `${screen}-${width}-${theme}.png`) });
+    // A label only screen readers get, far down the page's own scroller, made the whole window
+    // scroll and pushed the top bar out of it.
+    const tall = await page.evaluate(() => {
+      const scroller = document.querySelector('.page') ?? document.querySelector('.app')!;
+      const far = document.createElement('div');
+      far.style.paddingTop = '3000px';
+      far.innerHTML = '<span class="sr-only">a note</span><span class="sr">a label</span>';
+      scroller.append(far);
+      const { scrollHeight, clientHeight } = document.documentElement;
+      far.remove();
+      return scrollHeight - clientHeight;
+    });
+    expect(tall, `the window scrolls on ${screen} ${width}px`).toBeLessThanOrEqual(0);
   });
 }

@@ -248,8 +248,9 @@ a { color: var(--accent); text-underline-offset: 3px; }
 code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); color: var(--code); padding: 1px 6px; border-radius: 5px; }
 
 /* Shell */
-/* clip, not hidden: a wide pane or an open menu must never make the whole window scroll. */
-.app { height: 100%; display: flex; flex-direction: column; overflow: clip; }
+/* clip, not hidden: a wide pane or an open menu must never make the whole window scroll.
+   relative: so it also clips a .sr-only label far down a scroller, which is placed absolutely. */
+.app { position: relative; height: 100%; display: flex; flex-direction: column; overflow: clip; }
 .titlebar { height: 52px; flex-shrink: 0; display: flex; align-items: center; gap: var(--s1); padding: 0 var(--s4); -webkit-app-region: drag; }
 .titlebar > * { -webkit-app-region: no-drag; }
 .gc-desktop-win32 .titlebar, .gc-desktop-linux .titlebar { padding-right: 150px; }
