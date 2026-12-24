@@ -19,6 +19,7 @@ import {
   type AgentChoice, type CleanupSummary, type Plan, type PlanWorker, type Refusal, type Worker, type WorkerAction,
   planNeedsUserCount, workerAttentionTransitions, workerNeedsUser, workersNeedsUserCount, type WorkerAlert,
 } from '../ui/workers';
+import { reason } from '../ui/format';
 import { conversationKey } from '../data/snapshot-chats';
 
 const FALLBACK_AGENTS: AgentChoice[] = [
@@ -218,7 +219,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
         }
         report(true, parts.length ? `${plan.title} cleaned up: ${parts.join(', ')}.` : `${plan.title} archived.`);
       })
-      .catch((e: Error) => report(false, `Could not clean up ${plan.title}: ${e.message}`))
+      .catch((e: Error) => report(false, `Could not clean up ${plan.title}: ${reason(e, 'no answer')}. Its work is still there; try again.`))
       .finally(() => setBusy(''));
   };
 
@@ -236,7 +237,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
         }
         void runPlanCleanup(plan, false);
       })
-      .catch((e: Error) => { report(false, `Could not inspect ${plan.title}: ${e.message}`); setBusy(''); });
+      .catch((e: Error) => { report(false, `Could not inspect ${plan.title}: ${reason(e, 'no answer')}. Nothing was removed; try again.`); setBusy(''); });
   };
 
   const actOnPlan = (plan: Plan, kind: 'run' | 'cancel', retry?: PlanWorker) => {

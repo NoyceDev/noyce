@@ -196,7 +196,10 @@ mod tests {
         assert_eq!(folder_named_in(chat, "/mnt/c/work/shop"), r"C:\work\shop");
         assert_eq!(folder_named_in(chat, r"C:\work"), r"C:\work");
         assert_eq!(folder_named_in(chat, chat), chat);
-        assert_eq!(folder_named_in("/home/a/proj", "/home/a/shop"), "/home/a/shop");
+        assert_eq!(
+            folder_named_in("/home/a/proj", "/home/a/shop"),
+            "/home/a/shop"
+        );
         assert_eq!(folder_named_in(r"C:\work", "/home/a"), "/home/a");
     }
 

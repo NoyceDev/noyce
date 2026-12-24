@@ -158,7 +158,7 @@ public class WidgetProvidersInstrumentedTest {
         assertEquals("No news from him yet", text(inflate(ctx, JakeWidgetProvider.buildViews(ctx, snap, false)), R.id.detail));
         // Nothing read yet: never that the person is signed out.
         assertEquals("Not connected yet", text(inflate(ctx, JakeWidgetProvider.buildViews(ctx, null, false)), R.id.detail));
-        assertEquals("Open Noyce to fill this in", text(inflate(ctx, WaitingWidgetProvider.buildViews(ctx, null)), R.id.detail));
+        assertEquals("Open Noyce while your computer is on", text(inflate(ctx, WaitingWidgetProvider.buildViews(ctx, null)), R.id.detail));
     }
 
     @Test

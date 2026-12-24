@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.5.2 - 2026-12-24
+## 2.5.2 - 2026-12-25
 
 A new logo and a new look: lime on black, with moss as the second colour.
 
@@ -11,6 +11,8 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - Dragging a pane shows the exact place it will take, for every kind of pane. Drop it on most of another pane, or on its header, and both become tabs; drop it near an edge to split. Swapping two panes is in the Move workspace pane menu.
 - Pictures that a reply or a Markdown file names are shown in place.
 - A home-screen widget for Jake on Android: what he is doing, dressed for it.
+- Noyce updates itself on every platform now, not only on Windows: macOS, Linux (zip and deb), Android, and the `noyce` command with `noyce update`. Each download is checked before it is used, a version that does not start is replaced by the one before it, and Settings > About has a button to go back. If your system needs something from you, such as a password, Noyce says so first.
+- Choose once whether your phone shows all your chats or only the ones you pick. Settings > Devices and phone changes it.
 - Jake can do what you can do in Noyce: show a chat on your phone, answer what an agent asks, use a terminal, change what agents may do in a project, look after schedules and machines. What counts waits for your yes.
 
 ### Fixes
@@ -28,6 +30,13 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - Codex and Antigravity asked for your OK before they could ask you a question. The question comes straight away now.
 - The map of a long chat left out its first turns and numbered the rest from one. It says "at least" for changed files when the agent also ran shell commands, which can change files it does not name.
 - The note about a handoff was lost in a chat with more than 1,000 entries.
+- Removing an account, a rule, a sign-in or a device asks first, and what can be brought back offers Undo.
+- The screen lock and saved chats on the phone say in plain words what they do. The lock screen no longer looks unfinished.
+- Notifications on this device showed as on after you had turned them off.
+- A phone that waits for your computer to accept it says so, instead of "not connected".
+- An agent in WSL can name its own folders when it makes a worktree, a worker plan or a scheduled task.
+- "Restart to update" did nothing in the first half minute after the download.
+- Errors in bots, workers and chat tools say what to do next.
 - In a narrow window the song in the footer covered the last agent's limit, and the chat's top row showed through the Overview.
 
 ## 2.5.1 - 2026-12-24

@@ -621,7 +621,7 @@ async fn a_phone_does_not_read_the_chat_of_a_step_that_is_not_shared() {
         super::steps::chat(&two.here, &reach, &step.id, request, phone).await
     };
     let no = ask(true).await.unwrap_err();
-    assert!(no.contains("not shared"), "{no}");
+    assert!(no.contains("not shown on your phone"), "{no}");
     assert!(ask(false).await.is_ok(), "the person sits at it");
     let db = two.here.lock().await;
     db.set_conversation_remote_exposed(&run.session_id, true)
@@ -704,7 +704,7 @@ async fn a_chat_on_another_computer_is_read_over_the_link_and_only_that_one() {
         json!({"type": "prompt", "session_id": id, "text": "Go on"}),
     ] {
         let no = ask(request).await.unwrap_err();
-        assert!(no.contains("not shared"), "{no}");
+        assert!(no.contains("not shown on your phone"), "{no}");
     }
     show(true).await;
     assert!(ask(json!({"type": "sessions"})).await.is_ok());

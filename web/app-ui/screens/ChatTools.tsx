@@ -144,7 +144,7 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
         setBusy(true);
         source.command({ type: 'plan_mode', session_id: chat.id, on: !on }, 'plan_mode_ack')
           .then(onChanged)
-          .catch((e: Error) => onError(`Could not ${on ? 'turn off' : 'turn on'} plan mode: ${e.message}`))
+          .catch((e: Error) => onError(`Could not ${on ? 'turn off' : 'turn on'} plan mode: ${reason(e, 'no answer')}. Nothing changed; try again.`))
           .finally(() => setBusy(false));
       }}>
       <Icon name="plan" size={15} /><span className="sr-only">{label}</span>
@@ -385,7 +385,7 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
     setError('Reattaching...');
     source.command({ type: 'ssh_reattach', session_id: terminalId }, 'ssh_reattached', 60000)
       .then(() => announceSshAttached(terminalId))
-      .catch((e: Error) => setError(`Could not reattach: ${e.message}`));
+      .catch((e: Error) => setError(`Could not reattach: ${reason(e, 'no answer')}. The shell may have ended; open a new one.`));
   };
 
   return (
@@ -444,7 +444,7 @@ function ShellMenu({ source, chatId, onNew }: { source: Source; chatId: string; 
     setFallback(shell);
     source.command({ type: 'terminal_shell_default', session_id: chatId, shell }, 'terminal_shell_default')
       .then(() => setMessage('Saved. New terminals in this project open this shell; open ones keep running.'))
-      .catch((e: Error) => { setFallback(before); setMessage(`Could not save the default: ${e.message}`); });
+      .catch((e: Error) => { setFallback(before); setMessage(`Could not save the default: ${reason(e, 'no answer')}. The one before is still used; try again.`); });
   };
   return (
     <span ref={box} style={{ position: 'relative' }}>
@@ -752,7 +752,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
             {preview.inRepo && !isRemoteChat(chat) && <button type="button" className="btn file-ide" aria-label="Open in IDE" title="Open in IDE" onClick={openIde}><Icon name="external" size={15} /><span>Open in IDE</span></button>}
             {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => {
               const name = shown?.name ?? preview.name;
-              void saveToDevice(name, { dataUrl: shown?.dataUrl ?? preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file.' : r === 'shared' ? '' : `Saved ${name}.`));
+              void saveToDevice(name, { dataUrl: shown?.dataUrl ?? preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file. Check that this device has free space, then try again.' : r === 'shared' ? '' : `Saved ${name}.`));
             }}><Icon name="download" size={16} /></button>}
           </>
         )}

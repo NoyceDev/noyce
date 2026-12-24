@@ -29,7 +29,7 @@ public class ActivityWidgetProvider extends AppWidgetProvider {
         if (stats != null) {
             line = WidgetData.compact(stats.optLong("total_tokens")) + " tokens · " + stats.optInt("current_streak") + " day streak";
         } else {
-            line = snap == null ? "Open Noyce to fill this in" : "No activity read yet";
+            line = snap == null ? "Open Noyce while your computer is on" : "No activity read yet";
         }
         String money = today == null ? "" : WidgetData.money(today);
         String todayLine = today == null ? "" : "Today " + WidgetData.compact(today.optLong("tokens")) + (money.isEmpty() ? "" : " · " + money) + WidgetData.costNote(today);

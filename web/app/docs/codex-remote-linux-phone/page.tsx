@@ -55,7 +55,7 @@ export default function Page() {
       <section>
         <h2>Use the command line on a Linux machine</h2>
         <p>A server with no desktop does every step from a terminal. Install the CLI, run the daemon in one terminal or as a service, then sign in and enroll the host from another:</p>
-        <pre><code>{`npm install -g @noycedev/cli
+        <pre tabIndex={0}><code>{`npm install -g @noycedev/cli
 noyce daemon
 noyce account login
 noyce host enroll --confirm

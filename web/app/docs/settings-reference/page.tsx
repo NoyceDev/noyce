@@ -101,7 +101,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Devices and phone"}</h2>
-        <p>{"Use this desktop from your phone is the one Remote switch: it lets any device signed in to your account open the chats you share with Remote. To share a chat, open it and turn on Show on phone in its Overview. It needs you to sign in under Account first, and signing in does not turn it on. The cloud in the title bar and the tray show the same switch and change it too. Under it, Turn on automatically when this computer is locked lets phones in while the screen is locked even when the switch is off. When the switch is off, a phone says where to turn it on. Signed-in devices lists other devices with Last seen and Remove."}</p>
+        <p>{"Use this desktop from your phone is the one Remote switch: it lets any device signed in to your account open your chats here. Chats on your phone chooses which: All my chats, or Only ones I pick, where you turn on Show on phone in a chat's Overview. It needs you to sign in under Account first, and signing in does not turn it on. The cloud in the title bar and the tray show the same switch and change it too. Under it, Turn on automatically when this computer is locked lets phones in while the screen is locked even when the switch is off. When the switch is off, a phone says where to turn it on. Signed-in devices lists other devices with Last seen and Remove."}</p>
       </section>
       <section>
         <h2>{"Account"}</h2>

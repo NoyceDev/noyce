@@ -57,7 +57,7 @@ public class LimitsWidgetProvider extends AppWidgetProvider {
             }
         }
         v.setViewVisibility(R.id.empty, count == 0 ? View.VISIBLE : View.GONE);
-        v.setTextViewText(R.id.empty, snap == null ? "Open Noyce to fill this in" : "No limits read yet");
+        v.setTextViewText(R.id.empty, snap == null ? "Open Noyce while your computer is on" : "No limits read yet");
         v.setTextViewText(R.id.updated, WidgetData.updatedLabel(snap));
         v.setOnClickPendingIntent(R.id.root, WidgetData.openApp(context));
         return v;

@@ -13,6 +13,7 @@ import { BrandIcon } from '../../ui/BrandIcon';
 import { Switch } from '../Settings';
 import { REMOTE_AGENTS } from '../../data/machines';
 import { effortLabel } from '../../shell/Composer';
+import { reason } from '../../ui/format';
 
 type Kind = 'slack' | 'discord' | 'github' | 'linear';
 type Choice = { agent: string; model?: string; effort?: string };
@@ -122,7 +123,7 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
   const toggle = (bot: Bot, on: boolean) => busy.run(`toggle:${botId(bot)}`, () => {
     setError('');
     return source.command({ ...bot, id: botId(bot), type: 'bot_connector_save', intake: on }, 'bot_connector_saved', 5000)
-      .then(load).catch((e: Error) => setError(`Could not turn ${botName(bot)} ${on ? 'on' : 'off'}: ${e.message}`));
+      .then(load).catch((e: Error) => setError(`Could not turn ${botName(bot)} ${on ? 'on' : 'off'}: ${reason(e, 'no answer')}. Nothing changed; try again.`));
   });
 
   if (api && editing) {
@@ -241,7 +242,7 @@ function AllBotsDefault({ source, defaults, onSaved }: { source: Source; default
     setSaving(true); setError(''); setNote('');
     source.command({ type: 'bot_defaults_save', ...value }, 'bot_defaults', 5000)
       .then(() => { setNote('Saved. Bots left on Default use this from their next request.'); onSaved(); })
-      .catch((e: Error) => setError(`Could not save the default for all bots: ${e.message}`))
+      .catch((e: Error) => setError(`Could not save the default for all bots: ${reason(e, 'no answer')}. Nothing changed; try again.`))
       .finally(() => setSaving(false));
   };
   return (
@@ -416,13 +417,13 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
   };
   const memoryAction = (type: 'bot_memory_clear' | 'bot_memory_delete', reply: string) => acting.run(type, () => {
     setConfirm(null);
-    return source.command({ type, bot_id: memoryId }, reply, 5000).then(loadMemory).catch((e: Error) => setError(`Could not change memory: ${e.message}`));
+    return source.command({ type, bot_id: memoryId }, reply, 5000).then(loadMemory).catch((e: Error) => setError(`Could not change memory: ${reason(e, 'no answer')}. Nothing changed; try again.`));
   });
   const remove = () => acting.run('remove', async () => {
     if (!existing) return;
     setConfirm(null);
     await source.command({ type: 'bot_connector_delete', id: botId(existing) }, 'bot_connector_deleted', 5000)
-      .then(onDone).catch((e: Error) => setError(`Could not remove the bot: ${e.message}`));
+      .then(onDone).catch((e: Error) => setError(`Could not remove the bot: ${reason(e, 'no answer')}. It is still here; try again.`));
   });
   const setFallback = (index: number, next: Choice) => setFallbacks((all) => all.map((choice, i) => (i === index ? next : choice)));
 
@@ -556,7 +557,7 @@ function BotForm({ api, source, setup, existing, others, onDone }: { api: Deskto
           ))}
           <div className="auto-inline">
             {fallbacks.length < 4 && <button type="button" className="btn outline" onClick={() => setFallbacks((all) => [...all, { agent: AGENTS.find(([id]) => id !== primary.agent && !all.some((c) => c.agent === id))?.[0] ?? 'codex', model: '', effort: '' }])}>Add a fallback</button>}
-            <button type="button" className="btn quiet" onClick={() => { void settingsOrder().then((order) => setFallbacks(order.filter((choice) => choice.agent !== primary.agent).slice(0, 4))).catch((e: Error) => setError(`Could not read your fallback order: ${e.message}`)); }}>Use my order from Settings</button>
+            <button type="button" className="btn quiet" onClick={() => { void settingsOrder().then((order) => setFallbacks(order.filter((choice) => choice.agent !== primary.agent).slice(0, 4))).catch((e: Error) => setError(`Could not read your fallback order: ${reason(e, 'no answer')}. Try again, or add the agents here by hand.`)); }}>Use my order from Settings</button>
           </div>
         </div>
       </fieldset>

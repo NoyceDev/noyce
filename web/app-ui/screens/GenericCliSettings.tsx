@@ -93,7 +93,7 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
           <SelectOption value="">New profile</SelectOption>
           {profiles.map((item) => <SelectOption key={item.id} value={item.id}>{item.name}</SelectOption>)}
         </Select>
-        {!profile.id && <div className="cli-profile-actions" aria-label="CLI presets">
+        {!profile.id && <div className="cli-profile-actions" role="group" aria-label="CLI presets">
           {presets.map((item) => <button className="btn sm" key={item.id} type="button" disabled={busy || !item.installed} title={item.installed ? undefined : `${item.name} is not installed. Install it so ${item.binary} runs from a terminal, then reopen Settings.`} onClick={() => edit({ ...blank, name: item.name, command: item.binary })}>{item.name}{!item.installed && <span className="faint"> · Not installed</span>}</button>)}
         </div>}
         <label htmlFor="cli-name">Name</label>

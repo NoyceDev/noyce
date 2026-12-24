@@ -625,7 +625,7 @@ async fn call_tool(
             };
             format_device_tool_reply(reply)
         }
-        "noyce_automation" => automation_call(db, args, daemon()).await,
+        "noyce_automation" => automation_call(db, args, host, daemon()).await,
         "noyce_running" => {
             let kind = args.get("kind").unwrap_or(&Value::Null);
             let kind = if kind.is_null() && args.get("kind").is_none() {
@@ -1274,12 +1274,17 @@ fn automation_payload(args: &Value) -> Result<(String, Value), String> {
 async fn automation_call(
     db: &Arc<AsyncMutex<Database>>,
     args: &Value,
+    host_session: Option<&str>,
     endpoint: Option<Endpoint>,
 ) -> Value {
-    let (action, payload) = match automation_payload(args) {
+    let (action, mut payload) = match automation_payload(args) {
         Ok(pair) => pair,
         Err(message) => return tool_err(&message),
     };
+    // The chat that asks: its folder names are spelled as its own system spells them.
+    if let Some(chat) = host_session {
+        payload["session_id"] = json!(chat);
+    }
     let reply = if let Some(endpoint) = endpoint {
         call_daemon_command(&endpoint, &payload, "automation").await
     } else if action == "run_job" {

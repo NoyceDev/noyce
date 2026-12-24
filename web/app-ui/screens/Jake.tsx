@@ -165,7 +165,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
   const mood = state?.mood ?? 'watching';
   const here = !source.connection || source.connection.state === 'ready';
   const failed = !loaded && (error || stateError);
-  const line = !here ? (linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : failed ? 'not available' : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there.name}` : 'online';
+  const line = !here ? (source.connection!.state === 'approving' ? 'waiting: choose Accept in Noyce on your computer' : linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : failed ? 'not available' : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there.name}` : 'online';
   const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
   return (
     <main className="panel jake" data-about={about || undefined}>

@@ -294,6 +294,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // Remove runs once: the ref stops a second press that lands before the button is disabled.
   const profileRemoving = useRef('');
   const [removingProfile, setRemovingProfile] = useState('');
+  const [askRemove, setAskRemove] = useState<{ id: string; label: string } | null>(null);
   // The Options button: it opens the account profile popover too, so focus returns to it.
   const profileTrigger = useRef<HTMLButtonElement>(null);
   const folderTrigger = useRef<HTMLButtonElement>(null);
@@ -1343,7 +1344,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <p className="faint small">A chat keeps the profile it starts with, also when it resumes. To use another account, start a new chat.</p>
             {selectedProfile && <div className="profile-current">
               <span className="faint small ellipsis" title={selectedProfile.config_root}>{selectedProfile.config_root}</span>
-              <button type="button" className="btn sm outline" disabled={removingProfile !== ''} onClick={() => { void removeProfile(selectedProfile.id); }}>{removingProfile === selectedProfile.id ? 'Removing...' : 'Remove'}</button>
+              <button type="button" className="btn sm outline" disabled={removingProfile !== ''} onClick={() => setAskRemove(selectedProfile)}>{removingProfile === selectedProfile.id ? 'Removing...' : 'Remove'}</button>
             </div>}
             <div className="profile-new" role="group" aria-label="Add a profile">
               <div className="profile-new-head">Add a profile</div>
@@ -1456,6 +1457,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         {compactResult && onOpenTerminal && <button type="button" className="btn sm" onClick={onOpenTerminal}>Open agent terminal</button>}
       </div>}
       {compactError && <p className="error small" role="alert">{compactError}</p>}
+      {askRemove && <Confirm title={`Remove the profile ${askRemove.label}?`}
+        body="Noyce forgets this account's name and folder. The folder itself, its sign-in and its chats stay, so you can add it again."
+        action="Remove" onConfirm={() => { setAskRemove(null); void removeProfile(askRemove.id); }} onCancel={() => setAskRemove(null)} />}
       {compactConfirm && <Confirm title="Compact context?" tone="primary"
         body="Ask the agent to summarize its context. This can use your agent quota. Noyce keeps your conversation history."
         action="Compact now" disabled={compactBlocked}

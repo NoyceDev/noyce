@@ -53,10 +53,10 @@ export default function Page() {
         <p>{"Any Linux, macOS or Windows machine that stays on works: a cloud VM, a home server or a spare computer. Every step runs in a terminal on that machine; it needs no browser or screen."}</p>
         <ol>
           <li>{"Install the agents you want and sign in to each one on the server, for example claude, then codex login. If the server is already under Settings, Machines, the machine card shows which agents are ready, and sign-in sync can copy your sign-ins there."}</li>
-          <li>{"Install Noyce:"}<pre><code>{"npm install -g @noycedev/cli"}</code></pre></li>
-          <li>{"Start it in headless mode. It opens no windows, turns Remote on by default and shows your phone every chat on the server. Run it in tmux, or as a service, so it keeps running after you log out:"}<pre><code>{"tmux new -s noyce\nnoyce daemon --headless"}</code></pre>{"Detach from tmux with Ctrl+B then D. noyce doctor --headless checks the server first."}</li>
-          <li>{"From a second terminal, sign in to your Noyce account. It prints a link: open it on any device, sign in, and paste the code the page shows back into the terminal within 5 minutes."}<pre><code>{"noyce account login"}</code></pre></li>
-          <li>{"Turn on Remote for the server. Signing in alone turns nothing on:"}<pre><code>{"noyce host enroll --confirm\nnoyce host status"}</code></pre></li>
+          <li>{"Install Noyce:"}<pre tabIndex={0}><code>{"npm install -g @noycedev/cli"}</code></pre></li>
+          <li>{"Start it in headless mode. It opens no windows, turns Remote on by default and shows your phone every chat on the server. Run it in tmux, or as a service, so it keeps running after you log out:"}<pre tabIndex={0}><code>{"tmux new -s noyce\nnoyce daemon --headless"}</code></pre>{"Detach from tmux with Ctrl+B then D. noyce doctor --headless checks the server first."}</li>
+          <li>{"From a second terminal, sign in to your Noyce account. It prints a link: open it on any device, sign in, and paste the code the page shows back into the terminal within 5 minutes."}<pre tabIndex={0}><code>{"noyce account login"}</code></pre></li>
+          <li>{"Turn on Remote for the server. Signing in alone turns nothing on:"}<pre tabIndex={0}><code>{"noyce host enroll --confirm\nnoyce host status"}</code></pre></li>
           <li>{"On your phone, open the Android app or the web app, signed in to the same account. The server appears as a desktop: pick it, then start a chat in one of its folders or open one that is running."}</li>
         </ol>
       </section>
@@ -64,9 +64,9 @@ export default function Page() {
       <section>
         <h2>Keep it running after a reboot</h2>
         <p>{"tmux ends when the server restarts. On Linux, a systemd user service starts Noyce again on its own. Save this as ~/.config/systemd/user/noyce.service, with ExecStart set to the path that command -v noyce prints:"}</p>
-        <pre><code>{"[Unit]\nDescription=Noyce\n\n[Service]\nExecStart=/usr/local/bin/noyce daemon --headless\nRestart=on-failure\n\n[Install]\nWantedBy=default.target"}</code></pre>
+        <pre tabIndex={0}><code>{"[Unit]\nDescription=Noyce\n\n[Service]\nExecStart=/usr/local/bin/noyce daemon --headless\nRestart=on-failure\n\n[Install]\nWantedBy=default.target"}</code></pre>
         <p>{"Then turn it on, and let it run while you are logged out:"}</p>
-        <pre><code>{"systemctl --user daemon-reload\nsystemctl --user enable --now noyce\nloginctl enable-linger $USER"}</code></pre>
+        <pre tabIndex={0}><code>{"systemctl --user daemon-reload\nsystemctl --user enable --now noyce\nloginctl enable-linger $USER"}</code></pre>
       </section>
 
       <section>

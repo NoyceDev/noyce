@@ -994,7 +994,10 @@ fn is_noyce_status_line(settings: &serde_json::Value) -> bool {
 }
 
 fn cmd_integrate(agent: &str, remove: bool, approvals: bool, mcp: bool) -> Result<()> {
-    anyhow::ensure!(agent == "claude", "only Claude Code hooks are supported");
+    anyhow::ensure!(
+        agent == "claude",
+        "Only Claude Code needs this step: run `noyce integrate claude`. Noyce reads Codex, Antigravity and OpenCode without it."
+    );
     // A WSL distro integrated from Windows tags its readings, so they never overwrite the host's.
     // A tag that cannot be used fails before anything is written: falling back to no tag would
     // send this distro's limits onto the host's card.
