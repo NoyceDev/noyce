@@ -22,7 +22,10 @@ const QUERY: &str = r#"query NoyceJake {
   }
   viewer @include(if: CHECKS) {
     pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      nodes { number title url repository { nameWithOwner } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }
+      nodes { number title url repository { nameWithOwner } commits(last: 1) { nodes { commit { statusCheckRollup { state
+        contexts(first: 100) { nodes {
+          ... on CheckRun { name conclusion } ... on StatusContext { context state }
+        } } } } } } }
     }
   }
 }"#;
@@ -74,7 +77,25 @@ pub(super) async fn branches(
     query.push_str(BRANCH);
     let url = format!("{}/graphql", api.trim_end_matches('/'));
     let (data, _) = graphql(&url, token, &query).await?;
-    let branch = |(at, repo): (usize, &String)| branch(repo, &data[format!("r{at}")]);
+    // GitHub answers for a repository under its earlier names too. That is one ticket.
+    let real = |at: usize| {
+        let url = data[format!("r{at}")]["url"].as_str()?;
+        let mut parts = url.trim_end_matches('/').rsplitn(3, '/');
+        let (name, owner) = (parts.next()?, parts.next()?);
+        Some(format!("{owner}/{name}").to_lowercase())
+    };
+    let own = |at: usize| real(at).is_none_or(|it| it == repos[at].to_lowercase());
+    let again = |at: usize| {
+        !own(at) && (0..repos.len()).any(|it| real(it) == real(at) && (own(it) || it < at))
+    };
+    let branch = |(at, repo): (usize, &String)| {
+        let mut now = branch(repo, &data[format!("r{at}")]);
+        if again(at) {
+            now.state = Some("passed");
+            now.event.kind = EventKind::Unassigned;
+        }
+        now
+    };
     Ok(repos.iter().enumerate().map(branch).collect())
 }
 
@@ -87,6 +108,20 @@ const BRANCH: &str = r" } fragment R on Repository {
   } } } }
 }";
 
+/// The names of the checks that failed.
+fn failed(rollup: &Value) -> Vec<&str> {
+    nodes(&rollup["contexts"])
+        .filter(|it| {
+            let result = it["conclusion"].as_str().or(it["state"].as_str());
+            matches!(
+                result,
+                Some("FAILURE" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE")
+            )
+        })
+        .filter_map(|it| it["name"].as_str().or(it["context"].as_str()))
+        .collect()
+}
+
 fn branch(repo: &str, node: &Value) -> StateNow {
     let head = &node["defaultBranchRef"];
     let rollup = &head["target"]["statusCheckRollup"];
@@ -96,16 +131,7 @@ fn branch(repo: &str, node: &Value) -> StateNow {
             node["viewerPermission"].as_str(),
             Some("ADMIN" | "MAINTAIN" | "WRITE")
         );
-    let failed: Vec<&str> = nodes(&rollup["contexts"])
-        .filter(|it| {
-            let result = it["conclusion"].as_str().or(it["state"].as_str());
-            matches!(
-                result,
-                Some("FAILURE" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE")
-            )
-        })
-        .filter_map(|it| it["name"].as_str().or(it["context"].as_str()))
-        .collect();
+    let failed = failed(rollup);
     // A job that was only cancelled makes GitHub call the commit failed too.
     let broken = theirs && !failed.is_empty();
     let state = match rollup["state"].as_str() {
@@ -141,7 +167,8 @@ pub(super) fn default_branch(
         Some("failed") => EventKind::Assigned,
         _ => EventKind::Unassigned,
     };
-    let title = format!("Checks fail on {name}");
+    let short = repo.rsplit('/').next().unwrap_or(repo);
+    let title = format!("Checks fail on {name} in {short}");
     let id = format!("{repo}@default");
     let mut event = event(EventSource::Ci, kind, &id, &title, chrono::Utc::now());
     event.payload_redacted = redact_chat_content(&format!(
@@ -208,13 +235,19 @@ pub(super) async fn ask(
 }
 
 fn checks(node: &Value) -> Option<StateNow> {
-    let rollup = &node["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"];
-    let (state, kind) = match rollup.as_str() {
-        Some("FAILURE" | "ERROR") => (Some("failed"), EventKind::ChecksFailed),
+    let rollup = &node["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
+    let failed = failed(rollup);
+    // Only cancelled, there is nothing to fix.
+    let broken = !failed.is_empty() || rollup["contexts"].is_null();
+    let (state, kind) = match rollup["state"].as_str() {
+        Some("FAILURE" | "ERROR") if broken => (Some("failed"), EventKind::ChecksFailed),
         Some("SUCCESS") => (Some("passed"), EventKind::ChecksPassed),
         _ => (None, EventKind::ChecksPassed),
     };
     let mut event = item(EventSource::Ci, kind, node)?;
+    if !failed.is_empty() {
+        event.payload_redacted = redact_chat_content(&format!("Failed: {}", failed.join(", ")));
+    }
     // Checks run again do not change the pull request's own time.
     event.updated_at = chrono::Utc::now();
     Some(StateNow {

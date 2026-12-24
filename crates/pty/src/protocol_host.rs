@@ -1198,9 +1198,9 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
     if ctx.kind == Kind::Acp
         && let Some(request) = acp_approvals::parse_permission_request(message)
     {
-        let his_tool = ctx.talks && request.noyce_tool;
-        if ctx.skip_all_permissions || his_tool {
-            let why = if his_tool {
+        let free = request.is_free(ctx.talks);
+        if ctx.skip_all_permissions || free {
+            let why = if free {
                 "Noyce's own tool"
             } else {
                 "skipped permission prompt (Skip all)"
@@ -2204,6 +2204,13 @@ mod tests {
         assert!(!answer(true, "call_mcp_tool", json!({})).await);
         assert!(!answer(true, "run_command", on("noyce")).await);
         assert!(!answer(false, "call_mcp_tool", on("noyce")).await);
+        // A question to the person needs no OK in any chat; one of another server does.
+        let ask = |server: &str| json!({"ServerName": server, "ToolName": "ask_question"});
+        assert!(answer(false, "call_mcp_tool", ask("noyce")).await);
+        assert!(answer(false, "call_mcp_tool", ask("noyce_6e89a083")).await);
+        assert!(!answer(false, "call_mcp_tool", ask("noyce_other")).await);
+        assert!(!answer(false, "call_mcp_tool", ask("other")).await);
+        assert!(!answer(false, "run_command", ask("noyce")).await);
     }
 
     /// Antigravity takes no message during a turn, so nobody holds the other end of `steers`. The

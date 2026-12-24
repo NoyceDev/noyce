@@ -3,7 +3,7 @@
 //! click from the console or a paired phone.
 //!
 //! Nothing here answers an agent on Noyce's own initiative except the folder-trust question
-//! in a project the person trusted (Project trust), and nothing but that question can be
+//! in a project the person trusted (Project trust) or in Jake's own folder, and nothing but that question can be
 //! answered from here: a login, key or update screen is only reported, so the person opens
 //! the agent terminal for it.
 
@@ -24,7 +24,10 @@ fn agent_name(agent: &str) -> &'static str {
 }
 
 /// The live host that owns a conversation, if Noyce launched one for it.
-async fn host_of(db: &Arc<Mutex<Database>>, id: &str) -> Option<noyce_pty::SessionRecord> {
+pub(crate) async fn host_of(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+) -> Option<noyce_pty::SessionRecord> {
     let database = Arc::clone(db);
     let id = id.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -42,12 +45,15 @@ async fn host_of(db: &Arc<Mutex<Database>>, id: &str) -> Option<noyce_pty::Sessi
 
 /// Whether Noyce answers the folder-trust screen of the hosted agent `record`: only on the person's
 /// own say-so, either the project's level is above Ask (Project trust) or they remembered the
-/// project with "Trust this project" on an approval. Never otherwise.
+/// project with "Trust this project" on an approval. The empty folder Jake's agent works in is
+/// Noyce's own, not a project of theirs, and nobody sees its question. Never otherwise.
 pub(crate) async fn answers_trust(
     db: &Arc<Mutex<Database>>,
     record: &noyce_pty::SessionRecord,
 ) -> bool {
-    if crate::project_trust::answers_folder_question(db, record).await {
+    if std::path::Path::new(&record.repo_path) == crate::jake::folder()
+        || crate::project_trust::answers_folder_question(db, record).await
+    {
         return true;
     }
     // A remembered project is this computer's folder, by its real path (`approvals::project_path`).

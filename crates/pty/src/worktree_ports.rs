@@ -12,6 +12,7 @@ pub fn worktree_lane(root: &Path, workspace: &Path) -> Option<String> {
         .strip_prefix(&checkouts)
         .ok()
         .map(Path::to_owned)
+        .or_else(|| noyce_platform::wsl::in_checkouts(workspace).map(Into::into))
         .or_else(|| {
             if noyce_platform::wsl::is_wsl_path(workspace) {
                 return None;

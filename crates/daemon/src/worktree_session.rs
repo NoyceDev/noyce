@@ -474,7 +474,9 @@ pub(crate) async fn create_from(
     let name = top
         .file_name()
         .map_or_else(|| "repo".into(), |name| name.to_string_lossy().into_owned());
-    let checkout = root.join("checkouts").join(session_id).join(name);
+    let checkouts = noyce_platform::wsl::checkouts_for(repo_path);
+    let checkouts = checkouts.unwrap_or_else(|| root.join("checkouts"));
+    let checkout = checkouts.join(session_id).join(name);
     let checkout =
         noyce_platform::executables::path_in_workspace(repo_path, &checkout.to_string_lossy());
     std::fs::create_dir_all(checkout.parent().unwrap_or(root))
@@ -542,7 +544,9 @@ async fn remove_worktree(
     let path = Path::new(&record.path);
     // Only ever delete inside the managed checkouts folder, even if a record file is edited.
     let managed = root.join("checkouts");
-    if !noyce_platform::executables::physical_workspace_path(path).starts_with(&managed)
+    let ours = noyce_platform::executables::physical_workspace_path(path).starts_with(&managed)
+        || noyce_platform::wsl::in_checkouts(path).is_some();
+    if !ours
         || path
             .components()
             .any(|part| matches!(part, std::path::Component::ParentDir))

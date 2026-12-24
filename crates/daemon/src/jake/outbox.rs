@@ -17,6 +17,7 @@ use noyce_core::profiles::{DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME};
 use noyce_store::{Database, JakeStepRow, JakeTask, OutboxRow};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use tokio::sync::Mutex;
@@ -234,7 +235,7 @@ impl Outbox {
             .into_iter()
             .filter(|it| it.verdict.as_deref() == Some(DONE))
             .collect();
-        let facts = self.facts(&steps, &all).await?;
+        let mut facts = self.facts(&steps, &all).await?;
         let ticket = Ticket {
             key: task.ticket_key.clone(),
             title: task.title.clone(),
@@ -244,6 +245,7 @@ impl Outbox {
         };
         let mut items = Vec::new();
         let changes = steps.iter().any(|it| it.kind == StepKind::Implement);
+        let mut link = changes.then_some(PR_LINK);
         if changes {
             let Some(tree) = worktree(&steps) else {
                 return self
@@ -255,9 +257,20 @@ impl Outbox {
                 let why = format!("The agent changed nothing. {}", facts.report.trim());
                 return self.useless(steps, why.trim()).await;
             }
-            let body = format!("{title}\n\n{}", pr_body(task.source, &ticket, &facts));
-            let head = head(&tree).await?;
-            items.push((TrustedAction::PrReady, tree.branch, body, Some(head), pr));
+            let remotes = worktrees::run("git", Path::new(&tree.path), &["remote"]);
+            if remotes.await.map_err(said)?.stdout.is_empty() {
+                // There is nowhere to open a pull request.
+                link = None;
+                let _ = write!(
+                    facts.report,
+                    "\n\nThe project is on no server, so there is no pull request. The work is on the branch {} in {}.",
+                    tree.branch, tree.repo
+                );
+            } else {
+                let body = format!("{title}\n\n{}", pr_body(task.source, &ticket, &facts));
+                let head = head(&tree).await?;
+                items.push((TrustedAction::PrReady, tree.branch, body, Some(head), pr));
+            }
         }
         if task.template == Template::Review {
             let Some(text) = review_comment(&facts) else {
@@ -266,7 +279,7 @@ impl Outbox {
             let target = task.ticket_key.clone();
             items.push((TrustedAction::PrComment, target, text, None, None));
         } else if task.source.has_tickets() {
-            let text = issue_update(&facts, changes.then_some(PR_LINK));
+            let text = issue_update(&facts, link);
             items.push((
                 TrustedAction::IssueComment,
                 task.ticket_key.clone(),

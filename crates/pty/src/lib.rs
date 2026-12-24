@@ -3661,10 +3661,7 @@ async fn start_host(
         }
     }
 
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(&args)
-        .env_remove("CARGO_TARGET_DIR")
-        .envs(env_overrides.iter().map(|pair| (&pair.0, &pair.1)));
+    let mut cmd = host_command(&exe, &args, &env_overrides);
     // The long-lived Claude token rides in the host's environment, never in its arguments, so
     // it does not show in process lists or session records. A WSL folder runs the Claude
     // installed in that distro, which keeps its own sign-in: it gets only that distro's own
@@ -3705,6 +3702,18 @@ async fn start_host(
         }
     };
     wait_for_host(child, session_id, &sessions).await
+}
+
+/// The host's process. What its agent may do comes from this launch alone: a Noyce that was started
+/// in a chat has that chat's access in its environment, and never passes it on.
+fn host_command(exe: &Path, args: &[String], env: &[&(String, String)]) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove(UNATTENDED_ENV)
+        .env_remove(PROJECT_TRUST_ENV)
+        .envs(env.iter().map(|pair| (&pair.0, &pair.1)));
+    cmd
 }
 
 /// Waits for the host to write its session record. A host that exits first reports the error it
@@ -6629,6 +6638,19 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn the_access_of_the_chat_noyce_was_started_in_is_not_passed_on() {
+        let trust = |env: &[&(String, String)]| {
+            let cmd = host_command(Path::new("noyce"), &[], env);
+            let given: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+            [UNATTENDED_ENV, PROJECT_TRUST_ENV]
+                .map(|key| given[std::ffi::OsStr::new(key)].map(std::ffi::OsStr::to_owned))
+        };
+        assert_eq!(trust(&[]), [None, None], "taken out, not left as it is");
+        let own = (PROJECT_TRUST_ENV.to_owned(), "edits".to_owned());
+        assert_eq!(trust(&[&own]), [None, Some("edits".into())]);
     }
 
     #[test]

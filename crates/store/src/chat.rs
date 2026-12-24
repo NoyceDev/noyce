@@ -747,21 +747,11 @@ impl Database {
     /// Returns [`Error`] if SQLite cannot read the notice.
     pub fn handoff_notice(&self, host: &str) -> Result<Option<ChatEvent>, Error> {
         let id = format!("handoff:{host}:source");
-        let session: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT session_id FROM chat_event WHERE event_id=?1",
-                params![id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match session {
-            Some(session) => Ok(self
-                .get_session_chat(&session, None)?
-                .into_iter()
-                .find(|event| event.event_id == id)),
-            None => Ok(None),
-        }
+        let sql =
+            "SELECT event_id, session_id, turn_index, role, content, tool_name, status, created_at
+             FROM chat_event WHERE event_id=?1";
+        let notice = self.conn.query_row(sql, params![id], chat_event_from_row);
+        notice.optional().map_err(Error::from)
     }
 
     /// Retrieves one page of a session's chat before an event ID along with persistent `rowid`

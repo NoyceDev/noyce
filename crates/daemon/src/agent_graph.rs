@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use noyce_core::approval::Approval;
+use noyce_core::ledger::{StepClass, classify_tool};
 use noyce_core::redact::{clean_user_message, redact_chat_content};
 use noyce_core::{AgentId, ChatEvent, ChatRole, Session, SessionState};
 use noyce_store::{Database, GraphMark};
@@ -162,6 +163,8 @@ pub(crate) struct SessionStats {
     pub skills: usize,
     pub mcp: usize,
     pub files_changed: usize,
+    /// The agent also ran shell commands, which can change files nobody names.
+    pub files_at_least: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1406,6 +1409,7 @@ fn session_stats(
     let mut mcp = 0usize;
     let mut files: HashSet<String> = HashSet::new();
     let mut unnamed_edits = 0usize;
+    let mut files_at_least = false;
     for turn in turns {
         for tool in turn.tools() {
             let name = tool.tool_name.as_deref().unwrap_or("tool");
@@ -1414,6 +1418,7 @@ fn session_stats(
                 StepKind::Skill => skills += 1,
                 StepKind::Mcp => mcp += 1,
             }
+            files_at_least |= classify_tool(name) == StepClass::Shell;
             if edits_files(name) {
                 let target = one_line(tool.content.trim(), 200);
                 if target.is_empty() {
@@ -1439,6 +1444,7 @@ fn session_stats(
         skills,
         mcp,
         files_changed: files.len() + unnamed_edits,
+        files_at_least,
         duration_ms,
         cost_usd,
         cost_trust,
@@ -2042,6 +2048,23 @@ pub(crate) fn respond(db: &Database, request: &Value, ctx: &Context) -> Value {
     })
 }
 
+/// The newest [`CHAT_EVENTS`] of a session. The store gives at most 5,000 at a time.
+fn newest_events(db: &Database, session: &str) -> Result<Vec<ChatEvent>, noyce_store::Error> {
+    let mut pages: Vec<Vec<ChatEvent>> = Vec::new();
+    let mut left = CHAT_EVENTS;
+    while left > 0 {
+        let before = pages.last().and_then(|page| page.first());
+        let before = before.map(|event| event.event_id.as_str());
+        let page = db.get_session_chat_before(session, Some(left), before)?;
+        if page.is_empty() {
+            break;
+        }
+        left -= page.len();
+        pages.push(page);
+    }
+    Ok(pages.into_iter().rev().flatten().collect())
+}
+
 /// Answers one `agent_graph_session` request with that session's turns and steps for the side panel.
 pub(crate) fn respond_session(db: &Database, request: &Value, ctx: &Context) -> Value {
     let raw = request
@@ -2055,7 +2078,7 @@ pub(crate) fn respond_session(db: &Database, request: &Value, ctx: &Context) -> 
     if !valid_id(session_id) {
         return json!({"type":"error","message":"Choose a session to inspect its turns and steps."});
     }
-    let events = match db.get_session_chat(session_id, Some(CHAT_EVENTS)) {
+    let events = match newest_events(db, session_id) {
         Ok(events) => events,
         Err(_) => return json!({"type":"error","message":READ_FAILED}),
     };

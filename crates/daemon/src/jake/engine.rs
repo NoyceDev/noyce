@@ -485,7 +485,7 @@ impl Engine {
             Ok((
                 db.jake_steps(&id)?,
                 db.get_latest_quota_snapshots()?,
-                db.list_projects()?,
+                crate::folders::projects(db)?,
                 runs::load(db).unwrap_or_default(),
             ))
         })

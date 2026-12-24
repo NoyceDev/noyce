@@ -439,7 +439,7 @@ async fn ci_failure_on_default_branch_creates_task() {
     assert!(poll("PENDING").await.is_none());
     let task = poll("FAILURE").await.unwrap();
     assert_eq!(task.status, TaskStatus::Proposed);
-    assert_eq!(task.title, "Checks fail on main");
+    assert_eq!(task.title, "Checks fail on main in shop");
     assert!(
         task.body.contains("Failed: test, deploy\n"),
         "{}",
@@ -464,6 +464,35 @@ async fn ci_failure_on_default_branch_creates_task() {
     fake.answers(cancelled);
     let now = super::github::branches(&url, "t", &repos).await.unwrap();
     assert_eq!(now[0].state, None);
+}
+
+/// GitHub still answers under the names a repository had before.
+#[tokio::test]
+async fn a_renamed_repository_is_one_ticket() {
+    let (fake, url) = serve().await;
+    let repos = ["ada/old", "ada/older", "acme/shop"].map(str::to_owned);
+    let node = |real: &str| {
+        json!({ "isArchived": false, "viewerPermission": "WRITE",
+            "url": format!("https://github.com/{real}"), "defaultBranchRef": { "name": "main",
+            "target": { "messageHeadline": "Add export", "statusCheckRollup": { "state": "FAILURE",
+            "contexts": { "nodes": [{ "name": "test", "conclusion": "FAILURE" }] } } } } })
+    };
+    let failed = async |repos: &[String], names: [&str; 3]| {
+        let [a, b, c] = names.map(node);
+        fake.answers(json!({ "data": { "r0": a, "r1": b, "r2": c } }));
+        let now = super::github::branches(&url, "t", repos).await.unwrap();
+        now.into_iter()
+            .filter(|it| it.state == Some("failed"))
+            .map(|it| it.event.external_id)
+            .collect::<Vec<_>>()
+    };
+    let same = ["Acme/Shop"; 3];
+    assert_eq!(failed(&repos, same).await, ["acme/shop@default"]);
+    // Only old names are known here: one of them tells it.
+    let old = ["ada/old", "ada/older", "ada/oldest"].map(str::to_owned);
+    assert_eq!(failed(&old, same).await, ["ada/old@default"]);
+    let own = ["ada/old", "ada/older", "acme/shop"];
+    assert_eq!(failed(&repos, own).await.len(), 3);
 }
 
 #[tokio::test]

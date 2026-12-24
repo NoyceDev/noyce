@@ -10,7 +10,7 @@ import { useDataChanged } from '../data/changes';
 import { Icon } from './Icon';
 import { agentName, ago, money } from './format';
 import {
-  CARD_H, KIND_ICON, KIND_LABEL, STATUS_LABEL, edgePath, expandAfter, fitTransform, formatDuration, formatStatsLine, handoffLabel,
+  CARD_H, KIND_ICON, KIND_LABEL, STATUS_LABEL, edgePath, expandAfter, filesText, fitTransform, formatDuration, formatStatsLine, handoffLabel,
   inputLabel, layoutGraph, moreLabel, parseGraph, parseSessionDetail, revealTransform, summaryLine, treeRows, treeTrunk,
   initialView, navigate, viewRect, visibleEdges, visibleIds, zoomAt,
   type AgentGraph, type GraphLink, type GraphNode, type GraphStatus, type SessionDetail, type SessionTurn, type Transform,
@@ -537,7 +537,7 @@ function Detail({ source, node, graph, busy, narrow, onClose, onDecide, onLink }
             stats.tools ? `${stats.tools} ${stats.tools === 1 ? 'tool' : 'tools'}` : '',
             stats.skills ? `${stats.skills} ${stats.skills === 1 ? 'skill' : 'skills'}` : '',
             stats.mcp ? `${stats.mcp} MCP` : '',
-            stats.files_changed ? `${stats.files_changed} ${stats.files_changed === 1 ? 'file' : 'files'} changed` : '',
+            stats.files_changed ? `${filesText(stats)} changed` : '',
           ].filter(Boolean).join(' · ')}</dd></>}
         </dl>
         {!isSession && node.input && <section className="ag-block">

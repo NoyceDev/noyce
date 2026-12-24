@@ -11,11 +11,23 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - Dragging a pane shows the exact place it will take, for every kind of pane. Drop it on most of another pane, or on its header, and both become tabs; drop it near an edge to split. Swapping two panes is in the Move workspace pane menu.
 - Pictures that a reply or a Markdown file names are shown in place.
 - A home-screen widget for Jake on Android: what he is doing, dressed for it.
+- Jake can do what you can do in Noyce: show a chat on your phone, answer what an agent asks, use a terminal, change what agents may do in a project, look after schedules and machines. What counts waits for your yes.
 
 ### Fixes
 
 - A message the agent still held was shown twice.
 - The Android home-screen widgets said "Sign in" although you were signed in. They are filled from your computer now, also when no usage is published to your account.
+- Jake wrote to a new agent instead of the one already on it, said a chat was on the phone when it was not, and started a task over again and again after an error.
+- Jake says which check failed and in which repository. A renamed repository was counted several times, and cancelled checks as failed.
+- While a question of Jake's waited, he did not answer anything else you wrote.
+- Jake said an agent was stopped when nothing ran, and offered a pull request for a project that is on no server.
+- Jake could not start work in a project whose last folder was deleted, or with an own copy of a WSL project.
+- Every message in the chat with Jake keeps its time.
+- Jake with Antigravity did not answer until its folder question was answered in a terminal. A question an agent asks in its terminal can be answered through him.
+- A Noyce that was started from inside a chat with Skip all passed that on to the Codex and Antigravity chats it opened.
+- Codex and Antigravity asked for your OK before they could ask you a question. The question comes straight away now.
+- The map of a long chat left out its first turns and numbered the rest from one. It says "at least" for changed files when the agent also ran shell commands, which can change files it does not name.
+- The note about a handoff was lost in a chat with more than 1,000 entries.
 - In a narrow window the song in the footer covered the last agent's limit, and the chat's top row showed through the Overview.
 
 ## 2.5.1 - 2026-12-24

@@ -58,7 +58,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"What does he do without asking?"}</h2>
-        <p>{"He asks before he pushes, merges, deletes, comments or sends. What he finished waits in his chat with its text, ready to send or throw away. In Settings > Jake, under Sends without asking, you can allow single kinds: draft pull requests, pull requests for review, comments on pull requests, comments on tickets, and calendar entries. Mail and invitations always wait for your yes."}</p>
+        <p>{"He can do what you can do in Noyce: open and stop chats, show one on your phone, answer what an agent asks, use a terminal, look after schedules and machines. He asks before he pushes, merges, deletes, comments, sends, types in a terminal or changes what agents may do. Type yes or press the button; if you write something else, he reads that instead. What he finished waits in his chat with its text, ready to send or throw away. In Settings > Jake, under Sends without asking, you can allow single kinds: draft pull requests, pull requests for review, comments on pull requests, comments on tickets, and calendar entries. Mail and invitations always wait for your yes."}</p>
         <p>{"Permissions, sign-ins and terminals stay with you. He never uses an agent's mode that skips all permissions, and never writes to a chat that has it."}</p>
       </section>
       <section>

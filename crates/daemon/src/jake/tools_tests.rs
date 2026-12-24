@@ -144,11 +144,11 @@ async fn he_uses_the_chats_of_the_person_and_tells_what_came_back() {
         .ask("codex", "codex:cart", "ask", &[size], 60)
         .unwrap();
     let needs = "I need you for Empty carts.\n\nCodex asks";
-    let size = format!("{needs}: Which size? (Small, Big)\n\nAnswer it in its chat.");
+    let size = format!("{needs}: Which size? (Small, Big)\n\nTell me, or answer it in its chat.");
     assert_eq!(news().await, [on_it, &size]);
     cards.cancel(&card.id);
     let push = cards.create("codex", "codex:cart", "Bash", "git push", 60);
-    let ok = format!("{needs} for your OK: git push\n\nAnswer it in its chat.");
+    let ok = format!("{needs} for your OK: git push\n\nTell me, or answer it in its chat.");
     assert_eq!(news().await, [on_it, &size, &ok]);
     assert_eq!(news().await, [on_it, &size, &ok], "told once");
     cards.cancel(&push.unwrap().id);
@@ -216,15 +216,10 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
 
     // What only the person decides is not there, nor is a field he was not given.
     for command in [
-        "set_project_trust",
-        "agent_tool_policy_set",
-        "approval",
         "jake",
-        "workspace_terminal",
-        "terminal_input",
-        "save_profile",
-        "ssh_target_save",
-        "remote_toggle_set",
+        "credential_sync",
+        "discord_token_save",
+        "plugin_install",
     ] {
         let why = app(json!({"command":command})).await.unwrap_err();
         assert!(why.contains("the person does that"), "{command}: {why}");
@@ -303,7 +298,27 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
     app(alone(false)).await.unwrap();
     assert!(rules().await.is_empty());
 
-    // Settings: what widens what he does asks, who reaches him is not his to change.
+    // They wrote again before he asked: he reads that first and holds nothing up.
+    let wrote = db.lock().await;
+    wrote
+        .jake_add_message("meanwhile", "no, leave it", Utc::now())
+        .unwrap();
+    drop(wrote);
+    let limit = std::time::Duration::from_secs(5);
+    let said = tokio::time::timeout(limit, app(alone(true))).await.unwrap();
+    assert!(said.unwrap_err().starts_with("There was no yes"));
+    assert!(
+        !global()
+            .pending()
+            .iter()
+            .any(|it| it.session_id == "his-app")
+    );
+    let read = db.lock().await;
+    read.jake_message_given("meanwhile", "his-app").unwrap();
+    drop(read);
+    assert!(rules().await.is_empty());
+
+    // Settings: what widens what he does or who reaches him asks; what he may send is not his to change.
     let set =
         |command: &str, change: Value| app(json!({"command":command,"with":{"change":change}}));
     set(
@@ -317,7 +332,7 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
         answer(Decision::Deny)
     );
     assert!(said.is_err() && card.contains("settings"), "{card}");
-    for theirs in ["on_phone", "machines", "talks_in", "trusted"] {
+    for theirs in ["machines", "trusted"] {
         let why = set("jake_settings", json!({theirs: true}))
             .await
             .unwrap_err();
@@ -361,6 +376,103 @@ fn work_can_be_given_a_short_name() {
     assert!(jake["inputSchema"]["properties"]["title"].is_object());
 }
 
+/// What the person asked him for on 2026-12-24 and he could not do.
+#[tokio::test]
+async fn he_shows_a_chat_on_the_phone_and_answers_what_its_agent_asks() {
+    use crate::approvals::global;
+    use noyce_core::approval::{Decider, Decision};
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let new = dir.path().join("shop");
+    {
+        let db = db.lock().await;
+        db.jake_add_session("his-remote", None, "chat", "codex")
+            .unwrap();
+        db.rename_chat("other", "Carts").unwrap();
+    }
+    let app = async |args: Value| ask(&db, "his-remote", "noyce_app", args).await;
+    let answer = async |decision| {
+        for _ in 0..200 {
+            let mut pending = global().pending();
+            pending.retain(|it| it.session_id == "his-remote");
+            if let Some(card) = pending.pop() {
+                global().decide(&card.id, decision, Decider::Phone).unwrap();
+                return card.summary;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        String::new()
+    };
+    // "Turn on remote for that chat": done at once, wherever they say it.
+    let shown = async || {
+        let request = json!({"type":"sessions","limit":50});
+        let all = crate::remote::dispatch(&db, request).await;
+        let mut all = all["sessions"].as_array().unwrap().clone();
+        all.retain(|it| it["id"] == "other");
+        all[0]["remote_exposed"] == true
+    };
+    for on in [true, false, true] {
+        let with = json!({"session_id":"carts","remote_exposed":on});
+        app(json!({"command":"set_chat_remote","with":with}))
+            .await
+            .unwrap();
+        assert_eq!(shown().await, on);
+    }
+
+    // What the agent asks there is answered with what the person said.
+    let reply = |with: Value| json!({"command":"approval","with":with});
+    let none = app(reply(json!({"session_id":"other","decision":"allow"}))).await;
+    assert!(none.unwrap_err().contains("Nothing waits"));
+    let key = json!({"session_id":"other","key":"1"});
+    let none = app(reply(key)).await;
+    assert!(
+        none.unwrap_err().contains("Nothing waits"),
+        "nor in its terminal"
+    );
+    let options = json!([{"label":"Small","description":""},{"label":"Big","description":""}]);
+    let size = json!({"id":"size","text":"Which size?","options":options});
+    let size = serde_json::from_value(size).unwrap();
+    let card = global().ask("codex", "other", "ask", &[size], 60).unwrap();
+    let why = app(reply(json!({"session_id":"other"}))).await.unwrap_err();
+    assert!(why.contains("Which size?"), "{why}");
+    let big = json!({"session_id":"other","answers":["Big"]});
+    app(reply(big)).await.unwrap();
+    assert!(global().pending().iter().all(|it| it.id != card.id));
+    // What it wants to do, only after they saw it. A no is passed on at once.
+    let push = || {
+        global()
+            .create("codex", "other", "Bash", "git push", 60)
+            .unwrap()
+    };
+    let state = |id: &str| global().pending().iter().any(|it| it.id == id);
+    let allow = json!({"session_id":"other","decision":"allow"});
+    let card = push();
+    let (said, asked) = tokio::join!(app(reply(allow.clone())), answer(Decision::Deny));
+    assert!(asked.starts_with("Allow this in"), "{asked}");
+    assert!(said.is_err() && state(&card.id), "it still waits");
+    let (said, _) = tokio::join!(app(reply(allow)), answer(Decision::Allow));
+    said.unwrap();
+    assert!(!state(&card.id));
+    let card = push();
+    app(reply(json!({"session_id":"other","decision":"deny"})))
+        .await
+        .unwrap();
+    assert!(!state(&card.id));
+
+    // Trust in a project is theirs to give, and all of it only by hand.
+    let trust =
+        |level: &str| json!({"command":"set_project_trust","with":{"folder":new,"level":level}});
+    for all in ["skip_all", "yolo"] {
+        let why = app(trust(all)).await.unwrap_err();
+        assert!(why.contains("by the person"), "{why}");
+    }
+    let (said, asked) = tokio::join!(app(trust("edits")), answer(Decision::Deny));
+    assert!(asked.contains("without asking") && said.is_err(), "{asked}");
+    let theirs = json!({"command":"terminal_input","with":{"terminal_id":"other","text":"ls"}});
+    let (said, _) = tokio::join!(app(theirs), answer(Decision::Allow));
+    assert!(said.unwrap_err().contains("workspace_terminals"));
+}
+
 /// Whatever the app can do he can do, unless it is written down here why not.
 #[test]
 fn every_command_of_the_app_is_his_or_kept_for_the_person() {
@@ -372,34 +484,34 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         automation_job_pause automation_runs_list models repo_prepare repo_prep_status \
         worktree_open_pr ssh_launch continue_here chat_handoff handoff_summarize upload_attachment \
         changes export_chat orchestration_create orchestration_run";
-    // Permissions, sign-ins, keys, terminals, devices, code that runs in Noyce, and what only
-    // makes sense on the screen.
+    // What cannot go through a conversation: passwords and keys, new code that runs in Noyce, and
+    // what only makes sense on the screen.
     const THEIRS: &str = "\
-        agent_tool_policy agent_tool_policy_set project_trust set_project_trust trust_folder \
-        end_approval_session remote_toggle_get remote_toggle_set set_chat_remote setup \
-        profiles delete_profile credential_sync integrations jira_link ssh_target_delete \
-        ssh_always_on_finish_signin ssh_always_on_plan ssh_always_on_status ssh_always_on_teardown \
-        spending_limit_hits spending_limit_resume \
-        discord_app_id_save discord_settings discord_test bot_connector_delete bot_connectors_list \
-        bot_defaults_save bot_memory_export bot_memory_get bot_memory_save \
-        restart_agent save_repo_file git_apply_selection approval activity_dismiss activity_undo \
-        discord_notifications_save discord_notify_test discord_take_over discord_token_remove \
-        discord_token_save bot_connector_save bot_memory_clear bot_memory_delete device_bind device_readiness \
-        unified_profile_save unified_profile_delete unified_profile_agent_enabled \
-        unified_profile_agent_unlink save_profile ssh_target_save ssh_always_on_setup \
-        host_capabilities worktree_setup_consent worktree_setup_retry worktree_setup_status \
+             \
+           \
+          credential_sync  jira_link  \
+        ssh_always_on_finish_signin ssh_always_on_plan   \
+         \
+        discord_app_id_save  discord_test bot_connector_delete  \
+         bot_memory_export   \
+          git_apply_selection    \
+           discord_token_remove \
+        discord_token_save bot_connector_save  bot_memory_delete device_bind device_readiness \
+           \
+        unified_profile_agent_unlink   ssh_always_on_setup \
+           \
         agent_graph side_chat_link side_chat_plan plugin_stage \
-        agent_exit reopen_in_terminal ssh_machine_terminal ssh_machine_terminal_close ssh_session \
-        terminal_input terminal_screen terminal_shell_default terminal_shells terminal_subscribe \
-        terminal_unsubscribe workspace_terminal workspace_terminals close_workspace_terminal \
-        android_action android_devices device_binding device_stop_agent ios_action ios_simulators \
-        plugin_cancel plugin_contributions plugin_enable plugin_install plugin_remove \
-        plugin_update quick_actions generic_clis workers_auto_merge workers_settings \
-        workers_settings_save \
-        agent_commands agent_graph_session background browser_library browser_poll browser_reply \
-        browser_waiting chat_controls chat_image chat_mcp_servers conflict_notify \
-        dictation_configure dictation_status dictation_transcribe folder_place habit_notice_dismiss \
-        habit_notices lsp_cancel lsp_diagnostics pr_loop_draft review_drafts side_chat_info \
+          ssh_machine_terminal ssh_machine_terminal_close ssh_session \
+          terminal_shell_default  terminal_subscribe \
+        terminal_unsubscribe    \
+        android_action    ios_action  \
+        plugin_cancel   plugin_install  \
+        plugin_update     \
+         \
+         agent_graph_session  browser_library browser_poll browser_reply \
+        browser_waiting  chat_image  conflict_notify \
+          dictation_transcribe folder_place  \
+         lsp_cancel lsp_diagnostics pr_loop_draft review_drafts  \
         switch_target";
     let answers = include_str!("../remote.rs");
     // Of a line in a comparison, and of the link to a phone.

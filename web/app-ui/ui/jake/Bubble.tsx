@@ -88,7 +88,7 @@ export function Bubble({ source, row, isNew, onReply, onReact, onStar, onJump, o
           {it.files && it.files.length > 0 && files.length === 0 && <ul className="attachments">{it.files.map((f) => <li key={f.name} className="attachment"><AttachmentThumb file={f} /><span className="ellipsis">{f.name}</span></li>)}</ul>}
           <div className="jake-text">
           {body && (it.mine ? <span className="jake-words">{body}</span> : <ReplyMarkdown text={body} />)}
-          {(last || sending || it.starred) && <time dateTime={it.at}>{it.starred && <span className="jake-star"><Icon name="star" size={11} /><span className="sr-only">Important </span></span>}{sending ? 'Sending' : new Date(it.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</time>}
+          <time dateTime={it.at}>{it.starred && <span className="jake-star"><Icon name="star" size={11} /><span className="sr-only">Important </span></span>}{sending ? 'Sending' : new Date(it.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</time>
           </div>
         </div>
         {!sending && !it.error && (

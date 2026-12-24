@@ -54,7 +54,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_jake",
             "annotations": own,
-            "description": "status: all tasks. task: one and its drafts. start: work on a ticket, or project, what and title. belongs (text: team or owner/repo): tickets for project. cancel. edit: reword a draft (part, text). send: a draft they just said yes to. list, add, done, undo, remove: their lists. remind (text, at or in_minutes; repeat; act), reminders, unremind (text): for later. read (file, page): what they sent. react (text: one emoji).",
+            "description": "status: all tasks. task: one and its drafts. start: new work: a ticket, or project, what and title. belongs (text: team or owner/repo): tickets for project. cancel. edit: reword a draft (part, text). send: a draft they just said yes to. list, add, done, undo, remove: their lists. remind (text, at or in_minutes; repeat; act), reminders, unremind (text): for later. read (file, page): what they sent. react (text: one emoji).",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],
@@ -460,7 +460,7 @@ pub(super) fn one<T>(
 
 /// Projects there can be work in.
 pub(super) fn projects(db: &Database) -> Result<Vec<noyce_core::Project>, noyce_store::Error> {
-    let mut all = db.list_projects()?;
+    let mut all = crate::folders::projects(db)?;
     all.retain(|it| !it.is_unassigned() && !it.is_scratch());
     Ok(all)
 }
@@ -480,7 +480,12 @@ pub(super) fn project(db: &Database, name: Option<&str>) -> Result<noyce_core::P
         name.clone_into(&mut project.repo_root);
         return Ok(project);
     }
-    let same = all.iter().filter(|it| it.name.eq_ignore_ascii_case(name));
+    let called = |it: &noyce_core::Project| it.name.eq_ignore_ascii_case(name);
+    let there = |it: &noyce_core::Project| crate::folders::is_there(&it.repo_root);
+    if all.iter().any(|it| called(it) && there(it)) {
+        all.retain(|it| !called(it) || there(it));
+    }
+    let same = all.iter().filter(|it| called(it));
     let folders: Vec<&str> = same.map(|it| it.repo_root.as_str()).collect();
     if folders.len() > 1 {
         return Err(format!(
@@ -548,8 +553,14 @@ fn overview(db: &Database) -> Result<String, noyce_store::Error> {
     let used = db.jake_usage(None, today(now))?.input_tokens;
     let _ = writeln!(out, "Used today: {used} input tokens");
     out.push_str("Projects and where they are:\n");
-    for project in projects(db)?.iter().take(40) {
+    let (there, gone): (Vec<_>, Vec<_>) = projects(db)?
+        .into_iter()
+        .partition(|it| crate::folders::is_there(&it.repo_root));
+    for project in there.iter().take(40) {
         let _ = writeln!(out, "- {}: {}", project.name, project.repo_root);
+    }
+    for project in gone.iter().take(10) {
+        let _ = writeln!(out, "- {}: its folder is gone", project.name);
     }
     Ok(out)
 }

@@ -630,14 +630,19 @@ impl Ctx<'_> {
                 "Too many requests are waiting for the user in Noyce, so this write was not sent. Retry after they answer some.".to_owned(),
             ));
         };
-        let db = Arc::clone(self.db);
-        let (agent, host) = (self.agent.clone(), self.host.to_owned());
-        tokio::spawn(async move {
-            crate::automation::notify_held_approval(&db, &agent, &host).await;
-        });
         // An agent that stops waiting (interrupted, chat closed) withdraws its request.
         let _withdraw = crate::approvals::CancelOnDrop(created.id.clone());
-        match registry.wait(&created.id).await {
+        let outcome = if crate::jake::wrote_meanwhile(self.db, self.host).await {
+            crate::approvals::Outcome::NoDecision
+        } else {
+            let db = Arc::clone(self.db);
+            let (agent, host) = (self.agent.clone(), self.host.to_owned());
+            tokio::spawn(async move {
+                crate::automation::notify_held_approval(&db, &agent, &host).await;
+            });
+            registry.wait(&created.id).await
+        };
+        match outcome {
             crate::approvals::Outcome::Allow
             | crate::approvals::Outcome::AllowForProviderSession => Ok("approved and done"),
             crate::approvals::Outcome::Deny => Err(Fail::Stopped(json!({
@@ -646,17 +651,9 @@ impl Ctx<'_> {
             }))),
             crate::approvals::Outcome::NoDecision => Err(Fail::Stopped(json!({
                 "outcome": "timed out",
-                "message": format!("Nobody answered the approval in Noyce within {}, so nothing was sent. Ask the user in the chat before trying again.", wait_words(self.hold_secs)),
+                "message": "There was no answer to the approval in Noyce, so nothing was sent. Read what the user wrote meanwhile, if anything, and ask them in the chat before trying again.",
             }))),
         }
-    }
-}
-
-fn wait_words(secs: u64) -> String {
-    if secs < 120 {
-        format!("{secs} seconds")
-    } else {
-        format!("{} minutes", secs.div_ceil(60))
     }
 }
 

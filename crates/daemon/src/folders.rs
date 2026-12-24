@@ -3,6 +3,7 @@
 use noyce_core::place::Place;
 use noyce_store::Database;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -136,6 +137,44 @@ pub(crate) fn rows(db: &Database) -> Vec<noyce_store::ProjectUsage> {
     added(db).into_iter().filter(there).map(row).collect()
 }
 
+/// Whether a folder is still there. One in a distro that does not run counts as there: to look
+/// would start it.
+pub(crate) fn is_there(folder: &str) -> bool {
+    match noyce_core::wsl::distro_of(folder) {
+        Some(distro) => {
+            let runs = noyce_platform::wsl::running_distros_recent();
+            !runs.iter().any(|it| it.eq_ignore_ascii_case(distro)) || Path::new(folder).is_dir()
+        }
+        None => !Path::new(folder).is_absolute() || Path::new(folder).is_dir(),
+    }
+}
+
+/// The projects, each with a folder that is there when Noyce knows one. A project is where an
+/// agent worked last, which can be a copy that was deleted since.
+pub(crate) fn projects(db: &Database) -> Result<Vec<noyce_core::Project>, noyce_store::Error> {
+    let mut all = db.list_projects()?;
+    let gone = |it: &&mut noyce_core::Project| {
+        !it.is_unassigned() && !it.is_scratch() && !is_there(&it.repo_root)
+    };
+    if all.iter_mut().any(|it| gone(&it)) {
+        let mut others = HashMap::new();
+        for folder in db.known_workspace_folders()? {
+            if Path::new(&folder).is_absolute() && is_there(&folder) {
+                let found = project_at(&folder);
+                let main = noyce_pty::mcp_servers::main_checkout(Path::new(&found.repo_root));
+                let main = main.map_or(found.repo_root, |it| it.to_string_lossy().into_owned());
+                others.entry(found.id).or_insert(main);
+            }
+        }
+        for it in all.iter_mut().filter(gone) {
+            if let Some(folder) = others.get(&it.id) {
+                it.repo_root.clone_from(folder);
+            }
+        }
+    }
+    Ok(all)
+}
+
 /// The project a folder is, seen or not.
 pub(crate) fn project_at(folder: &str) -> noyce_core::Project {
     let seen = noyce_core::Project::from_origin(None, folder, None);
@@ -175,5 +214,47 @@ mod tests {
         std::fs::write(path.join("a.txt"), "kept").unwrap();
         assert_eq!(crate::remote::dispatch(&db, request).await["new"], false);
         assert!(path.join("a.txt").exists());
+    }
+
+    /// Agents work in copies of a project that are deleted afterwards.
+    #[test]
+    fn a_project_whose_last_folder_is_gone_is_where_it_still_is() {
+        // Everything in the temp folder of the system is one project, so not there.
+        let beside = std::env::current_exe().unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("noyce-projects")
+            .tempdir_in(beside.parent().unwrap())
+            .unwrap();
+        let (main, copy) = (dir.path().join("shop"), dir.path().join("shop-fix"));
+        for folder in [&main, &copy] {
+            std::fs::create_dir_all(folder.join(".git")).unwrap();
+            let origin = "[remote \"origin\"]\n\turl = https://github.com/acme/shop.git\n";
+            std::fs::write(folder.join(".git/config"), origin).unwrap();
+        }
+        let mut db = Database::open_in_memory().unwrap();
+        let at = |folder: &Path| folder.to_string_lossy().into_owned();
+        db.save_conversation_launch("a", "codex", &at(&main), None)
+            .unwrap();
+        let mut project = project_at(&at(&copy));
+        project.repo_root = at(&copy);
+        let log = noyce_store::SourceCheckpoint {
+            file_path: "shop".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: String::new(),
+            last_ingested_at: chrono::Utc::now(),
+        };
+        db.commit_batch(&[project], &[], &[], &[], &[], &log)
+            .unwrap();
+        let now = |db: &Database| {
+            let folder = projects(db).unwrap()[0].repo_root.clone();
+            PathBuf::from(folder).file_name().unwrap().to_owned()
+        };
+        assert_eq!(now(&db), "shop-fix");
+        std::fs::remove_dir_all(&copy).unwrap();
+        assert_eq!(now(&db), "shop");
+        // With no other folder it says where it was.
+        std::fs::remove_dir_all(&main).unwrap();
+        assert_eq!(now(&db), "shop-fix");
     }
 }
