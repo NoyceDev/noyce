@@ -274,13 +274,14 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
 /// Whatever the app can do he can do, unless it is written down here why not.
 #[test]
 fn every_command_of_the_app_is_his_or_kept_for_the_person() {
+    // Each of these is there under another name: in noyce_chat, noyce_jake, noyce_automation,
+    // noyce_targets, in a command of noyce_app (repo_clone, git_open_pr, session_changes), or
+    // in the tool of a service (tickets).
     const OTHER_TOOLS: &str = "prompt interrupt launch switch sessions chat approvals handoff_prepare \
-        jake jira_issues tasks task_preview automation_jobs_list automation_job_run \
-        automation_job_pause automation_runs_list automation_run_action models repo_prepare \
-        running local_ports schedule worktree_open_pr \
-        orchestration_run workers_start ssh_launch ssh_reattach continue_here restart_agent \
-        repo_prep_status repo_prep_retry repo_prep_cancel save_repo_file git_apply_selection \
-        chat_handoff spotify upload_attachment";
+        jake tasks jira_issues task_preview automation_jobs_list automation_job_run \
+        automation_job_pause automation_runs_list models repo_prepare repo_prep_status \
+        worktree_open_pr ssh_launch continue_here chat_handoff handoff_summarize upload_attachment \
+        changes export_chat orchestration_create orchestration_run";
     // Permissions, sign-ins, keys, terminals, devices, code that runs in Noyce, and what only
     // makes sense on the screen.
     const THEIRS: &str = "\
@@ -291,6 +292,13 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         spending_limit_hits spending_limit_resume \
         discord_app_id_save discord_settings discord_test bot_connector_delete bot_connectors_list \
         bot_defaults_save bot_memory_export bot_memory_get bot_memory_save \
+        restart_agent save_repo_file git_apply_selection approval activity_dismiss activity_undo \
+        discord_notifications_save discord_notify_test discord_take_over discord_token_remove \
+        discord_token_save bot_connector_save bot_memory_clear bot_memory_delete device_bind device_readiness \
+        unified_profile_save unified_profile_delete unified_profile_agent_enabled \
+        unified_profile_agent_unlink save_profile ssh_target_save ssh_always_on_setup \
+        host_capabilities worktree_setup_consent worktree_setup_retry worktree_setup_status \
+        agent_graph side_chat_link side_chat_plan plugin_stage \
         agent_exit reopen_in_terminal ssh_machine_terminal ssh_machine_terminal_close ssh_session \
         terminal_input terminal_screen terminal_shell_default terminal_shells terminal_subscribe \
         terminal_unsubscribe workspace_terminal workspace_terminals close_workspace_terminal \
@@ -303,6 +311,9 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         dictation_configure dictation_status dictation_transcribe folder_place habit_notice_dismiss \
         habit_notices lsp_cancel lsp_diagnostics pr_loop_draft review_drafts side_chat_info \
         switch_target";
+    let answers = include_str!("../remote.rs");
+    // Of a line in a comparison, and of the link to a phone.
+    const NO_COMMANDS: [&str; 4] = ["add", "enroll", "hello", "resume"];
     let mut left = Vec::new();
     let mut folders = vec![std::path::PathBuf::from("../../web/app-ui")];
     while let Some(folder) = folders.pop() {
@@ -312,8 +323,13 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
                 folders.push(path);
             } else if path.extension().is_some_and(|it| it == "ts" || it == "tsx") {
                 let code = std::fs::read_to_string(&path).unwrap();
-                for part in code.split("command({ type: '").skip(1) {
+                // However the call is written: only what Noyce answers counts.
+                for part in code.split("type: '").skip(1) {
                     let name = part.split('\'').next().unwrap();
+                    let asks = answers.contains(&format!("\"{name}\""));
+                    if !asks || NO_COMMANDS.contains(&name) {
+                        continue;
+                    }
                     let known = OTHER_TOOLS
                         .split_whitespace()
                         .chain(THEIRS.split_whitespace());

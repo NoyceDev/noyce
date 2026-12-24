@@ -430,6 +430,13 @@ fn no_answer(db: &Database, session: &str, typing: bool) -> Result<Vec<String>, 
     db.jake_given_since(session, last.map_or(DateTime::UNIX_EPOCH, |it| it.at))
 }
 
+/// Whether an answer to the person is still on its way at `now`.
+fn answer_due(db: &Database, session: &str, now: DateTime<Utc>) -> Result<bool, Error> {
+    let last = db.jake_messages_given(session)?.1;
+    Ok(last.is_some_and(|it| now - it < BEGINS_WITHIN)
+        && !no_answer(db, session, false)?.is_empty())
+}
+
 /// The same while its host runs. What it said last is the answer once its turn is over.
 fn left_open(db: &Database, session: &str, turn: Option<&Turn>) -> Result<Vec<String>, Error> {
     let over = turn.is_some_and(|it| it.state == Some(SessionState::Idle));
@@ -869,6 +876,7 @@ pub(super) fn news_messages(news: Vec<BriefItemRow>) -> Vec<ThreadMessage> {
                 text,
                 task_id: None,
                 chat_id: None,
+                link: None,
                 several: true,
                 ..first
             })),
@@ -896,6 +904,7 @@ fn news_message(it: BriefItemRow) -> ThreadMessage {
         at: it.created_at,
         about: Some(it.kind.as_str().to_owned()),
         chat_id: super::chats::chat_of(&it.event.external_id),
+        link: it.event.url,
         task_id: it.task_id,
         ..ThreadMessage::default()
     }
@@ -941,7 +950,11 @@ pub(super) async fn show(
 ) -> Result<Value, String> {
     let (chat, waiting) = store(db, |db| Ok((db.jake_chat()?, db.jake_unanswered()?))).await?;
     let busy = is_busy(db, chat.as_ref()).await;
-    let typing = busy || !waiting.is_empty();
+    let due = store(db, |db| match db.jake_chat()? {
+        Some(chat) => answer_due(db, &chat.session_id, Utc::now()),
+        None => Ok(false),
+    });
+    let typing = busy || !waiting.is_empty() || due.await?;
     let lately = Utc::now() - chrono::Duration::days(THREAD_DAYS);
     let from = since.map_or(lately, |it| it.min(lately));
     let (messages, doing, first) = store(db, move |db| {
@@ -1072,6 +1085,11 @@ mod tests {
             db.jake_message_given(id, "jake-1").unwrap();
         }
         assert_eq!(no_answer(&db, "jake-1", false).unwrap(), ["m1", "m2", "m3"]);
+        // His agent is done, and its answer is not read yet: he still types.
+        let given = db.jake_messages_given("jake-1").unwrap().1.unwrap();
+        assert!(answer_due(&db, "jake-1", given).unwrap());
+        assert!(!answer_due(&db, "jake-1", given + BEGINS_WITHIN).unwrap());
+        assert!(!answer_due(&db, "jake-2", given).unwrap());
         assert!(no_answer(&db, "jake-2", false).unwrap().is_empty());
         // News he brings on his own answers nothing.
         db.jake_add_own("r", noyce_core::jake::REMINDER, "Tea", at(1))

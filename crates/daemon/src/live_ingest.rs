@@ -220,7 +220,7 @@ pub(crate) fn spawn(db_path: PathBuf, live: Arc<Live>) -> JoinHandle<()> {
             };
             let shared = Arc::clone(&live);
             let Ok(returned) = tokio::task::spawn_blocking(move || {
-                step(&shared, &mut current);
+                step(&shared, &mut current, noyce_pty::list_active_sessions);
                 current
             })
             .await
@@ -233,8 +233,26 @@ pub(crate) fn spawn(db_path: PathBuf, live: Arc<Live>) -> JoinHandle<()> {
     })
 }
 
+/// Ties chats read for the first time to the hosts they run in, as a sweep does at its end.
+fn bind_new(
+    db: &Database,
+    read: &BTreeSet<String>,
+    hosted: impl Fn() -> Vec<noyce_pty::SessionRecord>,
+) {
+    let alone = |id: &String| matches!(db.conversation_member_ids(id), Ok(ids) if ids.len() < 2);
+    if !read.iter().any(alone) {
+        return;
+    }
+    let hosted = hosted();
+    let bound = crate::remote::binding_sessions(db, &[], &hosted)
+        .and_then(|sessions| crate::remote::sync_conversation_bindings(db, &sessions, &hosted));
+    if let Err(error) = bound {
+        tracing::warn!("a new chat could not be tied to its host: {error}");
+    }
+}
+
 /// One check: notified paths become followed, files that grew are ingested and announced.
-fn step(live: &Live, db: &mut Database) {
+fn step(live: &Live, db: &mut Database, hosted: impl Fn() -> Vec<noyce_pty::SessionRecord>) {
     let now = Instant::now();
     live.scan_unwatched(now);
     let notified = live.feed.drain();
@@ -269,6 +287,7 @@ fn step(live: &Live, db: &mut Database) {
                     tail.retry(path);
                 }
             }
+            bind_new(db, &report.sessions, hosted);
             announce(db, report.sessions, report.min_turns);
         }
         Err(error) => {
@@ -331,6 +350,48 @@ mod tests {
         assert_eq!(shown(), 1);
     }
 
+    /// Its messages are looked up under the host's id, so until the two are tied a chat started
+    /// during the first sweep stays empty, whatever its agent answered.
+    #[test]
+    fn a_new_chat_belongs_to_its_host_before_the_first_sweep_ends() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id = "66666666-2222-3333-4444-555555555555";
+        let log = dir.path().join(format!("{id}.jsonl"));
+        std::fs::write(&log, format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"/work/app\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-05T10:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"hello\"}}}}\n")).expect("write");
+        let mut db = Database::open_in_memory().expect("db");
+        let live = Live::new(LiveFeed::default());
+        live.look_in(vec![AgentRoot {
+            agent: AgentId::ClaudeCode,
+            path: dir.path().to_path_buf(),
+            exists: true,
+        }]);
+        let file = DiscoveredFile {
+            agent: AgentId::ClaudeCode,
+            path: log,
+        };
+        live.tail().touched(file, Instant::now());
+        let host = noyce_pty::SessionRecord {
+            session_id: "jake-1".into(),
+            agent: "claude-code".into(),
+            repo_path: "/work/app".into(),
+            model: None,
+            host_pid: 1,
+            child_pid: 2,
+            port: 1,
+            token: "t".into(),
+            started_at: "2026-12-05T09:59:00Z".into(),
+            native_id: Some(format!("claude-code:{id}")),
+            first_input_at: None,
+        };
+        step(&live, &mut db, || vec![host.clone()]);
+        assert_eq!(
+            db.conversation_chat("jake-1", None, None)
+                .expect("chat")
+                .len(),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn a_followed_log_that_grows_is_ingested_and_announced() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -357,7 +418,7 @@ mod tests {
         }];
         live.tail().touched(file, Instant::now());
         let mut notices = crate::changes::subscribe();
-        step(&live, &mut db);
+        step(&live, &mut db, Vec::new);
         let id = "claude-code:11111111-2222-3333-4444-555555555555";
         let first = db.conversation_chat(id, None, None).expect("chat");
         assert_eq!(first.len(), 1);
@@ -367,12 +428,12 @@ mod tests {
             .open(&log)
             .and_then(|mut f| std::io::Write::write_all(&mut f, line("u2", "second").as_bytes()))
             .expect("append");
-        step(&live, &mut db);
+        step(&live, &mut db, Vec::new);
         let second = db.conversation_chat(id, None, None).expect("chat");
         assert_eq!(second.len(), 2);
         assert!(second.iter().any(|e| e.content.contains("second")));
         // Nothing new: nothing read, nothing announced.
-        step(&live, &mut db);
+        step(&live, &mut db, Vec::new);
         let mut announced = Vec::new();
         while let Ok(change) = notices.try_recv() {
             if change.topics == vec!["messages"] {

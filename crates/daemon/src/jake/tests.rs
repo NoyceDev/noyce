@@ -1047,6 +1047,10 @@ async fn what_an_agent_of_the_persons_own_chat_asks_is_not_his_to_tell() {
             .create("codex", session, "Edit", "Desktop/notes.md", 60)
             .unwrap();
     }
+    // His own question whether to send the result has its message, the draft.
+    registry
+        .create("Jake", "asks-his", "Send", "Send the result", 60)
+        .unwrap();
     let polled = local::poll(&db).await.unwrap();
     let told: Vec<_> = polled
         .states

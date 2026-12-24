@@ -95,6 +95,10 @@ pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError
         .await
         .map_err(|_| WatchError::Failed(None))?;
     for approval in crate::approvals::global().pending() {
+        // What he asks himself has a message of its own.
+        if approval.agent == "Jake" {
+            continue;
+        }
         let Some(title) = his.get(&approval.session_id) else {
             continue;
         };

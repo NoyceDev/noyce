@@ -527,7 +527,12 @@ fn overview(db: &Database) -> Result<String, noyce_store::Error> {
     let news = super::chat::news_messages(db.jake_brief_items(false)?);
     for it in news.iter().take(20) {
         let at = it.at.with_timezone(&chrono::Local);
-        let _ = writeln!(out, "- {}: {}", at.format("%a %-d %b %H:%M"), it.text);
+        let _ = writeln!(
+            out,
+            "- {}: {}",
+            at.format("%a %-d %b %H:%M"),
+            it.with_link()
+        );
     }
     let used = db.jake_usage(None, today(now))?.input_tokens;
     let _ = writeln!(out, "Used today: {used} input tokens");

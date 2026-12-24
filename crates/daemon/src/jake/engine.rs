@@ -42,8 +42,7 @@ pub(super) const DONE: &str = "Finished.";
 const LIMIT: &str = "The agent reached its usage limit.";
 pub(super) const LOST: &str = "Noyce lost track of this step.";
 pub(super) const CAP: &str = "Stopped at the token cap you set.";
-const NOT_SET_UP: &str =
-    "The agent has a question only you can answer, such as a sign-in. Open it once yourself.";
+const NOT_SET_UP: &str = "Before it can work alone, the agent has a question only you can answer, such as a sign-in or its first set-up. Open a terminal in Noyce, start it there once and answer. Then tell me to try again.";
 
 const NO_ANSWER: &str =
     "The agent finished, but Noyce could not read its answer. Open its chat to see it.";
