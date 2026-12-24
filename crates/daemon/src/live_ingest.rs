@@ -436,11 +436,11 @@ mod tests {
         step(&live, &mut db, Vec::new);
         let mut announced = Vec::new();
         while let Ok(change) = notices.try_recv() {
-            if change.topics == vec!["messages"] {
+            // Other tests in this process announce theirs on the same feed.
+            if change.topics == vec!["messages"] && change.chats.iter().any(|chat| chat == id) {
                 announced.push(change.chats);
             }
         }
         assert_eq!(announced.len(), 2, "one notice per growth: {announced:?}");
-        assert!(announced.iter().all(|chats| chats.contains(&id.to_owned())));
     }
 }
