@@ -1,13 +1,53 @@
 use super::*;
 
-/// SQL condition true when the session id in `{id}` belongs to a chat shared with Remote. Mirrors
-/// [`crate::Database::conversation_id`]: a member or native alias resolves to its root.
-pub(crate) const REMOTE_EXPOSED_SQL: &str = "EXISTS (SELECT 1 FROM conversation_presentation rx \
-    WHERE rx.remote_exposed = 1 AND rx.id = COALESCE(\
+/// The root conversation of the session id in `{id}`, as [`crate::Database::conversation_id`]
+/// finds it: a member or native alias resolves to its root.
+pub(crate) const ROOT_SQL: &str = "COALESCE(\
     (SELECT cm.conversation_id FROM conversation_member cm \
      WHERE cm.host_id = {id} OR cm.native_id = {id} OR cm.conversation_id = {id} LIMIT 1), \
     (SELECT na.conversation_id FROM conversation_native_alias na WHERE na.native_id = {id}), \
-    {id}))";
+    {id})";
+
+/// The preference that shares every chat with Remote, and the one that lists the chats kept off it.
+const SHARE_ALL: &str = "remote_share_all";
+const KEPT_OFF: &str = "remote_kept_off";
+
+/// The chats shared with Remote: either those listed, or all but those listed.
+#[derive(Debug, Clone, Default)]
+pub struct SharedChats {
+    all: bool,
+    listed: std::collections::HashSet<String>,
+}
+
+impl SharedChats {
+    /// Whether the conversation `root` is shared.
+    #[must_use]
+    pub fn contains(&self, root: &str) -> bool {
+        self.all != self.listed.contains(root)
+    }
+
+    /// The SQL condition that keeps the shared sessions `s` and their subagents, and its one value.
+    pub(crate) fn condition(&self, idx: usize) -> (String, String) {
+        let (within, join) = if self.all {
+            ("NOT IN", "IS NULL OR")
+        } else {
+            ("IN", "IS NOT NULL AND")
+        };
+        let one = |id: &str| {
+            let root = ROOT_SQL.replace("{id}", id);
+            format!("{root} {within} (SELECT value FROM json_each(?{idx}))")
+        };
+        let both = if self.all { "AND" } else { "OR" };
+        (
+            format!(
+                "({} {both} (s.parent_session_id {join} {}))",
+                one("s.id"),
+                one("s.parent_session_id")
+            ),
+            serde_json::to_string(&self.listed).unwrap_or_else(|_| "[]".to_owned()),
+        )
+    }
+}
 
 /// Saved launch metadata for a conversation's current official agent.
 pub struct ConversationLaunch {
@@ -109,18 +149,55 @@ impl Database {
         Ok(())
     }
 
-    /// Marks whether a conversation on a desktop host is exposed to Remote / Phone access.
+    /// Marks whether a conversation on a desktop host is exposed to Remote / Phone access. A chat
+    /// turned off by hand stays off when every chat is shared.
     ///
     /// # Errors
     /// Returns an error if the marker cannot be saved.
     pub fn set_conversation_remote_exposed(&self, id: &str, exposed: bool) -> Result<(), Error> {
         let root = self.conversation_id(id)?;
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO conversation_presentation(id, remote_exposed) VALUES (?1, ?2)
              ON CONFLICT(id) DO UPDATE SET remote_exposed = excluded.remote_exposed",
             params![root, exposed],
         )?;
+        let mut off = self.kept_off()?;
+        let changed = if exposed {
+            off.remove(&root)
+        } else {
+            off.insert(root)
+        };
+        if changed {
+            let off = serde_json::to_string(&off).unwrap_or_else(|_| "[]".to_owned());
+            self.conn_execute_pref(KEPT_OFF, &off)?;
+        }
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Whether every chat is shared with Remote, now and later, instead of only the picked ones.
+    /// `None` until the person has chosen, which shares only the picked ones.
+    ///
+    /// # Errors
+    /// Returns an error if the preference cannot be read.
+    pub fn remote_shares_all(&self) -> Result<Option<bool>, Error> {
+        Ok(self.conn_query_pref(SHARE_ALL)?.map(|it| it == "true"))
+    }
+
+    /// Shares every chat with Remote, or only the picked ones.
+    ///
+    /// # Errors
+    /// Returns an error if the preference cannot be saved.
+    pub fn set_remote_shares_all(&self, all: bool) -> Result<(), Error> {
+        self.conn_execute_pref(SHARE_ALL, if all { "true" } else { "false" })
+    }
+
+    fn kept_off(&self) -> Result<std::collections::HashSet<String>, Error> {
+        Ok(self
+            .conn_query_pref(KEPT_OFF)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default())
     }
 
     /// Returns whether a conversation is marked exposed for Remote / Phone access (`false` by default).
@@ -129,9 +206,8 @@ impl Database {
     /// # Errors
     /// Returns an error if the marker cannot be queried.
     pub fn is_conversation_remote_exposed(&self, id: &str) -> Result<bool, Error> {
-        if self.root_remote_exposed(id)? {
-            return Ok(true);
-        }
+        let shared = self.remote_exposed_conversations()?;
+        let own = shared.contains(&self.conversation_id(id)?);
         let parent: Option<String> = self
             .conn
             .query_row(
@@ -141,38 +217,36 @@ impl Database {
             )
             .optional()?
             .flatten();
-        match parent.filter(|parent| parent != id) {
-            Some(parent) => self.root_remote_exposed(&parent),
-            None => Ok(false),
+        match parent.filter(|parent| !parent.is_empty() && parent != id) {
+            Some(parent) => {
+                let chat = shared.contains(&self.conversation_id(&parent)?);
+                Ok(if shared.all { own && chat } else { own || chat })
+            }
+            None => Ok(own),
         }
     }
 
-    fn root_remote_exposed(&self, id: &str) -> Result<bool, Error> {
-        let root = self.conversation_id(id)?;
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT remote_exposed FROM conversation_presentation WHERE id = ?1",
-                [root],
-                |row| row.get::<_, bool>(0),
-            )
-            .optional()?
-            .unwrap_or(false))
-    }
-
-    /// Lists canonical conversation IDs currently marked as exposed to Remote / Phone access.
+    /// The conversations shared with Remote / Phone access. Jake's own are never among them.
     ///
     /// # Errors
     /// Returns an error if the list cannot be queried.
-    pub fn list_remote_exposed_conversations(
-        &self,
-    ) -> Result<std::collections::HashSet<String>, Error> {
+    pub fn remote_exposed_conversations(&self) -> Result<SharedChats, Error> {
+        if self.remote_shares_all()? == Some(true) {
+            let mut listed = self.kept_off()?;
+            for his in self.jake_chats()? {
+                listed.insert(self.conversation_id(&his)?);
+                listed.insert(his);
+            }
+            return Ok(SharedChats { all: true, listed });
+        }
         let mut statement = self
             .conn
-            .prepare("SELECT id FROM conversation_presentation WHERE remote_exposed = 1")?;
+            .prepare_cached("SELECT id FROM conversation_presentation WHERE remote_exposed = 1")?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<Result<std::collections::HashSet<_>, _>>()
-            .map_err(Error::from)
+        Ok(SharedChats {
+            all: false,
+            listed: rows.collect::<Result<_, _>>()?,
+        })
     }
 
     /// Lists saved conversation identities for disconnected history discovery.
@@ -1878,7 +1952,7 @@ mod presentation_tests {
         let db = Database::open(&path).unwrap();
         assert!(db.is_conversation_remote_exposed("codex:r1").unwrap());
         assert!(
-            db.list_remote_exposed_conversations()
+            db.remote_exposed_conversations()
                 .unwrap()
                 .contains("codex:r1")
         );

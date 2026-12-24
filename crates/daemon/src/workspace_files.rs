@@ -747,6 +747,14 @@ pub(crate) async fn in_project<T>(folder: PathBuf, command: impl Future<Output =
     PROJECT.scope(folder, command).await
 }
 
+/// `folder` as an agent named it in the chat `session_id`, spelled for this computer.
+pub(crate) fn folder_named_by(db: &Database, session_id: &str, folder: &str) -> String {
+    resolve_session_workspace(db, session_id).map_or_else(
+        |_| folder.to_owned(),
+        |chat| noyce_core::wsl::folder_named_in(&chat.to_string_lossy(), folder),
+    )
+}
+
 pub(crate) fn resolve_session_workspace(
     db: &Database,
     session_id: &str,

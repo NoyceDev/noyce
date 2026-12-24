@@ -1679,7 +1679,10 @@ async fn run_worktree_tool(
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned)
             {
-                Some(path) => path,
+                Some(path) => {
+                    let guard = db.lock().await;
+                    crate::workspace_files::folder_named_by(&guard, &session_id, &path)
+                }
                 None => {
                     let guard = db.lock().await;
                     match crate::workspace_files::resolve_session_workspace(&guard, &session_id) {

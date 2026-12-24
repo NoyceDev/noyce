@@ -3,17 +3,22 @@
 import type { RemoteToggleState } from '../data/source';
 import { reason } from './format';
 
-export type RemoteTogglePatch = { enabled?: boolean; auto_on_lock?: boolean };
+export type RemoteTogglePatch = { enabled?: boolean; auto_on_lock?: boolean; share_all?: boolean };
 
 /** The one Remote switch, named the same everywhere it appears (Settings, title bar, Hosts). */
 export const REMOTE_SWITCH = 'Use this desktop from your phone';
 /** The option under it. */
 export const REMOTE_ON_LOCK = 'Turn on automatically when this computer is locked';
+/** Which chats the phone shows, once Remote is on. */
+export const PHONE_CHATS = 'Chats on your phone';
+export const phoneChatsText = (all: boolean | null | undefined) => (all
+  ? 'Your phone shows every chat, except those you turn off with Show on phone in their Overview.'
+  : 'Your phone shows the chats you pick: open one and turn on Show on phone in its Overview.');
 /** Where the switch lives, for a phone that cannot reach a computer with it off. */
 export const REMOTE_SWITCH_PLACE = `Settings > Devices and phone > ${REMOTE_SWITCH}`;
 
 /**
- * Why a chat shared with Remote still cannot be opened from a phone, and what fixes it; null when it
+ * Why a chat shown on the phone still cannot be opened from a phone, and what fixes it; null when it
  * can be, or while this computer has not said.
  */
 export function remoteBlock(toggle: RemoteToggleState | null, signedIn: boolean | null): { text: string; fix: 'sign-in' | 'turn-on' } | null {

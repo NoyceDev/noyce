@@ -107,6 +107,8 @@ export class ReadFailure extends Error {
 export interface RemoteToggleState {
   enabled: boolean;
   auto_on_lock: boolean;
+  /** Phones show every chat (true) or only the picked ones; null until chosen, missing from an older desktop. */
+  share_all?: boolean | null;
   screen_locked: boolean;
   effective_enabled: boolean;
   headless: boolean;
@@ -629,7 +631,7 @@ export interface Source {
   /** Reads this host's Desktop Remote toggle settings. */
   remoteToggle?(): Promise<RemoteToggleState>;
   /** Updates this host's Desktop Remote toggle settings. */
-  setRemoteToggle?(patch: { enabled?: boolean; auto_on_lock?: boolean }): Promise<RemoteToggleState>;
+  setRemoteToggle?(patch: { enabled?: boolean; auto_on_lock?: boolean; share_all?: boolean }): Promise<RemoteToggleState>;
   /** Marks or unmarks a chat as exposed to paired Remote/mobile devices. */
   setChatRemote?(id: string, exposed: boolean): Promise<boolean>;
   /** Over Remote: how many chats on the computer are not shared with it, once known, and whether the last list request failed. */

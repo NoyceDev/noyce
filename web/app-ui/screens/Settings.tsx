@@ -8,7 +8,7 @@ import { useFocusTrap } from '../ui/focus-trap';
 import { Select, SelectOption } from '../ui/Select';
 import { Fragment, type ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { DesktopApi, RemoteToggleState, Source } from '../data/source';
-import { REMOTE_ON_LOCK, REMOTE_SWITCH } from '../ui/remote-toggle';
+import { PHONE_CHATS, phoneChatsText, REMOTE_ON_LOCK, REMOTE_SWITCH } from '../ui/remote-toggle';
 import { ProjectTrustList } from '../ui/ProjectTrust';
 import { openSetup } from '../ui/Onboarding';
 import { Icon } from '../ui/Icon';
@@ -16,7 +16,7 @@ import { PasswordInput } from '../ui/PasswordInput';
 import { LoadingState, SkInline, SkRows, SkSettings } from '../ui/Skeleton';
 import { BrandIcon } from '../ui/BrandIcon';
 import { usePref } from '../ui/prefs';
-import { AppLockSettings } from '../../components/AppLockGate';
+import { AppLockSettings } from './AppLockSettings';
 import {
   OFFLINE_CAP_OPTIONS_MB,
   clearAllOfflineHistory,
@@ -28,10 +28,10 @@ import {
   setOfflineHistoryEnabled,
   type OfflineStorageBreakdown,
 } from '../data/offline-history';
-import { disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
+import { deviceNotificationsOn, disableDeviceNotifications, getNotificationPermission, requestNotificationPermission, triggerServerPushTest } from '../../lib/notifications';
 import { ago, bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
-import { Confirm } from '../ui/Confirm';
+import { AskButton, Confirm, useUndo } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
 import { checkRank, checkStatus, codeSegments, limitsRow, limitsStatus, placeLines, stepAction, stepState, type LimitsOverviewRow, type LimitsSource, type SetupStep } from '../ui/setup-steps';
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
@@ -416,7 +416,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
           {section === 'Notifications' && source.kind === 'account' && <><DevicePush /><StayConnected /></>}
           {section === 'Security' && (source.kind === 'account' ? (
             <>
-              <Group title="Lock this device"><div className="set-row"><AppLockSettings /></div></Group>
+              <AppLockSettings />
               <OfflineHistorySettings />
             </>
           ) : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
@@ -511,13 +511,12 @@ function AccountWeb({ source }: { source: Source }) {
           <button type="button" className="btn outline" disabled={busy} onClick={async () => { setBusy(true); try { await source.account?.signOut(); } finally { window.location.assign('/auth'); } }}>Sign out</button>
         </div>
       </Group>
-      {link && <Group title="Active host">
+      {link && <Group title="Your computers">
         <div className="set-row">
           <div className="grow">
             <div>{link.desktopName || 'Your desktop'}</div>
             <div className="set-desc">
               {STATE[link.state] || link.state}
-              {link.capabilities ? ` · ${link.capabilities.platform} (${Object.entries(link.capabilities.features).filter(([, v]) => v).map(([k]) => k).join(', ')})` : ''}
             </div>
           </div>
         </div>
@@ -994,7 +993,8 @@ const NOTIFY_GROUPS: [string, string[]][] = [
 
 /** Background notifications for this browser or phone (web push or the Android app). */
 function DevicePush() {
-  const [on, setOn] = useState(() => getNotificationPermission() === 'granted');
+  const [on, setOn] = useState(false);
+  useEffect(() => { void deviceNotificationsOn().then(setOn); }, []);
   const [note, setNote] = useState('');
   const unsupported = getNotificationPermission() === 'unsupported';
   return (
@@ -1009,7 +1009,9 @@ function DevicePush() {
             setOn(result.ok);
             setNote(result.message);
           } else {
-            setOn(!(await disableDeviceNotifications()));
+            const off = await disableDeviceNotifications();
+            setOn(!off);
+            if (!off) setNote('Notifications are still on: the account did not answer. Check your connection, then try again.');
           }
         }} />
       </Row>
@@ -1139,6 +1141,7 @@ function QuickActions({ source }: { source: Source }) {
     queue.current = run;
     return run;
   };
+  const undo = useUndo();
   if (list === null && loadFailed) return <LoadingState loading={false} error={loadFailed} what="quick actions" onRetry={load} skeleton={<SkRows n={3} icon={false} />} />;
   return (
     <>
@@ -1148,8 +1151,13 @@ function QuickActions({ source }: { source: Source }) {
         {list?.length === 0 && <EmptyState title="No quick actions yet" reason="Add one below, for example Review this change." />}
         {list?.map((a) => (
           <ListRow key={a.id} quiet title={a.label} meta={a.prompt}
-            trail={<button type="button" className="btn danger sm" aria-label={`Delete ${a.label}`} onClick={() => void save((current) => current.filter((x) => x.id !== a.id), `delete ${a.label}`)}>Delete</button>} />
+            trail={<button type="button" className="btn danger sm" aria-label={`Delete ${a.label}`} onClick={() => {
+              const at = list.indexOf(a);
+              void save((current) => current.filter((x) => x.id !== a.id), `delete ${a.label}`)
+                .then((ok) => { if (ok) undo.offer(`Deleted ${a.label}.`, () => void save((current) => [...current.slice(0, at), a, ...current.slice(at)], `bring back ${a.label}`)); });
+            }}>Delete</button>} />
         ))}
+        {undo.line}
       </Group>
       <Group title="Add a quick action">
         <form className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }} onSubmit={(e) => {
@@ -1182,7 +1190,7 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
   const account = useSetting<{ paired: boolean }>(api, 'auth/session');
   // The one Remote switch; the title-bar cloud and the tray show and change the same setting.
   const toggle = useSetting<RemoteToggleState>(api, 'remote/toggle');
-  const setToggle = (patch: { enabled?: boolean; auto_on_lock?: boolean }) => toggle.save(async () => {
+  const setToggle = (patch: { enabled?: boolean; auto_on_lock?: boolean; share_all?: boolean }) => toggle.save(async () => {
     toggle.setValue(await api.post<RemoteToggleState>('remote/toggle', patch));
     d.reload();
   });
@@ -1209,11 +1217,17 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
         </section>
       )}
       <Group>
-        <Row title={REMOTE_SWITCH} desc={account.value?.paired ? 'When on, any device signed in to your account can open the chats you share with Remote. Only shared chats appear there: open a chat and turn on Show on phone in its Overview. Signing in does not turn this on.' : 'Sign in under Account first.'}>
+        <Row title={REMOTE_SWITCH} desc={account.value?.paired ? 'When on, devices signed in to your account can open chats on this computer. Signing in does not turn this on.' : 'Sign in under Account first.'}>
           <Switch label={REMOTE_SWITCH} disabled={!account.value?.paired || toggle.value === null} on={Boolean(toggle.value?.enabled)} onChange={(enabled) => setToggle({ enabled })} />
         </Row>
         <Row title={REMOTE_ON_LOCK} desc="While the switch is off, phones can reach this desktop whenever its screen is locked.">
           <Switch label={REMOTE_ON_LOCK} disabled={!account.value?.paired || toggle.value === null} on={Boolean(toggle.value?.auto_on_lock)} onChange={(auto_on_lock) => setToggle({ auto_on_lock })} />
+        </Row>
+        <Row title={PHONE_CHATS} desc={phoneChatsText(toggle.value?.share_all)}>
+          <Select aria-label={PHONE_CHATS} disabled={!account.value?.paired || toggle.value === null} value={toggle.value?.share_all ? 'all' : 'picked'} onValueChange={(next) => setToggle({ share_all: next === 'all' })}>
+            <SelectOption value="picked">Only ones I pick</SelectOption>
+            <SelectOption value="all">All my chats</SelectOption>
+          </Select>
         </Row>
         {toggle.error && <p className="error" role="alert">{toggle.error}</p>}
       </Group>
@@ -1221,7 +1235,7 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
         {(d.value?.devices || []).length === 0 && <EmptyState title="No other devices yet" reason="Sign in on your phone with the same account." />}
         {(d.value?.devices || []).map((dev) => (
           <ListRow key={dev.id} quiet title={dev.label || dev.name || 'Device'} meta={dev.last_seen_at ? `Last seen ${new Date(dev.last_seen_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : undefined}
-            trail={<button type="button" className="btn danger sm" aria-label={`Remove ${dev.label || dev.name || 'device'}`} disabled={removing !== ''} onClick={() => remove(dev.id)}>{removing === dev.id ? 'Removing...' : 'Remove'}</button>} />
+            trail={<AskButton className="btn danger sm" aria-label={`Remove ${dev.label || dev.name || 'device'}`} disabled={removing !== ''} title={`Remove ${dev.label || dev.name || 'this device'}?`} body="It is disconnected from this computer now. If it is still signed in to your account it connects again on its own: to keep it out, sign out on that device first." action="Remove" onConfirm={() => remove(dev.id)}>{removing === dev.id ? 'Removing...' : 'Remove'}</AskButton>} />
         ))}
       </Group>
       {(d.value?.devices || []).length > 0 && <p className="set-desc">A phone or browser that is still signed in to your account reconnects on its own. To keep it out, sign out on that device first.</p>}
@@ -1264,7 +1278,7 @@ function Account({ api }: { api: DesktopApi }) {
       <>
         <Group>
           <Row title={session.value.email || 'Signed in'} desc="Your account on this desktop." >
-            <button type="button" className="btn outline" onClick={() => session.save(() => api.del('auth/session').then(() => notifyDesktopAccountChanged()))}>Sign out</button>
+            <AskButton className="btn outline" title="Sign out on this computer?" body="Your phone and browser can no longer reach it, and widgets stop filling. Your chats and settings stay here." action="Sign out" onConfirm={() => session.save(() => api.del('auth/session').then(() => notifyDesktopAccountChanged()))}>Sign out</AskButton>
           </Row>
         </Group>
         <Group title="What this desktop shares">
@@ -1811,14 +1825,9 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
             Test connection
           </button>
           {value?.configured && (
-            <button
-              type="button"
-              className="btn sm"
-              disabled={busy}
-              onClick={() => void clearCredentials()}
-            >
+            <AskButton className="btn danger sm" disabled={busy} title="Remove the Bitbucket sign-in?" body="The saved API token is deleted from this computer. To connect again you need to paste it or make a new one." action="Remove" onConfirm={clearCredentials}>
               Remove credentials
-            </button>
+            </AskButton>
           )}
         </div>
       </div>
@@ -2005,7 +2014,7 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
             Test connection
           </button>
           {value?.configured && (
-            <button type="button" className="btn danger sm" disabled={busy} onClick={() => void clearToken()}>Remove token</button>
+            <AskButton className="btn danger sm" disabled={busy} title="Remove the GitLab token?" body="The saved token is deleted from this computer. To connect again you need to paste it or make a new one." action="Remove" onConfirm={clearToken}>Remove token</AskButton>
           )}
         </IntegrationActions>
         {hostChanged && !token.trim() && (
@@ -2212,13 +2221,15 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
     }
   };
 
-  const removeRule = async (key: string) => {
+  const undo = useUndo();
+  const keepRules = async (next: typeof transitions) => {
+    setTransitions(next);
+    if (siteUrl.trim() && email.trim()) await saveConfig(next);
+  };
+  const removeRule = (key: string) => {
     const next = { ...transitions };
     delete next[key];
-    setTransitions(next);
-    if (siteUrl.trim() && email.trim()) {
-      await saveConfig(next);
-    }
+    return keepRules(next);
   };
 
   const connected = Boolean(cfg.value?.site_url && cfg.value?.has_token);
@@ -2254,9 +2265,9 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
             <button type="button" className="btn" onClick={onOpenIssues}>Browse issues</button>
           )}
           {connected && (
-            <button type="button" className="btn danger" disabled={busy !== ''} onClick={disconnect}>
+            <AskButton className="btn danger" disabled={busy !== ''} title="Disconnect Jira?" body={`The saved API token is deleted from this computer${Object.keys(transitions).length ? ', and so are your transition rules' : ''}. To connect again you need to paste the token or make a new one.`} action="Disconnect" onConfirm={disconnect}>
               {busy === 'disconnect' ? 'Disconnecting...' : 'Disconnect'}
-            </button>
+            </AskButton>
           )}
         </IntegrationActions>
         {(err || cfg.error) ? (
@@ -2279,9 +2290,10 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
             title={key}
             desc={`On PR open: ${rule.on_pr_open ? transitionLabel(rule.on_pr_open) : 'nothing'} · On PR merge: ${rule.on_pr_merge ? transitionLabel(rule.on_pr_merge) : 'nothing'}`}
           >
-            <button type="button" className="btn outline" onClick={() => void removeRule(key)}>Remove</button>
+            <button type="button" className="btn outline" aria-label={`Remove the rule for ${key}`} onClick={() => { undo.offer(`Removed the rule for ${key}.`, () => void keepRules(transitions)); void removeRule(key); }}>Remove</button>
           </Row>
         ))}
+        {undo.line}
         <div className="set-row jira-rule-form">
           <input
             type="text"
@@ -2363,16 +2375,16 @@ function OfflineHistorySettings() {
   const pctUsed = breakdown.capBytes > 0 ? Math.min(100, Math.round((breakdown.totalBytes / breakdown.capBytes) * 100)) : 0;
 
   return (
-    <Group title="Offline storage">
+    <Group title="Offline chats">
       <Row
         title="Save chats on this device"
-        desc="Keep an encrypted local cache of Remote chats and viewed artifacts for instant cold boot and offline reading."
+        desc="So you can read them when your computer is off, and Noyce opens at once. Encrypted on this device."
       >
         <Switch on={enabled} label="Save chats on this device" disabled={busy} onChange={(next) => void toggle(next)} />
       </Row>
       <Row
         title="Storage limit"
-        desc="When usage exceeds 90%, artifacts clear before chat text. Auto-evicts unpinned entries after 30 days."
+        desc="Near the limit, pictures go first, then the oldest chats. Chats with nothing new for 30 days go too."
       >
         <Segmented
           label="Offline storage limit"
@@ -2384,40 +2396,25 @@ function OfflineHistorySettings() {
       </Row>
       <div className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
         <div className="row" style={{ justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums' }}>
-          <span>Saved usage</span>
+          <span>In use</span>
           <span className="faint small">{bytes(breakdown.totalBytes)} of {capMb >= 1024 ? '1 GB' : `${capMb} MB`} ({pctUsed}%)</span>
         </div>
-        <div className="meter" role="img" aria-label={`Offline cache usage ${pctUsed}%`}>
+        <div className="meter" role="img" aria-label={`Space in use ${pctUsed}%`}>
           <span className={pctUsed >= 90 ? 'danger' : undefined} style={{ width: `${pctUsed}%` }} />
         </div>
         <div className="set-desc" style={{ marginTop: 0, fontVariantNumeric: 'tabular-nums' }}>
-          {breakdown.chatCount} {breakdown.chatCount === 1 ? 'chat' : 'chats'} ({bytes(breakdown.totalBytes)} used) · {breakdown.attachmentCount} {breakdown.attachmentCount === 1 ? 'artifact' : 'artifacts'} ({bytes(breakdown.attachmentBytes)})
+          {breakdown.chatCount} {breakdown.chatCount === 1 ? 'chat' : 'chats'} ({bytes(breakdown.chatBytes)}) · {breakdown.attachmentCount} {breakdown.attachmentCount === 1 ? 'picture or file' : 'pictures and files'} ({bytes(breakdown.attachmentBytes)})
         </div>
         <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <button
-            type="button"
-            className="btn outline"
-            disabled={busy || breakdown.attachmentCount === 0}
-            onClick={() => void runAction(() => offlineChatStore.clearArtifactsOnly())}
-          >
-            Clear artifacts &amp; images
-          </button>
-          <button
-            type="button"
-            className="btn outline"
-            disabled={busy || breakdown.chatCount === 0}
-            onClick={() => void runAction(() => offlineChatStore.clearStaleChats(undefined, 30))}
-          >
-            Clear chats &gt; 30d
-          </button>
-          <button
-            type="button"
-            className="btn outline danger"
-            disabled={busy || (breakdown.totalBytes === 0 && breakdown.chatCount === 0)}
-            onClick={() => void runAction(() => clearAllOfflineHistory())}
-          >
+          <AskButton className="btn outline" disabled={busy || breakdown.attachmentCount === 0} title="Clear saved pictures and files?" body="They leave this device only, and load again when you open them with your computer on." action="Clear" onConfirm={() => runAction(() => offlineChatStore.clearArtifactsOnly())}>
+            Clear pictures and files
+          </AskButton>
+          <AskButton className="btn outline" disabled={busy || breakdown.chatCount === 0} title="Clear chats older than 30 days?" body="They leave this device only. Your computer keeps them." action="Clear" onConfirm={() => runAction(() => offlineChatStore.clearStaleChats(undefined, 30))}>
+            Clear old chats
+          </AskButton>
+          <AskButton className="btn outline danger" disabled={busy || (breakdown.totalBytes === 0 && breakdown.chatCount === 0)} title="Clear every saved chat?" body="They leave this device only. Your computer keeps them, but you cannot read them here while it is off." action="Clear all" onConfirm={() => runAction(() => clearAllOfflineHistory())}>
             {busy ? 'Clearing...' : 'Clear saved chats'}
-          </button>
+          </AskButton>
         </div>
       </div>
     </Group>

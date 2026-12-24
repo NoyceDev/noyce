@@ -52,7 +52,7 @@ mod worktree_ports;
 pub use activity::{ActivityFeedRow, ActivitySessionRow};
 pub use automation::{AutomationNotice, JAKE, PendingPushNotice, PushKey, ScheduledMessage};
 
-pub use conversation::ConversationLaunch;
+pub use conversation::{ConversationLaunch, SharedChats};
 
 pub use ingest::*;
 pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow, StepUse};

@@ -1418,7 +1418,7 @@ pub(crate) async fn dispatch_with_origin(
             response
         })
         .await
-        .unwrap_or_else(|| json!({"type":"error","request_type":kind,"message":"Could not check which chats are shared with Remote. Try again."}));
+        .unwrap_or_else(|| json!({"type":"error","request_type":kind,"message":"Could not check which chats your phone may show. Try again."}));
     }
     response
 }
@@ -1435,7 +1435,7 @@ async fn remote_scope_refusal(db: &Arc<Mutex<Database>>, request: &Value) -> Opt
     .await;
     match checked {
         None => Some(
-            json!({"type":"error","message":"Could not check which chats are shared with Remote. Try again."}),
+            json!({"type":"error","message":"Could not check which chats your phone may show. Try again."}),
         ),
         Some(Ok(refusal)) => Some(refusal),
         Some(Err(folders)) if folders.is_empty() => None,
@@ -3964,7 +3964,7 @@ fn conversation_sessions_inner(
         std::collections::HashMap::new();
     let mut visible = Vec::new();
     let hidden = db.hidden_conversations()?;
-    let remote_exposed = db.list_remote_exposed_conversations()?;
+    let remote_exposed = db.remote_exposed_conversations()?;
     let worker_labels = crate::workers::chat_labels(db);
     let by_jake = db.jake_runs()?;
     let left = db.left_members()?;

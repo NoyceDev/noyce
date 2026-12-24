@@ -72,6 +72,25 @@ pub fn unc_to_linux(path: &str) -> Option<(String, String)> {
     Some((distro, out))
 }
 
+/// A folder an agent named, as the computer Noyce runs on spells it. An agent in a distro names
+/// Linux folders, which Windows can open only through that distro (or, for `/mnt/c`, on its own
+/// drive). `workspace` is the folder of the agent's chat; outside a distro nothing changes.
+#[must_use]
+pub fn folder_named_in(workspace: &str, folder: &str) -> String {
+    let Some(distro) = distro_of(workspace) else {
+        return folder.to_owned();
+    };
+    let mut drive = folder.strip_prefix("/mnt/").unwrap_or("").splitn(2, '/');
+    if let Some(letter) = drive
+        .next()
+        .filter(|it| it.len() == 1 && it.chars().all(|c| c.is_ascii_alphabetic()))
+    {
+        let rest = drive.next().unwrap_or("").replace('/', "\\");
+        return format!("{}:\\{rest}", letter.to_ascii_uppercase());
+    }
+    linux_to_unc(distro, folder).unwrap_or_else(|| folder.to_owned())
+}
+
 /// Where a worker may run: the Windows host (an empty origin) or one WSL distro (`wsl:<distro>`).
 /// Workers run in whichever environment holds the agent the person picked, and a repository is
 /// not always reachable from there, so the two are checked against each other before a run.
@@ -165,6 +184,20 @@ mod tests {
         );
         assert_eq!(linux_to_unc("Ubuntu", "relative"), None);
         assert_eq!(linux_to_unc("Ubuntu", r"C:\x"), None);
+    }
+
+    #[test]
+    fn a_folder_an_agent_in_a_distro_names_is_found_from_windows() {
+        let chat = r"\\wsl.localhost\Ubuntu\home\a\proj";
+        assert_eq!(
+            folder_named_in(chat, "/home/a/shop"),
+            r"\\wsl.localhost\Ubuntu\home\a\shop"
+        );
+        assert_eq!(folder_named_in(chat, "/mnt/c/work/shop"), r"C:\work\shop");
+        assert_eq!(folder_named_in(chat, r"C:\work"), r"C:\work");
+        assert_eq!(folder_named_in(chat, chat), chat);
+        assert_eq!(folder_named_in("/home/a/proj", "/home/a/shop"), "/home/a/shop");
+        assert_eq!(folder_named_in(r"C:\work", "/home/a"), "/home/a");
     }
 
     #[test]

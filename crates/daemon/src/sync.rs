@@ -183,7 +183,7 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, noyce_store::Error> {
             db.list_sessions_paginated_with_hosts(None, Some("active"), &live_hosted, 0, 1)?;
         (ongoing_count, active_count, count)
     } else {
-        let exposed = db.list_remote_exposed_conversations().unwrap_or_default();
+        let exposed = db.remote_exposed_conversations().unwrap_or_default();
         sessions.retain(|row| row["id"].as_str().is_some_and(|id| exposed.contains(id)));
         if count <= 200 {
             let ongoing = sessions.iter().filter(|s| s["is_ongoing"] == true).count();

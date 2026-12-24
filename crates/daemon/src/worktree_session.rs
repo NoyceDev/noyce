@@ -35,6 +35,8 @@ pub(crate) enum WorktreeError {
     AlreadyExists(String),
     #[error("git is not installed or not on PATH.")]
     GitMissing,
+    #[error("The folder {0} is not there any more. It may have been moved, renamed or deleted.")]
+    FolderMissing(String),
     #[error("git: {0}")]
     Git(String),
     #[error("This session has no worktree.")]
@@ -89,6 +91,7 @@ impl WorktreeError {
             | Self::BranchExists(_)
             | Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::NotGit
+            | Self::FolderMissing(_)
             | Self::NoCommits
             | Self::DetachedHead
             | Self::InvalidBranch(_)
@@ -266,6 +269,18 @@ fn is_gh(program: &str) -> bool {
         .is_some_and(|stem| stem.eq_ignore_ascii_case("gh"))
 }
 
+impl WorktreeError {
+    /// A command that could not start: the system gives one answer for a missing program and a
+    /// missing folder to run it in.
+    pub(crate) fn not_found(dir: &Path) -> Self {
+        if dir.is_dir() {
+            Self::GitMissing
+        } else {
+            Self::FolderMissing(dir.display().to_string())
+        }
+    }
+}
+
 /// Like [`run`], with extra environment variables for this one command.
 pub(crate) async fn run_env(
     program: &str,
@@ -315,7 +330,7 @@ pub(crate) async fn run_env(
     command.creation_flags(0x0800_0000);
     let child = command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            WorktreeError::GitMissing
+            WorktreeError::not_found(dir)
         } else {
             WorktreeError::Io(error.to_string())
         }

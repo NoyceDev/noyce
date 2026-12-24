@@ -372,6 +372,9 @@ details[open] > .control-disclosure::before { transform: rotate(45deg); }
 .signin-screen { align-items: center; justify-content: center; gap: var(--s3); text-align: center; padding: var(--s5); }
 .signin-screen h1 { margin: var(--s3) 0 0; font-size: var(--t-title); font-weight: 600; }
 .signin-screen .btn { text-decoration: none; margin-top: var(--s3); }
+.lock-screen { display: flex; flex-direction: column; min-height: 100dvh; background: var(--bg); color: var(--text); }
+.lock-screen .set-form { width: min(100%, 320px); text-align: left; }
+.lock-screen .set-form .btn { width: 100%; justify-content: center; }
 
 /* Buttons */
 .icon-btn { width: var(--control-height); height: var(--control-height); display: grid; place-items: center; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--muted); }
@@ -923,6 +926,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .list-row-main:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .list-row .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .list-row .meta { color: var(--muted); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) { .set-body .list-row .meta { white-space: normal; } }
 .set-form { display: grid; gap: var(--s2); padding: var(--s4) 18px; max-width: 420px; }
 .set-form input, .money-input input { height: var(--h-md); padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); }
 .set-form > button { margin-top: var(--s2); justify-self: start; }

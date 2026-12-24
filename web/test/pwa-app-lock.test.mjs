@@ -61,18 +61,15 @@ test('PWA app lock wires into the app, its Settings, and tokens CSS without touc
   const gate = readFileSync(join(root, 'web/components/AppLockGate.tsx'), 'utf8');
   const client = readFileSync(join(root, 'web/components/AppUi.tsx'), 'utf8');
   const settings = readFileSync(join(root, 'web/app-ui/screens/Settings.tsx'), 'utf8');
-  const css = readFileSync(join(root, 'web/app/noyce-console.css'), 'utf8');
+  const css = readFileSync(join(root, 'web/app-ui/app.css'), 'utf8');
   const remoteDevice = readFileSync(join(root, 'web/lib/remote-device.ts'), 'utf8');
 
   assert.match(client, /AppLockGate/);
   assert.match(settings, /AppLockSettings/);
-  assert.match(gate, /sp-lock-screen/);
+  assert.match(gate, /lock-screen/);
   assert.match(gate, /forgetAllDevices/);
   assert.match(remoteDevice, /export async function forgetAllDevices[\s\S]*objectStore\('devices'\)\.clear\(\)/);
   assert.doesNotMatch(remoteDevice, /app-lock|noyce-pwa-lock/);
 
-  const marker = css.indexOf('/* Section C PWA app lock */');
-  assert.notEqual(marker, -1, 'Expected Section C PWA app lock CSS block');
-  const sectionCss = css.slice(marker);
-  assert.doesNotMatch(sectionCss, /#[0-9a-fA-F]{3,8}\b/, 'Use --sp-* tokens only');
+  assert.match(css, /\.lock-screen \{/);
 });

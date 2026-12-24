@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { DesktopApi } from '../data/source';
 import { copyText } from '../ui/Copy';
+import { AskButton } from '../ui/Confirm';
 import { Icon } from '../ui/Icon';
 import { SkSettings } from '../ui/Skeleton';
 import { desktopSpotifyBridge, isValidSpotifyClientId, type SpotifyConfigPublic } from '../ui/spotify';
@@ -218,9 +219,9 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
                 <button type="button" className="btn" disabled={busy !== ''} onClick={() => void testConnection()}>
                   {busy === 'test' ? 'Testing...' : 'Test'}
                 </button>
-                <button type="button" className="btn danger" disabled={busy !== ''} onClick={() => void disconnect()}>
+                <AskButton className="btn danger" disabled={busy !== ''} title="Disconnect Spotify?" body="Noyce forgets this sign-in. You can connect again with the same Client ID." action="Disconnect" onConfirm={disconnect}>
                   {busy === 'disconnect' ? 'Disconnecting...' : 'Disconnect'}
-                </button>
+                </AskButton>
               </>
             )}
           </div>

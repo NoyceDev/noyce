@@ -20,6 +20,8 @@ export function slowLoadingMessage(what?: string, hint?: string): string {
 export function loadErrorMessage(what: string, reason?: string, recovery?: string): string {
   const target = what.trim() || 'this view';
   const why = (reason || 'the desktop did not answer').trim().replace(/[.!?]+$/, '');
-  const next = endSentence(recovery ?? 'Check that Noyce is running, then retry.');
+  // A reason that already says what to do is not followed by a second, different advice.
+  const advised = recovery === undefined && /[.!?;:] /.test(why);
+  const next = advised ? '' : endSentence(recovery ?? 'Check that Noyce is running, then retry.');
   return `Could not load ${target}: ${why}. ${next}`.trim();
 }

@@ -1,18 +1,16 @@
 'use client';
 
-import { Select, SelectOption } from '../app-ui/ui/Select';
-import { PasswordInput } from "../app-ui/ui/PasswordInput";
+import { Confirm } from '../app-ui/ui/Confirm';
+import { PasswordInput } from '../app-ui/ui/PasswordInput';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
+  APP_LOCK_EVENT,
   clearAppLockState,
   emptyAppLockState,
-  enrollPasskeyLock,
-  enrollPinLock,
   isSessionUnlocked,
-  isWebAuthnSupported,
   loadAppLockState,
-  lockSessionNow,
   markSessionUnlocked,
+  notifyLockChanged,
   saveAppLockState,
   unlockWithPasskey,
   unlockWithPin,
@@ -20,12 +18,6 @@ import {
 } from '../lib/app-lock';
 import { forgetAllDevices } from '../lib/remote-device';
 import { clearAllOfflineHistory } from '../app-ui/data/offline-history';
-
-const APP_LOCK_EVENT = 'noyce-app-lock-change';
-
-function notifyLockChanged() {
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(APP_LOCK_EVENT));
-}
 
 function formatCooldown(ms: number) {
   const secs = Math.max(1, Math.ceil(ms / 1000));
@@ -67,13 +59,18 @@ export default function AppLockGate({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // While it is used it stays open: the time counts from the last touch or key.
+  const open = unlocked && lockState.mode !== 'off';
   useEffect(() => {
-    if (unlocked || lockState.mode === 'off') return;
-    const onActivity = () => {
-      if (isSessionUnlocked(loadAppLockState())) markSessionUnlocked();
+    if (!open) return;
+    const used = () => markSessionUnlocked();
+    window.addEventListener('pointerdown', used, true);
+    window.addEventListener('keydown', used, true);
+    return () => {
+      window.removeEventListener('pointerdown', used, true);
+      window.removeEventListener('keydown', used, true);
     };
-    void onActivity;
-  }, [unlocked, lockState.mode]);
+  }, [open]);
 
   if (lockState.mode === 'off' || unlocked) {
     return <>{children}</>;
@@ -96,7 +93,7 @@ export default function AppLockGate({ children }: { children: ReactNode }) {
       } else if (res.lockedOut) {
         setMessage(`Too many wrong attempts. Try again in ${formatCooldown(res.remainingMs)}.`);
       } else {
-        setMessage('Incorrect PIN. Check digits and try again.');
+        setMessage('That PIN is not right. Try again.');
       }
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Could not verify PIN.');
@@ -147,188 +144,36 @@ export default function AppLockGate({ children }: { children: ReactNode }) {
   }
 
   return (
-    <section className="sp-lock-screen" role="dialog" aria-modal="true" aria-labelledby="sp-lock-heading">
-      <div className="sp-lock-card">
-        <span className="sp-lock-badge">[LOCKED]</span>
-        <h1 id="sp-lock-heading">Unlock Noyce</h1>
-        <p className="sp-lock-sub">
-          {lockState.mode === 'passkey'
-            ? 'Verify with your device passkey to view paired conversations.'
-            : 'Enter your 4 to 8 digit device PIN to view paired conversations.'}
-        </p>
-        {message && <p className="sp-lock-status" role="alert">{message}</p>}
-        {lockState.mode === 'passkey' ? (
-          <button type="button" className="sp-settings-action sp-settings-primary sp-lock-submit" disabled={busy} onClick={() => void handlePasskeyUnlock()}>
-            {busy ? 'Checking passkey...' : 'Unlock with passkey'}
-          </button>
-        ) : (
-          <form className="sp-lock-form" onSubmit={event => void handlePinSubmit(event)}>
-            <label htmlFor="sp-unlock-pin">Device PIN</label>
-            <PasswordInput
-              id="sp-unlock-pin"
-              inputMode="numeric"
-              pattern="[0-9]{4,8}"
-              maxLength={8}
-              autoComplete="off"
-              value={pinInput}
-              onChange={event => setPinInput(event.target.value.replace(/\D/g, '').slice(0, 8))}
-              required
-            />
-            <button type="submit" className="sp-settings-action sp-settings-primary sp-lock-submit" disabled={busy || pinInput.length < 4}>
-              {busy ? 'Verifying...' : 'Unlock'}
-            </button>
-          </form>
-        )}
-        <div className="sp-lock-reset">
-          {!confirmReset ? (
-            <button type="button" className="sp-link" onClick={() => setConfirmReset(true)}>
-              Forgot PIN or passkey?
-            </button>
-          ) : (
-            <div className="sp-lock-reset-confirm">
-              <p>Clearing app lock also forgets remembered paired desktops on this browser so you must re-pair.</p>
-              <div className="sp-lock-reset-actions">
-                <button type="button" className="sp-settings-action" onClick={() => setConfirmReset(false)}>Cancel</button>
-                <button type="button" className="sp-settings-action" disabled={busy} onClick={() => void handleResetLockAndDevice()}>Reset &amp; forget device</button>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-export function AppLockSettings() {
-  const [lockState, setLockState] = useState<AppLockState>(emptyAppLockState);
-  const [pinDraft, setPinDraft] = useState('');
-  const [pinConfirm, setPinConfirm] = useState('');
-  const [idleMinutes, setIdleMinutes] = useState(5);
-  const [webAuthnOk, setWebAuthnOk] = useState(false);
-  const [status, setStatus] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    const sync = () => {
-      const next = loadAppLockState();
-      setLockState(next);
-      setIdleMinutes(next.idleMinutes ?? 5);
-    };
-    sync();
-    setWebAuthnOk(isWebAuthnSupported());
-    window.addEventListener(APP_LOCK_EVENT, sync);
-    return () => window.removeEventListener(APP_LOCK_EVENT, sync);
-  }, []);
-
-  async function enablePin(event: React.FormEvent) {
-    event.preventDefault();
-    if (pinDraft !== pinConfirm) {
-      setStatus('PIN entries do not match.');
-      return;
-    }
-    setBusy(true);
-    setStatus('');
-    try {
-      const next = await enrollPinLock(pinDraft, { unlocked: isSessionUnlocked(lockState), idleMinutes });
-      saveAppLockState(next);
-      markSessionUnlocked();
-      setLockState(next);
-      setPinDraft('');
-      setPinConfirm('');
-      setStatus('Device PIN lock enabled on this browser.');
-      notifyLockChanged();
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not enable PIN lock.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function enablePasskey() {
-    setBusy(true);
-    setStatus('');
-    try {
-      const next = await enrollPasskeyLock({ unlocked: isSessionUnlocked(lockState), idleMinutes });
-      saveAppLockState(next);
-      markSessionUnlocked();
-      setLockState(next);
-      setStatus('Passkey lock enabled on this browser.');
-      notifyLockChanged();
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Could not register passkey.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function disableLock() {
-    clearAppLockState();
-    setLockState(emptyAppLockState());
-    setStatus('App lock disabled on this browser.');
-    notifyLockChanged();
-  }
-
-  function lockNow() {
-    lockSessionNow();
-    notifyLockChanged();
-  }
-
-  return (
-    <div className="sp-settings-applock">
-      <h3>PWA App Lock</h3>
-      <p className="sp-settings-hint">
-        Optional local lock for this browser only. Paired end-to-end encryption keys remain untouched.
-        Status: <strong>{lockState.mode === 'passkey' ? 'Passkey' : lockState.mode === 'pin' ? 'Device PIN' : 'Off'}</strong>
-      </p>
-      {status && <p className="sp-settings-message" role="status">{status}</p>}
-      <div className="sp-applock-controls">
-        <label htmlFor="sp-lock-idle">Auto-lock timeout</label>
-        <Select
-          id="sp-lock-idle"
-          aria-label="Auto-lock timeout"
-          value={idleMinutes}
-          onValueChange={nextValue => {
-            const mins = Number(nextValue);
-            setIdleMinutes(mins);
-            if (lockState.mode !== 'off') {
-              const updated = { ...lockState, idleMinutes: mins };
-              saveAppLockState(updated);
-              setLockState(updated);
-            }
-          }}
-        >
-          <SelectOption value={0}>On browser reopen only</SelectOption>
-          <SelectOption value={1}>After 1 minute</SelectOption>
-          <SelectOption value={5}>After 5 minutes</SelectOption>
-          <SelectOption value={15}>After 15 minutes</SelectOption>
-        </Select>
-      </div>
-      <form className="sp-applock-pin-form" onSubmit={event => void enablePin(event)}>
-        <div>
-          <label htmlFor="sp-lock-pin-new">New device PIN (4-8 digits)</label>
-          <PasswordInput id="sp-lock-pin-new" inputMode="numeric" pattern="[0-9]{4,8}" maxLength={8} autoComplete="new-password" value={pinDraft} onChange={event => setPinDraft(event.target.value.replace(/\D/g, '').slice(0, 8))} />
-        </div>
-        <div>
-          <label htmlFor="sp-lock-pin-confirm">Confirm PIN</label>
-          <PasswordInput id="sp-lock-pin-confirm" inputMode="numeric" pattern="[0-9]{4,8}" maxLength={8} autoComplete="new-password" value={pinConfirm} onChange={event => setPinConfirm(event.target.value.replace(/\D/g, '').slice(0, 8))} />
-        </div>
-        <button type="submit" className="sp-settings-action sp-settings-primary" disabled={busy || pinDraft.length < 4}>
-          {lockState.mode === 'pin' ? 'Update PIN' : 'Enable Device PIN'}
+    <section className="signin-screen lock-screen" role="dialog" aria-modal="true" aria-labelledby="lock-heading">
+      <img src="/noyce-mark.svg" alt="" width={44} height={44} />
+      <h1 id="lock-heading">Unlock Noyce</h1>
+      {lockState.mode === 'passkey' ? (
+        <button type="button" className="btn primary lg" disabled={busy} onClick={() => void handlePasskeyUnlock()}>
+          {busy ? 'Checking...' : 'Unlock with passkey'}
         </button>
-      </form>
-      <div className="sp-applock-actions">
-        {webAuthnOk && (
-          <button type="button" className="sp-settings-action" disabled={busy} onClick={() => void enablePasskey()}>
-            {lockState.mode === 'passkey' ? 'Re-register Passkey' : 'Enable Passkey Lock'}
-          </button>
-        )}
-        {lockState.mode !== 'off' && (
-          <>
-            <button type="button" className="sp-settings-action" onClick={lockNow}>Lock now</button>
-            <button type="button" className="sp-settings-action" onClick={disableLock}>Turn off app lock</button>
-          </>
-        )}
-      </div>
-    </div>
+      ) : (
+        <form className="set-form" onSubmit={event => void handlePinSubmit(event)}>
+          <label htmlFor="unlock-pin">Your PIN</label>
+          <PasswordInput
+            id="unlock-pin"
+            inputMode="numeric"
+            pattern="[0-9]{4,8}"
+            maxLength={8}
+            autoComplete="off"
+            autoFocus
+            value={pinInput}
+            onChange={event => setPinInput(event.target.value.replace(/\D/g, '').slice(0, 8))}
+            required
+          />
+          <button type="submit" className="btn primary lg" disabled={busy || pinInput.length < 4}>{busy ? 'Checking...' : 'Unlock'}</button>
+        </form>
+      )}
+      {message && <p className="error" role="alert">{message}</p>}
+      <button type="button" className="btn ghost" onClick={() => setConfirmReset(true)}>{lockState.mode === 'passkey' ? 'Passkey not working?' : 'Forgot your PIN?'}</button>
+      {confirmReset && (
+        <Confirm title="Start over on this device?" body="This removes the lock, the chats saved on this device and its link to your computers. Nothing on your computers changes; this device connects to them again afterwards." action="Start over"
+          disabled={busy} onCancel={() => setConfirmReset(false)} onConfirm={() => void handleResetLockAndDevice()} />
+      )}
+    </section>
   );
 }

@@ -257,7 +257,7 @@ export function Running({ source, onOpenChat }: { source: Source; onOpenChat?: (
         </section>)}
         {chats === null && !error && <p role="status" className="faint">Checking what is running...</p>}
         {chats !== null && places === null && !error && <p role="status" className="faint small">Checking containers...</p>}
-        {loaded && shown.length === 0 && <p className="faint">{source.kind === 'account' ? 'No running chats shared with Remote. A chat you have not shared with Remote is not listed.' : 'Nothing is running.'}</p>}
+        {loaded && shown.length === 0 && <p className="faint">{source.kind === 'account' ? 'No running chats. A chat you do not show on your phone is not listed.' : 'Nothing is running.'}</p>}
         {unchecked.length > 0 && <details className="run-unchecked">
           <summary className="faint small">Not checked</summary>
           {unchecked.map(text => <p key={text} className="faint small">{text}</p>)}

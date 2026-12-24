@@ -302,7 +302,7 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
         <form className="tasks-filters" onSubmit={(e) => { e.preventDefault(); setPage(0); setApplied(query.trim()); }}>
           {provider === 'github' && (
             <Select aria-label="Repository" className="tasks-repo" value={folder} disabled={live.length === 0} onValueChange={(next) => { setFolder(next); setPage(0); }}>
-              {live.length === 0 ? <SelectOption value="">No projects yet</SelectOption> : live.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
+              {live.length === 0 ? <SelectOption value="">{source.connection && source.connection.state !== 'ready' ? 'Your computer is not connected' : 'No projects yet'}</SelectOption> : live.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
             </Select>
           )}
           <input type="search" className="input grow" aria-label={`Search ${listLabel}`} placeholder={provider === 'github' ? 'Search issues' : provider === 'linear' ? 'Search by title or key (ENG-42)' : 'Search by key or summary'} value={query}
@@ -384,7 +384,7 @@ export function Tasks({ source, projects, chats, initialProvider, onOpenChat, on
                     {machines.length > 0 && <RunsOnSelect machines={machines} value={runOn} onChange={setRunOn} />}
                     {provider !== 'github' && !machine && (
                       <Select aria-label="Project folder" value={folder} disabled={live.length === 0} onValueChange={setFolder}>
-                        {live.length === 0 ? <SelectOption value="">No projects yet</SelectOption> : live.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
+                        {live.length === 0 ? <SelectOption value="">{source.connection && source.connection.state !== 'ready' ? 'Your computer is not connected' : 'No projects yet'}</SelectOption> : live.map((p) => <SelectOption key={p.id} value={p.folder}>{p.name}</SelectOption>)}
                       </Select>
                     )}
                     <Select aria-label="Agent" value={agent} onValueChange={(v) => { setAgent(v); setModel(''); }}>

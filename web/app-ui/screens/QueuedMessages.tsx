@@ -27,6 +27,7 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   const [sendingAll, setSendingAll] = useState(false);
   const [problem, setProblem] = useState('');
   const [note, setNote] = useState('');
+  const [removed, setRemoved] = useState<Queued | null>(null);
   // The message whose Send now found the agent busy with no way to add it without stopping.
   const [offer, setOffer] = useState<string | null>(null);
   // Stop held the queue: nothing goes out until the person writes again or sends a message.
@@ -89,12 +90,14 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
     return () => document.removeEventListener('pointerdown', away);
   }, [tapped]);
 
-  const run = (type: string, id: string, more: Record<string, unknown> = {}) => {
+  const run = (type: string, id: string, more: Record<string, unknown> = {}, done?: () => void) => {
+    setRemoved(null);
     setProblem('');
     setNote('');
     source.command({ type, session_id: chat.id, id, ...more }, `${type}_ack`).then((r) => {
       setEditing(null);
       setTapped(null);
+      done?.();
       if (type === 'send_now') {
         const receipt = sendNowReceipt(r);
         setNote(receipt.text);
@@ -108,6 +111,13 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
       type === 'send_now' && /unsupported/i.test(e.message) ? 'Update Noyce on your computer to use Send now.' : e.message,
     ));
   };
+  // Undo only for a message that can be put back whole: its secrets kept, and one the queue takes.
+  const whole = (q: Queued) => !q.text.includes('[REDACTED') && !q.text.startsWith('/') && q.text.length <= 4000;
+  const remove = (q: Queued) => run('cancel_schedule', q.id, {}, () => setRemoved(whole(q) ? q : null));
+  const putBack = (q: Queued) => {
+    setRemoved(null);
+    run('schedule', crypto.randomUUID(), { text: q.text, due_at: Math.max(q.due_at, Math.floor(Date.now() / 1000) + 5) });
+  };
   const sendAll = () => {
     setProblem('');
     setNote('');
@@ -120,7 +130,7 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
 
   const waiting = items.filter(waits).length;
   const sendNow = sendNowLabel(mode);
-  if (!some && !note && !problem) return null;
+  if (!some && !note && !problem && !removed) return null;
   return (
     <div ref={box} className="queued-list" role="group" aria-label="Queued messages">
       {failed && <LoadError what="queued messages" reason="the desktop did not answer" onRetry={load} compact />}
@@ -150,7 +160,7 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
                 </div>
               ) : (
                 <div className="queued-actions" role="group" aria-label="Queued message actions">
-                  <button type="button" className="btn ghost sm" onClick={() => run('cancel_schedule', q.id)}>Remove</button>
+                  <button type="button" className="btn ghost sm" onClick={() => remove(q)}>Remove</button>
                   <button type="button" className="btn ghost sm" onClick={() => setEditing(q.id)}>Edit</button>
                   {offer === q.id
                     ? <button type="button" className="btn ghost sm" title="Stop the agent's current turn, then send this" onClick={() => run('send_now', q.id, { interrupt: true })}>Interrupt and send</button>
@@ -162,6 +172,7 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
           </div>
         );
       })}
+      {removed && <p className="queued-note" role="status">Message removed. <button type="button" className="link-btn" onClick={() => putBack(removed)}>Undo</button></p>}
       {(problem || note) && <p className="queued-note" role={problem ? 'alert' : 'status'}>{problem || note}</p>}
     </div>
   );

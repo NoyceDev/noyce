@@ -275,7 +275,7 @@ const COMMANDS: &[Command] = &[
     ("setup", "session_id!", None),
     (
         "remote_toggle_set",
-        "enabled auto_on_lock",
+        "enabled auto_on_lock share_all",
         Some("Change Remote for this computer"),
     ),
     ("profiles", "", None),

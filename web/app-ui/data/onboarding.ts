@@ -25,6 +25,8 @@ export interface OnboardingBackend {
   save(state: OnboardingState): Promise<void>;
   phone(): Promise<PhoneStatus>;
   enablePhoneAccess(): Promise<PhoneStatus>;
+  /** Which chats phones show: every one, or only the picked ones. */
+  showChats(all: boolean): Promise<PhoneStatus>;
   /** Whether the desktop alerts when an agent needs you. */
   notifications(): Promise<boolean>;
   enableNotifications(): Promise<boolean>;
@@ -51,11 +53,12 @@ export function desktopBackend(source: Source): OnboardingBackend | null {
   const api = source.desktop;
   if (source.kind !== 'local' || !api) return null;
   const readPhone = async (): Promise<PhoneStatus> => {
-    const [session, devices] = await Promise.all([
+    const [session, devices, toggle] = await Promise.all([
       api.get<{ paired?: boolean; email?: string | null }>('auth/session'),
       api.get<{ account_access?: boolean; devices?: unknown[] }>('remote/devices'),
+      api.get<{ share_all?: boolean | null }>('remote/toggle'),
     ]);
-    return { signedIn: Boolean(session.paired), email: session.email ?? null, access: Boolean(devices.account_access), devices: Array.isArray(devices.devices) ? devices.devices.length : 0 };
+    return { signedIn: Boolean(session.paired), email: session.email ?? null, access: Boolean(devices.account_access), devices: Array.isArray(devices.devices) ? devices.devices.length : 0, shareAll: toggle.share_all ?? null };
   };
   const readNotify = async (): Promise<Record<string, unknown>> => {
     const reply = await source.command({ type: 'notification_settings' }, 'notification_settings', 8000);
@@ -110,6 +113,10 @@ export function desktopBackend(source: Source): OnboardingBackend | null {
     phone: readPhone,
     async enablePhoneAccess() {
       await api.post('remote/devices', { type: 'enable_account_access', remote_access_confirmed: true });
+      return readPhone();
+    },
+    async showChats(all) {
+      await api.post('remote/toggle', { share_all: all });
       return readPhone();
     },
     async notifications() {
@@ -201,9 +208,10 @@ export function demoBackend(source?: Source, options: { wsl?: boolean } = {}): O
       state = next;
     },
     async phone() {
-      return { signedIn: false, email: null, access: false, devices: 0 };
+      return { signedIn: false, email: null, access: false, devices: 0, shareAll: null };
     },
     enablePhoneAccess: refuse,
+    showChats: refuse,
     async notifications() {
       return true;
     },

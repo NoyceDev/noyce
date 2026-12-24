@@ -1035,7 +1035,7 @@ export class AccountSource implements Source {
     return reply as unknown as import('./source').RemoteToggleState;
   }
 
-  async setRemoteToggle(patch: { enabled?: boolean; auto_on_lock?: boolean }): Promise<import('./source').RemoteToggleState> {
+  async setRemoteToggle(patch: { enabled?: boolean; auto_on_lock?: boolean; share_all?: boolean }): Promise<import('./source').RemoteToggleState> {
     const reply = await this.command({ type: 'remote_toggle_set', ...patch }, 'remote_toggle');
     return reply as unknown as import('./source').RemoteToggleState;
   }
