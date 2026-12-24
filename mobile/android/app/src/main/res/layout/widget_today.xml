@@ -7,6 +7,6 @@
     <TextView android:id="@+id/cost" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="#F5EEE5" android:textSize="26sp" android:textStyle="bold" android:maxLines="1" />
     <TextView android:id="@+id/tokens" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#F5EEE5" android:textSize="13sp" android:maxLines="1" android:ellipsize="end" />
     <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
-    <TextView android:id="@+id/agents" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#8FB7BE" android:textSize="12sp" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/agents" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#C9F24B" android:textSize="12sp" android:maxLines="1" android:ellipsize="end" />
     <TextView android:id="@+id/updated" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="#ABA49B" android:textSize="11sp" />
 </LinearLayout>

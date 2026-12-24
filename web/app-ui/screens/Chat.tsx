@@ -1972,7 +1972,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     media.addEventListener('change', sync);
     return () => media.removeEventListener('change', sync);
   }, [panelOpen]); // eslint-disable-line react-hooks/exhaustive-deps
-  const paneDrop = usePaneDrop(panes, (pane, target, placement) => { layout.move(pane, target, placement, new Set(panes)); activatePane(pane); }, splitPanes.groups);
+  const paneDrop = usePaneDrop(panes, splitPanes, (pane, target, placement) => { layout.move(pane, target, placement, new Set(panes)); activatePane(pane); });
 
   useEffect(() => {
     if (!workspaceBridgeRef) return;
@@ -2100,7 +2100,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   const moveControl = <MovePaneControl panes={panes} move={(pane, target, placement) => { layout.move(pane, target, placement, new Set(panes)); activatePane(pane); }} canUndo={layout.canUndo} onUndo={layout.undo} />;
 
   return (
-    <div className="chat-workspace" ref={workspaceRoot} {...paneDrop.events} data-drop-pane={paneDrop.hint?.pane} data-drop-placement={paneDrop.hint?.placement} data-drop-label={paneDrop.hint?.label} data-dock={layout.edge} data-overview={panelOpen}
+    <div className="chat-workspace" ref={workspaceRoot} {...paneDrop.events} data-dock={layout.edge} data-overview={panelOpen}
       data-split-tree={String(!layout.maximized)} data-maximized={panelOpen && layout.maximized} style={{ '--overview-size': layout.ratio * 100 + '%' } as CSSProperties}>
       {splitPanes.activePane !== 'chat' && splitPanes.activePane !== 'overview' && !splitPanes.activePane.startsWith('browser:') && <nav className="mobile-tool-nav" aria-label="Tool navigation"><button type="button" data-back className="btn" onClick={() => activatePane('chat')}><Icon name="back" size={16} />Back to chat</button><span className="grow ellipsis">{paneLabels[splitPanes.activePane]}</span></nav>}
       {titlebarSlot ? createPortal(moveControl, titlebarSlot) : moveControl}
@@ -2399,6 +2399,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         onOpenInPane={(shown) => paneFromLightbox(lightbox, shown)} /></SendToAgent.Provider>}
       <SplitDividers highlightEdge={splitPanes.highlightEdge} layout={layout} colDividers={splitPanes.colDividers} rowDividers={splitPanes.rowDividers} onClosePane={closePane} />
       <DockTargets layout={layout} />
+      {paneDrop.layer}
     </div>
   );
 }

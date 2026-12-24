@@ -1,14 +1,14 @@
 // Noyce Progressive Web App Service Worker
 // Bump the name whenever cached assets change look (icons, marks, images): activating a new
 // worker deletes every older cache, so returning visitors and the phone app see the new ones.
-const CACHE_NAME = 'noyce-pwa-v4';
+const CACHE_NAME = 'noyce-pwa-v5';
 const PRECACHE_ASSETS = [
   '/',
   '/console',
   '/offline.html',
   '/manifest.webmanifest',
   '/noyce-mark.svg',
-  '/noyce-mark-small.svg',
+  '/noyce-icon.svg',
   '/icons/noyce-192.png',
   '/icons/noyce-512.png',
   '/fonts/inter-variable.woff2',
@@ -154,7 +154,7 @@ self.addEventListener('push', (event) => {
     return self.registration.showNotification(data.title || 'Noyce', {
       body: data.body || '',
       icon: his ? '/icons/jake-192.png' : '/icons/noyce-192.png',
-      badge: '/icons/noyce-192.png',
+      badge: '/icons/noyce-badge.png',
       tag: data.tag || 'noyce-alert',
       renotify: true,
       data: data.data || { url: '/console' },

@@ -449,7 +449,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   return (
     <main className="panel home">
       <div className="hero">
-        <Mark size={64} muted />
+        <Mark size={64} />
         <h1>{name ? `Welcome back, ${name}. What are we building?` : 'What are we building today?'}</h1>
         <div className="pills">
           {recent && (

@@ -125,8 +125,8 @@ export type Side = "light" | "dark";
 
 /** Noyce's own colours that a look builds on. They are the values in app-ui/app.css (a test compares them). */
 export const NOYCE_COLORS: Record<Side, Record<string, string>> = {
-  dark: { canvas: "#000000", panel: "#050505", raised: "#0d0d0d", hover: "#151515", selected: "#1b1b1b", line: "#1c1c1c", "line-strong": "#2c2c2c", "code-bg": "#111111", text: "#f5eee5", "text-2": "#ddd6cc", muted: "#aba49b", faint: "#9c958c", accent: "#8fb7be", "on-accent": "#050505", ok: "#bcd1c1", warn: "#e3b65e", danger: "#ff7a8f", code: "#e8a47c" },
-  light: { canvas: "#f5eee5", panel: "#fbf8f3", raised: "#fffcf8", hover: "#ece5da", selected: "#dce6dd", line: "#e2d9cd", "line-strong": "#b9ae9f", "code-bg": "#ece4d8", text: "#07171d", "text-2": "#1d3138", muted: "#4a5c61", faint: "#55676b", accent: "#103c46", "on-accent": "#ffffff", ok: "#2f6b4a", warn: "#8a5300", danger: "#b0123a", code: "#8a3f17" },
+  dark: { canvas: "#000000", panel: "#050505", raised: "#0d0d0d", hover: "#151515", selected: "#1c220b", line: "#1c1c1c", "line-strong": "#2c2c2c", "code-bg": "#111111", text: "#f5eee5", "text-2": "#ddd6cc", muted: "#aba49b", faint: "#9c958c", accent: "#c9f24b", "on-accent": "#0a0d02", ok: "#bcd1c1", warn: "#e3b65e", danger: "#ff7a8f", code: "#c5db8a" },
+  light: { canvas: "#f6f6ec", panel: "#fcfcf6", raised: "#ffffff", hover: "#edeedd", selected: "#e9f2c8", line: "#dedfce", "line-strong": "#b3b59c", "code-bg": "#eceddd", text: "#14180a", "text-2": "#2c3220", muted: "#565b47", faint: "#5f6450", accent: "#33450a", "on-accent": "#ddf686", ok: "#2f6b4a", warn: "#8a5300", danger: "#b0123a", code: "#4c650c" },
 };
 
 /** Colour tokens a plugin theme may set: the app's own CSS variables, without "--". */
@@ -207,10 +207,11 @@ function readable(color: Rgb, ground: Rgb, need: number, toward: Rgb): Rgb {
 
 const WHITE: Rgb = [255, 255, 255];
 const BLACK: Rgb = [0, 0, 0];
-// How far each surface steps away from the background, toward white in Dark and toward black (or,
+const LIME: Rgb = [201, 242, 75];
+// How far each surface steps away from the background, toward white in Dark (the selected row toward lime) and toward black (or,
 // for panels, white) in Light. On black these are exactly the values in app.css.
 const STEPS: Record<Side, Record<string, [Rgb, number]>> = {
-  dark: { panel: [WHITE, 5 / 255], raised: [WHITE, 13 / 255], hover: [WHITE, 21 / 255], selected: [WHITE, 27 / 255], line: [WHITE, 28 / 255], "line-strong": [WHITE, 44 / 255], "code-bg": [WHITE, 17 / 255] },
+  dark: { panel: [WHITE, 5 / 255], raised: [WHITE, 13 / 255], hover: [WHITE, 21 / 255], selected: [LIME, 0.14], line: [WHITE, 28 / 255], "line-strong": [WHITE, 44 / 255], "code-bg": [WHITE, 17 / 255] },
   light: { panel: [WHITE, 0.6], raised: [WHITE, 0.85], hover: [BLACK, 0.04], selected: [BLACK, 0.07], line: [BLACK, 0.09], "line-strong": [BLACK, 0.25], "code-bg": [BLACK, 0.04] },
 };
 // With an accent, neutral surfaces take on a little of its hue, more on lines than on backgrounds.

@@ -61,7 +61,7 @@
 :where(.sp-native-console) .ide-layout :focus-visible { outline:2px solid var(--sp-accent); outline-offset:3px; }
 @media(max-width:900px) { :where(.sp-native-console) .ide-layout { grid-template-columns:220px minmax(0,1fr); } :where(.sp-native-console) .ide-main { padding:16px; } }
 @media(max-width:600px) { :where(.sp-native-console) .ide-layout { grid-template-columns:1fr; } :where(.sp-native-console) .ide-sidebar { border-right:0; border-bottom:1px solid var(--sp-border); } #ide-session-list { max-height:220px; } :where(.sp-native-console) .ide-launcher { margin:24px auto; } }
-:where(.sp-native-console) .sp-brand-mark { display: inline-block; flex: none; background: currentColor; -webkit-mask: url("/noyce-mark-small.svg") center / contain no-repeat; mask: url("/noyce-mark-small.svg") center / contain no-repeat; }
+:where(.sp-native-console) .sp-brand-mark { display: inline-block; flex: none; background: currentColor; -webkit-mask: url("/noyce-mark.svg") center / contain no-repeat; mask: url("/noyce-mark.svg") center / contain no-repeat; }
 
 :where(.sp-native-console) {
   --bg: var(--sp-bg);

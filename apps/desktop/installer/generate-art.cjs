@@ -7,46 +7,31 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const palette = {
-  lanes: ['#FFB38A', '#DD9064', '#B85A2A'],
-  markOnLight: '#103C46',
+  mark: '#C9F24B',
+  markOnLight: '#33450A',
   canvasDark: '#000000',
   raisedDark: '#0D0D0D',
   borderDark: '#1C1C1C',
-  heatDark: ['#0D0D0D', '#103C46', '#2E6B73', '#B85A2A', '#DD9064'],
-  canvasLight: '#F5EEE5',
-  raisedLight: '#FBF8F3',
-  borderLight: '#E2D9CD',
-  heatLight: ['#ECE4D8', '#BCD1C1', '#5E8F96', '#B85A2A', '#8A3F17'],
+  heatDark: ['#0D0D0D', '#1F2B08', '#4C650C', '#8CB518', '#C9F24B'],
+  canvasLight: '#F6F6EC',
+  raisedLight: '#FCFCF6',
+  borderLight: '#DEDFCE',
+  heatLight: ['#ECEDDD', '#DDF686', '#AEDB2A', '#6A8B10', '#33450A'],
   white: '#ffffff',
 };
 const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
 
-// The mark, built from the same construction as web/public/noyce-mark.svg (256 units): three lanes of
-// width W and gap G run an N whose turns are concentric arcs and whose diagonal sits at 60 degrees.
-// `colors` is one colour (the solid small-size cut, for marks under 56 px) or three (the lanes).
+// The mark, the same shape as web/public/noyce-mark.svg (256 units): a square with 48 unit corners and
+// two wedges, each with a rounded tip of radius 8.
 const MARK = (() => {
-  const W = 12.5, G = 5, R0 = 4, T = 33.5, OS = 2.5, WR = 3 * W + 2 * G, phi = Math.PI / 6;
-  const c1y = T + R0 + WR;
-  const dx = (2 * R0 + WR + (256 - 2 * c1y) * Math.sin(phi)) / Math.cos(phi);
-  return { W, G, R0, WR, c1: [(256 - dx) / 2, c1y], c2: [(256 + dx) / 2, 256 - c1y], yb: 256 - T - OS, yt: T + OS };
-})();
-function markBand(a, b) {
-  const { R0, WR, c1, c2, yb, yt } = MARK;
-  const arc = ([cx, cy], r, from, to) => Array.from({ length: 25 }, (_, i) => {
-    const t = from + (to - from) * i / 24;
+  const arc = (cx, cy, r, from, to) => Array.from({ length: 25 }, (_, i) => {
+    const t = (from + (to - from) * i / 24) * Math.PI / 180;
     return [cx + r * Math.cos(t), cy + r * Math.sin(t)];
   });
-  const [a1, a2, b1, b2] = [R0 + a, R0 + WR - a, R0 + b, R0 + WR - b];
-  const up = 11 * Math.PI / 6, down = 5 * Math.PI / 6;
-  return [[c1[0] - a1, yb], ...arc(c1, a1, Math.PI, up), ...arc(c2, a2, down, 0), [c2[0] + a2, yt],
-    [c2[0] + b2, yt], ...arc(c2, b2, 0, down), ...arc(c1, b1, up, Math.PI), [c1[0] - b1, yb]];
-}
-function mark(x, y, size, colors) {
-  const s = size / 256;
-  const place = poly => poly.map(([px, py]) => [x + px * s, y + py * s]);
-  if (typeof colors === 'string') return [{ poly: place(markBand(0, MARK.WR)), color: colors }];
-  return colors.map((color, i) => ({ poly: place(markBand(i * (MARK.W + MARK.G), i * (MARK.W + MARK.G) + MARK.W)), color }));
-}
+  const half = [[115.81, 24], ...arc(168, 144, 8, 160, 0), [176, 24], ...arc(184, 72, 48, -90, 0), ...arc(184, 184, 48, 0, 90)];
+  return [...half, ...half.map(([x, y]) => [256 - x, 256 - y])];
+})();
+const mark = (x, y, size, color) => [{ poly: MARK.map(([px, py]) => [x + px * size / 256, y + py * size / 256]), color }];
 const rect = (x, y, w, h, color) => ({ poly: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], color });
 
 function inside(poly, px, py) {
@@ -122,7 +107,7 @@ function png({ w, h, pixels }, dpi) {
 // Windows wizard side panel (Welcome and Finish pages), 164x314 at 100%.
 function wizardImage() {
   const shapes = [
-    ...mark(32, 72, 100, palette.lanes),
+    ...mark(32, 72, 100, palette.mark),
   ];
   // The activity heat ramp, as in the app's usage view.
   shapes.push(rect(38, 250, 86, 1, palette.borderDark));

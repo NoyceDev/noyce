@@ -1,7 +1,7 @@
 /* The homepage. Same type and movement as Jake's page, but calmer: the app is what moves. */
 .nl { --app: #050505; --app-2: #0d0d0d; --app-line: rgb(255 255 255 / .1); --soft: #aeb9b9; --low: #ff8a76; --warm: #e6b35a; }
 .nl h1, .nl .nl-head h2 { font-family: var(--pm-display); font-weight: 600; letter-spacing: -.04em; color: #fff; text-wrap: balance; }
-.nl-kicker { font-size: clamp(14.5px, 1.15vw, 16.5px); font-weight: 550; line-height: 1.4; color: #e9a27b; text-wrap: balance; }
+.nl-kicker { font-size: clamp(14.5px, 1.15vw, 16.5px); font-weight: 550; line-height: 1.4; color: var(--pm-brand-text); text-wrap: balance; }
 .nl-fine { font-size: 14px; line-height: 1.5; color: var(--pm-text-3); }
 .nl-fine a { color: var(--pm-text); text-decoration: underline; text-underline-offset: 4px; }
 
@@ -26,7 +26,7 @@
 .nl-thing img { pointer-events: none; }
 .nl-thing.is-jake { width: calc(var(--thing) * 1.18); margin-bottom: calc(var(--thing) * -.13); }
 .nl-thing.is-jake svg > ellipse { display: none; }
-.nl-tank { --fill: #8fb7be; display: grid; place-items: center; align-content: center; gap: 7%; width: var(--thing); height: var(--thing); overflow: hidden; border-radius: 27%; background: #131313; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .14), inset 0 1px 0 rgb(255 255 255 / .16); }
+.nl-tank { --fill: #8cb518; display: grid; place-items: center; align-content: center; gap: 7%; width: var(--thing); height: var(--thing); overflow: hidden; border-radius: 27%; background: #131313; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .14), inset 0 1px 0 rgb(255 255 255 / .16); }
 .nl-tank.is-claude-code { --fill: #b85a2a; }
 .nl-tank.is-codex { --fill: #4a55c9; }
 .nl-tank.is-antigravity { --fill: #1f7f78; }
@@ -92,15 +92,15 @@
 .nl-code > .is-new span { color: #dfe9ea; }
 .nl-code code { overflow: hidden; font: inherit; text-overflow: ellipsis; white-space: pre; }
 .nl-code .is-add { background: rgb(143 211 174 / .09); }
-.nl-code .is-new { background: rgb(143 183 190 / .3); }
-.nl-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 18px; margin: 10px 18px 12px 56px; padding: 14px 14px 14px 18px; border-radius: 18px; background: #191c1d; box-shadow: inset 0 0 0 1px rgb(143 183 190 / .26); }
+.nl-code .is-new { background: rgb(201 242 75 / .3); }
+.nl-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 18px; margin: 10px 18px 12px 56px; padding: 14px 14px 14px 18px; border-radius: 18px; background: #191c1d; box-shadow: inset 0 0 0 1px rgb(201 242 75 / .26); }
 .nl-note p { flex: 1 1 220px; }
-.nl-note button { height: 44px; padding: 0 18px; border: 0; border-radius: 999px; background: #8fb7be; color: #000; font: 600 14.5px/1 var(--pm-sans); cursor: pointer; }
-.nl-note button:hover { background: #a9d0d7; }
-.nl-note span { display: flex; align-items: center; gap: 8px; min-height: 44px; padding-right: 6px; font-size: 14px; font-weight: 550; color: #cfe6ea; }
+.nl-note button { height: 44px; padding: 0 18px; border: 0; border-radius: 999px; background: var(--pm-action); color: #000; font: 600 14.5px/1 var(--pm-sans); cursor: pointer; }
+.nl-note button:hover { background: var(--pm-action-hover); }
+.nl-note span { display: flex; align-items: center; gap: 8px; min-height: 44px; padding-right: 6px; font-size: 14px; font-weight: 550; color: var(--pm-on-moss); }
 
 /* Jake */
-.nl-jake { background: radial-gradient(46% 42% at 50% 62%, rgb(184 90 42 / .24), transparent); overflow: clip; }
+.nl-jake { background: radial-gradient(46% 42% at 50% 62%, rgb(201 242 75 / .12), transparent); overflow: clip; }
 .nl-crew { position: relative; width: min(1180px, 100% - 24px); aspect-ratio: 1180 / 190; margin: clamp(48px, 6vw, 84px) auto 0; }
 
 .nl .pm-downloads { padding-block: clamp(72px, 9vw, 120px) clamp(88px, 10vw, 140px); }

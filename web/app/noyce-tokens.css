@@ -1,6 +1,6 @@
 /* Canonical visual tokens shared by the daemon console, web app, Remote and site.
-   World: Petrol & Copper. True black (dark) and warm paper (light) grounds; petrol carries
-   controls and focus, copper is the call to action and the brand mark, warm copper marks what needs you. Names are stable; values define the world. */
+   World: Lime & Moss. True black (dark) and pale paper (light) grounds; lime is the brand, controls,
+   focus and the call to action, moss is its darker second, amber marks what needs you. Names are stable; values define the world. */
 @font-face { font-family: Inter; src: url('/fonts/inter-variable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
 @font-face { font-family: Geist; src: url('/fonts/geist-variable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
 @font-face { font-family: 'JetBrains Mono'; src: url('/fonts/jetbrains-mono.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
@@ -18,28 +18,29 @@
   --sp-text: #f5eee5;
   --sp-text-2: #ddd6cc;
   --sp-text-3: #aba49b;
-  /* Petrol: controls and focus. Copper: calls to action. Warm copper: attention (needs you). */
-  --sp-primary: #8fb7be;
-  --sp-primary-text: #8fb7be;
-  --sp-on-primary: #050505;
-  --sp-accent: #8fb7be;
-  --sp-accent-soft: rgb(143 183 190 / .14);
-  --sp-cta-bg: #b85a2a;
-  --sp-cta-text: #ffffff;
-  --sp-cta-hover: #c96a38;
+  /* Lime: brand, controls, focus and calls to action. Moss: second. Amber: attention (needs you). */
+  --sp-secondary: #55720f;
+  --sp-primary: #c9f24b;
+  --sp-primary-text: #c9f24b;
+  --sp-on-primary: #0a0d02;
+  --sp-accent: #c9f24b;
+  --sp-accent-soft: rgb(201 242 75 / .14);
+  --sp-cta-bg: #c9f24b;
+  --sp-cta-text: #0a0d02;
+  --sp-cta-hover: #ddf686;
   --sp-hover: rgb(245 238 229 / .06);
   --sp-pressed: rgb(245 238 229 / .1);
-  --sp-selected: rgb(143 183 190 / .16);
-  --sp-focus: #8fb7be;
+  --sp-selected: rgb(201 242 75 / .16);
+  --sp-focus: #c9f24b;
   --sp-knob: #f5eee5;
   --sp-scrim: rgb(0 0 0 / .7);
   --sp-font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --sp-font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
   --sp-font-display: Geist, Inter, -apple-system, "Segoe UI", sans-serif;
   --sp-font-features: "cv05", "cv08", "calt";
-  --sp-attention: #e39a6e;
+  --sp-attention: #f2b544;
   --sp-on-attention: #050505;
-  --sp-brand-mark: #dd9064;
+  --sp-brand-mark: #c9f24b;
 
   /* layout */
   --sp-radius-card: 10px;
@@ -88,12 +89,12 @@
   --sp-exhausted-soft: rgb(255 122 143 / .14);
   --sp-danger-soft: rgb(255 122 143 / .14);
 
-  /* activity heat ramp, level 0..4: dark ground into copper */
+  /* activity heat ramp, level 0..4: dark ground into lime */
   --sp-heat-0: #0d0d0d;
-  --sp-heat-1: #2a2a22;
-  --sp-heat-2: #5e3a22;
-  --sp-heat-3: #a9552a;
-  --sp-heat-4: #e08a57;
+  --sp-heat-1: #1f2b08;
+  --sp-heat-2: #4c650c;
+  --sp-heat-3: #8cb518;
+  --sp-heat-4: #c9f24b;
 
   /* motion */
   --sp-ease: cubic-bezier(.2, .8, .2, 1);
@@ -104,103 +105,105 @@
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
-    --sp-bg: #f5eee5;
-    --sp-surface: #fbf8f3;
-    --sp-surface-2: #ece5da;
-    --sp-surface-raised: #fffcf8;
-    --sp-surface-overlay: #fffcf8;
-    --sp-border: #e2d9cd;
-    --sp-border-strong: #b9ae9f;
-    --sp-text: #07171d;
-    --sp-text-2: #1d3138;
-    --sp-text-3: #4a5c61;
-    --sp-primary: #103c46;
-    --sp-primary-text: #103c46;
-    --sp-on-primary: #ffffff;
-    --sp-accent: #103c46;
-    --sp-accent-soft: rgb(16 60 70 / .10);
-    --sp-cta-bg: #b85a2a;
-    --sp-cta-text: #ffffff;
-    --sp-cta-hover: #a14c20;
-    --sp-hover: rgb(7 23 29 / .05);
-    --sp-pressed: rgb(7 23 29 / .09);
-    --sp-selected: #dce6dd;
-    --sp-focus: #103c46;
-    --sp-attention: #a4511f;
+    --sp-bg: #F6F6EC;
+    --sp-surface: #FCFCF6;
+    --sp-surface-2: #EDEEDD;
+    --sp-surface-raised: #FFFFFF;
+    --sp-surface-overlay: #FFFFFF;
+    --sp-border: #DEDFCE;
+    --sp-border-strong: #B3B59C;
+    --sp-text: #14180A;
+    --sp-text-2: #2C3220;
+    --sp-text-3: #565B47;
+    --sp-secondary: #4c650c;
+    --sp-primary: #33450A;
+    --sp-primary-text: #33450A;
+    --sp-on-primary: #ddf686;
+    --sp-accent: #33450A;
+    --sp-accent-soft: rgb(51 69 10 / .10);
+    --sp-cta-bg: #33450a;
+    --sp-cta-text: #ddf686;
+    --sp-cta-hover: #4c650c;
+    --sp-hover: rgb(20 24 10 / .05);
+    --sp-pressed: rgb(20 24 10 / .09);
+    --sp-selected: #E9F2C8;
+    --sp-focus: #33450A;
+    --sp-attention: #8A5300;
     --sp-on-attention: #ffffff;
-    --sp-brand-mark: #103c46;
-    --sp-scrim: rgb(7 23 29 / .28);
+    --sp-brand-mark: #33450A;
+    --sp-scrim: rgb(20 24 10 / .28);
     --sp-card-shadow: none;
-    --sp-shadow-popover: 0 12px 28px rgb(7 23 29 / .14), 0 2px 6px rgb(7 23 29 / .08);
-    --sp-card-hover-border: #b9ae9f;
+    --sp-shadow-popover: 0 12px 28px rgb(20 24 10 / .14), 0 2px 6px rgb(20 24 10 / .08);
+    --sp-card-hover-border: #B3B59C;
     --sp-ok: #2f6b4a;
     --sp-low: #8a5300;
     --sp-warn: #8a5300;
     --sp-exhausted: #b0123a;
     --sp-danger: #b0123a;
     --sp-on-danger: #ffffff;
-    --sp-unknown: #55676b;
+    --sp-unknown: #5F6450;
     --sp-ok-soft: rgb(47 107 74 / .10);
     --sp-low-soft: rgb(138 83 0 / .10);
     --sp-warn-soft: rgb(138 83 0 / .10);
     --sp-exhausted-soft: rgb(176 18 58 / .09);
     --sp-danger-soft: rgb(176 18 58 / .09);
-    --sp-heat-0: #ece5da;
-    --sp-heat-1: #f3d3bd;
-    --sp-heat-2: #e3a47c;
-    --sp-heat-3: #c96a38;
-    --sp-heat-4: #b85a2a;
+    --sp-heat-0: #EDEEDD;
+    --sp-heat-1: #ddf686;
+    --sp-heat-2: #aedb2a;
+    --sp-heat-3: #6a8b10;
+    --sp-heat-4: #33450a;
   }
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --sp-bg: #f5eee5;
-  --sp-surface: #fbf8f3;
-  --sp-surface-2: #ece5da;
-  --sp-surface-raised: #fffcf8;
-  --sp-surface-overlay: #fffcf8;
-  --sp-border: #e2d9cd;
-  --sp-border-strong: #b9ae9f;
-  --sp-text: #07171d;
-  --sp-text-2: #1d3138;
-  --sp-text-3: #4a5c61;
-  --sp-primary: #103c46;
-  --sp-primary-text: #103c46;
-  --sp-on-primary: #ffffff;
-  --sp-accent: #103c46;
-  --sp-accent-soft: rgb(16 60 70 / .10);
-  --sp-cta-bg: #b85a2a;
-  --sp-cta-text: #ffffff;
-  --sp-cta-hover: #a14c20;
-  --sp-hover: rgb(7 23 29 / .05);
-  --sp-pressed: rgb(7 23 29 / .09);
-  --sp-selected: #dce6dd;
-  --sp-focus: #103c46;
-  --sp-attention: #a4511f;
+  --sp-bg: #F6F6EC;
+  --sp-surface: #FCFCF6;
+  --sp-surface-2: #EDEEDD;
+  --sp-surface-raised: #FFFFFF;
+  --sp-surface-overlay: #FFFFFF;
+  --sp-border: #DEDFCE;
+  --sp-border-strong: #B3B59C;
+  --sp-text: #14180A;
+  --sp-text-2: #2C3220;
+  --sp-text-3: #565B47;
+  --sp-secondary: #4c650c;
+    --sp-primary: #33450A;
+  --sp-primary-text: #33450A;
+  --sp-on-primary: #ddf686;
+  --sp-accent: #33450A;
+  --sp-accent-soft: rgb(51 69 10 / .10);
+  --sp-cta-bg: #33450a;
+  --sp-cta-text: #ddf686;
+  --sp-cta-hover: #4c650c;
+  --sp-hover: rgb(20 24 10 / .05);
+  --sp-pressed: rgb(20 24 10 / .09);
+  --sp-selected: #E9F2C8;
+  --sp-focus: #33450A;
+  --sp-attention: #8A5300;
   --sp-on-attention: #ffffff;
-  --sp-brand-mark: #103c46;
-  --sp-scrim: rgb(7 23 29 / .28);
+  --sp-brand-mark: #33450A;
+  --sp-scrim: rgb(20 24 10 / .28);
   --sp-card-shadow: none;
-  --sp-shadow-popover: 0 12px 28px rgb(7 23 29 / .14), 0 2px 6px rgb(7 23 29 / .08);
-  --sp-card-hover-border: #b9ae9f;
+  --sp-shadow-popover: 0 12px 28px rgb(20 24 10 / .14), 0 2px 6px rgb(20 24 10 / .08);
+  --sp-card-hover-border: #B3B59C;
   --sp-ok: #2f6b4a;
   --sp-low: #8a5300;
   --sp-warn: #8a5300;
   --sp-exhausted: #b0123a;
   --sp-danger: #b0123a;
   --sp-on-danger: #ffffff;
-  --sp-unknown: #55676b;
+  --sp-unknown: #5F6450;
   --sp-ok-soft: rgb(47 107 74 / .10);
   --sp-low-soft: rgb(138 83 0 / .10);
   --sp-warn-soft: rgb(138 83 0 / .10);
   --sp-exhausted-soft: rgb(176 18 58 / .09);
   --sp-danger-soft: rgb(176 18 58 / .09);
-  --sp-heat-0: #ece5da;
-  --sp-heat-1: #f3d3bd;
-  --sp-heat-2: #e3a47c;
-  --sp-heat-3: #c96a38;
-  --sp-heat-4: #b85a2a;
+  --sp-heat-0: #EDEEDD;
+  --sp-heat-1: #ddf686;
+  --sp-heat-2: #aedb2a;
+  --sp-heat-3: #6a8b10;
+  --sp-heat-4: #33450a;
 }
 
 :root[data-theme="dark"] { color-scheme: dark; }

@@ -30,7 +30,7 @@ See [docs/PRODUCT.md](docs/PRODUCT.md) and [AGENTS.md](AGENTS.md). Binding for d
 
 ## Brand Commitments
 
-Lowercase wordmark `noyce` and the lanes mark, a letter N drawn as three parallel lanes (`web/public/noyce-mark.svg`). The visual world is true black (the default) and cream grounds, petrol for controls and focus, copper for the main call to action and for what needs the user, Inter for the interface, Geist for display type and JetBrains Mono for code, all self-hosted (see [DESIGN.md](DESIGN.md)).
+Lowercase wordmark `noyce` and the mark, a letter N cut from a rounded square (`web/public/noyce-mark.svg`). The visual world is true black (the default) and pale paper grounds, lime (moss on light) for the brand, controls and the main call to action, a darker moss as its second, amber for what needs the user, copper for Jake alone, Inter for the interface, Geist for display type and JetBrains Mono for code, all self-hosted (see [DESIGN.md](DESIGN.md)).
 
 ## Evidence on Hand
 

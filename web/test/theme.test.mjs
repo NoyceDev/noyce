@@ -18,7 +18,7 @@ globalThis.requestAnimationFrame = () => {};
 const theme = await import('../lib/theme.ts');
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const css = read('../app-ui/app.css');
-const BLACK = { canvas: '#000000', panel: '#050505', raised: '#0d0d0d', hover: '#151515', selected: '#1b1b1b', line: '#1c1c1c', 'line-strong': '#2c2c2c', 'code-bg': '#111111', 'on-accent': '#050505', 'on-attention': '#050505', 'warn-bg': '#17130a' };
+const BLACK = { canvas: '#000000', panel: '#050505', raised: '#0d0d0d', hover: '#151515', selected: '#1c220b', line: '#1c1c1c', 'line-strong': '#2c2c2c', 'code-bg': '#111111', 'on-accent': '#0a0d02', 'on-attention': '#050505', 'warn-bg': '#17130a' };
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const contrast = (a, b) => theme.contrastRatio(rgb(a), rgb(b));
 const block = (selector) => {
@@ -32,7 +32,7 @@ test('the dark theme is true black, in the app and in the colours the settings s
   const dark = block(':root'), light = block(":root[data-theme='light']");
   for (const [token, value] of Object.entries(BLACK)) assert.equal(dark[token], value, `--${token}`);
   assert.equal(dark.text, '#f5eee5');
-  assert.equal(dark.accent, '#8fb7be');
+  assert.equal(dark.accent, '#c9f24b');
   for (const [side, colors] of [['dark', dark], ['light', light]])
     for (const [token, value] of Object.entries(theme.NOYCE_COLORS[side])) assert.equal(value, colors[token], `${side} --${token}`);
 });
@@ -76,9 +76,7 @@ test('the page has its colours before anything is drawn', () => {
 
 test('the old blue-black is gone everywhere it was a background', () => {
   const found = spawnSync('git', ['grep', '-InoiE', '040D11|0B1C22|0F2127|13262C|15282E|26393F|0D1015|07171D', '--', '.', ':!web/public/downloads', ':!web/test', ':!web/components/jake', ':!crates/daemon/src/app-ui.js'], { cwd: new URL('../../', import.meta.url), encoding: 'utf8' });
-  // 07171D stays the ink of the Light theme and of its window buttons.
-  const ink = /^(web\/app-ui\/app\.css|web\/app\/noyce-tokens\.css|web\/lib\/theme\.ts|web\/e2e\/ui-pass\.spec\.ts|apps\/desktop\/src\/security\.ts|DESIGN\.md):\d+:07171D$/i;
-  assert.deepEqual(found.stdout.trim().split('\n').filter((line) => line && !ink.test(line)), []);
+  assert.equal(found.stdout.trim(), '');
 });
 
 test('any accent keeps the dark theme black, with panels that step up in order', () => {

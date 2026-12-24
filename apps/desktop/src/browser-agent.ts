@@ -192,4 +192,4 @@ export class PageLog {
 }
 
 /** Outline shown on the page itself while an agent acts on it. */
-export const CONTROL_CSS = 'html { outline: 3px solid #dd9064 !important; outline-offset: -3px !important; }';
+export const CONTROL_CSS = 'html { outline: 3px solid #c9f24b !important; outline-offset: -3px !important; }';

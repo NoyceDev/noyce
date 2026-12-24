@@ -68,8 +68,8 @@ export function drawOutfit(name: JakeOutfit, { suit, face, hat, held }: Layers, 
       for (const cx of [118, 182]) dot(face, cx, 162, 29, "#FFFFFF", { "fill-opacity": 0.14, stroke: "#F5EEE5", "stroke-width": 6 });
       line(face, "M147 158 Q150 154 153 158", "#F5EEE5", 6);
       line(face, "M89 156 L60 148 M211 156 L240 148", "#F5EEE5", 6);
-      path(held, "M150 240 L122 226 Q116 240 122 256 Z M150 240 L178 226 Q184 240 178 256 Z", "#2E6B73");
-      box(held, 141, 231, 18, 19, 6, "#8FB7BE");
+      path(held, "M150 240 L122 226 Q116 240 122 256 Z M150 240 L178 226 Q184 240 178 256 Z", "#4C650C");
+      box(held, 141, 231, 18, 19, 6, "#C9F24B");
       const pen = el("g", { transform: "rotate(28 242 210)" }, held);
       box(pen, 236, 140, 15, 74, 5, "#D9412F");
       path(pen, "M236 142 L243.5 118 L251 142 Z", "#F5DCC0");
@@ -95,17 +95,17 @@ export function drawOutfit(name: JakeOutfit, { suit, face, hat, held }: Layers, 
     }
     case "secretary": {
       line(hat, "M58 142 Q58 66 150 66 Q242 66 242 142", "#F1F4F5", 12);
-      box(hat, 42, 128, 28, 52, 13, "#25433F");
-      box(hat, 230, 128, 28, 52, 13, "#25433F");
-      box(hat, 47, 138, 9, 32, 4.5, "#4FB3A9");
-      box(hat, 244, 138, 9, 32, 4.5, "#4FB3A9");
+      box(hat, 42, 128, 28, 52, 13, "#33450A");
+      box(hat, 230, 128, 28, 52, 13, "#33450A");
+      box(hat, 47, 138, 9, 32, 4.5, "#8CB518");
+      box(hat, 244, 138, 9, 32, 4.5, "#8CB518");
       line(hat, "M56 178 Q60 214 104 212", "#F1F4F5", 6);
-      box(hat, 98, 204, 24, 15, 7.5, "#25433F");
+      box(hat, 98, 204, 24, 15, 7.5, "#33450A");
       const board = el("g", { transform: "rotate(9 238 218)" }, held);
       box(board, 204, 176, 62, 78, 7, "#8A5A3A");
       box(board, 210, 186, 50, 62, 3, "#FBF6EC");
       box(board, 222, 170, 26, 13, 5, "#C9D3D6");
-      line(board, "M218 200 l4 4 7 -8 M218 216 l4 4 7 -8", "#2E8C80", 4);
+      line(board, "M218 200 l4 4 7 -8 M218 216 l4 4 7 -8", "#4C650C", 4);
       line(board, "M236 201 h17 M236 217 h17 M218 233 h35", "#C9BBA6", 4);
       paw(214, 240);
       return 0;
@@ -128,7 +128,7 @@ export function drawOutfit(name: JakeOutfit, { suit, face, hat, held }: Layers, 
     case "morning": {
       box(held, 200, 186, 52, 54, 9, "#F5EEE5");
       line(held, "M252 200 q22 0 18 17 q-3 13 -20 11", "#F5EEE5", 8);
-      box(held, 200, 206, 52, 11, 0, "#2E6B73");
+      box(held, 200, 206, 52, 11, 0, "#4C650C");
       line(held, "M214 176 q-7 -10 0 -19 q7 -9 0 -18 M236 176 q-7 -10 0 -19 q7 -9 0 -18", "#F5EEE5", 5, { opacity: 0.5, class: "jk-steam" });
       paw(204, 234);
       return 0;

@@ -26,7 +26,7 @@ test('Settings is a full page on desktop, not a small modal', async ({ page, ope
   expect(box?.height ?? 0).toBeGreaterThan(780);
 });
 
-test('a switch that is on is not the copper call to action, and a disabled primary is neutral', async ({ page, openApp }) => {
+test('a switch that is on is not the lime call to action, and a disabled primary is neutral', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openApp('#settings');
   const colors = await page.evaluate(() => {
@@ -37,20 +37,20 @@ test('a switch that is on is not the copper call to action, and a disabled prima
     document.body.append(probe);
     const disabledBg = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    return { copper: root.getPropertyValue('--copper').trim(), toggle: root.getPropertyValue('--toggle-on').trim(), disabledBg };
+    return { action: root.getPropertyValue('--action').trim(), toggle: root.getPropertyValue('--toggle-on').trim(), disabledBg };
   });
-  expect(colors.copper).not.toBe('');
-  expect(colors.toggle.toUpperCase()).not.toBe(colors.copper.toUpperCase());
-  expect(colors.disabledBg).not.toBe('rgb(184, 90, 42)');
+  expect(colors.action).not.toBe('');
+  expect(colors.toggle.toUpperCase()).not.toBe(colors.action.toUpperCase());
+  expect(colors.disabledBg).not.toBe('rgb(201, 242, 75)');
 });
 
-// Petrol & Copper: the light ground is the approved warm paper, not the old cream or a stark white.
-test('the light theme is the warm paper ground with dark petrol text', async ({ page, openApp }) => {
+// Lime & Moss: the light ground is pale paper, not the old cream or a stark white.
+test('the light theme is the pale paper ground with near-black moss text', async ({ page, openApp }) => {
   await page.addInitScript(() => localStorage.setItem('noyce-theme', 'light'));
   await openApp('');
   const [canvas, text] = await page.evaluate(() => ['--canvas', '--text'].map((v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim().toUpperCase()));
-  expect(canvas).toBe('#F5EEE5');
-  expect(text).toBe('#07171D');
+  expect(canvas).toBe('#F6F6EC');
+  expect(text).toBe('#14180A');
 });
 
 const noSideScroll = (page: import('@playwright/test').Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
