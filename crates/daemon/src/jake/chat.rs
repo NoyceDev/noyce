@@ -130,7 +130,7 @@ pub(super) async fn say(
             (task, _) => task,
         };
         match task {
-            // He asked something too. His agent reads which of them the yes is for.
+            // His agent reads what the yes is for.
             Some(task) if meant.is_some_and(|it| !it.1) => {
                 let seen = db.jake_outbox(&task).map_err(|it| it.to_string())?;
                 *said_yes() = Some((task, seen));
@@ -226,8 +226,8 @@ fn asked_here(db: &Database, cards: Vec<Approval>, thread: &[ThreadMessage]) -> 
 }
 
 /// The task a "send it" is about: the one it names, the one of the message it answers, or the
-/// only one that waits. A bare yes is only for the draft it answers or the one just shown. False
-/// with it when the yes may be for something else he asked.
+/// only one that waits. A bare yes is for the draft it answers or the one just shown. False with it
+/// when the yes may be for something else: he asked more, or the draft was shown earlier.
 fn meant(
     db: &Database,
     text: &str,
@@ -238,10 +238,12 @@ fn meant(
         (Some(named), about) => (named, about, true),
         (None, _) if !says_yes(text) => return Ok(None),
         (None, Some(about)) => (None, Some(about), true),
-        (None, None) => match since_they_wrote(thread) {
-            Some(it) if it.draft.is_some() => (None, it.draft.map(str::to_owned), !it.asked),
-            _ => return Ok(None),
-        },
+        (None, None) => {
+            let since = since_they_wrote(thread);
+            let draft = since.and_then(|it| it.draft);
+            let sure = draft.is_some() && since.is_some_and(|it| !it.asked);
+            (None, draft.map(str::to_owned), sure)
+        }
     };
     let tasks = db.jake_tasks(true).map_err(|error| error.to_string())?;
     let mut waiting = tasks.into_iter().filter(|it| {
@@ -1167,6 +1169,8 @@ mod tests {
         assert_eq!(mean("send it"), None, "nothing waits");
         super::super::tools_tests::drafted(&db, "NOY-1");
         assert_eq!(mean("send it").as_deref(), Some("NOY-1"));
+        let yes = |thread: &[ThreadMessage]| meant(&db, "yes", None, thread).unwrap();
+        assert_eq!(yes(&[]), Some(("NOY-1".into(), false)), "shown earlier");
         super::super::tools_tests::drafted(&db, "NOY-2");
         assert_eq!(mean("send it"), None, "which one?");
         assert_eq!(mean("send noy-2").as_deref(), Some("NOY-2"));
@@ -1181,8 +1185,7 @@ mod tests {
             task_id: Some("NOY-1".into()),
             ..ThreadMessage::default()
         }];
-        let yes = |thread: &[ThreadMessage]| meant(&db, "yes", None, thread).unwrap();
-        assert_eq!(yes(&[]), None, "nothing was shown");
+        assert_eq!(yes(&[]), None, "which one?");
         assert_eq!(yes(&thread), Some(("NOY-1".into(), true)));
         thread.push(ThreadMessage {
             text: "Shall I also remind you at five?".into(),
@@ -1312,14 +1315,15 @@ mod tests {
             |keep: bool| json!({"type":"jake","op":"clear","since":since,"keep_important":keep});
         let cleared = async |keep: bool| {
             // Another test may be talking: one conversation at a time in a process.
-            for _ in 0..500 {
+            let begun = Instant::now();
+            loop {
                 let said = ask(clear(keep)).await;
                 if said["type"] != "error" {
                     return shown(&said);
                 }
+                assert!(begun.elapsed() < Duration::from_secs(5), "{said}");
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            panic!("it is never cleared");
         };
         assert_eq!(cleared(true).await, ["star", "news-1"]);
         assert_eq!(cleared(false).await, ["news-1"]);
