@@ -182,6 +182,34 @@ async fn he_does_in_noyce_what_the_person_can_and_asks_before_it_counts() {
     assert!(new.join(".git").exists());
     let seen = app(json!({"command":"projects"})).await.unwrap();
     assert!(seen.contains("new shop"), "{seen}");
+    // Its files and Git, without a chat in it.
+    std::fs::write(new.join("cart.js"), "1").unwrap();
+    let there = async |command: &str, more: Value| {
+        let mut with = json!({"session_id":new});
+        let more = more.as_object().unwrap().clone();
+        with.as_object_mut().unwrap().extend(more);
+        app(json!({"command":command,"with":with})).await
+    };
+    for (command, more, part) in [
+        ("git_repo_state", json!({}), "branch"),
+        ("git_branches", json!({}), "branches"),
+        ("repo_files", json!({}), "cart.js"),
+        ("repo_file", json!({"path":"cart.js"}), "cart.js"),
+        ("session_changes", json!({}), "cart.js"),
+        ("git_stage", json!({"path":"cart.js"}), "ok"),
+    ] {
+        let said = there(command, more).await;
+        assert!(
+            said.as_ref().is_ok_and(|it| it.contains(part)),
+            "{command}: {said:?}"
+        );
+    }
+    // A chat's own things need a chat, and only he names a folder this way.
+    let why = there("chat_compact", json!({})).await.unwrap_err();
+    assert!(why.contains("new shop"), "{why}");
+    let asked = json!({"type":"git_repo_state","session_id":new});
+    let reply = crate::remote::dispatch(&db, asked).await;
+    assert_eq!(reply["type"], "error", "{reply}");
     // Work can go there by its folder, also one Noyce has not seen.
     let found = super::tools::project(&*db.lock().await, dir.path().to_str()).unwrap();
     assert_eq!(Path::new(&found.repo_root), dir.path());

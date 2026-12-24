@@ -737,10 +737,23 @@ fn preview_attachment(file: &Path, named: &str) -> Result<Value, FileAccessError
     Ok(preview)
 }
 
+tokio::task_local! {
+    static PROJECT: PathBuf;
+}
+
+/// Runs a command of the app for a project's `folder` where it otherwise asks for a chat. Only
+/// Jake's tool does: an id from outside never names a folder.
+pub(crate) async fn in_project<T>(folder: PathBuf, command: impl Future<Output = T>) -> T {
+    PROJECT.scope(folder, command).await
+}
+
 pub(crate) fn resolve_session_workspace(
     db: &Database,
     session_id: &str,
 ) -> Result<PathBuf, &'static str> {
+    if let Ok(folder) = PROJECT.try_with(Clone::clone) {
+        return Ok(folder);
+    }
     if session_id.trim().is_empty() || session_id.len() > 128 {
         return Err("Invalid session");
     }
