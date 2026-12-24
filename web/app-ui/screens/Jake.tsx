@@ -1,5 +1,6 @@
 // Jake: one lasting conversation, like texting a person. What he found, finished or needs comes
 // as a message of his and is answered under it; everything else about him is behind his name.
+import { sentFrom } from '../ui/touch-keyboard';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -359,7 +360,7 @@ function Write({ onSend, onWake, answering, onAnswerNot }: { onSend: (text: stri
     return () => window.removeEventListener(COMPOSER_HANDOFF, take);
   });
   const ready = Boolean(text.trim() || files.length);
-  const send = () => { if (!ready) return; onSend(text.trim(), files); setText(''); setFiles([]); setProblem(''); box.current?.focus(); };
+  const send = () => { if (!ready) return; onSend(text.trim(), files); setText(''); setFiles([]); setProblem(''); sentFrom(box.current); };
   return (
     <form ref={form} className="jake-write" data-over={over || undefined} onSubmit={(e) => { e.preventDefault(); send(); }}
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }} onDragLeave={() => setOver(false)}
