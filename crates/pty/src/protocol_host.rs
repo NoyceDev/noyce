@@ -2207,6 +2207,8 @@ mod tests {
         // A question to the person needs no OK in any chat; one of another server does.
         let ask = |server: &str| json!({"ServerName": server, "ToolName": "ask_question"});
         assert!(answer(false, "call_mcp_tool", ask("noyce")).await);
+        assert!(answer(false, "call_mcp_tool", ask("noyce_6e89a083")).await);
+        assert!(!answer(false, "call_mcp_tool", ask("noyce_other")).await);
         assert!(!answer(false, "call_mcp_tool", ask("other")).await);
         assert!(!answer(false, "run_command", ask("noyce")).await);
     }

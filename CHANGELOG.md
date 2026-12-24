@@ -25,6 +25,7 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - Every message in the chat with Jake keeps its time.
 - Jake with Antigravity did not answer until its folder question was answered in a terminal. A question an agent asks in its terminal can be answered through him.
 - A Noyce that was started from inside a chat with Skip all passed that on to the Codex and Antigravity chats it opened.
+- Codex and Antigravity asked for your OK before they could ask you a question. The question comes straight away now.
 - In a narrow window the song in the footer covered the last agent's limit, and the chat's top row showed through the Overview.
 
 ## 2.5.1 - 2026-12-24

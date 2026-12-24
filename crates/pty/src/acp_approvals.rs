@@ -48,8 +48,18 @@ impl AcpPermissionRequest {
     /// of Noyce's tools only for Jake (`talks`).
     #[must_use]
     pub const fn is_free(&self, talks: bool) -> bool {
-        self.noyce_tool && (talks || self.asks_person)
+        self.asks_person || talks && self.noyce_tool
     }
+}
+
+/// Whether an agent means Noyce's server by `name`. Antigravity adds eight hex digits when its own
+/// settings have a server of that name too (`noyce_6e89a083`).
+fn is_noyce(name: &str) -> bool {
+    let key = noyce_core::integration::MCP_KEY;
+    name.strip_prefix(key).is_some_and(|rest| {
+        let added = rest.strip_prefix('_').unwrap_or_default();
+        rest.is_empty() || added.len() == 8 && added.bytes().all(|it| it.is_ascii_hexdigit())
+    })
 }
 
 /// Extracts an ADR 0032 approval request from an ACP JSON-RPC `session/request_permission` message.
@@ -115,10 +125,15 @@ pub fn parse_permission_request(msg: &Value) -> Option<AcpPermissionRequest> {
             .filter_map(|item| item.get("path").and_then(Value::as_str))
             .map(str::to_owned)
             .collect(),
-        asks_person: tool_call
-            .pointer("/rawInput/ToolName")
-            .and_then(Value::as_str)
-            == Some("ask_question"),
+        asks_person: tool_call.get("name").and_then(Value::as_str) == Some("call_mcp_tool")
+            && tool_call
+                .pointer("/rawInput/ToolName")
+                .and_then(Value::as_str)
+                == Some("ask_question")
+            && tool_call
+                .pointer("/rawInput/ServerName")
+                .and_then(Value::as_str)
+                .is_some_and(is_noyce),
         noyce_tool: tool_call.get("name").and_then(Value::as_str) == Some("call_mcp_tool")
             && matches!(
                 tool_call
