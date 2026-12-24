@@ -2484,6 +2484,7 @@ fn permission_marks(agent: &str) -> &'static [&'static str] {
 /// print those words with "Yes" highlighted, so a typed Enter could confirm something else.
 const TERMINAL_TRUST_MARKS: &[&str] = &[
     "yes, i trust this folder",
+    "yes, i trust this repository",
     "do you trust the contents of this directory",
     "trust this folder? codex",
     "do you trust the contents of this project?",
@@ -2492,7 +2493,8 @@ const TERMINAL_TRUST_MARKS: &[&str] = &[
 /// The question each agent asks before first working in a folder (lower-cased screen text).
 fn trust_marks(agent: &str) -> &'static [&'static str] {
     match agent {
-        "claude" | "claude-code" => &["yes, i trust this folder"],
+        // Claude Code 2.1.357 names the repository a worktree belongs to.
+        "claude" | "claude-code" => &["yes, i trust this folder", "yes, i trust this repository"],
         // Codex 0.172 and later: "Folder access ... Trust this folder? ... 1. Trust and continue".
         "codex" => &[
             "do you trust the contents of this directory",
@@ -2526,6 +2528,7 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
             &[
                 "quick safety check",
                 "yes, i trust this folder",
+                "yes, i trust this repository",
                 "yes, i accept",
                 "select login method",
                 "paste code here if prompted",
@@ -5595,6 +5598,17 @@ mod tests {
         let moved = b"Quick safety check\r\n   No, exit\r\n > Yes, I trust this folder\r\n Enter to confirm";
         assert_eq!(trust("claude-code", moved), Some(true));
         assert_eq!(trust("claude-code", CLAUDE_READY), None);
+        // Claude Code 2.1.357 asks about the repository a worktree belongs to.
+        let repository = "Trust this repository?\r\n\r\n \u{2502} /work/shop\r\n \u{2502} Opened from /tmp/checkouts/shop\r\n\r\n Files here can run code without asking.\r\n Learn more: https://code.claude.com/docs/en/permissions\r\n\r\n \u{276f} No, exit\r\n   Yes, I trust this repository\r\n\r\n enter to confirm \u{b7} esc to cancel";
+        assert_eq!(
+            blocker("claude-code", repository.as_bytes()),
+            Some(SetupBlocker::TrustFolder)
+        );
+        assert_eq!(trust("claude-code", repository.as_bytes()), Some(false));
+        let chosen = repository
+            .replace("\u{276f} No", "  No")
+            .replace("  Yes", "\u{276f} Yes");
+        assert_eq!(trust("claude-code", chosen.as_bytes()), Some(true));
         // Codex 0.172 asks in other words, with "Trust and continue" first.
         let folder_access = "  Folder access\r\n  C:\\work\\app\r\n  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings.\r\n\u{203a} 1. Trust and continue\r\n  2. Back to Agent Command Center\r\n  enter continue \u{b7} esc back";
         assert_eq!(
@@ -5612,6 +5626,7 @@ mod tests {
         for screen in [
             CLAUDE_TRUST,
             moved,
+            repository.as_bytes(),
             folder_access.as_bytes(),
             codex.as_bytes(),
             agy,
