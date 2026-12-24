@@ -38,8 +38,8 @@ export default function Page() {
       <section>
         <h2>{"How do I arrange panes?"}</h2>
         <ul>
-          <li>{"Drag a pane by its grip handle (Drag NAME). Drop near an edge to Dock left, Dock right, Dock above or Dock below, a little further in to Swap panes, or on the centre to Join tab group. Press Escape to cancel."}</li>
-          <li>{"Move workspace pane in the title bar does the same with menus: pick a Pane, a Placement (Left of, Right of, Above, Below, Tab with, Swap with) and a Target, then select Move pane."}</li>
+          <li>{"Drag a pane by its grip handle (Drag NAME). A highlight shows the exact place it will take. Drop near an edge to Dock left, Dock right, Dock above or Dock below. Drop anywhere else on a pane, or on its header, to Add as a tab. Press Escape to cancel."}</li>
+          <li>{"Move workspace pane in the title bar does the same with menus, and can also swap two panes: pick a Pane, a Placement (Left of, Right of, Above, Below, Tab with, Swap with) and a Target, then select Move pane."}</li>
           <li>{"Drag a divider to resize. With the keyboard, focus a divider and use the arrow keys; Home resets it to half. Dragging a divider almost to the edge closes that pane, except Chat."}</li>
           <li>{"In a tab group, Open active tab in separate pane splits the tab out again. Each tab has a close button; closing a terminal or chat tab hides it and it keeps running."}</li>
           <li>{"File, diff and terminal panes have Tool layout in their header. Dock tools moves the open tools to the left, right, top or bottom of the chat, and Split tools or Group as tabs puts them side by side or in one tab group. Other panes stay where they are."}</li>
