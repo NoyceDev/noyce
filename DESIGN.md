@@ -2,13 +2,13 @@
 name: noyce
 description: Calm, conversation-first workspace for AI coding agents; datasheet precision for numbers.
 colors:
-  primary-dark: "#8fb7be"
-  primary-text-dark: "#8fb7be"
-  on-primary-dark: "#050505"
-  primary-light: "#103c46"
-  on-primary-light: "#ffffff"
-  attention-dark: "#e39a6e"
-  attention-light: "#a4511f"
+  primary-dark: "#c9f24b"
+  primary-text-dark: "#c9f24b"
+  on-primary-dark: "#0a0d02"
+  primary-light: "#33450a"
+  on-primary-light: "#ddf686"
+  attention-dark: "#f2b544"
+  attention-light: "#8a5300"
   canvas-dark: "#000000"
   surface-dark: "#050505"
   surface-raised-dark: "#0d0d0d"
@@ -18,30 +18,34 @@ colors:
   text-dark: "#f5eee5"
   text-secondary-dark: "#ddd6cc"
   text-muted-dark: "#aba49b"
-  canvas-light: "#f5eee5"
-  surface-light: "#fbf8f3"
-  surface-raised-light: "#fffcf8"
-  border-light: "#e2d9cd"
-  border-strong-light: "#b9ae9f"
-  text-light: "#07171d"
-  text-secondary-light: "#1d3138"
-  text-muted-light: "#4a5c61"
+  canvas-light: "#f6f6ec"
+  surface-light: "#fcfcf6"
+  surface-raised-light: "#ffffff"
+  border-light: "#dedfce"
+  border-strong-light: "#b3b59c"
+  text-light: "#14180a"
+  text-secondary-light: "#2c3220"
+  text-muted-light: "#565b47"
   ok-dark: "#bcd1c1"
   warn-dark: "#e3b65e"
   danger-dark: "#ff7a8f"
   ok-light: "#2f6b4a"
   warn-light: "#8a5300"
   danger-light: "#b0123a"
-  brand-petrol: "#103c46"
-  brand-copper: "#dd9064"
-  copper-fill: "#b85a2a"
-  on-copper-fill: "#ffffff"
-  copper-ink-dark: "#e08a57"
+  brand-lime: "#c9f24b"
+  on-lime: "#0a0d02"
+  brand-moss: "#33450a"
+  secondary-dark: "#55720f"
+  secondary-light: "#4c650c"
+  selected-dark: "#1c220b"
+  selected-light: "#e9f2c8"
+  jake-copper: "#dd9064"
+  lime-scale: ["#f8fde3", "#eefabf", "#ddf686", "#c9f24b", "#aedb2a", "#8cb518", "#6a8b10", "#4c650c", "#33450a", "#1f2b08", "#111904"]
   sage: "#bcd1c1"
   cream: "#f5eee5"
   icon-tile: "#000000"
-  heat-dark: ["#0d0d0d", "#2a2a22", "#5e3a22", "#a9552a", "#e08a57"]
-  heat-light: ["#ece5da", "#f3d3bd", "#e3a47c", "#c96a38", "#b85a2a"]
+  heat-dark: ["#0d0d0d", "#1f2b08", "#4c650c", "#8cb518", "#c9f24b"]
+  heat-light: ["#edeedd", "#ddf686", "#aedb2a", "#6a8b10", "#33450a"]
 typography:
   family: "Inter (self-hosted), -apple-system, Segoe UI, sans-serif"
   display-family: "Geist (self-hosted), Inter, sans-serif"
@@ -85,15 +89,15 @@ controls:
 
 ## Overview
 
-**Creative North Star: "Datasheet, conversation first."** Redesign of 2026-11-25, with the Petrol & Copper palette applied afterwards. Owner brief: replace the visual world, cover the whole app including marketing. Owner pin: simple and functional like the Claude app on a phone. The world comes from a component datasheet, where every number is a specification with its condition stated. It lends type, palette, density and one signature move; navigation and controls stay platform-standard.
+**Creative North Star: "Datasheet, conversation first."** Redesign of 2026-11-25, with the Lime & Moss palette applied on 2026-12-24. Owner brief: replace the visual world, cover the whole app including marketing. Owner pin: simple and functional like the Claude app on a phone. The world comes from a component datasheet, where every number is a specification with its condition stated. It lends type, palette, density and one signature move; navigation and controls stay platform-standard.
 
-Noyce keeps its lowercase wordmark; its mark is a letter N drawn as three parallel lanes. Interface chrome is calm: true black (dark) and cream (light) grounds, hairline rules, petrol for controls and focus, copper for the main call to action, the brand mark and what needs the user, and Inter throughout (Geist for display type). The activity heat ramp runs from the ground into copper.
+Noyce keeps its lowercase wordmark; its mark is a letter N cut from a rounded square. Interface chrome is calm: true black (dark) and pale paper (light) grounds, hairline rules, lime (moss on light) for the brand, the main action, links and focus, a darker moss for switches and selection, amber for what needs the user, and Inter throughout (Geist for display type). The activity heat ramp runs from the ground into lime.
 
 **Signature: the spec row.** Metrics read as an 11px uppercase column head, a tabular value, a smaller unit and, when a number is not exact, that in plain words or as a ~. There are no trust badges. Used for Insights totals, status bar limits, the conversation header and the site's illustrative tour.
 
 **Key Characteristics:**
 
-- One control colour (pale petrol on dark, deep petrol on cream) for focus, selection, links and switches, and copper (`copper-fill`) for the one main action of a screen; state colours only where they carry meaning.
+- One brand colour (lime on dark, moss on light) for focus, links and the one main action of a screen, and a darker moss (`secondary`) for switches, selection and quiet buttons; state colours only where they carry meaning.
 - Inter for the interface and site voice, Geist for display type; monospace only for code, commands and terminals.
 - Flat at rest with one shadow for floating layers; hairlines organise content.
 - Shape tells function: chevrons disclose, carets open menus and pickers, three dots open overflow, arrows navigate.
@@ -104,9 +108,9 @@ Noyce keeps its lowercase wordmark; its mark is a letter N drawn as three parall
 
 ### Primary
 
-- **Primary** (`primary-dark` / `primary-light`) is the control colour. Text on it uses `on-primary`. **Attention** (light copper in dark, burnt copper in light) marks what needs the user.
-- **Activity heat ramp** runs from the raised neutral to copper in five steps, so activity reads as the brand colour. Its legend labels the scale; colour never stands alone.
-- **Brand copper** (`brand-copper`) is the mark colour on dark and transparent grounds; the mark turns petrol (`brand-petrol`) where it sits on a light ground. App icon tiles are black (`icon-tile`) with the copper mark. Filled copper surfaces with white text use the deeper `copper-fill`; copper text and dots on dark use `copper-ink-dark`. Sage (`sage`) is the calm success tone.
+- **Primary** (`primary-dark` / `primary-light`) is the control colour. Text on it uses `on-primary`. **Attention** (amber) marks what needs the user.
+- **Activity heat ramp** runs from the raised neutral to lime in five steps (to moss on light), so activity reads as the brand colour. Its legend labels the scale; colour never stands alone.
+- **Lime** (`brand-lime`) is the mark colour on dark grounds, always with near-black (`on-lime`) on top of it; on light grounds the mark and actions turn **moss** (`brand-moss`), because lime is not readable there. **Secondary** moss fills switches and quiet buttons. **Copper** (`jake-copper`) belongs to Jake alone: his body, never a control, state or mark. Sage (`sage`) is the calm success tone.
 
 ### Secondary
 
@@ -158,7 +162,7 @@ Flat surfaces and hairlines provide the default depth; cards declare a border, n
 
 Controls use the 8px control radius; cards and popovers 10px; dialogs 14px; composers 14-16px; user bubbles 16px with a 6px tail corner. Segmented controls (theme, conversation filters) use a raised track with a surface thumb. Grid cells, dividers and reporting rows keep straight edges. Borders remain 1px.
 
-The canonical logo is an unframed letter N drawn as three parallel lanes, from `web/public/noyce-mark.svg`: the lanes share concentric turns, the diagonal sits at 60 degrees, and on dark grounds they run from deep copper (`copper-fill`) on the outside of the first turn through brand copper to light copper (`#FFB38A`). On light grounds all three lanes are petrol. Below 56 px drawn (40 px for the inline console mark) the lanes blur, so favicons, tray icons, small app icons and small inline marks use the solid small-size cut, `web/public/noyce-mark-small.svg`. Platform icons are generated from both by `scripts/generate-brand-assets.mjs`.
+The canonical logo is the letter N cut from a rounded square, from `web/public/noyce-mark.svg`: 48-unit corners on a 208-unit square, two wedges at 20 degrees with 8-unit rounded tips, and nothing inside the cuts. One drawing serves every size. It is lime on dark grounds and moss on light ones, because lime is not readable on white. App icons (`web/public/noyce-icon.svg`) are a lime N on a black tile with rounded, transparent corners; platforms that cut the corners themselves (iOS, Android, maskable) get the full square. Platform icons are generated by `scripts/generate-brand-assets.mjs`. The inverted icon, a black N on a lime tile, is kept finished in `docs/brand/icon-lime/`; `node scripts/generate-brand-assets.mjs lime` switches every platform to it.
 
 ## Components
 
