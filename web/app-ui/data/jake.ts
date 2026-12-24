@@ -53,7 +53,13 @@ export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: stri
 
 /** Asks Jake for something. Throws what the desktop said when it could not. */
 export async function askJake<T = JakeState>(source: Source, op: string, more: Record<string, unknown> = {}): Promise<T> {
-  return await source.command({ type: 'jake', op, ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T;
+  try {
+    return await source.command({ type: 'jake', op, ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T;
+  } catch (error) {
+    // What Noyce before 2.4.4 answers. The phone's own console is newer than the computer it shows.
+    if (error instanceof Error && /unsupported remote command/i.test(error.message)) throw new Error('The Noyce on this computer is from before Jake. Update it there, then try again.');
+    throw error;
+  }
 }
 
 /** What the person calls a task. */

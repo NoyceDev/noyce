@@ -162,16 +162,16 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
   if (state && !state.settings.met) return <JakeOnboarding source={source} state={state} onState={setState} />;
   const mood = state?.mood ?? 'watching';
   const here = !source.connection || source.connection.state === 'ready';
-  const line = !here ? (linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there.name}` : 'online';
-  const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
   const failed = !loaded && (error || stateError);
+  const line = !here ? (linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : failed ? 'not available' : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there.name}` : 'online';
+  const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
   return (
     <main className="panel jake" data-about={about || undefined}>
       <section className="jake-talk" aria-label="Conversation with Jake">
         {bar && createPortal(<>
           <button type="button" className="jake-who" aria-expanded={about} aria-controls={about ? 'jake-about' : undefined} onClick={() => setAbout(!about)}>
             <JakeFace mood={typing ? 'working' : mood} outfit={outfitOf(state)} size={40} follow />
-            <span className="jake-name"><strong>Jake</strong><span className="jake-online" data-off={!here || state?.away ? true : undefined}><i aria-hidden="true" /><span className="ellipsis" role="status">{line}</span></span></span>
+            <span className="jake-name"><strong>Jake</strong><span className="jake-online" data-off={!here || failed || state?.away ? true : undefined}><i aria-hidden="true" /><span className="ellipsis" role="status">{line}</span></span></span>
           </button>
           <button type="button" className="icon-btn" aria-label="Search messages" title="Search" aria-expanded={finding} onClick={() => setFinding(!finding)}><Icon name="search" size={18} /></button>
         </>, bar)}
