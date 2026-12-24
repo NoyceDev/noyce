@@ -93,7 +93,7 @@ import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { sendNowReceipt } from '../ui/queue';
 import { QueuedMessages } from './QueuedMessages';
 import { buildChatGallery, cacheBounded, collectChatImageSlots, type ImageGallery } from '../data/image-gallery';
-import { Attachments, followLink, hasNoFolder, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
+import { Attachments, followLink, loadPicture, hasNoFolder, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
 type Step = { id?: string; tool: string; text: string };
 type Block =
@@ -888,6 +888,9 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
     unseen,
   } = conv;
+  // Not the chat itself: it is a new object on every refresh, and the pictures would load again.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const picture = useMemo(() => loadPicture(source, chat), [source, chat.id, chat.hostedId, chat.workspace]);
   // A tap on a message shows its mark button, and a second tap hides it. Controls, links and
   // selecting text keep their own meaning.
   const [tapped, setTapped] = useState<string | null>(null);
@@ -954,7 +957,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               <ToolGroup source={source} chatId={chat.id} steps={b.steps} images={b.images} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} />
             </div>
           ) : b.kind === 'thought' ? (
-            <ReplyMarkdown key={b.m.id} text={b.m.text} thought />
+            <ReplyMarkdown key={b.m.id} text={b.m.text} thought picture={picture} />
           ) : b.m.role === 'user' ? (
             <Fragment key={b.m.id}>
             {b.m.id === continuedAt && handoff && <HandoffNotice handoff={handoff} />}
@@ -972,7 +975,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
             </Fragment>
           ) : (
             <div key={b.m.id} className="reply" data-event-id={b.m.id} data-tapped={tapped === b.m.id || undefined}>
-              <ReplyMarkdown text={b.m.text} />
+              <ReplyMarkdown text={b.m.text} picture={picture} />
               <div className="reply-meta">
                 <CopyButton text={b.m.text} label="Copy reply" />
                 <span title={new Date(b.m.at).toLocaleString()}>{stamp(b.m.at)}</span>

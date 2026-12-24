@@ -1057,6 +1057,44 @@ test('links in a reply never replace the app: files open in the file pane, web l
   expect(page.url()).toBe(before);
 });
 
+test('a reply and a Markdown file show the pictures they name', async ({ page, openApp }) => {
+  const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const reply = '**App** ![App before and after](/home/a/shop/out/app.png)\n\n![Gone](file:///home/a/shop/gone.png) ![Web](https://example.com/x.png) [notes](docs/notes.md)';
+  const asked: string[] = [];
+  await page.route(/\/api\/v1\/sessions(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const chat of body.sessions ?? body) chat.repo_path = '\\\\wsl.localhost\\Ubuntu-22.04\\home\\a\\shop';
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
+    json: [{ event_id: 'a-1', role: 'assistant', content: reply, tool_name: null, created_at: new Date().toISOString() }],
+  }));
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type !== 'repo_file') return route.continue();
+    asked.push(body.path);
+    if (body.path.endsWith('.md')) return route.fulfill({ json: { type: 'repo_file', path: 'docs/notes.md', kind: 'markdown', language: 'markdown', content: '![Plan](../out/plan.png)', revision: 'r1' } });
+    if (body.path.includes('gone')) return route.fulfill({ status: 404, json: { type: 'error', message: 'Path not found in workspace' } });
+    return route.fulfill({ json: { type: 'repo_file', path: 'out/app.png', kind: 'image', data_url: PIXEL } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const text = page.locator('.reply .md').filter({ hasText: 'App' });
+  const picture = text.getByRole('img', { name: 'App before and after' });
+  await expect(picture).toHaveAttribute('src', PIXEL);
+  // One that cannot be loaded, or is on the web, stays a link: never a broken picture, never fetched by itself.
+  await expect(text.getByRole('link', { name: 'Gone' })).toBeVisible();
+  await expect(text.getByRole('link', { name: 'Web' })).toHaveAttribute('href', 'https://example.com/x.png');
+  await expect(text.locator('img')).toHaveCount(1);
+  await picture.click();
+  await expect(page.getByRole('dialog').getByRole('img').first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await text.getByRole('link', { name: 'notes' }).click();
+  await expect(page.locator('.file-md').getByRole('img', { name: 'Plan' })).toHaveAttribute('src', PIXEL);
+  expect(asked).toContain('out/plan.png');
+});
+
 test('file:/// links and web addresses in inline code are links that never replace the app', async ({ page, openApp }) => {
   const reply = 'Updated [load_pipeline.py](file:///C:/Users/a/proj/load_pipeline.py). Preview runs at `http://localhost:8081`; run `npm run dev -- --port 8081`.';
   const asked: string[] = [];

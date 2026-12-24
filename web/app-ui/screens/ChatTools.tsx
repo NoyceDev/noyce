@@ -24,6 +24,7 @@ import type { RepoState } from '../ui/git-actions';
 import { when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { FileContents } from '../ui/FileContents';
+import type { LoadPicture } from '../ui/MarkdownHtml';
 import { ImageViewer } from '../ui/ImageViewer';
 import type { EditorPick } from '../ui/SendToAgent';
 import { MonacoEditor, type MonacoDiagnostic } from '../ui/MonacoEditor';
@@ -543,6 +544,26 @@ export function resolveWorkspacePath(href: string, folder = ''): string | null {
 }
 
 /**
+ * A file:/// link or an absolute path, for the computer to map into the chat's folder or to refuse;
+ * null for any other link. "/home/..." is absolute in a WSL chat, and elsewhere when it is in the
+ * chat's folder: agents also write "/docs/x.md" for a file of the project.
+ */
+function absoluteFile(href: string, chat: Chat): string | null {
+  if (/^file:\/\//i.test(href) || /^[a-z]:[\\/]/i.test(href)) return href;
+  const folder = chat.workspace || '';
+  const wsl = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]/i.test(folder);
+  const own = /^\/(?!\/)/.test(folder) && href.startsWith(`${encodeURI(folder.replace(/\/+$/, ''))}/`);
+  return /^\/(?!\/)/.test(href) && (wsl || own) ? `file://${href}` : null;
+}
+
+/** Loads the pictures a reply or a Markdown file of this chat names. */
+export const loadPicture = (source: Source, chat: Chat, folder?: string): LoadPicture => async (href) => {
+  const path = absoluteFile(href, chat) ?? resolveWorkspacePath(href, folder);
+  const file = path ? await openWorkspaceFile(source, chat.hostedId || chat.id, path) : null;
+  return file?.dataUrl?.startsWith('data:image/') ? file.dataUrl : undefined;
+};
+
+/**
  * What a click on a link inside chat or file text does. The page itself never navigates: a web
  * address opens in a new tab, a path opens in the file pane, and anything else does nothing.
  */
@@ -555,12 +576,9 @@ export function followLink(event: { target: EventTarget | null; preventDefault: 
   const href = (anchor.getAttribute('href') || '').trim();
   const inlineFile = anchor.hasAttribute('data-inline-file');
   if (/^https?:\/\//i.test(href)) { openLink(href, { external: modifierHeld(event), pane: options.onBrowser }); return; }
-  // A file:/// link or an absolute path goes to the computer as written: it maps it into the
-  // chat's folder, or says the file is outside it.
-  // In a WSL chat, "/home/..." is a Linux absolute path: the computer maps it, not the browser.
-  const linuxAbsolute = /^\/(?!\/)/.test(href) && /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]/i.test(options.chat.workspace || '');
-  if (/^file:\/\//i.test(href) || /^[a-z]:[\\/]/i.test(href) || linuxAbsolute) {
-    openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, href)
+  const absolute = absoluteFile(href, options.chat);
+  if (absolute) {
+    openWorkspaceFile(options.source, options.chat.hostedId || options.chat.id, absolute)
       .then(options.onOpen)
       .catch((error: Error) => options.onError(error.message || 'Could not open that file.'));
     return;
@@ -608,6 +626,10 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   const gallery = scope === 'chat' ? preview.chatGallery : preview.gallery;
   const selectedIndex = gallery?.items.findIndex((item) => item.focusKey === imageKey) ?? -1;
   const shownIndex = selectedIndex < 0 ? gallery?.index ?? 0 : selectedIndex;
+  const folder = preview.path.split('/').slice(0, -1).join('/');
+  // Not the chat itself: it is a new object on every refresh, and the pictures would load again.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const picture = useMemo(() => loadPicture(source, chat, folder), [source, chat.id, chat.hostedId, chat.workspace, folder]);
   const prevPath = useRef(preview.path);
   useEffect(() => {
     if (prevPath.current !== preview.path) {
@@ -748,7 +770,8 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         onConfirm={() => { const a = ask; setAsk(null); if (a === 'overwrite') save(true); else if (a === 'reload') reload(); else { setDraft(null); setNote(''); } }}
       />}
       <FileContents file={preview} text={draft ?? saved} asCode={source_} editor={editorPick} note={dirty ? 'with edits not saved yet' : undefined}
-        onLink={(e) => followLink(e, { source, chat, folder: preview.path.split('/').slice(0, -1).join('/'), onOpen: (p) => onOpenFile?.(p), onBrowser: onOpenUrl, onError: setNote })}
+        onLink={(e) => followLink(e, { source, chat, folder, onOpen: (p) => onOpenFile?.(p), onBrowser: onOpenUrl, onError: setNote })}
+        picture={picture}
         onEscape={preview.gallery ? closeAndRefocus : undefined}
         otherwise={<OpenExternalFile source={source} sessionId={chat.id} path={preview.path} remote={isRemoteChat(chat)} />}>
         {draft != null
