@@ -1962,29 +1962,15 @@ button.tool-line:hover { color: var(--text-2); }
   .chat-workspace :is(.diff-head, .overview-head, .pane-actions, .st-left) > .pane-drag-handle { position: static; flex: 0 0 24px; }
   /* The handle floats over the pane's top-left corner; keep the platform switch out from under it. */
   .chat-workspace .device-toolbar { padding-inline-start: 36px; }
-  .chat-workspace:is([data-drop-pane='chat']) [data-pane='chat']::before,
-  .chat-workspace:is([data-drop-pane='overview']) [data-pane='overview']::before,
-  .chat-workspace:is([data-drop-pane='file']) [data-pane='file']::before,
-  .chat-workspace:is([data-drop-pane='diff']) [data-pane='diff']::before,
-  .chat-workspace:is([data-drop-pane='terminal']) [data-pane='terminal']::before {
-    content: ''; position: absolute; inset: var(--drop-inset, 0); z-index: 7; pointer-events: none;
-    border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
+  .pane-drop-layer { position: absolute; inset: 0; z-index: 40; }
+  .pane-drop-preview {
+    position: absolute; display: grid; place-items: center; pointer-events: none; border-radius: 10px;
+    border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent);
+    transition: left 140ms ease-out, top 140ms ease-out, width 140ms ease-out, height 140ms ease-out;
   }
-  .chat-workspace[data-drop-placement='left'] { --drop-inset: 0 60% 0 0; }
-  .chat-workspace[data-drop-placement='right'] { --drop-inset: 0 0 0 60%; }
-  .chat-workspace[data-drop-placement='top'] { --drop-inset: 0 0 60%; }
-  .chat-workspace[data-drop-placement='bottom'] { --drop-inset: 60% 0 0; }
-  .chat-workspace[data-drop-placement='swap'] { --drop-inset: 10%; }
-  .chat-workspace[data-drop-label][data-drop-pane='chat'] [data-pane='chat']::after,
-  .chat-workspace[data-drop-label][data-drop-pane='overview'] [data-pane='overview']::after,
-  .chat-workspace[data-drop-label][data-drop-pane='file'] [data-pane='file']::after,
-  .chat-workspace[data-drop-label][data-drop-pane='diff'] [data-pane='diff']::after,
-  .chat-workspace[data-drop-label][data-drop-pane='terminal'] [data-pane='terminal']::after {
-    content: attr(data-drop-label);
-    position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 8; pointer-events: none;
-    padding: 3px 10px; border-radius: var(--r-sm); background: var(--panel); border: 1px solid var(--accent);
-    color: var(--text); font-size: var(--t-small); font-weight: 500;
-  }
+  .pane-drop-preview span, .pane-drag-chip { padding: 4px 12px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); color: var(--text); font-size: var(--t-small); font-weight: 500; }
+  .pane-drag-chip { position: fixed; top: -100px; left: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (prefers-reduced-motion: reduce) { .pane-drop-preview { transition: none; } }
 }
 
 .split-pane-divider { display: none; }
@@ -2950,8 +2936,8 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 }
 
 /* Status bar: agent usage on the left, this computer and its hosts on the right. Desktop only. */
-.status-bar { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s4); height: 30px; padding: 0 var(--s3) 0 var(--s3); margin-top: calc(var(--s3) * -0.5); color: var(--muted); font-size: var(--t-small); font-variant-numeric: tabular-nums; }
-.status-usage { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s4); flex-wrap: nowrap; white-space: nowrap; }
+.status-bar { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s4); height: 30px; padding: 0 var(--s3) 0 var(--s3); margin-top: calc(var(--s3) * -0.5); color: var(--muted); font-size: var(--t-small); font-variant-numeric: tabular-nums; container: status / inline-size; }
+.status-usage { flex: 1 0 auto; display: flex; align-items: center; gap: var(--s4); flex-wrap: nowrap; white-space: nowrap; }
 .status-usage > * { flex: 0 0 auto; }
 .status-browser { flex: 0 1 auto; max-width: 220px; min-width: 0; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border: 1px solid var(--hairline); border-radius: var(--r-sm); background: none; color: var(--text-2); font: inherit; cursor: pointer; }
 .status-browser:hover { background: var(--hover); }
@@ -2979,6 +2965,9 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .status-host-row .sub { color: var(--faint); flex: none; }
 .status-host-note { margin: 6px 12px 8px; color: var(--faint); font-size: var(--t-small); line-height: 1.4; }
 @media (max-width: 760px) { .status-bar { display: none; } }
+/* Short of room, the bars go first (the numbers stay), then the names of the song and the computer. In em, so larger text counts. */
+@container status (max-width: 76em) { .status-meter { display: none; } }
+@container status (max-width: 62em) and (min-width: 48em) { .media-text, .status-name { display: none; } }
 .status-icon-btn { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; cursor: pointer; }
 .status-icon-btn:hover { background: var(--hover); color: var(--text); }
 .media { position: relative; display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 0; max-width: 340px; }
@@ -4307,7 +4296,7 @@ html[data-resizing='true'] body { user-select: none; }
   .chat-workspace[data-overview="true"]:not([data-maximized="true"]):not([data-dock="left"]):not([data-dock="top"]):not([data-dock="bottom"]) > .overview {
     /* The split layout places panes by their left edge; the overlay is anchored to the right, so
        it clears that edge (it ran off the screen at 768 px). */
-    position: absolute; top: 0; right: 0; bottom: 0; left: auto; height: auto; z-index: 5; flex: none; width: min(420px, 62%) !important;
+    position: absolute; top: 0; right: 0; bottom: 0; left: auto; height: auto; z-index: 7; flex: none; width: min(420px, 62%) !important; /* above the chat's top row */
     background: var(--panel); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow);
   }
   .chat-workspace[data-overview="true"]:not([data-maximized="true"]):not([data-dock="left"]):not([data-dock="top"]):not([data-dock="bottom"]) > .overview-divider { display: none; }

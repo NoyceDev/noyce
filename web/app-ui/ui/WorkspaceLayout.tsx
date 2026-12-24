@@ -389,6 +389,10 @@ export function useSplitPanes(layout: LayoutControls, panes: WorkspacePane[], pr
   return {
     positions,
     activePane,
+    cells: computed.cells.map((cell) => ({ tabs: cell.tabs, active: groups.find((group) => group.tabs === cell.tabs)?.active ?? cell.tabs[0] })),
+    /** Where `pane` ends up after this move, in percent of the workspace. */
+    preview: (pane: WorkspacePane, target: WorkspacePane, placement: Placement) =>
+      computeGridLayout(movePane(registered, pane, target, placement, shown).grid, shown, maxCols).cells.find((cell) => cell.tabs.includes(pane)),
     highlightEdge: (pane?: WorkspacePane, edge?: DockEdge) => setResizeHighlight(pane && edge ? { pane, edge } : undefined),
     groups,
     colDividers: computed.colDividers.map((divider) => ({ ...divider,
@@ -409,6 +413,11 @@ const paneDragType = 'application/x-noyce-workspace-pane';
 export function startPaneDrag(event: DragEvent, pane: WorkspacePane) {
   event.dataTransfer.setData(paneDragType, pane);
   event.dataTransfer.effectAllowed = 'move';
+  // The browser would drag a picture of the small grip: show the pane's name instead.
+  const chip = Object.assign(document.createElement('div'), { className: 'pane-drag-chip', textContent: paneLabels[pane] });
+  document.querySelector('.app')?.append(chip);
+  event.dataTransfer.setDragImage(chip, -12, -8);
+  setTimeout(() => chip.remove());
 }
 
 export function PaneDragHandle({ pane }: { pane: WorkspacePane }) {
@@ -417,68 +426,80 @@ export function PaneDragHandle({ pane }: { pane: WorkspacePane }) {
     onDragStart={(event) => startPaneDrag(event, pane)}><Icon name="grip" size={14} /></span>;
 }
 
-const placementText: Record<Placement, string> = {
+const placementText: Record<Exclude<Placement, 'swap'>, string> = {
   left: 'Dock left',
   right: 'Dock right',
   top: 'Dock above',
   bottom: 'Dock below',
-  tab: 'Join tab group',
-  swap: 'Swap panes',
+  tab: 'Add as a tab',
 };
+/** The top of a pane (its header, or a group's tabs) always takes the pane as a tab. */
+const TAB_STRIP = 44;
 
-export function usePaneDrop(panes: WorkspacePane[], move: LayoutControls['move'], groups: { tabs: WorkspacePane[] }[] = []) {
-  const [hint, setHint] = useState<{ pane: WorkspacePane; placement: Placement; label: string }>();
+type DropHint = { target: WorkspacePane; placement: Exclude<Placement, 'swap'>; style: CSSProperties };
+
+/**
+ * Dragging a pane. While one is held, a layer covers every pane, so editors, terminals and browser pages
+ * cannot swallow the drag, and shows the place the pane will take. Near an edge it splits, anywhere else it joins as a tab.
+ */
+export function usePaneDrop(panes: WorkspacePane[], split: Pick<ReturnType<typeof useSplitPanes>, 'cells' | 'preview'>, move: LayoutControls['move']) {
+  const [held, setHeld] = useState<WorkspacePane>();
+  const [hint, setHint] = useState<DropHint>();
+  const end = () => { setHeld(undefined); setHint(undefined); };
   useEffect(() => {
-    if (!hint) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setHint(undefined); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [hint]);
+    if (!held) return;
+    // The dragged tab can leave the page before its dragend: the pointer only moves again once the drag is over.
+    window.addEventListener('dragend', end); window.addEventListener('pointermove', end);
+    return () => { window.removeEventListener('dragend', end); window.removeEventListener('pointermove', end); };
+  }, [held]);
 
-  const target = (event: DragEvent) => {
-    if (!event.dataTransfer.types.includes(paneDragType) || !(event.target instanceof Element)) return;
-    const group = event.target.closest<HTMLElement>('[data-tab-pane]');
-    const tab = panes.find((item) => item === group?.dataset.tabPane);
-    if (tab) return { pane: tab, placement: 'tab' as const, label: placementText.tab };
-    const element = event.target.closest<HTMLElement>('[data-pane]');
-    const pane = panes.find((item) => item === element?.dataset.pane);
-    if (!element || !pane) return;
-    const bounds = element.getBoundingClientRect();
-    const x = (event.clientX - bounds.left) / bounds.width;
-    const y = (event.clientY - bounds.top) / bounds.height;
-    const nearest = Math.min(x, y, 1 - x, 1 - y);
-    const placement: Placement = nearest >= 0.34 ? 'tab'
-      : nearest >= 0.2 ? 'swap'
-      : nearest === x ? 'left' : nearest === y ? 'top' : nearest === 1 - x ? 'right' : 'bottom';
-    return { pane, placement, label: placementText[placement] };
+  const locate = (event: DragEvent): DropHint | undefined => {
+    if (!held) return;
+    const root = event.currentTarget.getBoundingClientRect();
+    // The Overview can float over the others, so it is asked first.
+    for (const { tabs, active } of [...split.cells].sort((a, b) => Number(b.tabs.includes('overview')) - Number(a.tabs.includes('overview')))) {
+      const box = event.currentTarget.querySelector(`[data-pane="${CSS.escape(active)}"]`)?.getBoundingClientRect();
+      if (!box) continue;
+      const top = box.top - (tabs.length > 1 ? 40 : 0);
+      const x = event.clientX - box.left, y = event.clientY - top, height = box.bottom - top;
+      if (x < 0 || y < 0 || x > box.width || y > height) continue;
+      const [nearest, edge, room] = ([[x, 'left', box.width], [box.width - x, 'right', box.width], [y - TAB_STRIP, 'top', height], [height - y, 'bottom', height]] as const)
+        .reduce((a, b) => (b[0] < a[0] ? b : a));
+      const placement = y < TAB_STRIP || nearest > Math.min(140, room / 4) ? 'tab' : edge;
+      // On its own place it stays put; at the edge of its own group it splits off from a sibling.
+      const target = tabs.includes(held) ? tabs.find((tab) => tab !== held) : active;
+      if (!target || (placement === 'tab' && tabs.includes(held))) return;
+      const at = placement === 'tab' ? undefined : split.preview(held, target, placement);
+      return { target, placement, style: at ? { left: `${at.x}%`, top: `${at.y}%`, width: `${at.w}%`, height: `${at.h}%` }
+        : { left: box.left - root.left, top: top - root.top, width: box.width, height } };
+    }
   };
 
-  return { hint, events: {
-    onDragOver: (event: DragEvent) => {
-      const next = target(event);
-      if (next) {
-        event.preventDefault();
-        event.dataTransfer.dropEffect = 'move';
-      }
-      setHint((current) => current?.pane === next?.pane && current?.placement === next?.placement ? current : next);
+  return {
+    layer: held && <div className="pane-drop-layer">
+      {hint && <div className="pane-drop-preview" data-placement={hint.placement} style={hint.style}><span>{placementText[hint.placement]}</span></div>}
+    </div>,
+    events: {
+      onDragStart: (event: DragEvent) => {
+        const pane = panes.find((item) => item === event.dataTransfer.getData(paneDragType));
+        // Chromium drops the drag when its source is covered while it starts.
+        if (pane) setTimeout(() => setHeld(pane));
+      },
+      onDragOver: (event: DragEvent) => {
+        const next = locate(event);
+        if (next) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }
+        setHint((now) => (now?.target === next?.target && now?.placement === next?.placement ? now : next));
+      },
+      onDragLeave: (event: DragEvent) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setHint(undefined);
+      },
+      onDrop: (event: DragEvent) => {
+        const next = locate(event);
+        if (held && next) { event.preventDefault(); move(held, next.target, next.placement, new Set(panes)); }
+        end();
+      },
     },
-    onDragLeave: (event: DragEvent) => {
-      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setHint(undefined);
-    },
-    onDragEnd: () => setHint(undefined),
-    onDrop: (event: DragEvent) => {
-      const next = target(event);
-      const pane = panes.find((item) => item === event.dataTransfer.getData(paneDragType));
-      if (next && pane) {
-        event.preventDefault();
-        // At a group's own edge, split against a sibling rather than moving onto itself.
-        const sibling = pane === next.pane && next.placement !== 'tab' && next.placement !== 'swap'
-          ? groups.find((group) => group.tabs.includes(pane))?.tabs.find((tab) => tab !== pane) : undefined;
-        move(pane, sibling ?? next.pane, next.placement, new Set(panes));
-      }
-      setHint(undefined);
-    },
-  } };
+  };
 }
 
 export function SplitDividers({ layout, colDividers, rowDividers, highlightEdge, onClosePane }: {

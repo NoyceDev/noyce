@@ -895,3 +895,42 @@ test('clickable controls show the pointer cursor across the main screens', async
     await expect.poll(() => cursor(page.locator('main button:not([disabled]), .btn:not([disabled])'))).toBe('pointer');
   }
 });
+
+test('dragging a pane shows where it will land, and most of another pane takes it as a tab', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1500, height: 900 });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
+  const git = page.locator('[data-pane="git"]'), chat = page.locator('[data-pane="chat"]'), preview = page.locator('.pane-drop-preview');
+  await expect(git).toBeVisible();
+  const box = async (of: typeof git) => (await of.boundingBox())!;
+  const hold = async (x: number, y: number) => {
+    const from = await box(git.locator('.pane-drag-handle').first()), to = await box(chat);
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 40, from.y + 40, { steps: 3 });
+    await expect(page.locator('.pane-drop-layer')).toBeAttached();
+    await page.mouse.move(to.x + to.width * x, to.y + to.height * y, { steps: 4 });
+  };
+
+  // An edge splits, and the preview is the place itself.
+  await hold(0.02, 0.5);
+  await expect(preview).toHaveText('Dock left');
+  await preview.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  const shown = await box(preview);
+  await page.mouse.up();
+  await expect(preview).toHaveCount(0);
+  await expect.poll(async () => Math.abs((await box(git)).x - shown.x)).toBeLessThan(12);
+  expect(Math.abs((await box(git)).width - shown.width)).toBeLessThan(12);
+
+  // Well off the middle it still joins as a tab, and so does the header.
+  await hold(0.35, 0.72);
+  await expect(preview).toHaveText('Add as a tab');
+  await page.mouse.move((await box(chat)).x + 200, (await box(chat)).y + 12, { steps: 3 });
+  await expect(preview).toHaveText('Add as a tab');
+  await page.mouse.up();
+  const tabs = page.getByRole('group', { name: 'Grouped panes' });
+  await expect(tabs.getByRole('button', { name: 'Git', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(tabs.getByRole('button', { name: 'Chat', exact: true })).toBeVisible();
+  await expect(page.locator('.pane-drop-layer')).toHaveCount(0);
+});

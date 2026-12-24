@@ -151,6 +151,32 @@ for (const count of [1, 3, 8]) {
   }
 }
 
+// Seen on a narrow window with large text: the song sat on top of the third limit, and the chat's top row on top of the Overview.
+for (const [width, scale] of [[780, 1], [850, 1], [850, 1.25], [1000, 1.25], [1100, 1]]) {
+  test(`nothing overlaps in a ${width}px window at ${scale} text size`, async ({ page, openApp }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.route('**/api/v1/providers/overview', (route) => route.fulfill({ json: ['claude-code', 'codex', 'antigravity', 'opencode'].map((provider) => ({ provider, display_name: provider, plan: null, enable_hint: null, headline_window: 0, windows: [win('Weekly', 0)] })) }));
+    await page.route('**/api/v1/command', (route) => (route.request().postDataJSON()?.type !== 'media' ? route.continue() : route.fulfill({ json: { type: 'media', status: {
+      supported: true, players: [{ id: 'Spotify.exe', name: 'Spotify' }],
+      now: { player: 'Spotify.exe', player_name: 'Spotify', title: 'A song with quite a long name', artist: 'Test Band', album: '', playing: true, position: 30, duration: 200, shuffle: false, repeat: 'off', art: null, can_seek: true },
+    } } })));
+    await openApp();
+    await page.evaluate((n) => document.documentElement.style.setProperty('--text-scale', String(n)), scale);
+    const bar = page.getByRole('contentinfo', { name: 'Status' });
+    await expect(bar.getByRole('button', { name: /^A song/ })).toBeVisible();
+    await expect(bar.locator('.status-pct:visible')).toHaveCount(4);
+    const gaps = await bar.locator('.status-agent, .media button, .status-hosts > *').evaluateAll((els) => { const r = els.map((el) => el.getBoundingClientRect()).filter((b) => b.width); return r.slice(1).map((b, i) => Math.round(b.left - r[i].right)).concat(Math.round(innerWidth - r[r.length - 1].right)); });
+    expect(Math.min(...gaps), JSON.stringify(gaps)).toBeGreaterThanOrEqual(0);
+
+    await page.locator('.chat-row').first().click();
+    await page.getByRole('button', { name: 'Show overview' }).click();
+    const overview = page.getByRole('complementary', { name: 'Overview' });
+    await expect(overview).toBeVisible();
+    // Whatever is drawn along the panel's top edge belongs to the panel.
+    expect(await overview.evaluate((el) => { const r = el.getBoundingClientRect(); return [0.05, 0.25, 0.5, 0.75].every((k) => el.contains(document.elementFromPoint(r.left + r.width * k, r.top + 24))); })).toBe(true);
+  });
+}
+
 test('the hosts list says Runs on is in the folder chip above the message box (#709)', async ({ page, openApp }) => {
   await openApp();
   await page.getByRole('contentinfo', { name: 'Status' }).locator('.status-host-btn').click();
