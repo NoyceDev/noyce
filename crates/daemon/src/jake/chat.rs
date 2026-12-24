@@ -701,7 +701,7 @@ async fn agent(db: &Arc<Mutex<Database>>, quitters: &[String]) -> Result<JakeCha
             && agents.contains(&chat.agent.as_str())
             && (wanted.is_none() || on == wanted);
         let of = [chat.agent.as_str()];
-        let room = limits::choose(db, &of, on.as_deref(), &quotas, &policy, now);
+        let room = limits::choose_to_the_end(db, &of, on.as_deref(), &quotas, &policy, now);
         // On a default that may be used up it goes on with a model that has room.
         if same && room.await.is_ok_and(|it| it.model == on) {
             return Ok(chat);
@@ -719,7 +719,7 @@ async fn agent(db: &Arc<Mutex<Database>>, quitters: &[String]) -> Result<JakeCha
             }
         }
     }
-    match limits::choose(db, &agents, wanted.as_deref(), &quotas, &policy, now).await {
+    match limits::choose_to_the_end(db, &agents, wanted.as_deref(), &quotas, &policy, now).await {
         Ok(it) => start(db, it.agent, it.model).await,
         Err(back) => Err(Trouble::Said(used_up(&agents, wanted.is_some(), back))),
     }

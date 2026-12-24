@@ -297,6 +297,23 @@ async fn whoever_only_reads_gets_read_access() {
 }
 
 #[tokio::test]
+async fn an_agent_the_person_named_uses_what_is_left_of_its_limit() {
+    for (named, starts) in [(Some("codex"), true), (None, false)] {
+        let night = night(JakeSettings::default(), FIX).await;
+        night.computer.lock().unwrap().agents = vec!["codex"];
+        night.limit("codex", 90.0).await;
+        let mut task = night.task("NOY-42").await;
+        task.wanted = Some(Wanted {
+            agent: named.map(str::to_owned),
+            ..Wanted::default()
+        });
+        night.db.lock().await.jake_save_task(&task).unwrap();
+        night.tick().await;
+        assert_eq!(night.runs().await.len() == 1, starts, "{named:?}");
+    }
+}
+
+#[tokio::test]
 async fn an_agent_that_reaches_its_limit_hands_over_and_the_last_one_waits() {
     let night = night(JakeSettings::default(), FIX).await;
     night.tick().await;

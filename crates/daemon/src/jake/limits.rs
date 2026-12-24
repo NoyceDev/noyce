@@ -32,6 +32,26 @@ struct Model {
     name: String,
 }
 
+/// As [`choose`], but down to the last of a limit when none has as much left as the person wants
+/// kept: that is for the work he picks himself, not for an agent they named or for an answer.
+pub(super) async fn choose_to_the_end(
+    db: &Arc<Mutex<Database>>,
+    agents: &[&str],
+    model: Option<&str>,
+    quotas: &[QuotaSnapshot],
+    policy: &PickPolicy,
+    now: DateTime<Utc>,
+) -> Result<Choice, Option<DateTime<Utc>>> {
+    if let Ok(it) = choose(db, agents, model, quotas, policy, now).await {
+        return Ok(it);
+    }
+    let policy = PickPolicy {
+        min_left_pct: 0.0,
+        ..policy.clone()
+    };
+    choose(db, agents, model, quotas, &policy, now).await
+}
+
 /// Picks among `agents`, on `model` when one is named. Without one, an agent whose default may
 /// be on a used up limit gets a model of a limit that has room. `Err` says when the first is back.
 pub(super) async fn choose(

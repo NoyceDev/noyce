@@ -630,6 +630,10 @@ impl Engine {
             prefer_not: wrote.and_then(|it| it.agent.clone()),
         };
         let choice = match &far {
+            None if named.is_some() => {
+                let model = model.as_deref();
+                limits::choose_to_the_end(&self.db, &usable, model, &quotas, &policy, now).await
+            }
             None => {
                 limits::choose(&self.db, &usable, model.as_deref(), &quotas, &policy, now).await
             }
