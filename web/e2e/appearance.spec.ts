@@ -15,12 +15,12 @@ test('the app opens in true black with nothing saved, and a choice of System is 
   const theme = page.getByRole('radiogroup', { name: 'Theme' });
   await expect(theme.getByRole('radio', { name: 'Dark' })).toBeChecked();
   await theme.getByRole('radio', { name: 'System' }).click();
-  expect(await token(page, '--canvas')).toBe('#f5eee5');
+  expect(await token(page, '--canvas')).toBe('#f6f6ec');
   await page.reload();
   await openApp('#settings');
   await openAppearance(page);
   await expect(page.getByRole('radio', { name: 'System' })).toBeChecked();
-  expect(await token(page, '--canvas')).toBe('#f5eee5');
+  expect(await token(page, '--canvas')).toBe('#f6f6ec');
 });
 
 test('Light and Dark take their own colours, which survive a restart and can be reset', async ({ page, openApp }) => {
@@ -32,7 +32,7 @@ test('Light and Dark take their own colours, which survive a restart and can be 
   expect(await token(page, '--canvas')).toBe('#101014');
   await page.getByLabel('Dark theme accent, hex value').fill('FF0000');
   await page.getByRole('radio', { name: 'Light' }).click();
-  expect(await token(page, '--canvas')).toBe('#f5eee5');
+  expect(await token(page, '--canvas')).toBe('#f6f6ec');
   await page.getByRole('radio', { name: 'Dark' }).click();
   await page.reload();
   await openApp('#settings');
@@ -51,7 +51,7 @@ test('half a colour changes nothing, and the font size reaches the page', async 
   const accent = page.getByLabel('Dark theme accent, hex value');
   await accent.fill('ff');
   await accent.blur();
-  await expect(accent).toHaveValue('8FB7BE');
+  await expect(accent).toHaveValue('C9F24B');
   const size = () => page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize));
   const before = await size();
   await page.getByRole('combobox', { name: 'Font size' }).click();

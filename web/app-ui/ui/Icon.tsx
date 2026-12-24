@@ -111,22 +111,13 @@ export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; s
   );
 }
 
-// The Noyce mark (web/public/noyce-mark.svg): an N drawn as three parallel lanes. Below 40 px the lanes
-// blur, so small sizes use the solid cut (web/public/noyce-mark-small.svg).
-const MARK_LANES = [
-  'M32.13 220 V85 A39 39 0 0 1 104.91 65.5 L170.58 179.25 A16.5 16.5 0 0 0 201.37 171 V36 H188.87 V171 A4 4 0 0 1 181.4 173 L115.73 59.25 A51.5 51.5 0 0 0 19.63 85 V220 Z',
-  'M49.63 220 V85 A21.5 21.5 0 0 1 89.75 74.25 L155.42 188 A34 34 0 0 0 218.87 171 V36 H206.37 V171 A21.5 21.5 0 0 1 166.25 181.75 L100.58 68 A34 34 0 0 0 37.13 85 V220 Z',
-  'M67.13 220 V85 A4 4 0 0 1 74.6 83 L140.27 196.75 A51.5 51.5 0 0 0 236.37 171 V36 H223.87 V171 A39 39 0 0 1 151.09 190.5 L85.42 76.75 A16.5 16.5 0 0 0 54.63 85 V220 Z',
-];
-const MARK_SOLID = 'M67.13 220 V85 A4 4 0 0 1 74.6 83 L140.27 196.75 A51.5 51.5 0 0 0 236.37 171 V36 H188.87 V171 A4 4 0 0 1 181.4 173 L115.73 59.25 A51.5 51.5 0 0 0 19.63 85 V220 Z';
-const LANE_FILLS = ['var(--brand-lane-deep)', 'var(--brand-mark)', 'var(--brand-lane-light)'];
+// The Noyce mark (web/public/noyce-mark.svg): an N cut from a rounded square, one drawing for every size.
+const MARK = 'M72 24H115.81L160.48 146.74A8 8 0 0 0 176 144V24H184A48 48 0 0 1 232 72V184A48 48 0 0 1 184 232H140.19L95.52 109.26A8 8 0 0 0 80 112V232H72A48 48 0 0 1 24 184V72A48 48 0 0 1 72 24Z';
 
-export function Mark({ size = 22, muted = false }: { size?: number; muted?: boolean }) {
+export function Mark({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 256 256" role="img" aria-label="Noyce">
-      {size < 40
-        ? <path fill={muted ? 'var(--line-strong)' : 'var(--brand-mark)'} d={MARK_SOLID} />
-        : MARK_LANES.map((d, i) => <path key={i} fill={muted ? 'var(--line-strong)' : LANE_FILLS[i]} d={d} />)}
+      <path fill="var(--brand-mark)" d={MARK} />
     </svg>
   );
 }

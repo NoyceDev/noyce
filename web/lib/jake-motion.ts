@@ -59,7 +59,7 @@ export function mountJake(container: HTMLElement, options: { mood?: JakeMood; ou
   const svg = el("svg", { viewBox: "0 0 300 280", role: "img", "aria-label": label });
   svg.style.overflow = "visible";
   const lanes = el("g", { "aria-hidden": "true" }, svg);
-  const laneEls = ([["M236 44 L246 20 H256 L246 44 Z", COLOURS.light], ["M252 44 L262 20 H272 L262 44 Z", COLOURS.mid], ["M268 44 L278 20 H288 L278 44 Z", COLOURS.dark]] as const)
+  const laneEls = ([["M236 44 L246 20 H256 L246 44 Z", "#DDF686"], ["M252 44 L262 20 H272 L262 44 Z", "#C9F24B"], ["M268 44 L278 20 H288 L278 44 Z", "#8CB518"]] as const)
     .map(([d, fill]) => el("path", { d, fill, opacity: 0 }, lanes));
   const shadow = el("ellipse", { cx: 150, cy: 262, rx: 86, ry: 8, fill: "#000", opacity: 0.35, display: close ? "none" : "inline" }, svg);
   const body = el("g", {}, svg);

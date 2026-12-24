@@ -18,7 +18,7 @@ globalThis.requestAnimationFrame = () => {};
 const theme = await import('../lib/theme.ts');
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const css = read('../app-ui/app.css');
-const BLACK = { canvas: '#000000', panel: '#050505', raised: '#0d0d0d', hover: '#151515', selected: '#1b1b1b', line: '#1c1c1c', 'line-strong': '#2c2c2c', 'code-bg': '#111111', 'on-accent': '#050505', 'on-attention': '#050505', 'warn-bg': '#17130a' };
+const BLACK = { canvas: '#000000', panel: '#050505', raised: '#0d0d0d', hover: '#151515', selected: '#1c220b', line: '#1c1c1c', 'line-strong': '#2c2c2c', 'code-bg': '#111111', 'on-accent': '#0a0d02', 'on-attention': '#050505', 'warn-bg': '#17130a' };
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const contrast = (a, b) => theme.contrastRatio(rgb(a), rgb(b));
 const block = (selector) => {
@@ -32,7 +32,7 @@ test('the dark theme is true black, in the app and in the colours the settings s
   const dark = block(':root'), light = block(":root[data-theme='light']");
   for (const [token, value] of Object.entries(BLACK)) assert.equal(dark[token], value, `--${token}`);
   assert.equal(dark.text, '#f5eee5');
-  assert.equal(dark.accent, '#8fb7be');
+  assert.equal(dark.accent, '#c9f24b');
   for (const [side, colors] of [['dark', dark], ['light', light]])
     for (const [token, value] of Object.entries(theme.NOYCE_COLORS[side])) assert.equal(value, colors[token], `${side} --${token}`);
 });

@@ -92,7 +92,7 @@ export async function sendAppNotification(payload: NotificationPayload): Promise
   const options: NotificationOptions & { renotify?: boolean; vibrate?: number[] } = {
     body: payload.body || '',
     icon,
-    badge: '/icons/noyce-192.png',
+    badge: '/icons/noyce-badge.png',
     tag: payload.tag || 'noyce-alert',
     data: payload.data || { url: '/console' },
     renotify: true

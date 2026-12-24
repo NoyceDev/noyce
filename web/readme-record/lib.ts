@@ -66,7 +66,7 @@ export const test = base.extend<{ shape: Shape }, { daemon: Daemon; fresh: Daemo
         if (document.getElementById('rr-cursor') || !document.body) return;
         const dot = document.createElement('div');
         dot.id = 'rr-cursor';
-        dot.style.cssText = 'position:fixed;left:-40px;top:-40px;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(255,255,255,.55);border:2px solid #DD9064;z-index:2147483647;pointer-events:none;transition:transform .08s';
+        dot.style.cssText = 'position:fixed;left:-40px;top:-40px;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(255,255,255,.55);border:2px solid #C9F24B;z-index:2147483647;pointer-events:none;transition:transform .08s';
         document.body.appendChild(dot);
         addEventListener('mousemove', (e) => { dot.style.left = e.clientX + 'px'; dot.style.top = e.clientY + 'px'; }, true);
         addEventListener('mousedown', () => { dot.style.transform = 'scale(.7)'; }, true);

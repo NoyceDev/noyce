@@ -9,7 +9,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { Group, Row, Segmented, Switch } from './Settings';
 
 /** Offered in the colour picker next to any colour of the person's own. */
-const ACCENTS = ['#8fb7be', '#e08a57', '#bdaee0', '#a78bfa', '#f472b6', '#f87171', '#facc15', '#4ade80', '#2dd4bf', '#38bdf8'];
+const ACCENTS = ['#c9f24b', '#8cb518', '#bdaee0', '#a78bfa', '#f472b6', '#f87171', '#facc15', '#4ade80', '#2dd4bf', '#38bdf8'];
 
 /** A colour as a swatch that opens the picker and its hex value to type or paste. */
 function ColorField({ label, value, disabled, onChange }: { label: string; value: string; disabled?: boolean; onChange: (hex: string) => void }) {
