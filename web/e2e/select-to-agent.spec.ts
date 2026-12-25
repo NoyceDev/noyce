@@ -116,7 +116,11 @@ async function selectInFrame(page: Page, frame: Locator, inside: string) {
   }, inside);
   let last = await at();
   await expect.poll(async () => { const now = await at(); const still = now && last && now.x === last.x && now.y === last.y; last = now; return still; }, { intervals: [150] }).toBe(true);
-  await page.mouse.click(last!.x, last!.y, { clickCount: 3 });
+  // Right after the page is drawn a click may not reach the frame yet. Once text is selected, the bar has to come.
+  await expect(async () => {
+    await page.mouse.click(last!.x, last!.y, { clickCount: 3 });
+    expect(await frame.evaluate((el) => String((el as HTMLIFrameElement).contentDocument?.getSelection()))).not.toBe('');
+  }).toPass({ intervals: [300] });
 }
 
 const box = (page: Page) => page.locator('.chat-composer textarea, .composer textarea').first();
