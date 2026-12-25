@@ -276,7 +276,7 @@ async fn read_sent(args: &Value) -> Result<String, String> {
             let picture = crate::documents::picture_for_agents(&path).await;
             return picture.map(|_| "The picture:".to_owned());
         }
-        PreviewKind::Pdf | PreviewKind::Document => {
+        PreviewKind::Pdf | PreviewKind::Document | PreviewKind::Binary => {
             let read = crate::documents::read(&path).await;
             let read = read.and_then(|it| match it.has_words() {
                 true => Ok(it.text(&path.file_name().unwrap_or_default().to_string_lossy())),
@@ -284,7 +284,6 @@ async fn read_sent(args: &Value) -> Result<String, String> {
             });
             read.map_err(|why| format!("{why} A picture of the page can be read."))?
         }
-        PreviewKind::Binary => return Err("That kind of file cannot be read here.".to_owned()),
         _ => crate::documents::text::decode(&bytes).0,
     };
     let page = args["page"].as_u64().unwrap_or(1).max(1);

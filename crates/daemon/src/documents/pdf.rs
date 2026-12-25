@@ -1,6 +1,6 @@
 //! PDF: the text layer page by page, with bookmarks, comments and what is filled in in forms.
 
-use super::Unreadable;
+use super::{Unreadable, scan};
 use lopdf::content::Content;
 use lopdf::{Dictionary, Encoding, Object};
 use noyce_core::document::{Aside, AsideKind, Body, Document, Fact, Part, PartKind, clip, plain};
@@ -48,7 +48,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Document, Unreadable> {
         lost |= pen.lost;
         let words = tidy(&pen.text);
         if words.is_empty() {
-            empty.push(number.to_string());
+            empty.push((parts.len(), *id, number.to_string()));
         }
         let text = plain(&words);
         let page = file.get_page_annotations(*id).unwrap_or_default();
@@ -64,21 +64,54 @@ pub(super) fn read(bytes: &[u8]) -> Result<Document, Unreadable> {
             ..Part::default()
         });
     }
+    let asked: Vec<_> = empty.iter().take(scan::PAGES).map(|it| it.1).collect();
+    let read = scan::pages(&file, &asked);
+    let scanned: Vec<_> = read.pages.iter().map(|it| empty[it.0].0).collect();
+    for ((_, words), at) in read.pages.iter().zip(&scanned) {
+        let text = plain(words);
+        parts[*at].blocks.push(Body::Text { text }.into());
+    }
+    let (from, empty): (Vec<_>, Vec<_>) = empty.into_iter().partition(|it| scanned.contains(&it.0));
+    let list = |pages: &[(usize, lopdf::ObjectId, String)]| {
+        let more = if pages.len() > 20 { " and more" } else { "" };
+        let pages: Vec<_> = pages.iter().take(20).map(|it| &*it.2).collect();
+        format!("{}{more}", pages.join(", "))
+    };
     let mut notes = Vec::new();
+    if !from.is_empty() {
+        notes.push(format!("{}: pages {}.", scan::NOTE, list(&from)));
+    }
     let tail = &bytes[bytes.len().saturating_sub(2048)..];
     if !tail.windows(5).any(|it| it == b"%%EOF") {
         notes.push("The end of this file is missing, so pages may be missing too. Get the file again if you can.".to_owned());
     }
     if lost {
         notes.push("Some words in this PDF could not be read: their font does not say which letters they are.".to_owned());
-    } else if empty.len() == parts.len() {
-        notes.push("This PDF has no text in it: its pages are pictures, such as a scan. Noyce cannot read words out of pictures yet.".to_owned());
-    } else if !empty.is_empty() {
-        let more = if empty.len() > 20 { " and more" } else { "" };
-        empty.truncate(20);
+    }
+    if read.no_tool {
         notes.push(format!(
-            "No text on these pages, they are empty or pictures: {}{more}.",
-            empty.join(", ")
+            "{} {}",
+            if from.is_empty() && empty.len() == parts.len() {
+                "This PDF has no text in it: its pages are pictures, such as a scan."
+            } else {
+                "Some pages are pictures, such as a scan."
+            },
+            Unreadable::NoReader
+        ));
+    } else if !empty.is_empty() {
+        let mut why = "they are empty or their pictures have no words that Noyce finds".to_owned();
+        if read.foreign {
+            why = "some are pictures packed as JPEG 2000 or JBIG2, which Noyce does not open. Print the file to a new PDF and use that".to_owned();
+        } else if read.late || asked.len() < from.len() + empty.len() {
+            why = format!(
+                "Noyce reads up to {} scanned pages, as far as it gets in {} seconds. Split the file to read the others",
+                scan::PAGES,
+                scan::PATIENCE.as_secs()
+            );
+        }
+        notes.push(format!(
+            "No text on these pages: {}. The reason: {why}.",
+            list(&empty)
         ));
     }
     let toc = file.get_toc().map(|it| it.toc).unwrap_or_default();

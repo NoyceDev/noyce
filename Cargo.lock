@@ -2270,6 +2270,7 @@ dependencies = [
  "chardetng",
  "chrono",
  "encoding_rs",
+ "fax",
  "flate2",
  "futures-util",
  "getrandom 0.4.4",

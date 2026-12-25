@@ -4,7 +4,7 @@
 
 import { quoteMarkdown } from './side-chat';
 
-/** How each kind of file is selected from: its text, an area of its picture, or both. */
+/** How each kind of file is selected from: its text, or also an area of its picture. */
 export const SELECTS = {
   text: 'text',
   code: 'text',
@@ -13,15 +13,15 @@ export const SELECTS = {
   markdown: 'text',
   html: 'text',
   other: 'text',
-  image: 'area',
   // As a picture, or the words in it.
+  image: 'both',
   svg: 'both',
   pdf: 'both',
   // Pictures inside it open in the picture viewer, which selects areas.
   document: 'text',
   // What kind of file it is, or the list of files in it.
   binary: 'text',
-} as const satisfies Record<string, 'text' | 'area' | 'both' | null>;
+} as const satisfies Record<string, 'text' | 'both'>;
 export type FileKind = keyof typeof SELECTS;
 
 const span = (text: string) => (text.includes('`') ? `\`\`${text}\`\`` : `\`${text}\``);

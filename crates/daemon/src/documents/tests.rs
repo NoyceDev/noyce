@@ -45,7 +45,7 @@ startxref
 707
 %%EOF";
 
-const FILES: [&str; 27] = [
+const FILES: [&str; 28] = [
     "brief.docx",
     "talk.pptx",
     "budget.xlsx",
@@ -73,6 +73,7 @@ const FILES: [&str; 27] = [
     "goods.sketch",
     "goods.fig",
     "bakery.drawio",
+    "lease-scan.pdf",
 ];
 
 fn fixture(name: &str) -> PathBuf {
@@ -717,4 +718,55 @@ async fn an_agent_gets_the_picture_and_the_words_of_a_design() {
         assert!(blue[2] > 130 && blue[0] < 80, "{name} {blue:?}");
         assert!(green[1] > 100 && green[0] < 80, "{name} {green:?}");
     }
+}
+
+#[test]
+fn the_words_in_a_picture_are_read_for_who_asks_and_not_in_every_archive() {
+    let said = |name: &str, path: &[&str]| within(name, path, Piece::Words).unwrap();
+    let read = String::from_utf8(said("sign.png", &[])).unwrap();
+    assert!(read.contains("900 by 400"), "{read}");
+    assert!(read.contains("may contain mistakes"), "{read}");
+    let shown = String::from_utf8(said("goods.zip", &["photo.bmp"])).unwrap();
+    assert!(shown.contains("\"picture\""), "{shown}");
+    assert!(!shown.contains("may contain mistakes"), "{shown}");
+}
+
+#[test]
+fn a_long_scan_is_read_up_to_a_limit_and_says_so() {
+    use lopdf::{Object, Stream, dictionary};
+    let mut file = lopdf::Document::with_version("1.4");
+    let above = file.new_object_id();
+    // Red and blue, by number in a table of colors, 2 bits each and a row filled up to bytes.
+    let picture = dictionary! {
+        "Subtype" => "Image", "Width" => 250, "Height" => 200, "BitsPerComponent" => 2,
+        "ColorSpace" => vec!["Indexed".into(), "DeviceRGB".into(), 1.into(), Object::string_literal(vec![255, 255, 255, 0, 0, 90])],
+    };
+    let mut points = vec![0; 63 * 100];
+    points.extend(vec![0b0101_0101; 63 * 100]);
+    let picture = file.add_object(Stream::new(picture, points));
+    let resources = dictionary! { "XObject" => dictionary! { "a" => picture } };
+    let pages: Vec<Object> = (0..scan::PAGES + 2)
+        .map(|_| {
+            let page = dictionary! { "Type" => "Page", "Parent" => above, "Resources" => resources.clone() };
+            file.add_object(page).into()
+        })
+        .collect();
+    let count = i64::try_from(pages.len()).unwrap();
+    file.objects.insert(
+        above,
+        dictionary! { "Type" => "Pages", "Kids" => pages, "Count" => count }.into(),
+    );
+    let root = file.add_object(dictionary! { "Type" => "Catalog", "Pages" => above });
+    file.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    file.save_to(&mut bytes).unwrap();
+    let read = parse(&bytes, "long.pdf").unwrap();
+    let text = read.text("long.pdf");
+    assert!(text.contains("250 by 200, 50% dark"), "{text}");
+    assert_eq!(text.matches("50% dark").count(), scan::PAGES, "{text}");
+    assert!(
+        read.notes[1].contains("21, 22. The reason: Noyce reads up to 20"),
+        "{:?}",
+        read.notes
+    );
 }

@@ -112,7 +112,7 @@ const VIEWERS: Record<FileKind, Viewer> = {
 export function FileContents({ file, text, asCode = false, onLink, picture: load, read, onEscape, otherwise, note, editor, children }: {
   file: ShownFile;
   text?: string | null;
-  /** Shows the file's text rather than what it draws; for a drawing, the words in it. */
+  /** Shows the file's text rather than what it draws; for a picture, the words in it. */
   asCode?: boolean;
   onLink?: (event: React.MouseEvent) => void;
   /** Loads the pictures a Markdown file names. */
@@ -130,12 +130,12 @@ export function FileContents({ file, text, asCode = false, onLink, picture: load
   const kind = file.kind in SELECTS ? (file.kind as FileKind) : 'other';
   // Selected text of another file must not linger over this one.
   useEffect(() => () => { window.getSelection()?.removeAllRanges(); }, [file.path]);
-  const shown = children ?? ((!asCode ? VIEWERS[kind] : kind === 'svg' ? words : code)(file, text, { onLink, picture: load, read, onEscape }) || null);
+  const shown = children ?? ((!asCode ? VIEWERS[kind] : kind === 'svg' || kind === 'image' ? words : code)(file, text, { onLink, picture: load, read, onEscape }) || null);
   if (!shown) return otherwise;
   return (
     <><div ref={root} className="file-body">
       {shown}
-      {SELECTS[kind] !== 'area' && <FileSelection root={root} path={file.path} language={file.language} note={note} editor={editor} />}
+      <FileSelection root={root} path={file.path} language={file.language} note={note} editor={editor} />
     </div>{kind === 'binary' && otherwise}</>
   );
 }

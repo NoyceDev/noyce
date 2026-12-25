@@ -9,7 +9,7 @@ import { AxeBuilder, setTheme, test as base, expect } from './fixtures';
 
 const fixtures = path.resolve(__dirname, '../../fixtures');
 const NAMES = ['bakery.ipynb', 'shop.db', 'visits.parquet', 'prices.csv', 'logo.svg', 'photo.tiff', 'photo.heic', 'page.html', 'goods.zip', 'letter.eml',
-  'plan.odt', 'pitch.odp', 'costs.xls', 'note.rtf', 'bread.epub', 'sign.psd', 'goods.sketch', 'bakery.drawio', 'day.mmd'];
+  'plan.odt', 'pitch.odp', 'costs.xls', 'note.rtf', 'bread.epub', 'sign.psd', 'goods.sketch', 'bakery.drawio', 'day.mmd', 'lease-scan.pdf', 'sign.png'];
 
 const test = base.extend<object, { daemon: Daemon }>({
   daemon: [async ({}, use) => {
@@ -69,8 +69,11 @@ async function attached(page: Page, openApp: () => Promise<void>): Promise<strin
 }
 
 async function open(page: Page, name: string) {
-  await page.locator('.attach-chip', { hasText: name }).last().click();
+  await page.locator('.attach-chip, .attach-thumb').and(page.locator(`[title$="${name}"]`)).last().click();
   const file = page.getByRole('region', { name: new RegExp(`^File .*${name}$`) });
+  const pane = page.getByRole('button', { name: 'Open in pane' });
+  await expect(file.or(pane).first()).toBeVisible();
+  if (await pane.count()) await pane.click();
   await expect(file).toBeVisible();
   return file;
 }
@@ -98,7 +101,7 @@ test('notebooks, data and pictures are attached with what the agent needs, and s
   // The system or a tool opens it; where neither can, the agent and the person read why.
   const opens = saved.includes('photo.heic.noyce.png') || saved.includes('photo.heic.noyce.jpg');
   if (!opens) expect(saved).toContain('photo.heic.noyce.md');
-  await expect(page.locator('.attach-chip')).toHaveCount(NAMES.length);
+  await expect(page.locator('.attach-chip, .attach-thumb')).toHaveCount(NAMES.length);
 
   const book = await open(page, 'bakery.ipynb');
   await expect(book.getByRole('heading', { name: 'Bakery' })).toBeVisible();
@@ -175,6 +178,17 @@ test('notebooks, data and pictures are attached with what the agent needs, and s
     const file = await open(page, name);
     const front = file.getByRole('img', { name: alt });
     await expect.poll(() => front.evaluate((it: HTMLImageElement) => it.naturalWidth)).toBeGreaterThan(0);
+    await close(page);
+  }
+
+  // Each system has its own text recognition; without any, what to install is said.
+  const read = /Read from a scan, may contain mistakes|Nothing on this computer reads the words in pictures/;
+  for (const [name, words] of [['lease-scan.pdf', /Rent for the oven/], ['sign.png', /Closed on Monday/]] as const) {
+    const file = await open(page, name);
+    await file.getByRole('button', { name: 'Text', exact: true }).click();
+    await expect(file.getByText(read).first()).toBeVisible({ timeout: 60000 });
+    if (await file.getByText(/may contain mistakes/).count()) await expect(file.getByText(words)).toBeVisible();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}-text-1440.png` });
     await close(page);
   }
 

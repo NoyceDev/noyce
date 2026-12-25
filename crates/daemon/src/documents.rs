@@ -28,6 +28,7 @@ mod pdf;
 mod pictures;
 mod pptx;
 mod rtf;
+mod scan;
 mod sheets;
 pub(crate) mod text;
 mod xlsx;
@@ -35,13 +36,15 @@ mod xlsx;
 use noyce_core::document::{Document, Part, View};
 use noyce_core::file_preview::{PreviewKind, agents_open, classify, encode_base64};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-/// Longest a file is read.
-const PATIENCE: Duration = Duration::from_secs(30);
+/// Longest a file is read: a scan takes a while.
+const PATIENCE: Duration = Duration::from_secs(90);
 /// Largest file that is read.
 pub(crate) const MAX_FILE: u64 = 50 * 1024 * 1024;
 /// Most text kept of a file, for agents and the console alike.
@@ -82,6 +85,12 @@ pub enum Unreadable {
         noyce_platform::pictures::HOW_TO_OPEN
     )]
     NoTool,
+    /// Words in a picture that nothing on this computer reads.
+    #[error(
+        "Nothing on this computer reads the words in pictures. {}",
+        noyce_platform::ocr::HOW_TO_READ
+    )]
+    NoReader,
     /// Reading it took too long.
     #[error("Reading it took too long, so Noyce stopped. Split it, or open it in its own app.")]
     Slow,
@@ -253,6 +262,16 @@ const DEEPEST: usize = 5;
 /// # Errors
 /// Returns why a picture cannot be shown.
 pub fn extract(file: &Path, within: &[String], piece: Piece<'_>) -> Result<Vec<u8>, Unreadable> {
+    take(file, within, piece, false)
+}
+
+/// [`extract`]; `kept` for a file out of another one.
+fn take(
+    file: &Path,
+    within: &[String],
+    piece: Piece<'_>,
+    kept: bool,
+) -> Result<Vec<u8>, Unreadable> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     if let Some((first, more)) = within.split_first() {
         if more.len() >= DEEPEST {
@@ -264,14 +283,22 @@ pub fn extract(file: &Path, within: &[String], piece: Piece<'_>) -> Result<Vec<u
         }
         // Some formats are read from a file.
         let file = Kept::new(&bytes, &name).map_err(|_| Unreadable::Damaged)?;
-        return extract(file.path(), &[], piece);
+        return take(file.path(), &[], piece, true);
     }
     match piece {
         Piece::Entry(entry) => picture(&whole(file)?, &name, entry),
         Piece::Shown => pictures::made(&whole(file)?, &name, false),
         Piece::Copy => pictures::made(&whole(file)?, &name, true),
         Piece::Words => {
-            let read = words(file, &name).map(|it| it.cut(MAX_TEXT));
+            // The words in a picture take a while, so only somebody who opens it for them waits;
+            // one inside another file is shown.
+            let picture = !kept && classify(&name, b"").kind == PreviewKind::Image;
+            let read = if picture {
+                whole(file).and_then(|it| pictures::read(&it))
+            } else {
+                words(file, &name)
+            };
+            let read = read.map(|it| it.cut(MAX_TEXT));
             let read = read.map_err(|error| error.to_string());
             serde_json::to_vec(&read).map_err(|_| Unreadable::Damaged)
         }
@@ -317,9 +344,54 @@ pub(crate) async fn read(file: &Path) -> Result<Document, String> {
 
 /// The same of a file inside it.
 async fn read_inside(file: &Path, within: &[String]) -> Result<Document, String> {
+    if let Some(read) = remembered(file, within).await {
+        return Ok(read);
+    }
+    let started = Instant::now();
     let read = apart(file, within, Piece::Words).await?;
     let read = serde_json::from_slice::<Result<Document, String>>(&read);
-    read.unwrap_or_else(|_| Err(Unreadable::Damaged.to_string()))
+    let read = read.unwrap_or_else(|_| Err(Unreadable::Damaged.to_string()))?;
+    if started.elapsed() > SLOW
+        && let Some(key) = key(file, within).await
+    {
+        let mut slow = SLOW_ONES.lock().unwrap_or_else(PoisonError::into_inner);
+        slow.truncate(REMEMBERED - 1);
+        slow.push_front((key, read.clone()));
+    }
+    Ok(read)
+}
+
+/// A file that takes longer than this, such as a scan, is not read again for its next page.
+const SLOW: Duration = Duration::from_secs(1);
+/// How many of those are kept, in memory only.
+const REMEMBERED: usize = 4;
+/// What is in a file and what was asked of it.
+type Key = (Vec<u8>, String, Vec<String>);
+static SLOW_ONES: Mutex<VecDeque<(Key, Document)>> = Mutex::new(VecDeque::new());
+
+async fn key(file: &Path, within: &[String]) -> Option<Key> {
+    let name = file.file_name()?.to_string_lossy().into_owned();
+    let path = file.to_owned();
+    // By what is in it: a file from another machine is a new one here every time.
+    let bytes = tokio::task::spawn_blocking(move || whole(&path))
+        .await
+        .ok()?
+        .ok()?;
+    let hash = <sha2::Sha256 as sha2::Digest>::digest(&bytes).to_vec();
+    Some((hash, name, within.to_vec()))
+}
+
+async fn remembered(file: &Path, within: &[String]) -> Option<Document> {
+    if SLOW_ONES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_empty()
+    {
+        return None;
+    }
+    let key = key(file, within).await?;
+    let slow = SLOW_ONES.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(slow.iter().find(|it| it.0 == key)?.1.clone())
 }
 
 /// The picture in `file` as an agent can open it, with its MIME type.

@@ -59,7 +59,7 @@
       "pdf"
     ],
     "kind": "pdf",
-    "reads": "Pages, bookmarks, form fields and comments."
+    "reads": "Pages, bookmarks, form fields and comments. Pages that are pictures, such as a scan, are read with the text recognition of the computer."
   },
   {
     "group": "Documents",
@@ -231,7 +231,7 @@
       "gif"
     ],
     "kind": "image",
-    "reads": "The picture. Agents get a smaller copy of a very large one, and one that is turned the right way."
+    "reads": "The picture, and the words in it with Text. Agents get a smaller copy of a very large one, and one that is turned the right way."
   },
   {
     "group": "Pictures",

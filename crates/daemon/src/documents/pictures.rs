@@ -2,8 +2,8 @@
 //! far too large: a PNG or JPEG copy of them. And the words in a drawing (SVG).
 
 use super::Unreadable;
-use super::design;
 use super::package::{MAX_NODES, is};
+use super::{design, scan};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 use noyce_core::document::{Body, Document, Fact, Part, clip, plain};
@@ -34,7 +34,7 @@ fn foreign(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// The picture, turned the way it is meant to be seen.
-fn decoded(bytes: &[u8]) -> Result<DynamicImage, Unreadable> {
+pub(super) fn decoded(bytes: &[u8]) -> Result<DynamicImage, Unreadable> {
     let mut reader = ImageReader::new(Cursor::new(bytes));
     let mut limits = Limits::default();
     limits.max_alloc = Some(MEMORY);
@@ -164,6 +164,32 @@ pub(super) fn made(bytes: &[u8], name: &str, needed: bool) -> Result<Vec<u8>, Un
         }
     }
     copy(decoded(bytes)?)
+}
+
+/// The words in a picture that is not a drawing.
+pub(super) fn read(bytes: &[u8]) -> Result<Document, Unreadable> {
+    let picture = match foreign(bytes) {
+        Some(end) => decoded(&by_the_system(bytes, end)?)?,
+        None => decoded(bytes)?,
+    };
+    let words = scan::picture(picture).ok_or(Unreadable::NoReader)?;
+    let (note, blocks) = if words.trim().is_empty() {
+        (
+            "Noyce found no words in this picture.".to_owned(),
+            Vec::new(),
+        )
+    } else {
+        let text = plain(&words);
+        (format!("{}.", scan::NOTE), vec![Body::Text { text }.into()])
+    };
+    Ok(Document {
+        notes: vec![note],
+        parts: vec![Part {
+            blocks,
+            ..Part::default()
+        }],
+        ..Document::default()
+    })
 }
 
 /// The words in a drawing.

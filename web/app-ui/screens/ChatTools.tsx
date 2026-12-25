@@ -566,7 +566,7 @@ export const loadPicture = (source: Source, chat: Chat, folder?: string): LoadPi
 
 /** Asks the desktop what the document at `path` says (DocumentView.tsx). */
 const loadDocument = (source: Source, chatId: string, path: string): ReadDocument => (ask) =>
-  source.command({ type: 'read_document', session_id: chatId, path, ...ask }, 'document', 60000).then(({ document, picture, window }) => ({ document, picture, window }));
+  source.command({ type: 'read_document', session_id: chatId, path, ...ask }, 'document', 120000).then(({ document, picture, window }) => ({ document, picture, window }));
 
 /**
  * What a click on a link inside chat or file text does. The page itself never navigates: a web
@@ -755,7 +755,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         ) : (
           <>
             {(['markdown', 'html'].includes(preview.kind) || (preview.kind === 'csv' && !preview.unsent)) && saved != null && <button type="button" className="btn" aria-pressed={source_} onClick={() => setSource((v) => !v)}>{source_ ? 'Preview' : 'Source'}</button>}
-            {preview.kind === 'svg' && read && (!shown || shown.dataUrl === preview.dataUrl) && <button type="button" className="btn" aria-pressed={source_} title={source_ ? 'Show the picture' : 'Show the words in this picture'} onClick={() => setSource((v) => !v)}>Text</button>}
+            {(preview.kind === 'svg' || preview.kind === 'image') && read && (!shown || shown.dataUrl === preview.dataUrl) && <button type="button" className="btn" aria-pressed={source_} title={source_ ? 'Show the picture' : 'Show the words in this picture'} onClick={() => setSource((v) => !v)}>Text</button>}
             {canEdit && <button type="button" className="btn" onClick={() => { setDraft(saved ?? ''); setNote(''); }}>Edit</button>}
             {preview.inRepo && !isRemoteChat(chat) && <button type="button" className="btn file-ide" aria-label="Open in IDE" title="Open in IDE" onClick={openIde}><Icon name="external" size={15} /><span>Open in IDE</span></button>}
             {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => {

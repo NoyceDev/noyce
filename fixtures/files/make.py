@@ -400,6 +400,68 @@ def designs():
     (HERE / "day.mmd").write_text("flowchart LR\n  Oven --> Shelf\n", encoding="utf-8", newline="\n")
 
 
+def scan():
+    """A PDF whose pages are pictures of words, packed the ways scanners do."""
+    import zlib
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    def words(text, turn=0):
+        image = Image.new("L", (900, 400), 255)
+        ImageDraw.Draw(image).multiline_text((60, 80), text, 0, ImageFont.load_default(64), spacing=30)
+        return image.rotate(turn, expand=True)
+
+    def jpeg():
+        out = io.BytesIO()
+        image = words("Rent for the oven\nTwelve hundred")
+        image.save(out, "JPEG", quality=40)
+        return image.size, "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode", out.getvalue()
+
+    def fax():
+        out = io.BytesIO()
+        image = words("Signed in Hamburg\nby the baker").convert("1", dither=Image.Dither.NONE)
+        image.save(out, "TIFF", compression="group4", tiffinfo={278: image.height})
+        with Image.open(out) as tiff:
+            at, size = tiff.tag_v2[273][0], tiff.tag_v2[279][0]
+            turned = tiff.tag_v2[262] == 1
+        how = f"/K -1 /Columns {image.width} /Rows {image.height}" + (" /BlackIs1 true" if turned else "")
+        data = out.getvalue()[at:at + size]
+        return image.size, f"/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << {how} >>", data
+
+    def bits():
+        # On its side; the page says how to turn it back.
+        image = words("Keys are with Ana", 90).convert("1", dither=Image.Dither.NONE)
+        return image.size, "/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode", zlib.compress(image.tobytes(), 9)
+
+    objects = ["<< /Type /Catalog /Pages 2 0 R >>".encode(), b""]
+    pages = []
+    for (size, how, data), more in ((jpeg(), ""), (fax(), ""), (bits(), "/Rotate 90")):
+        width, height = size
+        objects.append(
+            f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} {how} /Length {len(data)} >>\nstream\n".encode()
+            + data + b"\nendstream"
+        )
+        draw = f"q {width // 2} 0 0 {height // 2} 0 0 cm /Im0 Do Q".encode()
+        objects.append(f"<< /Length {len(draw)} >>\nstream\n".encode() + draw + b"\nendstream")
+        number = len(objects)
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width // 2} {height // 2}] {more} "
+            f"/Contents {number} 0 R /Resources << /XObject << /Im0 {number - 1} 0 R >> >> >>".encode()
+        )
+        pages.append(f"{len(objects)} 0 R")
+    objects[1] = f"<< /Type /Pages /Count {len(pages)} /Kids [{' '.join(pages)}] >>".encode()
+    out, places = b"%PDF-1.4\n", []
+    for number, data in enumerate(objects, 1):
+        places.append(len(out))
+        out += f"{number} 0 obj\n".encode() + data + b"\nendobj\n"
+    start = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{at:010} 00000 n \n".encode() for at in places)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n".encode()
+    (HERE / "lease-scan.pdf").write_bytes(out)
+    words("Closed on Monday").save(HERE / "sign.png", optimize=True)
+
+
 if __name__ == "__main__":
     pictures()
     notebook()
@@ -409,3 +471,4 @@ if __name__ == "__main__":
     packed()
     office()
     designs()
+    scan()

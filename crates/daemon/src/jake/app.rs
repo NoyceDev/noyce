@@ -115,7 +115,7 @@ const COMMANDS: &[Command] = &[
     ("repo_file", "session_id! path!", None),
     (
         "read_document",
-        "session_id! path! part from text find",
+        "session_id! path! part from text find inside",
         None,
     ),
     ("artifacts", "session_id!", None),

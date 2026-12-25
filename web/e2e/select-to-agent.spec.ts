@@ -42,7 +42,7 @@ const SAMPLES: Record<string, Sample> = {
   other: { file: 'a.weird', ...text, quote: '`a.weird`, lines 2 to 3:\n\n```\n  two\nthree\n```\n\n' },
   markdown: { file: 'README.md', content: '# Title\n\nFirst words\n\n- item a\n- item b\n', drag: (file) => [file.locator('.file-md p'), file.locator('.file-md li').last()], quote: '`README.md`, lines 3 to 6:\n\n> First words\n>\n> item a\n> item b\n\n' },
   html: { file: 'page.html', content: '<style>body{margin:20px;font:20px sans-serif}</style><p>Hello from a page</p><script>document.body.textContent="ran"</script>', framed: 'p', quote: '`page.html`:\n\n> Hello from a page\n\n' },
-  image: { file: 'shots/login.png', data_url: png, area: /^Part of `shots\/login\.png` \(from \d+, \d+ to \d+, \d+ of 10 x 10 pixels\), attached as `login-area-\w+\.png`:$/ },
+  image: { file: 'shots/login.png', data_url: png, words: 'Text', drag: cells, quote: '`shots/login.png`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n', area: /^Part of `shots\/login\.png` \(from \d+, \d+ to \d+, \d+ of 10 x 10 pixels\), attached as `login-area-\w+\.png`:$/ },
   svg: { file: 'art/logo.svg', data_url: svg(400, 200), words: 'Text', drag: cells, quote: '`art/logo.svg`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n', area: /^Part of `art\/logo\.svg` \(from \d+, \d+ to \d+, \d+ of 400 x 200 pixels\), attached as `logo-area-\w+\.png`:$/ },
   document: { file: 'plans/budget.xlsx', drag: cells, quote: '`plans/budget.xlsx`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
   binary: { file: 'blob.bin', drag: cells, quote: '`blob.bin`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
@@ -113,11 +113,11 @@ async function selectInFrame(page: Page, frame: Locator, inside: string) {
 const box = (page: Page) => page.locator('.chat-composer textarea, .composer textarea').first();
 
 test('there is a sample here for every kind of file Noyce shows', () => {
-  const shown = Object.entries(SELECTS).filter(([, how]) => how).map(([kind]) => kind).sort();
+  const shown = Object.keys(SELECTS).sort();
   expect(Object.keys(SAMPLES).sort()).toEqual(shown);
   for (const [kind, how] of Object.entries(SELECTS)) {
-    if (how === 'text' || how === 'both') expect(SAMPLES[kind].quote, kind).toBeTruthy();
-    if (how === 'area' || how === 'both') expect(SAMPLES[kind].area, kind).toBeTruthy();
+    expect(SAMPLES[kind].quote, kind).toBeTruthy();
+    if (how === 'both') expect(SAMPLES[kind].area, kind).toBeTruthy();
   }
 });
 
@@ -125,6 +125,8 @@ for (const [kind, sample] of Object.entries(SAMPLES)) {
   if (sample.quote) test(`text selected in a ${kind} file is quoted with its place`, async ({ page, openApp }) => {
     await openChat(page, openApp, [kind]);
     const file = await openFile(page, kind);
+    // A picture opens over the workspace first.
+    if (kind === 'image') await page.getByRole('button', { name: 'Open in pane' }).click();
     if (sample.words) await file.getByRole('button', { name: sample.words, exact: true }).click();
     if (sample.framed) await selectInFrame(page, file.locator('iframe'), sample.framed);
     else await dragOver(page, sample.drag!(file));

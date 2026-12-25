@@ -41,6 +41,7 @@ sevenz-rust2 = { workspace = true }
 cfb = { workspace = true }
 calamine = { workspace = true }
 snap = { workspace = true }
+fax = { workspace = true }
 lopdf = { workspace = true }
 flate2 = { workspace = true }
 parquet = { workspace = true }

@@ -45,6 +45,14 @@ export default function Page() {
         <p>{"These need the system or a tool to open them. macOS opens them itself. Windows needs HEIF Image Extensions and HEVC Video Extensions (for AVIF, AV1 Video Extension) from the Microsoft Store. On Linux, install the package that has heif-convert, such as libheif-examples, or ImageMagick. Without one, Noyce says so and keeps the file for the agent."}</p>
       </section>
       <section>
+        <h2>{"Scans and words in pictures"}</h2>
+        <p>{"Noyce reads the words in scanned PDF pages, and in a picture when you open it in a pane and select Text, with the text recognition your computer has. Nothing is sent anywhere. The result can contain mistakes, and Noyce says so. Windows and macOS bring this; on Windows it knows the languages in your language settings. On Linux, install Tesseract with the languages you need, such as tesseract-ocr and tesseract-ocr-deu. Up to 20 pages of a PDF are read this way. Pages packed as JPEG 2000 or JBIG2 are not; print such a file to a new PDF first."}</p>
+      </section>
+      <section>
+        <h2>{"Files of any other kind"}</h2>
+        <p>{"You can attach any file. Noyce shows its type, size and SHA-256, and the agent gets the file itself to use its own tools on."}</p>
+      </section>
+      <section>
         <h2>{"Related guides"}</h2>
         <p><a href="/docs/composer">The message box</a> · <a href="/docs/editor-and-diff">Editor and diff</a> · <a href="/docs/privacy">Privacy</a></p>
       </section>
