@@ -236,6 +236,16 @@ pub(crate) struct OrchestrationPlan {
     pub hold: bool,
 }
 
+/// The worker chats of every plan that still runs or waits to go on.
+pub(crate) fn sessions_in_work(db: &Database) -> Result<HashSet<String>, String> {
+    Ok(load_plans(db)?
+        .into_iter()
+        .filter(|plan| matches!(plan.state, PlanState::Running | PlanState::PausedQuota))
+        .flat_map(|plan| plan.workers)
+        .filter_map(|worker| worker.session_id)
+        .collect())
+}
+
 /// Maps each orchestration worker's session id to its own short label.
 pub(crate) fn chat_labels(db: &Database) -> HashMap<String, String> {
     let mut labels = HashMap::new();

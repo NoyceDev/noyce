@@ -73,6 +73,9 @@ pub(crate) enum WorktreeError {
     Io(String),
     #[error("{0}")]
     LowDiskSpace(String),
+    /// Nothing was removed: why this worktree stays.
+    #[error("{0}")]
+    Kept(String),
     /// The place the repository lives (an SSH target, a WSL distro) could not run the command:
     /// why, and the fix.
     #[error("{0}")]
@@ -89,6 +92,7 @@ impl WorktreeError {
             | Self::DirtyRepo { .. }
             | Self::Conflicts { .. }
             | Self::BranchExists(_)
+            | Self::Kept(_)
             | Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::NotGit
             | Self::FolderMissing(_)
@@ -242,6 +246,15 @@ pub(crate) fn in_use(record: &WorktreeRecord) -> bool {
     noyce_pty::list_active_sessions()
         .iter()
         .any(|session| same_or_inside(Path::new(&session.repo_path), Path::new(&record.path)))
+}
+
+/// Like [`in_use`], and also true when the running agents cannot be listed: for deleting work.
+pub(crate) fn may_be_in_use(record: &WorktreeRecord) -> bool {
+    noyce_pty::try_list_active_sessions().map_or(true, |sessions| {
+        sessions
+            .iter()
+            .any(|it| same_or_inside(Path::new(&it.repo_path), Path::new(&record.path)))
+    })
 }
 
 /// The commit a workspace's review diff should be taken against, when it is a managed worktree.

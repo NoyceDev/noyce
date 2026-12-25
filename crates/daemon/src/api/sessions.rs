@@ -963,7 +963,7 @@ fn hosted_session_rows_readonly(
                         |name| name.to_string_lossy().into_owned(),
                     )
                 });
-            json!({
+            let mut row = json!({
                 "session_id": root,
                 "conversation_id": root,
                 "alias_ids": alias_ids,
@@ -972,7 +972,6 @@ fn hosted_session_rows_readonly(
                 "is_worker": worker_label.is_some(),
                 "by_jake": by_jake.contains(&root) || alias_ids.iter().any(|id| by_jake.contains(id)),
                 "worker_label": worker_label,
-                "archived": db.chat_presentation(&root).is_ok_and(|(_, archived)| archived),
                 "repo_path": r.repo_path,
                 "model": shown.as_ref().or(r.model.as_ref()),
                 "model_observed": observed.is_some() && shown.as_ref() == observed,
@@ -985,7 +984,9 @@ fn hosted_session_rows_readonly(
                 // A question in the agent's terminal, so a new chat with no history yet shows
                 // as needing you rather than working.
                 "waiting": crate::host_watch::waiting(&r.session_id),
-            })
+            });
+            crate::tidy::describe(db, &root, &mut row);
+            row
         })
         .collect();
     Ok(json!({ "sessions": records }))
@@ -1559,10 +1560,7 @@ fn list_session_rows(
                 row["worker_label"] = serde_json::json!(label);
                 row["title"] = serde_json::json!(label);
             }
-            row["archived"] = serde_json::json!(
-                db.chat_presentation(&s.id)
-                    .is_ok_and(|(_, archived)| archived)
-            );
+            crate::tidy::describe(db, &root, &mut row);
             let remote_exposed = if s.parent_session_id.is_some() {
                 db.is_conversation_remote_exposed(&s.id).unwrap_or(false)
             } else {

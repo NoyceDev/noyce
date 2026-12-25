@@ -424,6 +424,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* A question taller than the screen scrolls, so its buttons can be reached; its parts keep their height. */
 .modal.confirm { max-height: 100%; overflow-y: auto; }
 .modal.confirm > * { flex-shrink: 0; }
+/* An action that names what it does can be longer than a phone is wide. */
+.modal.confirm .confirm-actions .btn { max-width: 100%; height: auto; min-height: var(--control-height); white-space: normal; }
 .confirm h2 { margin: 0; font-size: calc(17px * var(--text-scale, 1)); font-weight: 600; }
 .confirm p { margin: 0; color: var(--muted); line-height: 1.5; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s2); flex-wrap: wrap; }
@@ -2643,6 +2645,19 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .cli-profile-form textarea { resize: vertical; padding: var(--s2) var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
 .cli-profile-actions .btn[aria-pressed="true"] { background: var(--selected); }
 
+
+/* The pin of a chat, and what snoozing does */
+.pinned-badge { display: inline-flex; flex-shrink: 0; color: var(--muted); }
+.snooze-note { max-width: 260px; white-space: normal; }
+
+/* Old worktrees, what each holds, and what is lost with it */
+.worktree-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.worktree-row { display: flex; align-items: center; gap: var(--s3); min-height: 44px; padding: var(--s2); border-radius: var(--r-sm); cursor: pointer; }
+.worktree-row:has(:disabled) { cursor: default; }
+.worktree-row > .grow { display: grid; min-width: 0; }
+.worktree-holds, .worktree-said { color: var(--muted); }
+.worktree-said { margin: 0 0 var(--s1); overflow-wrap: anywhere; }
+.worktree-lost { max-height: 30vh; overflow-y: auto; color: var(--danger); }
 
 /* Session hibernation badge & banner */
 .hibernated-badge {

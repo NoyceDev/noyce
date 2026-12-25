@@ -641,8 +641,8 @@ impl Database {
         )
     }
 
-    /// Like [`Self::list_sessions_filtered_at`], and after that page up to `own` more chats that
-    /// were started in Noyce, newest first. Agents run elsewhere can add any number of sessions;
+    /// Like [`Self::list_sessions_filtered_at`], and after that page every pinned chat and up to
+    /// `own` more chats that were started in Noyce, newest first. Agents run elsewhere can add any number of sessions;
     /// without this they push the person's own chats off the end of the list.
     ///
     /// # Errors
@@ -659,11 +659,17 @@ impl Database {
         limit: usize,
         own: usize,
     ) -> Result<(Vec<SessionListItem>, usize), Error> {
+        let pinned = if own == 0 {
+            "SELECT NULL AS id WHERE 0"
+        } else {
+            crate::tidy::PINNED_SESSIONS
+        };
         let own_rows = if own == 0 {
             String::new()
         } else {
             format!(
-                "UNION ALL SELECT * FROM (SELECT * FROM matching m WHERE m.id NOT IN (SELECT id FROM newest)
+                "UNION ALL SELECT * FROM matching m WHERE m.id IN (SELECT id FROM pinned) AND m.id NOT IN (SELECT id FROM newest)
+                 UNION ALL SELECT * FROM (SELECT * FROM matching m WHERE m.id NOT IN (SELECT id FROM newest) AND m.id NOT IN (SELECT id FROM pinned)
                     AND m.id IN (SELECT native_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL
                         UNION ALL SELECT host_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL)
                     ORDER BY m.last_event_at DESC LIMIT {own})"
@@ -745,6 +751,8 @@ impl Database {
                     OR (?2 = 'idle' AND s.state = 'idle'))
             ), newest AS (
                 SELECT * FROM matching ORDER BY active_rank DESC, last_event_at DESC LIMIT ?5 OFFSET ?6
+            ), pinned AS MATERIALIZED (
+                {pinned}
             ), page AS MATERIALIZED (
                 SELECT * FROM newest {own_rows}
             ), sums AS (
