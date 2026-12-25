@@ -34,13 +34,38 @@ pub(super) async fn update_status_handler(
     Ok(Json(snapshot))
 }
 
+#[derive(Default, Deserialize)]
+pub(super) struct UpdateBackBody {
+    /// The copy of the chats to go back to as well.
+    copy: Option<String>,
+}
+
 /// Goes back to the version that ran before this one, at the next restart.
 pub(super) async fn update_back_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    body: axum::body::Bytes,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    Ok(match crate::update::go_back().await {
+    // The app of an older version, still open on a phone, sends nothing.
+    let asked: UpdateBackBody = if body.is_empty() {
+        UpdateBackBody::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?
+    };
+    let copy = asked.copy;
+    let copies = copies_of(&state);
+    let done = crate::update::go_back().await.and_then(|status| {
+        // The wish is for that version alone: this one would only change the copy again.
+        match (&copy, &status.available_version) {
+            (Some(name), Some(version)) => copies
+                .ask(name, Some(version))
+                .map_err(|error| error.to_string())?,
+            _ => copies.forget_asked(),
+        }
+        Ok(status)
+    });
+    Ok(match done {
         Ok(status) => Json(status).into_response(),
         Err(message) => (
             StatusCode::CONFLICT,
@@ -125,6 +150,32 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::Mutex;
     use tower::ServiceExt as _;
+
+    /// An app from before the copies asks without a body, but names it JSON all the same.
+    #[tokio::test]
+    async fn going_back_needs_no_body() {
+        let app = build_router(AppState {
+            db: Arc::new(Mutex::new(Database::open_in_memory().expect("database"))),
+            bearer_token: "update-token".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        });
+        for (body, status) in [
+            // Nothing to go back to here: that is the handler's own answer.
+            ("", StatusCode::CONFLICT),
+            ("{}", StatusCode::CONFLICT),
+            ("{", StatusCode::BAD_REQUEST),
+        ] {
+            let request = Request::post("/api/v1/update/back")
+                .header("Host", "127.0.0.1")
+                .header("Authorization", "Bearer update-token")
+                .header("Content-Type", "application/json")
+                .body(Body::from(body))
+                .expect("request");
+            let answer = app.clone().oneshot(request).await.expect("answer");
+            assert_eq!(answer.status(), status, "{body:?}");
+        }
+    }
 
     #[tokio::test]
     async fn update_status_and_opt_out_endpoints_enforce_auth_and_persist() {

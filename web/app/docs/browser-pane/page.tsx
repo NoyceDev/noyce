@@ -38,7 +38,7 @@ export default function Page() {
           <li>{"Address bar: Search or enter an address. A bare host name opens over https, localhost over http, and other text searches the web. Only http and https addresses are allowed."}</li>
           <li>{"Bookmark this page adds a star. The zoom chip shows the site's zoom; select it to reset."}</li>
           <li>{"Tools menu: Find in page (Ctrl+F), Zoom in, Zoom out, Reset zoom, Print, Developer tools (F12), History, Downloads, Show bookmarks bar, Clear browsing data and Open in system browser."}</li>
-          <li>{"Clear browsing data removes history, cookies and site data, or cached files for the Last hour, Last 24 hours, Last 7 days or All time. It touches only the Noyce browser."}</li>
+          <li>{"Clear browsing data removes history, cookies and site data, or cached files for the Last hour, Last 24 hours, Last 7 days or All time. It touches only the Noyce browser. Copies of your chats that Noyce kept before an update may still hold older history; delete them in Settings > About."}</li>
         </ul>
         <p>{"All workspaces share one browser profile, so a site you sign in to in one chat is signed in for the others."}</p>
       </section>

@@ -1,5 +1,6 @@
 // Quick open, command palette, and full-text message search.
-// Opens from the title bar search button, Ctrl/Cmd+K, Ctrl/Cmd+P, or Ctrl/Cmd+Shift+P.
+// Opens from the title bar search button or its shortcuts (shortcuts.ts: Ctrl/Cmd+K, Ctrl/Cmd+P and
+// Ctrl/Cmd+Shift+P unless changed).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Chat, MessageSearchFilters, MessageSearchHit, MessageSearchPage, Project } from '../data/source';
 import type { WorkspacePane } from '../ui/workspace-layout';
@@ -16,9 +17,11 @@ import {
   parseSnippetParts,
   type DatePreset,
 } from './message-search';
+import { keyLabel, keysOf, type ShortcutId, useOverrides } from '../ui/shortcuts';
 import { buildPaletteItems, createFileSearcher, type PaletteMode, type RepoEntry } from './quick-open';
 
-export type SearchCommand = { id?: string; title: string; detail?: string; action: () => void };
+/** `shortcut`: the action of shortcuts.ts that runs the same thing; its keys show beside it. */
+export type SearchCommand = { id?: string; title: string; detail?: string; shortcut?: ShortcutId; action: () => void };
 
 export type WorkspaceBridge = {
   chatId: string;
@@ -235,6 +238,7 @@ export function Search({
     document.getElementById(`search-${active}`)?.scrollIntoView({ block: 'nearest' });
   }, [active]);
 
+  const overrides = useOverrides();
   const results = useMemo(() => buildPaletteItems({
     query,
     mode,
@@ -269,9 +273,10 @@ export function Search({
       id: c.id ?? `cmd-${idx}-${c.title}`,
       title: c.title,
       detail: c.detail ?? 'Command',
+      keys: c.shortcut && keysOf(c.shortcut, overrides) ? keyLabel(keysOf(c.shortcut, overrides)) : undefined,
       activate: c.action,
     })),
-  }), [query, mode, workspace, visibleProjects, onOpenProject, chats, onOpen, files, commands]);
+  }), [query, mode, workspace, visibleProjects, onOpenProject, chats, onOpen, files, commands, overrides]);
 
   const msgGroups = useMemo(() => groupHitsByChat(msgHits), [msgHits]);
   const flatMsgHits = useMemo(() => msgGroups.flatMap((g) => g.hits), [msgGroups]);
@@ -485,6 +490,7 @@ export function Search({
                 >
                   <span className="grow ellipsis">{c.title}</span>
                   <span className="sub ellipsis">{c.detail}</span>
+                  {c.keys && <kbd className="palette-keys">{c.keys}</kbd>}
                 </button>
               ))}
             </>

@@ -4,7 +4,7 @@ import test, { mock } from 'node:test';
 import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
-const { RemoteLink, NOT_ANSWERING_MS, LOOK_AGAIN_MS } = await import(new URL('../app-ui/data/remote.ts', import.meta.url));
+const { RemoteLink, NOT_ANSWERING_MS, LOOK_AGAIN_MS, REMOTE_UNREACHABLE } = await import(new URL('../app-ui/data/remote.ts', import.meta.url));
 const { otherHostsOnline } = await import(new URL('../app-ui/data/host-selection.ts', import.meta.url));
 
 const OFFER = { room: 'room_0123456789abcdef', key: 'a'.repeat(64), relay: 'wss://relay.test', protocol_version: 3, owner_id: 'u1' };
@@ -55,7 +55,14 @@ function account(computers, directory = {}) {
     deviceProof: async () => 'proof',
     generateKeyPair: async () => ({ publicHex: 'c'.repeat(64) }),
     createChannel: async () => ({ seal: async (v) => v, open: async (f) => f }),
-    openSocket: (url) => new FakeSocket(url),
+    openSocket: (url) => {
+      if (!url.includes('/reach-')) return new FakeSocket(url);
+      // Only asks whether the relay is there.
+      directory.probes = (directory.probes ?? 0) + 1;
+      const probe = { close() {} };
+      void Promise.resolve().then(() => (directory.relayDown ? probe.onclose() : probe.onopen()));
+      return probe;
+    },
   });
 }
 
@@ -100,7 +107,7 @@ outage('a silent computer is asked about after the wait, not before, and only on
   await pass(NOT_ANSWERING_MS - 1000);
   assert.deepEqual(asked, []);
   await pass(1000);
-  assert.deepEqual(asked, [{ id: 'vm', name: 'flex-pilot-vcn', approved: true }]);
+  assert.deepEqual(asked, [{ id: 'vm', name: 'flex-pilot-vcn', approved: true, off: false }]);
   link.keepWaiting();
   assert.equal(link.switchOffer, null);
   await pass(5 * NOT_ANSWERING_MS);
@@ -178,16 +185,43 @@ outage('with no other computer online nothing is asked, until one comes online',
 outage('a computer that accepted this device goes before one that has not', async ({ asked, drop }) => {
   await drop();
   await pass(NOT_ANSWERING_MS);
-  assert.deepEqual(asked, [{ id: 'vm', name: 'flex-pilot-vcn', approved: true }]);
+  assert.deepEqual(asked, [{ id: 'vm', name: 'flex-pilot-vcn', approved: true, off: false }]);
 }, { laptop: { name: 'LAPTOP' }, new: { name: 'New PC', seen: 500, unknown: true }, vm: { name: 'flex-pilot-vcn', seen: 1000 } });
 
 for (const [why, more] of [['never asked', { unknown: true }], ['still waiting', { waiting: true }], ['removed', { removed: true }]]) {
   outage(`a computer this device is not accepted on (${why}) is offered as such`, async ({ asked, drop }) => {
     await drop();
     await pass(NOT_ANSWERING_MS);
-    assert.deepEqual(asked, [{ id: 'vm', name: 'flex-pilot-vcn', approved: false }]);
+    assert.deepEqual(asked, [{ id: 'vm', name: 'flex-pilot-vcn', approved: false, off: false }]);
   }, { laptop: { name: 'LAPTOP' }, vm: { name: 'flex-pilot-vcn', seen: 1000, ...more } });
 }
+
+for (const [how, more] of [['its own switch', { accepting: false }], ['the account', { remote: false }]]) {
+  outage(`a computer whose Remote was turned off (${how}) is said to be off, and kept`, async ({ link, computers, asked, drop }) => {
+    await drop();
+    Object.assign(computers.laptop, more);
+    await pass(NOT_ANSWERING_MS);
+    assert.equal(link.desktopId, 'laptop');
+    assert.match(link.reason, /^Remote is off on LAPTOP\./);
+    assert.deepEqual(asked, [{ id: 'vm', name: 'flex-pilot-vcn', approved: true, off: true }]);
+  });
+}
+
+outage('while the relay does not answer nothing is offered and Remote is said to be out of reach', async ({ link, directory, asked, drop }) => {
+  directory.relayDown = true;
+  await drop();
+  await pass(3 * NOT_ANSWERING_MS);
+  assert.deepEqual(asked, []);
+  assert.equal(link.state, 'offline');
+  assert.equal(link.reason, REMOTE_UNREACHABLE);
+  directory.relayDown = false;
+  await pass(NOT_ANSWERING_MS);
+  assert.equal(asked.length, 1);
+  assert.notEqual(link.reason, REMOTE_UNREACHABLE);
+  const { probes } = directory;
+  await pass(3 * NOT_ANSWERING_MS);
+  assert.equal(directory.probes, probes, 'once asked, the relay is not tried again');
+});
 
 outage('waiting to be accepted is not silence', async ({ link, computers, asked }) => {
   computers.vm.waiting = true;

@@ -1,9 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { mkdtempSync, rmSync } = require('node:fs');
-const { tmpdir } = require('node:os');
 const { spawn } = require('node:child_process');
+const { windowFolder } = require('./window-folder.cjs');
 
 /** Runs typed-electron.cjs until it has printed `word`, then kills it without letting it finish. */
 function run(mode, folder, port, word) {
@@ -26,8 +25,7 @@ function run(mode, folder, port, word) {
 }
 
 test('words typed a few seconds before the app is killed are still there', { timeout: 45000 }, async t => {
-  const folder = mkdtempSync(path.join(tmpdir(), 'noyce-electron-test-'));
-  t.after(() => { try { rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); } catch { /* a helper process still lets go of it */ } });
+  const folder = windowFolder(t);
   const port = await run('write', folder, 0, 'TYPED');
   assert.equal(await run('read', folder, port, 'KEPT'), '"first last words"');
 });

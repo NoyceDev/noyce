@@ -41,6 +41,12 @@ export default function Page() {
         <p>{"If the new version does not start, Noyce puts the one before it back, opens it and tells you. It then waits for the next version instead of trying the same one again. If it starts but something you need is broken, choose Go back in Settings > About, or run noyce update --back for the command line on its own. Your chats and settings stay."}</p>
       </section>
       <section>
+        <h2>{"Can an update cost me my chats?"}</h2>
+        <p>{"No update may. Before a new version changes how your chats are stored, it keeps a copy of them on your computer. If the change fails or the computer stops in the middle, your chats are as they were. When there is too little room for the copy, Noyce says how much it needs and leaves everything as it is."}</p>
+        <p>{"Settings > About lists the copies with their date and size. You can go back to one or delete it, and what you have at that moment is kept beside it. The newest two copies stay for 30 days. If you go back to an earlier version of Noyce, it offers the copy that fits. In a terminal, noyce copies lists them and noyce copies use goes back to one."}</p>
+        <p>{"A chat you delete stays in the copies that already hold it, until they go. Noyce says so when you delete a chat. To remove it there too, delete those copies in Settings > About. Going back to a copy brings back the chats you deleted since then."}</p>
+      </section>
+      <section>
         <h2>{"Which systems update automatically?"}</h2>
         <p>{`${facts.updates} Scoop runs the same Windows setup, so a Scoop install updates in the app like any other. If your account may not change the folder Noyce is in, Noyce says so and names the person to ask: whoever installed it. A build you made yourself, or one from the AUR, is only told that a new version is out.`}</p>
       </section>

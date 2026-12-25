@@ -1,7 +1,7 @@
 // Built-in slash command catalog per provider, merged with any commands discovered by the daemon.
 import type { AgentCommand } from '../shell/slash-menu';
 
-export type SlashProvider = 'claude-code' | 'codex' | 'antigravity' | 'opencode' | 'generic-cli';
+export type SlashProvider = 'claude-code' | 'codex' | 'antigravity' | 'opencode' | 'acp' | 'generic-cli';
 
 type CommandSpec = readonly [name: string, description: string, hint?: string];
 
@@ -56,6 +56,8 @@ const CATALOG: Record<SlashProvider, readonly CommandSpec[]> = {
     ['boost', 'Deep thinking and rigorous verification'],
   ],
   opencode: [BTW, ['help', 'Show available commands']],
+  // Its own commands are in its documentation; a side chat needs an agent Noyce can start apart.
+  acp: [],
   'generic-cli': [BTW],
 };
 
@@ -65,6 +67,7 @@ export function normalizeSlashProvider(agent: string): SlashProvider {
   if (agent === 'codex') return 'codex';
   if (agent === 'antigravity' || agent === 'agy') return 'antigravity';
   if (agent === 'opencode') return 'opencode';
+  if (agent === 'acp') return 'acp';
   return 'generic-cli';
 }
 

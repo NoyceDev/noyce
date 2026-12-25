@@ -542,7 +542,8 @@ pub(crate) async fn wake_session_inner(
         // The chat moved on to another host (resumed or switched) after it was hibernated: start
         // it through the conversation, so the new host is the one the chat talks to. Waking the
         // old host id here would run a second agent the chat cannot see.
-        let spawn_result = if routed_elsewhere {
+        // An agent started from its own command is started from its profile again the same way.
+        let spawn_result = if routed_elsewhere || saved.agent == "acp" {
             crate::ensure_conversation_running(db, id)
                 .await
                 .map(|_| ())
@@ -688,16 +689,17 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
         let hibernated = load_hibernated(&guard);
         let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
         let hosted = noyce_pty::list_active_sessions();
+        let kept_awake = crate::workers::kept_awake(&guard);
         let now = Utc::now();
 
         let mut list = Vec::new();
         for record in hosted {
-            if crate::workers::protects_from_hibernation(&guard, &record.session_id) {
-                continue;
-            }
             let root = guard
                 .conversation_id(&record.session_id)
                 .unwrap_or_else(|_| record.session_id.clone());
+            if kept_awake.contains(&root) {
+                continue;
+            }
             let session = conversation_row(&guard, &record.session_id, Some(&record), &sessions);
             let is_working = session.is_some_and(|s| {
                 matches!(

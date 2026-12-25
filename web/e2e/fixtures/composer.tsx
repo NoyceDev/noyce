@@ -34,6 +34,8 @@ const source = {
       if (params.has('failCompact')) throw new Error('Agent is busy. Try again when it is idle.');
       return { type: 'chat_compact_ack', status: 'sent' };
     }
+    // The message box spec reads an earlier message's picture back.
+    if (request.type === 'repo_file') return { type: 'repo_file', data_url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' };
     return { type: request.type, specs: [], profiles: [] };
   },
 } as unknown as Source;
@@ -53,6 +55,6 @@ function Fixture() {
     planModeControl={params.has('phone') ? <button className="btn plan-toggle" aria-label="Plan mode"><span>Plan mode</span></button> : undefined}
     sessionId={params.has('compact') ? 'chat-a8' : undefined} running={params.has('running')}
     onAgent={(agent, model) => { setAgent(agent); setModel(model); }} effortOnLaunch
-    placeholder="Write a message" onSend={async (text, { effort }) => { sends.push({ agent, model, text, effort }); if (params.has('failSend')) { await new Promise((r) => setTimeout(r, 100)); return false; } return true; }} onPreviewFile={() => {}} />;
+    placeholder="Write a message" onSend={async (text, { effort, files }) => { sends.push({ agent, model, text, effort, ...(files.length ? { files: files.map((f) => f.name) } : {}) }); if (params.has('failSend')) { await new Promise((r) => setTimeout(r, 100)); return false; } return params.has('started') ? { chat: 'chat-new', body: `${text}\n\nAttached files:\n- /n/attachments/chat-new/0123456789ab-shot.png` } : true; }} onPreviewFile={() => {}} />;
 }
 createRoot(document.getElementById('fixture')!).render(<Fixture />);

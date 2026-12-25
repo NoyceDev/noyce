@@ -31,6 +31,15 @@ test('what a push says without the key names the agent and never the chat',()=>{
  assert.equal(ctx.exports.parsePushNotificationRequest({event_id:'bad',kind:'agent_event',event:'unknown_event'}),null);
  assert.equal(ctx.exports.parsePushNotificationRequest({event_id:'bad id!',kind:'agent_event'}),null);
 });
+test('the link says which computer sent it, after what an older console reads',()=>{
+ const ctx={exports:{},URL};vm.runInNewContext(code(),ctx);
+ const url=more=>ctx.exports.parsePushNotificationRequest({event_id:'e',kind:'agent_event',event:'turn_finished',...more})?.data.url;
+ const desk='b'.repeat(32);
+ assert.equal(url({conversation_id:'codex:1',desktop_id:desk}),`/console#/chat/codex%3A1/${desk}`);
+ assert.equal(url({desktop_id:desk}),`/console#/home//${desk}`);
+ assert.equal(url({conversation_id:'jake',desktop_id:desk}),'/console#/jake');
+ for(const odd of ['../x',7,'b'.repeat(33),undefined])assert.equal(url({conversation_id:'c',desktop_id:odd}),'/console#/chat/c');
+});
 test('push notification request supports budget events and safe conversation deep-link',()=>{
  const ctx={exports:{},URL};vm.runInNewContext(code(),ctx);
  const budget=ctx.exports.parsePushNotificationRequest({

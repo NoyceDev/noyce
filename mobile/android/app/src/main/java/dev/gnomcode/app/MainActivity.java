@@ -20,8 +20,8 @@ public class MainActivity extends BridgeActivity {
     private static volatile java.util.concurrent.CountDownLatch waking;
     static volatile boolean onScreen;
 
-    /** Lets the page save what is new. Holds the caller, and so the app, until it has or {@code seconds} pass. */
-    static void wakePage(int seconds) {
+    /** Lets the page save what is new, first what {@code url} opens. Holds the caller, and so the app, until it has or {@code seconds} pass. */
+    static void wakePage(int seconds, String url) {
         MainActivity here = open.get();
         if (here == null) return;
         java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
@@ -29,7 +29,7 @@ public class MainActivity extends BridgeActivity {
         here.runOnUiThread(() -> {
             WebView web = here.bridge == null ? null : here.bridge.getWebView();
             if (web == null) { done.countDown(); return; }
-            web.evaluateJavascript("window.noyceWake ? (window.noyceWake(), true) : false", (asked) -> { if (!"true".equals(asked)) done.countDown(); });
+            web.evaluateJavascript("window.noyceWake ? (window.noyceWake(" + org.json.JSONObject.quote(url) + "), true) : false", (asked) -> { if (!"true".equals(asked)) done.countDown(); });
         });
         try {
             done.await(seconds, java.util.concurrent.TimeUnit.SECONDS);

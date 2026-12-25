@@ -45,12 +45,15 @@ public class SealedMessagingService extends MessagingService {
             JSONObject words = new JSONObject(SealedPush.open(Base64.decode(sealed, Base64.DEFAULT), key));
             title = words.getString("title");
             body = words.getString("body");
+            // Before it is shown: the tap comes after.
+            if (words.has("message")) KeptPushes.add(this, words.getString("chat"), sealed);
         } catch (Exception unreadable) {
             android.util.Log.w("Noyce", "A notification could not be opened");
         }
-        show(title, body, data.getOrDefault("url", "/console"), data.getOrDefault("tag", "noyce"), message.getMessageId());
+        String url = data.getOrDefault("url", "/console");
+        show(title, body, url, data.getOrDefault("tag", "noyce"), message.getMessageId());
         // Shown first; then what it is about is saved, so it is there when the person opens the app.
-        MainActivity.wakePage(WAKE_SECONDS);
+        MainActivity.wakePage(WAKE_SECONDS, url);
     }
 
     private void show(String title, String body, String url, String tag, String id) {

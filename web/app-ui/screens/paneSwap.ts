@@ -3,7 +3,12 @@
  * chat id) picks up the open chat panes and each mounted chat's scroll position so neither side
  * jumps back to the bottom.
  */
-export type ScrollMark = { top: number; atBottom: boolean };
+export type ScrollMark = {
+  top: number;
+  atBottom: boolean;
+  /** The first message in view and how far below the top edge it starts: what is above it may come or go. */
+  from?: { id: string; y: number };
+};
 
 const SWAP_SCROLL_TTL_MS = 10_000;
 

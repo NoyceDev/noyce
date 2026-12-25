@@ -106,6 +106,8 @@ const AGENT_NAMES: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
   antigravity: 'Antigravity',
+  // Any agent that speaks the Agent Client Protocol; its own name is in its terminal and CLI profile.
+  acp: 'ACP agent',
 };
 
 /** Friendly agent name for a provider slug; unknown slugs are shown as-is. */

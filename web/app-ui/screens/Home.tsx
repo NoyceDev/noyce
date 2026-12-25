@@ -8,7 +8,7 @@ import { dotState } from '../data/activity';
 import type { Chat, Model, Project, ProviderLimits, ProviderProfile, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { Mark } from '../ui/Icon';
-import { Composer, effortLabel, profileState, seedComposer, type SendOptions } from '../shell/Composer';
+import { Composer, effortLabel, profileState, seedComposer, type SendOptions, type Started } from '../shell/Composer';
 import { RepoPicker, RepoPrepProgress } from './RepoSource';
 import type { RepoChoice, RepoPrep } from '../ui/repo-prep';
 import { FileContents } from '../ui/FileContents';
@@ -26,11 +26,13 @@ const AGENT_NAMES: Record<string, string> = Object.fromEntries(REMOTE_AGENTS.map
 
 import type { InitialLaunch } from './new-chat-seed';
 
-export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, onCompare, startIn = null, checklist }: {
+export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, onCompare, startIn = null, ownWorktree = false, checklist }: {
   source: Source;
   /** What first-run setup still lacks, shown under the greeting until it is done or hidden. */
   checklist?: ReactNode;
   startIn?: Project | null;
+  /** Isolate in worktree starts on, as for work on someone's pull request. */
+  ownWorktree?: boolean;
   name: string | null;
   chats: Chat[] | null;
   limits: ProviderLimits[] | null;
@@ -134,7 +136,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const compareLevels = target.distro ? [] : compareModels.find((m) => m.id === compareModel)?.reasoningEffort?.levels ?? [];
   const compareProfiles = profiles.filter((p) => p.agent === compareWith);
   const compareName = AGENT_NAMES[compareWith] ?? compareWith.replace(/^generic-cli:(plugin:)?/, '');
-  const [worktree, setWorktree] = useState(false);
+  const [worktree, setWorktree] = useState(ownWorktree);
   // Where the new chat's files come from: a folder here, or a hosted repository Noyce prepares.
   const [startFrom, setStartFrom] = useState<'folder' | 'repo'>('folder');
   const [repo, setRepo] = useState<RepoChoice | null>(null);
@@ -244,7 +246,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   };
 
   /** Prepares the chosen repository on the chosen machine, then sends the message to the new chat. */
-  const startRepo = async (text: string, options: SendOptions): Promise<boolean> => {
+  const startRepo = async (text: string, options: SendOptions): Promise<boolean | Started> => {
     const { files, effort, profileId, signal } = options;
     if (!repo) {
       setError('Choose a repository first, or pick a folder for the new chat.');
@@ -309,7 +311,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       seedComposer('new', '');
       setPrep(null);
       onLaunched(id, { prompt: body, sentAt: Date.now() });
-      return true;
+      return { chat: id, body };
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The repository could not be prepared.');
       return false;
@@ -376,10 +378,10 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
         const second = reuse[1] || await source.launch(compareWith as Chat['agent'], where, secondModel, { worktree: true, effort: secondEffort, ...(secondProfile ? { profileId: secondProfile } : {}) });
         if (first && second) launched.current = { key, ids: [first, second], sendIds };
         if (!first || !second) throw new Error(`${first ? 'The second agent' : 'The first agent'} did not start. Check that both are installed and signed in, and that the folder is a git project.`);
-        await Promise.all([first, second].map(deliver));
+        const [body] = await Promise.all([first, second].map(deliver));
         launched.current = null;
         onCompare(first, second);
-        return true;
+        return { chat: first, body };
       }
       const id = reuse[0] || await source.launch(agent, where, model ?? undefined, { effort, ...(profileId ? { profileId } : {}), ...(worktree ? { worktree: true } : {}) });
       if (!id) throw new Error('The agent did not start. Check that it is installed and signed in.');
@@ -387,7 +389,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const body = await deliver(id);
       launched.current = null;
       onLaunched(id, { prompt: body, sentAt: Date.now() });
-      return true;
+      return { chat: id, body };
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The chat could not start.');
       return false;
