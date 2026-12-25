@@ -10,8 +10,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
+import { POSTGRES } from './images.mjs';
 
-const POSTGRES = 'public.ecr.aws/supabase/postgres:17.6.1.171';
 const DB = `noyce-jake-home-${randomBytes(4).toString('hex')}`;
 const PASSWORD = randomBytes(12).toString('hex');
 const FOLDER = new URL('../migrations/', import.meta.url);

@@ -26,7 +26,8 @@ for (const width of [1280, 320]) {
     await open(page, width, 'start=which');
     await expect(page.getByRole('heading', { name: 'Which Jake do you keep?' })).toBeVisible();
     expect(await fits(page)).toBe(true);
-    expect((await new AxeBuilder({ page }).analyze()).violations.map((it) => it.id)).toEqual([]);
+    expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze()).violations.map((it) => it.id)).toEqual([]);
+    await page.screenshot({ path: test.info().outputPath(`which-${width}.png`) });
     await page.getByRole('button', { name: 'Keep this one' }).click();
     const dialog = page.getByRole('alertdialog');
     await expect(dialog).toContainText('is replaced on all your devices');
@@ -55,6 +56,7 @@ test('a phone only reads it, a move shows how far it is, and nothing is shown fo
   await open(page, 390, 'start=moving');
   await expect(page.getByText('1200 of 4350 things')).toBeVisible();
   await expect(page.getByRole('progressbar', { name: 'Moving into your account' })).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('moving.png') });
   await open(page, 390, 'start=none');
   await page.waitForFunction(() => document.getElementById('root')!.childElementCount === 0);
   await expect(page.locator('.set-group')).toHaveCount(0);

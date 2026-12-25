@@ -20,12 +20,12 @@ export function JakeKeep({ source, machines, onState }: { source: Source; machin
   return (
     <Group title={choose === 'which' ? 'Which Jake do you keep?' : choose ? 'Jake lives in your account now' : 'Moving into your account'}>
       {choose === 'which' && <>
-        <Row title="The one on this computer" desc="The one in your account makes room for him, on all your devices.">
+        <Row title="The one on this computer" desc="He replaces the one in your account, on all your devices.">
           {!phone && <AskButton className="btn sm outline" disabled={busy} title="Keep the Jake of this computer?" action="Keep this one"
             body="The Jake in your account is replaced on all your devices. A copy of what he knew stays in Noyce's folder on this computer."
             onConfirm={() => keep(true)}>Keep this one</AskButton>}
         </Row>
-        <Row title="The one in your account" desc="What Jake knows only on this computer makes room for him.">
+        <Row title="The one in your account" desc="He replaces what Jake knows on this computer.">
           {!phone && <AskButton className="btn sm outline" disabled={busy} title="Keep the Jake in your account?" action="Keep that one"
             body="What Jake knows on this computer is replaced. A copy of it stays in Noyce's folder on this computer."
             onConfirm={() => keep(false)}>Keep that one</AskButton>}
