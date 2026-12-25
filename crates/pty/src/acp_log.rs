@@ -123,8 +123,10 @@ impl AcpLog {
 
     fn step(&self, (tool, title): &(String, String), status: &str) {
         let tool = if tool.is_empty() { "tool" } else { tool };
-        self.write(json!({"type": "tool", "tool": redact_summary(tool, tool),
-            "title": redact_summary(tool, title), "status": status}));
+        // The two are shown side by side, so neither repeats the other.
+        self.write(
+            json!({"type": "tool", "tool": redact_summary("", tool), "title": redact_summary("", title), "status": status}),
+        );
     }
 
     /// The turn ended the way `reason` says (an ACP stop reason).
@@ -140,7 +142,7 @@ impl AcpLog {
     pub(crate) fn failed(&mut self, text: &str, limit: bool) {
         self.finish_message();
         self.steps.clear();
-        self.write(json!({"type": "error", "limit": limit, "text": redact_summary("error", text)}));
+        self.write(json!({"type": "error", "limit": limit, "text": redact_summary("", text)}));
     }
 }
 
@@ -166,6 +168,7 @@ mod tests {
             log.update(&update);
         }
         log.ended("end_turn");
+        log.failed("Usage limit reached", true);
         let text = std::fs::read_to_string(file(home.path(), "s-1")).expect("log");
         assert!(
             !text.contains("abcdefghijklmnop") && !text.contains("the output"),
@@ -185,14 +188,19 @@ mod tests {
                 "tool",
                 "assistant",
                 "assistant",
-                "done"
+                "done",
+                "error"
             ]
         );
         assert_eq!(lines[2]["text"], "On it.");
-        assert_eq!(lines[3]["title"], "cargo test");
+        assert_eq!(
+            (&lines[3]["tool"], &lines[3]["title"]),
+            (&json!("execute"), &json!("cargo test"))
+        );
         assert_eq!(
             (&lines[4]["text"], &lines[5]["text"]),
             (&json!("One."), &json!("Two."))
         );
+        assert_eq!(lines[7]["text"], "Usage limit reached");
     }
 }
