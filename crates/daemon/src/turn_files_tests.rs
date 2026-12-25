@@ -241,7 +241,7 @@ async fn a_folder_without_git_has_no_turns_and_too_much_is_said() {
     world.says(CHAT, "first").await;
     assert_eq!(
         world.quiet(CHAT).await.note.as_deref(),
-        Some("The files of this turn were not kept. More than 64 MB of new and changed files.")
+        Some("The files of this turn were not kept. More than 10 MB of new and changed files.")
     );
 }
 
@@ -301,6 +301,39 @@ async fn pictures_past_their_time_leave_the_repository() {
         .expect("save");
         db.delete_conversation_chat("codex:gone").expect("delete");
     }
+    // An older copy of the database knows turns whose refs went before: they go from it too.
+    for when in ["before", "after"] {
+        git(
+            &world.top,
+            &["update-ref", "-d", &reference(&turns[0].id, when)],
+        );
+    }
+    // And it does not know later ones: one past its time, and one of another Noyce maybe.
+    let id = |days: i64| {
+        let at = Utc::now() - chrono::Duration::days(days);
+        format!("{:x}", at.timestamp_nanos_opt().expect("time"))
+    };
+    // One it does know goes on for that long.
+    let (long, old, young) = (id(KEEP_DAYS + 2), id(KEEP_DAYS + 1), id(1));
+    for turn in [&long, &old, &young] {
+        git(
+            &world.top,
+            &["update-ref", &reference(turn, "before"), "HEAD"],
+        );
+    }
+    let goes_on = TurnFiles {
+        id: long.clone(),
+        conversation_id: "codex:long".into(),
+        started_at: Utc::now() - chrono::Duration::days(KEEP_DAYS + 2),
+        ended_at: None,
+        ..turns[1].clone()
+    };
+    world
+        .db
+        .lock()
+        .await
+        .save_turn_files(&goes_on)
+        .expect("save");
     clean(&world.db).await;
     assert_eq!(world.turns(CHAT).await, turns[1..]);
     let refs = git(
@@ -310,10 +343,56 @@ async fn pictures_past_their_time_leave_the_repository() {
     assert_eq!(
         refs.lines().collect::<Vec<_>>(),
         [
+            reference(&long, "before"),
+            reference(&young, "before"),
             reference(&turns[1].id, "after"),
             reference(&turns[1].id, "before")
         ]
     );
+}
+
+/// Turned off in Settings: what was kept goes at once, a turn that still runs included, and
+/// nothing new is stored. The person's own refs stay, and what another Noyce may still use.
+#[tokio::test]
+async fn turning_pictures_off_removes_them_and_stores_no_new_one() {
+    let world = World::new(&[CHAT]).await;
+    world
+        .turn(CHAT, "one", |world| world.write("a.txt", "two\n"))
+        .await;
+    begin_at(&world.db, CHAT, Utc::now(), false).await;
+    assert_eq!(world.turns(CHAT).await.len(), 2);
+    let refs = || git(&world.top, &["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(refs().lines().count(), 4, "{}", refs());
+    let other = reference(&format!("{:x}", crate::unique_id::unique_nanos()), "before");
+    git(&world.top, &["update-ref", &other, "HEAD"]);
+    let set = |on: bool| {
+        crate::remote::dispatch(
+            &world.db,
+            serde_json::json!({
+                "type": "features.set",
+                "features": noyce_core::FeatureToggles {
+                    turn_pictures_enabled: on,
+                    ..Default::default()
+                },
+            }),
+        )
+    };
+    assert_eq!(set(false).await["features"]["turn_pictures_enabled"], false);
+    assert_eq!(world.turns(CHAT).await, []);
+    assert_eq!(
+        refs().lines().collect::<Vec<_>>(),
+        ["refs/heads/main", other.as_str()]
+    );
+    begin_at(&world.db, CHAT, Utc::now(), false).await;
+    assert_eq!(
+        (world.turns(CHAT).await.len(), refs().lines().count()),
+        (0, 2)
+    );
+    set(true).await;
+    world
+        .turn(CHAT, "two", |world| world.write("a.txt", "three\n"))
+        .await;
+    assert_eq!(world.turns(CHAT).await[0].files, 1, "and on again");
 }
 
 #[test]

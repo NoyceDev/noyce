@@ -57,12 +57,25 @@ fn seen() -> std::sync::MutexGuard<'static, Seen> {
 
 /// The ref a turn's picture is kept under.
 pub(crate) fn reference(turn: &str, when: &str) -> String {
-    format!("refs/noyce/turns/{turn}/{when}")
+    format!("{}{turn}/{when}", pictures::REFS)
+}
+
+/// The turn a ref belongs to, and when it began: its id is that time.
+fn turn_of(reference: &str) -> Option<(&str, DateTime<Utc>)> {
+    let id = reference.strip_prefix(pictures::REFS)?.split('/').next()?;
+    let nanos = i64::from_str_radix(id, 16).ok()?;
+    Some((id, DateTime::from_timestamp_nanos(nanos)))
 }
 
 pub(crate) async fn save(db: &Db, turn: &TurnFiles) {
     let turn = turn.clone();
     let _ = crate::automation::store(db, move |db| db.save_turn_files(&turn)).await;
+}
+
+/// Whether the person lets Noyce keep the files of each turn (Settings, General).
+pub(crate) async fn enabled(db: &Db) -> bool {
+    let read = reads::read(db, Database::get_feature_toggles).await;
+    matches!(read, Some(Ok(on)) if on.turn_pictures_enabled)
 }
 
 /// Begins a turn of `chat` now: call it as the prompt goes out. Returns at once.
@@ -81,6 +94,9 @@ fn spawn_begin(db: &Db, chat: &str, seen_at_work: bool) {
 
 /// `seen_at_work`: Noyce sent no prompt, the agent was found working.
 async fn begin_at(db: &Db, chat: &str, started_at: DateTime<Utc>, seen_at_work: bool) {
+    if !enabled(db).await {
+        return;
+    }
     let Ok(folder) = crate::working_folder::find(db, chat).await else {
         return;
     };
@@ -372,33 +388,72 @@ async fn clean_if_due(db: &Db) {
     clean(db).await;
 }
 
-/// Removes pictures past their time from the repositories, then forgets them.
-pub(crate) async fn clean(db: &Db) {
-    let cutoff = Utc::now() - chrono::Duration::days(KEEP_DAYS);
-    let expired = reads::read(db, move |db| {
-        db.expired_turn_files(cutoff, KEEP_TURNS, 1000)
+/// Removes pictures past their time from the repositories, then forgets them; all of them once
+/// the person turned pictures off. Gives how many turns it forgot: 1000 or so at once.
+pub(crate) async fn clean(db: &Db) -> usize {
+    let expired = reads::read(db, |db| {
+        if db.get_feature_toggles()?.turn_pictures_enabled {
+            let cutoff = Utc::now() - chrono::Duration::days(KEEP_DAYS);
+            return db.expired_turn_files(cutoff, KEEP_TURNS, 1000);
+        }
+        let mut all = db.open_turn_files()?;
+        all.extend(db.expired_turn_files(Utc::now(), 0, 1000)?);
+        Ok(all)
     });
     let Some(Ok(expired)) = expired.await else {
-        return;
+        return 0;
     };
+    let mut forgotten = 0;
     let mut repositories: HashMap<String, Vec<String>> = HashMap::new();
     for turn in expired {
         repositories.entry(turn.git_dir).or_default().push(turn.id);
     }
     for (repository, turns) in repositories {
-        let references: Vec<String> = turns
+        let mut references: Vec<String> = turns
             .iter()
             .flat_map(|turn| [reference(turn, "before"), reference(turn, "after")])
             .collect();
+        references.extend(leftovers(db, &repository).await);
         // A stopped WSL distribution: next time.
         if repository.is_empty()
             || pictures::drop_refs(Path::new(&repository), &references)
                 .await
                 .is_ok()
         {
-            let _ = crate::automation::store(db, move |db| db.delete_turn_files(&turns)).await;
+            let count = turns.len();
+            let gone = crate::automation::store(db, move |db| db.delete_turn_files(&turns)).await;
+            forgotten += gone.map_or(0, |()| count);
         }
     }
+    forgotten
+}
+
+/// Refs past their time whose turns this database does not know: it is an older copy or a new
+/// one, or they are of another Noyce. A younger one stays, as that Noyce may still use it.
+async fn leftovers(db: &Db, repository: &str) -> Vec<String> {
+    if repository.is_empty() {
+        return Vec::new();
+    }
+    let cutoff = Utc::now() - chrono::Duration::days(KEEP_DAYS);
+    let mut old = pictures::refs(Path::new(repository))
+        .await
+        .unwrap_or_default();
+    old.retain(|name| turn_of(name).is_some_and(|(_, at)| at < cutoff));
+    if old.is_empty() {
+        return old;
+    }
+    let unknown = reads::read(db, move |db| {
+        let mut unknown = Vec::new();
+        for name in old {
+            if let Some((id, _)) = turn_of(&name)
+                && db.turn_files(id)?.is_none()
+            {
+                unknown.push(name);
+            }
+        }
+        Ok::<_, noyce_store::Error>(unknown)
+    });
+    unknown.await.and_then(Result::ok).unwrap_or_default()
 }
 
 /// The checkout a stored turn is of.

@@ -327,6 +327,12 @@ async fn files_stay_when_putting_them_back_would_not_be_safe() {
             .unwrap();
     }
     assert!(why(look(&world, "second").await).contains("no picture"));
+    dispatch(
+        &world.db,
+        json!({"type":"features.set","features":{"turn_pictures_enabled":false}}),
+    )
+    .await;
+    assert_eq!(why(look(&world, "second").await), OFF);
     let alone = back(&world, "second", Value::Null).await;
     assert_eq!(alone["type"], "go_back", "{alone}");
     assert_eq!(on_disk(&world, "a.txt").as_deref(), Some("three\n"));

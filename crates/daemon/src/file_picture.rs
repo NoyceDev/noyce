@@ -19,12 +19,16 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// A picture not complete by then is given up.
 const TIME: Duration = Duration::from_secs(20);
-/// Changed and new files are stored up to this much together.
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Changed and new files are stored up to this much together. Git reads and packs them for each
+/// picture (a second of processor time for 15 MB), and a file that changes in every turn is
+/// stored every time.
+const MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// More changed and new files than this are not stored: usually a folder Git should ignore.
 const MAX_FILES: usize = 20_000;
 /// More than any list Noyce asks Git for.
 const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
+/// Where the refs of pictures are, outside every branch and tag.
+pub(crate) const REFS: &str = "refs/noyce/turns/";
 /// The largest text of a diff sent to a screen, as in the Changes pane.
 pub(crate) const MAX_DIFF: u64 = 1024 * 1024;
 
@@ -772,14 +776,14 @@ pub(crate) async fn put_back(
     let update = ["update-index", "-z", "--add", "--replace", "--index-info"];
     git(top, Some(&goal_index), &update, Some(changes)).await?;
     let target = line(top, Some(&goal_index), &["write-tree"], None).await?;
-    // Git's own switch between two trees: it looks at every file first and changes none when one
-    // is not as the picture of now has it.
-    let switch = ["read-tree", "-m", "-u", &shot.picture.files, &target];
-    let done = match git(top, Some(&shot.index), &switch, None).await {
     // The person's index may know a file by an older time, as after files went back once. The
     // switch would take it for changed; this compares what is in it.
     let refresh = ["update-index", "-q", "--refresh"];
     git(top, Some(&shot.index), &refresh, None).await?;
+    // Git's own switch between two trees: it looks at every file first and changes none when one
+    // is not as the picture of now has it.
+    let switch = ["read-tree", "-m", "-u", &shot.picture.files, &target];
+    let done = match git(top, Some(&shot.index), &switch, None).await {
         Ok(_) => write_exact(place, goal, files).await,
         failed => failed.map(|_| ()),
     };
@@ -866,6 +870,19 @@ pub(crate) fn unfinished(place: &Place) -> Option<&'static str> {
     .into_iter()
     .find(|(name, _)| path_in_workspace(&place.top, &format!("{}/{name}", place.git_dir)).exists())
     .map(|(_, what)| what)
+}
+
+/// Every ref of Noyce's in the repository at `common`.
+pub(crate) async fn refs(common: &Path) -> Result<Vec<String>> {
+    if !common.is_dir() {
+        return Ok(Vec::new());
+    }
+    let list = ["--git-dir=.", "for-each-ref", "--format=%(refname)", REFS];
+    let out = git(common, None, &list, None).await?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Takes refs out of the repository at `common`; Git clears what nothing else needs in its own

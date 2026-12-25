@@ -31,6 +31,7 @@ const GONE: &str = "That message is not in this chat any more. Reload the chat a
 const NOT_KEPT: &str = "The files of this turn are no longer kept.";
 const BUSY: &str =
     "The agent is still at work. Stop it or wait until it has finished, then send again.";
+const OFF: &str = "Keeping the files of each turn is turned off in Settings, General, so Noyce has no picture of them.";
 const NO_GIT: &str = "This folder is not in a Git repository, so its files are not kept.";
 
 /// Answers `chat_turns`, `turn_diff`, `chat_version`, `go_back_look`, `go_back` and
@@ -394,6 +395,9 @@ async fn files_before(db: &Db, chat: &Chat) -> Result<Files, String> {
     else {
         let folder = crate::working_folder::find(db, &chat.root).await?;
         pictures::place(&folder).await.map_err(told)?;
+        if !turn_files::enabled(db).await {
+            return Err(OFF.to_owned());
+        }
         let said = chat.message.said_at;
         let amid = turns
             .iter()
@@ -448,12 +452,12 @@ async fn files_before(db: &Db, chat: &Chat) -> Result<Files, String> {
     let asked: Vec<_> = here
         .iter()
         .map(|(before, after)| pictures::differences(&place, before, after))
+        .collect();
+    let changed: Vec<_> = futures_util::stream::iter(asked)
         .buffered(8)
         .collect()
         .await;
     let mut own = HashSet::new();
-        .collect();
-    let changed: Vec<_> = futures_util::stream::iter(asked)
     for files in changed {
         own.extend(files.map_err(told)?.into_iter().map(|file| file.path));
     }

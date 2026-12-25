@@ -483,7 +483,7 @@ async fn what_is_too_much_or_not_in_git_is_said() {
     assert_eq!(git_in(&top, &["for-each-ref", "refs/noyce"]), "");
     assert_eq!(
         Problem::TooBig.to_string(),
-        "More than 64 MB of new and changed files."
+        "More than 10 MB of new and changed files."
     );
 
     let plain = tempfile::tempdir().expect("dir");

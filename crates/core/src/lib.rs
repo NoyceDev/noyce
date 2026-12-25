@@ -579,6 +579,9 @@ pub struct FeatureToggles {
     /// Show the next message an agent suggests in Noyce's empty message box (on by default). Off
     /// also keeps the agent from writing one in chats Noyce starts.
     pub suggested_messages_enabled: bool,
+    /// Keep the files of a Git project before and after each turn, in the project's own
+    /// repository (on by default). Off also removes what was kept.
+    pub turn_pictures_enabled: bool,
 }
 
 impl Default for FeatureToggles {
@@ -593,6 +596,7 @@ impl Default for FeatureToggles {
             agent_browser_control_enabled: true,
             agent_device_control_enabled: true,
             suggested_messages_enabled: true,
+            turn_pictures_enabled: true,
         }
     }
 }
