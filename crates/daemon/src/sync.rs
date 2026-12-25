@@ -592,7 +592,8 @@ async fn push_notifications_to_url(
     let paired = devices["devices"].as_array();
     keys.retain(|key| paired.is_some_and(|all| all.iter().any(|it| it["id"] == *key.device)));
     let desktop = devices["desktop_id"].as_str().unwrap_or_default();
-    // Once Jake is in the account, his words are sealed only for phones that showed his key.
+    // Once Jake is in the account, his words are sealed only with the keys phones handed over
+    // under his key.
     let his = crate::jake::sealed::push_keys(&keys);
     for (notice, said) in pending {
         let to = if notice.conversation_id == noyce_store::JAKE {

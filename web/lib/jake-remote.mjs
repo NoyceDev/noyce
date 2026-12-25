@@ -57,6 +57,13 @@ export async function openWith(side, key, account, numbers, sealed) {
   return opened.slice(DOMAIN.length);
 }
 
+/**
+ * Names one key of Jake's and tells nothing of it. This device's key for his words in a
+ * notification is made for one such name (push-key.ts): a key that comes after, or the first key
+ * after he was started over, is another.
+ */
+export const keyTag = async (key, account) => hex(await mac(unhex(key.secret), `noyce-jake-push-v1|${account}|${key.generation}`));
+
 /** The number of one request: what this device chose for the session, and its count. */
 export const numberOf = (prefix, counted) => prefix + counted.toString(16).padStart(16, '0');
 

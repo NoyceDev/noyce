@@ -9,9 +9,12 @@ import { fakeIdb } from './fake-idb.mjs';
 const BOX = 'AQEBAQEBAQEBAQEBDcP93uTTiSzr9pZAG1JSHYqZe5BhtQExAV42EEbWQ9Ku1ijZ7zP35TpcanY0kSUe44oE/QSN/hP7rjDX';
 const mine = { kid: '0a'.repeat(16), key: '07'.repeat(32) };
 
+/** This device's key for what Jake wrote, on a device that has his key (web/lib/push-key.ts). */
+const his = { madeFor: '0c'.repeat(32), key: '09'.repeat(32) };
+
 /** As the computer seals it. */
-function seal(words) {
-  const nonce = randomBytes(12), cipher = createCipheriv('aes-256-gcm', Buffer.from(mine.key, 'hex'), nonce);
+function seal(words, key = mine.key) {
+  const nonce = randomBytes(12), cipher = createCipheriv('aes-256-gcm', Buffer.from(key, 'hex'), nonce);
   cipher.setAAD(Buffer.from('noyce-push-v1'));
   return Buffer.concat([nonce, cipher.update(JSON.stringify(words)), cipher.final(), cipher.getAuthTag()]).toString('base64');
 }
@@ -50,6 +53,32 @@ test('without the right key the plain sentence is shown', async () => {
     assert.equal((await shown(key, push)).body, 'New message');
   const plain = { title: 'Noyce', body: 'Codex is done.', data: { url: '/console' } };
   assert.deepEqual(await shown(mine, plain), { title: 'Noyce', body: 'Codex is done.', icon: '/icons/noyce-192.png' });
+});
+
+test('what Jake wrote opens with the key made for him, and with no other once this device has it', async () => {
+  const said = (words, key) => ({ title: 'Jake', body: 'New message', tag: 'jake', data: { url: '/console#/jake' }, sealed: seal(words, key) });
+  const words = { title: 'Jake', body: 'The dentist is on Friday.' };
+  assert.deepEqual(await worker({ mine, his }).push(said(words, his.key)), { title: 'Jake', body: 'The dentist is on Friday.', icon: '/icons/jake-192.png' });
+  // The key for chats goes to whatever answers as a computer, so whoever has it could have
+  // written this. A device with its key for him shows the plain sentence.
+  assert.equal((await worker({ mine, his }).push(said(words, mine.key))).body, 'New message');
+  assert.equal((await worker({ mine, his }).push(push)).body, 'New message');
+  // A chat's words open as they always did, and not with the key that is only his.
+  const chat = (key) => ({ title: 'Noyce', body: 'Codex is done.', tag: 'c1', data: { url: '/console#/chat/c1' }, sealed: seal({ title: 'Shop', body: 'Done.' }, key) });
+  assert.equal((await worker({ mine, his }).push(chat(mine.key))).body, 'Done.');
+  assert.equal((await worker({ mine, his }).push(chat(his.key))).body, 'Codex is done.');
+
+  // For the page, his message is kept only when it opened as his.
+  const message = { id: 'm1', agent: 'jake', at: '2026-12-26T10:00:00Z', text: 'The dentist is on Friday at nine.' };
+  const whole = (about) => ({ ...words, desktop: 'd', chat: about, message });
+  const sw = worker({ mine, his, owner: 'u1' });
+  const real = said(whole('jake'), his.key);
+  await sw.push(real);
+  assert.deepEqual(sw.boxes().map((it) => [it.chat, it.sealed]), [['jake', real.sealed]]);
+  // A chat's notification that names him inside, and one of his that names a chat.
+  await sw.push({ ...chat(mine.key), sealed: seal(whole('jake'), mine.key) });
+  await sw.push(said(whole('c1'), his.key));
+  assert.deepEqual(sw.boxes().map((it) => it.chat), ['jake']);
 });
 
 const about = (chat, id = 'm1') => ({ tag: chat, data: { url: `/console#/chat/${chat}` }, sealed: seal({ title: chat, body: 'Done.', desktop: 'd', chat, message: { id, agent: 'codex', at: '2026-12-25T10:00:00Z', text: 'All of it' } }) });

@@ -405,45 +405,75 @@ fn push_key(device: &str, kid: &str, key: &str) -> PushKey {
 }
 
 #[tokio::test]
-async fn a_notification_of_jake_is_sealed_only_for_a_phone_that_showed_his_key() {
+async fn a_notification_of_jake_is_sealed_only_with_a_key_that_came_under_his_key() {
     let db = computer().await;
     let (owner, ring) = test_keys(1);
     let mine = (owner.as_str(), &ring);
     let folder = tempfile::tempdir().expect("folder");
     let path = folder.path().join("readers.json");
     let (phone, tablet) = (push_key("phone", "a", "1"), push_key("tablet", "b", "2"));
-    // Both gave this computer a push key as every paired phone does. That says nothing of Jake.
+    let his = |open: &PushKey, key: &str| PushKey {
+        key: key.to_owned(),
+        ..open.clone()
+    };
+    // Both gave this computer a push key as every paired phone does, in the open. Whoever
+    // answers in a computer's place gets that key too, so nothing of Jake is sealed with it.
     let keys = vec![phone.clone(), tablet.clone()];
     assert!(vouched_of(&Readers::new(), 1, &keys).is_empty());
-    // The phone handed its key over sealed with his.
-    vouch(&path, 1, &phone);
-    assert_eq!(
-        vouched_of(&load_readers(&path), 1, &keys),
-        std::slice::from_ref(&phone)
-    );
-    // A key that came for the same phone under the same name any other way is not that key.
-    let swapped = push_key("phone", "a", "9");
-    assert!(vouched_of(&load_readers(&path), 1, &[swapped]).is_empty());
-    let renamed = push_key("phone", "c", "1");
-    assert!(vouched_of(&load_readers(&path), 1, &[renamed]).is_empty());
-    // A removal starts the next key: who showed only the key of before gets no words any more.
+    // The phone handed a key of its own over sealed with his key: his words are sealed with
+    // that one, under the name the account's server knows the phone by.
+    let own = "5".repeat(64);
+    vouch(&path, 1, "phone", &own);
+    let sealed_for = vouched_of(&load_readers(&path), 1, &keys);
+    assert_eq!(sealed_for, [his(&phone, &own)]);
+    assert!(sealed_for.iter().all(|it| !keys.contains(it)));
+    // A phone that handed over the very key every computer gets is given no words.
+    vouch(&path, 1, "tablet", &tablet.key);
+    assert_eq!(vouched_of(&load_readers(&path), 1, &keys), sealed_for);
+    // A phone this computer has no address for gets nothing.
+    let only_tablet = std::slice::from_ref(&tablet);
+    assert!(vouched_of(&load_readers(&path), 1, only_tablet).is_empty());
+    // A removal starts the next key: what came under the key of before seals nothing any
+    // more, and is not kept either. Every device that had that key had this one too.
     assert!(vouched_of(&load_readers(&path), 2, &keys).is_empty());
-    vouch(&path, 2, &tablet);
-    assert_eq!(vouched_of(&load_readers(&path), 2, &keys), [tablet]);
-    // The file holds no key.
+    let next = "6".repeat(64);
+    vouch(&path, 2, "tablet", &next);
+    let after = vouched_of(&load_readers(&path), 2, &keys);
+    assert_eq!(after, [his(&tablet, &next)]);
     let written = std::fs::read_to_string(&path).expect("file");
-    assert!(!written.contains(&phone.key) && !written.contains(&"2".repeat(64)));
+    assert!(written.contains(&next) && !written.contains(&own));
 
-    // Handed over in a sealed request, the key is kept as every push key is.
     let asked = async {
         let session = opened(&db, "phone").await;
-        let at = number(&session, 1);
-        let request = json!({"type": "push_key", "kid": phone.kid, "key": phone.key});
-        let reply = sealed::command(&db, seal_as_phone(mine, &at, &request), "phone").await;
-        let inside = open_as_phone(mine, &at, &reply).expect("opens");
-        assert_eq!(inside["type"], "push_key", "{inside}");
-        let kept = db.lock().await.push_keys().expect("keys");
-        assert_eq!(kept, std::slice::from_ref(&phone));
+        let ask = |count: u64, request: Value| {
+            let (db, session) = (db.clone(), session.clone());
+            async move {
+                let at = number(&session, count);
+                let reply = sealed::command(&db, seal_as_phone(mine, &at, &request), "phone").await;
+                open_as_phone(mine, &at, &reply).expect("opens")
+            }
+        };
+        // Sealed with his key and made for it, the phone's own key is taken. The keys every
+        // chat's notifications are sealed with are another list, and stay as they were.
+        let hand = json!({"type": "jake", "op": "push_key", "key": own, "generation": 1});
+        assert_eq!(ask(1, hand.clone()).await, json!({"type": "jake"}));
+        assert!(db.lock().await.push_keys().expect("keys").is_empty());
+        assert_eq!(sealed::push_keys(&keys), [his(&phone, &own)]);
+        // A key made for another key of his, or one that is no key, is not taken.
+        let older = json!({"type": "jake", "op": "push_key", "key": next, "generation": 0});
+        let short = json!({"type": "jake", "op": "push_key", "key": "abc", "generation": 1});
+        for (count, request) in [(2, older), (3, short)] {
+            let reply = ask(count, request).await;
+            assert_eq!(reply["type"], "error", "{reply}");
+        }
+        assert_eq!(sealed::push_keys(&keys), [his(&phone, &own)]);
+        // The key of every chat is none of his: it is not taken under his key at all.
+        let chats = json!({"type": "push_key", "kid": phone.kid, "key": phone.key});
+        assert_eq!(ask(4, chats).await["message"], NOT_HIS);
+        // In the open nothing is taken: whoever is only signed in hands him no key.
+        let reply = sealed::command(&db, hand, "tablet").await;
+        assert_eq!(reply["code"], "jake_key_needed", "{reply}");
+        assert_eq!(sealed::push_keys(&keys), [his(&phone, &own)]);
     };
     HELD.scope(held_as(&owner, Some(&ring)), asked).await;
 }
