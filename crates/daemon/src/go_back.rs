@@ -583,7 +583,9 @@ async fn go_back(db: &Db, id: &str, request: &Value) -> Answer {
         None => None,
     };
     let copy = copy(db, &chat).await;
-    stop(db, &chat).await?;
+    // A worker's chat: it waits for the next message instead of reading as failed.
+    let stop = crate::orchestration::stopped_to_go_back(db, &chat.root, stop(db, &chat));
+    crate::workers::stopped_to_go_back(db, &chat.root, stop).await?;
     let changed = match &files {
         Some(files) => {
             let row = change_row(&chat.root, &files.turn, &files.now);

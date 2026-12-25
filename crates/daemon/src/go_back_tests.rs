@@ -203,6 +203,44 @@ async fn the_chat_alone_goes_back_and_its_earlier_version_stays_readable() {
     assert_eq!(again["message"], GONE);
 }
 
+/// Going back closes the chat's agent. A worker that was at work there read as failed, and a
+/// finished one went on to its pull request and merge with what the person went back from.
+#[tokio::test]
+async fn a_worker_waits_for_the_next_message_after_going_back_in_its_chat() {
+    worker_goes_back("running", "running").await;
+    worker_goes_back("finished", "completed").await;
+}
+
+async fn worker_goes_back(state: &str, status: &str) {
+    let world = world().await;
+    two_turns(&world).await;
+    let workers = json!([crate::workers::tests::saved("one", state)]);
+    let plans = json!([{"id": "p", "title": "P", "repo_path": "/r", "max_concurrency": 1, "state": "running",
+        "workers": [{"id": "w1", "label": "One", "agent": "codex", "prompt": "x",
+            "session_id": "one", "status": status}]}]);
+    {
+        let db = world.db.lock().await;
+        for (key, value) in [
+            ("agent_workers", &workers),
+            (crate::orchestration::PLANS_KEY, &plans),
+        ] {
+            db.conn_execute_pref(key, &value.to_string())
+                .expect("worker");
+        }
+    }
+    let answer = back(&world, "second", Value::Null).await;
+    assert_eq!(answer["type"], "go_back", "{answer}");
+    let db = world.db.lock().await;
+    for (kind, pause) in [
+        ("one task", crate::workers::pause_of(&db, "one")),
+        ("plan", crate::orchestration::pause_of(&db, "one")),
+    ] {
+        let (paused, pause) = pause.unwrap_or_else(|| panic!("{kind}: not paused"));
+        assert!(paused, "{kind}");
+        assert!(pause.note.is_some_and(|note| note.contains("went back")));
+    }
+}
+
 #[tokio::test]
 async fn the_files_of_the_chats_own_turns_go_back_and_undo_brings_them_again() {
     let world = world().await;
