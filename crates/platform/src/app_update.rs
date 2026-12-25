@@ -242,7 +242,7 @@ impl Install {
     /// Stops the desktop app and its daemon. Agent sessions keep running: they are hosted by
     /// processes of their own.
     pub fn stop(&self) {
-        use sysinfo::{ProcessesToUpdate, Signal, System};
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, Signal, System, UpdateKind};
         let Some(program) = self.program() else {
             return;
         };
@@ -256,7 +256,14 @@ impl Install {
         };
         for signal in [Signal::Term, Signal::Kill] {
             let mut system = System::new();
-            system.refresh_processes(ProcessesToUpdate::All, true);
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing()
+                    .with_exe(UpdateKind::Always)
+                    .with_cmd(UpdateKind::Always)
+                    .without_tasks(),
+            );
             let mut found = false;
             for process in system.processes().values() {
                 let app = runs_from(process.exe(), &program);
@@ -506,6 +513,31 @@ mod tests {
                 binary,
             },
         )
+    }
+
+    // A copy of a system program does not run on macOS.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_background_service_left_running_is_stopped_and_agents_are_not() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (install, _) = folder(dir.path());
+        let binary = install.root.join("resources/bin/noyce");
+        std::fs::copy("/bin/sh", &binary).expect("copy");
+        let start = |role: &str| {
+            write(&dir.path().join(role), "read line");
+            background_command(&binary)
+                .arg(role)
+                .current_dir(dir.path())
+                .stdin(Stdio::piped())
+                .spawn()
+                .expect("start")
+        };
+        let (mut daemon, mut agent) = (start("daemon"), start("pty-host"));
+        install.stop();
+        assert!(daemon.try_wait().expect("daemon").is_some());
+        assert!(agent.try_wait().expect("agent").is_none());
+        agent.kill().expect("kill");
+        agent.wait().expect("wait");
     }
 
     #[test]
