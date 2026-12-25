@@ -1,4 +1,5 @@
 import { ResumeOnReset } from '../ui/ResumeOnReset';
+import { type Block, blocks, type Step } from './chat-blocks';
 import { planWorkspaceShells, workspaceShellFailure } from './workspace-shell';
 import { MetaState } from '../ui/MetaState';
 import { Lightbox } from '../ui/Lightbox';
@@ -96,32 +97,7 @@ import { QueuedMessages } from './QueuedMessages';
 import { buildChatGallery, cacheBounded, collectChatImageSlots, type ImageGallery } from '../data/image-gallery';
 import { Attachments, followLink, loadPicture, hasNoFolder, openWorkspaceFile, splitAttachments, ActionsSection, ArtifactsSection, FilesSection, FileView, mentionFiles, previewLocalFile, PlanModeToggle, SetupNotice, SourcesSection, TerminalPane, toPreview, useSetup, withAttachments, type Preview } from './ChatTools';
 
-type Step = { id?: string; tool: string; text: string };
-type Block =
-  | { kind: 'message'; m: Message }
-  | { kind: 'thought'; m: Message }
-  | { kind: 'tools'; steps: Step[]; images: { id: string; count: number }[] };
-
-/**
- * Tool steps between two messages collapse into one quiet group (with any screenshots they
- * returned); what the agent said while thinking shows as its own quieter paragraph.
- */
 const KNOWN_MANAGED = new Map<string, boolean>();
-
-function blocks(messages: Message[]): Block[] {
-  const out: Block[] = [];
-  for (const m of messages) {
-    if (m.role === 'system' || (!m.text.trim() && m.role !== 'tool')) continue;
-    if (m.role === 'tool') {
-      let group = out[out.length - 1];
-      if (group?.kind !== 'tools') { group = { kind: 'tools', steps: [], images: [] }; out.push(group); }
-      if (m.tool === 'image') group.images.push({ id: m.id, count: Math.max(1, m.text.split('[Image]').length - 1) });
-      else group.steps.push({ id: m.id, tool: m.tool || 'Tool', text: m.text.trim() });
-    } else if (m.thought) out.push({ kind: 'thought', m });
-    else out.push({ kind: 'message', m });
-  }
-  return out;
-}
 
 function toolLine(steps: Step[]): string {
   const names = [...new Set(steps.map((s) => s.tool))];
@@ -809,7 +785,8 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     onFocused?.();
   }, [focusEventId, latest, older, more, loadOlder, onFocused]);
 
-  const view = useMemo(() => blocks(messages || []), [messages]);
+  const groupKeys = useRef(new Map<string, string>());
+  const view = useMemo(() => blocks(messages || [], groupKeys.current), [messages]);
   const chatImageSlots = useMemo(() => collectChatImageSlots(messages || []), [messages]);
   const loadedImages = useRef(new Map<string, { name: string; dataUrl: string }>());
   useEffect(() => { loadedImages.current.clear(); }, [chat.id]);
@@ -1007,8 +984,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {more && messages !== null && linkDown && <p className="older-note" role="status">Earlier messages are on your desktop.</p>}
           {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={() => load()}>Retry</button></p>}
           {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">{isRemoteChat(chat) ? 'This agent runs in its terminal on another machine: its replies show in the agent terminal, and you can type there.' : 'No messages yet. Say what you want to build.'}</p>}
-          {view.map((b, i) => (
-            <MessageRow key={b.kind === 'tools' ? `t${i}` : b.m.id} source={source} chatId={chat.id} b={b}
+          {view.map((b) => (
+            <MessageRow key={b.key} source={source} chatId={chat.id} b={b}
               focusEventId={focusEventId}
               handoff={b.kind === 'message' && b.m.id === continuedAt ? handoff : null}
               tapped={b.kind === 'message' && tapped === b.m.id}
