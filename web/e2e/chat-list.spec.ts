@@ -18,13 +18,12 @@ test('a chat is pinned, snoozed and archived, and each can be undone', async ({ 
     const sidebar = sidebarOf(page);
     const rows = sidebar.locator('.chat-row-wrap');
     await expect(rows.first()).toBeVisible();
-    // The last chat of the first project that has two.
-    const label = await rows.nth(1).locator('summary').getAttribute('aria-label');
+    const label = await rows.first().locator('summary').getAttribute('aria-label');
     const action = sidebar.getByLabel(label!, { exact: true });
     const choose = async (name: string) => { await action.click(); await page.getByRole('button', { name, exact: true }).click(); };
 
     await choose('Pin');
-    const row = rows.filter({ has: action });
+    const row = rows.filter({ has: page.getByLabel(label!, { exact: true }) });
     await expect(row.getByTitle('Pinned')).toBeVisible();
     await page.reload();
     await expect(row.getByTitle('Pinned')).toBeVisible();

@@ -423,6 +423,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* A question taller than the screen scrolls, so its buttons can be reached; its parts keep their height. */
 .modal.confirm { max-height: 100%; overflow-y: auto; }
 .modal.confirm > * { flex-shrink: 0; }
+/* An action that names what it does can be longer than a phone is wide. */
+.modal.confirm .confirm-actions .btn { max-width: 100%; height: auto; min-height: var(--control-height); white-space: normal; }
 .confirm h2 { margin: 0; font-size: calc(17px * var(--text-scale, 1)); font-weight: 600; }
 .confirm p { margin: 0; color: var(--muted); line-height: 1.5; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s2); flex-wrap: wrap; }
