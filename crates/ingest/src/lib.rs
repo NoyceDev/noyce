@@ -327,8 +327,11 @@ pub fn resolve_project(project: &Project) -> Project {
     let Some(root) = root else {
         return project.clone();
     };
-    // A project already keyed by its remote keeps that key even when the folder has none.
-    let remote = if project.has_remote_key() {
+    // A project already keyed by its remote keeps that key even when the folder has none. One with
+    // a login in its address follows the folder: a new token would otherwise split its chats.
+    let remote = if project.address() != project.canonical_key {
+        remote.or_else(|| Some(project.canonical_key.clone()))
+    } else if project.has_remote_key() {
         Some(project.canonical_key.clone())
     } else {
         remote

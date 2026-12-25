@@ -230,7 +230,7 @@ fn remembered(db: &Database) -> Vec<(String, String)> {
 /// The host and repository of a project key (`host/owner/name`, see
 /// [`noyce_core::Project::from_origin`]).
 fn forge_of(key: &str, gitlab: Option<&str>) -> RemoteForge {
-    // `https://user:token@host/...` is kept as `user/token@host/...`.
+    // A machine reached over ssh can still have a user name in it.
     let key = key.rsplit_once('@').map_or(key, |(_, rest)| rest);
     // An ssh or web port became a part of its own: `host/2222/group/name`.
     let mut parts = key.splitn(3, '/');
@@ -309,7 +309,7 @@ fn look_here(
     for project in listed {
         let address = project
             .has_remote_key()
-            .then(|| project.canonical_key.clone());
+            .then(|| project.address().to_owned());
         projects.push((
             address,
             Spot {

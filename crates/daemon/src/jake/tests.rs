@@ -1319,3 +1319,25 @@ async fn what_an_agent_of_the_persons_own_chat_asks_is_not_his_to_tell() {
         .collect();
     assert_eq!(told, [("chat:asks-his", "The login button does nothing")]);
 }
+
+/// Two clones of one repository: what happens there goes to the one without a token.
+#[test]
+fn a_repository_cloned_twice_still_has_one_project() {
+    let db = Database::open_in_memory().unwrap();
+    let of = |remote: &str| noyce_core::Project::from_origin(Some(remote), "/code/shop", None);
+    let secret = of("https://me:tok-1@github.com/acme/shop.git");
+    let clean = of("https://github.com/acme/shop.git");
+    let whose = || {
+        let repos = super::intake::repos(&db).unwrap();
+        let mut found = repos
+            .into_iter()
+            .filter(|it| it.slug.as_deref() == Some("acme/shop"));
+        let one = found.next().map(|it| it.project_id);
+        assert!(found.next().is_none(), "more than one is none");
+        one
+    };
+    db.remember_project(&secret).unwrap();
+    assert_eq!(whose(), Some(secret.id.clone()));
+    db.remember_project(&clean).unwrap();
+    assert_eq!(whose(), Some(clean.id.clone()));
+}

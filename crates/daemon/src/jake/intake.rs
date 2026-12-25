@@ -251,15 +251,20 @@ fn forge(event: &JakeEvent) -> EventSource {
 
 /// The projects, with the repository each is of.
 pub(super) fn repos(db: &Database) -> Result<Vec<ProjectRepo>, Error> {
-    let repo = |project: noyce_core::Project| ProjectRepo {
-        slug: project
-            .canonical_key
-            .strip_prefix("github.com/")
-            .or(Some(project.canonical_key.as_str()))
-            .map(str::to_owned),
-        project_id: project.id,
+    let mut projects = db.list_projects()?;
+    // What happens in a repository goes to one project: the clone without a token in its address,
+    // when there is another one with it.
+    projects.sort_by_key(|it| it.address() != it.canonical_key);
+    let mut seen = HashSet::new();
+    let repo = |project: noyce_core::Project| {
+        let address = project.address();
+        let slug = address.strip_prefix("github.com/").unwrap_or(address);
+        ProjectRepo {
+            slug: seen.insert(slug.to_owned()).then(|| slug.to_owned()),
+            project_id: project.id,
+        }
     };
-    Ok(db.list_projects()?.into_iter().map(repo).collect())
+    Ok(projects.into_iter().map(repo).collect())
 }
 
 /// The ticket's task, offered: a new one, or the one it had before.

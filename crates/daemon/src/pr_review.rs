@@ -361,8 +361,9 @@ pub(crate) fn plan_forge(remote_url: &str, gitlab_host: Option<&str>) -> R<Forge
     }
     let detected = forge::detect_forge(remote_url, gitlab_host);
     if detected.host.is_empty() || detected.project_path.is_empty() {
+        let shown = noyce_core::origin::remote_without_login(remote_url);
         return Err(format!(
-            "Could not read the origin remote ({remote_url}). Noyce reads pull requests from GitHub, GitLab and Bitbucket Cloud remotes. Set origin to the repository's https or ssh address, then try again."
+            "Could not read the origin remote ({shown}). Noyce reads pull requests from GitHub, GitLab and Bitbucket Cloud remotes. Set origin to the repository's https or ssh address, then try again."
         ));
     }
     match detected.kind {

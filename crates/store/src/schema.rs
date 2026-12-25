@@ -47,6 +47,7 @@ impl Database {
         };
         let before = layout(&self.conn)?;
         let first_antigravity = self.run_migrations()?;
+        self.forget_logins()?;
         if !new && layout(&self.conn)? != before {
             keep()?;
         }
