@@ -182,16 +182,32 @@ mod tests {
         for not in [
             Asking { key: &thief, ..ask },
             Asking { step: 4, ..ask },
-            Asking { computer: &other, ..ask },
-            Asking { request: &other, ..ask },
-            Asking { account: "6f1c0d6e-1111-4222-8333-944455556667", ..ask },
+            Asking {
+                computer: &other,
+                ..ask
+            },
+            Asking {
+                request: &other,
+                ..ask
+            },
+            Asking {
+                account: "6f1c0d6e-1111-4222-8333-944455556667",
+                ..ask
+            },
         ] {
             assert!(!not.vouched(&key, 1, &yes), "{not:?}");
         }
         // The lost device has the key before this one, and it says yes to itself in vain.
         let its = ask.vouch(&old).unwrap();
         assert!(!ask.vouched(&key, 1, &its));
-        assert!(!ask.vouched(&key, 1, &Vouch { generation: 2, ..its.clone() }));
+        assert!(!ask.vouched(
+            &key,
+            1,
+            &Vouch {
+                generation: 2,
+                ..its.clone()
+            }
+        ));
         // Also while its key is still the newest one, because nobody has removed it from Jake yet.
         assert!(ask.vouched(&old, 0, &its));
         assert!(!ask.vouched(&old, 1, &its));
@@ -204,9 +220,15 @@ mod tests {
         for not in [
             Asking { step: 0, ..ask },
             Asking { key: "ab", ..ask },
-            Asking { computer: "x|y", ..ask },
+            Asking {
+                computer: "x|y",
+                ..ask
+            },
             Asking { request: "", ..ask },
-            Asking { account: "me", ..ask },
+            Asking {
+                account: "me",
+                ..ask
+            },
         ] {
             assert_eq!(not.vouch(&key), Err(VaultError::Invalid), "{not:?}");
         }
@@ -251,10 +273,22 @@ mod tests {
     #[test]
     fn a_sign_in_is_named_after_its_browser_and_system() {
         for (agent, words) in [
-            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0", "Edge on Windows"),
-            ("Mozilla/5.0 (Linux; Android 16; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0 Mobile Safari/537.36", "Chrome on Android"),
-            ("Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile Safari/604.1", "Safari on an iPhone"),
-            ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15", "Safari on a Mac"),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0",
+                "Edge on Windows",
+            ),
+            (
+                "Mozilla/5.0 (Linux; Android 16; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0 Mobile Safari/537.36",
+                "Chrome on Android",
+            ),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile Safari/604.1",
+                "Safari on an iPhone",
+            ),
+            (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15",
+                "Safari on a Mac",
+            ),
             ("Something (Linux)", "an app on Linux"),
             ("Something (iPad)", "an app on an iPad"),
             ("curl/8", "the Noyce app on a computer"),

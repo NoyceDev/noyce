@@ -2418,6 +2418,11 @@ enum HostAction {
         #[arg(long)]
         device: Option<String>,
     },
+    /// Let a waiting device in, after a device was removed as lost. Compare the code on its screen first.
+    LetIn {
+        /// The code the device shows, for example `ABCDE-12345`. `noyce host status` lists who waits.
+        code: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2699,6 +2704,19 @@ async fn cmd_host(action: HostAction) -> Result<()> {
             .await?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
+        HostAction::LetIn { code } => {
+            daemon_reply(
+                client
+                    .post(format!("{base}/api/v1/remote/devices"))
+                    .bearer_auth(&endpoint.token)
+                    .json(&serde_json::json!({"type": "let_in", "code": code}))
+                    .send()
+                    .await
+                    .context(HOST_UNREACHABLE)?,
+            )
+            .await?;
+            println!("The device with the code {code} is let in. It connects in a few seconds.");
+        }
         HostAction::Revoke { device } => {
             if let Some(device_id) = device {
                 let res = daemon_reply(
@@ -2922,6 +2940,12 @@ mod host_cli_tests {
             Some(Commands::Host {
                 action: HostAction::Revoke { device: Some(_) }
             })
+        ));
+        let let_in =
+            Cli::try_parse_from(["noyce", "host", "let-in", "ABCDE-12345"]).expect("parse");
+        assert!(matches!(
+            let_in.command,
+            Some(Commands::Host { action: HostAction::LetIn { code } }) if code == "ABCDE-12345"
         ));
     }
 

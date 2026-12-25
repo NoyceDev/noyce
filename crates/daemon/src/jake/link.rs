@@ -221,6 +221,9 @@ impl Link {
         let until = Instant::now() + ADMIT;
         let kept = std::fs::read(self.pass_file()).ok();
         let mut pass: Option<Pass> = kept.and_then(|it| serde_json::from_slice(&it).ok());
+        // What the person has to compare at the other machine, once a device was lost.
+        let mut code = None;
+        let mut asked = false;
         loop {
             if let Some(known) = &pass {
                 let query = format!(
@@ -232,6 +235,10 @@ impl Link {
                     Some(row) if row["revoked"] == true => pass = None,
                     Some(row) if row["state"] == "approved" && row["offer"].is_object() => {
                         return Ok((known.clone(), row["offer"].clone()));
+                    }
+                    Some(_) if !asked => {
+                        asked = true;
+                        code = self.vouch(client, auth, known).await;
                     }
                     Some(_) => {}
                     None => pass = None,
@@ -246,11 +253,51 @@ impl Link {
                 self.request(client, auth, &new).await?;
                 self.keep(&new)?;
                 pass = Some(new);
+                asked = false;
             }
             if Instant::now() > until {
-                return Err(self.away());
+                return Err(code.map_or_else(
+                    || self.away(),
+                    |code| {
+                        format!(
+                            "{} has not let this computer in yet. Say yes there, in Settings > Devices. The code to compare is {code}.",
+                            self.name
+                        )
+                    },
+                ));
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// After a device was lost the other machine waits for a yes. This one says it itself when it
+    /// has Jake's key; otherwise the answer is the code the person compares there.
+    async fn vouch(
+        &self,
+        client: &reqwest::Client,
+        auth: &CloudAuth,
+        pass: &Pass,
+    ) -> Option<String> {
+        use crate::account_devices::lost::{Entry, entry};
+        let key = RemoteKeyPair::from_private(pass.private).public_key_hex();
+        match entry(client, auth, &self.desktop, &pass.request, &key).await {
+            Entry::Open => None,
+            Entry::Person(code) => Some(code),
+            Entry::Own(vouch) => {
+                let sent = client
+                    .patch(format!(
+                        "{}/rest/v1/spawnt_device_requests?user_id=eq.{}&desktop_id=eq.{}&id=eq.{}",
+                        auth.base_url, auth.user_id, self.desktop, pass.request
+                    ))
+                    .header("apikey", &auth.public_key)
+                    .bearer_auth(&auth.access_token)
+                    .json(&json!({"vouch": vouch}))
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await;
+                drop(sent);
+                None
+            }
         }
     }
 

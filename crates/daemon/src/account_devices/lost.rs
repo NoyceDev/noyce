@@ -182,9 +182,7 @@ impl State {
             Some(None) => return Yes::Here,
             // Jake's next key was made because a device was removed. That one may have said this
             // yes, so it is asked for again.
-            Some(Some(generation))
-                if generation == newest && generation > self.lost.jake_after =>
-            {
+            Some(Some(generation)) if generation == newest && generation > self.lost.jake_after => {
                 return Yes::Vouched(generation);
             }
             _ => {}
@@ -424,7 +422,11 @@ impl AccountDevices {
     /// The person's yes at this computer. `code` is what they saw next to the name, so the yes is
     /// for the device that was shown and not for one that took its place. With no `device` the
     /// code alone finds it.
-    pub(crate) async fn let_in(&self, device: Option<&str>, code: &str) -> Result<bool, RemoteError> {
+    pub(crate) async fn let_in(
+        &self,
+        device: Option<&str>,
+        code: &str,
+    ) -> Result<bool, RemoteError> {
         let mut state = self.state.lock().await;
         let found = state
             .waiting
@@ -483,7 +485,13 @@ impl AccountDevices {
         let body = json!({
             "p_press": owed.press, "p_name": owed.name, "p_desktop": owed.desktop, "p_jake": owed.jake,
         });
-        match call(client, auth, "noyce_lost_device", &body).await? {
+        let answer = call(client, auth, "noyce_lost_device", &body).await;
+        if answer.is_err() {
+            // The device may be on a line to this computer right now, and that needs no account.
+            // Nobody comes back in before the step is done: the poll waits for it.
+            self.suspend_rooms().await;
+        }
+        match answer? {
             Answer::Known(marker) => {
                 self.heard(auth, *marker, db).await?;
                 Owed::done()?;
@@ -537,15 +545,20 @@ impl Owed {
 
 // What the app and `noyce host` show and ask.
 
-const NOT_HERE: &str = "This is the computer you are using. Remove it from another device, or sign out here.";
+const NOT_HERE: &str =
+    "This is the computer you are using. Remove it from another device, or sign out here.";
 const NO_NAME: &str = "Say which device you lost.";
-const NOT_SET_UP: &str = "Your Noyce account cannot do this yet. Update Noyce on this computer, or try again later.";
+const NOT_SET_UP: &str =
+    "Your Noyce account cannot do this yet. Update Noyce on this computer, or try again later.";
 const LATER: &str = "Your account could not be reached. Noyce does this as soon as it is online again. Keep this computer on, or press the button again.";
 const NO_YES: &str = "This device does not have Jake's newest key, so its yes does not count on another computer. Let the device in at that computer.";
 const GONE: &str = "That device is not waiting any more. Compare the code again.";
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value[key].as_str().map(str::trim).filter(|it| !it.is_empty())
+    value[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|it| !it.is_empty())
 }
 
 fn id(value: &Value, key: &str) -> Option<String> {
@@ -602,7 +615,11 @@ impl AccountDevices {
         let left: Vec<Value> = held
             .iter()
             .flat_map(|(_, members)| members)
-            .filter(|(id, _)| marker.as_ref().is_some_and(|it| it.jake_devices.contains(id)))
+            .filter(|(id, _)| {
+                marker
+                    .as_ref()
+                    .is_some_and(|it| it.jake_devices.contains(id))
+            })
             .map(|(id, name)| json!({"id": id, "name": name}))
             .collect();
         let may_vouch = |marker: &Marker| {
@@ -647,6 +664,9 @@ impl AccountDevices {
         let mut name = text(request, "name").ok_or(NO_NAME)?.to_owned();
         name.retain(|it| !it.is_control());
         let name: String = name.chars().take(80).collect();
+        if name.trim().is_empty() {
+            return Err(NO_NAME);
+        }
         let me = self.snapshot_desktop_id(&auth.user_id).await.ok();
         let desktop = id(request, "desktop");
         if desktop.is_some() && desktop == me {
@@ -662,8 +682,7 @@ impl AccountDevices {
                 getrandom::fill(&mut press).map_err(|_| LATER)?;
                 Owed {
                     owner: auth.user_id.clone(),
-                    press: id(request, "press")
-                        .unwrap_or_else(|| crate::remote_trust::hex(&press)),
+                    press: id(request, "press").unwrap_or_else(|| crate::remote_trust::hex(&press)),
                     name,
                     desktop,
                     jake: id(request, "jake"),
@@ -725,7 +744,10 @@ impl AccountDevices {
         };
         let vouch = asking.vouch(keys.newest()).map_err(|_| GONE)?;
         client
-            .patch(format!("{}/rest/v1/{which}&public_key=eq.{key}", auth.base_url))
+            .patch(format!(
+                "{}/rest/v1/{which}&public_key=eq.{key}",
+                auth.base_url
+            ))
             .header("apikey", &auth.public_key)
             .bearer_auth(&auth.access_token)
             .json(&json!({"vouch": vouch}))
@@ -762,22 +784,35 @@ async fn asking_elsewhere(
         .collect()
 }
 
-/// The yes this computer writes for itself when it asks another one to let it in over Remote:
-/// it has Jake's key, so nobody has to walk there. `None` where no yes is needed or it has none.
-pub(crate) async fn own_vouch(
+/// What lets this computer in at another one of the account.
+pub(crate) enum Entry {
+    /// Nobody has to say yes, or the account could not be asked.
+    Open,
+    /// The yes this computer writes for itself: it has Jake's key, so nobody has to walk there.
+    Own(Value),
+    /// Only the person can say yes, comparing this code.
+    Person(String),
+}
+
+/// Asks what a request of this computer at `computer` needs.
+pub(crate) async fn entry(
     client: &reqwest::Client,
     auth: &CloudAuth,
     computer: &str,
     request: &str,
     key: &str,
-) -> Option<Value> {
-    let (keys, _) = jakes(&auth.user_id).await?;
+) -> Entry {
     let Ok(Answer::Known(marker)) = call(client, auth, "noyce_lost_state", &json!({})).await else {
-        return None;
+        return Entry::Open;
     };
-    if marker.step == 0 || keys.generation() <= marker.jake_after {
-        return None;
+    if marker.step == 0 {
+        return Entry::Open;
     }
+    let person = || Entry::Person(device_code(key));
+    let held = jakes(&auth.user_id).await;
+    let Some((keys, _)) = held.filter(|(keys, _)| keys.generation() > marker.jake_after) else {
+        return person();
+    };
     let asking = Asking {
         account: &auth.user_id,
         step: marker.step,
@@ -785,7 +820,10 @@ pub(crate) async fn own_vouch(
         request,
         key,
     };
-    serde_json::to_value(asking.vouch(keys.newest()).ok()?).ok()
+    let vouch = asking.vouch(keys.newest()).ok();
+    vouch
+        .and_then(|it| serde_json::to_value(it).ok())
+        .map_or_else(person, Entry::Own)
 }
 
 // A sign-in that was ended from another device.
