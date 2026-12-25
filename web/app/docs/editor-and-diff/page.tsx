@@ -64,6 +64,16 @@ export default function Page() {
         <p>{"These choices are remembered on this device for every diff you open."}</p>
       </section>
       <section>
+        <h2>{"What did one turn change?"}</h2>
+        <p>{"In a Git repository, a finished turn shows a line such as 3 files changed. Select it to see the diff of that turn alone. It holds everything that changed in the folder while the agent worked, your own edits included. If another chat worked in the same folder at that time, Noyce says so, because it cannot tell whose change is whose. Files that Git ignores are not included."}</p>
+      </section>
+      <section>
+        <h2>{"How do I go back to an earlier message?"}</h2>
+        <p>{"Point at one of your messages (tap it on a phone) and choose Edit from here. Its words go into the message box. When you send, the chat goes on from before that message, and what came after stays readable under Earlier version of this chat."}</p>
+        <p>{"Choose Only the chat, or the chat and its files. For the files, Noyce first lists what goes back, comes back or is removed, and asks. It touches only files this chat changed since then, and Undo the files brings them back. Files stay as they are while an agent works in the folder, during a merge or rebase, and after a commit or a change of branch: Noyce never undoes a commit. It keeps the files of a turn for 30 days, for the newest 100 turns of a chat."}</p>
+        <p>{"This works with Claude Code, Codex, Antigravity and OpenCode chats that Noyce runs, on this computer and in WSL, and from your phone in chats you share with it. Chats on SSH machines do not have it."}</p>
+      </section>
+      <section>
         <h2>{"Keyboard shortcuts in the diff"}</h2>
         <p>{"They work as soon as a diff opens, and whenever the diff is the pane you used last, even after a click on its header. Shortcuts do nothing while you type in a box or use a menu."}</p>
         <ul>

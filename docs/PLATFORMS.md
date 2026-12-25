@@ -74,6 +74,16 @@ The desktop app updates itself on Windows (x64 and ARM64), macOS and Linux. Each
 - Scheduled tasks need tmux on the machine. Nobody watches a scheduled run, so without tmux the run is refused and shows Failed with the reason.
 - A new chat runs where its folder lives. When the most recent project is on a machine, the new chat screen picks that machine and folder under Runs on, and the folder list shows the folders on that machine where you already had a chat. A machine that was removed, or whose last Test did not pass or found no agent, falls back to This computer with no folder chosen. A machine you chose yourself, or a project on it you started a new chat in, stays picked: the new chat screen says why it cannot take a chat now, and Send waits until you choose another place.
 
+## Changes per turn and going back
+
+- Pictures of the files at each turn need Git 2.31 or newer and work the same on Windows, macOS and Linux. They are Git objects in the repository itself, under `refs/noyce/turns/`, made through a temporary index: no hook runs, and the person's index, branches and stash stay as they are. An ordinary `git push` does not send them; `git push --mirror` sends every ref, these included.
+- A picture is given 20 seconds, 64 MiB of new content and 20,000 changed files. A turn over that, or one whose agent changed files before the picture was ready, has no picture, and the chat says so under the turn. A folder that is not in a Git repository has none.
+- Files that Git ignores, submodules and repositories inside the repository are not in a picture. When files go back, those are never removed or written over.
+- A worktree is its own folder: only its files go back, and only an agent at work in that worktree is in the way.
+- WSL: Git and the agent's copy of its session run in the distro through `wsl.exe`, so permissions and symbolic links are kept as they are there.
+- Line endings follow the repository's own settings (`core.autocrlf`, `.gitattributes`). A file that was saved with other line endings than Git writes comes back with Git's.
+- SSH machines: a chat there runs in a terminal and Noyce has neither its messages nor its files, so it has no changes per turn and no Edit from here.
+
 ## Finding agent CLIs
 
 One table in `crates/core/src/agent_cli.rs` names each agent's program, its install folders on each OS and its official install command for each target; every check and message reads it.
