@@ -470,7 +470,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 .composer .chips { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
 .chip { height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--muted); font-size: var(--t-small); }
 .chip:hover { background: var(--hover); color: var(--text); }
-.composer textarea { width: 100%; min-height: 44px; max-height: 240px; resize: none; border: 0; background: transparent; font-size: var(--t-read); line-height: 1.5; padding: 10px 0; outline: none; }
+.composer textarea { width: 100%; min-height: 44px; max-height: 240px; resize: none; field-sizing: content; border: 0; background: transparent; font-size: var(--t-read); line-height: 1.5; padding: 10px 0; outline: none; }
 .composer textarea::placeholder { color: var(--faint); }
 /* One line, cut with an ellipsis: a wrapped placeholder clips mid-word and puts a scrollbar in an empty box. */
 .composer textarea:placeholder-shown { overflow: hidden; text-overflow: ellipsis; }
@@ -1118,6 +1118,7 @@ a.btn { text-decoration: none; cursor: pointer; }
   .composer[data-compact='true']:not([data-expanded='true']) textarea { order: 2; flex: 1 1 0; min-width: 0; width: auto; min-height: 44px; padding: 10px 4px; }
   .composer[data-compact='true']:not([data-expanded='true']) .bar { display: contents; }
   .composer[data-compact='true']:not([data-expanded='true']) .bar > :not(.attach-btn):not(.send):not(.send-now-btn) { display: none; }
+  .composer .send-now-btn[data-idle] { display: none; }
   .composer[data-compact='true']:not([data-expanded='true']) .bar > .attach-btn { order: 1; }
   .composer[data-compact='true']:not([data-expanded='true']) .bar > .send { order: 3; }
   .composer[data-compact='true']:not([data-expanded='true']) .composer-limit-row { order: 0; flex: 0 0 100%; }
@@ -4706,6 +4707,7 @@ html[data-resizing='true'] body { user-select: none; }
   .titlebar .today svg { flex: none; opacity: 0.8; }
 }
 .composer .send-now-btn { color: var(--live); }
+.composer .send-now-btn[data-idle] { visibility: hidden; }
 .composer .send-now-btn:disabled { color: var(--faint); }
 /* An Overview row with nothing in it yet dims; its state stays in the tooltip and for screen readers. */
 .ov-row:has(.meta-empty) > svg:first-child, .ov-row:has(.meta-empty) > .grow { opacity: 0.6; }
