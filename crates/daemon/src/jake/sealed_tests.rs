@@ -179,16 +179,7 @@ async fn a_device_with_the_key_reads_and_writes_sealed_and_each_request_counts_o
             let reply = sealed::command(&db, bad, "phone").await;
             assert_eq!(reply["code"], "jake_key_needed", "{reply}");
         }
-        // A question about his devices is sealed with the same key for numbers of the same
-        // shape. It is no request to him.
-        let question = br#"{"op":"remove","device":"0123456789abcdef0123456789abcdef"}"#;
-        let as_question = ring
-            .seal_exchange(&owner, Side::Phone, &third, [5; 16], question)
-            .expect("sealed");
-        let mut envelope = seal_as_phone(mine, &third, &thread());
-        envelope["sealed"] = json!(encode_base64(&as_question));
-        let reply = sealed::command(&db, envelope, "phone").await;
-        assert_eq!(reply["code"], "jake_key_needed");
+        // None of that used the number up.
         let reply = sealed::command(&db, seal_as_phone(mine, &third, &thread()), "phone").await;
         assert!(open_as_phone(mine, &third, &reply).is_some());
 
@@ -212,6 +203,33 @@ async fn a_device_with_the_key_reads_and_writes_sealed_and_each_request_counts_o
         let reply = sealed::command(&db, seal_as_phone(mine, &at, &notices), "phone").await;
         let inside = open_as_phone(mine, &at, &reply).expect("opens");
         assert_eq!(inside["type"], "notices", "{inside}");
+    };
+    HELD.scope(held_as(&owner, Some(&ring)), asked).await;
+}
+
+#[tokio::test]
+async fn a_question_about_his_devices_is_no_request_to_him() {
+    let db = computer().await;
+    let (owner, ring) = test_keys(1);
+    let mine = (owner.as_str(), &ring);
+    let asked = async {
+        let session = opened(&db, "phone").await;
+        let at = number(&session, 1);
+        // Sealed with the same key for numbers of the same shape, as `jake_devices` takes it.
+        // Whoever sits in the connection has seen such a one and sends it here.
+        let question = br#"{"type":"jake","op":"clear","keep_important":false}"#;
+        let as_question = ring
+            .seal_exchange(&owner, Side::Phone, &at, [5; 16], question)
+            .expect("sealed");
+        let mut envelope = seal_as_phone(mine, &at, &thread());
+        envelope["sealed"] = json!(encode_base64(&as_question));
+        let reply = sealed::command(&db, envelope, "phone").await;
+        assert_eq!(reply["code"], "jake_key_needed", "{reply}");
+        assert!(open_as_phone(mine, &at, &reply).is_none());
+        // Nothing was done, and the number is still good for a request to him.
+        let reply = sealed::command(&db, seal_as_phone(mine, &at, &thread()), "phone").await;
+        let read = open_as_phone(mine, &at, &reply).expect("opens");
+        assert_eq!(read["messages"][0]["text"], TOLD, "{read}");
     };
     HELD.scope(held_as(&owner, Some(&ring)), asked).await;
 }
