@@ -525,7 +525,7 @@ mod tests {
         // By a child process: a program this process wrote can be "Text file busy" when another
         // test thread starts one at the same time.
         let copied = std::process::Command::new("cp")
-            .arg("/bin/sh")
+            .args(["-p", "/bin/sh"])
             .arg(&binary)
             .status();
         assert!(copied.expect("cp").success());

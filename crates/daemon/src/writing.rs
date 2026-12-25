@@ -309,8 +309,16 @@ mod tests {
     /// also after many steps, and an earlier reply is never shown again at the next turn.
     #[test]
     fn the_log_takes_over_from_the_growing_message() {
-        let db = Database::open_in_memory().expect("database");
+        let mut db = Database::open_in_memory().expect("database");
         let chat = "claude-code:s";
+        crate::workers::tests::seed_tray_session(
+            &mut db,
+            chat,
+            noyce_core::AgentId::ClaudeCode,
+            noyce_core::SessionState::Idle,
+            None,
+            "/noyce-test-repo",
+        );
         assert_eq!(stored(&db, chat, "One."), (None, false));
         db.insert_chat_event(&reply("e1", 1, ChatRole::Assistant, "One. Two."))
             .expect("insert");

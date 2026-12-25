@@ -523,6 +523,8 @@ async fn only_words_on_record_carry_the_main_chat_mark_and_show_as_read() {
         .expect("event");
     assert_eq!(shown_chat(&guard, "elsewhere")[0].status, None);
 
+    // Nobody runs here, so the first try to deliver it has failed.
+    let _ = guard.requeue_message(&chat, &sent.id);
     assert!(guard.claim_message(&sent.id).expect("claim"));
     guard.finish_message(&sent.id, "delivered").expect("finish");
     assert_eq!(last_messages(&guard, &[&chat])[&chat]["state"], "read");

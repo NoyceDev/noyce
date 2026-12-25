@@ -285,10 +285,8 @@ fn markdown(rows: &[Row], cols: usize) -> String {
         let code = is_code(&rows[at]);
         if code || text[at..block].iter().any(|row| is_rule(row)) {
             let mut to = block;
-            while code {
-                let Some(next) = (to..rows.len()).find(|at| !text[*at].trim().is_empty()) else {
-                    break;
-                };
+            while let Some(next) = (to..rows.len()).find(|at| code && !text[*at].trim().is_empty())
+            {
                 if !is_code(&rows[next]) {
                     break;
                 }
@@ -372,7 +370,7 @@ mod tests {
     fn reply(seen: Seen) -> (u64, String) {
         match seen {
             Seen::Reply(number, text) => (number, text),
-            other => panic!("{other:?}"),
+            other => (0, format!("{other:?}")),
         }
     }
 

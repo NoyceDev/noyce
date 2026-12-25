@@ -512,7 +512,9 @@ fn a_heavy_command_waits_for_its_turn_and_gives_its_place_back() {
 #[test]
 fn the_wsl_script_runs_the_command_with_and_without_noyce() {
     let home = tempfile::tempdir().expect("home");
-    for program in [env!("CARGO_BIN_EXE_noyce"), "/no/such/noyce"] {
+    let noyce = common::noyce(home.path());
+    let noyce = noyce.get_program().to_str().expect("path");
+    for program in [noyce, "/no/such/noyce"] {
         let script =
             include_str!("../../daemon/src/turn.sh").replace("@NOYCE@", &format!("'{program}'"));
         let file = home.path().join("turn.sh");

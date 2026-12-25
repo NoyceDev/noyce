@@ -517,9 +517,18 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
          lsp_cancel lsp_diagnostics pr_loop_draft pull_request_chat review_drafts  \
         switch_target";
     let answers = include_str!("../remote.rs");
-    // Of a line in a comparison, of the link to a phone, and of a piece of a document.
-    const NO_COMMANDS: [&str; 9] = [
-        "add", "code", "enroll", "hello", "item", "file", "json", "resume", "text",
+    // Of a line in a comparison, of the link to a phone, of a piece of a document, and an answer.
+    const NO_COMMANDS: [&str; 10] = [
+        "add",
+        "code",
+        "enroll",
+        "hello",
+        "item",
+        "file",
+        "json",
+        "prompt_ack",
+        "resume",
+        "text",
     ];
     let mut left = Vec::new();
     let mut folders = vec![std::path::PathBuf::from("../../web/app-ui")];

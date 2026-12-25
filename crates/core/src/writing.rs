@@ -169,8 +169,8 @@ pub fn released(text: &str) -> usize {
         };
         // Not inside bold or code that is still open.
         if ends
-            && rest[..after].matches("**").count() % 2 == 0
-            && rest[..after].matches('`').count() % 2 == 0
+            && rest[..after].matches("**").count().is_multiple_of(2)
+            && rest[..after].matches('`').count().is_multiple_of(2)
         {
             end = after;
         }
