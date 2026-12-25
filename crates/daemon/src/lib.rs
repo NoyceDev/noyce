@@ -92,6 +92,7 @@ pub mod model_catalog;
 pub mod onboarding;
 mod orchestration;
 mod pause;
+mod plan_spend;
 mod playwright_preset;
 mod plugins;
 pub mod pr_loop;
@@ -104,6 +105,7 @@ mod project_dir;
 mod project_trust;
 mod quick_actions;
 pub(crate) mod reads;
+mod receipts;
 pub mod remote;
 mod remote_design;
 mod remote_lane;
@@ -134,6 +136,9 @@ mod ssh_remote;
 mod support;
 pub mod sync;
 mod tasks;
+mod tidy;
+mod tidy_review;
+mod turns;
 mod unique_id;
 pub mod update;
 pub mod vendor_limits;
@@ -144,6 +149,7 @@ mod worktree_api;
 mod worktree_ports;
 mod worktree_recipe;
 mod worktree_session;
+mod writing;
 mod wsl_launch;
 
 pub use automation::arm_resume_on_reset;
@@ -212,6 +218,11 @@ pub enum HandoffError {
     /// The new agent session could not be launched or prompted.
     #[error("agent launch or prompt failed: {0}")]
     Launch(String),
+    /// The message was on its way when the agent stopped answering: it may have arrived.
+    #[error(
+        "Delivery could not be confirmed, so the message may have arrived. Look in the chat, and send it again if it is not there."
+    )]
+    Unconfirmed,
     /// A slash command that cannot run in this chat; the text says why and what to do.
     #[error("{0}")]
     Command(String),
@@ -340,52 +351,6 @@ pub(crate) fn isolated_home(test: &str) -> bool {
 
 #[cfg(test)]
 mod switch_tests {
-    #[test]
-    fn a_prompt_request_dropped_mid_delivery_frees_its_id() {
-        let (session, id) = ("ledger-drop", "ui-drop-1");
-        assert_eq!(crate::claim_prompt_id(session, id), None);
-        drop(crate::PromptClaim {
-            session: session.into(),
-            id: id.into(),
-            done: false,
-        });
-        assert_eq!(
-            crate::claim_prompt_id(session, id),
-            None,
-            "the retry delivers"
-        );
-    }
-
-    #[test]
-    fn repeated_prompt_ids_are_answered_not_redelivered() {
-        let (session, id) = ("ledger-session", "ui-ledger-1");
-        assert_eq!(
-            crate::claim_prompt_id(session, id),
-            None,
-            "first attempt delivers"
-        );
-        assert_eq!(
-            crate::claim_prompt_id(session, id),
-            Some("sending"),
-            "in-flight retry waits"
-        );
-        crate::settle_prompt_id(session, id, Some("sent"));
-        assert_eq!(crate::claim_prompt_id(session, id), Some("sent"));
-        assert_eq!(
-            crate::claim_prompt_id("other-session", id),
-            None,
-            "ids are per chat"
-        );
-        crate::settle_prompt_id(session, "ui-ledger-2", None);
-        assert_eq!(crate::claim_prompt_id(session, "ui-ledger-2"), None);
-        crate::settle_prompt_id(session, "ui-ledger-2", None);
-        assert_eq!(
-            crate::claim_prompt_id(session, "ui-ledger-2"),
-            None,
-            "a failed send can be retried"
-        );
-    }
-
     #[test]
     fn provider_error_allows_handoff_but_active_generation_does_not() {
         const CHILD: &str = "NOYCE_TEST_ERROR_HANDOFF";
@@ -815,67 +780,6 @@ pub(crate) async fn prepare_model_change(
     Ok(prepared)
 }
 
-/// Prompt delivery ids seen in the last ten minutes, so a send retried after a timeout is
-/// answered with the first outcome instead of reaching the agent twice.
-/// `(chat, prompt id)` to when it was seen and its delivery status.
-type PromptLedger = std::collections::HashMap<(String, String), (std::time::Instant, &'static str)>;
-
-static RECENT_PROMPTS: std::sync::LazyLock<std::sync::Mutex<PromptLedger>> =
-    std::sync::LazyLock::new(Default::default);
-
-const RECENT_PROMPT_TTL: std::time::Duration = std::time::Duration::from_secs(600);
-const PROMPT_SENDING_STALE: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Settles a claimed prompt id as not sent when dropped unfinished, so a request cancelled
-/// mid-delivery (client timeout) leaves the id free for the retry instead of stuck in `sending`.
-pub(crate) struct PromptClaim {
-    pub(crate) session: String,
-    pub(crate) id: String,
-    pub(crate) done: bool,
-}
-
-impl Drop for PromptClaim {
-    fn drop(&mut self) {
-        if !self.done {
-            settle_prompt_id(&self.session, &self.id, None);
-        }
-    }
-}
-
-/// Claims `id` for `session`: `None` when it is new (now marked `sending`), otherwise the status
-/// already recorded for it (`sending` while the first attempt is still delivering, then `sent`).
-pub(crate) fn claim_prompt_id(session: &str, id: &str) -> Option<&'static str> {
-    let Ok(mut seen) = RECENT_PROMPTS.lock() else {
-        return None;
-    };
-    seen.retain(|_, (at, _)| at.elapsed() < RECENT_PROMPT_TTL);
-    let key = (session.to_owned(), id.to_owned());
-    // A `sending` claim whose request was dropped mid-delivery must not swallow retries forever.
-    if let Some((at, status)) = seen.get(&key)
-        && (*status != "sending" || at.elapsed() < PROMPT_SENDING_STALE)
-    {
-        return Some(status);
-    }
-    seen.insert(key, (std::time::Instant::now(), "sending"));
-    None
-}
-
-/// Records how a claimed prompt id ended: `Some("sent")` keeps it, `None` (failed, nothing
-/// delivered, or handed to the durable queue that dedups itself) forgets it so a retry can go.
-pub(crate) fn settle_prompt_id(session: &str, id: &str, status: Option<&'static str>) {
-    if let Ok(mut seen) = RECENT_PROMPTS.lock() {
-        let key = (session.to_owned(), id.to_owned());
-        match status {
-            Some(status) => {
-                seen.insert(key, (std::time::Instant::now(), status));
-            }
-            None => {
-                seen.remove(&key);
-            }
-        }
-    }
-}
-
 pub(crate) async fn resume_conversation(
     db: &Mutex<Database>,
     id: &str,
@@ -1219,7 +1123,10 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         .await
         .map_err(|error| match error {
             noyce_pty::Error::NotReady => HandoffError::NotReady,
-            other => HandoffError::Launch(other.to_string()),
+            other => {
+                tracing::warn!(error = %other, "a message could not be confirmed");
+                HandoffError::Unconfirmed
+            }
         })?;
     orchestration::session_prompted(db, worker_watches).await;
     if added_tools_note {

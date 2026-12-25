@@ -32,6 +32,9 @@ import { InstallButton } from '../ui/AgentInstall';
 import { loadTrust, openProjectTrust } from '../ui/ProjectTrust';
 import { TRUST_CHANGED_EVENT, trustTitle, type TrustState } from '../ui/project-trust';
 import { drafts } from '../ui/drafts';
+import type { Message } from '../data/source';
+import { isLargePaste, pasteFile, pastedText } from './message-history';
+import { recalledAt, useRecall } from './use-recall';
 
 export function effortLabel(value: string): string {
   return ({ low: 'Light', xhigh: 'Extra high' } as Record<string, string>)[value]
@@ -123,6 +126,9 @@ export type { Target };
 
 export interface SendOptions { files: File[]; sendNow?: boolean; shell?: boolean; dueAt?: number; effort?: string; profileId?: string; signal?: AbortSignal }
 
+/** The chat a new-chat send started and the message it got, so Up arrow can bring its files back. */
+export interface Started { chat: string; body: string }
+
 // Boxes that take the focus, with the cursor after their draft, as soon as they appear.
 const focusOnOpen = new Set<string>();
 /** Pictures waiting for a message box that is not open yet. Kept in memory only: a file cannot be a draft. */
@@ -148,7 +154,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, suggestion = '', onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], projectsFailed = false, onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, onToast, repo = null, onRepository, options, optionsLabel = '', switchOff }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, suggestion = '', onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], projectsFailed = false, onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, onToast, repo = null, onRepository, options, optionsLabel = '', switchOff, history }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -161,7 +167,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   onAgent: (provider: string, model: string | null) => void;
   project: string | null;
   placeholder: string;
-  onSend: (text: string, options: SendOptions) => void | Promise<boolean>;
+  onSend: (text: string, options: SendOptions) => void | Promise<boolean | Started>;
+  /** The open chat's messages, oldest first: Up arrow brings back the person's own. */
+  history?: Message[] | null;
   /** The hosted repository a new chat starts from, by name; the folder chip shows it instead of a folder. */
   repo?: string | null;
   /** Opens the repository picker from the folder menu. */
@@ -215,10 +223,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   /** The open chat, so the "/" menu can list its project's skills and commands. */
   sessionId?: string;
 }) {
-  const [text, setTextState] = useState(() => drafts.get(draftKey));
+  const [text, setTextState] = useState(() => recalledAt(draftKey)?.text ?? drafts.get(draftKey));
   const [sending, setSending] = useState(false);
   const setText = (value: string) => {
-    drafts.set(draftKey, value);
+    if (recall.keepsDraft()) drafts.set(draftKey, value);
     setTextState(value);
   };
   // The chat now goes by another key while the box is open: its text (and attachments, which stay
@@ -226,7 +234,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const shownKey = useRef(draftKey);
   useEffect(() => {
     if (shownKey.current === draftKey) return;
-    drafts.move(shownKey.current, draftKey, area.current?.value ?? text);
+    drafts.move(shownKey.current, draftKey, recall.keepsDraft(shownKey.current) ? area.current?.value ?? text : drafts.get(shownKey.current));
     shownKey.current = draftKey;
   }, [draftKey, text]);
   // A restored draft goes in once, by hand. React 19 re-sets a textarea's default value on every render
@@ -242,7 +250,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // Where the cursor was when the box last had it, so a quote goes there; null means the end.
   const caret = useRef<{ start: number; end: number } | null>(null);
   const keepCaret = () => { const el = area.current; if (el) caret.current = { start: el.selectionStart, end: el.selectionEnd }; };
-  const [files, setFiles] = useState<File[]>(() => seededFiles.get(draftKey) ?? []);
+  const [files, setFiles] = useState<File[]>(() => recalledAt(draftKey)?.files ?? seededFiles.get(draftKey) ?? []);
   useEffect(() => { seededFiles.delete(draftKey); }, []);
   const [fileError, setFileError] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -315,6 +323,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const box = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const recall = useRecall({ source, sessionId, place: repo ?? project ?? '', history, draftKey, area, text, files, setFiles, setTextState, onError: setFileError });
+  // What a screen reader hears when a paste turned into a file.
+  const [pasteSaid, setPasteSaid] = useState('');
   const runOrigin = origin ?? (target?.ssh ? `ssh:${target.ssh.address || target.ssh.id}` : originOfDistro(target?.distro));
   const runWhere = target?.label || originName(runOrigin);
   const agentCard = limits?.find((p) => p.provider === agent) || null;
@@ -733,8 +744,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   // "/" at the start lists quick actions and the agent's skills and commands; "@word" at the end lists files.
   const slashText = slashQuery(text);
-  const slash = slashText !== null && slashDismissed !== text;
-  const at = /(?:^|\s)@([^\s@]*)$/.exec(text);
+  const slash = slashText !== null && slashDismissed !== text && !recall.recalled;
+  const at = recall.recalled ? null : /(?:^|\s)@([^\s@]*)$/.exec(text);
   useEffect(() => {
     if (slash && actions === null) {
       source.command({ type: 'quick_actions', action: 'get' }, 'quick_actions').then((r) => setActions((r.actions as QuickAction[]) || [])).catch(() => setActions([]));
@@ -784,6 +795,21 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     if (accepted.length > 0) setFiles((prev) => [...prev, ...uniqueNames(prev, accepted)]);
   };
 
+  // A large paste goes back into the words where the cursor is, as if it had been pasted there.
+  const putInMessage = (file: File) => {
+    const words = pastedText.get(file) ?? '';
+    const value = area.current?.value ?? text;
+    const start = Math.min(caret.current?.start ?? value.length, value.length);
+    const end = Math.min(caret.current?.end ?? value.length, value.length);
+    put(value.slice(0, start) + words + value.slice(end));
+    setFiles((current) => current.filter((it) => it !== file));
+    setFileError('');
+    setPasteSaid('');
+    area.current?.focus();
+    area.current?.setSelectionRange(start + words.length, start + words.length);
+    keepCaret();
+  };
+
   // Files of the send in flight: they leave the box at once, but Cancel stays until they are up.
   const [uploading, setUploading] = useState(false);
   const [reading, setReading] = useState<Reading | null>(null);
@@ -801,9 +827,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {levels.length > 0 && <button type="button" role={optionsHere ? undefined : 'menuitem'} className="menu-item" onClick={() => setMenu('effort')}><Icon name="effort" size={16} /><span className="grow">Thinking effort</span></button>}
   </>;
   const sendNowOffered = Boolean(sessionId && source.sendWithReceipt && (running || hasQueued));
-  const canSendNow = sendNowOffered && Boolean(text.trim() || files.length) && !/^[!/$]/.test(text.trimStart());
+  const canSendNow = sendNowOffered && !recall.restoring && Boolean(text.trim() || files.length) && !/^[!/$]/.test(text.trimStart());
   const send = async (dueAt?: number, sendNow = false) => {
-    if (busy || sending || abortRef.current || disabled || (sendBlocked && !dueAt)) return;
+    if (busy || sending || recall.restoring || abortRef.current || disabled || (sendBlocked && !dueAt)) return;
     const value = text.trim();
     if (!value && files.length === 0) return;
     setMenu(null);
@@ -844,14 +870,20 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     const result = onSend(plan.action === 'send-shell' ? plan.command : value, { files, shell: plan.action === 'send-shell' ? true : undefined, dueAt, effort: effortOnLaunch ? effort : undefined, profileId: selectedProfile?.id, signal: controller.signal, sendNow });
     // The bubble shows at once, so the box empties at once too; waiting for the host's answer
     // (a relay round trip on the phone) left the sent text sitting there.
-    put('');
-    setFiles((current) => current.filter((file) => !sentFiles.includes(file)));
+    // What was set aside while an earlier message was sent comes back into the box.
+    const aside = recall.end();
+    put(aside?.text ?? '');
+    setFiles((current) => aside ? aside.files : current.filter((file) => !sentFiles.includes(file)));
+    setPasteSaid('');
     if (!result) { abortRef.current = null; return; }
     setSending(true);
     setUploading(sentFiles.length > 0);
     let delivered = false;
+    let started: Started | undefined;
     try {
-      delivered = Boolean(await result);
+      const done = await result;
+      delivered = Boolean(done);
+      if (typeof done === 'object') started = done;
     } catch {
       delivered = false;
     } finally {
@@ -860,9 +892,17 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       setUploading(false);
       setReading(null);
     }
-    if (delivered) return;
+    if (delivered) {
+      recall.sent({ text: sentText, files: sentFiles }, started);
+      // A new chat's page may empty its box once it starts; what was set aside stays.
+      if (!sessionId && aside?.text) drafts.set(draftKey, aside.text);
+      return;
+    }
     // Not sent (failed or cancelled): give the words back unless something new was typed.
-    if ((area.current?.value ?? '') === '') put(sentText);
+    if ((area.current?.value ?? '') === (aside?.text ?? '')) {
+      if (aside) { recall.again(aside, { text: sentText, files: sentFiles }); return; }
+      put(sentText);
+    } else recall.giveBack({ text: sentText, files: sentFiles });
     setFiles((current) => [...sentFiles.filter((file) => !current.includes(file)), ...current]);
   };
 
@@ -990,7 +1030,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               })}
             </>
           )}
-          {chips && !noAgentFound && missingAgents.length > 0 && (
+          {/* Not before the terminal agents above are known: they would push this away under the pointer. */}
+          {chips && (genericClis || moreAgents) && !noAgentFound && missingAgents.length > 0 && (
             <>
               <hr />
               <button type="button" role="menuitem" className="menu-item" aria-expanded={moreAgents} onClick={() => setMoreAgents((open) => !open)}>
@@ -1219,7 +1260,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         {files.length > 0 && (
           <ul className="attachments" aria-label="Attached files">
             {files.map((f, i) => (
-              <li key={`${f.name}-${f.size}-${i}`} className="attachment">
+              <li key={`${f.name}-${f.size}-${i}`} className="attachment" data-paste={pastedText.has(f) || undefined}>
                 {onPreviewFile ? (
                   <button type="button" className="attach-preview" aria-label={`Preview ${f.name}`} onClick={() => onPreviewFile(f)}>
                     <AttachmentThumb file={f} /><span className="ellipsis">{f.name}</span>
@@ -1227,12 +1268,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 ) : (
                   <><AttachmentThumb file={f} /><span className="ellipsis">{f.name}</span></>
                 )}
+                {pastedText.has(f) && <button type="button" className="attach-inline" aria-label={`Put it in the message: ${f.name}`} onClick={() => putInMessage(f)}>Put it in the message</button>}
                 <button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => { setFiles(files.filter((_, j) => j !== i)); setFileError(''); }}><Icon name="close" size={13} /></button>
               </li>
             ))}
           </ul>
         )}
         {fileError && <p className="composer-file-error error" role="alert">{fileError}</p>}
+        <span className="sr-only" role="status">{pasteSaid}</span>
+        <span className="sr-only" role="status">{recall.said}</span>
+        {recall.restoring && <p className="small faint" role="status">Bringing back the attached files...</p>}
         {shellQuery(text) !== null && (
           <div className="composer-command-notice" role="status">
             <p>
@@ -1298,7 +1343,16 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           onChange={(e) => { setText(e.target.value); keepCaret(); }}
           onSelect={keepCaret}
           onBlur={keepCaret}
-          onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); addFiles(pasted); } }}
+          onPaste={(e) => {
+            const pasted = Array.from(e.clipboardData.files);
+            if (pasted.length) { e.preventDefault(); addFiles(pasted); return; }
+            const words = e.clipboardData.getData('text/plain');
+            if (!isLargePaste(words)) return;
+            e.preventDefault();
+            const file = pasteFile(words, files);
+            addFiles([file]);
+            setPasteSaid(`The paste is attached as ${file.name}. Put it in the message puts the words in the box instead.`);
+          }}
           aria-controls={showSlash ? slashId : undefined}
           aria-activedescendant={showSlash && slashActive >= 0 ? `${slashId}-${slashActive}` : undefined}
           onKeyDown={(e) => {
@@ -1323,6 +1377,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               if (e.key === 'Tab' && !e.shiftKey && count > 0) { e.preventDefault(); pickSlash(slashChoices[Math.max(slashActive, 0)]); return; }
               if (e.key === 'Escape') { e.preventDefault(); setSlashDismissed(text); return; }
             }
+            if (recall.keyDown(e, menu !== null || showSlash || (mentions.length > 0 && Boolean(at)))) return;
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               if (showSlash && !shouldSendSlashOnEnter(text, slashChoices, slashActive)) {
@@ -1484,12 +1539,12 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           {/* Keeps its place while there is nothing to send, so the first letter moves nothing. */}
           {sendNowOffered && (
             <button type="button" className="icon-btn send-now-btn" data-idle={!canSendNow || undefined} aria-keyshortcuts="Alt+Enter" aria-label="Send now" title="Send now (Alt+Enter): jumps the queue and may interrupt the current turn."
-              aria-describedby={sendBlocked ? sendBlockedBy : undefined} disabled={busy || sending || sendBlocked || disabled} onClick={() => void send(undefined, true)}><Icon name="send-now" size={17} /></button>
+              aria-describedby={sendBlocked ? sendBlockedBy : undefined} disabled={busy || sending || recall.restoring || sendBlocked || disabled} onClick={() => void send(undefined, true)}><Icon name="send-now" size={17} /></button>
           )}
           {running && !text.trim() && files.length === 0 && onStop ? (
             <button type="button" className="send stop" aria-label={stopping ? 'Stopping...' : 'Stop the agent'} title={stopping ? 'Stopping...' : undefined} disabled={stopping} onClick={onStop}><span className="stop-square" /></button>
           ) : (
-            <button type="button" className="send" aria-label={running ? 'Queue message' : 'Send'} aria-describedby={sendBlocked ? sendBlockedBy : undefined} disabled={(!text.trim() && files.length === 0) || busy || sending || sendBlocked || disabled} onClick={() => send()}><Icon name="send" size={17} /></button>
+            <button type="button" className="send" aria-label={running ? 'Queue message' : 'Send'} aria-describedby={sendBlocked ? sendBlockedBy : undefined} disabled={(!text.trim() && files.length === 0) || busy || sending || recall.restoring || sendBlocked || disabled} onClick={() => send()}><Icon name="send" size={17} /></button>
           )}
         </div>
         </>}

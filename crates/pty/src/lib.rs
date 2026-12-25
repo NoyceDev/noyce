@@ -10,11 +10,13 @@ pub mod mcp_servers;
 pub mod protocol_host;
 mod web_access;
 mod worktree_ports;
+mod writing;
 pub mod wsl;
 pub use web_access::{
     WEB_ACCESS_ENV, set_web_enabled, web_access_env, web_allowed, web_args, web_enabled,
 };
 pub use worktree_ports::worktree_lane;
+pub use writing::{Written, written};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
@@ -1232,6 +1234,14 @@ pub struct Scrollback {
     limit_message: Option<String>,
     /// The next message the agent said it suggests, in memory only. Offered while its box shows it.
     suggestion: String,
+    /// The message the agent is writing, in memory only.
+    writing: noyce_core::writing::Writing,
+    /// Reads it from the screen, for the agent that hands it to nobody (Codex in its terminal).
+    reply: Option<writing::ScreenReader>,
+    /// Its position when a reader last asked, and since when it has been that.
+    written: Option<(u64, std::time::Instant)>,
+    /// When a screen last asked what Claude Code is writing, while its marker is there.
+    reader: Option<std::time::Instant>,
     /// Claude said its credential was refused (only acted on for token launches).
     auth_failed: bool,
     total_bytes: u64,
@@ -1265,6 +1275,10 @@ impl Scrollback {
             parser: vt100::Parser::new(24, 80, 0),
             limit_message: None,
             suggestion: String::new(),
+            writing: noyce_core::writing::Writing::default(),
+            reply: None,
+            written: None,
+            reader: None,
             auth_failed: false,
             total_bytes: 0,
             live_start: 0,
@@ -1330,7 +1344,10 @@ impl Scrollback {
         if !self.auth_failed && claude_token::is_auth_failure(&String::from_utf8_lossy(data)) {
             self.auth_failed = true;
         }
-        self.parser.process(data);
+        match &mut self.reply {
+            Some(reply) => reply.draw(&mut self.parser, data, &mut self.writing),
+            None => self.parser.process(data),
+        }
         let keep = data.len().min(self.capacity);
         let remove = self
             .bytes
@@ -2075,6 +2092,14 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
 
     let last_ctrl_c = Arc::new(Mutex::new(None));
     let final_screen = Arc::clone(&scrollback);
+    // The chat of an agent on another machine shows none of its messages, so none is read there.
+    if agent == "codex"
+        && !protocol
+        && screen_agent.is_none()
+        && let Ok(mut output) = scrollback.lock()
+    {
+        output.reply = Some(writing::ScreenReader::default());
+    }
     let state = Arc::new(HostState {
         // Screen rules follow the agent the terminal shows, not the program that shows it.
         agent: screen_agent.unwrap_or_else(|| agent.to_owned()),
@@ -2097,6 +2122,10 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         .route("/screen", get(host_screen_handler))
         .route("/stream", get(host_stream_handler))
         .route("/suggestion", post(host_suggestion_handler))
+        .route(
+            "/writing",
+            get(writing::get_handler).post(writing::post_handler),
+        )
         .route("/input", post(host_input_handler))
         .route("/retry-enter", post(host_retry_enter_handler))
         .route(

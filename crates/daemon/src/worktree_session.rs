@@ -39,6 +39,8 @@ pub(crate) enum WorktreeError {
     FolderMissing(String),
     #[error("git: {0}")]
     Git(String),
+    #[error("git did not answer: {0}. This computer may be very busy. Try again.")]
+    NoAnswer(String),
     #[error("This session has no worktree.")]
     NotFound,
     #[error("Stop this session first: its agent is still using the worktree.")]
@@ -73,6 +75,9 @@ pub(crate) enum WorktreeError {
     Io(String),
     #[error("{0}")]
     LowDiskSpace(String),
+    /// Nothing was removed: why this worktree stays.
+    #[error("{0}")]
+    Kept(String),
     /// The place the repository lives (an SSH target, a WSL distro) could not run the command:
     /// why, and the fix.
     #[error("{0}")]
@@ -89,6 +94,7 @@ impl WorktreeError {
             | Self::DirtyRepo { .. }
             | Self::Conflicts { .. }
             | Self::BranchExists(_)
+            | Self::Kept(_)
             | Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::NotGit
             | Self::FolderMissing(_)
@@ -100,6 +106,7 @@ impl WorktreeError {
             | Self::NoRemote => StatusCode::UNPROCESSABLE_ENTITY,
             Self::GitMissing
             | Self::Git(_)
+            | Self::NoAnswer(_)
             | Self::PullRequest(_)
             | Self::Io(_)
             | Self::Remote(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -244,6 +251,15 @@ pub(crate) fn in_use(record: &WorktreeRecord) -> bool {
         .any(|session| same_or_inside(Path::new(&session.repo_path), Path::new(&record.path)))
 }
 
+/// Like [`in_use`], and also true when the running agents cannot be listed: for deleting work.
+pub(crate) fn may_be_in_use(record: &WorktreeRecord) -> bool {
+    noyce_pty::try_list_active_sessions().map_or(true, |sessions| {
+        sessions
+            .iter()
+            .any(|it| same_or_inside(Path::new(&it.repo_path), Path::new(&record.path)))
+    })
+}
+
 /// The commit a workspace's review diff should be taken against, when it is a managed worktree.
 pub(crate) fn diff_base(root: &Path, workspace: &Path) -> Option<String> {
     record_index(root)
@@ -255,6 +271,8 @@ pub(crate) fn diff_base(root: &Path, workspace: &Path) -> Option<String> {
 
 pub(crate) struct Output {
     pub(crate) ok: bool,
+    /// `None` when something ended the program before it could answer.
+    code: Option<i32>,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
 }
@@ -293,6 +311,7 @@ pub(crate) async fn run_env(
         let ran = ran.map_err(WorktreeError::Remote)?;
         return Ok(Output {
             ok: ran.code == 0,
+            code: Some(ran.code),
             stdout: String::from_utf8_lossy(&ran.stdout).trim().to_owned(),
             stderr: ran.stderr.trim().to_owned(),
         });
@@ -337,10 +356,11 @@ pub(crate) async fn run_env(
     })?;
     let output = tokio::time::timeout(GIT_TIMEOUT, child.wait_with_output())
         .await
-        .map_err(|_| WorktreeError::Git("timed out".into()))?
+        .map_err(|_| WorktreeError::NoAnswer("it ran for 2 minutes and was stopped".into()))?
         .map_err(|error| WorktreeError::Io(error.to_string()))?;
     Ok(Output {
         ok: output.status.success(),
+        code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
     })
@@ -369,12 +389,78 @@ pub(crate) async fn git(dir: &Path, args: &[&str]) -> Result<String, WorktreeErr
         }
         Ok(out.stdout)
     } else {
-        Err(WorktreeError::Git(last_line(&if out.stderr.is_empty() {
-            out.stdout
-        } else {
-            out.stderr
-        })))
+        Err(out.failure())
     }
+}
+
+impl Output {
+    fn failure(self) -> WorktreeError {
+        if self.code.is_none() {
+            return WorktreeError::NoAnswer("it was stopped before it finished".into());
+        }
+        WorktreeError::Git(last_line(&if self.stderr.is_empty() {
+            self.stdout
+        } else {
+            self.stderr
+        }))
+    }
+}
+
+/// The exit code git gives a question about something that is not there.
+const FATAL: i32 = 128;
+/// `symbolic-ref -q` without a branch: this code, and not a word.
+const NO_BRANCH: i32 = 1;
+
+/// Asks git something whose "no" has the exit code `no`. Only that answer becomes `refusal`: a
+/// git that was too slow, was stopped or failed otherwise is asked once more, and then named as
+/// what it is.
+async fn ask(
+    dir: &Path,
+    args: &[&str],
+    no: i32,
+    refusal: WorktreeError,
+) -> Result<String, WorktreeError> {
+    let mut out = run("git", dir, args).await;
+    if !settled(&out, no) {
+        out = run("git", dir, args).await;
+    }
+    answer(out, no, refusal)
+}
+
+/// Whether there is no need to ask again. A missing branch is not trusted at once: a start of
+/// git that went wrong can look the same.
+fn settled(out: &Result<Output, WorktreeError>, no: i32) -> bool {
+    matches!(out, Ok(out) if out.ok || (no == FATAL && out.code == Some(no)))
+}
+
+fn answer(
+    out: Result<Output, WorktreeError>,
+    no: i32,
+    refusal: WorktreeError,
+) -> Result<String, WorktreeError> {
+    let out = out?;
+    if out.ok {
+        return Ok(out.stdout);
+    }
+    let silent = out.stdout.is_empty() && out.stderr.is_empty();
+    Err(if out.code == Some(no) && (no != NO_BRANCH || silent) {
+        refusal
+    } else {
+        out.failure()
+    })
+}
+
+/// The branch that is checked out in `dir`; [`WorktreeError::DetachedHead`] only when git says
+/// that there is none.
+pub(crate) async fn checked_out(dir: &Path) -> Result<String, WorktreeError> {
+    let args = ["symbolic-ref", "--short", "-q", "HEAD"];
+    ask(dir, &args, NO_BRANCH, WorktreeError::DetachedHead).await
+}
+
+/// The commit `rev` names; [`WorktreeError::NoCommits`] only when git says that there is none.
+async fn commit_of(dir: &Path, rev: &str) -> Result<String, WorktreeError> {
+    let args = ["rev-parse", "--verify", rev];
+    ask(dir, &args, FATAL, WorktreeError::NoCommits).await
 }
 
 async fn git_succeeds(dir: &Path, args: &[&str]) -> Result<bool, WorktreeError> {
@@ -384,13 +470,9 @@ async fn git_succeeds(dir: &Path, args: &[&str]) -> Result<bool, WorktreeError> 
 /// The top folder of the git repository holding `dir`. Only git's own answer means "not a
 /// repository"; a place that could not run git (a stopped distro, an unreachable host) says so.
 pub(crate) async fn repo_top(dir: &Path) -> Result<PathBuf, WorktreeError> {
-    git(dir, &["rev-parse", "--show-toplevel"])
-        .await
-        .map(PathBuf::from)
-        .map_err(|error| match error {
-            WorktreeError::Git(_) => WorktreeError::NotGit,
-            other => other,
-        })
+    let args = ["rev-parse", "--show-toplevel"];
+    let top = ask(dir, &args, FATAL, WorktreeError::NotGit).await?;
+    Ok(noyce_platform::executables::path_in_workspace(dir, &top))
 }
 
 /// Creates a worktree for `session_id` from the current branch of the repository at `repo_path`.
@@ -430,27 +512,10 @@ pub(crate) async fn create_from(
     let top = repo_top(repo_path).await?;
     let (base_commit, base_branch) = match base {
         Some(base) => {
-            let commit = git(
-                &top,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    &format!("{}^{{commit}}", base.commit),
-                ],
-            )
-            .await
-            .map_err(|_| WorktreeError::NoCommits)?;
+            let commit = commit_of(&top, &format!("{}^{{commit}}", base.commit)).await?;
             (commit, base.branch.to_owned())
         }
-        None => {
-            let commit = git(&top, &["rev-parse", "--verify", "HEAD"])
-                .await
-                .map_err(|_| WorktreeError::NoCommits)?;
-            let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
-                .await
-                .map_err(|_| WorktreeError::DetachedHead)?;
-            (commit, branch)
-        }
+        None => (commit_of(&top, "HEAD").await?, checked_out(&top).await?),
     };
     let branch = match branch.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => {
@@ -667,9 +732,10 @@ pub(crate) async fn merge(root: &Path, record: &WorktreeRecord) -> Result<Merged
             cleanup_warning,
         });
     }
-    let current = git(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .await
-        .unwrap_or_default();
+    let current = match checked_out(repo).await {
+        Err(WorktreeError::DetachedHead) => String::new(),
+        read => read?,
+    };
     if current != record.base_branch {
         return Err(WorktreeError::BaseNotCheckedOut {
             base: record.base_branch.clone(),
@@ -969,9 +1035,12 @@ pub(crate) async fn inspect(record: &WorktreeRecord) -> WorktreeStatus {
             branch_changed: false,
         };
     }
-    let current_branch = git(path, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .await
-        .unwrap_or_else(|_| "HEAD (detached)".to_owned());
+    let current_branch = match checked_out(path).await {
+        Ok(branch) => branch,
+        Err(WorktreeError::DetachedHead) => "HEAD (detached)".to_owned(),
+        // Not known is not changed.
+        Err(_) => record.branch.clone(),
+    };
     let dirty = git(path, &["status", "--porcelain"])
         .await
         .map(|out| !out.is_empty())
@@ -1043,19 +1112,11 @@ pub(crate) async fn git_commit(workspace: &Path, message: &str) -> Result<String
 
 /// Pushes the active branch to `origin` without `--force`.
 pub(crate) async fn git_push(workspace: &Path) -> Result<String, WorktreeError> {
-    let top = git(workspace, &["rev-parse", "--show-toplevel"])
-        .await
-        .map_err(|e| match e {
-            WorktreeError::GitMissing => e,
-            _ => WorktreeError::NotGit,
-        })?;
-    let top = PathBuf::from(top);
+    let top = repo_top(workspace).await?;
     if !git_succeeds(&top, &["remote", "get-url", "origin"]).await? {
         return Err(WorktreeError::NoRemote);
     }
-    let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .await
-        .map_err(|_| WorktreeError::DetachedHead)?;
+    let branch = checked_out(&top).await?;
     git(&top, &["push", "-u", "origin", &branch]).await?;
     Ok(branch)
 }
@@ -1064,16 +1125,8 @@ pub(crate) async fn git_push(workspace: &Path) -> Result<String, WorktreeError> 
 /// It never merges or rebases; a branch that has diverged is refused with what to do instead.
 /// Returns a sentence saying what happened.
 pub(crate) async fn git_sync(workspace: &Path) -> Result<String, WorktreeError> {
-    let top = git(workspace, &["rev-parse", "--show-toplevel"])
-        .await
-        .map_err(|e| match e {
-            WorktreeError::GitMissing => e,
-            _ => WorktreeError::NotGit,
-        })?;
-    let top = PathBuf::from(top);
-    let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .await
-        .map_err(|_| WorktreeError::DetachedHead)?;
+    let top = repo_top(workspace).await?;
+    let branch = checked_out(&top).await?;
     let (remote, merge) = tracked_upstream(&top, &branch).await?;
     let upstream = git(
         &top,
@@ -1308,13 +1361,7 @@ pub(crate) async fn git_commit_options(
     if trimmed.is_empty() {
         return Err(WorktreeError::Git("Commit message cannot be empty.".into()));
     }
-    let top = git(workspace, &["rev-parse", "--show-toplevel"])
-        .await
-        .map_err(|e| match e {
-            WorktreeError::GitMissing => e,
-            _ => WorktreeError::NotGit,
-        })?;
-    let top = PathBuf::from(top);
+    let top = repo_top(workspace).await?;
     if staged_only {
         if git(&top, &["diff", "--cached", "--name-only"])
             .await?
@@ -1645,13 +1692,7 @@ pub(crate) async fn git_switch_branch(
             name.chars().take(60).collect(),
         ));
     }
-    let top = git(workspace, &["rev-parse", "--show-toplevel"])
-        .await
-        .map_err(|e| match e {
-            WorktreeError::GitMissing => e,
-            _ => WorktreeError::NotGit,
-        })?;
-    let top = PathBuf::from(top);
+    let top = repo_top(workspace).await?;
     require_idle_checkout(&top).await?;
     if create_new {
         git(&top, &["switch", "-c", name]).await?;
@@ -1924,16 +1965,8 @@ pub(crate) async fn git_pr_status_for_profile(
     profile_id: &str,
     profile_name: &str,
 ) -> Result<PrStatus, WorktreeError> {
-    let top = git(workspace, &["rev-parse", "--show-toplevel"])
-        .await
-        .map_err(|e| match e {
-            WorktreeError::GitMissing => e,
-            _ => WorktreeError::NotGit,
-        })?;
-    let top = PathBuf::from(top);
-    let branch = git(&top, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .await
-        .map_err(|_| WorktreeError::DetachedHead)?;
+    let top = repo_top(workspace).await?;
+    let branch = checked_out(&top).await?;
     let remote = git(&top, &["remote", "get-url", "origin"]).await.ok();
     let dirty = !git(&top, &["status", "--porcelain"]).await?.is_empty();
 
@@ -2859,6 +2892,51 @@ mod tests {
         assert_eq!(record.branch, "feature/x");
         assert!(Path::new(&record.cwd).ends_with("src"));
         assert!(Path::new(&record.cwd).starts_with(&record.path));
+    }
+
+    #[test]
+    fn only_gits_own_answer_means_a_detached_head_or_no_repository() {
+        let out = |code: Option<i32>, stderr: &str| {
+            Ok(Output {
+                ok: code == Some(0),
+                code,
+                stdout: String::new(),
+                stderr: stderr.to_owned(),
+            })
+        };
+        let detached = |ran| answer(ran, NO_BRANCH, WorktreeError::DetachedHead).unwrap_err();
+        assert!(matches!(
+            detached(out(Some(1), "")),
+            WorktreeError::DetachedHead
+        ));
+        for (ran, says) in [
+            (out(Some(1), "The system is out of memory"), "out of memory"),
+            (
+                out(Some(128), "fatal: unable to read HEAD"),
+                "unable to read",
+            ),
+            (out(Some(-1), ""), "command failed"),
+            (out(None, ""), "did not answer"),
+            (Err(WorktreeError::NoAnswer("too slow".into())), "too slow"),
+        ] {
+            assert!(!settled(&ran, NO_BRANCH), "asked once more: {says}");
+            let error = detached(ran).to_string();
+            assert!(
+                error.contains(says) && !error.contains("detached"),
+                "{error}"
+            );
+        }
+        let top = |ran| answer(ran, FATAL, WorktreeError::NotGit).unwrap_err();
+        assert!(settled(
+            &out(Some(128), "fatal: not a git repository"),
+            FATAL
+        ));
+        assert!(matches!(
+            top(out(Some(128), "fatal: not a git repository")),
+            WorktreeError::NotGit
+        ));
+        assert!(matches!(top(out(None, "")), WorktreeError::NoAnswer(_)));
+        assert!(matches!(top(out(Some(-1), "")), WorktreeError::Git(_)));
     }
 
     #[tokio::test]

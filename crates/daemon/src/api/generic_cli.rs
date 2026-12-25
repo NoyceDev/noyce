@@ -669,7 +669,7 @@ mod tests {
         let db = Database::open_in_memory().expect("db");
         for agent in noyce_core::acp::KNOWN {
             assert!(is_preset(agent.program));
-            let known = load(&db, Some(agent.program)).ok().expect("known agent");
+            let known = load(&db, Some(agent.program)).expect("known agent");
             assert_eq!(known.name, agent.name);
             assert_eq!(known.args, agent.args);
         }

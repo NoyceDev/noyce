@@ -1388,6 +1388,15 @@ pub(crate) enum CommandOrigin {
     Remote,
 }
 
+/// One command as a task of its own.
+pub(crate) fn boxed_request(
+    db: Arc<Mutex<Database>>,
+    request: Value,
+    origin: CommandOrigin,
+) -> futures_util::future::BoxFuture<'static, Value> {
+    Box::pin(async move { dispatch_request(&db, request, origin).await })
+}
+
 /// Answers one command and, when it changed something, announces that to every open view
 /// (desktop windows and paired devices) so their lists update at once.
 pub(crate) async fn dispatch(db: &Arc<Mutex<Database>>, request: Value) -> Value {
@@ -1417,7 +1426,11 @@ pub(crate) async fn dispatch_with_origin(
         "workspace_terminal" | "ssh_machine_terminal" | "agent_terminal"
     );
     let asked = opens_terminal.then(|| request.clone());
-    let mut response = Box::pin(dispatch_request(db, request, origin)).await;
+    let id = crate::receipts::id_of(&kind, &request).map(str::to_owned);
+    let mut response = match id {
+        Some(id) => crate::receipts::command(db, &kind, &id, request, origin).await,
+        None => Box::pin(dispatch_request(db, request, origin)).await,
+    };
     if response.get("type").and_then(Value::as_str) != Some("error") {
         crate::changes::notify(topics, deleted);
     }
@@ -1514,6 +1527,7 @@ async fn dispatch_request(
             crate::chat_state::command(db, &request).await
         }
         Some("agent_activity") => agent_activity(db, &request).await,
+        Some("message_being_written") => crate::writing::command(db, &request).await,
         Some("agent_exit") => agent_exit(db, &request).await,
         Some(kind) if crate::agent_terminal::handles(kind) => {
             crate::agent_terminal::command(&request).await
@@ -1617,6 +1631,12 @@ async fn dispatch_request(
                     .map_or(true, |hidden| hidden.contains(id))
             {
                 return json!({"type":"error","message":"Conversation was not found."});
+            }
+            if let Some(done) = crate::tidy::act(&db, id, &request) {
+                return match done {
+                    Ok(()) => json!({"type":"chat_presentation_ack","session_id":id}),
+                    Err(message) => json!({"type":"error","message":message}),
+                };
             }
             let result = match request["action"].as_str() {
                 Some("rename") => {
@@ -2547,24 +2567,9 @@ async fn dispatch_request(
             if let Some(id) = prompt_id.as_deref()
                 && let Ok(Some(item)) = db.lock().await.get_scheduled_message(session_id, id)
             {
-                let status = match item.status.as_str() {
-                    "pending" => "queued",
-                    "delivering" => "sending",
-                    "delivered" => "sent",
-                    other => other,
-                };
+                let status = crate::receipts::message_status(&item.status);
                 return json!({"type": "prompt_ack", "session_id": session_id, "status": status, "id": item.id, "deduplicated": true});
             }
-            if let Some(id) = prompt_id.as_deref()
-                && let Some(status) = crate::claim_prompt_id(session_id, id)
-            {
-                return json!({"type": "prompt_ack", "session_id": session_id, "status": status, "id": id, "deduplicated": true});
-            }
-            let mut guard = prompt_id.as_deref().map(|id| crate::PromptClaim {
-                session: session_id.to_owned(),
-                id: id.to_owned(),
-                done: false,
-            });
             let woke = match crate::hibernation::wake_for_prompt(db, session_id).await {
                 Ok(woke) => woke,
                 Err((_, message)) => return json!({"type":"error","message":message}),
@@ -2586,10 +2591,6 @@ async fn dispatch_request(
                     delivered = crate::deliver_conversation_prompt(db, session_id, text).await;
                 }
             }
-            if let Some(mut guard) = guard.take() {
-                guard.done = true;
-                crate::settle_prompt_id(session_id, &guard.id, delivered.is_ok().then_some("sent"));
-            }
             // The person wrote again after a Stop: the messages they had queued may follow.
             if delivered.is_ok() {
                 crate::automation::release_hold_for(db, session_id).await;
@@ -2597,6 +2598,7 @@ async fn dispatch_request(
             match delivered {
                 Ok(()) => json!({
                     "type": "prompt_ack",
+                    "ok": true,
                     "session_id": session_id,
                     "status": "sent",
                     "id": prompt_id,
@@ -2612,6 +2614,9 @@ async fn dispatch_request(
                     | crate::HandoffError::OrphanBusy),
                 ) => {
                     json!({"type":"error","message":error.to_string()})
+                }
+                Err(error @ crate::HandoffError::Unconfirmed) => {
+                    json!({"type":"error","code":crate::receipts::UNCERTAIN,"message":error.to_string()})
                 }
                 Err(_) => {
                     json!({"type":"error","message":"Delivery could not be confirmed. Check the conversation before retrying; your draft is saved."})
@@ -2693,6 +2698,7 @@ async fn dispatch_request(
         Some(
             "orchestration_list"
             | "orchestration_add"
+            | "orchestration_budget"
             | "orchestration_create"
             | "orchestration_run"
             | "orchestration_cancel"
@@ -2723,6 +2729,9 @@ async fn dispatch_request(
         },
         Some("reopen_list" | "reopen_chats" | "reopen_dismiss") => {
             crate::reopen::command(db, &request).await
+        }
+        Some("turn_take" | "turn_free" | "turns_list") => {
+            crate::turns::remote_command(db, &request).await
         }
         Some(
             "workers_list"
@@ -3042,6 +3051,7 @@ async fn queue_or_reject_prompt(
     match guard.schedule_message(&msg_id, session_id, text, 0) {
         Ok(_) => json!({
             "type": "prompt_ack",
+            "ok": true,
             "session_id": session_id,
             "status": "queued",
             "id": msg_id,
@@ -3896,12 +3906,17 @@ pub(crate) fn conversation_page(mut rows: Vec<Value>, query: &Value) -> Value {
     let page = (query["page"].as_u64().unwrap_or(1) as usize).clamp(1, pages);
     let mut rows = rows.into_iter().skip((page - 1) * limit);
     let mut listed: Vec<_> = rows.by_ref().take(limit).collect();
-    // As the desktop list does: sessions run elsewhere never push the person's own chats out.
+    // As the desktop list does: sessions run elsewhere never push the person's own chats out,
+    // and a pinned chat is always there.
     if page == 1 && query["own"] == true {
-        listed.extend(
-            rows.filter(|row| row["source"] == "managed")
-                .take(OWN_CHATS),
-        );
+        let mut own = 0;
+        listed.extend(rows.filter(|row| {
+            row["pinned"] == true
+                || row["source"] == "managed" && {
+                    own += 1;
+                    own <= OWN_CHATS
+                }
+        }));
     }
     let rows = listed;
     json!({"sessions":rows,"page":page,"total_pages":pages,"total_count":total})
@@ -4467,8 +4482,7 @@ fn conversation_sessions_inner(
         {
             row["project_name"] = json!(name);
         }
-        let (_, archived) = db.chat_presentation(&root)?;
-        row["archived"] = json!(archived);
+        crate::tidy::describe(db, &root, &mut row);
         row["remote_exposed"] = json!(remote_exposed.contains(&root));
         if let Some(title) = crate::conversation_title(db, &root) {
             row["title"] = json!(title);
@@ -8352,6 +8366,7 @@ mod remote_sharing_tests {
             json!({"type":"chat","session_id":id,"limit":10}),
             json!({"type":"chat","session_id":id,"from":format!("ev-{id}")}),
             json!({"type":"chat_find","session_id":id,"query":"deploy"}),
+            json!({"type":"message_being_written","session_id":id}),
             json!({"type":"prompt","session_id":id,"text":"hello"}),
             json!({"type":"repo_files","session_id":id}),
             json!({"type":"repo_file","session_id":id,"path":"README.md"}),
@@ -8384,6 +8399,7 @@ mod remote_sharing_tests {
         for request in families("codex:private") {
             let reply = remote(&db, request.clone()).await;
             assert!(refused(&reply, NOT_SHARED), "{request} -> {reply}");
+            assert_eq!(reply["code"], "not_shared", "{reply}");
         }
         // The queued message of the private chat is untouched.
         let queue = db

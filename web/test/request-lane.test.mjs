@@ -59,5 +59,8 @@ test('folder browsing, tasks and other list reads are not held or deduplicated a
   assert.equal(requestPriority('workspaces'), HIGH);
   assert.equal(requestPriority('models'), HIGH);
   assert.equal(requestPriority('tasks'), NORMAL);
+  // Waits for news on the desktop, so it must not hold one of the few places of the bulk reads.
+  assert.equal(isWrite('message_being_written'), false);
+  assert.equal(requestPriority('message_being_written'), HIGH);
   for (const type of ['task_start_worktree', 'git_commit', 'plugin_install', 'set_chat_remote', 'jira_link']) assert.equal(isWrite(type), true, type);
 });

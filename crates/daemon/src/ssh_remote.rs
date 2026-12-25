@@ -385,7 +385,10 @@ cd "$d" 2>/dev/null || exit 97
 top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 90
 rel=$(git rev-parse --show-prefix 2>/dev/null)
 base=$(git -C "$top" rev-parse --verify -q "${{4:-HEAD}}^{{commit}}") || exit 91
-b=${{5:-$(git -C "$top" symbolic-ref --short -q HEAD)}}
+on() {{ git -C "$top" symbolic-ref --short -q HEAD; }}
+b=${{5:-$(on)}}; c=$?
+[ "$c" -gt 1 ] && {{ b=$(on); c=$?; }}
+[ "$c" -gt 1 ] && exit 95
 [ -n "$b" ] || exit 92
 git -C "$top" show-ref --verify --quiet "refs/heads/$3" && exit 93
 wt="$HOME/.noyce/worktrees/checkouts/$2/$(basename "$top")"

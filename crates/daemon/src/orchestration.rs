@@ -36,6 +36,10 @@ const WATCH_EVERY: Duration = Duration::from_secs(3);
 /// updates never overwrite each other.
 static PLANS_LOCK: Mutex<()> = Mutex::const_new(());
 
+/// Plan workers start one after another. Apart from [`PLANS_LOCK`], so nobody who asks about a
+/// plan waits for a worktree or an agent.
+static STARTING: Mutex<()> = Mutex::const_new(());
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PlanState {
@@ -51,6 +55,8 @@ pub(crate) enum PlanState {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WorkerStatus {
     Pending,
+    /// Its turn has come: its worktree and its agent are being set up.
+    Starting,
     Running,
     Completed,
     Failed,
@@ -63,9 +69,9 @@ pub(crate) enum WorkerStatus {
 }
 
 impl WorkerStatus {
-    /// Its agent is open and uses the computer.
+    /// Its agent is open, or will be in a moment, and uses the computer.
     fn at_work(self) -> bool {
-        matches!(self, Self::Running | Self::Pausing)
+        matches!(self, Self::Starting | Self::Running | Self::Pausing)
     }
 }
 
@@ -123,11 +129,18 @@ pub(crate) struct WorkerNode {
     /// Set while it is pausing or paused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pause: Option<crate::pause::Pause>,
+    /// The chats of its earlier tries: what they used counts too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) past_sessions: Vec<String>,
+    /// Its worktree, checks, pull request and merge.
+    #[serde(default, flatten)]
+    pub(crate) work: crate::workers::Progress,
 }
 
 impl WorkerNode {
     /// A worker that has not started. `like` gives everything the person or their agent chose.
-    fn fresh(like: Self) -> Self {
+    fn fresh(mut like: Self) -> Self {
+        like.past_sessions.extend(like.session_id.take());
         Self {
             worktree_branch: None,
             session_id: None,
@@ -143,8 +156,26 @@ impl WorkerNode {
             needs_user_kind: None,
             needs_user_reason: None,
             pause: None,
+            work: crate::workers::Progress {
+                steps: crate::workers::fresh_steps(),
+                ..Default::default()
+            },
             ..like
         }
+    }
+
+    /// A worker whose start was called off before it had its task: it waits for its turn again.
+    /// What the start left behind keeps its branch, so the next one gets its own.
+    fn put_back(&mut self) {
+        *self = Self {
+            attempt: self.attempt + 1,
+            ..Self::fresh(self.clone())
+        };
+    }
+
+    /// Whether this is still the start that was planned as number `attempt`.
+    fn is_starting(&self, attempt: u32) -> bool {
+        self.status == WorkerStatus::Starting && self.attempt == attempt
     }
 
     /// What the main chat should know about it now.
@@ -220,8 +251,9 @@ pub(crate) struct OrchestrationPlan {
     pub max_concurrency: usize,
     #[serde(default)]
     pub budget_usd: Option<f64>,
-    #[serde(default)]
-    pub spent_usd: f64,
+    /// The last thing that was said about its spending limit (see `plan_spend::tell`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) limit_told: Option<String>,
     pub state: PlanState,
     pub workers: Vec<WorkerNode>,
     /// The chat the plan was started from. Its workers run where it runs: on this computer, or
@@ -234,6 +266,16 @@ pub(crate) struct OrchestrationPlan {
     /// The whole plan is paused: no waiting worker starts until it is resumed or run again.
     #[serde(default)]
     pub hold: bool,
+}
+
+/// The worker chats of every plan that still runs or waits to go on.
+pub(crate) fn sessions_in_work(db: &Database) -> Result<HashSet<String>, String> {
+    Ok(load_plans(db)?
+        .into_iter()
+        .filter(|plan| matches!(plan.state, PlanState::Running | PlanState::PausedQuota))
+        .flat_map(|plan| plan.workers)
+        .filter_map(|worker| worker.session_id)
+        .collect())
 }
 
 /// Maps each orchestration worker's session id to its own short label.
@@ -566,45 +608,9 @@ fn recompute_plan_state(plan: &mut OrchestrationPlan) {
     }
 }
 
-fn maybe_record_budget_notice(db: &Database, plan: &OrchestrationPlan) {
-    let Some(budget) = plan.budget_usd.filter(|b| *b > 0.0) else {
-        return;
-    };
-    let settings = db.get_notification_settings().unwrap_or_default();
-    if !settings.budget_alert {
-        return;
-    }
-    let (event, key, msg) = if plan.spent_usd >= budget {
-        (
-            noyce_core::notifications::NotificationEventKind::BudgetExceeded,
-            format!("budget:exceeded:{}", plan.id),
-            "Orchestration budget limit reached.".to_owned(),
-        )
-    } else if plan.spent_usd >= budget * 0.8 {
-        (
-            noyce_core::notifications::NotificationEventKind::BudgetWarning,
-            format!("budget:warning:{}", plan.id),
-            "Orchestration budget is nearing its limit.".to_owned(),
-        )
-    } else {
-        return;
-    };
-    let payload = noyce_core::notifications::RedactedNotificationPayload {
-        event,
-        agent: "Noyce".to_owned(),
-        session_title: String::new(),
-    };
-    let _ = db.automation_notice_with_push(&key, "", None, &msg, &payload);
-}
-
 fn quota_exhausted_reason(db: &Database, plan: &OrchestrationPlan) -> Option<String> {
-    if let Some(budget) = plan.budget_usd
-        && plan.spent_usd >= budget
-    {
-        return Some(format!(
-            "Budget limit reached (~${:.2} of ${:.2})",
-            plan.spent_usd, budget
-        ));
+    if let Some(why) = crate::plan_spend::reached(db, plan) {
+        return Some(why);
     }
     if let Ok(snapshots) = db.get_latest_quota_snapshots() {
         for snap in snapshots {
@@ -622,6 +628,12 @@ fn quota_exhausted_reason(db: &Database, plan: &OrchestrationPlan) -> Option<Str
         }
     }
     None
+}
+
+fn has_waiting(plan: &OrchestrationPlan) -> bool {
+    plan.workers
+        .iter()
+        .any(|w| matches!(w.status, WorkerStatus::Pending | WorkerStatus::Starting))
 }
 
 /// Returns IDs of workers eligible to dispatch now (un-dispatched, pending, deps completed,
@@ -656,28 +668,38 @@ fn ready_worker_indices(plan: &OrchestrationPlan) -> Vec<usize> {
     ready
 }
 
-/// Dispatches ready workers for `plan_id`, optionally using `dry_run` in tests or when
-/// launching real worktrees + PTYs.
+/// The branch of a worker's current try.
+fn branch_of(plan: &OrchestrationPlan, worker: &WorkerNode) -> String {
+    match worker.attempt {
+        0 => format!("orch/{}-{}", plan.id, worker.id),
+        n => format!("orch/{}-{}-{}", plan.id, worker.id, n + 1),
+    }
+}
+
+/// Dispatches ready workers for `plan_id`. The answer does not wait for them: they are started
+/// one after another in the background ([`start_worker`]). Tests without `spawn_real` get made-up
+/// sessions at once.
 async fn run_plan(db: &Arc<Mutex<Database>>, plan_id: &str, spawn_real: bool) -> Value {
     let _plans = PLANS_LOCK.lock().await;
-    let (mut plan, quota_err) = {
+    let (mut plan, limit) = {
         let guard = db.lock().await;
         let plans = match load_plans(&guard) {
             Ok(p) => p,
             Err(msg) => return json!({"type":"error","message":msg}),
         };
-        let Some(plan) = plans.into_iter().find(|p| p.id == plan_id) else {
+        let Some(mut plan) = plans.into_iter().find(|p| p.id == plan_id) else {
             return json!({"type":"error","message":"Orchestration plan not found"});
         };
-        let q = quota_exhausted_reason(&guard, &plan);
-        maybe_record_budget_notice(&guard, &plan);
-        (plan, q)
+        crate::plan_spend::tell(&guard, &mut plan);
+        // With nothing left to start, a limit holds nothing back.
+        let limit = quota_exhausted_reason(&guard, &plan).filter(|_| has_waiting(&plan));
+        (plan, limit)
     };
 
     if plan.state == PlanState::Cancelled {
         return json!({"type":"error","message":"Cancelled plan cannot be run; create a new plan or clone it."});
     }
-    if let Some(reason) = quota_err {
+    if let Some(reason) = limit {
         plan.state = PlanState::PausedQuota;
         let guard = db.lock().await;
         if let Ok(mut plans) = load_plans(&guard) {
@@ -690,71 +712,187 @@ async fn run_plan(db: &Arc<Mutex<Database>>, plan_id: &str, spawn_real: bool) ->
     }
 
     plan.state = PlanState::Running;
-    let indices = ready_worker_indices(&plan);
-    let mut started = Vec::new();
-    for idx in indices {
-        let worker_id = plan.workers[idx].id.clone();
-        let branch = match plan.workers[idx].attempt {
-            0 => format!("orch/{}-{}", plan.id, worker_id),
-            n => format!("orch/{}-{}-{}", plan.id, worker_id, n + 1),
-        };
+    let mut due = Vec::new();
+    for idx in ready_worker_indices(&plan) {
+        let branch = branch_of(&plan, &plan.workers[idx]);
+        let session_id = format!("orch-{}-{}", plan.id, plan.workers[idx].id);
+        let worker = &mut plan.workers[idx];
         // Marked dispatched under the plans lock, so a later run never starts it twice.
-        plan.workers[idx].dispatched = true;
-        plan.workers[idx].status = WorkerStatus::Running;
-        plan.workers[idx].watch.baseline_set = true;
-        plan.workers[idx].worktree_branch = Some(branch.clone());
-        if !spawn_real {
-            let session_id = format!("orch-{}-{}", plan.id, worker_id);
-            plan.workers[idx].provenance = Some(format!("session:{session_id} · branch:{branch}"));
-            plan.workers[idx].session_id = Some(session_id);
-            continue;
-        }
-        let lead = plan.lead_id.clone().unwrap_or_default();
-        let launch = launch_worker(db, &plan, idx, branch);
-        match crate::ssh_host::scoped_session(db, &lead, launch).await {
-            Ok(run) => {
-                let worker = &mut plan.workers[idx];
-                worker.provenance = Some(format!(
-                    "session:{} · branch:{}",
-                    run.session_id, run.branch
-                ));
-                worker.session_id = Some(run.session_id.clone());
-                worker.worktree_branch = Some(run.branch);
-                worker.watch.stale_report = run.stale_report;
-                worker.cwd = Some(run.cwd);
-                worker.delivery = Some(Delivery::Sending);
-                started.push((worker_id, run.session_id));
-            }
-            Err(why) => {
-                plan.workers[idx].status = WorkerStatus::Failed;
-                plan.workers[idx].error = Some(why);
-            }
+        worker.dispatched = true;
+        worker.watch.baseline_set = true;
+        if spawn_real {
+            worker.status = WorkerStatus::Starting;
+            due.push((worker.id.clone(), worker.attempt));
+        } else {
+            worker.status = WorkerStatus::Running;
+            worker.provenance = Some(format!("session:{session_id} · branch:{branch}"));
+            worker.worktree_branch = Some(branch);
+            worker.session_id = Some(session_id);
         }
     }
 
     recompute_plan_state(&mut plan);
     let guard = db.lock().await;
-    if let Ok(mut plans) = load_plans(&guard) {
+    let saved = load_plans(&guard).and_then(|mut plans| {
         if let Some(slot) = plans.iter_mut().find(|p| p.id == plan.id) {
             *slot = plan.clone();
         }
-        let _ = save_plans(&guard, &plans);
+        save_plans(&guard, &plans)
+    });
+    if let Err(message) = saved {
+        return json!({"type":"error","message":message});
     }
-    // Sending waits for the agent to be ready, so it runs after the plan is saved.
-    for (worker_id, session_id) in started {
-        let db = Arc::clone(db);
-        let plan_id = plan.id.clone();
-        tokio::spawn(async move { deliver(&db, &plan_id, &worker_id, &session_id).await });
+    if !due.is_empty() {
+        let (db, plan_id) = (Arc::clone(db), plan.id.clone());
+        tokio::spawn(async move {
+            for (worker_id, attempt) in due {
+                start_worker(&db, &plan_id, &worker_id, attempt).await;
+            }
+        });
     }
     json!({"type":"orchestration_ack","plan":plan})
+}
+
+/// Starts one worker that [`run_plan`] marked as starting, unless that was called off while it
+/// waited for its turn, and hands it its task.
+async fn start_worker(db: &Arc<Mutex<Database>>, plan_id: &str, worker_id: &str, attempt: u32) {
+    let session_id = {
+        let _turn = STARTING.lock().await;
+        let found = load_plans(&*db.lock().await)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|p| p.id == plan_id)
+            .and_then(|p| {
+                let at = p
+                    .workers
+                    .iter()
+                    .position(|w| w.id == worker_id && w.is_starting(attempt))?;
+                Some((p, at))
+            });
+        let Some((plan, at)) = found else {
+            return;
+        };
+        if plan.state != PlanState::Running {
+            // A limit was reached meanwhile: nothing new starts.
+            change(db, plan_id, worker_id, |worker| {
+                if worker.is_starting(attempt) {
+                    worker.put_back();
+                }
+            })
+            .await;
+            return;
+        }
+        let branch = branch_of(&plan, &plan.workers[at]);
+        let lead = plan.lead_id.clone().unwrap_or_default();
+        let launch = launch_worker(db, &plan, at, branch.clone());
+        let run = crate::ssh_host::scoped_session(db, &lead, launch).await;
+        let session_id = run.as_ref().ok().map(|run| run.session_id.clone());
+        let wanted = change(db, plan_id, worker_id, |worker| {
+            worker.is_starting(attempt) && {
+                worker.started(run, branch);
+                true
+            }
+        })
+        .await;
+        let Some(session_id) = session_id else {
+            return;
+        };
+        if wanted != Some(true) {
+            discard_start(db, &session_id).await;
+            return;
+        }
+        session_id
+    };
+    // Sending waits for the agent to be ready, so the next worker does not wait for it.
+    let (db, plan_id, worker_id) = (Arc::clone(db), plan_id.to_owned(), worker_id.to_owned());
+    tokio::spawn(async move { deliver(&db, &plan_id, &worker_id, &session_id).await });
+}
+
+/// Ends an agent that never got its task, with its untouched worktree.
+async fn discard_start(db: &Arc<Mutex<Database>>, session_id: &str) {
+    let host = crate::workers::LiveHost { db: Arc::clone(db) };
+    if let Err(why) = crate::workers::Host::stop(&host, session_id).await {
+        tracing::warn!("a worker that is not needed any more could not be stopped: {why}");
+        return;
+    }
+    let _ = db.lock().await.archive_chat(session_id, true);
+    let root = crate::worktree_session::managed_root();
+    if let Some(record) = crate::worktree_session::load_record(&root, session_id)
+        && let Err(error) =
+            crate::worktree_session::cleanup_worker_worktree(&root, &record, false).await
+    {
+        tracing::warn!(%error, "the worktree of a worker that did not start was kept");
+    }
+}
+
+/// Noyce closed while these workers were being started. None has its task yet, so each waits for
+/// its turn again and what its start left behind goes. A step that was cut off is due again.
+async fn repair_starts(db: &Arc<Mutex<Database>>) {
+    let mut branches = HashSet::new();
+    {
+        let _plans = PLANS_LOCK.lock().await;
+        let guard = db.lock().await;
+        let mut plans = load_plans(&guard).unwrap_or_default();
+        let known = plans.clone();
+        for plan in &mut plans {
+            for at in 0..plan.workers.len() {
+                crate::workers::interrupted(&mut plan.workers[at].work.steps);
+                if plan.workers[at].status == WorkerStatus::Starting {
+                    branches.insert(branch_of(plan, &plan.workers[at]));
+                    plan.workers[at].put_back();
+                }
+            }
+        }
+        if plans == known {
+            return;
+        }
+        if let Err(msg) = save_plans(&guard, &plans) {
+            tracing::warn!("workers that were being started could not be saved: {msg}");
+            return;
+        }
+    }
+    if branches.is_empty() {
+        return;
+    }
+    let root = crate::worktree_session::managed_root();
+    for record in crate::worktree_session::record_index(&root).into_values() {
+        if branches.contains(&record.branch) {
+            discard_start(db, &record.session_id).await;
+        }
+    }
 }
 
 /// Where a started plan worker runs.
 struct Started {
     session_id: String,
-    cwd: String,
-    branch: String,
+    worktree: crate::worktree_session::WorktreeRecord,
     stale_report: Option<u64>,
+}
+
+impl WorkerNode {
+    /// Notes how its start went.
+    fn started(&mut self, run: Result<Started, String>, branch: String) {
+        self.worktree_branch = Some(branch);
+        match run {
+            Ok(run) => {
+                self.status = WorkerStatus::Running;
+                self.provenance = Some(format!(
+                    "session:{} · branch:{}",
+                    run.session_id, run.worktree.branch
+                ));
+                self.session_id = Some(run.session_id);
+                self.worktree_branch = Some(run.worktree.branch.clone());
+                self.watch.stale_report = run.stale_report;
+                self.cwd = Some(run.worktree.cwd.clone());
+                self.work.worktree = Some(run.worktree);
+                self.delivery = Some(Delivery::Sending);
+            }
+            Err(why) => {
+                self.status = WorkerStatus::Failed;
+                self.error = Some(why);
+            }
+        }
+    }
 }
 
 /// Starts one plan worker the way a one-task worker starts: the same launch for every agent
@@ -798,8 +936,7 @@ async fn launch_worker(
                 .as_deref(),
         ),
         session_id: launched.session_id,
-        cwd: launched.worktree.cwd,
-        branch: launched.worktree.branch,
+        worktree: launched.worktree,
     })
 }
 
@@ -853,14 +990,34 @@ fn is_of(db: &Database, plan: &OrchestrationPlan, caller: &str, plan_id: Option<
         && crate::lead::same_chat(db, plan.lead_id.as_deref().unwrap_or_default(), caller)
 }
 
+/// The chat that started the plan `plan_id`.
+pub(crate) fn lead_of_plan(db: &Database, plan_id: &str) -> Option<String> {
+    let plans = load_plans(db).ok()?;
+    plans.into_iter().find(|plan| plan.id == plan_id)?.lead_id
+}
+
 /// The workers of the plan `plan_id`, or of every plan, that the chat `caller` started.
 pub(crate) fn mine(db: &Database, caller: &str, plan_id: Option<&str>) -> Vec<crate::lead::Mine> {
     load_plans(db)
         .unwrap_or_default()
         .into_iter()
         .filter(|plan| is_of(db, plan, caller, plan_id))
-        .flat_map(workers_of)
+        .flat_map(|plan| {
+            let spent = crate::plan_spend::reached(db, &plan).is_some();
+            workers_of(plan).into_iter().map(move |mut worker| {
+                if spent && !worker.running && worker.state != "starting" {
+                    worker.closed = worker.closed.or(Some(crate::plan_spend::REACHED));
+                }
+                worker
+            })
+        })
         .collect()
+}
+
+/// Why no worker of the plan `plan_id` may be set to work again: its spending limit is reached.
+pub(crate) fn limit_reached(db: &Database, plan_id: &str) -> Option<String> {
+    let plans = load_plans(db).ok()?;
+    crate::plan_spend::reached(db, plans.iter().find(|plan| plan.id == plan_id)?)
 }
 
 /// The plan worker in `chat`, whoever started it.
@@ -889,6 +1046,9 @@ fn workers_of(plan: OrchestrationPlan) -> Vec<crate::lead::Mine> {
         .into_iter()
         .map(|worker| crate::lead::Mine {
             closed: gone.or(match worker.status {
+                WorkerStatus::Completed if crate::workers::merging(&worker.work.steps) => {
+                    Some(crate::workers::MERGED)
+                }
                 WorkerStatus::Cancelled => Some("It was stopped. Retry starts it again."),
                 WorkerStatus::Skipped => {
                     Some("It was skipped, because a worker it waits for did not finish.")
@@ -896,12 +1056,13 @@ fn workers_of(plan: OrchestrationPlan) -> Vec<crate::lead::Mine> {
                 WorkerStatus::Pending => Some(
                     "It has not started yet: a worker before it is still at work, or the plan is not running.",
                 ),
+                WorkerStatus::Starting => Some(crate::pause::STARTING),
                 WorkerStatus::Pausing | WorkerStatus::Paused => Some(crate::workers::PAUSED),
                 _ => None,
             }),
             plan_id: Some(plan.id.clone()),
             state: crate::lead::name_of(worker.status),
-            running: worker.status.at_work(),
+            running: worker.status.at_work() && worker.status != WorkerStatus::Starting,
             model: worker.model,
             cwd: worker.cwd.unwrap_or_default(),
             agent: worker.agent,
@@ -966,6 +1127,13 @@ pub(crate) async fn hold(
     }) {
         plan.hold = on;
         any = true;
+        if on {
+            for worker in &mut plan.workers {
+                if worker.status == WorkerStatus::Starting {
+                    worker.put_back();
+                }
+            }
+        }
     }
     if any {
         save_plans(&guard, &plans)?;
@@ -991,17 +1159,143 @@ async fn change<R>(
     worker_id: &str,
     work: impl FnOnce(&mut WorkerNode) -> R,
 ) -> Option<R> {
+    change_in(db, plan_id, worker_id, |_, worker| work(worker)).await
+}
+
+/// [`change`], told also whether the plan is still open, neither cancelled nor cleaned up.
+async fn change_in<R>(
+    db: &Arc<Mutex<Database>>,
+    plan_id: &str,
+    worker_id: &str,
+    work: impl FnOnce(bool, &mut WorkerNode) -> R,
+) -> Option<R> {
     let _plans = PLANS_LOCK.lock().await;
     let guard = db.lock().await;
     let mut plans = load_plans(&guard).ok()?;
     let plan = plans.iter_mut().find(|p| p.id == plan_id)?;
-    let done = work(plan.workers.iter_mut().find(|w| w.id == worker_id)?);
+    let open = is_open(plan);
+    let done = work(open, plan.workers.iter_mut().find(|w| w.id == worker_id)?);
     recompute_plan_state(plan);
     if let Err(msg) = save_plans(&guard, &plans) {
         tracing::warn!("a plan worker could not be saved: {msg}");
         return None;
     }
     Some(done)
+}
+
+fn is_open(plan: &OrchestrationPlan) -> bool {
+    !plan.archived && plan.state != PlanState::Cancelled
+}
+
+/// Changes the checks, pull request and merge of a plan worker.
+pub(crate) async fn change_steps<R>(
+    db: &Arc<Mutex<Database>>,
+    plan_id: &str,
+    worker_id: &str,
+    work: impl FnOnce(crate::workers::Steps<'_>) -> R,
+) -> Option<R> {
+    change_in(db, plan_id, worker_id, |open, worker| {
+        work(crate::workers::Steps {
+            finished: open && worker.status == WorkerStatus::Completed,
+            list: &mut worker.work.steps,
+            pr_url: &mut worker.work.pr_url,
+            pr_number: &mut worker.work.pr_number,
+            merged: &mut worker.work.merged,
+        })
+    })
+    .await
+}
+
+/// A plan worker as the pipeline of checks, pull request and merge reads it.
+fn job_of(
+    db: &Database,
+    plan: &OrchestrationPlan,
+    worker: &WorkerNode,
+) -> Option<crate::workers::Job> {
+    let named = worker.label.trim();
+    Some(crate::workers::Job {
+        lead_id: plan.lead_id.clone().unwrap_or_default(),
+        session_id: worker.session_id.clone()?,
+        worktree: worker.work.worktree.clone(),
+        finished: is_open(plan) && worker.status == WorkerStatus::Completed,
+        held: plan.hold,
+        steps: worker.work.steps.clone(),
+        pr_url: worker.work.pr_url.clone(),
+        pr_number: worker.work.pr_number,
+        title: if named.is_empty() || named == worker.id {
+            crate::workers::first_line(&worker.prompt, 72)
+        } else {
+            named.to_owned()
+        },
+        task: worker.prompt.clone(),
+        // The whole report is in its file; the summary here is cut.
+        report: None,
+        agent_name: crate::workers::agent_label(db, &worker.agent),
+        started_by: format!("the plan \"{}\"", plan.title),
+    })
+}
+
+/// [`job_of`] for the worker `worker_id` of the plan `plan_id`. `root` is where Noyce notes its
+/// worktrees: a worker from before plans had steps has its own only there.
+pub(crate) fn job(
+    db: &Database,
+    root: &Path,
+    plan_id: &str,
+    worker_id: &str,
+) -> Option<crate::workers::Job> {
+    let plan = load_plans(db).ok()?.into_iter().find(|p| p.id == plan_id)?;
+    let worker = plan.workers.iter().find(|w| w.id == worker_id)?;
+    let mut job = job_of(db, &plan, worker)?;
+    if job.worktree.is_none() {
+        job.worktree = crate::worktree_session::load_record(root, &job.session_id);
+    }
+    Some(job)
+}
+
+/// Takes finished plan workers to their next step, as one-task workers are.
+pub(crate) async fn take_steps(supervisor: &crate::workers::Supervisor) {
+    let jobs: Vec<(String, crate::workers::Job)> = {
+        let guard = supervisor.db.lock().await;
+        let plans = load_plans(&guard).unwrap_or_default();
+        let merges = !crate::workers::load_settings(&guard)
+            .auto_merge_leads
+            .is_empty();
+        plans
+            .iter()
+            .filter(|plan| is_open(plan))
+            .flat_map(|plan| plan.workers.iter().map(move |worker| (plan, worker)))
+            .filter(|(_, w)| {
+                w.status == WorkerStatus::Completed
+                    && !w.work.merged
+                    && (w.work.steps.first()).is_some_and(|checks| {
+                        merges || checks.state == crate::workers::StepState::Pending
+                    })
+            })
+            .filter_map(|(plan, worker)| {
+                let key = crate::workers::plan_key(&plan.id, &worker.id);
+                Some((key, job_of(&guard, plan, worker)?))
+            })
+            .collect()
+    };
+    for (id, job) in jobs {
+        supervisor.next_step(&id, &job).await;
+    }
+}
+
+/// Sets a plan worker finished with its work in `tree`.
+#[cfg(test)]
+pub(crate) async fn finish_in(
+    db: &Arc<Mutex<Database>>,
+    plan_id: &str,
+    worker_id: &str,
+    tree: crate::worktree_session::WorktreeRecord,
+) {
+    let done = change(db, plan_id, worker_id, |worker| {
+        worker.status = WorkerStatus::Completed;
+        worker.cwd = Some(tree.cwd.clone());
+        worker.work.worktree = Some(tree);
+    });
+    done.await.expect("a plan worker");
 }
 
 /// Sends a running worker on its way to a pause; `message` is the one that asks it.
@@ -1031,7 +1325,7 @@ pub(crate) async fn pause_worker(
             && let Some(asked) = &mut worker.pause
         {
             asked.now |= now;
-        } else if worker.status.at_work() {
+        } else if worker.status == WorkerStatus::Running {
             worker.status = WorkerStatus::Pausing;
             worker.pause = Some(pause);
         } else {
@@ -1208,6 +1502,27 @@ async fn add_workers(db: &Arc<Mutex<Database>>, request: &Value) -> Result<Value
     Ok(run_plan(db, text("plan_id"), !dry_run).await)
 }
 
+/// Sets or removes the spending limit of a plan. It is the person's: a request that carries
+/// `lead_id` comes from a chat's agent, and an agent cannot raise its own limit. A plan paused at
+/// the old limit goes on when it is run.
+async fn set_limit(db: &Arc<Mutex<Database>>, request: &Value) -> Result<Value, String> {
+    if request.get("lead_id").is_some() {
+        return Err("Only the person can change the spending limit of a plan. They can do it in the Workers pane.".to_owned());
+    }
+    let limit = crate::plan_spend::parse_limit(&request["budget_usd"])?;
+    let _plans = PLANS_LOCK.lock().await;
+    let guard = db.lock().await;
+    let mut plans = load_plans(&guard)?;
+    let plan = plans
+        .iter_mut()
+        .find(|p| Some(p.id.as_str()) == request["plan_id"].as_str() && is_open(p))
+        .ok_or("That plan is no longer running.")?;
+    plan.budget_usd = limit;
+    let reply = json!({"type": "orchestration_ack", "plan": plan});
+    save_plans(&guard, &plans)?;
+    Ok(reply)
+}
+
 /// Reads the workers of a request. IDs that are left out go on after those in `known`.
 fn parse_workers(raw: &[Value], known: &[WorkerNode]) -> Result<Vec<WorkerNode>, String> {
     let mut workers = Vec::with_capacity(raw.len());
@@ -1266,6 +1581,11 @@ fn parse_workers(raw: &[Value], known: &[WorkerNode]) -> Result<Vec<WorkerNode>,
             needs_user_reason: None,
             told: 0,
             pause: None,
+            past_sessions: Vec::new(),
+            work: crate::workers::Progress {
+                steps: crate::workers::fresh_steps(),
+                ..Default::default()
+            },
         });
     }
     Ok(workers)
@@ -1356,7 +1676,7 @@ fn legacy_report_path(plan_id: &str, worker_id: &str) -> String {
 }
 
 /// The worker's task file: its task, what the workers it waited for reported, and the same
-/// rules and report file as a one-task worker, except that a plan never opens pull requests.
+/// rules and report file as a one-task worker. Checks, pull request and merge are Noyce's part.
 fn worker_task(plan: &OrchestrationPlan, idx: usize, branch: &str, base: &str) -> String {
     let worker = &plan.workers[idx];
     let mut text = format!(
@@ -1381,8 +1701,9 @@ fn worker_task(plan: &OrchestrationPlan, idx: usize, branch: &str, base: &str) -
         text.push('\n');
     }
     text.push_str(&format!(
-        "\n## Rules\n\n- Work only inside this folder. It is a git worktree on branch `{branch}`, cut from `{base}`.\n- Do not push, open pull requests or merge. Your branch stays for review.\n- When you are done, write a short final report to `{}`: what changed, what you checked, and anything left open. Workers that start after you get this report.\n",
-        crate::workers::REPORT_FILE
+        "\n## Rules\n\n- Work only inside this folder. It is a git worktree on branch `{branch}`, cut from `{base}`.\n- Do not push, open pull requests or merge. Your branch stays for review.\n- When you are done, write a short final report to `{}`: what changed, what you checked, and anything left open. Workers that start after you get this report.\n{}",
+        crate::workers::REPORT_FILE,
+        crate::turns::rule(worker.cwd.as_deref().unwrap_or(&plan.repo_path)),
     ));
     text
 }
@@ -1664,6 +1985,7 @@ pub(crate) async fn advance<F>(
                 worker.output_summary = None;
                 worker.error = None;
                 worker.pause = None;
+                worker.work.due_again();
                 if plan.state == PlanState::PausedQuota {
                     plan.state = PlanState::Running;
                 }
@@ -1772,6 +2094,24 @@ pub(crate) async fn advance<F>(
             changed = true;
             recompute_plan_state(plan);
         }
+        for plan in plans
+            .iter_mut()
+            .filter(|p| is_open(p) && p.budget_usd.is_some())
+        {
+            if !matches!(plan.state, PlanState::Running | PlanState::PausedQuota) {
+                continue;
+            }
+            let told = plan.limit_told.clone();
+            crate::plan_spend::tell(&guard, plan);
+            changed |= plan.limit_told != told;
+            if plan.state == PlanState::Running
+                && has_waiting(plan)
+                && crate::plan_spend::reached(&guard, plan).is_some()
+            {
+                plan.state = PlanState::PausedQuota;
+                changed = true;
+            }
+        }
         if changed && let Err(msg) = save_plans(&guard, &plans) {
             tracing::warn!("orchestration progress could not be saved: {msg}");
             return;
@@ -1857,6 +2197,9 @@ pub(crate) async fn session_prompted(db: &Arc<Mutex<Database>>, watches: Vec<(Ta
         if worker.status == WorkerStatus::Pausing {
             continue;
         }
+        if worker.status != WorkerStatus::Running {
+            worker.work.due_again();
+        }
         worker.status = WorkerStatus::Running;
         worker.delivery = Some(Delivery::Delivered);
         worker.output_summary = None;
@@ -1941,6 +2284,7 @@ async fn legacy_look(
 /// Watches running orchestration workers for the life of the daemon and advances their plans.
 pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        repair_starts(&db).await;
         // A restart cuts off first messages still being sent: finish or fail each one.
         let cut_off: Vec<(String, String, String, String, String)> = {
             let guard = db.lock().await;
@@ -1995,6 +2339,7 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
                 db: Arc::clone(&db),
             };
             settle_pauses(&db, &host, Utc::now()).await;
+            take_steps(&crate::workers::Supervisor::live(&db)).await;
         }
     })
 }
@@ -2057,7 +2402,24 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                             let mut value = serde_json::to_value(&*plan).unwrap_or(Value::Null);
                             if let Some(obj) = value.as_object_mut() {
                                 obj.insert("needs_user_count".into(), json!(needs_user_count));
+                                obj.remove("limit_told");
+                                if !plan.archived {
+                                    let spend = crate::plan_spend::of(&guard, plan);
+                                    obj.insert("spend".into(), json!(spend));
+                                }
+                                let open = !matches!(obj["state"].as_str(), Some("cancelled"))
+                                    && obj["archived"] != true;
                                 for w in obj["workers"].as_array_mut().into_iter().flatten() {
+                                    if let Some(w) = w.as_object_mut() {
+                                        w.remove("worktree");
+                                    }
+                                    // Steps of a worker from before plans had them: none taken yet.
+                                    if open
+                                        && w["status"] == "completed"
+                                        && w["steps"].as_array().is_none_or(Vec::is_empty)
+                                    {
+                                        w["steps"] = json!(crate::workers::fresh_steps());
+                                    }
                                     let last = w["session_id"]
                                         .as_str()
                                         .and_then(|session| messages.get(session));
@@ -2107,10 +2469,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 .and_then(Value::as_u64)
                 .unwrap_or(2)
                 .clamp(1, 8) as usize;
-            let budget_usd = request
-                .get("budget_usd")
-                .and_then(Value::as_f64)
-                .filter(|b| *b > 0.0);
+            let budget_usd = match crate::plan_spend::parse_limit(&request["budget_usd"]) {
+                Ok(limit) => limit,
+                Err(message) => return json!({"type":"error","message":message}),
+            };
             let Some(raw_workers) = request.get("workers").and_then(Value::as_array) else {
                 return json!({"type":"error","message":"Missing workers"});
             };
@@ -2144,7 +2506,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 repo_path: repo_path.to_owned(),
                 max_concurrency,
                 budget_usd,
-                spent_usd: 0.0,
+                limit_told: None,
                 state: PlanState::Draft,
                 workers,
                 archived: false,
@@ -2178,6 +2540,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
             run_plan(db, plan_id, !dry_run).await
         }
+        Some("orchestration_budget") => set_limit(db, request)
+            .await
+            .unwrap_or_else(|message| json!({"type": "error", "message": message})),
         Some("orchestration_cancel") => {
             let Some(plan_id) = request.get("plan_id").and_then(Value::as_str) else {
                 return json!({"type":"error","message":"Missing plan_id"});
@@ -2312,11 +2677,6 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
             if let Some(err) = request.get("error").and_then(Value::as_str) {
                 w.error = Some(crate::tasks::sanitize_task_text(err, 300));
-            }
-            if let Some(cost) = request.get("cost_usd").and_then(Value::as_f64)
-                && cost > 0.0
-            {
-                plan.spent_usd += cost;
             }
             recompute_plan_state(plan);
             let updated = plan.clone();
@@ -2551,11 +2911,12 @@ mod tests {
         .await;
         let plan_id = created["plan"]["id"].as_str().unwrap().to_owned();
 
-        // Simulate budget spent
+        // An earlier try of its worker used it up.
         {
-            let guard = db.lock().await;
+            let mut guard = db.lock().await;
+            crate::plan_spend::tests::used(&mut guard, "old-try", Some(1.0));
             let mut plans = load_plans(&guard).unwrap();
-            plans[0].spent_usd = 1.0;
+            plans[0].workers[0].past_sessions.push("old-try".into());
             save_plans(&guard, &plans).unwrap();
         }
         let paused = remote_command(
@@ -2564,7 +2925,8 @@ mod tests {
         )
         .await;
         assert_eq!(paused["plan"]["state"], "paused_quota");
-        assert!(paused["paused_reason"].as_str().unwrap().contains("Budget"));
+        let why = paused["paused_reason"].as_str().unwrap();
+        assert!(why.contains("~$1.00 of its $1.00 spending limit"), "{why}");
 
         // Cancellation
         let cancelled = remote_command(
@@ -3124,13 +3486,13 @@ mod tests {
         assert_eq!(worker(&plan, "a").status, WorkerStatus::Running);
         assert_eq!(worker(&plan, "b").status, WorkerStatus::Pending);
 
-        // The budget runs out while a works: when a finishes, b is not started.
-        {
-            let guard = db.lock().await;
-            let mut plans = load_plans(&guard).unwrap();
-            plans[0].spent_usd = 5.0;
-            save_plans(&guard, &plans).unwrap();
-        }
+        // The budget runs out while a works: a goes on, and when it finishes, b is not started.
+        let chat = worker(&plan, "a").session_id.clone().unwrap();
+        crate::plan_spend::tests::used(&mut *db.lock().await, &chat, Some(5.0));
+        step(&db, &sessions).await;
+        let plan = plan_of(&db, &plan_id).await;
+        assert_eq!(worker(&plan, "a").status, WorkerStatus::Running);
+        assert_eq!(plan.state, PlanState::PausedQuota);
         sessions.lock().unwrap().insert(
             "a".into(),
             Fake {
@@ -3145,12 +3507,9 @@ mod tests {
         assert_eq!(plan.state, PlanState::PausedQuota);
 
         // Resume after the budget is raised: b runs, finishes, and the plan is done.
-        {
-            let guard = db.lock().await;
-            let mut plans = load_plans(&guard).unwrap();
-            plans[0].budget_usd = Some(50.0);
-            save_plans(&guard, &plans).unwrap();
-        }
+        let raise = json!({"type": "orchestration_budget", "plan_id": plan_id, "budget_usd": 50.0});
+        let raised = remote_command(&db, &raise).await;
+        assert_eq!(raised["plan"]["budget_usd"], 50.0, "{raised}");
         let resumed = remote_command(
             &db,
             &json!({"type": "orchestration_run", "plan_id": plan_id, "dry_run": true}),
@@ -3252,7 +3611,7 @@ mod tests {
             repo_path: repo.to_string_lossy().into_owned(),
             max_concurrency: 2,
             budget_usd: None,
-            spent_usd: 0.0,
+            limit_told: None,
             state: PlanState::Cancelled,
             lead_id: Some("lead-1".into()),
             archived: false,
@@ -3282,6 +3641,8 @@ mod tests {
                     needs_user_reason: None,
                     told: 0,
                     pause: None,
+                    past_sessions: Vec::new(),
+                    work: crate::workers::Progress::default(),
                 },
                 WorkerNode {
                     id: "w2".into(),
@@ -3307,6 +3668,8 @@ mod tests {
                     needs_user_reason: None,
                     told: 0,
                     pause: None,
+                    past_sessions: Vec::new(),
+                    work: crate::workers::Progress::default(),
                 },
                 WorkerNode {
                     id: "w3".into(),
@@ -3332,6 +3695,8 @@ mod tests {
                     needs_user_reason: None,
                     told: 0,
                     pause: None,
+                    past_sessions: Vec::new(),
+                    work: crate::workers::Progress::default(),
                 },
             ],
         };
@@ -3759,5 +4124,144 @@ mod tests {
             worker(&plan_of(&db, &plan).await, "b").status,
             WorkerStatus::Running
         );
+    }
+
+    /// Runs a plan of `lead-1` for real, in a folder that is no repository.
+    async fn starting_plan(db: &Arc<Mutex<Database>>, ids: &[&str]) -> (String, Value) {
+        db.lock()
+            .await
+            .save_conversation_launch("lead-1", "claude-code", "/noyce-test-lead", None)
+            .unwrap();
+        let workers: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({"id": id, "agent": "codex", "prompt": "Work"}))
+            .collect();
+        let made = remote_command(
+            db,
+            &json!({"type": "orchestration_create", "title": "Many", "repo_path": "/noyce-test-missing",
+                "session_id": "lead-1", "max_concurrency": 8, "workers": workers}),
+        )
+        .await;
+        let plan = made["plan"]["id"].as_str().unwrap().to_owned();
+        let run = json!({"type": "orchestration_run", "plan_id": plan});
+        let reply = tokio::time::timeout(Duration::from_secs(5), remote_command(db, &run))
+            .await
+            .expect("the answer does not wait for the workers");
+        (plan, reply)
+    }
+
+    async fn settled(db: &Arc<Mutex<Database>>, plan: &str) -> OrchestrationPlan {
+        for _ in 0..600 {
+            let now = plan_of(db, plan).await;
+            if now
+                .workers
+                .iter()
+                .all(|w| w.status != WorkerStatus::Starting)
+            {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        unreachable!("the workers were never started")
+    }
+
+    #[tokio::test]
+    async fn run_answers_at_once_and_starts_the_workers_one_after_another() {
+        let db = test_db();
+        // Another plan's worker is just being started.
+        let turn = STARTING.lock().await;
+        let ids = ["w1", "w2", "w3", "w4", "w5", "w6", "w7"];
+        let (plan, reply) = starting_plan(&db, &ids).await;
+        assert_eq!(reply["plan"]["state"], "running", "{reply}");
+        for worker in reply["plan"]["workers"].as_array().unwrap() {
+            assert_eq!(worker["status"], "starting");
+        }
+        // A second run while they wait starts none twice.
+        let again = json!({"type": "orchestration_run", "plan_id": plan});
+        let _ = remote_command(&db, &again).await;
+        assert!(
+            plan_of(&db, &plan)
+                .await
+                .workers
+                .iter()
+                .all(|w| w.attempt == 0)
+        );
+        let ask = |kind: &str| json!({"type": kind, "lead_id": "lead-1", "plan_id": plan, "worker_id": "w1", "text": "Hi"});
+        let paused = crate::workers::remote_command(&db, &ask("workers_pause")).await;
+        assert_eq!(paused["message"], crate::pause::STARTING, "{paused}");
+        let stopped = crate::workers::remote_command(&db, &ask("workers_stop")).await;
+        assert_eq!(stopped["ok"], true, "{stopped}");
+        drop(turn);
+        let now = settled(&db, &plan).await;
+        assert_eq!(worker(&now, "w1").status, WorkerStatus::Cancelled);
+        assert_eq!(worker(&now, "w1").session_id, None, "it was never started");
+        for id in &ids[1..] {
+            assert_eq!(worker(&now, id).status, WorkerStatus::Failed, "{id}");
+            let why = worker(&now, id).error.as_deref().unwrap();
+            assert!(why.starts_with("The worker could not be started."), "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_that_was_called_off_waits_for_its_turn_again() {
+        let db = test_db();
+        let turn = STARTING.lock().await;
+        let (plan, _) = starting_plan(&db, &["w1"]).await;
+        assert!(hold(&db, "lead-1", None, true).await.unwrap());
+        let held = plan_of(&db, &plan).await;
+        assert_eq!(worker(&held, "w1").status, WorkerStatus::Pending);
+        assert!(!worker(&held, "w1").dispatched);
+        drop(turn);
+        drop(STARTING.lock().await);
+        assert_eq!(plan_of(&db, &plan).await, held, "the old start is over");
+
+        // The same when Noyce closes in the middle of a start.
+        change(&db, &plan, "w1", |worker| {
+            worker.dispatched = true;
+            worker.status = WorkerStatus::Starting;
+        })
+        .await;
+        repair_starts(&db).await;
+        let now = plan_of(&db, &plan).await;
+        assert_eq!(worker(&now, "w1").status, WorkerStatus::Pending);
+        assert!(!worker(&now, "w1").dispatched);
+        assert_ne!(
+            branch_of(&now, worker(&now, "w1")),
+            branch_of(&held, worker(&held, "w1")),
+            "the next start gets its own branch"
+        );
+    }
+
+    #[test]
+    fn a_started_worker_runs_and_a_failed_start_says_why() {
+        let raw = [json!({"id": "w1", "prompt": "Work"})];
+        let mut node = parse_workers(&raw, &[]).unwrap().remove(0);
+        let mut failed = node.clone();
+        node.started(
+            Ok(Started {
+                session_id: "s1".into(),
+                worktree: crate::worktree_session::WorktreeRecord {
+                    session_id: "s1".into(),
+                    repo: "/repo".into(),
+                    path: "/tree".into(),
+                    cwd: "/tree".into(),
+                    branch: "orch/p-w1".into(),
+                    base_branch: "main".into(),
+                    base_commit: "abc".into(),
+                    created_at: String::new(),
+                    owner_kind: None,
+                    archived: false,
+                },
+                stale_report: None,
+            }),
+            "asked".into(),
+        );
+        assert_eq!(node.status, WorkerStatus::Running);
+        assert_eq!(node.session_id.as_deref(), Some("s1"));
+        assert_eq!(node.worktree_branch.as_deref(), Some("orch/p-w1"));
+        assert_eq!(node.delivery, Some(Delivery::Sending));
+        failed.started(Err("No disk".into()), "asked".into());
+        assert_eq!(failed.status, WorkerStatus::Failed);
+        assert_eq!(failed.error.as_deref(), Some("No disk"));
     }
 }

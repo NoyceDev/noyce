@@ -1,6 +1,7 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
 import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type DeleteChatOptions, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
+import { doOnce } from './once';
 
 function token(): string {
   try {
@@ -177,6 +178,8 @@ export type RawSession = {
   project_id?: string;
   home_group?: string | null;
   archived?: boolean;
+  pinned?: boolean;
+  snoozed_until?: string | null;
   is_worker?: boolean;
   by_jake?: boolean;
   worker_label?: string | null;
@@ -251,6 +254,8 @@ export function chatFromRow(raw: RawSession): Chat {
     ...(raw.is_worker && { isWorker: true }),
     ...(rawWorkerLabel && { workerLabel: rawWorkerLabel }),
     archived: raw.archived,
+    ...(raw.pinned && { pinned: true }),
+    ...(raw.snoozed_until && { snoozedUntil: raw.snoozed_until }),
     ...(typeof raw.remote_exposed === 'boolean' && { remoteExposed: raw.remote_exposed }),
     hibernated: Boolean(raw.hibernated),
     freedMemoryBytes: raw.freed_memory_bytes ?? null,
@@ -376,7 +381,7 @@ export class LocalSource implements Source {
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
       get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true&own=true'),
-      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; is_worker?: boolean; by_jake?: boolean; worker_label?: string | null; archived?: boolean; model?: string | null; conversation_id?: string; native_id?: string | null; alias_ids?: string[]; waiting?: string | null; can_switch_model?: boolean }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
+      get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; is_worker?: boolean; by_jake?: boolean; worker_label?: string | null; archived?: boolean; pinned?: boolean; snoozed_until?: string | null; model?: string | null; conversation_id?: string; native_id?: string | null; alias_ids?: string[]; waiting?: string | null; can_switch_model?: boolean }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.
     const chats = (data.sessions || []).map(chatFromRow);
@@ -432,7 +437,7 @@ export class LocalSource implements Source {
       const workerLabel = h.worker_label?.trim();
       // Started, but the agent has not written its transcript yet: start as working so the chat
       // does not flash an idle empty state before the first turn flushes to disk.
-      chats.unshift({ id: h.session_id, conversationId: h.conversation_id || h.session_id, hostedId: h.session_id, aliasIds: h.alias_ids, title: workerLabel || h.title || project, ...(h.by_jake && { byJake: true }), ...(h.is_worker && { isWorker: true }), ...(workerLabel && { workerLabel }), ...(h.model && { model: h.model }), ...(h.can_switch_model === false && { canSwitchModel: false }), archived: h.archived, agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
+      chats.unshift({ id: h.session_id, conversationId: h.conversation_id || h.session_id, hostedId: h.session_id, aliasIds: h.alias_ids, title: workerLabel || h.title || project, ...(h.by_jake && { byJake: true }), ...(h.is_worker && { isWorker: true }), ...(workerLabel && { workerLabel }), ...(h.model && { model: h.model }), ...(h.can_switch_model === false && { canSwitchModel: false }), archived: h.archived, ...(h.pinned && { pinned: true }), ...(h.snoozed_until && { snoozedUntil: h.snoozed_until }), agent: (h.agent === 'claude' ? 'claude-code' : h.agent === 'agy' ? 'antigravity' : h.agent) as Agent, project, state: h.waiting ? 'waiting' : 'running', lastAt: h.started_at, subagents: [], managed: true, workspace: h.repo_path });
     }
     return chats;
   }
@@ -568,7 +573,8 @@ export class LocalSource implements Source {
   }
 
   async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string> {
-    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', {
+    const data = await doOnce({
+      type: 'launch',
       agent,
       repo_path: folder,
       model,
@@ -576,7 +582,7 @@ export class LocalSource implements Source {
       ...(options?.worktree && options?.branch ? { worktree_branch: options.branch } : {}),
       effort: options?.effort,
       ...(options?.profileId ? { profile_id: options.profileId } : {}),
-    });
+    }, (request) => send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', request));
     return data.session_id || data.id || '';
   }
 
@@ -647,8 +653,11 @@ export class LocalSource implements Source {
   }
 
   async command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply> {
-    const answer = await send<Reply>('/api/v1/command', 'POST', request, timeoutMs);
-    if (answer.type === 'error') throw new CommandError(answer);
+    const answer = await doOnce(request, async (asked) => {
+      const got = await send<Reply>('/api/v1/command', 'POST', asked, timeoutMs);
+      if (got.type === 'error') throw new CommandError(got);
+      return got;
+    });
     if (answer.type !== reply) throw new Error('Your desktop answered unexpectedly. Update Noyce.');
     return answer;
   }

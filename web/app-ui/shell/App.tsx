@@ -12,6 +12,9 @@ import { StatusBar } from './StatusBar';
 import { UpdateNotice } from '../ui/UpdateNotice';
 import { costTotal, unpricedNote, compact, ago, reason } from '../ui/format';
 import { ReopenBar } from '../ui/ReopenBar';
+import { TidyBar } from '../ui/TidyBar';
+import { type PlaceAction, isSnoozed, placeChat, placeUndo, snoozeChoices } from '../ui/chat-place';
+import { WaitingBar } from '../screens/WaitingMessages';
 import { Icon, Mark } from '../ui/Icon';
 import { LoadingState, SkChat } from '../ui/Skeleton';
 import { EmptyState } from '../ui/Primitives';
@@ -63,6 +66,7 @@ import { installLinkClicks } from '../ui/links';
 import { legacyLink } from '../ui/deep-link';
 import { linkTone, linkWord } from '../ui/link-status';
 import { SwitchComputer } from './SwitchComputer';
+import { chatOutOfReach, useTapped } from './tapped';
 import { LinkPill } from '../ui/LinkPill';
 import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
@@ -778,11 +782,17 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
     refreshDesktopAccount();
   }, [source, link, refreshDesktopAccount, showChats]);
   latestRefresh.current = refresh;
-  const switchComputer = (id: string) => {
+  const selectComputer = (id: string) => {
     source.connection?.selectHost?.(id);
+    // What is saved from it shows at once; a round of reads still open may wait for the last one.
+    const read = ++listRead.current;
+    source.chats().then((list) => { if (read === listRead.current) { showChats(list); setChatsError(''); } }).catch(() => undefined);
+    refresh();
+  };
+  const switchComputer = (id: string) => {
+    selectComputer(id);
     // The open chat stays on the computer it is on.
     if (route.view === 'chat') go('home');
-    refresh();
   };
   // A message notice moves chats up the list and changes their status; limits, totals and projects
   // do not change with it, so only the chat list is read (the phone link carries every read).
@@ -882,13 +892,19 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
   const deletedOpen = Boolean(route.chatId && !found && wasDeleted(source, route.chatId, shown.current?.chat.id, shown.current?.chat.hostedId));
   const kept = !deletedOpen && shown.current && shown.current.route === route.chatId && shown.current.misses < 2 ? shown.current.chat : null;
   const current = away ? away.chat : found || kept;
+  const tapped = useTapped(source, embedded, link, {
+    missing: route.view === 'chat' && !current && !deletedOpen && chats !== null ? route.chatId : null,
+    select: selectComputer, onRoute: () => setRoute(readRoute()), say: setToast,
+  });
+  const outOfReach = route.view === 'chat' && !current && !deletedOpen && source.connection
+    ? chatOutOfReach({ tapped, hash: window.location.hash, link, connection: source.connection, onHome: () => go('home') }) : null;
   const openChatOrigin = route.view === 'chat' && !settingsOpen ? limitsOriginOfWorkspace(current?.workspace) : '';
   const workspaceLayout = useWorkspaceLayout(current?.workspace || current?.id || '');
 
   // What the sidebar can do, the same functions for as long as the app is open: it is drawn again
   // for what it shows, not for every draw of the app around it.
   const sidebarDoes = {
-    onChanged: useSteady((id: string, action: string) => chatChanged(id, action)),
+    onChanged: useSteady((id: string, action: string, until?: string) => chatChanged(id, action, until)),
     onNewChatIn: useSteady((p: Project) => { setStartIn(p); go('home'); }),
     onArchive: useSteady((p: Project, archived: boolean) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))),
     onDeleteChats: useSteady((list: ChatItem[], options?: DeleteChatOptions) => void deleteChats(list, options)),
@@ -921,11 +937,16 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
   }
 
   const switchRows = hostSwitchRows(hostSnap.hosts, hostSnap.id, link);
-  const chatChanged = async (id: string, action: string) => {
-    if ((action === 'delete' || action === 'archive') && current?.id === id) go('home');
+  const chatChanged = async (id: string, action: string, until?: string) => {
+    if ((action === 'delete' || action === 'archive' || action === 'snooze') && current?.id === id) go('home');
+    const said = placeUndo(action, until);
+    if (said) setToast(said.text, { label: 'Undo', run: () => moveChat(id, said.undo) });
     // Every view in this window updates now; other windows and devices hear it from the desktop.
     announceChange(source, CHAT_ACTION_TOPICS, action === 'delete' ? [id] : []);
   };
+  const moveChat = (id: string, action: PlaceAction, until?: Date) => void placeChat(source, id, action, until)
+    .then(() => chatChanged(id, action, until?.toISOString()))
+    .catch((e) => setToast(`Could not change this chat: ${reason(e, 'the computer did not answer')}. Try again.`));
   const deleteChats = async (list: ChatItem[], options?: DeleteChatOptions) => {
     const results = await Promise.allSettled(list.map((c) => source.deleteChat(c.id, options)));
     const done = list.filter((_, i) => results[i].status === 'fulfilled');
@@ -1082,6 +1103,12 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
               detail: 'Layout',
               action: () => setPhonePanel((open) => !open),
             }] : []),
+            ...(current && !away && route.view === 'chat' ? [
+              { id: 'chat-pin', title: current.pinned ? 'Unpin chat' : 'Pin chat', detail: 'This chat', action: () => moveChat(current.id, current.pinned ? 'unpin' : 'pin') },
+              ...(isSnoozed(current) ? [{ id: 'chat-unsnooze', title: 'Bring back snoozed chat', detail: 'This chat', action: () => moveChat(current.id, 'unsnooze') }]
+                : snoozeChoices().map((it) => ({ id: `chat-snooze-${it.label}`, title: `Snooze chat: ${it.label}`, detail: 'This chat', action: () => moveChat(current.id, 'snooze', it.at) }))),
+              { id: 'chat-archive', title: current.archived ? 'Restore chat' : 'Archive chat', detail: 'This chat', action: () => moveChat(current.id, current.archived ? 'restore' : 'archive') },
+            ] : []),
             ...(spotifyConnected && current && route.view === 'chat' ? [
               { id: 'spotify-open-pane', title: 'Spotify: Open library and player', detail: 'Spotify', action: () => window.dispatchEvent(new Event(OPEN_SPOTIFY_PANE)) },
               { id: 'spotify-switch-device', title: 'Spotify: Switch device', detail: 'Spotify', action: () => window.dispatchEvent(new Event(OPEN_SPOTIFY_PANE)) },
@@ -1133,6 +1160,8 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
       <UpdateNotice source={source} />
       {link === 'ready' && <ApprovalBar source={source} chats={chats} his={jake.state?.chats} activeChat={route.view === 'jake' ? 'jake' : route.chatId} onOpen={(id) => (id === 'jake' ? go('jake') : go('chat', id))} />}
       {link === 'ready' && <ReopenBar source={source} />}
+      {link === 'ready' && <TidyBar source={source} onToast={setToast} />}
+      {link === 'ready' && <WaitingBar source={source} open={route.view === 'jake' ? 'jake' : route.chatId} listed={(id) => id === 'jake' || Boolean(chats?.some((it) => it.id === id || it.hostedId === id))} onOpen={(id) => (id === 'jake' ? go('jake') : go('chat', id))} />}
       {source.connection && <LinkPill id="link-pill" connection={source.connection} link={link} asOf={source.dataAsOf?.()} />}
       <div className="body" data-sidebar-open={sidebarOpen}>
         <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen && !sidebarPeek} data-peek={!sidebarOpen && sidebarPeek ? 'true' : undefined}
@@ -1148,7 +1177,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
         <ViewBoundary source={source} resetKey={routeKey} onReport={() => openSettings('Report a problem')}>
         {route.view === 'home' && (
-          <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={ownChats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
+          <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={ownChats?.filter((chat) => !chat.archived && !isSnoozed(chat)) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={away?.source ?? source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} onOpenAccountSettings={() => openSettings('Account')} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={away ? undefined : () => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId && !chatMatches(current, nextId)) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
@@ -1156,7 +1185,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
           onInitialLaunchConsumed={consumeInitialLaunch}
           openDiffRequest={diffRequest && chatMatches(current, diffRequest.chatId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
-          <main className="panel chat-missing">{away?.error ? <p role="alert">{away.error}</p> : chats === null || away || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading error={chats === null && !away ? chatsError : ''} what="your chats" onRetry={refresh} skeleton={<SkChat />} /></div> : deletedOpen ? (
+          <main className="panel chat-missing">{away?.error ? <p role="alert">{away.error}</p> : outOfReach && !away ? outOfReach : chats === null || away || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading error={chats === null && !away ? chatsError : ''} what="your chats" onRetry={refresh} skeleton={<SkChat />} /></div> : deletedOpen ? (
             <EmptyState size="fill" title="This chat was deleted" action={<button type="button" className="btn primary" onClick={() => go('home')}>New chat</button>} />
           ) : (
             <EmptyState size="fill" title="This chat is not on this computer" reason="It may have been deleted, or the list is out of date. Refresh the list to look again."
@@ -1240,7 +1269,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
         <button type="button" className="tab" aria-current={tab === 'hosts' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
         <button type="button" className="tab" aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
-      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenJake={() => { closeSettings(); go('jake'); }} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
+      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenJake={() => { closeSettings(); go('jake'); }} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onSwitchComputer={switchComputer} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       <ProjectTrustHost source={source} chats={chats} />
       <InstallHost source={source} />
       {setupBackend && setup.open && !settingsOpen && (

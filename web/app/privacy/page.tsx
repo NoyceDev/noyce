@@ -103,8 +103,8 @@ export default function Page() {
           conversation. The website sends a fixed message such as &ldquo;Claude Code needs your approval&rdquo; through
           your device&apos;s push service: Google Firebase Cloud Messaging on Android, or the push service of your
           browser (Google, Apple, Mozilla or Microsoft). That message has no chat text, tool output or file
-          paths; its link includes the conversation&apos;s identifier. A device you use with Remote can show more: the
-          chat&apos;s name and the start of what the agent said, or what Jake wrote to you. Your computer encrypts those
+          paths; its link includes the conversation&apos;s identifier and the id of the computer it is on. A device you use with Remote can show more: the
+          chat&apos;s name and what the agent said, or what Jake wrote to you. Your computer encrypts those
           words with a key only it and that device have, so neither our service nor the push service can read them. Delivery records are deleted after a day.
           Turn notifications off in Settings, or sign out on that device, to remove its push address.
         </p>
