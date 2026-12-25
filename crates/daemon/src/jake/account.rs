@@ -277,6 +277,8 @@ struct Kept {
     stuck: HashSet<String>,
     /// Items an older Noyce did not know all of, which this one reads again.
     again: HashSet<String>,
+    /// The account refused a change as made without knowing its last one.
+    behind: bool,
 }
 
 impl Kept {
@@ -480,6 +482,13 @@ impl Account {
             if whole {
                 self.drop_missing(&mut kept, &there, swept, &mut all)
                     .await?;
+            }
+            // With nothing new to read, it is a deletion the account has cleared away since: the
+            // name is known here and starts again there.
+            let cleared = std::mem::take(&mut kept.behind) && at == first && !whole;
+            if cleared {
+                whole = true;
+                continue;
             }
             if at == first && !whole {
                 break;
@@ -726,10 +735,10 @@ impl Account {
         let many = i64::try_from(call.len()).unwrap_or(i64::MAX);
         let with = json!({"p_proof": bytea(&seat.proof), "p_epoch": epoch, "p_items": call});
         let within = Duration::from_secs(30);
-        let last = self
-            .storage
-            .call("noyce_jake_put_all", with, within)
-            .await?;
+        let last = self.storage.call("noyce_jake_put_all", with, within).await;
+        let last = last.map_err(Trouble::from).inspect_err(|why| {
+            kept.behind = *why == Trouble::Behind && inbox.is_none();
+        })?;
         self.wrote(&mut kept, done, last.as_i64(), many).await?;
         Ok(Pushed {
             wrote,
@@ -1184,11 +1193,9 @@ fn fit(name: &str, mut value: Value, by: &str) -> Vec<u8> {
             // Nothing in it is long, so it is many small things. It is said and not kept.
             return said(name, &json!(CUT.trim()), by);
         };
-        // At least a quarter each time: signs that are written as several bytes count more.
-        let mut end = text
-            .len()
-            .saturating_sub(over + CUT.len())
-            .min(text.len() / 4 * 3);
+        // Signs that are written as several bytes count more, so it takes a few rounds.
+        let less = (over * text.len() / content.len()).max(64);
+        let mut end = text.len().saturating_sub(less + CUT.len());
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -1660,7 +1667,6 @@ pub(crate) fn changed(names: &[String]) {
 
 /// Told when an item whose name starts with `prefix` changed. Keep it and wait on it again: a
 /// change between two waits is not missed. An empty prefix is told of everything.
-#[allow(dead_code)] // The sign-ins and the projects that are kept ready follow theirs.
 pub(crate) fn follow(prefix: &'static str) -> Arc<Notify> {
     let wake = Arc::new(Notify::new());
     let mut all = FOLLOWERS.lock().unwrap_or_else(PoisonError::into_inner);

@@ -7,7 +7,7 @@ import type { JakeDraft, JakeListItem, JakeMessage, JakeReminder, JakeState, Jak
 /** What he is made of, by the plain name of each item. */
 export type JakeItems = ReadonlyMap<string, unknown>;
 /** Something for him that waits in the account: words, or an answer to something of his. */
-export type JakeWaits = { id: string; at: string; error?: string } & ({ kind: 'say'; text: string; /** The message it answers. */ reply_to?: string } | { kind: 'do'; request: Record<string, unknown> & { op: string } });
+export type JakeWaits = { id: string; at: string; error?: string } & ({ kind: 'say'; text: string; /** The message it answers. */ reply_to?: string; /** The time zone it was written in. */ zone?: string } | { kind: 'do'; request: Record<string, unknown> & { op: string } });
 
 type Row = Record<string, unknown>;
 const DAY = 86_400_000;

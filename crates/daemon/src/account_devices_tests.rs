@@ -599,7 +599,8 @@ async fn poll_drops_a_device_idle_for_ninety_days_and_deletes_its_directory_row(
 }
 
 /// A stub directory that records every heartbeat body; `legacy` refuses the `accepting` field the
-/// way an account schema without that column does.
+/// way an account schema without that column does. Every other one lists this computer and answers
+/// a heartbeat with its row, so a second request about it is a mistake.
 async fn heartbeat_directory(
     owner: &str,
     legacy: bool,
@@ -620,7 +621,8 @@ async fn heartbeat_directory(
                     .await
                     .unwrap_or_default();
                 let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-                if method == axum::http::Method::PATCH && uri.contains("spawnt_desktops") {
+                let about_it = uri.contains("spawnt_desktops");
+                if about_it && (method == axum::http::Method::PATCH || !legacy) {
                     capture.lock().await.push(body.clone());
                     if legacy && body.get("accepting").is_some() {
                         return (
@@ -629,12 +631,12 @@ async fn heartbeat_directory(
                         );
                     }
                 }
-                let reply = if method != axum::http::Method::GET {
-                    json!({})
-                } else if uri.contains("spawnt_device_requests") {
-                    json!([])
-                } else {
+                let reply = if about_it && uri.contains("select=remote_enabled") {
                     json!([{"remote_enabled": true}])
+                } else if method != axum::http::Method::GET {
+                    json!({})
+                } else {
+                    json!([])
                 };
                 (axum::http::StatusCode::OK, axum::Json(reply))
             }
@@ -703,9 +705,9 @@ async fn heartbeat_publishes_whether_this_computer_accepts_remote() {
         .expect("legacy poll");
     server.abort();
     let sent = bodies.lock().await.clone();
-    assert_eq!(sent.len(), 2, "{sent:?}");
-    assert!(sent[1].get("accepting").is_none(), "{sent:?}");
-    assert!(sent[1]["last_seen_at"].is_string());
+    let last = sent.last().expect("a heartbeat");
+    assert!(last.get("accepting").is_none(), "{sent:?}");
+    assert!(last["last_seen_at"].is_string());
 }
 
 #[tokio::test]

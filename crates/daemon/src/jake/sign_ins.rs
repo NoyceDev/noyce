@@ -10,8 +10,13 @@
 //! cut off is repaired as soon as the computer that made it is back. Signing out is written as
 //! such: something that is merely missing in the account signs nobody out.
 //!
+//! While nobody has Jake, as with Stay on and his computer off, a computer that waits renews on an
+//! errand ([`super::house`]): under the same rules, and without him.
+//!
 //! What `gh` itself is signed in with is not Noyce's, and is never read here.
 
+use super::account::{follow, new_id};
+use super::house::{House, house};
 use crate::connections::{
     BrokerError, ConnError, Connection, Endpoints, Provider, Tokens, broker_post, connection,
     delete_tokens, load_tokens, needs_sign_in, refresh_lock, save_tokens, set_connection, sync_gh,
@@ -23,30 +28,19 @@ use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+
+pub(crate) use super::house::Standing;
 
 /// The profile pref with what was signed out here and is not told yet.
 const OUT_SCOPE: &str = "connections_out";
 /// How often the new version is written before it is left for the next look.
 const TRIES: u32 = 3;
-
-/// What this computer is to the account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // Until `Live` asks the account.
-pub(crate) enum Standing {
-    /// Not signed in, not approved, or the storage is not there: all is as without an account.
-    Off,
-    /// In the account, but it is not known yet who has him or what is in it.
-    Unknown,
-    /// Another computer has him.
-    Standby,
-    /// He is here, and other computers may take over.
-    Holder,
-    /// He is here, and this is the only computer.
-    Alone,
-}
+/// What was left for the computer that has him is left again after so many minutes when nothing
+/// came of it: that one may have stopped right after it took the message.
+const LEFT_AGAIN: i64 = 60;
 
 /// What the sign-ins need of the account.
 pub(crate) trait Account: Send + Sync {
@@ -59,26 +53,61 @@ pub(crate) trait Account: Send + Sync {
     fn leave(&self, request: Value) -> BoxFuture<'_, Result<(), String>>;
     /// Ends when an item under `connection/` or the standing changed. May be dropped while waiting.
     fn changed(&self) -> BoxFuture<'_, ()>;
+    /// While nobody has him: does this with the account of a computer that has.
+    fn errand(&self, work: Work) -> BoxFuture<'_, ()> {
+        drop(work);
+        Box::pin(async {})
+    }
 }
 
-/// This computer's account.
-struct Live;
+/// Something short to do in the account.
+pub(crate) type Work = Box<dyn FnOnce(Arc<dyn Account>) -> BoxFuture<'static, ()> + Send>;
+
+/// This computer's account. Without a house Noyce has just started.
+pub(super) struct Live(pub Option<Arc<House>>);
+
+impl Live {
+    fn house(&self) -> Result<&Arc<House>, String> {
+        let house = self.0.as_ref();
+        house.ok_or_else(|| "Noyce has just started. Try again in a moment.".to_owned())
+    }
+}
 
 impl Account for Live {
     fn standing(&self) -> Standing {
-        Standing::Off
+        match &self.0 {
+            None => Standing::Unknown,
+            Some(house) if house.is_cut_off_alone() => Standing::Alone,
+            Some(house) => house.standing(),
+        }
     }
-    fn read(&self, _: &str) -> Option<Value> {
-        None
+
+    fn read(&self, name: &str) -> Option<Value> {
+        self.0.as_ref()?.account.read(name)
     }
-    fn write<'a>(&'a self, _: &'a str, _: Value) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Err("Jake is not in the account yet.".to_owned()) })
+
+    fn write<'a>(&'a self, name: &'a str, value: Value) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move { self.house()?.write(name, value).await })
     }
-    fn leave(&self, _: Value) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Err("Jake is not in the account yet.".to_owned()) })
+
+    fn leave(&self, request: Value) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let content = json!({"kind": "do", "request": request});
+            self.house()?.leave(&new_id()?, content).await
+        })
     }
+
     fn changed(&self) -> BoxFuture<'_, ()> {
-        Box::pin(std::future::pending())
+        static NEWS: LazyLock<Arc<Notify>> = LazyLock::new(|| follow("connection/"));
+        Box::pin(NEWS.notified())
+    }
+
+    fn errand(&self, work: Work) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(house) = &self.0 {
+                house.errand(work).await;
+            }
+        })
     }
 }
 
@@ -88,7 +117,10 @@ pub(crate) fn account(profile: &str) -> Option<Arc<dyn Account>> {
     if let Some(stand_in) = tests::stand_in(profile) {
         return Some(stand_in);
     }
-    (profile == DEFAULT_PROFILE_ID).then(|| Arc::new(Live) as Arc<dyn Account>)
+    if cfg!(test) || profile != DEFAULT_PROFILE_ID {
+        return None;
+    }
+    Some(Arc::new(Live(house().cloned())))
 }
 
 /// Ends when there is something to look at in the account.
@@ -114,9 +146,9 @@ struct SignIn {
 struct Out {
     account: String,
     at: DateTime<Utc>,
-    /// Only here: it was left for the computer that has him.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    told: bool,
+    /// Only here: when it was left for the computer that has him.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    told: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +222,11 @@ fn replaces(new: Has<'_>, old: Option<Has<'_>>) -> bool {
     }
 }
 
+fn is_lately(left: Option<DateTime<Utc>>) -> bool {
+    // A clock that was put back does not make it wait longer.
+    left.is_some_and(|it| (Utc::now() - it).abs() < chrono::Duration::minutes(LEFT_AGAIN))
+}
+
 /// The record without what is only about this computer.
 fn plain(record: &Connection) -> Connection {
     Connection {
@@ -256,12 +293,12 @@ pub(crate) async fn settle(
             return save_out(&*db.lock().await, profile, provider, None);
         } else {
             // What waits with the other computer does not come back here meanwhile.
-            if !out.told {
+            if !is_lately(out.told) {
                 let gone = Kept::Out {
                     signed_out: out.clone(),
                 };
                 account.leave(request(provider, &gone)).await?;
-                out.told = true;
+                out.told = Some(Utc::now());
                 save_out(&*db.lock().await, profile, provider, Some(&out))?;
             }
             return Ok(());
@@ -275,7 +312,7 @@ pub(crate) async fn settle(
     };
     if replaces(Has::In(&here), has) {
         let standby = standing == Standing::Standby;
-        if standby && here.offered == Some(here.renewals) {
+        if standby && is_lately(here.offered) {
             return Ok(());
         }
         let tokens = load_tokens(profile, provider).map_err(|error| error.to_string())?;
@@ -290,7 +327,7 @@ pub(crate) async fn settle(
         if standby {
             let mine = Kept::In(Box::new(mine));
             account.leave(request(provider, &mine)).await?;
-            here.offered = Some(here.renewals);
+            here.offered = Some(Utc::now());
         } else {
             write(account, provider, mine).await?;
             here.offered = None;
@@ -380,17 +417,42 @@ pub(crate) async fn look(
     let Some(account) = account(profile) else {
         return;
     };
+    if round(db, &*account, profile, endpoints, within).await {
+        let (db, profile, endpoints) = (Arc::clone(db), profile.to_owned(), endpoints.clone());
+        let work: Work = Box::new(move |errand| {
+            Box::pin(async move {
+                round(&db, &*errand, &profile, &endpoints, within).await;
+            })
+        });
+        account.errand(work).await;
+    }
+}
+
+/// One look at every service. True when something is due that only the computer that has him may
+/// do, and this is not the one.
+async fn round(
+    db: &Arc<Mutex<Database>>,
+    account: &dyn Account,
+    profile: &str,
+    endpoints: &Endpoints,
+    within: i64,
+) -> bool {
+    let mut waits = false;
     if account.standing() == Standing::Off {
-        return;
+        return waits;
     }
     for provider in Provider::ALL {
         let lock = refresh_lock(profile, provider);
         let _held = lock.lock().await;
-        settle_quietly(db, &*account, profile, provider).await;
-        if !matches!(account.standing(), Standing::Holder | Standing::Alone) {
+        settle_quietly(db, account, profile, provider).await;
+        let Ok(there) = kept(account, provider) else {
             continue;
+        };
+        let standing = account.standing();
+        if standing == Standing::Standby {
+            waits |= has_to_say(db, profile, provider, there.as_ref()).await;
         }
-        let Ok(Some(Kept::In(it))) = kept(&*account, provider) else {
+        let Some(Kept::In(it)) = there else {
             continue;
         };
         let soon = Utc::now().timestamp() + within;
@@ -398,19 +460,39 @@ pub(crate) async fn look(
         if it.record.status != "ok" || !(runs_out || it.renewing.is_some()) {
             continue;
         }
+        if !matches!(standing, Standing::Holder | Standing::Alone) {
+            waits |= standing == Standing::Standby;
+            continue;
+        }
         let here = connection(&*db.lock().await, profile, provider).filter(|it| it.shared);
         let done = match (here, load_tokens(profile, provider)) {
             // With the tokens here: a renewal that was cut off may have brought newer ones.
             (Some(record), Ok(Some(tokens))) => {
-                renew_here(db, &*account, profile, provider, endpoints, record, tokens).await
+                renew_here(db, account, profile, provider, endpoints, record, tokens).await
             }
             // This computer has one of its own, and looks after the shared one all the same.
-            _ => renew(db, &*account, profile, provider, endpoints, *it, false).await,
+            _ => renew(db, account, profile, provider, endpoints, *it, false).await,
         };
         if let Err(error) = done {
             tracing::warn!(provider = provider.id(), "shared sign-in renewal: {error}");
         }
     }
+    waits
+}
+
+/// Whether a sign-in or sign-out of this computer is not in the account yet.
+async fn has_to_say(
+    db: &Arc<Mutex<Database>>,
+    profile: &str,
+    provider: Provider,
+    there: Option<&Kept>,
+) -> bool {
+    let db = db.lock().await;
+    let has = there.map(Kept::has);
+    let out = load_out(&db, profile, provider);
+    let here = connection(&db, profile, provider);
+    out.is_some_and(|it| replaces(Has::Out(&it), has))
+        || here.is_some_and(|it| replaces(Has::In(&it), has))
 }
 
 /// Renews the shared sign-in this computer uses. The caller holds its [`refresh_lock`].
@@ -423,7 +505,14 @@ pub(crate) async fn renew_here(
     record: Connection,
     tokens: Tokens,
 ) -> Result<Tokens, ConnError> {
-    if !matches!(account.standing(), Standing::Holder | Standing::Alone) {
+    let standing = account.standing();
+    if standing == Standing::Unknown {
+        return Err(ConnError::Unavailable(format!(
+            "Your computers share the {} sign-in through your Noyce account, and this one cannot reach it now. Settings > Jake shows why.",
+            provider.name()
+        )));
+    }
+    if !matches!(standing, Standing::Holder | Standing::Alone) {
         return Err(ConnError::Unavailable(format!(
             "The computer Jake is on renews the {} sign-in for all of your computers, and the new one has not arrived here yet. Try again in a moment.",
             provider.name()
@@ -598,7 +687,7 @@ pub(crate) async fn signed_out(
         let out = Out {
             account: record.account.id.clone(),
             at: Utc::now().max(signed_in_at(record)),
-            told: false,
+            told: None,
         };
         let saved = save_out(&*db.lock().await, profile, provider, Some(&out));
         match saved {
@@ -631,7 +720,6 @@ pub(crate) async fn signed_out(
 
 /// What another computer left for the one that has him (`jake_sign_in`): a new sign-in, or that
 /// the person signed out. The same one twice, or one that is old by now, changes nothing.
-#[cfg_attr(not(test), allow(dead_code))] // Until the inbox is read.
 pub(crate) async fn asked(
     db: &Arc<Mutex<Database>>,
     profile: &str,
@@ -662,7 +750,6 @@ pub(crate) async fn asked(
 
 /// This computer is no longer in the account. When it was the only one the sign-ins stay, as its
 /// own; otherwise they are the others', and go.
-#[cfg_attr(not(test), allow(dead_code))] // Until leaving the account calls it.
 pub(crate) async fn left(
     db: &Arc<Mutex<Database>>,
     profile: &str,

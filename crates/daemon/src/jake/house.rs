@@ -6,7 +6,8 @@
 //!   him, he lives on this computer and nothing here asks anybody anything ([`Role::Off`]).
 //! - As the only computer it has him for good. It asks nothing on its own; only when a phone or
 //!   browser also has his key does it look every half minute whether something waits.
-//! - With several, the one that has him says so every ten seconds, and the others ask every three.
+//! - With several, the one that has him says so every ten seconds, and the others ask as often:
+//!   every three seconds only while it matters, such as when he is free or the person looks at him.
 //!
 //! Two tasks: [`House::tick`] asks who has him, and never waits for the other one;
 //! [`House::carry`] reads, writes, takes in what waits and hands him over.
@@ -15,7 +16,9 @@ use super::account::{Account, Mark, Seated, Storage, Told, Trouble, at_home};
 use crate::automation::store;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
-use noyce_core::jake::home::{Epoch, Freed, LEASE, LOOK, QUIET, RENEW, Turn, may_take, turn};
+use noyce_core::jake::home::{
+    Epoch, Freed, LEASE, LOOK, QUIET, RENEW, SILENT, Turn, may_take, turn,
+};
 use noyce_core::jake::vault::MAX_MESSAGE;
 use noyce_core::jake::{JakeMachine, JakeSettings};
 use noyce_store::Database;
@@ -24,6 +27,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
+
+mod errand;
 
 /// How often the only computer looks for what a phone left, in seconds.
 const ROUND: i64 = 30;
@@ -36,6 +41,9 @@ const JOINED: i64 = ROUND + 15;
 const RESTS: i64 = 20;
 /// A better computer asks again for him after this long.
 const WISH_AGAIN: i64 = 600;
+/// After the person looked at him here, or something else that may bring news, this computer asks
+/// often for this long.
+const STIRRED: i64 = 60;
 /// Changes nobody announced are looked for this often.
 const LOOK_HERE: i64 = 60;
 /// More than this many to write, and the settings show how far it is.
@@ -56,16 +64,11 @@ pub(super) struct Moment {
 impl Moment {
     /// Time that passed until `now`, sleep included.
     fn passed(self, now: Self) -> chrono::Duration {
-        self.steady(now).max(now.at - self.at)
+        self.waited(now).max(now.at - self.at)
     }
 
-    /// Time this computer was awake until `now`: what is waited for does not come in sleep.
+    /// Time to wait by. Not by the clock: set back by hours, it would end no wait for hours.
     fn waited(self, now: Self) -> chrono::Duration {
-        self.steady(now)
-            .min((now.at - self.at).max(chrono::Duration::zero()))
-    }
-
-    fn steady(self, now: Self) -> chrono::Duration {
         let passed = now.up.saturating_sub(self.up);
         chrono::Duration::from_std(passed).unwrap_or(chrono::Duration::MAX)
     }
@@ -113,8 +116,12 @@ pub(super) trait World: Send + Sync {
     /// A message the person left for him. `far`: from a phone or a browser. Answers the id it is
     /// kept under here.
     fn say<'a>(&'a self, message: &'a Value, far: bool) -> BoxFuture<'a, Result<String, String>>;
+    /// He is free: says so to the computers that answer, so none waits for its next look.
+    fn free(&self) -> BoxFuture<'_, ()>;
     /// A request one of his devices left for him.
     fn ask(&self, from: String, request: Value, far: bool) -> BoxFuture<'_, ()>;
+    /// This computer is out of the account. `last`: it was the only one there.
+    fn left(&self, last: bool) -> BoxFuture<'_, Result<(), String>>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -165,6 +172,10 @@ struct State {
     /// The account has no storage for him.
     missing: bool,
     told: Told,
+    /// The last computer that had him, and its epoch.
+    last: Option<(i64, String)>,
+    /// When the person looked at him here, or another computer said that he is free.
+    stirred: Option<Moment>,
     /// Since when he was seen free, and how that came.
     free: Option<(Freed, Moment)>,
     /// Since when this computer is one of his.
@@ -197,6 +208,12 @@ struct State {
     /// Nothing is read or written until then, and how often it failed.
     pause: Option<(Moment, i64)>,
     failures: u32,
+    /// An errand is on its way, how many were, when the last one began, and from which account
+    /// and epoch one began that is not known to be over.
+    errand: bool,
+    errands: u64,
+    went: Option<Moment>,
+    noted: Option<(String, i64)>,
 }
 
 impl State {
@@ -245,7 +262,9 @@ impl State {
             _ if self.missing => NOT_THERE,
             Role::Off | Role::Away => ROUND,
             Role::Unknown if self.alone => ROUND,
-            Role::Unknown | Role::Standby => LOOK,
+            Role::Unknown => LOOK,
+            Role::Standby if self.is_stirred(now) => LOOK,
+            Role::Standby => RENEW,
             Role::Arriving | Role::Holder if self.alone => {
                 // Only a device with his key can leave something or let another one in. The
                 // recovery code can too, but not today.
@@ -256,6 +275,18 @@ impl State {
             Role::Arriving | Role::Holder => RENEW,
         };
         asked.waited(now).num_seconds() >= every
+    }
+
+    /// Whether something may change soon for this computer, which waits. Asked for all day, a small
+    /// question every three seconds is a gigabyte a month.
+    fn is_stirred(&self, now: Moment) -> bool {
+        let lately = |it: Moment| it.waited(now).num_seconds() < STIRRED;
+        let told = &self.told;
+        let silent = told.age_ms.is_none_or(|it| it > SILENT * 1_000);
+        self.sends
+            || self.stirred.is_some_and(lately)
+            || self.wished.is_some_and(|it| lately(it.1))
+            || (told.holder.is_none() || told.released || silent) && !self.waits_for_first()
     }
 
     /// Whether another computer has him and was heard of lately.
@@ -301,6 +332,7 @@ impl House {
         let account = Account::new(db.clone(), storage);
         account.load().await?;
         let sends = account.is_leaving().await;
+        let noted = Self::noted(&db).await;
         Ok(Self {
             db,
             account,
@@ -311,6 +343,7 @@ impl House {
                 alone: false,
                 changed: true,
                 sends,
+                noted,
                 ..State::default()
             }),
             wake: Notify::new(),
@@ -406,7 +439,7 @@ impl House {
         let on = state.told.holder.as_deref().filter(|_| state.is_held());
         let on = on.and_then(|on| state.order.iter().find(|it| it.id == on));
         let why = || match state.order.first() {
-            Some(first) if state.stay && state.told.holder.is_some() => format!(
+            Some(first) if state.waits_for_first() => format!(
                 "Jake stays on {} and goes on when it is on again. What you write waits for him.",
                 first.name
             ),
@@ -434,7 +467,11 @@ impl House {
         let me = state.seat.as_ref().map(|it| it.me.clone());
         let on = match state.role {
             Role::Holder | Role::Arriving => me.clone(),
-            _ => state.told.holder.clone(),
+            // Nobody has him after an errand, and he still belongs there.
+            _ => state.told.holder.clone().or_else(|| {
+                let first = state.order.first().filter(|_| state.waits_for_first());
+                first.map(|it| it.id.clone())
+            }),
         };
         let progress = state
             .progress
@@ -462,6 +499,18 @@ impl House {
         self.state().changed = true;
     }
 
+    /// The person looks at him on this computer: what is new shows soon.
+    pub(super) fn looked(&self) {
+        self.state().stirred = Some(self.world.now());
+    }
+
+    /// The computer that had him says that he is free.
+    pub(super) fn called(&self) {
+        let mut state = self.state();
+        state.stirred = Some(self.world.now());
+        state.asked = None;
+    }
+
     /// Looks at who has him, when it is time to. Called every second.
     pub(super) async fn tick(&self) {
         let now = self.world.now();
@@ -474,13 +523,14 @@ impl House {
             return;
         }
         self.greet();
-        let (epoch, alone) = {
+        let (epoch, alone, errands) = {
             let mut state = self.state();
-            if !state.is_due(now) {
+            if state.errand || !state.is_due(now) {
                 return;
             }
             state.asked = Some(now);
-            (state.epoch.as_ref().map(Epoch::number), state.alone)
+            let epoch = state.epoch.as_ref().map(Epoch::number);
+            (epoch, state.alone, state.errands)
         };
         // From before the question: what is written meanwhile is not in the answer.
         let mark = self.account.mark();
@@ -488,9 +538,12 @@ impl House {
             Some(epoch) if !alone => self.account.beat(&seat, epoch).await,
             _ => self.account.home(&seat).await,
         };
-        if self.state().epoch.as_ref().map(Epoch::number) != epoch {
-            // He was given back or lost while this was asked, so the answer is old.
-            return;
+        {
+            let state = self.state();
+            if state.epoch.as_ref().map(Epoch::number) != epoch || state.errands != errands {
+                // He was given back or lost while this was asked, so the answer is old.
+                return;
+            }
         }
         let before = self.shown();
         match answer {
@@ -632,6 +685,7 @@ impl House {
                 self.state().role = Role::Away;
                 self.world.end().await;
                 let gone = async {
+                    self.world.left(false).await?;
                     super::account::clear(&self.db).await?;
                     super::account::move_files(None).await;
                     self.account.forget("", "").await
@@ -665,7 +719,7 @@ impl House {
         self.greet();
         if role == Role::Off
             && new
-            && let Err(error) = self.stay_apart().await
+            && let Err(error) = self.stay_apart(!mark.others).await
         {
             tracing::warn!("{error}");
         }
@@ -690,7 +744,8 @@ impl House {
         self.show(&before);
     }
 
-    async fn stay_apart(&self) -> Result<(), String> {
+    async fn stay_apart(&self, last: bool) -> Result<(), String> {
+        self.world.left(last).await?;
         self.account.set_mark(|mark| mark.follows = false).await?;
         self.mirror(None).await
     }
@@ -727,6 +782,9 @@ impl House {
         if told.generation != seat.ring.generation() || list > seat.roster_version {
             self.world.follow_key();
         }
+        if self.gave_back(seat, &told).await {
+            return;
+        }
         let theirs = told.position > mark.position;
         if !mark.follows && !mark.mine {
             let mut choose = theirs && self.has_own().await;
@@ -758,6 +816,9 @@ impl House {
             let mut state = self.state();
             state.failed = false;
             state.heard = Some(sent);
+            if let Some(on) = &told.holder {
+                state.last = Some((told.epoch, on.clone()));
+            }
             state.missing = false;
             state.choose = false;
             if matches!(state.trouble.as_deref(), Some(UNREACHED | OLDER)) {
@@ -834,7 +895,9 @@ impl House {
             return false;
         }
         let since = now.at - since.waited(now);
-        may_take(&state.order, &seat.me, state.stay, freed, since, now.at)
+        let by = state.last.as_ref().filter(|it| it.0 == state.told.epoch);
+        let by = by.map(|it| it.1.as_str());
+        may_take(&state.order, &seat.me, state.stay, freed, by, since, now.at)
     }
 
     /// This computer had a copy of him: what is here makes room for what the account has. His
@@ -859,6 +922,10 @@ impl House {
     }
 
     async fn take(&self, seat: &Seated, last: i64) {
+        if let Err(why) = self.takes_for_good().await {
+            tracing::warn!("{why}");
+            return;
+        }
         // Counted from before the request: the database cannot have begun later.
         let sent = self.world.now();
         match self.account.take(seat, last).await {
@@ -1292,11 +1359,15 @@ impl House {
             tracing::warn!("Jake's last changes are not in the account yet: {why}");
         }
         let released = self.account.release(seat, epoch).await;
-        let mut state = self.state();
-        state.lose();
-        state.asked = None;
-        // It is not known whether that came through: the next look says it.
-        released
+        {
+            let mut state = self.state();
+            state.lose();
+            state.asked = None;
+        }
+        // Without an answer it is not known whether that came through: the next look says it.
+        released?;
+        let _ = tokio::time::timeout(LAST_WORK, self.world.free()).await;
+        Ok(())
     }
 
     /// This computer stops or goes to sleep: what is left is written, and he is free at once for
@@ -1334,12 +1405,7 @@ impl House {
             state.holds().filter(|_| here)
         };
         let (seat, epoch) = holds.ok_or("Jake is on another computer.")?;
-        let value = Some(value).filter(|it| !it.is_null());
-        let mut done = self.account.write(&seat, epoch, name, value.clone()).await;
-        if done == Err(Trouble::Behind) {
-            self.pull(&seat).await.map_err(|why| why.to_string())?;
-            done = self.account.write(&seat, epoch, name, value).await;
-        }
+        let done = self.write_as(&seat, epoch, name, value).await;
         done.map_err(|why| {
             if why == Trouble::Lost {
                 let mut state = self.state();
@@ -1348,6 +1414,22 @@ impl House {
             }
             why.to_string()
         })
+    }
+
+    async fn write_as(
+        &self,
+        seat: &Seated,
+        epoch: i64,
+        name: &str,
+        value: Value,
+    ) -> Result<(), Trouble> {
+        let value = Some(value).filter(|it| !it.is_null());
+        let done = self.account.write(seat, epoch, name, value.clone()).await;
+        if done != Err(Trouble::Behind) {
+            return done;
+        }
+        self.pull(seat).await?;
+        self.account.write(seat, epoch, name, value).await
     }
 
     /// Notes in the account that something is about to be sent, before it is. Whoever takes over
@@ -1461,13 +1543,6 @@ pub(crate) fn house() -> Option<&'static Arc<House>> {
 /// The first computer that takes him when the one that has him stops.
 pub(crate) fn next_in_line() -> bool {
     house().is_some_and(|it| it.next_in_line())
-}
-
-/// What this computer is to the account.
-#[allow(dead_code)] // The sign-ins that are renewed ask this; they are joined later.
-pub(crate) fn standing() -> Standing {
-    // Not started is not known: only a look can say that there is no account.
-    house().map_or(Standing::Unknown, |it| it.standing())
 }
 
 /// Keeps him in the account for as long as Noyce runs.

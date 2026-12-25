@@ -23,6 +23,7 @@ import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProj
 import { diffStats } from './local';
 import { drafts } from '../ui/drafts';
 import type { HostCapabilities } from './host-selection';
+import { timeZone } from './jake';
 import { JakeSealed } from './jake-sealed';
 import { doOnce } from './once';
 import { clearOutbox, Outbox } from './outbox';
@@ -251,7 +252,7 @@ export class AccountSource implements Source {
       receipts: () => this.link.capabilities?.features.receipts === true,
       keeps: (chatId) => chatId !== JAKE || jakeTakesLate(this.resolveScopeSync()?.desktopId, this.link.capabilities),
       deliver: ({ id, chatId, text, at, replyTo }) => (chatId === JAKE
-        ? this.link.request({ type: 'jake', op: 'say_late', id, text, written: new Date(at).toISOString(), ...(replyTo ? { reply_to: replyTo } : {}) }, 'jake')
+        ? this.link.request({ type: 'jake', op: 'say_late', id, text, written: new Date(at).toISOString(), zone: timeZone(), ...(replyTo ? { reply_to: replyTo } : {}) }, 'jake')
         : this.deliver(chatId, text, id)),
     });
     const waiting = () => { jakeTakesLate(this.link.desktopId, this.link.capabilities ?? null); void this.outbox.reload(); if (this.live) void this.outbox.flush(); };

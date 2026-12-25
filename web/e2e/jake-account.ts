@@ -94,10 +94,10 @@ export async function startAccount(directory: string): Promise<Account> {
     docker(['run', '-d', '--rm', '--memory', '1g', '--name', db, '-p', '127.0.0.1::3000', '-e', `POSTGRES_PASSWORD=${password}`, POSTGRES]);
     // It restarts once while it sets itself up; only the final server listens on TCP.
     await until('Postgres', () => docker(['exec', db, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
-    psql(['-Xq'], SIGN_INS, 'supabase_admin');
+    psql(['-Xq'], `alter role authenticator login password '${password}'; ${SIGN_INS}`, 'supabase_admin');
     const folder = path.resolve(__dirname, '../../supabase/migrations');
     for (const file of readdirSync(folder).filter((it) => it.endsWith('.sql')).sort()) psql(['-Xq'], readFileSync(path.join(folder, file)));
-    psql(['-Xq'], `alter role authenticator with login password '${password}'; insert into auth.users(id) values ('${OWNER}'); insert into auth.sessions(id,user_id) values ('${signIn}','${OWNER}');`);
+    psql(['-Xq'], `insert into auth.users(id) values ('${OWNER}'); insert into auth.sessions(id,user_id) values ('${signIn}','${OWNER}');`);
     // In the database's own network, so it reaches it on 127.0.0.1 and nothing else does.
     docker(['run', '-d', '--rm', '--memory', '256m', '--name', rest, '--network', `container:${db}`,
       '-e', `PGRST_DB_URI=postgres://authenticator:${password}@127.0.0.1:5432/postgres`, '-e', 'PGRST_DB_SCHEMAS=public', '-e', 'PGRST_DB_ANON_ROLE=anon',
@@ -134,9 +134,9 @@ export async function startAccount(directory: string): Promise<Account> {
       if (gone) return void request.socket.destroy();
       const reply = (status: number, value: unknown) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(value)); };
       if (target.startsWith('/auth/v1/user')) return reply(200, { id: OWNER, aud: 'authenticated', role: 'authenticated', email: 'person@example.com' });
-      const jake = /^\/rest\/v1\/(rpc\/)?noyce_jake_/.test(target);
+      const jake = /^\/rest\/v1\/(rpc\/)?noyce_(jake|lost)_/.test(target);
       if (!jake) {
-        // Not Jake's: the account's list of computers, which is a stand-in.
+        // The account's list of computers, which is a stand-in.
         const answer = await pass(`${directory}${target}`, request, sent);
         response.writeHead(answer.status, { 'Content-Type': 'application/json' });
         return void response.end(answer.body);

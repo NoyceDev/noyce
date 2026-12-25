@@ -2,7 +2,7 @@
 
 use super::{chat, hop};
 use crate::automation::store;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use noyce_core::jake::{BriefKind, MORNING, REMINDER, ThreadMessage};
 use noyce_core::notifications::{excerpt, sanitize_push_id};
 use noyce_store::{Database, JAKE};
@@ -43,7 +43,7 @@ async fn look(db: &Arc<Mutex<Database>>) -> Result<(), String> {
             db.jake_read(Utc::now())?;
         }
         let settings = db.get_notification_settings()?;
-        let may = settings.jake && !settings.is_quiet(Local::now().time());
+        let may = settings.jake && !settings.is_quiet(db.zone()?.now().time());
         Ok(read.filter(|_| may))
     });
     let Some(from) = from.await? else {

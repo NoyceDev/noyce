@@ -2372,6 +2372,7 @@ name = "noyce-store"
 version = "2.5.2"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "noyce-core",
  "rusqlite",
  "serde",

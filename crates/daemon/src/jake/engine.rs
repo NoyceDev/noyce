@@ -22,7 +22,7 @@ use noyce_core::jake::{
 };
 use noyce_core::ledger::{Mark, MarkKind, Origin};
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{Database, Error, JakeStepRow, JakeTask};
+use noyce_store::{Database, Error, JakeStepRow, JakeTask, Zone};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -308,8 +308,9 @@ impl Engine {
         if settings.alerts.is_empty() {
             return Ok(());
         }
-        let day = today(Utc::now());
-        let weekday = day.with_timezone(&chrono::Local).weekday();
+        let zone = store(&self.db, Database::zone).await?;
+        let day = today(Utc::now(), zone);
+        let weekday = day.with_timezone(&zone).weekday();
         let week = day - chrono::Duration::days(weekday.num_days_from_monday().into());
         let mut scopes = vec![
             (AlertScope::Day, None, day, "today".to_owned()),
@@ -443,13 +444,13 @@ impl Engine {
             self.clear_up(&tasks).await?;
             computer = look().await?;
         }
-        let running = tasks.iter().filter(|it| it.status == TaskStatus::Running);
-        computer.load.running_steps = u8::try_from(running.count()).unwrap_or(u8::MAX);
+        computer.load.running_steps = self.running_here(&tasks).await?;
         // Oldest first.
         for task in tasks.iter().rev().filter(due) {
             // Another computer is asked first, which can take a while.
             if list(task).iter().any(|it| it.on.is_some()) {
                 if !self.far.is_busy(&task.id) {
+                    let here = self.goes_on_here(task).await?;
                     let (it, task, now, settings) = (
                         self.clone(),
                         task.clone(),
@@ -460,7 +461,9 @@ impl Engine {
                     self.far.apart(&id, async move {
                         it.start_next(&task, &now, &settings).await.map(|_| ())
                     });
-                    computer.load.running_steps = computer.load.running_steps.saturating_add(1);
+                    if here {
+                        computer.load.running_steps = computer.load.running_steps.saturating_add(1);
+                    }
                 }
                 continue;
             }
@@ -470,6 +473,43 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// How many of `tasks` an agent on this computer works on now. Another computer counts its own.
+    async fn running_here(&self, tasks: &[JakeTask]) -> Result<u8, String> {
+        let running = tasks.iter().filter(|it| it.status == TaskStatus::Running);
+        let running: Vec<String> = running.map(|it| it.id.clone()).collect();
+        let here = store(&self.db, move |db| {
+            let mut here = 0_u8;
+            for task in running {
+                let steps = db.jake_steps(&task)?;
+                let mut open = steps.iter().filter(|it| it.finished_at.is_none());
+                if !open.any(|it| it.machine_id.is_some()) {
+                    here = here.saturating_add(1);
+                }
+            }
+            Ok(here)
+        });
+        here.await
+    }
+
+    /// Whether the next step of `task` runs on this computer, as far as that is known.
+    async fn goes_on_here(&self, task: &JakeTask) -> Result<bool, String> {
+        let (id, project) = (task.id.clone(), task.project_id.clone());
+        let (steps, home) = store(&self.db, move |db| {
+            let mut projects = crate::folders::projects(db)?.into_iter();
+            Ok((db.jake_steps(&id)?, projects.find(|it| it.id == project)))
+        })
+        .await?;
+        let Next::Step { place, .. } = next(task, &steps) else {
+            return Ok(false);
+        };
+        let listed = place.and_then(|it| list(task).get(it as usize - 1));
+        let (Some(on), Some(home)) = (listed.and_then(|it| it.on.as_deref()), home) else {
+            return Ok(true);
+        };
+        let spot = spot::at(&self.db, home, on).await;
+        Ok(spot.is_ok_and(|it| it.machine().is_none()))
     }
 
     /// Starts a task's next step, or notes what it waits for. True when it started.
@@ -748,7 +788,7 @@ impl Engine {
                 let new = !matches!(task.wait, Some(WaitReason::Quota { .. }));
                 wait(WaitReason::Quota { resumes_at }).await?;
                 if let Some(agent) = named.filter(|_| new && listed.is_some()) {
-                    let why = used_up(agent, resumes_at);
+                    let why = used_up(agent, resumes_at, store(&self.db, Database::zone).await?);
                     tell(&self.db, task, BriefKind::ApprovalWaiting, &why).await?;
                 }
                 return Ok(false);
@@ -997,7 +1037,7 @@ impl Engine {
                 None => {
                     let folder = task.wanted.as_ref().and_then(|it| it.folder.as_ref());
                     let folder = folder.unwrap_or(&home.repo_root);
-                    guest::check(&self.db, &self.host, &who, Path::new(folder)).await
+                    guest::check(&self.db, &self.host, None, &who, Path::new(folder)).await
                 }
             };
             match said {
@@ -1246,7 +1286,7 @@ pub(super) async fn budget(
     let (task, day) = store(db, move |db| {
         Ok((
             db.jake_usage(Some(&id), from)?,
-            db.jake_usage(None, today(Utc::now()))?,
+            db.jake_usage(None, today(Utc::now(), db.zone()?))?,
         ))
     })
     .await?;
@@ -1442,9 +1482,9 @@ pub(super) fn next(task: &JakeTask, steps: &[JakeStepRow]) -> Next {
 }
 
 /// Says that the plan of a named agent has no room, and until when.
-fn used_up(agent: &str, back: Option<DateTime<Utc>>) -> String {
+fn used_up(agent: &str, back: Option<DateTime<Utc>>, zone: Zone) -> String {
     let name = noyce_core::effort::agent_name(agent);
-    let back = back.map(|at| at.with_timezone(&chrono::Local).format("%A at %H:%M"));
+    let back = back.map(|at| at.with_timezone(&zone).format("%A at %H:%M"));
     match back {
         Some(back) => format!(
             "{name} has used up its limit until {back}. I go on then, or tell me who does it instead."

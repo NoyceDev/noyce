@@ -113,7 +113,7 @@ test.beforeAll(async () => {
   [one, two, three] = await Promise.all([computer('one', 'a'.repeat(32)), computer('two', 'b'.repeat(32)), computer('three', 'c'.repeat(32))]);
   // The phone reaches the first computer over Remote, as a device that is signed in.
   const on = await fetch(`${one.base}/api/v1/remote/devices`, { method: 'POST', headers: { Authorization: `Bearer ${one.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'enable_account_access', remote_access_confirmed: true }) });
-  expect(on.ok).toBe(true);
+  expect(on.ok, await on.clone().text()).toBe(true);
   phone = spawn(process.execPath, [path.join(__dirname, 'jake-phone.mjs')], {
     stdio: ['pipe', 'pipe', 'inherit'],
     env: { ...process.env, PHONE_DIRECTORY: `http://${cloud.url}`, PHONE_RELAY: `127.0.0.1:${relay.port}`, PHONE_OWNER: OWNER, PHONE_DESKTOP: 'a'.repeat(32), PHONE_ACCOUNT: account.url('phone'), PHONE_KEY: account.key, PHONE_TOKEN: account.token },
@@ -497,7 +497,7 @@ test('start over deletes Jake from the account and nothing from a computer, and 
 test('every call the programs made is one the database has, with its names and its types', () => {
   // What the database takes, read from the database itself.
   const takes = new Map(account.sql(`select proname || '|' || pronargdefaults || '|' || pg_get_function_identity_arguments(oid) from pg_proc
-    where proname like 'noyce\\_jake\\_%' and has_function_privilege('authenticated', oid, 'execute') order by 1;`).split('\n').map((line) => {
+    where proname ~ '^noyce_(jake|lost)_' and has_function_privilege('authenticated', oid, 'execute') order by 1;`).split('\n').map((line) => {
     const [name, defaults, args] = line.split('|');
     const all = args ? args.split(', ').map((it) => { const [arg, ...type] = it.split(' '); return { arg, type: type.join(' ') }; }) : [];
     return [name, { all, needed: all.slice(0, all.length - Number(defaults)).map((it) => it.arg) }] as const;
@@ -525,9 +525,10 @@ test('every call the programs made is one the database has, with its names and i
   }
   expect([...new Set(wrong)]).toEqual([]);
   // The whole way used every function a device calls today. The four of step 1 (take, release,
-  // put, send) ask for the proof too and are called by nothing yet: they are tested in SQL.
-  expect([...called].sort()).toEqual(['computer noyce_jake_first', 'computer noyce_jake_list', 'computer noyce_jake_put_roster', 'computer noyce_jake_remove', 'computer noyce_jake_seal', 'computer noyce_jake_start_over', 'phone noyce_jake_list']);
-  expect([...takes.keys()].filter((name) => ![...called].some((it) => it.endsWith(` ${name}`)))).toEqual(['noyce_jake_put', 'noyce_jake_release', 'noyce_jake_send', 'noyce_jake_take']);
+  // put, send) ask for the proof too and are called by nothing yet: they are tested in SQL. The
+  // step for a lost device has its own whole way (lost-device-account.spec.ts).
+  expect([...called].sort()).toEqual(['computer noyce_jake_first', 'computer noyce_jake_list', 'computer noyce_jake_put_roster', 'computer noyce_jake_remove', 'computer noyce_jake_seal', 'computer noyce_jake_start_over', 'computer noyce_lost_state', 'phone noyce_jake_list']);
+  expect([...takes.keys()].filter((name) => ![...called].some((it) => it.endsWith(` ${name}`)))).toEqual(['noyce_jake_put', 'noyce_jake_release', 'noyce_jake_send', 'noyce_jake_take', 'noyce_lost_device']);
   // Every read named columns the tables have, and nothing was refused for its shape: only
   // what the steps above name was refused at all (a proof of the key before, a list that moved
   // on, a second first key, a key for a device that is not listed, an account that is full).

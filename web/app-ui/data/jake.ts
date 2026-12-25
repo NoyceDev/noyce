@@ -65,10 +65,15 @@ export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: stri
 /** Said on a phone or browser that has no key of his, while no computer answers. */
 export const NOT_APPROVED = 'This device cannot read Jake by itself yet. When a computer that has him is on, open Jake\u2019s settings here, show a code under Computers and phones, and type it on that computer.';
 
+/** Said along with these, so his reminders go by the clock of the person, not of the computer he runs on. */
+const WITH_ZONE = ['say', 'settings', 'state'];
+export const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 /** Asks Jake for something. Throws what the desktop said when it could not. */
 export async function askJake<T = JakeState>(source: Source, op: string, more: Record<string, unknown> = {}): Promise<T> {
   try {
-    return await source.command({ type: 'jake', op, ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T;
+    const zone = WITH_ZONE.includes(op) && timeZone();
+    return await source.command({ type: 'jake', op, ...(zone && { zone }), ...more }, 'jake', op === 'approve' || op === 'connect' ? 120_000 : undefined) as unknown as T;
   } catch (error) {
     // What Noyce before 2.4.4 answers. The phone's own console is newer than the computer it shows.
     if (error instanceof Error && /unsupported remote command/i.test(error.message)) throw new Error('The Noyce on this computer is from before Jake. Update it there, then try again.');

@@ -94,14 +94,14 @@ async fn the_only_computer_asks_nothing_and_with_a_phone_it_only_looks() {
 }
 
 #[tokio::test]
-async fn a_computer_that_waits_asks_one_small_question_every_three_seconds() {
-    alone!("a_computer_that_waits_asks_one_small_question_every_three_seconds");
+async fn a_computer_that_waits_asks_one_small_question_every_ten_seconds() {
+    alone!("a_computer_that_waits_asks_one_small_question_every_ten_seconds");
     let (cloud, one, two) = two().await;
     run(&cloud, &[&one, &two], 3).await;
-    (cloud.asked(&id(1)), cloud.asked(&id(2)));
+    let _ = (cloud.asked(&id(1)), cloud.asked(&id(2)));
     let position = cloud.kept().position;
     run(&cloud, &[&one, &two], 600).await;
-    assert_eq!(cloud.asked(&id(2)), vec!["noyce_jake_home"; 200]);
+    assert_eq!(cloud.asked(&id(2)), vec!["noyce_jake_home"; 60]);
     assert_eq!(cloud.asked(&id(1)), vec!["noyce_jake_beat"; 60]);
     assert_eq!(cloud.kept().position, position);
     assert_eq!(
@@ -113,21 +113,85 @@ async fn a_computer_that_waits_asks_one_small_question_every_three_seconds() {
 }
 
 #[tokio::test]
+async fn it_asks_every_three_seconds_only_while_something_may_change_soon() {
+    alone!("it_asks_every_three_seconds_only_while_something_may_change_soon");
+    let (cloud, one, two) = two().await;
+    let asks = async |on: &[&Computer], secs| {
+        cloud.asked(&id(2));
+        run(&cloud, on, secs).await;
+        cloud.asked(&id(2)).len()
+    };
+    assert_eq!(asks(&[&one, &two], 60).await, 6, "quiet");
+    // The person opens his chat here.
+    two.house.looked();
+    let often = asks(&[&one, &two], 60).await;
+    assert!((19..=21).contains(&often), "{often} while they look");
+    run(&cloud, &[&one, &two], 10).await;
+    assert_eq!(asks(&[&one, &two], 60).await, 6, "quiet again");
+    // The one that has him missed a word.
+    let often = asks(&[&two], 30).await;
+    assert!((5..=11).contains(&often), "{often} while it is silent");
+    until(&cloud, &[&two], async || two.house.here()).await;
+    // A better one is back, and asks for him while he is busy: often at first, not for hours.
+    two.world.busy.store(true, Ordering::Relaxed);
+    let one = one.again().await;
+    run(&cloud, &[&one, &two], 100).await;
+    cloud.asked(&id(1));
+    run(&cloud, &[&one, &two], 300).await;
+    assert_eq!(cloud.asked(&id(1)).len(), 30);
+}
+
+/// The order holds although each looks at another moment, and nobody waits for the one that left.
+#[tokio::test]
+async fn given_back_he_goes_to_the_best_one_that_is_on() {
+    alone!("given_back_he_goes_to_the_best_one_that_is_on");
+    for at in 0..10 {
+        for on in [true, false] {
+            let cloud = Cloud::new(4, 1);
+            let one = Computer::new(&cloud, 1, 4, 1).await;
+            one.hears("first").await;
+            run(&cloud, &[&one], 3).await;
+            let two = Computer::new(&cloud, 2, 4, 1).await;
+            run(&cloud, &[&one, &two], at).await;
+            let three = Computer::new(&cloud, 3, 4, 1).await;
+            run(&cloud, &[&one, &two, &three], 70).await;
+            one.house.stop().await;
+            if on {
+                let secs = until(&cloud, &[&two, &three], async || two.house.here()).await;
+                assert!(secs <= 12, "{secs} seconds");
+                run(&cloud, &[&two, &three], 60).await;
+                assert_eq!(standings(&[&three]), [Standing::Standby]);
+                assert_eq!(cloud.kept().epoch, 2, "he moved once");
+            } else {
+                let secs = until(&cloud, &[&three], async || three.house.here()).await;
+                assert!((15..=27).contains(&secs), "{secs} seconds");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn what_changes_is_in_the_account_within_two_seconds_and_soon_on_the_others() {
     alone!("what_changes_is_in_the_account_within_two_seconds_and_soon_on_the_others");
     let (cloud, one, two) = two().await;
     one.hears("m1").await;
     run(&cloud, &[&one, &two], 2).await;
     assert!(cloud.read().contains_key("row/jake_message/m1"));
-    run(&cloud, &[&one, &two], 3).await;
+    run(&cloud, &[&one, &two], 9).await;
     assert!(two.knows("m1").await);
+    // Where the person looks it is there sooner.
+    two.house.looked();
+    run(&cloud, &[&one, &two], 3).await;
+    one.hears("m3").await;
+    run(&cloud, &[&one, &two], 5).await;
+    assert!(two.knows("m3").await);
     // Also what nobody announced.
     one.db
         .lock()
         .await
         .jake_add_message("m2", "m2", Utc::now())
         .unwrap();
-    run(&cloud, &[&one, &two], 70).await;
+    run(&cloud, &[&one, &two], 75).await;
     assert!(two.knows("m2").await);
 }
 
@@ -167,6 +231,7 @@ async fn a_computer_without_a_connection_stops_before_the_next_one_starts() {
         let (on, why) = one.house.elsewhere();
         assert!(on.is_none() && why.as_deref() == Some(UNREACHED), "{why:?}");
         // What it did not get out is not lost: he is read back first, then it is written.
+        two.world.busy.store(true, Ordering::Relaxed);
         one.cut(false);
         run(&cloud, &[&one, &two], 10).await;
         assert_eq!(standings(&[&two]), [Standing::Holder]);
@@ -220,20 +285,48 @@ async fn a_changed_clock_gives_nobody_more_time() {
         until(&cloud, &[&one, &two], async || two.house.here()).await;
         run(&cloud, &[&one, &two], 60).await;
         assert!(two.house.here());
+
+        // With a connection he stays where he is, and both go on asking.
+        let (cloud, one, two) = self::two().await;
+        *one.world.clock.lock().unwrap() = chrono::Duration::hours(hours);
+        *two.world.clock.lock().unwrap() = chrono::Duration::hours(hours);
+        run(&cloud, &[&one, &two], 60).await;
+        let _ = (cloud.asked(&id(1)), cloud.asked(&id(2)));
+        run(&cloud, &[&one, &two], 60).await;
+        assert_eq!(
+            standings(&[&one, &two]),
+            [Standing::Holder, Standing::Standby]
+        );
+        assert_eq!(cloud.asked(&id(1)).len(), 6);
+        assert_eq!(cloud.asked(&id(2)).len(), 6);
     }
 }
 
 #[tokio::test]
 async fn given_back_he_is_on_the_next_one_within_seconds_with_the_last_word() {
     alone!("given_back_he_is_on_the_next_one_within_seconds_with_the_last_word");
+    // The next one is told, or its next look comes.
+    for told in [true, false] {
+        for at in 0..10 {
+            let (cloud, one, two) = two().await;
+            run(&cloud, &[&one, &two], at).await;
+            one.hears("the last word").await;
+            one.house.stop().await;
+            assert!(!one.house.here());
+            assert_eq!(one.world.count("pack "), 1, "his work goes along");
+            assert_eq!(one.world.count("free"), 1);
+            if told {
+                two.house.called();
+            }
+            let secs = until(&cloud, &[&two], async || two.house.here()).await;
+            assert!(secs <= if told { 2 } else { 12 }, "{secs} seconds");
+            assert!(two.knows("the last word").await);
+        }
+    }
+
     let (cloud, one, two) = two().await;
-    one.hears("the last word").await;
     one.house.stop().await;
-    assert!(!one.house.here());
-    assert_eq!(one.world.count("pack "), 1, "his work goes along");
-    let secs = until(&cloud, &[&two], async || two.house.here()).await;
-    assert!(secs <= 10, "{secs} seconds");
-    assert!(two.knows("the last word").await);
+    until(&cloud, &[&two], async || two.house.here()).await;
 
     // The first in the person's order gets him back once it is there again, but not in the
     // middle of something.
@@ -245,7 +338,7 @@ async fn given_back_he_is_on_the_next_one_within_seconds_with_the_last_word() {
     );
     two.world.busy.store(false, Ordering::Relaxed);
     let secs = until(&cloud, &[&one, &two], async || one.house.here()).await;
-    assert!(secs <= 10, "{secs} seconds");
+    assert!(secs <= 12, "{secs} seconds");
     assert_eq!(two.world.count(&format!("pack {}", id(1))), 1);
     run(&cloud, &[&one, &two], 700).await;
     assert!(one.house.here(), "and he stays there");
@@ -286,10 +379,16 @@ async fn with_stay_on_he_waits_for_the_first_computer() {
     };
     let settings = one.change(order(|it| it.stay = true)).await;
     one.house.reorder(&settings);
-    run(&cloud, &[&one, &two], 6).await;
+    run(&cloud, &[&one, &two], 12).await;
     assert!(!two.house.next_in_line());
     let one = {
+        cloud.asked(&id(2));
         run(&cloud, &[&two], 3_600).await;
+        let asked = cloud.asked(&id(2)).len();
+        assert!(
+            asked <= 361,
+            "it never takes him, so it asks calmly: {asked}"
+        );
         assert_eq!(standings(&[&two]), [Standing::Standby]);
         let (on, why) = two.house.elsewhere();
         assert!(on.is_none() && why.unwrap().contains("stays on Device 1"));
@@ -301,7 +400,7 @@ async fn with_stay_on_he_waits_for_the_first_computer() {
     let settings = one.change(order(|it| it.machines.reverse())).await;
     one.house.reorder(&settings);
     let secs = until(&cloud, &[&one, &two], async || two.house.here()).await;
-    assert!(secs <= 20, "{secs} seconds");
+    assert!(secs <= 30, "{secs} seconds");
     run(&cloud, &[&one, &two], 700).await;
     assert_eq!(
         standings(&[&one, &two]),
@@ -385,7 +484,9 @@ async fn killed_at_any_step_of_a_send_the_next_one_knows_of_it() {
                     return;
                 }
                 step(OutboxState::Publishing, OutboxState::Published).await;
-                while one.second().await {}
+                while one.second().await {
+                    cloud.pass(Duration::from_secs(1));
+                }
             };
             tokio::select! {
                 () = one.line.dead.notified() => {}
@@ -426,7 +527,7 @@ async fn who_does_not_have_him_sends_nothing() {
     assert!(one.house.about_to_send(&names).await.is_ok());
     assert!(cloud.read().contains_key(&names[0]));
     one.house.write("projects", json!([1])).await.unwrap();
-    run(&cloud, &[&one, &two], 5).await;
+    run(&cloud, &[&one, &two], 12).await;
     assert_eq!(two.house.account.read("projects"), Some(json!([1])));
 }
 
@@ -443,7 +544,7 @@ async fn a_message_from_the_phone_counts_once_wherever_it_is_cut_off() {
                 cloud.leave(3, 22, &json!({"kind": "do", "request": {"op": "tick"}}));
                 *one.line.dies.lock().unwrap() = Some((request, after));
                 let killed = async || {
-                    for _ in 0..15 {
+                    for _ in 0..40 {
                         cloud.pass(Duration::from_secs(1));
                         if !one.second().await {
                             return true;
@@ -501,7 +602,7 @@ async fn killed_at_any_request_nothing_is_lost_and_nothing_written_twice() {
             }
             let one = one.again().await;
             until(&cloud, &[&one, &two], async || one.house.here()).await;
-            run(&cloud, &[&one, &two], 10).await;
+            run(&cloud, &[&one, &two], 15).await;
             assert_eq!(
                 one.rows().await,
                 two.rows().await,
@@ -663,7 +764,7 @@ async fn an_older_state_of_the_account_is_not_followed() {
     let (cloud, one, two) = two().await;
     let old = cloud.kept().clone();
     one.hears("m1").await;
-    run(&cloud, &[&one, &two], 6).await;
+    run(&cloud, &[&one, &two], 12).await;
     drop(one);
     {
         let mut kept = cloud.kept();

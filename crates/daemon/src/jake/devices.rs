@@ -55,6 +55,8 @@ use tokio::sync::{Mutex, Notify};
 const STATE_FILE: &str = "jake-devices.json";
 /// How often a device looks for its answer or for what is not finished.
 const ROUND: Duration = Duration::from_secs(30);
+/// The same while a code is on the screen: the person has just said yes and waits for it.
+const SHOWN: Duration = Duration::from_secs(3);
 /// How often it looks on its own when nothing waits. [`super::house`] hears of a new key or a new
 /// list with every answer it gets, and wakes this then.
 const SELDOM: Duration = Duration::from_secs(3_600);
@@ -1680,6 +1682,17 @@ fn follows(state: &State) -> bool {
     state.join.is_some() || state.via.is_some() || state.owed.is_some() || ring(state).is_some()
 }
 
+/// How long until this device looks again.
+fn next_look(state: &State, now: DateTime<Utc>) -> Duration {
+    if state.join.as_ref().is_some_and(|it| it.until > now) {
+        SHOWN
+    } else if waits(state) {
+        ROUND
+    } else {
+        SELDOM
+    }
+}
+
 /// Whether something is not finished, so this device looks again soon.
 fn waits(state: &State) -> bool {
     state.join.is_some()
@@ -1825,8 +1838,7 @@ async fn open(client: &reqwest::Client) -> Result<(crate::sync::CloudAuth, State
 /// Looks for news now and then, soon again while something waits, and at once after a change here.
 pub(crate) async fn serve() {
     loop {
-        let every = if once().await { ROUND } else { SELDOM };
-        let _ = tokio::time::timeout(every, WAKE.notified()).await;
+        let _ = tokio::time::timeout(once().await, WAKE.notified()).await;
     }
 }
 
@@ -1940,20 +1952,24 @@ fn seated(state: &State, owner: &str) -> Seat {
     }))
 }
 
-/// Answers whether something waits, so it is looked at again soon.
-async fn once() -> bool {
+/// Answers when to look again.
+async fn once() -> Duration {
     let _guard = LOCK.lock().await;
     let before = load(&state_path());
     // A device that has nothing to do with Jake's key asks the account nothing.
     if !follows(&before) {
-        return false;
+        return SELDOM;
     }
     let Ok(client) = link::client() else {
-        return true;
+        return ROUND;
     };
     let Ok((auth, mut state)) = open(&client).await else {
         // Signed out, or without a connection.
-        return session_owner().is_some();
+        return if session_owner().is_some() {
+            ROUND
+        } else {
+            SELDOM
+        };
     };
     let cloud = Rest {
         client: &client,
@@ -1968,7 +1984,7 @@ async fn once() -> bool {
         }
         crate::changes::notify(&["jake"], Vec::new());
     }
-    waits(&state)
+    next_look(&state, Utc::now())
 }
 
 fn refusal(message: &str) -> Value {

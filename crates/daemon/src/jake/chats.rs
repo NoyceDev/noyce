@@ -158,6 +158,7 @@ async fn list(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
     if chats.is_empty() {
         return Ok("There is no such chat.".to_owned());
     }
+    let zone = store(db, Database::zone).await?;
     let mut out = String::new();
     for it in chats.iter().take(MOST) {
         let part = |key: &str| it[key].as_str().unwrap_or("unknown").to_owned();
@@ -165,7 +166,7 @@ async fn list(db: &Arc<Mutex<Database>>, args: &Value) -> Result<String, String>
         let at = DateTime::parse_from_rfc3339(at).map_or_else(
             |_| String::new(),
             |at| {
-                let at = at.with_timezone(&chrono::Local);
+                let at = at.with_timezone(&zone);
                 at.format(", %a %-d %b %H:%M").to_string()
             },
         );

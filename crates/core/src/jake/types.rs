@@ -409,6 +409,9 @@ pub struct JakeSettings {
     pub nudges: bool,
     /// When he says good morning, in the person's own time. Without one he does not.
     pub morning_at: Option<NaiveTime>,
+    /// The time zone the person is in, like `Asia/Karachi`, as the device they talk to him from
+    /// says it. Until one did, the clock of the computer he runs on counts.
+    pub time_zone: Option<String>,
     /// Deletes messages after this many days, but never important ones. Without it they stay.
     pub keep_days: Option<u32>,
     /// When the person last cleared the conversation: older news is not shown any more.
@@ -484,6 +487,7 @@ impl Default for JakeSettings {
             stay: false,
             nudges: true,
             morning_at: None,
+            time_zone: None,
             keep_days: None,
             cleared_at: None,
             sources: vec![EventSource::Quota, EventSource::Local],

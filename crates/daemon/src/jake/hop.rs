@@ -7,13 +7,14 @@
 use super::guest::Said;
 use super::house::{self, House, Moment, Seat, Standing, World, house};
 use super::link::{Link, proof};
-use super::{account, chat, devices, work};
+use super::{account, chat, devices, sign_ins, work};
 use crate::automation::store;
 use crate::bot_lease::machine_name;
 use crate::remote::CommandOrigin;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use noyce_core::jake::{JakeMachine, JakeSettings, Quote, StepKind, TaskStatus};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::{Database, Error};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -126,6 +127,13 @@ pub(crate) fn here() -> bool {
 /// Whether no other computer can have him.
 pub(super) fn alone() -> bool {
     house().is_none_or(|it| it.alone())
+}
+
+/// The person looks at him on this computer.
+pub(super) fn looked() {
+    if let Some(house) = house() {
+        house.looked();
+    }
 }
 
 /// Whether he may begin something that takes long here.
@@ -569,6 +577,10 @@ async fn answered(db: &Arc<Mutex<Database>>, request: &Value, key: &str) -> Resu
             let has = has.map_err(|error| error.to_string())?;
             Ok(json!({"type": "jake_peer", "has": has}))
         }
+        "free" => {
+            house().ok_or("Jake is not here.")?.called();
+            Ok(json!({"type": "jake_peer"}))
+        }
         "push" => {
             take(request).await?;
             Ok(json!({"type": "jake_peer"}))
@@ -745,7 +757,7 @@ async fn leave_message(
     let message = json!({
         "kind": "say", "id": id, "text": account::portable(json!(text)), "at": at,
         "files": files, "reply_to": word("reply_to"), "from": word("from"),
-        "phone": request["phone"],
+        "phone": request["phone"], "zone": word("zone"),
     });
     // First where it cannot get lost.
     house.leave(&account::inbox_id(id), message).await?;
@@ -939,6 +951,22 @@ impl World for Noyce {
         })
     }
 
+    fn free(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {
+            let Some(seat) = house().and_then(|it| it.seat()) else {
+                return;
+            };
+            let others = seat.computers().filter(|it| it.id != seat.me);
+            let tell = others.map(|machine| async move {
+                if let Ok(peer) = peer(&machine) {
+                    // One that is not told looks by itself.
+                    let _ = peer.ask(json!({"type": "jake_peer", "op": "free"})).await;
+                }
+            });
+            futures_util::future::join_all(tell).await;
+        })
+    }
+
     fn say<'a>(&'a self, message: &'a Value, far: bool) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             let word = |key: &str| message[key].as_str();
@@ -946,6 +974,9 @@ impl World for Noyce {
             let answers = word("reply_to");
             for file in message["files"].as_array().into_iter().flatten() {
                 fetch(file).await;
+            }
+            if let Some(zone) = word("zone").map(str::to_owned) {
+                store(&self.db, move |db| db.jake_told_zone(&zone, true)).await?;
             }
             let at = word("at").and_then(|it| it.parse::<DateTime<Utc>>().ok());
             // A phone may have written it over an old picture of him, so a yes in it is none. The
@@ -967,6 +998,18 @@ impl World for Noyce {
 
     fn ask(&self, from: String, request: Value, far: bool) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            if request["type"] == "jake_sign_in" {
+                // A phone or a browser has no sign-in of its own that it could leave.
+                let taken = if far {
+                    Err("It is not from a computer.".to_owned())
+                } else {
+                    sign_ins::asked(&self.db, DEFAULT_PROFILE_ID, &request).await
+                };
+                if let Err(why) = taken {
+                    tracing::info!("a sign-in was not taken over, from {from}: {why}");
+                }
+                return;
+            }
             let request = account::at_home(request);
             if !may_wait(&request) {
                 tracing::info!("a yes that names no text was not taken, from {from}");
@@ -982,6 +1025,10 @@ impl World for Noyce {
 
     fn end(&self) -> BoxFuture<'_, ()> {
         Box::pin(chat::leave(&self.db))
+    }
+
+    fn left(&self, last: bool) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(sign_ins::left(&self.db, DEFAULT_PROFILE_ID, last))
     }
 }
 

@@ -2996,3 +2996,21 @@ async fn a_device_that_is_a_step_behind_follows_and_tries_again_by_itself() {
 /// The proofs of the review of 2026-12-25, turned around: each passes only with its fix.
 #[path = "devices_review_tests.rs"]
 mod review;
+
+#[test]
+fn a_device_that_shows_a_code_looks_every_few_seconds_until_the_code_runs_out() {
+    let now = Utc::now();
+    let mut state = State {
+        join: Some(Join {
+            code: "code".into(),
+            until: now + chrono::Duration::minutes(10),
+            wrong: false,
+        }),
+        ..State::default()
+    };
+    assert_eq!(next_look(&state, now), SHOWN);
+    let later = now + chrono::Duration::minutes(11);
+    assert_eq!(next_look(&state, later), ROUND);
+    state.join = None;
+    assert_eq!(next_look(&state, now), SELDOM);
+}

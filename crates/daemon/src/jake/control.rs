@@ -84,6 +84,9 @@ async fn answer(
         // Before it goes from one computer to the next.
         super::chats::may_ask(&request["request"])?;
     }
+    if op == "thread" || flag("looks") == Some(true) {
+        super::hop::looked();
+    }
     let mut looks = None;
     // The person sits at the computer it is about.
     match op.as_str() {
@@ -149,6 +152,11 @@ async fn answer(
         if op == "wake" {
             return Ok(json!({"type": "jake"}));
         }
+    }
+    // He is here. Everything he does by the clock is by the person's.
+    if let Some(zone) = word("zone").filter(|_| super::hop::here()) {
+        let (zone, talks) = (zone.to_owned(), op != "state");
+        crate::automation::store(db, move |db| db.jake_told_zone(&zone, talks)).await?;
     }
     match op.as_str() {
         "state" => return crate::automation::store(db, state).await,
@@ -512,7 +520,7 @@ pub(super) fn look(db: &Database) -> Result<(Mood, String, Outfit), noyce_store:
         });
     }
     let settings = db.jake_settings()?;
-    let local = now.with_timezone(&chrono::Local);
+    let local = now.with_timezone(&db.zone()?);
     let around = Around {
         watches: settings.enabled && !settings.sources.is_empty(),
         paused: settings.enabled && settings.paused,
@@ -559,7 +567,7 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
         "settings": settings,
         "tasks": tasks,
         "brief": db.jake_brief_items(false)?,
-        "usage_today": db.jake_usage(None, today(now))?,
+        "usage_today": db.jake_usage(None, today(now, db.zone()?))?,
     }))
 }
 

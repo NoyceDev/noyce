@@ -10,6 +10,7 @@ import { Icon } from '../ui/Icon';
 import { ClearChat } from '../ui/jake/ClearChat';
 import { LoadingState } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
+import { SectionHelp } from '../ui/SectionHelp';
 import { SkSettings } from '../ui/Skeleton';
 import { JakeComputers } from './JakeComputers';
 import { JakeDevices } from './JakeDevices';
@@ -54,7 +55,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); setMachines(state.machines ?? {}); setAway(state.away ?? ''); setKeyed(state.keyed === true); };
   const load = useCallback(() => {
     setError('');
-    askJake(source, 'state').then(take, (e: Error) => setError(e.message));
+    askJake(source, 'state', { looks: true }).then(take, (e: Error) => setError(e.message));
     source.projects().then((all) => setPlaces(all.flatMap((it) => (it.id ? [{ id: it.id, name: it.name }] : []))), () => undefined);
   }, [source]);
   useEffect(load, [load]);
@@ -85,6 +86,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   return (
     <>
       {(error || away) && <p className="error" role="alert">{error || away}</p>}
+      <SectionHelp doc="jake" topic="Jake">What he can do, what waits for your yes, and his limits.</SectionHelp>
       <Group>
         <Row title="Take on tickets" desc="Off, he still answers and reminds you."><Switch label="Take on tickets" on={value.enabled} onChange={(enabled) => void set({ enabled })} /></Row>
         <Row title="On my phone" desc={phone ? 'Changed at your computer.' : keyed ? 'Text him from your phone. Only your devices that have his key can read him.' : 'Text him from your phone. Every device that is signed in to your Noyce account can then read him.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>

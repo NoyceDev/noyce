@@ -477,8 +477,8 @@ impl Database {
 
     /// Leaves out what waits for the end of the quiet hours.
     fn unless_quiet(&self) -> Result<&'static str, Error> {
-        let now = chrono::Local::now().time();
-        Ok(if self.get_notification_settings()?.is_quiet(now) {
+        let settings = self.get_notification_settings()?;
+        Ok(if settings.is_quiet(self.zone()?.now().time()) {
             ASKED_FOR
         } else {
             "1"

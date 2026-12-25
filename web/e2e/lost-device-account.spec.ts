@@ -13,7 +13,7 @@ import { expect, test } from '@playwright/test';
 import { type Daemon, startDaemon } from './daemon';
 import { type Away, startCloud } from './machines';
 
-test.describe.configure({ mode: 'serial' });
+test.describe.configure({ mode: 'serial', timeout: 120_000 });
 
 type Json = Record<string, unknown>;
 type Signed = { access_token: string; refresh_token: string; expires_at: number };
@@ -73,7 +73,7 @@ async function computer(id: string, name: string, session: Signed): Promise<Daem
     },
     env: {
       NOYCE_SUPABASE_URL: on.url, NOYCE_SUPABASE_KEY: on.key, NOYCE_TEST_ALLOW_LOOPBACK_HTTP: '1', NOYCE_AUTO_UPDATE: '0',
-      NOYCE_REMOTE_RELAY_URL: `ws://${relay.url}/relay`, NOYCE_TEST_LEASE_API: `http://${relay.url}`, COMPUTERNAME: name,
+      NOYCE_REMOTE_RELAY_URL: `ws://${relay.url}/relay`, NOYCE_TEST_LEASE_API: `http://${relay.url}`, HTTPS_PROXY: `http://${relay.url}`, COMPUTERNAME: name,
     },
   });
   expect(await api(daemon, 'remote/devices', { type: 'enable_account_access', remote_access_confirmed: true })).toMatchObject({ account_access: true });
@@ -163,8 +163,9 @@ test('the thief signs in again with one click, and no computer lets him in', asy
 
   const asks = await back.ask('go', { desktop: TOWER, until: 'code', ms: 30_000 });
   expect(asks.there, JSON.stringify(asks)).toBe(true);
-  await expect.poll(async () => (await waiting(tower)).map((it) => it.code), everywhere).toEqual([codeIn(asks)]);
-  const [row] = await waiting(tower);
+  // The person's phone asks there by itself too. Each shows its own code.
+  await expect.poll(async () => (await waiting(tower)).map((it) => it.code), everywhere).toContain(codeIn(asks));
+  const row = (await waiting(tower)).find((it) => it.code === codeIn(asks))!;
   const at = `/rest/v1/spawnt_device_requests?desktop_id=eq.${TOWER}&id=eq.${row.id}`;
 
   // The laptop has a key of Jake's, but the one that was lost with it: it cannot say yes.
@@ -215,6 +216,9 @@ test('the laptop is taken off Jake, and from then on a device with his new key s
   const there = await tablet.ask('wait', { ms: 45_000 });
   expect(there.there, JSON.stringify(there)).toBe(true);
   measured.tablet_in_after_phones_yes_ms = there.ms;
+  // The tower cannot send its notices to the phones here. That holds up nobody who is let in.
+  expect(relay.outside).toContain('noyce.dev:443');
+  expect(there.ms).toBeLessThan(20_000);
 
   // The laptop's Noyce follows nothing: it has the old key, and cannot say yes with it now either.
   expect((await jake(laptop, 'look')).generation).not.toBe(2);

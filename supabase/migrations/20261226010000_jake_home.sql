@@ -11,9 +11,10 @@
 -- up with every take, every write carries it, and one with an older epoch is refused in the same
 -- transaction. A computer that slept through all of this can write nothing.
 --
--- A COMPUTER THAT WAITS asks one question every 3 seconds (`noyce_jake_home`). It takes no lock
--- and writes nothing. The answer also says how far the items, the deletions, the keys and the list
--- of devices are and how many messages wait, so it asks for those only when there is something new.
+-- A COMPUTER THAT WAITS asks one question every 10 seconds (`noyce_jake_home`), and every 3 while
+-- something may change soon. It takes no lock and writes nothing. The answer also says how far the
+-- items, the deletions, the keys and the list of devices are and how many messages wait, so it asks
+-- for those only when there is something new.
 --
 -- Errors are one word, as in the migrations before this one.
 -- Apply after 20261225210000_jake_devices.sql. Can be run again.

@@ -366,13 +366,34 @@ pub fn spawn_cloud_sync(
                 let mut devices_ticker = tokio::time::interval(Duration::from_secs(5));
                 devices_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 let mut backoff_secs = 0u64;
+                let mut push_backoff_secs = 0u64;
+                let mut next_push = tokio::time::Instant::now();
                 loop {
                     tokio::select! {
                         _ = devices_ticker.tick() => {},
                         () = remote.devices.changed() => {},
                     }
                     match poll_devices(&client, &db, &remote).await {
-                        Ok(()) => backoff_secs = 0,
+                        Ok(paired) => {
+                            backoff_secs = 0;
+                            let now = tokio::time::Instant::now();
+                            let Some((auth, devices)) = paired.filter(|_| now >= next_push) else {
+                                continue;
+                            };
+                            // Notices wait on their own. When they cannot be sent, a lost device
+                            // is still shut out, and a new one let in, at the next look.
+                            match push_notifications(&client, &db, &auth, &devices).await {
+                                Ok(()) => push_backoff_secs = 0,
+                                Err(error) => {
+                                    push_backoff_secs = (push_backoff_secs * 2).clamp(5, 60);
+                                    next_push = now + Duration::from_secs(push_backoff_secs);
+                                    tracing::warn!(
+                                        "Notices for phones not sent (retry in {push_backoff_secs}s): {}",
+                                        loggable(&*error)
+                                    );
+                                }
+                            }
+                        }
                         Err(error) => {
                             // Back off so a rejected login or an outage is not retried every 5s.
                             backoff_secs = (backoff_secs * 2).clamp(5, 60);
@@ -473,11 +494,13 @@ fn loggable(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
     }
 }
 
+/// One look at the account's devices. Answers with the sign-in and the devices when notices may go
+/// to the phones.
 async fn poll_devices(
     client: &reqwest::Client,
     db: &Arc<Mutex<Database>>,
     remote: &crate::remote::RemoteManager,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<Option<(CloudAuth, Value)>, Box<dyn std::error::Error + Send + Sync>> {
     let path = noyce_platform::noyce_home().join("session.json");
     let auth = match read_cloud_auth(client, &path).await {
         Ok(auth) => auth,
@@ -506,13 +529,13 @@ async fn poll_devices(
             && devices["account_access"] == true
             && devices["remote_enabled"] == true
         {
-            push_notifications(client, db, &auth, &devices).await?;
+            return Ok(Some((auth, devices)));
         }
     } else {
         remote.devices.disconnect().await?;
         lost::tell_ended(&path, db).await;
     }
-    Ok(())
+    Ok(None)
 }
 
 async fn push_notifications(
@@ -751,6 +774,15 @@ async fn push_snapshot(
     })
     .await??;
     snapshot["remote_offer"] = Value::Null;
+    // It can be hundreds of kilobytes, and most minutes nothing in it changed.
+    let print = (format!("{user_id}/{desktop}"), snapshot_print(&snapshot));
+    let mut last = LAST_SNAPSHOT.lock().await;
+    if let Some((sent, at)) = &*last
+        && *sent == print
+        && at.elapsed() < SNAPSHOT_AGAIN
+    {
+        return Ok(true);
+    }
     client
         .patch(format!(
             "{base_url}/rest/v1/spawnt_desktops?user_id=eq.{user_id}&id=eq.{desktop}"
@@ -764,7 +796,37 @@ async fn push_snapshot(
         .send()
         .await?
         .error_for_status()?;
+    *last = Some((print, tokio::time::Instant::now()));
     Ok(true)
+}
+
+/// An unchanged snapshot is sent again after this long, so it never looks abandoned.
+const SNAPSHOT_AGAIN: Duration = Duration::from_secs(600);
+type SentSnapshot = ((String, u64), tokio::time::Instant);
+/// Whose snapshot was sent last, what was in it, and when.
+static LAST_SNAPSHOT: Mutex<Option<SentSnapshot>> = Mutex::const_new(None);
+
+/// What is in a snapshot, without the time it was made and what is only worked out from that time.
+fn snapshot_print(snapshot: &Value) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    for (key, value) in snapshot.as_object().into_iter().flatten() {
+        match (key.as_str(), value) {
+            ("generated_at", _) => {}
+            ("quota", Value::Array(limits)) => {
+                for limit in limits {
+                    let mut limit = limit.clone();
+                    if let Some(pace) = limit["pace"].as_object_mut() {
+                        pace.remove("delta_pct");
+                        pace.remove("pace_remaining_pct");
+                    }
+                    limit.to_string().hash(&mut hasher);
+                }
+            }
+            _ => (key, value.to_string()).hash(&mut hasher),
+        }
+    }
+    hasher.finish()
 }
 
 const USAGE_SYNC_BATCH: usize = 500;
@@ -1496,6 +1558,21 @@ mod tests {
         assert_eq!(saved["access_token"], "account");
         assert_eq!(saved["user"]["id"], "user-1");
         assert!(!saved.to_string().contains("must-not-copy"));
+    }
+
+    #[test]
+    fn a_snapshot_counts_as_the_same_when_only_the_time_went_on() {
+        let made = |at: &str, pace: f64, left: i64, title: &str| {
+            snapshot_print(&json!({
+                "generated_at": at,
+                "quota": [{"remaining_pct": left, "pace": {"delta_pct": pace, "pace_remaining_pct": pace, "verdict": "behind"}}],
+                "sessions": [{"title": title}],
+            }))
+        };
+        let first = made("10:00", 1.0, 40, "a");
+        assert_eq!(first, made("10:01", 1.5, 40, "a"));
+        assert_ne!(first, made("10:01", 1.5, 39, "a"), "a limit moved");
+        assert_ne!(first, made("10:01", 1.5, 40, "b"), "a chat changed");
     }
 
     #[test]

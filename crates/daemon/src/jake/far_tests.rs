@@ -167,6 +167,36 @@ impl Two {
         let db = self.here.lock().await;
         db.jake_task(&self.id).unwrap().unwrap()
     }
+    fn named(&self, name: &str) -> String {
+        format!("{}-{name}", self.id)
+    }
+    async fn other(&self, name: &str) -> JakeTask {
+        let db = self.here.lock().await;
+        db.jake_task(&self.named(name)).unwrap().unwrap()
+    }
+    /// The person asks for something else meanwhile.
+    async fn more(&self, name: &str, steps: Vec<WantedStep>) {
+        let id = self.named(name);
+        let now = Utc::now();
+        let task = JakeTask {
+            external_id: id.clone(),
+            ticket_key: id.clone(),
+            id,
+            status: TaskStatus::Queued,
+            wait: None,
+            branch: None,
+            started_at: Some(now),
+            wanted: Some(Wanted {
+                steps,
+                ..Wanted::default()
+            }),
+            created_at: now,
+            updated_at: now,
+            ..self.task().await
+        };
+        self.here.lock().await.jake_save_task(&task).unwrap();
+        self.tick().await;
+    }
     async fn steps(&self) -> Vec<JakeStepRow> {
         self.here.lock().await.jake_steps(&self.id).unwrap()
     }
@@ -253,6 +283,35 @@ async fn two_computers_work_in_order_and_the_work_comes_back() {
     assert!(!there.exists(), "no folder is left on the other computer");
     let origin = two.home.path().join("origin");
     assert_eq!(sh(&origin, &["branch"]), "* main", "nothing was pushed");
+}
+
+/// "Do this on the laptop while you do that on the Mac mini."
+#[tokio::test]
+async fn each_computer_has_its_own_room_so_two_tasks_run_side_by_side() {
+    let mini_only = || vec![on("codex", Some("Mac mini"), true, None)];
+    let two = two("side", &host(ALL), mini_only()).await;
+    let first = queued(&two.mini).await;
+
+    two.more("here", vec![on("codex", None, true, None)]).await;
+    two.more("later", mini_only()).await;
+    let here = queued(&two.here).await;
+    assert_eq!(here.request.source_id, two.named("here"));
+    assert_eq!(all(&two.mini).await.len(), 1, "one at a time there too");
+    let later = two.other("later").await;
+    assert_eq!(later.wait, Some(WaitReason::Concurrency));
+    assert_eq!(two.task().await.status, TaskStatus::Running);
+
+    // One that ends makes room on its own computer, and on no other.
+    two.more("last", vec![on("codex", None, true, None)]).await;
+    assert_eq!(
+        two.ends(&two.mini, "Built.", Some("built")).await.id,
+        first.id
+    );
+    two.tick().await;
+    assert_eq!(all(&two.mini).await.len(), 2);
+    assert_eq!(all(&two.here).await.len(), 1);
+    let last = two.other("last").await;
+    assert_eq!(last.wait, Some(WaitReason::Concurrency));
 }
 
 #[tokio::test]

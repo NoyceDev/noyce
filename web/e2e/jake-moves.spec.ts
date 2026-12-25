@@ -41,9 +41,9 @@ class Computer {
       ...process.env, PATH: path.join(home, 'bin'), NOYCE_HOME: home, HOME: home, USERPROFILE: home,
       CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'), NOYCE_DISABLE_WSL: '1', NOYCE_AUTO_UPDATE: '0',
       NOYCE_SUPABASE_URL: account.url(who), NOYCE_SUPABASE_KEY: account.key, NOYCE_TEST_ALLOW_LOOPBACK_HTTP: '1',
-      NOYCE_REMOTE_RELAY_URL: `ws://${cloud.url}/relay`, NOYCE_TEST_LEASE_API: `http://${cloud.url}`, COMPUTERNAME: who.toUpperCase(),
+      NOYCE_REMOTE_RELAY_URL: `ws://${cloud.url}/relay`, NOYCE_TEST_LEASE_API: `http://${cloud.url}`, HTTPS_PROXY: `http://${cloud.url}`, COMPUTERNAME: who.toUpperCase(),
     });
-    await it.start();
+    try { await it.start(); } catch (error) { await it.remove(); throw error; }
     return it;
   }
 
@@ -56,11 +56,12 @@ class Computer {
     const file = path.join(this.home, 'daemon.json');
     await rm(file, { force: true });
     this.child = spawn(binaryPath(), ['daemon', '--port', String(port)], { env: this.env, stdio: 'ignore' });
-    await expect.poll(async () => {
+    const up = async () => {
       const info = JSON.parse(await readFile(file, 'utf8')) as { port: number; token: string };
       [this.base, this.token] = [`http://127.0.0.1:${info.port}`, info.token];
       return (await fetch(`${this.base}/health`, { headers: { Authorization: `Bearer ${this.token}` } })).ok;
-    }, { timeout: 30_000 }).toBe(true);
+    };
+    await seconds('Noyce to start', () => up().catch(() => false), 30);
   }
 
   async ask(request: Record<string, unknown>): Promise<Reply> {
@@ -69,7 +70,10 @@ class Computer {
   }
   jake(op: string, more: Record<string, unknown> = {}) { return this.ask({ type: 'jake', op, ...more }); }
   devices(op: string, more: Record<string, unknown> = {}) { return this.ask({ type: 'jake_devices', op, ...more }); }
-  say(id: string) { return this.jake('say', { id, text: `This is ${id}.` }); }
+  async say(what: string) {
+    const said = await this.jake('say', { id: what.replaceAll(' ', '-'), text: `This is ${what}.` });
+    expect(said.type, JSON.stringify(said)).not.toBe('error');
+  }
   /** How often it knows a message. */
   async knows(id: string) { return ((await this.jake('thread')).messages ?? []).filter((it) => it.text === `This is ${id}.`).length; }
   async has() {
@@ -105,9 +109,11 @@ async function seconds(what: string, ready: () => Promise<boolean>, most: number
 async function together() {
   const cloud = await startCloud();
   const account = await startAccount(`http://${cloud.url}`);
-  const [one, two] = await Promise.all([Computer.make(cloud, account, 'one', 'a'.repeat(32)), Computer.make(cloud, account, 'two', 'b'.repeat(32))]);
-  const clean = async () => { await Promise.all([one.remove(), two.remove()]); cloud.stop(); await account.stop(); };
+  const all: Computer[] = [];
+  const clean = async () => { await Promise.all(all.map((it) => it.remove())); cloud.stop(); await account.stop(); };
   try {
+    for (const [who, desktop] of [['one', 'a'], ['two', 'b']]) all.push(await Computer.make(cloud, account, who, desktop.repeat(32)));
+    const [one, two] = all;
     await one.jake('meet', { on: true });
     await one.say('one');
     // He moves into the account by himself, a short while after the person is signed in.
@@ -117,13 +123,13 @@ async function together() {
     await two.devices('look');
     await seconds('the second computer to know him', async () => await two.knows('one') === 1, 40);
     expect([await one.has(), await two.has()]).toEqual([true, false]);
+    return { account, one, two, clean };
   } catch (error) { await clean(); throw error; }
-  return { account, one, two, clean };
 }
 const holder = (account: Account) => account.sql('select epoch, released from public.noyce_jake_holder;');
 
 test('a computer that is killed is followed within 45 seconds, and gets him back when it is there again', async () => {
-  test.setTimeout(240_000);
+  test.setTimeout(300_000);
   const { account, one, two, clean } = await together();
   try {
     // What the person says on either computer is on both. He answers nothing: there is no agent.
@@ -132,14 +138,15 @@ test('a computer that is killed is followed within 45 seconds, and gets him back
     await two.say('three');
     await seconds('a message left on the other computer', async () => await one.knows('three') === 1, 8);
 
-    // The idle cost, on the wire: small questions, and nothing written.
-    await wait(4_000);
+    // The idle cost, on the wire: small questions, and nothing written. This test looked at his
+    // chat until now, and a computer asks more often for a minute after that.
+    await wait(66_000);
     const [from, position] = [account.asked.length, account.sql('select position from public.noyce_jake_holder;')];
-    await wait(15_000);
+    await wait(21_000);
     const asked = account.asked.slice(from);
     const waits = asked.filter((it) => it.who === 'two').map((it) => it.path);
     expect(new Set(waits)).toEqual(new Set(['rpc/noyce_jake_home']));
-    expect(waits.length).toBeLessThanOrEqual(6);
+    expect(waits.length).toBeLessThanOrEqual(3);
     expect(new Set(asked.filter((it) => it.who === 'one').map((it) => it.path))).toEqual(new Set(['rpc/noyce_jake_beat']));
     expect(account.sql('select position from public.noyce_jake_holder;')).toBe(position);
 
@@ -183,8 +190,7 @@ test('a computer that quits hands him over in seconds, and one that slept writes
     await wait(2_500);
     const from = account.asked.length;
     two.child!.kill('SIGCONT');
-    const said = await two.say('in the morning');
-    expect(said.type).not.toBe('error');
+    await two.say('in the morning');
     await seconds('its message to be with him', async () => await one.knows('in the morning') === 1, 10);
     await seconds('it to know what he did', async () => await two.knows('at night') === 1, 10);
     const wrote = account.asked.slice(from).filter((it) => it.who === 'two' && it.path === 'rpc/noyce_jake_put_all' && it.status < 300);
