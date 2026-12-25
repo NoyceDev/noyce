@@ -346,7 +346,7 @@ pub(crate) fn request_topics(kind: &str, request: &Value) -> &'static [&'static 
         "jake"
             if !matches!(
                 request.get("op").and_then(Value::as_str),
-                None | Some("state" | "thread" | "search" | "computers" | "projects" | "step_chat")
+                None | Some("state" | "thread" | "search" | "projects" | "step_chat")
             ) =>
         {
             JAKE
@@ -728,14 +728,7 @@ pub(crate) mod tests {
         assert!(command_topics("plugin_list").is_empty());
         assert!(command_topics("sessions").is_empty());
         // A page that hears of a change reads again: a read that counted as one would never end.
-        for op in [
-            "state",
-            "thread",
-            "search",
-            "computers",
-            "projects",
-            "step_chat",
-        ] {
+        for op in ["state", "thread", "search", "projects", "step_chat"] {
             assert!(
                 request_topics("jake", &json!({"type":"jake","op":op})).is_empty(),
                 "{op}"

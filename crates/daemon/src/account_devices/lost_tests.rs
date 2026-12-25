@@ -17,7 +17,6 @@ fn in_temp_home(test: &str) -> bool {
             "--nocapture",
         ])
         .env("NOYCE_HOME", home.path())
-        .env("NOYCE_JAKE_ACCOUNT", "1")
         // Nobody listens there: a room that would open fails at once and reaches nobody.
         .env("NOYCE_REMOTE_RELAY_URL", "ws://127.0.0.1:9/relay")
         .env("NOYCE_LOST_DEVICE_TEST", "1")

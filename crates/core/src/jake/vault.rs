@@ -544,6 +544,19 @@ impl JakeKey {
         Ok(Sha256::digest(self.proof(account)?.as_slice()).into())
     }
 
+    /// What the person's computers show each other before they talk directly. Only a device with
+    /// this key can make it, and the account never gets it, unlike [`JakeKey::proof`].
+    ///
+    /// # Errors
+    /// [`VaultError::Invalid`] for a malformed account.
+    pub fn between(&self, account: &str) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        let account = account_id(account)?;
+        derive(
+            &self.secret,
+            &format!("noyce-jake-link-v1|{account}|{}", self.generation),
+        )
+    }
+
     pub(super) fn text(&self) -> Zeroizing<String> {
         let secret = Zeroizing::new(encode_hex(&self.secret));
         let names = Zeroizing::new(encode_hex(&self.names));

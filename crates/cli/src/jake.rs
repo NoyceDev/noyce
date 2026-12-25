@@ -76,29 +76,23 @@ pub(crate) enum DeviceAction {
     StartOver,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Which {
+    /// The one of this computer.
+    Here,
+    /// The one in your account.
+    Account,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum ComputerAction {
-    /// Other computers on your account that he could also run on.
+    /// The computers he can run on, and which one he is on. `noyce jake device` adds and removes them.
     List,
-    /// Let him also run on another computer. It has to be allowed there too.
-    Add {
-        /// Its name, as Noyce lists it.
-        name: String,
-    },
-    /// Let the computer that asked share its Jake with this one. What he knows here is replaced.
-    Allow {
-        /// The code Noyce shows with it.
-        code: String,
-    },
-    /// Say no to the computer that asked.
-    Refuse {
-        /// The code Noyce shows with it.
-        code: String,
-    },
-    /// Take him off a computer. He forgets everything there.
-    Remove {
-        /// Its name, as Noyce lists it.
-        name: String,
+    /// Two of him met: keep the Jake of this computer, or the one in your account. A copy of the other stays in Noyce's folder.
+    Keep {
+        /// Which one.
+        #[arg(value_enum)]
+        which: Which,
     },
     /// Have him run on this one whenever it is on.
     First {
@@ -126,15 +120,13 @@ pub(crate) fn request(action: &JakeAction) -> (Value, bool) {
         JakeAction::Pause => (set(json!({"paused": true})), false),
         JakeAction::Resume => (set(json!({"paused": false})), false),
         JakeAction::Computer { action } => {
-            let on = |op: &str, name: &str| json!({"type": "jake", "op": op, "computer": name});
-            let allow = |code: &str, yes: bool| json!({"type": "jake", "op": "allow_computer", "code": code, "on": yes});
+            let first =
+                |name: &str| json!({"type": "jake", "op": "first_computer", "computer": name});
+            let keep = |this: bool| json!({"type": "jake", "op": "keep", "this": this});
             match action {
-                ComputerAction::List => (json!({"type": "jake", "op": "computers"}), false),
-                ComputerAction::Add { name } => (on("add_computer", name), false),
-                ComputerAction::Allow { code } => (allow(code, true), true),
-                ComputerAction::Refuse { code } => (allow(code, false), false),
-                ComputerAction::Remove { name } => (on("remove_computer", name), true),
-                ComputerAction::First { name } => (on("first_computer", name), false),
+                ComputerAction::List => (json!({"type": "jake", "op": "state"}), false),
+                ComputerAction::Keep { which } => (keep(*which == Which::Here), true),
+                ComputerAction::First { name } => (first(name), false),
                 ComputerAction::Stay => (set(json!({"stay": true})), false),
                 ComputerAction::Move => (set(json!({"stay": false})), false),
             }
@@ -466,9 +458,6 @@ async fn remove(payload: &Value, opts: &CtlGlobalOpts) -> (i32, Value) {
 
 /// Jake's state in words.
 pub(crate) fn text(state: &Value) -> String {
-    if let Some(found) = state["computers"].as_array() {
-        return choices(found, state["remote"] == true);
-    }
     let settings = &state["settings"];
     let mut out = match (settings["enabled"].as_bool(), settings["paused"].as_bool()) {
         (Some(true), Some(true)) => "Jake is paused.\n",
@@ -509,47 +498,35 @@ pub(crate) fn text(state: &Value) -> String {
     out
 }
 
-fn choices(found: &[Value], remote: bool) -> String {
-    if !remote {
-        return "Turn on Remote on this computer first: that is how Jake's computers talk.\n"
-            .into();
-    }
-    if found.is_empty() {
-        return "No other computer is signed in to Noyce with your account.\n".into();
-    }
-    let one = |it: &Value| {
-        let note = match (it["remote"] == true, it["online"] == true) {
-            (false, _) => "turn on Remote there first",
-            (true, true) => "online",
-            (true, false) => "off right now",
-        };
-        format!("{} ({note})\n", it["name"].as_str().unwrap_or_default())
-    };
-    found.iter().map(one).collect()
-}
-
-/// Which computer he is on, and which wait for a yes.
+/// Which computer he is on, and what the person has to decide.
 fn computers(out: &mut String, all: &Value) {
-    let name = |it: &Value| it["name"].as_str().unwrap_or_default().to_owned();
-    if let Some(from) = all["asks"].as_object() {
-        let word = |key: &str| from[key].as_str().unwrap_or_default();
-        let (from, code) = (word("name"), word("code"));
-        let _ = writeln!(
-            out,
-            "[WAIT] {from} wants to share its Jake with this computer: noyce jake computer allow {code} --yes, or refuse {code}."
-        );
+    match all["choose"].as_str() {
+        Some("which") => out.push_str(
+            "[WAIT] There is a Jake on this computer and another one in your account. Keep one:\n       noyce jake computer keep here --yes, or keep account --yes. A copy of the other stays in Noyce's folder.\n",
+        ),
+        Some(_) => out.push_str(
+            "[WAIT] The Jake here is an older copy. Add this computer with noyce jake device join,\n       or go on with the copy: noyce jake computer keep here --yes.\n",
+        ),
+        None => {}
     }
-    let list = |key: &str| all[key].as_array().cloned().unwrap_or_default();
-    for it in list("list") {
+    for it in all["list"].as_array().into_iter().flatten() {
         let note = match it["away"].as_str() {
+            _ if it["id"] == all["on"] && all["arriving"] == true => "he is on his way here",
             _ if it["id"] == all["on"] => "he is here now",
-            Some(why) => &format!("not up to date: {why}"),
+            Some(why) => &format!("files wait: {why}"),
             None => "ready",
         };
-        let _ = writeln!(out, "Computer {} ({note})", name(&it));
+        let name = it["name"].as_str().unwrap_or_default();
+        let _ = writeln!(out, "Computer {name} ({note})");
     }
-    for it in list("waiting") {
-        let _ = writeln!(out, "[WAIT] {} has to say yes first.", name(&it));
+    if let (Some(done), Some(of)) = (
+        all["progress"]["done"].as_u64(),
+        all["progress"]["of"].as_u64(),
+    ) {
+        let _ = writeln!(out, "[RUN] Moving into your account: {done} of {of}.");
+    }
+    if let Some(trouble) = all["trouble"].as_str() {
+        let _ = writeln!(out, "{trouble}");
     }
 }
 
@@ -751,7 +728,8 @@ mod tests {
         let state = json!({
             "settings": {"enabled": true},
             "machines": {
-                "on": "a", "asks": null, "waiting": [{"id": "c", "name": "Server"}],
+                "on": "a", "arriving": false, "choose": null, "progress": {"done": 100, "of": 250},
+                "trouble": "Check the connection.",
                 "list": [
                     {"id": "a", "name": "Desk", "away": null},
                     {"id": "b", "name": "Laptop", "away": "Laptop does not answer."},
@@ -762,23 +740,18 @@ mod tests {
             text(&state),
             "Jake is on.\n\
              Computer Desk (he is here now)\n\
-             Computer Laptop (not up to date: Laptop does not answer.)\n\
-             [WAIT] Server has to say yes first.\n"
+             Computer Laptop (files wait: Laptop does not answer.)\n\
+             [RUN] Moving into your account: 100 of 250.\n\
+             Check the connection.\n"
         );
-        let found = json!({"computers": [{"name": "Desk", "remote": true, "online": true}], "remote": true});
-        assert_eq!(text(&found), "Desk (online)\n");
-        assert!(text(&json!({"computers": [], "remote": false})).starts_with("Turn on Remote"));
-        let asks =
-            json!({"settings": {}, "machines": {"asks": {"name": "Desk", "code": "1a2b3c4d"}}});
-        assert!(text(&asks).contains("computer allow 1a2b3c4d --yes"));
-        let remove = ComputerAction::Remove {
-            name: "Desk".into(),
-        };
-        assert!(request(&JakeAction::Computer { action: remove }).1);
-        let allow = ComputerAction::Allow {
-            code: "1a2b3c4d".into(),
-        };
-        assert!(request(&JakeAction::Computer { action: allow }).1);
+        let two = json!({"settings": {}, "machines": {"choose": "which"}});
+        assert!(text(&two).contains("keep here --yes, or keep account --yes"));
+        // The other one goes, so it needs a yes.
+        for (which, this) in [(Which::Here, true), (Which::Account, false)] {
+            let keep = ComputerAction::Keep { which };
+            let (request, yes) = request(&JakeAction::Computer { action: keep });
+            assert!(yes && request["this"] == this);
+        }
     }
 
     #[test]

@@ -72,7 +72,7 @@ async function computer(id: string, name: string, session: Signed): Promise<Daem
       await writeFile(path.join(home, 'session.json'), JSON.stringify({ ...session, token_type: 'bearer', user: me }), { mode: 0o600 });
     },
     env: {
-      NOYCE_SUPABASE_URL: on.url, NOYCE_SUPABASE_KEY: on.key, NOYCE_TEST_ALLOW_LOOPBACK_HTTP: '1', NOYCE_AUTO_UPDATE: '0', NOYCE_JAKE_ACCOUNT: '1',
+      NOYCE_SUPABASE_URL: on.url, NOYCE_SUPABASE_KEY: on.key, NOYCE_TEST_ALLOW_LOOPBACK_HTTP: '1', NOYCE_AUTO_UPDATE: '0',
       NOYCE_REMOTE_RELAY_URL: `ws://${relay.url}/relay`, NOYCE_TEST_LEASE_API: `http://${relay.url}`, COMPUTERNAME: name,
     },
   });

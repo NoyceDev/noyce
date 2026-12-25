@@ -16,10 +16,6 @@ use std::collections::{BTreeMap, HashMap};
 ///
 /// # Errors
 /// Returns [`Error`] if a query fails.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called where items are written")
-)]
 pub(super) fn ready(db: &Database, rows: &mut BTreeMap<String, Value>) -> Result<(), Error> {
     let (thread, _) = super::chat::read_from(db, false, DateTime::<Utc>::UNIX_EPOCH)?;
     let thread: HashMap<&str, _> = thread.iter().map(|it| (it.id.as_str(), it)).collect();

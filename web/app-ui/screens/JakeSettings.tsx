@@ -11,6 +11,7 @@ import { LoadingState } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
 import { SkSettings } from '../ui/Skeleton';
 import { JakeComputers } from './JakeComputers';
+import { JakeKeep } from './JakeKeep';
 import { JakeProjects } from './JakeProjects';
 import { AdvancedArea, Group, Row, Switch } from './Settings';
 
@@ -114,6 +115,8 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       </Group>
 
       <Desk source={source} phone={phone} accounts={accounts} onState={take} onRemove={(id) => void ask('disconnect', { id })} />
+
+      <JakeKeep source={source} machines={machines} onState={take} />
 
       <JakeComputers source={source} machines={machines} stay={value.stay} onState={take} />
 

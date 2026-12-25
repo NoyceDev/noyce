@@ -1867,6 +1867,7 @@ async fn cmd_daemon(
             None
         }
     };
+    noyce_daemon::rest_jake().await;
     // Kill scrcpy servers, remove adb forwards, and close headless Chromium workers before exit.
     noyce_daemon::shutdown_device_streams().await;
     noyce_daemon::shutdown_headless_browser().await;

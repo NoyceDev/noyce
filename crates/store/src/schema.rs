@@ -5,7 +5,7 @@ use super::*;
 /// The number of the newest migration below. Every change of tables, columns or stored rows that
 /// is not repeated at each start takes the next number, and this constant moves with it: it is
 /// how Noyce knows to keep a copy of the database first (see `copies`).
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 
 impl Database {
     pub(crate) fn migrate(&mut self) -> Result<(), Error> {
@@ -572,6 +572,7 @@ impl Database {
         crate::tidy::migrate_v31(&mut self.conn)?;
         crate::receipt::migrate_v32(&mut self.conn)?;
         crate::turn_files::migrate_v33(&mut self.conn)?;
+        crate::jake_move::migrate_v34(&self.conn)?;
         // Chats Noyce hosted before their Codex threads were read as terminal sessions were
         // stored as IDE chats and asked to be resumed: put back every one Noyce owns.
         self.conn.execute_batch(

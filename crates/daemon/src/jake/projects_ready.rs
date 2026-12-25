@@ -52,8 +52,7 @@ pub(super) trait Shared: Send + Sync {
     fn tell(&self, projects: Value) -> BoxFuture<'_, Result<(), String>>;
 }
 
-/// The account, as far as it is there. `read`, `write` and `next_in_line` get their answers from
-/// `account.rs` and `house.rs`; until then no list is shared, so nothing is cloned.
+/// The person's account.
 struct Account {
     db: Arc<Mutex<Database>>,
 }
@@ -68,15 +67,15 @@ impl Shared for Account {
     }
 
     fn next_in_line(&self) -> bool {
-        false
+        super::house::next_in_line()
     }
 
     fn read(&self) -> Option<Value> {
-        None
+        super::account::read("projects")
     }
 
-    fn write(&self, _projects: Value) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Err("Jake is not in the account yet.".to_owned()) })
+    fn write(&self, projects: Value) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(super::account::write("projects", projects))
     }
 
     fn tell(&self, projects: Value) -> BoxFuture<'_, Result<(), String>> {

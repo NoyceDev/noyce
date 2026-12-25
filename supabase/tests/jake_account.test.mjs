@@ -135,7 +135,9 @@ const blocked = (pid) => until(`${pid} to wait`, async () =>
   await admin.run(`select 1 from pg_stat_activity where pid=${pid} and wait_event_type='Lock';`) === '1', 10_000);
 const TABLES = ['devices', 'keys', 'holder', 'items', 'inbox', 'closed'];
 /** The functions a signed-in device can call, and nothing else of Jake's. */
-const CALLS = ['noyce_jake_first', 'noyce_jake_list', 'noyce_jake_put', 'noyce_jake_put_roster', 'noyce_jake_release', 'noyce_jake_remove', 'noyce_jake_seal', 'noyce_jake_send', 'noyce_jake_start_over', 'noyce_jake_take'];
+const CALLS = ['noyce_jake_beat', 'noyce_jake_first', 'noyce_jake_home', 'noyce_jake_list', 'noyce_jake_put', 'noyce_jake_put_all', 'noyce_jake_put_roster', 'noyce_jake_release', 'noyce_jake_remove', 'noyce_jake_seal', 'noyce_jake_send', 'noyce_jake_start_over', 'noyce_jake_take', 'noyce_jake_taken'];
+/** The computer that has him was last heard of so long ago that another one may take him. */
+const silent = (id) => admin.run(`update public.noyce_jake_holder set renewed_at = clock_timestamp() - interval '31 seconds' where user_id='${id}';`);
 const callable = (role) => admin.run(`select string_agg(proname, ',' order by proname) from pg_proc where proname like 'noyce\\_jake\\_%' and has_function_privilege('${role}',oid,'execute');`);
 
 function tidy() {
@@ -289,7 +291,7 @@ it('the first key is made once, by one device, and only where there is none', as
 });
 
 it('a write needs the proof of the current key, the current epoch and the version before it', async () => {
-  const { one, two, phone, s, proof } = await jake();
+  const { id, one, two, phone, s, proof } = await jake();
   const name = hex(32);
   // Being signed in is not enough for any of it.
   for (const wrong of [hex(32), null]) {
@@ -306,6 +308,8 @@ it('a write needs the proof of the current key, the current epoch and the versio
 
   await refused(s.run(take(proof, phone, 1)), 'not_a_computer', 'PT404');
   await refused(s.run(take(proof, hex(16), 1)), 'not_a_computer', 'PT404');
+  await refused(s.run(take(proof, two, 1)), 'held');
+  await silent(id);
   assert.equal(await s.run(take(proof, two, 1)), '2');
   for (const epoch of [1, 3, 0, 'null']) await refused(s.run(put(proof, epoch, name, 2)), 'old_epoch');
   await refused(s.run(take(proof, one, 1)), 'old_epoch');
@@ -351,6 +355,7 @@ it('a write that is under way and a computer taking him cannot both go through',
   const { id, two, s, proof } = await jake();
   const [a, b] = [await signedIn(id), await signedIn(id)];
   await a.run('begin;');
+  await silent(id);
   await a.run(take(proof, two, 1));
   const pid = await b.pid();
   const late = b.start(put(proof, 1, hex(32), 0)).then(() => 'written', (it) => it.message);
@@ -484,6 +489,7 @@ it('removing a device removes its keys and stops it from writing', async () => {
   const three = device();
   await s.run(list(three) + seal(third.proof, phone, { 3: [three.id] }, 1, { device: three.id }));
   const [a, b] = [await signedIn(id), await signedIn(id)];
+  await silent(id);
   await a.run('begin;');
   await a.run(take(third.proof, three.id, 2));
   const pid = await b.pid();
@@ -813,6 +819,7 @@ it('starting over deletes Jake and nothing else, and no number is given out twic
   const again = proven();
   await mine.s.run(first(one.id, 4, [one.id, 'recovery'], raw(again.kept)));
   assert.equal(await mine.s.run('select generation, roster_version, roster_generation from public.noyce_jake_holder;'), '4|1|4');
+  await silent(mine.id);
   assert.equal(await mine.s.run(take(again.proof, one.id, 3)), '4');
   await mine.s.run(put(again.proof, 4, hex(32), 0, { generation: 4 }));
   // Twice does no harm, and an account that never had him has nothing to start over.
