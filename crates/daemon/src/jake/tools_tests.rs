@@ -513,7 +513,7 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
          agent_graph_session  browser_library browser_poll browser_reply \
         browser_waiting  chat_image chat_find  conflict_notify \
           dictation_transcribe folder_place  \
-         lsp_cancel lsp_diagnostics pr_loop_draft review_drafts  \
+         lsp_cancel lsp_diagnostics pr_loop_draft pull_request_chat review_drafts  \
         switch_target";
     let answers = include_str!("../remote.rs");
     // Of a line in a comparison, of the link to a phone, and of a piece of a document.

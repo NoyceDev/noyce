@@ -78,6 +78,8 @@ const COMMANDS: &[Command] = &[
     ("agent_activity", "session_id!", None),
     ("activity_feed", "", None),
     ("conflicts", "", None),
+    // Answers at once with what is kept; while "reading" is true, asking again shows the rest.
+    ("pull_requests", "refresh", None),
     ("workers_of", "session_id!", None),
     ("workers_list", "lead_id!", None),
     ("workers_start", "lead_id! agent! task! model", None),
