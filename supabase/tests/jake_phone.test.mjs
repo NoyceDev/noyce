@@ -2,7 +2,7 @@
 // (web/app-ui/data/jake-account.ts) and the site's own client, through PostgREST, on a throwaway
 // Postgres with every migration applied.
 //
-//   node --test --test-force-exit supabase/tests/jake_phone.test.mjs
+//   node --test supabase/tests/jake_phone.test.mjs
 //
 // Starts two containers on random local ports and removes them, their network and their volumes
 // again, also after a failure. It never connects to a Supabase project. Needs Docker, Node 22 and
@@ -75,6 +75,8 @@ before(async () => {
   globalThis.document ??= Object.assign(new EventTarget(), { hidden: false, visibilityState: 'visible' });
   globalThis.window ??= Object.assign(new EventTarget(), { setInterval, clearInterval });
   globalThis.matchMedia ??= () => ({ matches: false });
+  // A channel to other tabs would keep this process from ending.
+  delete globalThis.BroadcastChannel;
   ({ JakeAccount, cloudOf } = await import('../../web/app-ui/data/jake-account.ts'));
   ({ itemName, proof, sealMessage } = await import('../../web/lib/jake-vault.mjs'));
 }, { timeout: 180_000 });

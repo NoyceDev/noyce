@@ -308,6 +308,10 @@ test('without the database step, or with no Jake in the account, all is as befor
     await assert.rejects(one.ask('thread'), { message: 'Your desktop is offline.' });
     assert.deepEqual(await one.ask('state', {}, async () => ({ type: 'jake', mood: 'watching' })), { type: 'jake', mood: 'watching' });
     assert.equal(one.changes, 0);
+    // Without the step it does not ask again until his screen is opened again.
+    there.asked = [];
+    await one.jake.sync();
+    assert.deepEqual(there.asked, there.none ? ['holder'] : []);
   }
 });
 

@@ -40,7 +40,7 @@ const ready = (async () => {
 })();
 let jake: JakeAccount | null = null;
 const source = {
-  kind: 'account', desktop: null, connection: { state: 'offline', reason: 'Your desktop is offline.' },
+  kind: 'account', desktop: null, connection: { state: 'offline', reason: 'Your desktop is offline.', onChange: () => () => undefined },
   approvals: () => Promise.resolve([]),
   openJake: () => {
     jake ??= new JakeAccount({ live: () => false, host: () => '', changed: () => announceChange(source, ['jake']), cloud: () => cloud, ownKey: () => Promise.resolve({ owner: account, id: me, keys: start === 'stranger' ? [] : [key], floor: 1, cannot: false, said: null }) });

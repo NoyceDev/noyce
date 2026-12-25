@@ -55,7 +55,7 @@ test('what the person did here shows at once and counts once', () => {
   ];
   const thread = threadOf(items, waiting, undefined, NOW);
   // m1 is a message he has already.
-  assert.equal(thread.messages.filter((it) => it.text === 'What is left?').length, 1);
+  assert.deepEqual(thread.messages.filter((it) => it.text === 'What is left?').map((it) => [it.waits, it.starred]), [[undefined, true]]);
   const last = thread.messages.at(-1);
   assert.deepEqual([last.id, last.waits, last.reply_to], ['w1', true, { id: 's1', mine: false, text: 'Two things.' }]);
   const answer = thread.messages.find((it) => it.id === 's1');
