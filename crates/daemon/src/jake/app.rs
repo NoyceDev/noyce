@@ -55,7 +55,7 @@ const COMMANDS: &[Command] = &[
     ("ssh_clone", "target_id! clone_url! provider branch", None),
     ("wsl_distros", "", None),
     ("search", "query!", None),
-    ("chat_presentation", "session_id! action! title", None),
+    ("chat_presentation", "session_id! action! title until", None),
     ("chat_compact", "session_id!", None),
     ("resume_session", "session_id!", None),
     ("resume_on_reset", "session_id! enabled!", None),
@@ -78,13 +78,15 @@ const COMMANDS: &[Command] = &[
     ("agent_activity", "session_id!", None),
     ("activity_feed", "", None),
     ("conflicts", "", None),
+    // Answers at once with what is kept; while "reading" is true, asking again shows the rest.
+    ("pull_requests", "refresh", None),
     ("workers_of", "session_id!", None),
     ("workers_list", "lead_id!", None),
     ("workers_start", "lead_id! agent! task! model", None),
     ("workers_retry", "id!", None),
     (
         "workers_step",
-        "id! step!",
+        "id plan_id worker_id step!",
         Some("Go on with a worker's work"),
     ),
     ("workers_stop", "id lead_id plan_id worker_id", None),
@@ -96,7 +98,13 @@ const COMMANDS: &[Command] = &[
         Some("Throw away a worker's work"),
     ),
     ("orchestration_list", "", None),
+    ("turns_list", "lead_id", None),
     ("orchestration_cancel", "plan_id!", None),
+    (
+        "orchestration_budget",
+        "plan_id! budget_usd",
+        Some("Change the spending limit of a plan"),
+    ),
     (
         "orchestration_cleanup",
         "plan_id! force",
@@ -593,9 +601,12 @@ async fn run(
             return Err(NOT_SKIP_ALL.to_owned());
         }
         ("chat_presentation", Some("delete")) => Some(DELETE),
-        ("chat_presentation", Some("rename" | "pin" | "unpin" | "archive" | "restore")) => None,
+        (
+            "chat_presentation",
+            Some("rename" | "pin" | "unpin" | "snooze" | "unsnooze" | "archive" | "restore"),
+        ) => None,
         ("chat_presentation", _) => {
-            return Err("Pass action: rename, pin, unpin, archive, restore or delete.".to_owned());
+            return Err("Pass action: rename, pin, unpin, snooze (with until, a time), unsnooze, archive, restore or delete.".to_owned());
         }
         _ => command.2,
     };
@@ -623,6 +634,22 @@ async fn run(
             } else {
                 &project
             });
+        }
+        if question == DELETE {
+            let id = with.get("session_id").and_then(Value::as_str);
+            let chat = id.map(str::to_owned).into_iter().collect();
+            let copies = crate::api::copies_holding(db, chat).await;
+            if let Some(n) = copies.filter(|n| *n > 0) {
+                let copies = if n == 1 {
+                    "one copy"
+                } else {
+                    &format!("{n} copies")
+                };
+                let _ = write!(
+                    detail,
+                    "\nMessages from it are still in {copies} of your chats, which you can delete in Settings > About."
+                );
+            }
         }
         yes(
             db,

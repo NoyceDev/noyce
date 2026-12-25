@@ -98,6 +98,8 @@ pub(crate) fn host_capabilities() -> Value {
             "terminal_push": true,
             "shell_mode": true,
             "worktrees": true,
+            "receipts": true,
+            "jake_late": true,
             "desktop_qa": has_gui,
             "ios_simulators": cfg!(target_os = "macos") && has_gui,
             "android_adb": true,

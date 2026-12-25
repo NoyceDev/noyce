@@ -25,7 +25,7 @@ export function codeSegments(text: string): { code: boolean; text: string }[] {
 }
 
 /** `missing`: the daemon's checklist words when a step needs doing again (Noyce moved). */
-export type SetupStep = { id: string; label: string; note?: string; state: string; optional: boolean; command?: string | null; missing?: string | null };
+export type SetupStep = { id: string; label: string; note?: string; state: string; optional: boolean; command?: string | null; /** Brings an installed agent up to date. */ update?: string | null; missing?: string | null };
 
 /** What a setup row offers: a daemon button, a command to copy, a download page, or only its state. */
 export type StepAction =
@@ -59,7 +59,7 @@ export function stepAction(step: SetupStep, agentName: string): StepAction {
   const command = hinted ? hinted[1].trim() : raw;
   const then = hinted ? `, ${hinted[2]}` : '';
   const what: Record<string, string> = {
-    installed: `Installs ${agentName}. Run it in a terminal, then select Check again.`,
+    installed: `Installs ${agentName}. Select ${step.missing ? 'Reinstall' : 'Install'} to run it from here, or run it in a terminal, then select Check again.`,
     signed_in: `Opens ${agentName} to sign in. Run it in a terminal${then}.`,
     integrated: 'Run it in a terminal, then select Check again.',
     protocol_approvals: `Run it in a terminal. ${agentName} chats you start after that use it.`,

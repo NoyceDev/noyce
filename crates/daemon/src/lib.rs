@@ -6,9 +6,11 @@
 mod account_devices;
 mod accounts;
 mod agent_commands;
+mod agent_copy;
 mod agent_graph;
 mod agent_habits;
 mod agent_ready;
+mod agent_terminal;
 #[cfg(test)]
 mod agy_resume_tests;
 mod agy_usage;
@@ -65,11 +67,13 @@ mod discord_settings;
 pub mod doctor;
 pub mod documents;
 pub mod features;
+mod file_picture;
 mod folders;
 pub(crate) mod forge;
 mod git_actions;
 mod git_exclude;
 mod github_bot;
+mod go_back;
 mod handoff_brief;
 pub mod handoff_eval;
 pub mod hibernation;
@@ -91,6 +95,7 @@ pub mod model_catalog;
 pub mod onboarding;
 mod orchestration;
 mod pause;
+mod plan_spend;
 mod playwright_preset;
 mod plugins;
 pub mod pr_loop;
@@ -101,8 +106,10 @@ pub mod pro;
 mod profiles;
 mod project_dir;
 mod project_trust;
+mod pull_requests;
 mod quick_actions;
 pub(crate) mod reads;
+mod receipts;
 pub mod remote;
 mod remote_design;
 mod remote_lane;
@@ -133,6 +140,10 @@ mod ssh_remote;
 mod support;
 pub mod sync;
 mod tasks;
+mod tidy;
+mod tidy_review;
+mod turn_files;
+pub mod turns;
 mod unique_id;
 pub mod update;
 pub mod vendor_limits;
@@ -143,6 +154,7 @@ mod worktree_api;
 mod worktree_ports;
 mod worktree_recipe;
 mod worktree_session;
+mod writing;
 mod wsl_launch;
 
 pub use automation::arm_resume_on_reset;
@@ -211,6 +223,11 @@ pub enum HandoffError {
     /// The new agent session could not be launched or prompted.
     #[error("agent launch or prompt failed: {0}")]
     Launch(String),
+    /// The message was on its way when the agent stopped answering: it may have arrived.
+    #[error(
+        "Delivery could not be confirmed, so the message may have arrived. Look in the chat, and send it again if it is not there."
+    )]
+    Unconfirmed,
     /// A slash command that cannot run in this chat; the text says why and what to do.
     #[error("{0}")]
     Command(String),
@@ -246,6 +263,13 @@ async fn settle_orphans(members: &[String]) -> Result<(), HandoffError> {
             })?;
     }
     Ok(())
+}
+
+/// Whether Noyce talks to `agent` as a chat: it has a history here and takes messages through
+/// the chat, not only typed into a terminal (OpenCode, a CLI profile, an agent over SSH).
+#[must_use]
+pub fn chat_agent(agent: &str) -> bool {
+    agent == "acp" || agent_for_model("@default", Some(agent)).is_some()
 }
 
 /// Resolve an interactive agent for a model, rejecting mismatched agent requests.
@@ -310,6 +334,12 @@ pub fn agent_for_model(model: &str, requested_agent: Option<&str>) -> Option<&'s
 /// True in that child, where the test body runs; the parent only checks that the child passed.
 #[cfg(test)]
 pub(crate) fn isolated_home(test: &str) -> bool {
+    isolated_with(test, &[])
+}
+
+/// [`isolated_home`] with variables of its own, such as a PATH to stand-in agents.
+#[cfg(test)]
+pub(crate) fn isolated_with(test: &str, env: &[(&str, &std::ffi::OsStr)]) -> bool {
     const CHILD: &str = "NOYCE_ISOLATED_HOME_TEST";
     if std::env::var_os(CHILD).is_some() {
         return true;
@@ -319,6 +349,7 @@ pub(crate) fn isolated_home(test: &str) -> bool {
         .args(["--exact", test, "--nocapture"])
         .env(CHILD, "1")
         .env("NOYCE_HOME", home.path())
+        .envs(env.iter().copied())
         .output()
         .expect("isolated test process");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -332,52 +363,6 @@ pub(crate) fn isolated_home(test: &str) -> bool {
 
 #[cfg(test)]
 mod switch_tests {
-    #[test]
-    fn a_prompt_request_dropped_mid_delivery_frees_its_id() {
-        let (session, id) = ("ledger-drop", "ui-drop-1");
-        assert_eq!(crate::claim_prompt_id(session, id), None);
-        drop(crate::PromptClaim {
-            session: session.into(),
-            id: id.into(),
-            done: false,
-        });
-        assert_eq!(
-            crate::claim_prompt_id(session, id),
-            None,
-            "the retry delivers"
-        );
-    }
-
-    #[test]
-    fn repeated_prompt_ids_are_answered_not_redelivered() {
-        let (session, id) = ("ledger-session", "ui-ledger-1");
-        assert_eq!(
-            crate::claim_prompt_id(session, id),
-            None,
-            "first attempt delivers"
-        );
-        assert_eq!(
-            crate::claim_prompt_id(session, id),
-            Some("sending"),
-            "in-flight retry waits"
-        );
-        crate::settle_prompt_id(session, id, Some("sent"));
-        assert_eq!(crate::claim_prompt_id(session, id), Some("sent"));
-        assert_eq!(
-            crate::claim_prompt_id("other-session", id),
-            None,
-            "ids are per chat"
-        );
-        crate::settle_prompt_id(session, "ui-ledger-2", None);
-        assert_eq!(crate::claim_prompt_id(session, "ui-ledger-2"), None);
-        crate::settle_prompt_id(session, "ui-ledger-2", None);
-        assert_eq!(
-            crate::claim_prompt_id(session, "ui-ledger-2"),
-            None,
-            "a failed send can be retried"
-        );
-    }
-
     #[test]
     fn provider_error_allows_handoff_but_active_generation_does_not() {
         const CHILD: &str = "NOYCE_TEST_ERROR_HANDOFF";
@@ -807,67 +792,6 @@ pub(crate) async fn prepare_model_change(
     Ok(prepared)
 }
 
-/// Prompt delivery ids seen in the last ten minutes, so a send retried after a timeout is
-/// answered with the first outcome instead of reaching the agent twice.
-/// `(chat, prompt id)` to when it was seen and its delivery status.
-type PromptLedger = std::collections::HashMap<(String, String), (std::time::Instant, &'static str)>;
-
-static RECENT_PROMPTS: std::sync::LazyLock<std::sync::Mutex<PromptLedger>> =
-    std::sync::LazyLock::new(Default::default);
-
-const RECENT_PROMPT_TTL: std::time::Duration = std::time::Duration::from_secs(600);
-const PROMPT_SENDING_STALE: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Settles a claimed prompt id as not sent when dropped unfinished, so a request cancelled
-/// mid-delivery (client timeout) leaves the id free for the retry instead of stuck in `sending`.
-pub(crate) struct PromptClaim {
-    pub(crate) session: String,
-    pub(crate) id: String,
-    pub(crate) done: bool,
-}
-
-impl Drop for PromptClaim {
-    fn drop(&mut self) {
-        if !self.done {
-            settle_prompt_id(&self.session, &self.id, None);
-        }
-    }
-}
-
-/// Claims `id` for `session`: `None` when it is new (now marked `sending`), otherwise the status
-/// already recorded for it (`sending` while the first attempt is still delivering, then `sent`).
-pub(crate) fn claim_prompt_id(session: &str, id: &str) -> Option<&'static str> {
-    let Ok(mut seen) = RECENT_PROMPTS.lock() else {
-        return None;
-    };
-    seen.retain(|_, (at, _)| at.elapsed() < RECENT_PROMPT_TTL);
-    let key = (session.to_owned(), id.to_owned());
-    // A `sending` claim whose request was dropped mid-delivery must not swallow retries forever.
-    if let Some((at, status)) = seen.get(&key)
-        && (*status != "sending" || at.elapsed() < PROMPT_SENDING_STALE)
-    {
-        return Some(status);
-    }
-    seen.insert(key, (std::time::Instant::now(), "sending"));
-    None
-}
-
-/// Records how a claimed prompt id ended: `Some("sent")` keeps it, `None` (failed, nothing
-/// delivered, or handed to the durable queue that dedups itself) forgets it so a retry can go.
-pub(crate) fn settle_prompt_id(session: &str, id: &str, status: Option<&'static str>) {
-    if let Ok(mut seen) = RECENT_PROMPTS.lock() {
-        let key = (session.to_owned(), id.to_owned());
-        match status {
-            Some(status) => {
-                seen.insert(key, (std::time::Instant::now(), status));
-            }
-            None => {
-                seen.remove(&key);
-            }
-        }
-    }
-}
-
 pub(crate) async fn resume_conversation(
     db: &Mutex<Database>,
     id: &str,
@@ -885,7 +809,7 @@ pub(crate) async fn ensure_conversation_running(
         let sessions = guard.list_active_sessions(usize::MAX)?;
         let hosted = noyce_pty::list_active_sessions();
         if let Some(record) = remote::conversation_host(&guard, id, &sessions, &hosted)? {
-            if agent_for_model("@default", Some(&record.agent)).is_none() {
+            if !chat_agent(&record.agent) {
                 return Err(HandoffError::UnsupportedTarget);
             }
             return Ok(record.clone());
@@ -914,7 +838,7 @@ pub(crate) async fn ensure_conversation_running(
                 .ok_or(HandoffError::MissingSession)?;
             if !matches!(
                 target.agent.as_str(),
-                "codex" | "claude-code" | "antigravity"
+                "codex" | "claude-code" | "antigravity" | "acp"
             ) {
                 return Err(HandoffError::UnsupportedTarget);
             }
@@ -937,7 +861,7 @@ pub(crate) async fn ensure_conversation_running(
                 .map_err(HandoffError::Launch)?;
         (native, agent, repo, model, (profile_id, env_overrides))
     };
-    if agent == "generic-cli" {
+    if agent == "generic-cli" || (agent == "acp" && native.is_none()) {
         // Its command, or its way to an SSH machine, is not kept.
         return Err(HandoffError::Command(
             "The agent's terminal has closed, so it did not get the message. Start it again."
@@ -970,7 +894,9 @@ pub(crate) async fn ensure_conversation_running(
         &agent,
         Path::new(&repo),
     ));
-    let record = if let Some(native) = native.as_deref() {
+    let record = if let Some(raw) = native.as_deref().and_then(|id| id.strip_prefix("acp:")) {
+        api::generic_cli::reopen(db, &host, raw, Path::new(&repo)).await
+    } else if let Some(native) = native.as_deref() {
         let raw = native
             .strip_prefix(&format!("{agent}:"))
             .ok_or(HandoffError::UnsupportedTarget)?;
@@ -984,6 +910,7 @@ pub(crate) async fn ensure_conversation_running(
             &env_overrides,
         )
         .await
+        .map_err(|error| error.to_string())
     } else {
         noyce_pty::launch_session_with_env(
             &host,
@@ -994,8 +921,9 @@ pub(crate) async fn ensure_conversation_running(
             &env_overrides,
         )
         .await
+        .map_err(|error| error.to_string())
     }
-    .map_err(|error| HandoffError::Launch(error.to_string()))?;
+    .map_err(HandoffError::Launch)?;
     let guard = db.lock().await;
     guard.reattach_conversation(id, &host, native.as_deref())?;
     guard.save_conversation_launch(&host, &agent, &repo, model.as_deref())?;
@@ -1203,11 +1131,15 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         (prompt, false)
     };
     let worker_watches = orchestration::prompt_watch(db, &record.session_id).await;
+    turn_files::begin(db, id);
     noyce_pty::send_prompt(&record, &prompt)
         .await
         .map_err(|error| match error {
             noyce_pty::Error::NotReady => HandoffError::NotReady,
-            other => HandoffError::Launch(other.to_string()),
+            other => {
+                tracing::warn!(error = %other, "a message could not be confirmed");
+                HandoffError::Unconfirmed
+            }
         })?;
     orchestration::session_prompted(db, worker_watches).await;
     if added_tools_note {
@@ -1859,12 +1791,20 @@ pub struct DaemonOrchestrator {
 }
 
 impl DaemonOrchestrator {
-    /// Creates a new orchestrator backed by the SQLite database at `db_path`.
+    /// Creates a new orchestrator backed by the SQLite database at `db_path`. Goes back to a
+    /// copy of it first, if the person asked for that.
     ///
     /// # Errors
     /// Returns [`Error::Store`] if the database cannot be opened.
     pub fn new(db_path: &Path, poll_interval: Duration) -> Result<Self, Error> {
-        let db = Database::open(db_path)?;
+        let copies = noyce_store::Copies::of(db_path);
+        if let Err(error) = copies.go_back_if_asked(env!("CARGO_PKG_VERSION")) {
+            // Settings > About says so too.
+            tracing::error!(%error, "could not go back to the copy of the database");
+        }
+        let db = Database::open(db_path)
+            .inspect_err(|error| tracing::error!(%error, "could not open the database"))?;
+        copies.tidy_up();
         // Every launch from here on starts its agent with its project's trust level.
         project_trust::init(&db);
         let db = Arc::new(Mutex::new(db));
@@ -2009,6 +1949,7 @@ impl DaemonOrchestrator {
                 messages,
                 bot_inbound::serve(db.clone()),
                 running::serve(db.clone()),
+                turn_files::serve(db.clone()),
                 jake::serve(db.clone())
             );
         })
@@ -2028,6 +1969,12 @@ impl DaemonOrchestrator {
     /// workers that were waiting on them.
     pub fn spawn_orchestration(&self) -> JoinHandle<()> {
         orchestration::spawn(Arc::clone(&self.db))
+    }
+
+    /// The copies of this database that are kept around updates.
+    #[must_use]
+    pub fn copies(&self) -> noyce_store::Copies {
+        noyce_store::Copies::of(&self.db_path)
     }
 
     /// Returns a clone of the database lock for use by API handlers.

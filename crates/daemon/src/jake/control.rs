@@ -110,6 +110,14 @@ async fn answer(
             super::chat::say(db, id, text, word("reply_to"), word("from"), phone).await?;
             return super::chat::show(db, since).await;
         }
+        // An operation of its own: a computer that does not know it must not take it for "say".
+        "say_late" => {
+            let (id, text) = word("id").zip(word("text")).ok_or("Say something.")?;
+            let written = word("written").and_then(|it| it.parse().ok());
+            let written = written.ok_or("Say when it was written.")?;
+            super::chat::say_late(db, id, text, word("reply_to"), written).await?;
+            return Ok(json!({"type": "jake", "status": "sent"}));
+        }
         "react" => {
             let id = word("id").ok_or("Say which message.")?;
             super::chat::react(&*db.lock().await, id, word("emoji"))?;
@@ -125,6 +133,11 @@ async fn answer(
         "clear" => {
             let keep = flag("keep_important") != Some(false);
             return super::chat::clear(db, keep, since).await;
+        }
+        "copies" => {
+            let copies = crate::reads::read(db, noyce_store::Database::copies_holding_jake).await;
+            let copies = copies.and_then(Result::ok).unwrap_or(0);
+            return Ok(json!({"type": "jake", "copies": copies}));
         }
         "search" => {
             let text = word("text").unwrap_or_default();

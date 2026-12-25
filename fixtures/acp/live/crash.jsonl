@@ -1,0 +1,7 @@
+{"noyce":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"noyce","version":"2.5.2"}}}}
+{"agent":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true}},"agentInfo":{"name":"example-agent","version":"1.0.0"},"authMethods":[]}}}
+{"noyce":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[]}}}
+{"agent":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-crash"}}}
+{"person":{"say":"WAIT for me"}}
+{"noyce":{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-crash","prompt":[{"type":"text","text":"WAIT for me"}]}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-crash","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working on it"}}}}}

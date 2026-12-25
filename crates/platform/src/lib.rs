@@ -512,6 +512,29 @@ mod unix_stop {
     }
 }
 
+/// Whether this process has administrator rights (root, or an elevated Windows process). A check
+/// that does not answer counts as no. Blocking.
+#[must_use]
+pub fn runs_as_administrator() -> bool {
+    let (program, args, marker) = if cfg!(windows) {
+        // The integrity level of an elevated process, the same in every language.
+        ("whoami", ["/groups"], "S-1-16-12288")
+    } else {
+        ("id", ["-u"], "0")
+    };
+    executables::background_command(program)
+        .args(args)
+        .output()
+        .is_ok_and(|output| {
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            if cfg!(windows) {
+                text.contains(marker)
+            } else {
+                text.trim() == marker
+            }
+        })
+}
+
 /// Resolves the user's home directory across Windows, macOS, and Linux.
 #[must_use]
 pub fn user_home_dir() -> PathBuf {
@@ -531,7 +554,7 @@ pub fn agent_document_roots() -> Vec<PathBuf> {
                 }
             }
             AgentId::Antigravity => paths.push(root.path),
-            AgentId::OpenCode | AgentId::GenericCli => {}
+            AgentId::OpenCode | AgentId::GenericCli | AgentId::Acp => {}
         }
     }
     paths.sort();
@@ -585,6 +608,8 @@ pub fn discover_agent_roots() -> Vec<AgentRoot> {
     let opencode_root = noyce_core::env::user_dir("OPENCODE_HOME")
         .unwrap_or_else(|| home.join(".local").join("share").join("opencode"));
 
+    let acp_root = noyce_home().join("acp");
+
     let mut roots = vec![
         AgentRoot {
             agent: AgentId::ClaudeCode,
@@ -605,6 +630,12 @@ pub fn discover_agent_roots() -> Vec<AgentRoot> {
             agent: AgentId::OpenCode,
             exists: opencode_root.exists(),
             path: opencode_root,
+        },
+        // Noyce's own record of chats with agents that speak ACP.
+        AgentRoot {
+            agent: AgentId::Acp,
+            exists: acp_root.exists(),
+            path: acp_root,
         },
     ];
     for path in antigravity_brain_roots() {

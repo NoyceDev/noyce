@@ -2,6 +2,7 @@
 //! agent's terminal shows, so no agent runs.
 
 use super::*;
+use crate::turn_files::tests::git;
 use crate::workers::{Host, HostFuture, LaunchRequest, Launched, Probe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -52,16 +53,6 @@ impl Host for Stand {
             }
         })
     }
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    let done = std::process::Command::new("git")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("git");
-    assert!(done.status.success(), "{done:?}");
 }
 
 /// A worker's folder with one commit; Noyce's own folder stays out of Git as in a real one.
@@ -285,7 +276,13 @@ async fn a_plan_of_every_agent_pauses_keeps_what_waits_and_goes_on() {
             .count();
         assert_eq!(told, 1, "{agent}");
 
-        shown.lock().expect("shown").typed.clear();
+        // The pause ended its terminal, and going on starts a new one: without that the queue
+        // waits a minute for a sign that the agent took the message before. Its start is set
+        // ahead because the clock of WSL jumps back by seconds.
+        let shown = terminal(&chat, agent).await;
+        let mut record = noyce_pty::load_session_record(&chat).expect("record");
+        record.started_at = (Utc::now() + chrono::Duration::seconds(10)).to_rfc3339();
+        noyce_pty::save_session_record(&record).expect("save");
         let reply = ask(&db, "workers_resume", json!({"plan_id": plan})).await;
         assert_eq!(reply["type"], "workers_resume", "{agent}: {reply}");
         for _ in 0..80 {

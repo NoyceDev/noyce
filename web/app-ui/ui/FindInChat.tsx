@@ -1,4 +1,4 @@
-// The find bar of one chat: Ctrl+F (Cmd+F on a Mac) or the chat's menu opens it. The computer
+// The find bar of one chat: Ctrl+F (Cmd+F on a Mac, unless changed) or the chat's menu opens it. The computer
 // searches the whole conversation; the hits in what is on screen are marked with the browser's own
 // highlights, so the messages themselves are never changed.
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -7,7 +7,8 @@ import type { ChatWindow } from './chat-window';
 import { APART, findHere, firstHit, foldQuery, type Found, type Hit, keptHit, notKept, numberOf, places, step } from './find-in-chat';
 import { Icon } from './Icon';
 import { replyHtml } from './ReplyMarkdown';
-import { isMacLike, splitSideContext } from './side-chat';
+import { keyLabel, keysOf, shortcutFor } from './shortcuts';
+import { splitSideContext } from './side-chat';
 import { splitAttachmentsText } from '../shell/sources';
 
 const OPEN = 'noyce:find-in-chat';
@@ -20,10 +21,12 @@ export function onOpenFind(then: (id: string) => void): () => void {
   return () => window.removeEventListener(OPEN, hear);
 }
 
-export const findShortcut = (): string => (isMacLike() ? 'Cmd+F' : 'Ctrl+F');
 
 /** Typing settles this long before the chat is searched. */
 const TYPING_MS = 150;
+
+/** The keys that open the find bar, as this system names them; empty when it has none. */
+export const findShortcut = (): string => { const keys = keysOf('find'); return keys ? keyLabel(keys) : ''; };
 
 // The pane last used, for a shortcut pressed while nothing in a pane has the focus.
 let lastPane = 'chat';
@@ -47,7 +50,8 @@ function drawnText(roots: ParentNode[]): { pieces: string[]; nodes: (Text | null
   for (const root of roots) {
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walk.nextNode() as Text | null; node; node = walk.nextNode() as Text | null) {
-      const inside = node.parentElement?.closest('.snippet-bar') ? undefined : node.parentElement?.closest(BLOCK) ?? null;
+      // What is drawn from a formula or diagram is not the reply's words; its source is.
+      const inside = node.parentElement?.closest('.snippet-bar, [data-drawn]') ? undefined : node.parentElement?.closest(BLOCK) ?? null;
       if (inside === undefined) continue;
       if (block !== undefined && inside !== block) { pieces.push(APART); nodes.push(null); }
       block = inside;
@@ -66,6 +70,8 @@ function rangesIn(el: HTMLElement, query: string): Range[] {
     const range = document.createRange();
     range.setStart(start, from.at);
     range.setEnd(end, to.at);
+    const hidden = start.parentElement?.closest('.drawn > .rich-src');
+    if (hidden) range.selectNode(hidden.parentElement!);
     return [range];
   });
 }
@@ -160,8 +166,7 @@ export function FindInChat({ source, chat, win, loaded, scroller, offline }: {
   useEffect(() => onOpenFind((id) => { if (id === chat.id || id === chat.hostedId) start(); }), [chat.id, chat.hostedId, start]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const mod = isMacLike() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (e.defaultPrevented || !mod || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'f') return;
+      if (e.defaultPrevented || !shortcutFor(e, ['find'])) return;
       // Only the chat in the pane being used answers; other panes keep their own find.
       const mine = scroller.current;
       if (!mine?.offsetParent || paneOf(mine) !== (paneOf(document.activeElement) ?? lastPane)) return;

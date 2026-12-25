@@ -25,6 +25,8 @@ export interface PendingMark {
   last: string | null;
   /** How many of your messages were still pending ahead of it. */
   ahead: number;
+  /** When it began to wait (ms), for one that waited in the queue: the agent may have had it since. */
+  since?: number;
 }
 
 /**
@@ -37,7 +39,7 @@ export interface PendingMark {
  */
 export function pendingArrived(saved: Message[], pending: Message, mark?: PendingMark): boolean {
   const sentAt = Date.parse(pending.at);
-  const byWords = () => saved.some((m) => m.role === 'user' && isSentMessage(m.text, pending.text) && Date.parse(m.at) >= sentAt - 120000);
+  const byWords = () => saved.some((m) => m.role === 'user' && isSentMessage(m.text, pending.text) && Date.parse(m.at) >= (mark?.since ?? sentAt) - 120000);
   if (!mark) {
     if (byWords()) return true;
     return saved.some((m) => m.role !== 'user' && m.role !== 'system' && Date.parse(m.at) > sentAt);
@@ -50,6 +52,20 @@ export function pendingArrived(saved: Message[], pending: Message, mark?: Pendin
   if (from === 0 && mark.last !== null) return byWords();
   const fresh = saved.slice(from).filter((m) => m.role === 'user');
   return fresh.some((m) => isSentMessage(m.text, pending.text)) || fresh.length > mark.ahead;
+}
+
+/**
+ * What a message knew that waited in the queue and has gone out now, or null when the agent's own
+ * copy is shown already. That can be long ago: the phone was away when the message went out.
+ */
+export function takenFromQueue(saved: Message[], text: string, seen: { last: string | null; at: number }, ahead: number): PendingMark | null {
+  const mark = { last: seen.last, ahead: 0, since: seen.at };
+  const at = seen.last === null ? 0 : saved.findIndex((m) => m.id === seen.last) + 1;
+  const yours = at === 0 && seen.last !== null ? [] : saved.slice(at).filter((m) => m.role === 'user');
+  const known = at === 0 && seen.last !== null
+    ? pendingArrived(saved, { id: '', role: 'user', text, tool: null, at: new Date(seen.at).toISOString() }, mark)
+    : yours.some((m) => isSentMessage(m.text, text));
+  return known ? null : { ...mark, ahead: yours.length + ahead };
 }
 
 /** How long a sent message may go unseen in the agent's history before the chat says so. */

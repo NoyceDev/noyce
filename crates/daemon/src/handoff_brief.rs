@@ -28,9 +28,22 @@ pub(crate) struct Record {
 impl Record {
     pub(crate) fn read(db: &Database, id: &str) -> Result<Self, noyce_store::Error> {
         let conversation = db.ledger_conversation_for_session(id)?;
+        // What the person went back from is not part of the chat as it goes on.
+        let gone = db.times_gone_back(&conversation)?;
+        let stays = |at: DateTime<Utc>| {
+            !gone
+                .iter()
+                .any(|(from, until)| (*from..*until).contains(&at))
+        };
+        let (mut steps, mut marks) = (
+            db.ledger_steps(&conversation)?,
+            db.ledger_marks(&conversation)?,
+        );
+        steps.retain(|step| stays(step.started_at));
+        marks.retain(|mark| stays(mark.at));
         Ok(Self {
-            steps: db.ledger_steps(&conversation)?,
-            marks: db.ledger_marks(&conversation)?,
+            steps,
+            marks,
             subagents: db.ledger_subagents(&conversation)?,
             since: db.ledger_recorded_since(&conversation)?,
         })

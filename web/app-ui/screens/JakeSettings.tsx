@@ -73,7 +73,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       {(error || away) && <p className="error" role="alert">{error || away}</p>}
       <Group>
         <Row title="Take on tickets" desc="Off, he still answers and reminds you."><Switch label="Take on tickets" on={value.enabled} onChange={(enabled) => void set({ enabled })} /></Row>
-        <Row title="On my phone" desc={phone ? 'Changed at your computer.' : 'Text him from paired phones.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
+        <Row title="On my phone" desc={phone ? 'Changed at your computer.' : 'Text him from your phone. Every device signed in to your account can then read this conversation.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
         <Row title="Thinks with">
           <Select aria-label="Agent he thinks with" value={value.chat_agent ?? ''} onValueChange={(it) => void set({ chat_agent: it || null, chat_model: null })}>
             <SelectOption value="">Whoever has room</SelectOption>

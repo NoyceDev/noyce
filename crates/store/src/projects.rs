@@ -404,6 +404,18 @@ impl Database {
         antigravity_workspace(&root, conv_id)
     }
 
+    /// When a chat last did something in each project, by project id.
+    ///
+    /// # Errors
+    /// Returns an error if the query fails.
+    pub fn projects_last_used(&self) -> Result<std::collections::HashMap<String, String>, Error> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT project_id, MAX(last_event_at) FROM session GROUP BY project_id")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<_, _>>().map_err(Error::from)
+    }
+
     /// Ids of projects the user archived.
     ///
     /// # Errors

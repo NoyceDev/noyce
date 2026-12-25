@@ -15,12 +15,15 @@ import { SectionHelp } from '../ui/SectionHelp';
 import { LoadError, SkRows } from '../ui/Skeleton';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import {
-  STEP_TITLES, pauseChoice, pauseText, planBadge, type PauseReply, actionsFor, agentOptionLabel, canCleanUpPlan, canMessagePlanWorker, canMessageWorker, canSteerPlan, canStopPlanWorker, elapsedLabel, finishNote,
-  isActive, lastMessageLabel, limitLabel, planDefaultExpanded, planProgress, planWorkerStart, planWorkerState, plansForChat, receiptsText, stateBadge, stepBadge, workersRowStatus,
+  parseLimit, stepActions, type Turn, pauseChoice, pauseText, planBadge, type PauseReply, actionsFor, agentOptionLabel, canCleanUpPlan, canMessagePlanWorker, canMessageWorker, canSteerPlan, canStopPlanWorker, elapsedLabel, finishNote,
+  isActive, lastMessageLabel, limitLabel, planDefaultExpanded, planProgress, planWorkerStart, planWorkerState, plansForChat, receiptsText, stateBadge, workersRowStatus,
   type AgentChoice, type CleanupSummary, type MessageReceipt, type Plan, type PlanWorker, type Refusal, type Worker, type WorkerAction,
   planNeedsUserCount, workerAttentionTransitions, workerNeedsUser, workersNeedsUserCount, type WorkerAlert,
 } from '../ui/workers';
 import { reason } from '../ui/format';
+import { WorkerSteps, PullRequestLink } from '../ui/WorkerSteps';
+import { LimitField, PlanLimit } from '../ui/PlanLimit';
+import { HeavyCommands } from '../ui/HeavyCommands';
 import { conversationKey } from '../data/snapshot-chats';
 import { Toast } from '../ui/Toast';
 
@@ -41,6 +44,8 @@ export interface WorkersData {
   workers: Worker[] | null;
   plans: Plan[] | null;
   agents: AgentChoice[];
+  /** Builds and long tests that take turns on this computer. */
+  turns: Turn[];
   autoMerge: boolean;
   setAutoMerge: (on: boolean) => void;
   /** Why workers or plans could not be read; empty when both loaded. */
@@ -55,6 +60,7 @@ export function useWorkers(source: Source, chat: Chat): WorkersData {
   const [workers, setWorkers] = useState<Worker[] | null>(null);
   const [plans, setAllPlans] = useState<Plan[] | null>(null);
   const [agents, setAgents] = useState<AgentChoice[]>([]);
+  const [turns, setTurns] = useState<Turn[]>([]);
   const [autoMerge, setAutoMerge] = useState(false);
   const [failed, setFailed] = useState('');
   const [stale, setStale] = useState(false);
@@ -66,10 +72,13 @@ export function useWorkers(source: Source, chat: Chat): WorkersData {
     if (inFlight.current) return;
     inFlight.current = true;
     try {
-      const [w, p] = await Promise.allSettled([
+      const [w, p, t] = await Promise.allSettled([
         source.command({ type: 'workers_list', lead_id: leadId }, 'workers_list', 15000),
         source.command({ type: 'orchestration_list' }, 'orchestration_list', 10000),
+        source.command({ type: 'turns_list', lead_id: leadId }, 'turns_list', 10000),
       ]);
+      // Extra: a Noyce that knows no turns yet, or a missed read, shows none.
+      setTurns(t.status === 'fulfilled' && Array.isArray(t.value.turns) ? (t.value.turns as Turn[]) : []);
       const problems: string[] = [];
       if (w.status === 'fulfilled') {
         setWorkers(Array.isArray(w.value.workers) ? (w.value.workers as Worker[]) : []);
@@ -121,7 +130,7 @@ export function useWorkers(source: Source, chat: Chat): WorkersData {
   // Workers and plans started or stopped on another device show here at once.
   useDataChanged(source, ['workers', 'orchestration'], () => void reload());
   return {
-    workers, plans: folderPlans, agents, autoMerge, setAutoMerge, failed, stale, reload,
+    workers, plans: folderPlans, agents, turns, autoMerge, setAutoMerge, failed, stale, reload,
     setPlans: (update) => setAllPlans((list) => update(list ?? [])),
   };
 }
@@ -153,7 +162,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
   onOpenChat: (id: string) => void;
 }) {
   const data = useWorkers(source, chat);
-  const { workers, plans, agents, autoMerge, failed, stale, reload } = data;
+  const { workers, plans, agents, turns, autoMerge, failed, stale, reload } = data;
   const [composing, setComposing] = useState(false);
   const [models, setModels] = useState<Model[]>([]);
   const [busy, setBusy] = useState('');
@@ -240,6 +249,25 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
       .catch((e: Error) => report(false, `${action.label} did not work: ${e.message}`))
       .finally(() => setBusy(''));
   };
+
+  const stepPlanWorker = (plan: Plan, worker: PlanWorker, action: WorkerAction) => {
+    setBusy(`${plan.id}:${worker.id}:step${action.step}`);
+    void source.command({ type: 'workers_step', plan_id: plan.id, worker_id: worker.id, step: action.step }, 'workers_step', 60000)
+      .then(() => { report(true, `${worker.label}: ${action.label} started.`); void reload(); })
+      .catch((e: Error) => report(false, `${worker.label}: ${action.label} did not work: ${e.message}`))
+      .finally(() => setBusy(''));
+  };
+
+  /** Saves another limit; a plan that was paused at the old one goes on. */
+  const changeLimit = (plan: Plan, usd: number | null): Promise<string> =>
+    source.command({ type: 'orchestration_budget', plan_id: plan.id, budget_usd: usd }, 'orchestration_ack', 15000)
+      .then(() => {
+        if (plan.state === 'paused_quota') actOnPlan(plan, 'run');
+        else report(true, usd === null ? `${plan.title} has no spending limit now.` : `The spending limit of ${plan.title} is $${usd.toFixed(2)} now.`);
+        void reload();
+        return '';
+      })
+      .catch((e: Error) => `The limit was not changed: ${e.message}`);
 
   const discardWorker = (worker: Worker, force: boolean) =>
     source.command({ type: 'workers_discard', id: worker.id, force }, 'workers_discard', 60000)
@@ -357,7 +385,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
 
         {activePlans.map((plan) => (
           <PlanCard key={plan.id} plan={plan} busy={busy} onOpenChat={onOpenChat} onRun={() => actOnPlan(plan, 'run')} onCancel={() => actOnPlan(plan, 'cancel')} onRetry={(w) => actOnPlan(plan, 'run', w)} onCleanup={() => requestPlanCleanup(plan)}
-            agents={agents} onControl={control} onMessage={message} onStop={(w) => stopPlanWorker(plan, w)} onAdd={(spec) => addWorker(plan, spec)} />
+            agents={agents} onControl={control} onMessage={message} onStop={(w) => stopPlanWorker(plan, w)} onAdd={(spec) => addWorker(plan, spec)} onStep={(w, a) => stepPlanWorker(plan, w, a)} onLimit={(usd) => changeLimit(plan, usd)} />
         ))}
 
         {activeSingles.length > 0 && (
@@ -367,6 +395,8 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
             {[...activeSingles].reverse().map((w) => <WorkerCard key={w.id} worker={w} now={now} busy={busy} onOpenChat={() => onOpenChat(w.session_id)} onAct={(a) => actOnWorker(w, a)} onMessage={message} onControl={control} />)}
           </div>
         )}
+
+        <HeavyCommands turns={turns} />
 
         {(archivedPlans.length > 0 || archivedSingles.length > 0) && (
           <details className="wk-group wk-archived">
@@ -378,12 +408,12 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
           </details>
         )}
 
-        {(activeSingles.length > 0 || composing) && (
+        {(activeSingles.length > 0 || steered.length > 0 || composing) && (
           <div className="wk-auto">
             <button type="button" role="switch" aria-checked={autoMerge} aria-labelledby="wk-auto-label" aria-describedby="wk-auto-desc" className="switch" onClick={() => toggleAuto(!autoMerge)}><span /></button>
             <div>
               <div id="wk-auto-label">Open and merge pull requests automatically</div>
-              <p id="wk-auto-desc" className="wk-hint">When a one-task worker from this chat finishes and its checks pass, Noyce opens a pull request and merges it into the base branch. If no check command runs, it stops at the open pull request. Plans are never merged on their own.</p>
+              <p id="wk-auto-desc" className="wk-hint">When a worker from this chat finishes and its checks pass, Noyce opens a pull request and merges it into the base branch. This holds for one-task workers and for each worker of a plan. If no check command runs, it stops at the open pull request.</p>
             </div>
           </div>
         )}
@@ -484,7 +514,7 @@ function AddWorker({ plan, agents, onAdd, onClose }: { plan: Plan; agents: Agent
           <label className="ov-field-label" htmlFor={`${id}-after`}>Starts</label>
           <Select id={`${id}-after`} aria-label="Starts" value={after} onValueChange={setAfter} disabled={adding}>
             <SelectOption value="now">Right away</SelectOption>
-            {plan.workers.filter((w) => ['pending', 'running', 'completed'].includes(w.status)).map((w) => <SelectOption key={w.id} value={w.id}>{`After ${w.label}`}</SelectOption>)}
+            {plan.workers.filter((w) => ['pending', 'starting', 'running', 'completed'].includes(w.status)).map((w) => <SelectOption key={w.id} value={w.id}>{`After ${w.label}`}</SelectOption>)}
           </Select>
         </div>
         <div className="ov-field">
@@ -523,6 +553,7 @@ function PlanForm({ source, chat, agents, models, onCancel, onStarted }: {
   const [agent, setAgent] = useState('');
   const [model, setModel] = useState('');
   const [concurrency, setConcurrency] = useState(2);
+  const [limit, setLimit] = useState('');
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -536,6 +567,7 @@ function PlanForm({ source, chat, agents, models, onCancel, onStarted }: {
   const pickedModel = agentModels.some((m) => m.id === model) ? model : '';
   const missing = filled.length === 0 ? 'Describe what the worker should do.'
     : !single && !title.trim() ? 'Name the plan so you can find it later.'
+      : !single && parseLimit(limit) === undefined ? 'Enter a spending limit above 0, or leave it empty.'
       : !agentId ? 'No agent is installed to run a worker. Install Claude Code, Codex or Antigravity on your computer, then try again.' : '';
 
   const setTask = (i: number, patch: Partial<Draft>) => setTasks((list) => list.map((t, j) => (j === i ? { ...t, ...patch } : t)));
@@ -565,6 +597,7 @@ function PlanForm({ source, chat, agents, models, onCancel, onStarted }: {
         repo_path: chat.workspace || '',
         session_id: chat.id,
         max_concurrency: concurrency,
+        ...(parseLimit(limit) ? { budget_usd: parseLimit(limit) } : {}),
         workers: filled.map(({ text, after, i }) => ({
           id: `w${i + 1}`,
           label: `Worker ${i + 1}`,
@@ -658,6 +691,7 @@ function PlanForm({ source, chat, agents, models, onCancel, onStarted }: {
           </div>
         )}
       </div>
+      {!single && <LimitField value={limit} onChange={setLimit} disabled={starting} />}
       {picked && finishNote(picked, single) && <p className="wk-hint" role="note">{finishNote(picked, single)}</p>}
       {picked?.blocked && !refusal && <p className="wk-hint" role="status">{picked.name} is at {Math.round(picked.used_pct ?? 0)}% of its limit, past your {Math.round(picked.stop_pct)}% stop. {single ? 'Starting it will be refused.' : 'The plan pauses until the limit resets.'}</p>}
       {error && <p className="error" role="alert">{error}</p>}
@@ -692,9 +726,10 @@ function PlanForm({ source, chat, agents, models, onCancel, onStarted }: {
 }
 
 /** Collapsible plan: its progress, each worker's state (a row that opens the worker's chat), Run, Cancel or Clean up. */
-function PlanCard({ plan, busy, onOpenChat, onRun, onCancel, onRetry, onCleanup, agents = [], onControl, onMessage, onStop, onAdd }: {
+function PlanCard({ plan, busy, onOpenChat, onRun, onCancel, onRetry, onCleanup, agents = [], onControl, onMessage, onStop, onAdd, onStep, onLimit }: {
   plan: Plan; busy: string; onOpenChat: (id: string) => void; onRun: () => void; onCancel: () => void; onRetry: (worker: PlanWorker) => void; onCleanup?: () => void;
   agents?: AgentChoice[]; onControl?: Control; onMessage?: SendMessage; onStop?: (worker: PlanWorker) => void; onAdd?: (spec: NewWorker) => Promise<string>;
+  onStep?: (worker: PlanWorker, action: WorkerAction) => void; onLimit?: (usd: number | null) => Promise<string>;
 }) {
   const bodyId = useId();
   const [form, setForm] = useState<'' | 'message' | 'add'>('');
@@ -734,10 +769,11 @@ function PlanCard({ plan, busy, onOpenChat, onRun, onCancel, onRetry, onCleanup,
         <div id={bodyId} className="wk-plan-body">
           <ul className="wk-plan-workers">
             {plan.workers.map((w) => (
-              <PlanWorkerRow key={w.id} plan={plan} worker={w} busy={busy} onOpenChat={onOpenChat} onRetry={onRetry} onControl={onControl} onMessage={onMessage} onStop={onStop} />
+              <PlanWorkerRow key={w.id} plan={plan} worker={w} busy={busy} onOpenChat={onOpenChat} onRetry={onRetry} onControl={onControl} onMessage={onMessage} onStop={onStop} onStep={onStep} />
             ))}
           </ul>
-          {plan.state === 'paused_quota' && <p className="wk-hint">No new workers start while the limit is reached. Running workers keep going. Press Resume once the limit resets.</p>}
+          <PlanLimit plan={plan} busy={Boolean(busy)} onChange={canRun || plan.state === 'running' ? onLimit : undefined} />
+          {plan.state === 'paused_quota' && <p className="wk-hint">No new workers start while the limit is reached. Running workers keep going. {plan.spend?.level === 'reached' ? 'Change the spending limit to go on.' : 'Press Resume once the limit resets.'}</p>}
           {form === 'message' && canMessageAll && <MessageBox to="all running workers" hint={WORKING_HINT} onSend={(text) => onMessage!({ plan_id: plan.id }, text)} onClose={() => setForm('')} />}
           {form === 'add' && canAdd && <AddWorker plan={plan} agents={agents} onAdd={onAdd!} onClose={() => setForm('')} />}
           {!form && (canRun || canCancel || canCleanup || canAdd) && (
@@ -757,8 +793,9 @@ function PlanCard({ plan, busy, onOpenChat, onRun, onCancel, onRetry, onCleanup,
 }
 
 /** One worker inside a plan: compact row collapsed by default, expanding to show its prompt and Markdown report. */
-function PlanWorkerRow({ plan, worker: w, busy, onOpenChat, onRetry, onControl, onMessage, onStop }: {
+function PlanWorkerRow({ plan, worker: w, busy, onOpenChat, onRetry, onControl, onMessage, onStop, onStep }: {
   plan: Plan; worker: PlanWorker; busy: string; onOpenChat: (id: string) => void; onRetry: (worker: PlanWorker) => void; onControl?: Control; onMessage?: SendMessage; onStop?: (worker: PlanWorker) => void;
+  onStep?: (worker: PlanWorker, action: WorkerAction) => void;
 }) {
   const detailId = useId();
   const [writing, setWriting] = useState(false);
@@ -769,7 +806,9 @@ function PlanWorkerRow({ plan, worker: w, busy, onOpenChat, onRetry, onControl, 
   const canRetry = w.status === 'failed' || w.status === 'cancelled';
   const [open, setOpen] = useState(false);
   const state = planWorkerState(plan, w);
-  const dot = w.status === 'running' ? 'running' : w.status === 'failed' ? 'failed' : w.status === 'completed' ? 'done' : w.status === 'pending' && plan.state !== 'draft' && plan.state !== 'cancelled' ? 'waiting' : 'none';
+  const steps = w.status === 'completed' ? w.steps ?? [] : [];
+  const next = onStep && !plan.archived ? stepActions(steps) : [];
+  const dot = w.status === 'running' || w.status === 'starting' ? 'running' : w.status === 'failed' ? 'failed' : w.status === 'completed' ? 'done' : w.status === 'pending' && plan.state !== 'draft' && plan.state !== 'cancelled' ? 'waiting' : 'none';
   return (
     <li data-status={w.status}>
       <div className="wk-plan-row">
@@ -809,6 +848,21 @@ function PlanWorkerRow({ plan, worker: w, busy, onOpenChat, onRetry, onControl, 
           <button type="button" className="btn sm outline" aria-label={`Retry ${w.label}`} disabled={Boolean(busy)} onClick={() => onRetry(w)}>
             {busy === `${plan.id}:retry:${w.id}` ? 'Starting...' : 'Retry'}
           </button>
+        </div>
+      )}
+      {steps.length > 0 && (
+        <div className="wk-plan-note">
+          <WorkerSteps steps={steps} />
+          {(next.length > 0 || w.pr_url) && (
+            <div className="wk-actions">
+              {next.map((a) => (
+                <button key={a.step} type="button" className="btn sm outline" aria-label={`${a.label}: ${w.label}`} disabled={Boolean(busy)} onClick={() => onStep!(w, a)}>
+                  {busy === `${plan.id}:${w.id}:step${a.step}` ? 'Working...' : a.label}
+                </button>
+              ))}
+              {w.pr_url && <PullRequestLink url={w.pr_url} number={w.pr_number} of={w.label} />}
+            </div>
+          )}
         </div>
       )}
       {open && (
@@ -879,18 +933,7 @@ function WorkerCard({ worker, now, busy, onOpenChat, onAct, onMessage, onControl
         </details>
       )}
       {worker.state === 'finished' && (
-        <ol className="wk-steps" aria-label="After it finished">
-          {worker.steps.map((s) => {
-            const sb = stepBadge(s.state);
-            return (
-              <li key={s.name} data-state={s.state}>
-                <span className="wk-step-name">{STEP_TITLES[s.name]}</span>
-                <span className="wk-badge" data-tone={sb.tone}>{sb.label}</span>
-                {s.detail && <span className="wk-step-detail">{s.detail}</span>}
-              </li>
-            );
-          })}
-        </ol>
+        <WorkerSteps steps={worker.steps} />
       )}
       {worker.pause?.note && <p className="wk-hint" role="status">{worker.pause.note}</p>}
       {worker.last_message && <p className="wk-hint" role="status">{lastMessageLabel(worker.last_message)}</p>}
@@ -912,7 +955,7 @@ function WorkerCard({ worker, now, busy, onOpenChat, onAct, onMessage, onControl
               {busy === `${worker.id}:discard` ? 'Discarding...' : 'Discard'}
             </button>
           )}
-          {worker.pr_url && <a className="btn sm" href={worker.pr_url} target="_blank" rel="noreferrer">View PR{worker.pr_number ? ` #${worker.pr_number}` : ''}</a>}
+          {worker.pr_url && <PullRequestLink url={worker.pr_url} number={worker.pr_number} />}
         </div>
       )}
     </article>

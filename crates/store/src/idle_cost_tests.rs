@@ -110,11 +110,16 @@ fn heavy_database() -> (tempfile::TempDir, Database) {
 
 /// Thousands of virtual-machine steps `read` takes on `db`.
 fn cost<T>(db: &Database, read: impl FnOnce(&Database) -> T) -> u64 {
+    counted(db, STEP, read)
+}
+
+/// Virtual-machine steps `read` takes on `db`, in units of `every`.
+pub(crate) fn counted<T>(db: &Database, every: i32, read: impl FnOnce(&Database) -> T) -> u64 {
     let steps = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&steps);
     db.conn
         .progress_handler(
-            STEP,
+            every,
             Some(move || {
                 counter.fetch_add(1, Ordering::Relaxed);
                 false
@@ -123,7 +128,7 @@ fn cost<T>(db: &Database, read: impl FnOnce(&Database) -> T) -> u64 {
         .expect("progress handler");
     let _ = read(db);
     db.conn
-        .progress_handler(STEP, None::<fn() -> bool>)
+        .progress_handler(every, None::<fn() -> bool>)
         .expect("progress handler off");
     steps.load(Ordering::Relaxed)
 }
@@ -138,7 +143,15 @@ type Read = Box<dyn Fn(&Database)>;
 fn repeated_reads_stay_cheap_on_a_heavy_database() {
     let (_dir, db) = heavy_database();
     db.purge_quota_snapshots_older_than(2).expect("retention");
-    let checks: [(&str, u64, Read); 5] = [
+    let checks: [(&str, u64, Read); 6] = [
+        (
+            "chats at work and turns that go on",
+            50,
+            Box::new(|db| {
+                db.working_chats().expect("chats");
+                db.open_turn_files().expect("turns");
+            }),
+        ),
         (
             "latest quota (with the Antigravity cross-check)",
             100,
@@ -194,6 +207,10 @@ fn repeated_reads_stay_cheap_on_a_heavy_database() {
 /// needs none, so nothing grows without bound unnoticed.
 const TABLE_GROWTH: &[(&str, &str)] = &[
     (
+        "action_receipt",
+        "past the newest 1000, forgotten after 30 days",
+    ),
+    (
         "activity_dismissal",
         "one row per dismissed activity batch; removed with its chat",
     ),
@@ -218,6 +235,10 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     (
         "browser_visit",
         "browser history; the person clears it in the browser pane",
+    ),
+    (
+        "chat_cut",
+        "one row each time the person went back in a chat; removed with the chat",
     ),
     (
         "chat_event",
@@ -314,6 +335,10 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
         "one row per agent session: the usage history reports show",
     ),
     ("source_file", "one checkpoint per agent log file read"),
+    (
+        "turn_files",
+        "one row per turn; the newest 100 of a chat, for 30 days, removed with the chat",
+    ),
     (
         "usage_record",
         "one row per model response: the usage history reports show, read through indexes",

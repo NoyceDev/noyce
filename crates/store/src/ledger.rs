@@ -23,7 +23,7 @@ const MAX_PARENTS: usize = 8;
 /// Applies schema v24: the chat ledger. Nothing is filled in for older chats: calls made before
 /// this moment are never recorded.
 pub(crate) fn migrate_v24(conn: &mut Connection) -> Result<(), Error> {
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS ledger_step (
             id INTEGER PRIMARY KEY,

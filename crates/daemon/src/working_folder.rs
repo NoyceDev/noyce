@@ -70,7 +70,8 @@ pub(crate) async fn of_file(
     Ok((root, path.to_owned()))
 }
 
-async fn find(db: &Arc<Mutex<Database>>, chat: &str) -> Result<PathBuf, &'static str> {
+/// The folder the agent of `chat` works in, without showing it to anyone (see [`shown`]).
+pub(crate) async fn find(db: &Arc<Mutex<Database>>, chat: &str) -> Result<PathBuf, &'static str> {
     let opened = session_workspace(db, chat).await?;
     // A worktree made through Noyce belongs to its chat.
     if crate::ssh_host::scoped_folder().is_some()

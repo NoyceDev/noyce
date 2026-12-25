@@ -223,9 +223,13 @@ function nativeToken(push: NativePush, timeoutMs: number): Promise<string> {
   });
 }
 
-/** A tap on a notification opens what it is about. */
-function openTapped(push: NativePush): void {
-  if (nativeListeners) return;
+/**
+ * A tap on a notification opens what it is about. Asked for as the page starts: the app holds the
+ * tap that started it until somebody listens, and waiting for the computer would only show it late.
+ */
+export function openTapped(): void {
+  const push = nativePush();
+  if (!push || nativeListeners) return;
   nativeListeners = true;
   void push.addListener('pushNotificationActionPerformed', (action) => {
     const url = action.notification?.data?.url;
@@ -243,8 +247,6 @@ const toldKid = (key: PushKey | null) => { try { localStorage.setItem(PUSH_KID_K
  */
 export async function keepPushSealed(command: (request: Record<string, unknown> & { type: string }, reply: string) => Promise<unknown>): Promise<void> {
   if (getNotificationPermission() !== 'granted') return;
-  const push = nativePush();
-  if (push) openTapped(push);
   const key = await pushKey();
   if (!key) return;
   await command({ type: 'push_key', ...key }, 'push_key');
@@ -259,7 +261,7 @@ async function subscribeNativePush(push: NativePush, key: PushKey | null): Promi
   if (receive !== 'granted') return { ok: false, error: 'Notification permission was denied.' };
   const token = await nativeToken(push, 15000);
   try { localStorage.setItem(NATIVE_TOKEN_KEY, token); } catch { /* storage unavailable */ }
-  openTapped(push);
+  openTapped();
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) return { ok: false, error: 'Sign in before enabling background notifications.' };
   const saved = await fetch('/api/push/subscription', { method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ fcm_token: token, kid: key?.kid }) });

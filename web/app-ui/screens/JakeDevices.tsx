@@ -221,7 +221,7 @@ function WhoStays({ leaving: { confirm, out, again }, here, onOut }: { leaving: 
           return (
             <li key={it.id}>
               <label>
-                <input type="checkbox" checked={!out.includes(it.id)} disabled={Boolean(fixed)} onChange={(e) => onOut(e.target.checked ? out.filter((id) => id !== it.id) : [...out, it.id])} />
+                <input className="control-check" type="checkbox" checked={!out.includes(it.id)} disabled={Boolean(fixed)} onChange={(e) => onOut(e.target.checked ? out.filter((id) => id !== it.id) : [...out, it.id])} />
                 <span>
                   <span className="who-stays-name">{it.name}</span>
                   <span className="set-desc">{KINDS[it.kind] ?? 'Device'}{fixed && `, ${fixed}`}. {seen}{listedAs(it.renamed)}</span>
