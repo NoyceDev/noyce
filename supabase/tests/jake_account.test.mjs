@@ -604,3 +604,39 @@ test('the migration can be run twice and the older checks still pass', async () 
   run(readFileSync(new URL('account_devices.sql', import.meta.url)));
   run(readFileSync(new URL('notifications.sql', import.meta.url)));
 });
+
+// A proof of the review of Jake's devices of 2026-12-25. It shows a finding and passes while that
+// finding stands. When the finding is fixed it fails: turn it around then, so it says what was
+// promised, and keep it.
+test('review: a removed device that is still signed in starts the next key and pushes the last list out', async () => {
+  const { id, one, two, phone, s } = await jake();
+  const lists = () => s.run('select generation, roster_version, roster_generation, octet_length(roster), farewell_version, farewell_generation, octet_length(farewell) from public.noyce_jake_holder;');
+  const listed = () => s.run(`select count(*) from public.noyce_jake_devices where id='${phone}';`);
+  // The list under the first key, then the removal of the phone as a computer does it: the list
+  // without the phone under the old key, and the next key with its first list in one step.
+  await s.run(roster(0, { sealed: bytes(70) }));
+  await s.run(roster(1, { sealed: bytes(71) }));
+  await s.run(remove(one, phone, 2, [one, two, 'recovery'], 2, { sealed: bytes(72) }));
+  assert.equal(await lists(), '2|3|2|72|2|1|71');
+  assert.equal(await listed(), '0');
+
+  // The phone's sign-in still holds: another connection of the same account. It lists itself
+  // again, starts the next key for the computer that has not looked yet, with a recovery copy of
+  // its own, and writes a list under that key.
+  const gone = await signedIn(id);
+  await gone.run(device(id, phone, 'phone'));
+  await gone.run(keys(phone, 3, true, [two, 'recovery']));
+  await gone.run(roster(3, { generation: 3, sealed: bytes(73) }));
+  assert.equal(await lists(), '3|4|3|73|2|1|71');
+  // It removes itself, with the next key started, and does that once more. The list that said
+  // the phone was removed and the first one a computer wrote after it are gone from the account.
+  await gone.run(remove(phone, phone, 4, [two], 4, { sealed: bytes(74) }));
+  assert.equal(await listed(), '0');
+  await gone.run(device(id, phone, 'phone'));
+  await gone.run(remove(phone, phone, 5, [two], 5, { sealed: bytes(75) }));
+  assert.equal(await lists(), '5|6|5|75|5|4|74');
+  // Its row is gone again, and the keys it sealed for the computer stay.
+  assert.equal(await listed(), '0');
+  assert.equal(await s.run(`select string_agg(generation || ':' || sender, ',' order by generation) from public.noyce_jake_keys where recipient='${two}' and generation > 2;`),
+    `3:${phone},4:${phone},5:${phone}`);
+});
