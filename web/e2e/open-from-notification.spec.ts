@@ -10,7 +10,7 @@ import type { Daemon } from './daemon';
 import { type Away, startCloud, startComputer } from './machines';
 
 const OWNER = '10000000-0000-0000-0000-000000000001';
-const LAPTOP = 'b'.repeat(32), TOWER = 'd'.repeat(32), SHED = 'e'.repeat(32);
+const LAPTOP = 'b'.repeat(32), TOWER = 'd'.repeat(32), SHED = 'e'.repeat(32), DEN = 'a'.repeat(32);
 const CARTS = 'c1000000-0000-4000-8000-000000000001', PRICES = 'c1000000-0000-4000-8000-000000000002', NIGHT = 'c1000000-0000-4000-8000-000000000003', OLD = 'c1000000-0000-4000-8000-000000000004';
 const measure = Boolean(process.env.NOTIFY_MEASURE), old = process.env.NOTIFY_OLD_CONSOLE;
 const consoleFile = old ?? path.resolve(__dirname, '../../crates/daemon/src/app-ui.js');
@@ -301,6 +301,23 @@ test.describe('a tapped notification', () => {
     await tap(page, '/console#/chat/nobody');
     await expect(page.getByText('This chat is not on this computer')).toBeVisible({ timeout: 40_000 });
     expect(await host(page)).toBe(TOWER);
+  });
+
+  test('from a computer that has not accepted this phone: that is said; and Jake opens Jake', async ({ context }) => {
+    test.setTimeout(60_000);
+    const den = await startComputer(cloud, DEN, 'Den', { seedWith: chats([OLD, 'old den']) });
+    try {
+      await api(den, 'remote/toggle', { enabled: true });
+      await phone(context);
+      const page = await ready(context, await idOf(laptop, CARTS));
+      await tap(page, '/console#/jake');
+      await expect.poll(() => page.evaluate(() => location.hash)).toBe('#/jake');
+      expect(await host(page)).toBe(LAPTOP);
+      await tap(page, `/console#/chat/never-seen/${DEN}`);
+      await expect(page.getByText('Den has not accepted this device yet')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText('not on this computer')).toHaveCount(0);
+      await shot(page, 'not-accepted');
+    } finally { await den.stop(); }
   });
 
   test('from a computer that is off: the message, and that it does not answer', async ({ context }) => {
