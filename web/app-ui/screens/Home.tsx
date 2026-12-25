@@ -63,7 +63,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     source.command({ type: 'folder_place', folder: picked, ...(distro ? { distro } : {}) }, 'folder_place')
       .then((r) => ({ folder: typeof r.folder === 'string' && r.folder ? r.folder : picked, place: r.place as Place | undefined }), () => ({ folder: picked, place: undefined }))
       .then(({ folder: path, place: where }) => ({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false, ...(where ? { place: where } : {}) }));
-  const useFolder = (picked: string) => { void placed(picked, target.distro).then(chooseFolder); };
+  const browsedTo = (picked: string) => { void placed(picked, target.distro).then(chooseFolder); };
   // A chat asked for in a folder the list did not name (an old link, a folder set up in setup).
   useEffect(() => {
     if (!startIn || startIn.place) return;
@@ -497,7 +497,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           projects={projectsLoaded ? foldersFor(projects, target) : null}
           onProject={chooseFolder}
           onBrowse={target.ssh ? undefined : () => {
-            if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));
+            if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && browsedTo(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));
             else setBrowsing(true);
           }}
           busy={busy}
@@ -529,7 +529,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           onCancel={() => setNoTmux(null)} onConfirm={() => { const { text, files, folder: there } = noTmux; setNoTmux(null); void startRemote(text, false, files, there); }} />}
         {trustAsk && <ProjectTrustDialog source={source} folder={trustAsk.folder} name={trustAsk.name} mode="first" initial={trustAsk.state}
           onCancel={() => { trustAsk.resolve(false); setTrustAsk(null); }} onDone={() => { trustAsk.resolve(true); setTrustAsk(null); }} />}
-        {browsing && <FolderBrowser source={source} start={browseStart(source.kind, target.distro)} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
+        {browsing && <FolderBrowser source={source} start={browseStart(source.kind, target.distro)} onClose={() => setBrowsing(false)} onPick={(path) => { browsedTo(path); setBrowsing(false); }} />}
       </div>
     </main>
   );

@@ -7,7 +7,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "next lint --dir app --dir components --dir lib --dir app-ui",
     "bump-version": "node ../.agents/skills/cut-release/scripts/bump-version.mjs",
     "typecheck": "tsc --noEmit --incremental false",
     "test": "node --test test/*.test.mjs",

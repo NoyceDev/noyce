@@ -2035,6 +2035,7 @@ function gitlabApiBase(raw: string): string {
 }
 
 function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: () => void }) {
+  const undo = useUndo();
   const cfg = useSetting<JiraConfigPublic>(api, 'jira/config');
   const [siteUrl, setSiteUrl] = useState('');
   const [email, setEmail] = useState('');
@@ -2221,7 +2222,6 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
     }
   };
 
-  const undo = useUndo();
   const keepRules = async (next: typeof transitions) => {
     setTransitions(next);
     if (siteUrl.trim() && email.trim()) await saveConfig(next);
