@@ -193,7 +193,7 @@ fn is_agent_log_file(agent: AgentId, path: &Path) -> bool {
                     .and_then(|s| s.to_str())
                     .is_some_and(|n| n == "transcript.jsonl")
         }
-        AgentId::OpenCode => ext.eq_ignore_ascii_case("jsonl"),
+        AgentId::OpenCode | AgentId::Acp => ext.eq_ignore_ascii_case("jsonl"),
         AgentId::GenericCli => false,
     }
 }
@@ -894,6 +894,7 @@ fn ingest_file_list(
                 agy.usage_from_trajectory(db, extract_conversation_id(&path_str)),
             )),
             AgentId::OpenCode => Box::new(OpenCodeAdapter::new()),
+            AgentId::Acp => Box::new(noyce_adapters::acp::AcpAdapter::new()),
             AgentId::GenericCli => continue,
         };
 

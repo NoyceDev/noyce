@@ -49,6 +49,7 @@ import { moodOfAll, outfitOf, useJakeState } from '../data/jake';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
+import { InstallHost } from '../ui/AgentInstall';
 import { ProjectTrustHost } from '../ui/ProjectTrust';
 import { conflictIndex, entriesOf, type ConflictEntry } from '../ui/conflicts';
 import { ActivityPane } from './ActivityPane';
@@ -1290,6 +1291,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
       </nav>
       {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenJake={() => { closeSettings(); go('jake'); }} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onSwitchComputer={switchComputer} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       <ProjectTrustHost source={source} chats={chats} />
+      <InstallHost source={source} />
       {setupBackend && setup.open && !settingsOpen && (
         <SetupWizard backend={setupBackend} source={source} state={setup.state ?? freshSetupState()} onChange={setup.update} saveError={setup.saveError}
           onClose={() => setSetupOpen(false)}

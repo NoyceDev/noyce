@@ -28,6 +28,7 @@ import { insertQuote } from '../ui/side-chat';
 import { Confirm } from '../ui/Confirm';
 import { AgentMark } from '../ui/AgentMark';
 import { CopyButton } from '../ui/Copy';
+import { InstallButton } from '../ui/AgentInstall';
 import { loadTrust, openProjectTrust } from '../ui/ProjectTrust';
 import { TRUST_CHANGED_EVENT, trustTitle, type TrustState } from '../ui/project-trust';
 import { drafts } from '../ui/drafts';
@@ -356,8 +357,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const noAgentFound = target?.ssh ? target.ssh.agents?.length === 0 : agentFound === false;
   // Agents the menu leaves out because they are not installed where the chat runs, with how to install each.
   const missingAgents = target?.ssh
-    ? (sshMachines?.find((m) => m.id === target.ssh?.id)?.check?.setup ?? []).filter((r) => r.state === 'not_installed').map((r) => ({ name: r.name, install: r.install }))
-    : Object.values(catalogAgents ?? {}).filter((a) => a.installed === false);
+    ? (sshMachines?.find((m) => m.id === target.ssh?.id)?.check?.setup ?? []).filter((r) => r.state === 'not_installed').map((r) => ({ key: r.cli, name: r.name, install: r.install }))
+    : Object.entries(catalogAgents ?? {}).filter(([, a]) => a.installed === false).map(([key, a]) => ({ key, ...a }));
   // Where the chat runs, in words: the distro, or the computer the desktop app runs on.
   const placeWords = target?.distro ? `in ${target.label}` : source.kind === 'account' ? 'on your desktop' : 'on this computer';
   // A new chat never starts with an agent surely missing where it runs (a remembered pick, say).
@@ -370,14 +371,18 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // The step after an install, in the same words in the setup card and under More agents.
   const installHow = target?.ssh
     ? `Settings, Machines lists the install command for each agent on ${target.label}. Install one there, then press Test for that machine.`
-    : `Run an install command in ${target?.distro ? `a ${target.label} terminal` : 'a terminal'}, then refresh.`;
+    : source.kind === 'local'
+      ? `Select Install to run a command from here, or run it in ${target?.distro ? `a ${target.label} terminal` : 'a terminal'}, then refresh.`
+      : `Run an install command in ${target?.distro ? `a ${target.label} terminal` : 'a terminal'}, then refresh.`;
+  const installButton = (key: string, a: { name: string; install: string }, role?: 'menuitem') => source.kind === 'local' && !target?.ssh
+    && <InstallButton role={role} agent={key} name={a.name} command={a.install} distro={target?.distro} onAsk={() => setMenu(null)} onChanged={() => setAgentsRevision((n) => n + 1)} />;
   const installNote = (role?: 'menuitem') => noAgentFound && (
     <>
       <p className="faint">{target?.ssh
         ? `No agent CLI found on ${target.label}. Install Claude Code, Codex, Antigravity or OpenCode there.`
         : `No agent CLI found ${placeWords}. Install Claude Code, Codex, Antigravity or OpenCode${target?.distro ? ' there' : ''}.`}</p>
-      {!target?.ssh && Object.values(catalogAgents || {}).filter((a) => a.install).map((a) => (
-        <p key={a.name} className="faint install-line"><span className="install-name">{a.name}</span><code>{a.install}</code><CopyButton role={role} text={a.install} label={`Copy the ${a.name} install command`} /></p>
+      {!target?.ssh && Object.entries(catalogAgents || {}).filter(([, a]) => a.install).map(([key, a]) => (
+        <p key={a.name} className="faint install-line"><span className="install-name">{a.name}</span><code>{a.install}</code><span className="install-acts"><CopyButton role={role} text={a.install} label={`Copy the ${a.name} install command`} />{installButton(key, a, role)}</span></p>
       ))}
       <p className="faint">{installHow}</p>
     </>
@@ -1036,7 +1041,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               {moreAgents && (
                 <div role="group" aria-label="Install commands">
                   {missingAgents.filter((a) => a.install).map((a) => (
-                    <p key={a.name} className="faint menu-text install-line"><span className="install-name">{a.name}</span><code>{a.install}</code><CopyButton role="menuitem" text={a.install} label={`Copy the ${a.name} install command`} /></p>
+                    <p key={a.name} className="faint menu-text install-line"><span className="install-name">{a.name}</span><code>{a.install}</code><span className="install-acts"><CopyButton role="menuitem" text={a.install} label={`Copy the ${a.name} install command`} />{installButton(a.key, a, 'menuitem')}</span></p>
                   ))}
                   <p id={`${slashId}-install-how`} className="faint menu-text">{installHow}</p>
                   {!target?.ssh && <button type="button" role="menuitem" className="menu-item" aria-describedby={`${slashId}-install-how`} onClick={() => setAgentsRevision((n) => n + 1)}><span className="grow">Refresh</span></button>}

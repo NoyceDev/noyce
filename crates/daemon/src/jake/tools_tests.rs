@@ -503,7 +503,8 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         unified_profile_agent_unlink   ssh_always_on_setup \
            \
         agent_graph side_chat_link side_chat_plan plugin_stage \
-          ssh_machine_terminal ssh_machine_terminal_close ssh_session \
+          ssh_machine_terminal ssh_machine_terminal_close ssh_session agent_terminal \
+          agent_terminal_close \
           terminal_shell_default  terminal_subscribe \
         terminal_unsubscribe    \
         android_action    ios_action  \

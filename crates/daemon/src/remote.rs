@@ -1161,7 +1161,14 @@ async fn remote_terminal(db: &Arc<Mutex<Database>>, request: &Value) -> Value {
     let Some(host) = host.filter(|host| {
         matches!(
             host.agent.as_str(),
-            "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal" | "generic-cli"
+            "claude-code"
+                | "claude"
+                | "codex"
+                | "antigravity"
+                | "agy"
+                | "acp"
+                | "terminal"
+                | "generic-cli"
         )
     }) else {
         return json!({"type":"error","message":crate::remote_terminal::no_terminal_message(id)});
@@ -1414,7 +1421,10 @@ pub(crate) async fn dispatch_with_origin(
     }
     let deleted = crate::changes::command_deleted(&request);
     let topics = crate::changes::request_topics(&kind, &request);
-    let opens_terminal = matches!(kind.as_str(), "workspace_terminal" | "ssh_machine_terminal");
+    let opens_terminal = matches!(
+        kind.as_str(),
+        "workspace_terminal" | "ssh_machine_terminal" | "agent_terminal"
+    );
     let asked = opens_terminal.then(|| request.clone());
     let id = crate::receipts::id_of(&kind, &request).map(str::to_owned);
     let mut response = match id {
@@ -1519,6 +1529,9 @@ async fn dispatch_request(
         Some("agent_activity") => agent_activity(db, &request).await,
         Some("message_being_written") => crate::writing::command(db, &request).await,
         Some("agent_exit") => agent_exit(db, &request).await,
+        Some(kind) if crate::agent_terminal::handles(kind) => {
+            crate::agent_terminal::command(&request).await
+        }
         Some("switch_target") => {
             let current = request["current"].as_str().unwrap_or("").to_owned();
             let db = db.lock().await;
@@ -2019,7 +2032,9 @@ async fn dispatch_request(
             };
             let is_profile = agent == "generic-cli"
                 || agent.starts_with("cli:")
-                || agent.starts_with("generic-cli:plugin:");
+                || agent
+                    .strip_prefix("generic-cli:")
+                    .is_some_and(crate::api::generic_cli::is_preset);
             if !is_profile
                 && !matches!(
                     agent,
@@ -3189,7 +3204,7 @@ pub(crate) fn needs_conversation_binding_sync(
 ) -> bool {
     let missing_launch = hosted
         .iter()
-        .filter(|record| crate::agent_for_model("@default", Some(&record.agent)).is_some())
+        .filter(|record| crate::chat_agent(&record.agent))
         .any(|record| {
             db.conversation_launch(&record.session_id)
                 .ok()
@@ -3329,7 +3344,7 @@ pub(crate) fn sync_conversation_bindings(
 ) -> Result<(), noyce_store::Error> {
     for record in hosted
         .iter()
-        .filter(|record| crate::agent_for_model("@default", Some(&record.agent)).is_some())
+        .filter(|record| crate::chat_agent(&record.agent))
     {
         if db.conversation_launch(&record.session_id)?.is_none() {
             db.save_conversation_launch(
@@ -3421,7 +3436,7 @@ fn conversation_host_in<'s, 'a>(
                     .map(|(_, record)| record)
             })
     };
-    Ok(record.filter(|record| crate::agent_for_model("@default", Some(&record.agent)).is_some()))
+    Ok(record.filter(|record| crate::chat_agent(&record.agent)))
 }
 
 pub(crate) fn conversation_chat_needs_sync(
@@ -3434,7 +3449,7 @@ pub(crate) fn conversation_chat_needs_sync(
     let matching: Vec<&noyce_pty::SessionRecord> = hosted
         .iter()
         .filter(|record| {
-            crate::agent_for_model("@default", Some(&record.agent)).is_some()
+            crate::chat_agent(&record.agent)
                 && (record.session_id == requested
                     || session_bindings(sessions, std::slice::from_ref(*record))
                         .into_iter()
@@ -3915,10 +3930,7 @@ fn remote_sessions(sessions: &[Session], hosted: &[noyce_pty::SessionRecord]) ->
         json!({"id":session.id,"title":noyce_core::chat_title::clean_title(session.title.as_deref()),"agent":session.agent,"model":session.model,"state":session.state,"started_at":session.started_at,"last_event_at":session.last_event_at,"parent_session_id":session.parent_session_id,"project_id":session.project_id})
     }).collect::<Vec<_>>();
     for record in hosted {
-        if !matches!(
-            record.agent.as_str(),
-            "claude" | "claude-code" | "codex" | "antigravity" | "agy"
-        ) {
+        if !crate::chat_agent(&record.agent) {
             continue;
         }
         if !visible

@@ -364,8 +364,15 @@ pub(crate) async fn wake_worker(
         }
         let (agent, _) = crate::workers::split_environment(&worker.agent);
         // These two cannot reopen a conversation: they start anew in the same folder, where the
-        // task and the note on what is next are.
-        if let Some(profile) = agent.strip_prefix("generic-cli:") {
+        // task and the note on what is next are. One that speaks ACP can.
+        let speaks_acp = db
+            .lock()
+            .await
+            .conversation_launch(chat)
+            .ok()
+            .flatten()
+            .is_some_and(|launch| launch.agent == "acp");
+        if let Some(profile) = agent.strip_prefix("generic-cli:").filter(|_| !speaks_acp) {
             noyce_pty::forget_exit(chat);
             return crate::api::generic_cli::start_again(db, chat, profile).await;
         }

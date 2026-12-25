@@ -9,6 +9,7 @@ import { Icon } from './Icon';
 import { JakeFace } from './jake/JakeFace';
 import { CopyButton } from './Copy';
 import { reason } from './format';
+import { InstallButton } from './AgentInstall';
 import { stepAction, stepState } from './setup-steps';
 import { useRefreshOnReturn } from './live';
 import { ProjectTrustDialog, loadTrust } from './ProjectTrust';
@@ -105,7 +106,7 @@ function StepMark({ state }: { state: string }) {
 }
 
 /** One agent's live checks: state, the command that fixes a step, and what that command does. */
-function AgentSteps({ provider }: { provider: ProviderStatus }) {
+function AgentSteps({ provider, onChanged }: { provider: ProviderStatus; onChanged: () => void }) {
   return (
     <ul className="setup-steps">
       {setupSteps(provider).map((s) => {
@@ -122,7 +123,8 @@ function AgentSteps({ provider }: { provider: ProviderStatus }) {
               {(waitsForInstall || s.note) && <div className="set-desc">{waitsForInstall || s.note}</div>}
               {action.kind === 'command' && (
                 <div className="setup-cmd">
-                  <span className="setup-cmd-line"><code>{action.command}</code><CopyButton text={action.command} label={`Copy ${action.command}`} /></span>
+                  <span className="setup-cmd-line"><code>{action.command}</code><CopyButton text={action.command} label={`Copy ${action.command}`} />
+                    {s.id === 'installed' && <InstallButton agent={provider.provider} name={provider.name} command={action.command} kind={s.missing ? 'reinstall' : 'install'} distro={provider.distro} onChanged={onChanged} />}</span>
                   <span className="set-desc">{action.what}</span>
                 </div>
               )}
@@ -347,7 +349,7 @@ export function SetupWizard({ backend, source, state, onChange, onClose, onFinis
                         </label>
                         {on && v.label === 'Ready'
                           ? <p className="set-desc setup-agent-sub">{p.account ? `Signed in as ${p.account}.` : 'Installed and signed in.'} Every step checked.</p>
-                          : on && <AgentSteps provider={p} />}
+                          : on && <AgentSteps provider={p} onChanged={() => void check()} />}
                       </li>
                     );
                   })}

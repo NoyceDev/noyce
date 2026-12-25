@@ -124,11 +124,11 @@ pub(crate) async fn launch_with_db(
     mut payload: LaunchSessionRequest,
 ) -> Result<axum::response::Response, StatusCode> {
     let state = LaunchDb { db };
-    // A plugin agent preset from the agent picker starts like a saved terminal agent profile.
+    // A preset from the agent picker with a command of its own starts like a saved profile.
     if let Some(profile) = payload
         .agent
         .strip_prefix("generic-cli:")
-        .filter(|id| id.starts_with("plugin:"))
+        .filter(|id| super::generic_cli::is_preset(id))
     {
         payload.profile_id = Some(profile.to_owned());
         payload.agent = "generic-cli".to_owned();

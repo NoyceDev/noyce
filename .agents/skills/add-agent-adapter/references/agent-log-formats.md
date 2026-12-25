@@ -32,7 +32,14 @@ Reference notes collected from live inspection on 2026-10-26.
   - Each model family maps to an independent `limit_id` pool (`claude`, `gemini`, `fable`, etc.).
 - **Dedup key:** `format!("{}:{}", conversation_id, step_index)`.
 
-## 4. Native chat labels
+## 4. Agents that speak ACP (`acp`)
+- **Not the agent's own log.** The Agent Client Protocol keeps no history Noyce could read, so the host of the chat (`crates/pty/src/acp_log.rs`) writes one and `crates/adapters/src/acp.rs` reads it.
+- **Path:** `<NOYCE_HOME>/acp/<ACP session id>.jsonl`, append-only. One line per event with `type` and `at` (RFC 3339): `session` (`cwd`, `profile`: the CLI profile that starts it again), `user` and `assistant` (`text`), `tool` (`tool`, `title`, `status`), `done` (`reason`: the ACP stop reason), `error` (`text`, `limit`).
+- **Redacted before it is written.** Tool output and file contents are never written.
+- **Usage and limits:** not reported. A limit reads as an error, since the agent gives no time it ends.
+- **Live fixtures:** `fixtures/acp/live`, `fixtures/codex/v0.179/live` and `fixtures/antigravity/cli-1.6.4/live` are played by `crates/pty/src/protocol_host/contract_tests.rs`, one contract for every agent with a live side. A new live agent gets the same files.
+
+## 5. Native chat labels
 - Codex: session_index.jsonl beside the discovered sessions directory, using id/thread_name; session_meta payload title when exposed.
 - Claude: project sessions-index.json entries sessionId/customTitle or summary, plus custom-title JSONL metadata. Custom names take priority over summaries in the same index.
 - Gemini CLI: removed from 1.0. Existing Antigravity summary reconciliation is retained.

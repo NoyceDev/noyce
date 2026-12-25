@@ -9,6 +9,7 @@ mod agent_commands;
 mod agent_graph;
 mod agent_habits;
 mod agent_ready;
+mod agent_terminal;
 #[cfg(test)]
 mod agy_resume_tests;
 mod agy_usage;
@@ -258,6 +259,13 @@ async fn settle_orphans(members: &[String]) -> Result<(), HandoffError> {
             })?;
     }
     Ok(())
+}
+
+/// Whether Noyce talks to `agent` as a chat: it has a history here and takes messages through
+/// the chat, not only typed into a terminal (OpenCode, a CLI profile, an agent over SSH).
+#[must_use]
+pub fn chat_agent(agent: &str) -> bool {
+    agent == "acp" || agent_for_model("@default", Some(agent)).is_some()
 }
 
 /// Resolve an interactive agent for a model, rejecting mismatched agent requests.
@@ -790,7 +798,7 @@ pub(crate) async fn ensure_conversation_running(
         let sessions = guard.list_active_sessions(usize::MAX)?;
         let hosted = noyce_pty::list_active_sessions();
         if let Some(record) = remote::conversation_host(&guard, id, &sessions, &hosted)? {
-            if agent_for_model("@default", Some(&record.agent)).is_none() {
+            if !chat_agent(&record.agent) {
                 return Err(HandoffError::UnsupportedTarget);
             }
             return Ok(record.clone());
@@ -819,7 +827,7 @@ pub(crate) async fn ensure_conversation_running(
                 .ok_or(HandoffError::MissingSession)?;
             if !matches!(
                 target.agent.as_str(),
-                "codex" | "claude-code" | "antigravity"
+                "codex" | "claude-code" | "antigravity" | "acp"
             ) {
                 return Err(HandoffError::UnsupportedTarget);
             }
@@ -842,7 +850,7 @@ pub(crate) async fn ensure_conversation_running(
                 .map_err(HandoffError::Launch)?;
         (native, agent, repo, model, (profile_id, env_overrides))
     };
-    if agent == "generic-cli" {
+    if agent == "generic-cli" || (agent == "acp" && native.is_none()) {
         // Its command, or its way to an SSH machine, is not kept.
         return Err(HandoffError::Command(
             "The agent's terminal has closed, so it did not get the message. Start it again."
@@ -875,7 +883,9 @@ pub(crate) async fn ensure_conversation_running(
         &agent,
         Path::new(&repo),
     ));
-    let record = if let Some(native) = native.as_deref() {
+    let record = if let Some(raw) = native.as_deref().and_then(|id| id.strip_prefix("acp:")) {
+        api::generic_cli::reopen(db, &host, raw, Path::new(&repo)).await
+    } else if let Some(native) = native.as_deref() {
         let raw = native
             .strip_prefix(&format!("{agent}:"))
             .ok_or(HandoffError::UnsupportedTarget)?;
@@ -889,6 +899,7 @@ pub(crate) async fn ensure_conversation_running(
             &env_overrides,
         )
         .await
+        .map_err(|error| error.to_string())
     } else {
         noyce_pty::launch_session_with_env(
             &host,
@@ -899,8 +910,9 @@ pub(crate) async fn ensure_conversation_running(
             &env_overrides,
         )
         .await
+        .map_err(|error| error.to_string())
     }
-    .map_err(|error| HandoffError::Launch(error.to_string()))?;
+    .map_err(HandoffError::Launch)?;
     let guard = db.lock().await;
     guard.reattach_conversation(id, &host, native.as_deref())?;
     guard.save_conversation_launch(&host, &agent, &repo, model.as_deref())?;
