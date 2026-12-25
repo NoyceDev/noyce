@@ -107,7 +107,7 @@ test('phone (390px): reads saved chats offline with disabled composer, missing a
   await ask.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toContainText('1 chat (');
   await clearBtn.click();
-  if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/security-ask.png` });
+  if (process.env.JAKE_SHOTS) { await page.waitForTimeout(600); await page.screenshot({ path: `${process.env.JAKE_SHOTS}/security-ask.png` }); }
   await ask.getByRole('button', { name: 'Clear all' }).click();
 
   await expect(dialog).toContainText('0 chats (0 bytes)');
