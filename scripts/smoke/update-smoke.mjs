@@ -66,7 +66,7 @@ if (process.platform === 'linux') env.HOME = home;
 function install() {
   if (kind === 'mac') { rmSync(app, { recursive: true, force: true }); run('ditto', ['-x', '-k', packages.old, '/Applications']); }
   if (kind === 'zip') { rmSync(app, { recursive: true, force: true }); mkdirSync(path.dirname(app), { recursive: true }); run('unzip', ['-q', packages.old, '-d', path.dirname(app)]); writeFileSync(path.join(app, 'my-notes.txt'), 'mine'); }
-  if (kind === 'deb') run('sudo', ['dpkg', '-i', packages.old]);
+  if (kind === 'deb') run('sudo', ['apt-get', 'install', '-y', '--allow-downgrades', packages.old]);
   if (kind === 'setup') run(packages.old, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART']);
 }
 

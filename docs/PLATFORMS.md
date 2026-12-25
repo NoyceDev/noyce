@@ -28,7 +28,7 @@ The desktop app updates itself on Windows (x64 and ARM64), macOS and Linux. Each
 | macOS app | Replaces its own app bundle. An app that runs from the disk image or a folder it may not change is asked to move to Applications first. |
 | Linux deb | Installs the new package through the system's password box (`pkexec`). Without it, Noyce points to the downloads page. |
 | Linux zip | Replaces its own folder. |
-| npm, Homebrew | Update now runs the package manager's own command; the command is shown too. |
+| npm, Homebrew | Update now runs the package manager's own command; the command is shown too. npm on Windows cannot replace a running program, so there only the command is shown. |
 | CLI on its own (release archive, `noyce.exe`) | `noyce update`, and `noyce update --back`. |
 | AUR and builds from source | Noyce says that a new version exists; the helper or your own build updates it. |
 | Android app | Downloads the new APK, checks it and opens Android's installer. Android asks once to allow installs from Noyce. The console inside it updates by itself between APKs. |

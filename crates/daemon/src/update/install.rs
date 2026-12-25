@@ -153,7 +153,7 @@ fn unpack(install: &Install, package: &Path, version: &str) -> Result<Unpacked, 
             ),
             _ => format!("the update could not be unpacked: {error}"),
         })?;
-    let ran = std::process::Command::new(&unpacked.binary)
+    let ran = noyce_platform::executables::background_command(&unpacked.binary)
         .arg("--version")
         .stdin(std::process::Stdio::null())
         .output();
@@ -209,14 +209,15 @@ async fn put_in_place(
 
 /// Runs the Windows setup without questions; it shows its progress. The helper opens Noyce afterwards.
 async fn setup(package: &Path) -> Result<(), String> {
-    let ran = tokio::process::Command::new(package)
-        .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
-        .status()
-        .await
-        .map_err(|error| match error.raw_os_error() {
-            Some(740) => "Windows asks for an administrator to run the setup".to_owned(),
-            _ => format!("the setup could not be started: {error}"),
-        })?;
+    let ran =
+        tokio::process::Command::from(noyce_platform::executables::background_command(package))
+            .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+            .status()
+            .await
+            .map_err(|error| match error.raw_os_error() {
+                Some(740) => "Windows asks for an administrator to run the setup".to_owned(),
+                _ => format!("the setup could not be started: {error}"),
+            })?;
     if ran.success() {
         Ok(())
     } else {
@@ -294,7 +295,7 @@ pub(crate) async fn run_manager() -> Result<String, String> {
     let program = parts.next().unwrap_or_default();
     let ran = tokio::time::timeout(
         Duration::from_secs(15 * 60),
-        tokio::process::Command::new(program)
+        tokio::process::Command::from(noyce_platform::executables::background_command(program))
             .args(parts)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)

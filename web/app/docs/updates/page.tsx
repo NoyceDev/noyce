@@ -7,7 +7,7 @@ const { facts } = platformFacts;
 export const metadata = pageMetadata(
   "/docs/updates",
   "Update Noyce: Automatic Updates and Checking by Hand",
-  "How Noyce updates itself on Windows, macOS, Linux and Android, checks every download, goes back when a version does not work, and how to turn updates off."
+  "How Noyce updates itself on Windows, macOS, Linux and Android, checks each download, and goes back when a version does not work."
 );
 
 export default function Page() {
@@ -26,7 +26,7 @@ export default function Page() {
           <li>{"Windows, macOS and Linux desktop app: Noyce N is ready, with a Restart to update button. The tray menu offers the same."}</li>
           <li>{"macOS, when Noyce still runs from the disk image: Move to Applications comes first, because Noyce cannot replace itself there."}</li>
           <li>{"Linux, installed from the deb: Install update. Your system asks for your password, then Noyce opens again."}</li>
-          <li>{"Command line from npm or Homebrew: Update now, which runs npm install -g @noycedev/cli@latest or brew upgrade noyce for you. You can also copy the command."}</li>
+          <li>{"Command line from npm or Homebrew: Update now, which runs npm install -g @noycedev/cli@latest or brew upgrade noyce for you. npm on Windows cannot replace a program that runs, so there Noyce shows the command: close Noyce first, then run it."}</li>
           <li>{"Command line downloaded on its own: run noyce update in a terminal, then restart Noyce."}</li>
           <li>{"Android app: Noyce N is ready. Android asks once whether Noyce may install apps, then shows its own installer. The iPhone web app and the website are always current."}</li>
         </ul>

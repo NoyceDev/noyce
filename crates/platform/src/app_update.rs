@@ -6,8 +6,9 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
+use crate::executables::background_command;
 use noyce_core::update::UpdateNeeds;
 
 /// The folder an update is unpacked in, beside what it replaces so that moving is one rename.
@@ -211,7 +212,7 @@ impl Install {
         let mut command = if self.kind == InstallKind::MacApp {
             // Through `open`, so macOS treats the app as opened by the person and not as a part
             // of this helper. -W keeps the child alive for as long as the app is.
-            let mut command = Command::new("/usr/bin/open");
+            let mut command = background_command("/usr/bin/open");
             command.args(["-n", "-W"]);
             for key in ["NOYCE_HOME", "NOYCE_UPDATE_MANIFEST_URL"] {
                 if let Ok(value) = std::env::var(key) {
@@ -221,7 +222,7 @@ impl Install {
             command.arg(&self.root).arg("--args");
             command
         } else {
-            Command::new(program)
+            background_command(program)
         };
         if check {
             command.arg("--update-check");
@@ -347,7 +348,7 @@ fn runs_from(exe: Option<&Path>, program: &Path) -> bool {
 
 fn extract(kind: InstallKind, package: &Path, to: &Path) -> io::Result<()> {
     let tool = |program: &str, args: &[&OsStr]| {
-        let ran = Command::new(program)
+        let ran = background_command(program)
             .args(args)
             .stdin(Stdio::null())
             .output()?;
@@ -403,7 +404,7 @@ pub enum DebAnswer {
 /// Installs a deb package, after the system asked the person for their password.
 #[must_use]
 pub fn install_deb(package: &Path) -> DebAnswer {
-    let ran = Command::new("pkexec")
+    let ran = background_command("pkexec")
         .args(["dpkg", "-i"])
         .arg(package)
         .stdin(Stdio::null())
