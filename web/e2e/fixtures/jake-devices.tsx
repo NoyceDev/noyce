@@ -1,14 +1,17 @@
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { JakeDevices } from '../../app-ui/screens/JakeDevices';
+import type { JakeMachines, JakeState } from '../../app-ui/data/jake';
+import { JakeComputers } from '../../app-ui/screens/JakeComputers';
 import type { Source } from '../../app-ui/data/source';
 
-// Settings > Jake > Who can read him, on a computer that answers like the real one
+// Settings > Jake > Computers and phones, on a computer that answers like the real one
 // (crates/daemon/src/jake/devices.rs): a new device is found by its code and let in with one yes.
 // A removal first answers who stays, as this device knows them, and removes only what was
 // confirmed; one whose answer is lost stays on the list as being removed until the same button
 // finishes it. With ?start=phone-* it is a phone or browser that asks such a computer: what the
 // phone keeps itself comes with the view, as data/jake-devices.ts adds it (that file has its own
-// test, web/test/jake-devices-middle).
+// test, web/test/jake-devices-middle). ?start=two is two computers and a phone, with him on the
+// first.
 const GOOD = 'BGNTZ-49EKR-X27CH-P9XA1';
 const PENDING = 'Not finished yet. Noyce tries again when it is online.';
 const SAME_MOMENT = 'Another of your devices changed Jake\'s devices at the same moment. Look at the list again.';
@@ -35,9 +38,15 @@ const many = ['three', 'lost', 'again', 'alone'].includes(start);
 
 let phone: { id: string; account: boolean; state: string; code?: string; until?: string; wrong: null } | undefined = far
   ? { id: own.id, account: true, state: start.slice(6), wrong: null } : undefined;
-const reads = ['ready', 'unsaved'].includes(start) || many || far;
+const reads = ['ready', 'unsaved', 'two'].includes(start) || many || far;
 let state = reads ? 'ready' : ['cannot', 'removed'].includes(start) ? start : 'none';
-let devices: Device[] = !reads ? [] : many ? [desk, laptop, lost, tablet] : far && start !== 'phone-none' ? [desk, own] : [desk];
+const vm = device('b', 'flex-pilot-vcn', 'computer', SEEN + 200);
+let devices: Device[] = !reads ? [] : many ? [desk, laptop, lost, tablet] : start === 'two' ? [own, vm, desk] : far && start !== 'phone-none' ? [desk, own] : [desk];
+// Where he can run, as the computer that has him says.
+let list = start === 'two' ? [{ id: desk.id, name: desk.name }, { id: vm.id, name: vm.name }] : [];
+let stay = false;
+const machines = (): JakeMachines => (list.length ? { me: desk.id, on: desk.id, list } : {});
+const him = () => ({ machines: machines(), settings: { stay } }) as unknown as JakeState;
 let recovery = start === 'unsaved' ? 'unsaved' : reads ? 'saved' : 'none';
 let codes = 0;
 // The code a computer made stays in what it answers until the person says that it is saved.
@@ -95,6 +104,11 @@ const source = {
   desktop: null,
   command: (request: Record<string, unknown>) => {
     requests.push(request);
+    if (request.type === 'jake') {
+      if (request.op === 'first_computer') list = [...list].sort((a, b) => Number(b.id === request.computer) - Number(a.id === request.computer));
+      if (request.op === 'settings') stay = (request.settings as { stay: boolean }).stay;
+      return Promise.resolve(him());
+    }
     switch (request.op) {
       case 'set_up': state = 'ready'; devices = [desk]; return Promise.resolve(view(fresh()));
       case 'recovery_saved': recovery = 'saved'; code = null; return Promise.resolve(view());
@@ -121,4 +135,8 @@ const source = {
   },
 } as unknown as Source;
 
-createRoot(document.getElementById('root')!).render(<JakeDevices source={source} />);
+function Screen() {
+  const [jake, setJake] = useState(him);
+  return <JakeComputers source={source} machines={jake.machines ?? {}} stay={stay} onState={setJake} />;
+}
+createRoot(document.getElementById('root')!).render(<Screen />);

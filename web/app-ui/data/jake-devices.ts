@@ -149,7 +149,7 @@ export async function ownKey(look: boolean): Promise<JakeOwnKey | null> {
   return { owner: mine.offer.owner_id, id: mine.id, keys: mine.keys, floor: mine.floor ?? 1, cannot: Boolean(mine.cannot), said };
 }
 
-const REMOVED = 'This device was taken off the devices that read Jake. If that was not you, look at Who can read him on a second device first.';
+const REMOVED = 'This device was taken off the devices that read Jake. If that was not you, look at Computers and phones on a second device first.';
 const NO_KEY = 'This device cannot read Jake yet, so it cannot ask that. Show a code here and type it on a computer that has him.';
 const CODE_ELSEWHERE = 'Your recovery code has changed. This device could not get the new one: it is shown at the computer that removed the device.';
 

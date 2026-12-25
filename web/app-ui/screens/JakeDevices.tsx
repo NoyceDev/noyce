@@ -1,8 +1,8 @@
-// Settings > Jake > Who can read him: the devices that have his key. A new one shows a code;
+// Settings > Jake > Computers and phones: the devices that have his key. A new one shows a code;
 // a device that has him lets it in with that code and one yes. The rules are the computer's
 // (crates/daemon/src/jake/devices.rs); a phone keeps its own key (data/jake-devices.ts). A
 // removal first shows every device that stays, as this device itself knows it, and asks.
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { jakeDevices, type JakeConfirm, type JakeDevice, type JakeDevicesView, type JakeRenamed } from '../data/jake-devices';
 import type { Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
@@ -18,11 +18,12 @@ const KINDS: Record<string, string> = { computer: 'Computer', phone: 'Phone', br
 // What a removal does not do. The step for a lost device, which also signs it out and takes it off
 // Remote and connected services, will be offered next to this sentence.
 const ONLY_JAKE = 'This removed it from Jake only: its sign-in to your Noyce account, Remote and connected services are separate.';
-const NOT_YOU = 'If that was not you, look at Who can read him on a second device first, and remove there what is not yours.';
+const NOT_YOU = 'If that was not you, look at Computers and phones on a second device first, and remove there what is not yours.';
 const FROM_SITE = 'This page comes from noyce.dev, so a phone or browser trusts that site with Jake. A computer with Noyce installed does not.';
 /** A time this device keeps, in seconds since 1970, in the person's own time. */
 const when = (seconds: number) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const listedAs = (it?: JakeRenamed | null) => (it ? ` The list in your account calls it "${it.name}" since ${when(it.since)}.` : '');
+const TITLE = 'Computers and phones';
 const failed = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Noyce did not answer. Try again.');
 
 /** How long a code still holds, in words. */
@@ -31,7 +32,19 @@ export function holds(until: string | undefined, now: number) {
   return !(left > 0) ? 'It has run out. Show a new one.' : left === 1 ? 'Holds for less than a minute.' : `Holds for ${left} minutes.`;
 }
 
-export function JakeDevices({ source }: { source: Source }) {
+/** What the list shows about where he lives (JakeComputers). */
+export type JakeHomes = {
+  /** The computers he can run on, in the order they take over. */
+  order: string[];
+  about: (it: JakeDevice) => string | undefined;
+  first: (it: JakeDevice) => ReactNode;
+  /** Rows for computers that the list of devices does not have. */
+  rest: (listed: string[]) => ReactNode;
+  /** Rows under the list; `computers` is how many of the devices are computers. */
+  after: (computers: number) => ReactNode;
+};
+
+export function JakeDevices({ source, computers: homes }: { source: Source; computers?: JakeHomes }) {
   const phone = source.kind === 'account';
   const [view, setView] = useState<JakeDevicesView | null>(null);
   const [asked, setAsked] = useState<Asked | null>(null);
@@ -72,7 +85,7 @@ export function JakeDevices({ source }: { source: Source }) {
     return () => clearInterval(timer);
   }, [waiting, ask]);
 
-  if (!view?.on) return null;
+  if (!view?.on) return homes ? <Group title={TITLE}>{homes.rest([])}{homes.after(0)}</Group> : null;
   const { devices = [], recovery, note } = view;
   const here = phone ? 'device' : 'computer';
   const code = phone ? view.phone?.code : view.code;
@@ -82,6 +95,10 @@ export function JakeDevices({ source }: { source: Source }) {
   const reads = view.state === 'ready';
   const may = !phone || view.phone?.state === 'ready';
   const name = (it: JakeDevice) => (it.id === view.phone?.id ? `${it.name} (this device)` : it.me && !phone ? `${it.name} (this computer)` : it.name);
+  // His computers first, in the order they take over, then what only reads him.
+  const at = (it: JakeDevice) => { const n = homes?.order.indexOf(it.id) ?? -1; return n < 0 ? (it.kind === 'computer' ? 1000 : 2000) : n; };
+  const listed = reads ? [...devices].sort((a, b) => at(a) - at(b)) : [];
+  const where = (it: JakeDevice) => (!homes || it.kind === 'computer' ? homes?.about(it) ?? `${KINDS[it.kind] ?? 'Device'}.` : `${KINDS[it.kind] ?? 'Device'}. Reads him; he never runs on it.`);
   const codeFrom = async (title: string, op: string, more: Record<string, unknown> = {}) => {
     const next = await ask(op, more);
     if (next?.recovery_code) setShown({ title, code: next.recovery_code });
@@ -107,8 +124,9 @@ export function JakeDevices({ source }: { source: Source }) {
   };
 
   return (
-    <Group title="Who can read him">
-      {view.state === 'signed_out' && <Row title="Sign in first" desc={note ?? 'Jake is kept in your Noyce account, sealed for your devices.'} />}
+    <Group title={TITLE}>
+      {reads && <div className="set-row set-desc">Only your devices can read him. Your account sees your devices and their names, which one runs him, and when and how much is written.</div>}
+      {view.state === 'signed_out' && <Row title="Keep him when this computer is off" desc={`Without an account he stays here. Signed in, he is kept in your account, sealed for your devices, and another computer of yours goes on with him.${note ? ` ${note}` : ''}`} />}
 
       {showing && (
         <Row title={showing.title} desc="Write it down and keep it away from your devices. With it and your account, Jake comes back when every device is gone.">
@@ -118,7 +136,7 @@ export function JakeDevices({ source }: { source: Source }) {
       )}
 
       {waiting && code && (
-        <Row title={`Type this code on a device that has Jake`} desc={<><span role="status">{holds(until, now)}</span> There: Settings, Jake, Who can read him, Add a device. Do not send the code to anybody.</>}>
+        <Row title={`Type this code on a device that has Jake`} desc={<><span role="status">{holds(until, now)}</span> There: Settings, Jake, Computers and phones, Add a device. Do not send the code to anybody.</>}>
           {view.qr && !phone && <span className="device-qr"><img src={`data:image/svg+xml;utf8,${encodeURIComponent(view.qr)}`} width={132} height={132} alt="The same code as a picture to scan" /></span>}
           <code className="pair-own" aria-label="Code for this device">{code}</code>
           <button type="button" className="btn sm" disabled={busy} onClick={() => void ask('cancel')}>Cancel</button>
@@ -127,11 +145,14 @@ export function JakeDevices({ source }: { source: Source }) {
       {waiting && wrong && <p className="set-row error small" role="alert">{wrong}</p>}
       {mine === 'arriving' && <Row title="Getting Jake's key" desc={<span role="status">From the computer that set this one up. This takes a moment.</span>} />}
 
-      {reads && devices.map((it) => (
-        <Row key={it.id} title={name(it)} desc={`${KINDS[it.kind] ?? 'Device'}.${it.removing ? ' Being removed.' : ''}${listedAs(it.listed_as)}`}>
+      {listed.map((it) => (
+        <Row key={it.id} title={name(it)} desc={<span role="status">{`${it.removing ? `${KINDS[it.kind] ?? 'Device'}. Being removed.` : where(it)}${listedAs(it.listed_as)}`}</span>}>
+          {homes?.first(it)}
           {may && <button type="button" className="icon-btn" aria-label={`Remove ${it.name}`} title="Remove" disabled={busy} onClick={() => void remove(it)}><Icon name="close" size={15} /></button>}
         </Row>
       ))}
+      {homes?.rest(listed.map((it) => it.id))}
+      {homes?.after(listed.filter((it) => it.kind === 'computer').length)}
       {view.pending && <p className="set-row set-desc" role="status">{view.pending}</p>}
 
       {reads && may && <AddDevice busy={busy} onFind={async (typedCode) => {
@@ -145,7 +166,7 @@ export function JakeDevices({ source }: { source: Source }) {
           desc={!view.phone?.account ? 'Sign in to your Noyce account on this device first.'
             : mine === 'cannot' ? `The next key did not reach it: it may have been removed, or Jake was started over. ${NOT_YOU} To read him here again, show a code and type it on a computer that has him.`
             : mine === 'behind' ? 'It looks again by itself. If this stays, show a code here and type it on a computer that has him.'
-            : `Show a code here and type it on a computer that has him. There: Settings, Jake, Who can read him, Add a device. ${FROM_SITE}`}>
+            : `Show a code here and type it on a computer that has him. There: Settings, Jake, Computers and phones, Add a device. ${FROM_SITE}`}>
           {view.phone?.account && <button type="button" className="btn sm outline" disabled={busy} onClick={() => void ask('join')}>Show a code</button>}
         </Row>
       ) : mine === 'none' && !view.account_has_jake ? (

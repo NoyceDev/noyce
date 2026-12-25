@@ -2,7 +2,7 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { componentFixture } from './component-fixture';
 
-// Settings > Jake > Who can read him: a new device is let in with the code from its own screen
+// Settings > Jake > Computers and phones, one list of where he lives and who can read him: a new device is let in with the code from its own screen
 // and one yes. A removal shows every device that stays and asks whether all of them are the
 // person's own; nothing is said to be removed before the computer said so.
 const GOOD = 'BGNTZ-49EKR-X27CH-P9XA1';
@@ -236,7 +236,7 @@ test('a computer that was removed or cannot follow says the ways back, and never
   await open(page, 320, 'removed');
   await expect(page.getByText('This computer was removed')).toBeVisible();
   // A removal the person did not make is looked at on a second device first.
-  await expect(page.getByText('If that was not you, look at Who can read him on a second device first, and remove there what is not yours.')).toBeVisible();
+  await expect(page.getByText('If that was not you, look at Computers and phones on a second device first, and remove there what is not yours.')).toBeVisible();
   for (const name of ['Show a code', 'Recovery code', 'Start over']) await expect(page.getByRole('button', { name })).toBeVisible();
   expect(await fits(page)).toBe(true);
 
@@ -323,10 +323,49 @@ test('a phone that is a step behind or cannot follow says so in its own words, i
 
     await open(page, 320, 'phone-cannot');
     await expect(page.getByText('This device can no longer follow Jake')).toBeVisible();
-    await expect(page.getByText('If that was not you, look at Who can read him on a second device first')).toBeVisible();
+    await expect(page.getByText('If that was not you, look at Computers and phones on a second device first')).toBeVisible();
     await expect(page.getByRole('button', { name: /^Remove / })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Show a code' })).toBeVisible();
     expect(await fits(page)).toBe(true);
     await page.screenshot({ path: test.info().outputPath(`phone-cannot-${scheme}.png`), fullPage: true });
   }
 });
+
+for (const width of [1440, 320]) {
+  test(`one list says where he lives, takes another order and keeps phones apart, at ${width} px`, async ({ page }) => {
+    await open(page, width, 'two');
+    const rows = page.locator('.set-row');
+    // His computers first, in their order, whatever order the account lists them in.
+    await expect(page.getByText('desk (this computer)')).toBeVisible();
+    const text = await rows.allInnerTexts();
+    const row = (name: string) => text.findIndex((it) => it.startsWith(name));
+    expect(row('desk (this computer)')).toBeLessThan(row('flex-pilot-vcn'));
+    expect(row('flex-pilot-vcn')).toBeLessThan(row('Phone cccc'));
+    const vm = rows.filter({ hasText: 'flex-pilot-vcn' }).first();
+    await expect(rows.filter({ hasText: 'desk (this computer)' })).toContainText('He lives here now.');
+    await expect(vm).toContainText('Takes over when the ones above it are off.');
+    await expect(rows.filter({ hasText: 'Phone cccc' })).toContainText('he never runs on it');
+    await expect(page.getByRole('button', { name: /first$/ })).toHaveCount(1);
+    await expect(page.getByText('Only your devices can read him.')).toBeVisible();
+    expect(await fits(page)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath(`one-list-${width}.png`), fullPage: true });
+
+    // The advice is given once.
+    await page.getByRole('button', { name: 'Got it' }).click();
+    await expect(page.getByText('Pick a computer that stays on')).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByText('desk (this computer)')).toBeVisible();
+    await expect(page.getByText('Pick a computer that stays on')).toHaveCount(0);
+
+    await page.getByRole('switch', { name: 'Stay on desk' }).click();
+    expect((await sent(page, 'settings')).map((r) => r.settings)).toEqual([{ stay: true }]);
+    await expect(vm).toContainText('Waits. He stays on desk.');
+
+    const first = page.getByRole('button', { name: 'Put flex-pilot-vcn first' });
+    await first.focus();
+    if (width === 320) expect((await first.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await first.press('Enter');
+    await expect(page.getByRole('button', { name: 'Put desk first' })).toBeVisible();
+    expect((await sent(page, 'first_computer')).map((r) => r.computer)).toEqual(['b'.repeat(32)]);
+  });
+}

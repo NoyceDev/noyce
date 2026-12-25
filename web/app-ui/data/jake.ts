@@ -61,7 +61,7 @@ export type JakeState = {
 export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: string | null; earlier: boolean };
 
 /** Said on a phone or browser that has no key of his, while no computer answers. */
-export const NOT_APPROVED = 'This device cannot read Jake by itself yet. When a computer that has him is on, open Jake\u2019s settings here, show a code under Who can read him, and type it on that computer.';
+export const NOT_APPROVED = 'This device cannot read Jake by itself yet. When a computer that has him is on, open Jake\u2019s settings here, show a code under Computers and phones, and type it on that computer.';
 
 /** Asks Jake for something. Throws what the desktop said when it could not. */
 export async function askJake<T = JakeState>(source: Source, op: string, more: Record<string, unknown> = {}): Promise<T> {

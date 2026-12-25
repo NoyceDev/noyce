@@ -15,7 +15,7 @@ import { CommandError, type Reply } from './source';
 
 const NEEDS_COMPUTER = 'This needs one of Jake\u2019s computers. Turn one on, then try again.';
 const FULL = 'Too much waits for Jake already. Turn on one of his computers, then send this again.';
-const BEHIND = 'Jake\u2019s key changed and this device could not follow. It shows what it had. In Jake\u2019s settings, look at Who can read him.';
+const BEHIND = 'Jake\u2019s key changed and this device could not follow. It shows what it had. In Jake\u2019s settings, look at Computers and phones.';
 const NEWER = 'Some of this was written by a newer version of Noyce. Open Noyce again to load the update.';
 const REFUSED = 'Your account did not take this message. Try again.';
 /** What the person can do here that waits for a computer. The rest changes too much to be done later. */
