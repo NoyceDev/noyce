@@ -187,7 +187,7 @@ test('the person\u2019s phone goes to the tower and not to the lost laptop, and 
   let mine: { id: string; code: string } | undefined;
   await expect.poll(async () => { mine = (await waiting(tower)).find((it) => it.code === codeIn(asks)); return Boolean(mine); }, everywhere).toBe(true);
   // A wrong code is not a yes.
-  expect(await api(tower, 'remote/devices', { type: 'let_in', device_id: mine!.id, code: 'AAAAA-AAAAA' })).toMatchObject({ type: 'error' });
+  expect(await api(tower, 'remote/devices', { type: 'let_in', device_id: mine!.id, code: 'AAAAA-AAAAA' })).toHaveProperty('error');
   await api(tower, 'remote/devices', { type: 'let_in', device_id: mine!.id, code: mine!.code });
   const there = await phone.ask('wait', { ms: 45_000 });
   expect(there).toMatchObject({ there: true, desktop: TOWER });
