@@ -9,8 +9,9 @@
 //!   ([`AccountDevices::let_in`]), or from a device with Jake's newest key ([`Vouch`]). What the
 //!   account stores, and what is said over a room, can make a computer ask and never make it let
 //!   somebody in.
-//! - A computer that cannot ask the account for [`UNCHECKED_LIMIT_SECONDS`] cannot know whether a
-//!   device was lost since. It closes its rooms and says so, until the account answers again.
+//! - A computer that cannot ask the account for [`unchecked_limit_seconds`] cannot know whether a
+//!   device was lost since. It closes its rooms and says so, until the account answers again. That
+//!   is an hour, and 15 minutes once a device of this account was lost.
 //! - A step that did not reach the account is kept in Noyce's folder and sent again at the next
 //!   contact, with the same `press`, so it counts once.
 //!
@@ -22,7 +23,7 @@ use crate::remote::RemoteError;
 use crate::sync::CloudAuth;
 use noyce_core::jake::keyring::Keyring;
 use noyce_core::jake::lost::{
-    Asking, UNCHECKED_LIMIT_SECONDS, Vouch, agent_words, device_code, is_code_of,
+    Asking, Vouch, agent_words, device_code, is_code_of, unchecked_limit_seconds,
 };
 use noyce_core::notifications::{NotificationEventKind, RedactedNotificationPayload};
 use noyce_store::Database;
@@ -364,10 +365,11 @@ impl AccountDevices {
     pub(crate) async fn unanswered(&self) {
         let now = chrono::Utc::now().timestamp();
         let mut state = self.state.lock().await;
+        let limit = unchecked_limit_seconds(state.lost.step);
         let too_long = state
             .lost
             .checked_at
-            .is_some_and(|at| now.saturating_sub(at).abs() > UNCHECKED_LIMIT_SECONDS);
+            .is_some_and(|at| now.saturating_sub(at).abs() > limit);
         if !too_long || state.lost.unchecked {
             return;
         }
@@ -644,6 +646,7 @@ impl AccountDevices {
             "computers": computers,
             "owed": owed.map(|it| json!({"name": it.name, "message": LATER})),
             "jake_left": left,
+            "read_jake": marker.as_ref().is_some_and(|it| !it.jake_devices.is_empty()),
             "asking": asking,
         })
     }
