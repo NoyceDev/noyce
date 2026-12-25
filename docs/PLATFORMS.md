@@ -31,10 +31,28 @@ The desktop app updates itself on Windows (x64 and ARM64), macOS and Linux. Each
 | Linux deb | Installs the new package through the system's password box (`pkexec`). Without it, Noyce points to the downloads page. |
 | Linux zip | Replaces its own folder. |
 | npm, Homebrew | Update now runs the package manager's own command; the command is shown too. npm on Windows cannot replace a running program, so there only the command is shown. |
-| CLI on its own (release archive, `noyce.exe`) | `noyce update`, and `noyce update --back`. |
+| CLI on its own (release archive, `noyce.exe`) | `noyce update`, and `noyce update --back`, which also offers the copy of your chats that fits. |
 | AUR and builds from source | Noyce says that a new version exists; the helper or your own build updates it. |
 | Android app | Downloads the new APK, checks it and hands it to Android. Android asks once to allow installs from Noyce; from Android 12 on it asks nothing more, before that it asks each time. The console inside it updates by itself between APKs. |
 | iPhone and browsers | Always the current version. |
+
+### Your chats around an update
+
+Before a version changes how chats are stored, Noyce keeps a copy of its database, made by SQLite itself, in `state.db-copies` beside `state.db` in the data folder. The copy is made by the new version at its first start, not by the updater, so it is the same for every row in the table above and for a version installed by hand. The change is one transaction: when it fails, or the computer stops in the middle, the database is as it was.
+
+- **Room.** A copy needs the size of the database, a quarter more for the change, and 64 MB. With less, Noyce says how much is missing and does not start the change. In-app updates then put the version before back; npm, Homebrew, AUR and `noyce update` keep the new version, which starts once there is room, or install the older one again.
+- **Rule.** The newest two copies stay, each for 30 days at most. What you had when you went back to a copy stays until you delete it. Settings > About lists all of them with their size.
+- **Deleted chats.** A chat you delete stays in the copies that already hold it, until they go. Noyce says so when you delete one. Going back to a copy brings such chats back.
+- **Rights.** On macOS and Linux only your account can open the folder and the files (0700 and 0600). On Windows they take the rights of the data folder, as the database does.
+- **Going back.** Settings > About offers the copy that fits when you go back to the version before, and any version offers it when it finds that a newer one changed the chats. In a terminal: `noyce update --back` asks, `noyce copies` lists, `noyce copies use <name>` goes back. What you had is kept beside it.
+
+What this does not cover:
+
+- Version 2.5.2 and older know nothing of copies. When you install one of them yourself (npm, Homebrew, Scoop, AUR, a package or a setup), quit Noyce and run `noyce copies use <name>` with the newer version first. Going back in Settings > About or with `noyce update --back` does this for you.
+- The first update from 2.5.2 is watched by the updater of 2.5.2, which waits three minutes for the new version. A database so large that its copy takes longer gets the old version back, with the database as it was; the next try uses the copy that is already there.
+- Small repairs of single entries that Noyce repeats at every start are not an update of the database and make no copy.
+- A copy is on the same drive as the database. It does not help when the drive fails.
+- Phones and browsers hold no chats of their own, only an encrypted copy of recent ones for reading offline. An update of the Android app changes that copy whole or not at all, and it is filled again from the computer.
 
 ## Windows (x64 and ARM64)
 

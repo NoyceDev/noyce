@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Before an update changes how your chats are stored, Noyce keeps a copy of them. If an update fails or your computer stops in the middle, your chats are as they were. When there is too little room for the copy, Noyce says so and leaves everything as it is.
+- Settings > About shows the copies and how much room they take. You can go back to one or delete it. What you have at that moment is kept beside it. The newest two copies stay for 30 days. A chat you delete stays in the copies that already hold it, and Noyce says so when you delete one.
+- Going back to an earlier version offers the copy of your chats that fits it, in Settings > About and with `noyce update --back`. `noyce copies` lists the copies in a terminal.
+
+### Changed
+
+- With many chats, the start page says that Noyce gets your chats ready, and an update that takes long is no longer mistaken for one that does not start.
+
 ## 2.5.2 - 2026-12-25
 
 A new logo and a new look: lime on black, with moss as the second colour.

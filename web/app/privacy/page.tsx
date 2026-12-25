@@ -16,7 +16,7 @@ export default function Page() {
   return (
     <DocPage
       path="/privacy"
-      updated="2026-12-23"
+      updated="2026-12-25"
       title="Privacy"
       answer="Noyce runs on your computer and keeps your chats, code and history there. Nothing leaves it unless you sign in, use Remote from a phone or browser, turn on notifications, connect an integration or send a problem report. Each of those is described below, with what is sent and where."
     >
@@ -36,7 +36,7 @@ export default function Page() {
           None of it is uploaded unless a feature below says so.
         </p>
         <ul>
-          <li>The local database <code>state.db</code>: sessions, projects, usage, limits, settings, automations, queued messages, browser history and bookmarks, and chat history.</li>
+          <li>The local database <code>state.db</code>: sessions, projects, usage, limits, settings, automations, queued messages, browser history and bookmarks, and chat history. Before an update changes it, Noyce keeps a copy of it in <code>state.db-copies</code>.</li>
           <li>Chat history is stored after redaction: values that look like tokens, passwords and keys are masked. Redaction lowers the risk but cannot catch every secret, so do not paste credentials into a chat.</li>
           <li>Attachments you add to a chat. They are removed after 30 days or when the chat is deleted.</li>
           <li>Screenshots agents take in the browser pane, proof files attached in older versions, worktrees, and the embedded browser&apos;s profile with its cookies and sign-ins.</li>
@@ -234,7 +234,7 @@ export default function Page() {
       <section>
         <h2>Keeping and deleting data</h2>
         <ul>
-          <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy and its attachments; the agent&apos;s own log stays where the agent wrote it. Noyce deletes its record of agent activity (which tools ran and when) after 30 days. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
+          <li><strong>On your computer:</strong> you control it. Deleting a chat removes Noyce&apos;s copy and its attachments; the agent&apos;s own log stays where the agent wrote it. Copies of your chats that Noyce kept before an update still hold it, and browsing history you cleared since: the newest two stay for up to 30 days, one made when you went back to an older copy stays until you delete it, and Settings &gt; About lists and deletes them. Noyce deletes its record of agent activity (which tools ran and when) after 30 days. To remove everything, quit Noyce and delete <code>~/.noyce</code>.</li>
           <li><strong>Problem reports:</strong> kept in the Noyce team&apos;s inbox for up to 12 months, then deleted. Ask for earlier deletion at <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.</li>
           <li><strong>On your phone or browser:</strong> you can turn off offline chat saving or press &quot;Clear saved chats&quot; in Settings &gt; Security at any time. Signing out or removing the device also clears the encrypted local copy.</li>
           <li><strong>In your account:</strong> kept while the account exists. Signing out stops new updates and removes that device&apos;s push address, but does not delete what is already stored.</li>
