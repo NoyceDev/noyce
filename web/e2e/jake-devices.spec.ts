@@ -250,6 +250,56 @@ test('a computer that was removed or cannot follow says the ways back, and never
   await page.screenshot({ path: test.info().outputPath('cannot-320.png'), fullPage: true });
 });
 
+for (const scheme of ['light', 'dark'] as const) {
+  test(`after a lost device a computer asks about a key it did not take, and either answer ends the question, at 320 px, ${scheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, 320, 'asks-lost');
+    await expect(page.getByText('Tablet made a new key for Jake')).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'It was reported lost.' })).toContainText('This computer did not take the key. It keeps what it has until you answer.');
+    // The question is the way on: nothing here passes it by with a code.
+    await expect(page.getByText('This computer can no longer follow Jake')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Show a code' })).toHaveCount(0);
+    for (const name of ['Take Tablet off Jake', 'That was me, with Tablet']) {
+      const box = await page.getByRole('button', { name }).boundingBox();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
+    expect(await fits(page)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath(`asks-320-${scheme}.png`), fullPage: true });
+
+    // Taking it off asks who stays, with what it could have let in marked.
+    await page.getByRole('button', { name: 'Take Tablet off Jake' }).focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog.getByRole('heading')).toHaveText('Stop Tablet from reading Jake?');
+    await expect(dialog.getByRole('listitem').first()).toContainText('Check this one: Tablet could have added it.');
+    await dialog.getByRole('checkbox', { name: /^Lost phone/ }).uncheck();
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page.getByText('Tablet made a new key for Jake')).toHaveCount(0);
+    expect(await removals(page)).toEqual(['da']);
+    await expect(page.getByText('desk (this computer)')).toBeVisible();
+
+    // It was the person: one question, and leaving it changes nothing.
+    await open(page, 320, 'asks');
+    await expect(page.getByRole('status').filter({ hasText: 'this computer does not know whether this one is yours' })).toBeVisible();
+    await page.getByRole('button', { name: 'That was me, with Tablet' }).click();
+    await expect(dialog.getByRole('heading')).toHaveText('Is Tablet yours, and in your hands?');
+    expect(await fits(page)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath(`trust-320-${scheme}.png`), fullPage: true });
+    await page.keyboard.press('Escape');
+    expect(await sent(page, 'trust')).toEqual([]);
+    await page.getByRole('button', { name: 'That was me, with Tablet' }).click();
+    await dialog.getByRole('button', { name: 'It is mine' }).click();
+    await expect(page.getByText('Tablet made a new key for Jake')).toHaveCount(0);
+    expect((await sent(page, 'trust')).map((r) => r.device)).toEqual(['f'.repeat(32)]);
+
+    // From a phone it is said and cannot be answered.
+    await open(page, 320, 'phone-asks');
+    await expect(page.getByText('That computer did not take a new key from Tablet')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Tablet/ })).toHaveCount(0);
+    expect(await fits(page)).toBe(true);
+  });
+}
+
 test('a phone without his key sees who reads him, changes nothing and shows its own code, at 320 px', async ({ page }) => {
   await open(page, 320, 'phone-none');
   await expect(page.getByText('This device cannot read Jake yet')).toBeVisible();

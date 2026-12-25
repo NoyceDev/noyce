@@ -11,7 +11,7 @@ import type { Source } from '../../app-ui/data/source';
 // finishes it. With ?start=phone-* it is a phone or browser that asks such a computer: what the
 // phone keeps itself comes with the view, as data/jake-devices.ts adds it (that file has its own
 // test, web/test/jake-devices-middle). ?start=two is two computers and a phone, with him on the
-// first.
+// first. ?start=asks and ?start=asks-lost: this computer did not take the key the tablet made.
 const GOOD = 'BGNTZ-49EKR-X27CH-P9XA1';
 const PENDING = 'Not finished yet. Noyce tries again when it is online.';
 const SAME_MOMENT = 'Another of your devices changed Jake\'s devices at the same moment. Look at the list again.';
@@ -34,12 +34,14 @@ const found = device('b', 'flex-pilot-vcn', 'computer', null);
 const laptop = device('d', 'Laptop', 'computer', SEEN + 100, { listed_as: { name: 'Lost phone', kind: 'phone', since: SEEN + 900 } });
 const lost = device('e', 'Lost phone', 'phone', SEEN + 500);
 const tablet = device('f', 'Tablet', 'phone', SEEN + 500);
-const many = ['three', 'lost', 'again', 'alone'].includes(start);
+const asking = start.endsWith('asks') || start === 'asks-lost';
+const many = ['three', 'lost', 'again', 'alone'].includes(start) || asking;
 
 let phone: { id: string; account: boolean; state: string; code?: string; until?: string; wrong: null } | undefined = far
   ? { id: own.id, account: true, state: start.slice(6), wrong: null } : undefined;
 const reads = ['ready', 'unsaved', 'two'].includes(start) || many || far;
-let state = reads ? 'ready' : ['cannot', 'removed'].includes(start) ? start : 'none';
+let asks = asking ? { id: tablet.id, name: tablet.name, kind: tablet.kind, lost: start === 'asks-lost', first_seen: tablet.first_seen } : null;
+let state = asking ? 'cannot' : reads ? 'ready' : ['cannot', 'removed'].includes(start) ? start : 'none';
 const vm = device('b', 'flex-pilot-vcn', 'computer', SEEN + 200);
 let devices: Device[] = !reads ? [] : many ? [desk, laptop, lost, tablet] : start === 'two' ? [own, vm, desk] : far && start !== 'phone-none' ? [desk, own] : [desk];
 // Where he can run, as the computer that has him says.
@@ -56,7 +58,7 @@ let owed: { device: string; keep: string[]; fails: number } | null = null;
 let asked = 0;
 
 const view = (more: Record<string, unknown> = {}) => ({
-  type: 'jake_devices', on: true, asked: !far ? 'here' : phone?.state === 'ready' ? 'key' : 'far', phone, state, me: desk.id, generation: 2, recovery, note: null, account_has_jake: ['other', 'cannot', 'removed'].includes(start),
+  type: 'jake_devices', on: true, asked: !far ? 'here' : phone?.state === 'ready' ? 'key' : 'far', phone, state, me: desk.id, generation: 2, recovery, note: null, asks, account_has_jake: ['other', 'cannot', 'removed'].includes(start),
   devices: devices.map(({ id, name, kind, me, first_seen, listed_as }) => ({ id, name, kind, me, first_seen, listed_as, removing: owed ? !owed.keep.includes(id) : false })),
   pending: owed ? PENDING : null,
   alone_since: start === 'alone' ? SEEN + 400 : null,
@@ -94,6 +96,7 @@ function remove(request: Record<string, unknown>) {
   if (start === 'again' && asked++ === 0) return Promise.resolve(view({ confirm: confirm(gone), again: SAME_MOMENT }));
   if (start === 'lost') { owed = { device: gone.id, keep: keep.map((it) => it.id), fails: 0 }; return Promise.resolve(view()); }
   devices = devices.filter((it) => keep.some((one) => one.id === it.id));
+  if (asks) { asks = null; state = 'ready'; }
   return Promise.resolve(view({ removed: gone.id, ...fresh() }));
 }
 
@@ -119,6 +122,9 @@ const source = {
         devices = [...devices, { ...found, first_seen: SEEN + 1000 }];
         return Promise.resolve(view({ approved: found.name }));
       case 'remove': return remove(request);
+      case 'trust':
+        if (request.device !== asks?.id) return refuse('This is not the question any more. Look again.');
+        asks = null; state = 'ready'; return Promise.resolve(view());
       case 'start_over':
         if (request.confirm !== 'start over') return refuse('Type "start over" to delete Jake from your account and begin again.');
         state = 'ready'; devices = [desk]; return Promise.resolve(view(fresh()));

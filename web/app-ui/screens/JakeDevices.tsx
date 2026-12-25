@@ -87,7 +87,7 @@ export function JakeDevices({ source, computers: homes }: { source: Source; comp
   }, [waiting, ask]);
 
   if (!view?.on) return homes ? <Group title={TITLE}>{homes.rest([])}{homes.after(0)}</Group> : null;
-  const { devices = [], recovery, note } = view;
+  const { devices = [], recovery, note, asks } = view;
   const here = phone ? 'device' : 'computer';
   const code = phone ? view.phone?.code : view.code;
   const until = phone ? view.phone?.until : view.until;
@@ -162,7 +162,17 @@ export function JakeDevices({ source, computers: homes }: { source: Source; comp
       }} />}
       {said && <p className="set-row set-desc" role="status">{said}</p>}
 
-      {!waiting && !showing && mine !== 'ready' && view.state !== 'signed_out' && (phone ? (
+      {/* After a lost device: a key that this computer did not take. Only the person can say whose it is, here. */}
+      {asks && (phone ? (
+        <Row title={`That computer did not take a new key from ${asks.name}`} desc={<span role="status">It cannot tell whether that was you. Answer at that computer: Settings, Jake, Computers and phones.</span>} />
+      ) : (
+        <Row title={`${asks.name} made a new key for Jake`} desc={<span role="status">{`${asks.lost ? 'It was reported lost.' : 'A device was lost, and this computer does not know whether this one is yours.'}${asks.first_seen ? ` First seen here ${when(asks.first_seen)}.` : ' Not seen here before.'} This computer did not take the key. It keeps what it has until you answer.`}</span>}>
+          <button type="button" className="btn sm primary" disabled={busy} aria-label={`Take ${asks.name} off Jake`} onClick={() => void remove({ ...asks, me: false })}>Take it off</button>
+          <button type="button" className="btn sm" disabled={busy} aria-label={`That was me, with ${asks.name}`} onClick={() => setAsked({ title: `Is ${asks.name} yours, and in your hands?`, body: `${asks.lost ? 'It was reported lost. ' : ''}This computer then takes the key it made, and lets a device into Remote when ${asks.name} says yes. If you are not sure, take it off: it can be added again.`, action: 'It is mine', op: 'trust', more: { device: asks.id } })}>That was me</button>
+        </Row>
+      ))}
+
+      {!asks && !waiting && !showing && mine !== 'ready' && view.state !== 'signed_out' && (phone ? (
         <Row title={mine === 'cannot' ? 'This device can no longer follow Jake' : mine === 'behind' ? 'This device does not have the newest key yet' : 'This device cannot read Jake yet'}
           desc={!view.phone?.account ? 'Sign in to your Noyce account on this device first.'
             : mine === 'cannot' ? `The next key did not reach it: it may have been removed, or Jake was started over. ${NOT_YOU} To read him here again, show a code and type it on a computer that has him.`
