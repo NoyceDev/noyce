@@ -1660,12 +1660,11 @@ pub async fn run_pty_host_with_env(
         // The launch hook owns this chat's prompts. The flag travels with the process, so an
         // integrated hook stands down whichever Noyce home it reads (a WSL distro's included).
         let suggest = agent_tools::suggestions_for(agent, repo, &child_env);
-        let reply_port =
-            if matches!(agent, "claude" | "claude-code") && agent_tools::tells_reply(repo).await {
-                Some(listener.local_addr()?.port())
-            } else {
-                None
-            };
+        let reply_port = if std::env::var_os(agent_tools::TELLS_REPLY_ENV).is_some() {
+            Some(listener.local_addr()?.port())
+        } else {
+            None
+        };
         let hooked = agent_tools::prepare_approval_hook(
             session_id,
             repo,
@@ -1791,6 +1790,7 @@ pub async fn run_pty_host_with_env(
             for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
             }
+            command.env_remove(agent_tools::TELLS_REPLY_ENV);
             // The daemon hands a Claude host the long-lived token in its environment only;
             // passed on explicitly so the agent gets it however the child inherits.
             if let Ok(token) = std::env::var(claude_token::ENV) {
@@ -1883,6 +1883,7 @@ pub async fn run_pty_host_with_env(
             for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
             }
+            command.env_remove(agent_tools::TELLS_REPLY_ENV);
             // The daemon hands a Claude host the long-lived token in its environment only;
             // passed on explicitly so the agent gets it however the child inherits.
             if let Ok(token) = std::env::var(claude_token::ENV) {
@@ -3763,6 +3764,9 @@ async fn start_host(
         .map_err(|_| Error::Process("Could not look for installed shells. Try again.".into()))?
         .map_err(Error::Process)?;
     }
+    // Asked while the rest is prepared.
+    let tells_reply = matches!(agent, "claude" | "claude-code")
+        .then(|| tokio::spawn(agent_tools::tells_reply(repo.to_owned(), found.clone())));
     let workspace = repo.to_owned();
     let ports = tokio::task::spawn_blocking(move || worktree_ports::environment(&workspace))
         .await
@@ -3828,6 +3832,11 @@ async fn start_host(
     if let Some(scan) = found {
         cmd.env(wsl::HOST_SCAN_ENV, scan.to_string());
     }
+    if let Some(asked) = tells_reply
+        && asked.await.unwrap_or(false)
+    {
+        cmd.env(agent_tools::TELLS_REPLY_ENV, "1");
+    }
     // The host's startup error goes to a file beside the session, so a host that exits says why
     // (for example the agent could not be started) instead of the launch waiting out its deadline.
     let sessions = sessions_dir();
@@ -3859,6 +3868,7 @@ fn host_command(exe: &Path, args: &[String], env: &[&(String, String)]) -> std::
         .env_remove("CARGO_TARGET_DIR")
         .env_remove(UNATTENDED_ENV)
         .env_remove(PROJECT_TRUST_ENV)
+        .env_remove(agent_tools::TELLS_REPLY_ENV)
         .envs(env.iter().map(|pair| (&pair.0, &pair.1)));
     cmd
 }

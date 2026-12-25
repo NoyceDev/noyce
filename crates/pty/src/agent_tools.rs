@@ -10,10 +10,14 @@
 //! starts. Attaching fails open: when the program path or a config file is unavailable the agent
 //! starts without the tools.
 
+use noyce_core::agent_cli::CliScan;
 use noyce_core::integration::MCP_KEY;
 use serde_json::{Value, json};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 const UNKNOWN: u8 = 0;
 const ON: u8 = 1;
@@ -1065,7 +1069,7 @@ pub(crate) const REPLY_HOOK_PATH: &str = "/reply-hook";
 const TELLS_REPLY: [u32; 3] = [2, 1, 152];
 
 /// How long a launch waits to hear Claude Code's version.
-const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const VERSION_WAIT: Duration = Duration::from_secs(2);
 
 /// Whether the Claude Code that `version` (`2.1.358 (Claude Code)`) names has the hook.
 fn version_tells_reply(version: &str) -> bool {
@@ -1081,33 +1085,66 @@ fn version_tells_reply(version: &str) -> bool {
     }
 }
 
-/// Whether the Claude Code a launch in `repo` starts tells the reply it is writing. One that does
-/// not say its version in time counts as too old: its replies then show when they are finished.
-pub(crate) async fn tells_reply(repo: &Path) -> bool {
-    let command = if let Some((distro, cwd)) = crate::wsl::target(repo) {
-        let asked = crate::LaunchCommand {
-            executable: "claude".to_owned(),
-            arguments: vec!["--version".to_owned()],
-        };
-        let Ok(asked) = crate::wsl::wrap_with_env(&distro, &cwd, &asked, &[]) else {
-            return false;
-        };
-        let mut command = noyce_platform::executables::background_command(asked.executable);
-        command.args(asked.arguments);
-        command
-    } else {
+/// Environment key of a session host whose Claude Code is new enough, so the host does not ask.
+pub(crate) const TELLS_REPLY_ENV: &str = "NOYCE_INTERNAL_TELLS_REPLY";
+
+/// The programs that said they are new enough, and when. They only get newer by themselves, so a
+/// "yes" holds for a day; anything else is asked again at the next launch.
+static TELLING: Mutex<Vec<(Vec<OsString>, SystemTime)>> = Mutex::new(Vec::new());
+const YES_HOLDS: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether the Claude Code a launch in `repo` starts tells the reply it is writing. `scan` is what
+/// the launch found in the WSL distro. One that does not say its version in time counts as too
+/// old: its replies then show when they are finished.
+pub(crate) async fn tells_reply(repo: PathBuf, scan: Option<Arc<CliScan>>) -> bool {
+    let command = tokio::task::spawn_blocking(move || version_command(&repo, scan.as_deref()));
+    match command.await {
+        Ok(Some(command)) => says_it_tells_reply(command).await,
+        _ => false,
+    }
+}
+
+fn version_command(repo: &Path, scan: Option<&CliScan>) -> Option<std::process::Command> {
+    let Some((distro, _)) = crate::wsl::target(repo) else {
         let mut command = noyce_platform::executables::background_agent_command("claude");
         command.arg("--version");
-        command
+        return Some(command);
     };
+    let asked = crate::LaunchCommand {
+        executable: "claude".to_owned(),
+        arguments: vec!["--version".to_owned()],
+    };
+    let asked = crate::wsl::wrap_resolved(&distro, "/", &asked, &[], scan).ok()?;
+    let mut command = noyce_platform::executables::background_command(asked.executable);
+    command.args(asked.arguments);
+    Some(command)
+}
+
+async fn says_it_tells_reply(command: std::process::Command) -> bool {
+    let program: Vec<OsString> = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(ToOwned::to_owned)
+        .collect();
+    let lately = |at: &SystemTime| at.elapsed().is_ok_and(|age| age < YES_HOLDS);
+    if TELLING
+        .lock()
+        .is_ok_and(|known| known.iter().any(|(it, at)| *it == program && lately(at)))
+    {
+        return true;
+    }
     let answer = tokio::process::Command::from(command)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
-    matches!(
+    let yes = matches!(
         tokio::time::timeout(VERSION_WAIT, answer).await,
         Ok(Ok(output)) if version_tells_reply(&String::from_utf8_lossy(&output.stdout))
-    )
+    );
+    if yes && let Ok(mut known) = TELLING.lock() {
+        known.retain(|(it, _)| *it != program);
+        known.push((program, SystemTime::now()));
+    }
+    yes
 }
 
 /// How the reply gets from Claude Code to the host of its chat.
@@ -1866,6 +1903,37 @@ mod tests {
         ] {
             assert_eq!(version_tells_reply(version), tells, "{version}");
         }
+    }
+
+    /// Asking takes a third of a second in WSL, so a chat start does it once a day.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_yes_about_the_hook_for_the_reply_is_remembered() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ask = async |name: &str, version: &str| {
+            let (script, log) = (
+                dir.path().join(name),
+                dir.path().join(format!("{name}.log")),
+            );
+            let text = format!("echo asked >> '{}'; echo '{version}'", log.display());
+            std::fs::write(&script, text).expect("script");
+            let mut command = std::process::Command::new("/bin/sh");
+            command.arg(&script);
+            let yes = says_it_tells_reply(command).await;
+            let asked = std::fs::read_to_string(&log).map_or(0, |log| log.lines().count());
+            (yes, asked)
+        };
+        assert_eq!(ask("new", "2.1.358 (Claude Code)").await, (true, 1));
+        assert_eq!(ask("new", "2.1.358 (Claude Code)").await, (true, 1));
+        // Another program (or distro) is asked for itself, and a "no" every time.
+        assert_eq!(ask("old", "2.1.139 (Claude Code)").await, (false, 1));
+        assert_eq!(ask("old", "2.1.139 (Claude Code)").await, (false, 2));
+        assert_eq!(ask("old", "2.1.152 (Claude Code)").await, (true, 3));
+        // A day later the "yes" is asked for again.
+        for (_, at) in TELLING.lock().expect("known").iter_mut() {
+            *at -= YES_HOLDS;
+        }
+        assert_eq!(ask("new", "2.1.139 (Claude Code)").await, (false, 2));
     }
 
     #[test]
