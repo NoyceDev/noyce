@@ -22,11 +22,13 @@ import { JakeOnboarding } from '../ui/jake/JakeOnboarding';
 import { stepChatId } from '../data/step-chat';
 import { Steps } from '../ui/jake/Steps';
 import { Lightbox, type LightboxImage } from '../ui/Lightbox';
+import { EmptyState } from '../ui/Primitives';
 import { saveToDevice } from '../ui/save';
 import { AttachmentThumb, uniqueNames } from '../shell/Composer';
 import { validateAttachmentFiles } from '../shell/sources';
 import type { Preview } from './ChatTools';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
+import { LoadError } from '../ui/Skeleton';
 import { Switch } from './Settings';
 
 const TRY = ['What can you do for me?', 'Remind me in 20 minutes to stretch', 'What is running right now?', 'Start a list for today'];
@@ -167,6 +169,9 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
   const failed = !loaded && (error || stateError);
   const line = !here ? (source.connection!.state === 'approving' ? 'waiting: choose Accept in Noyce on your computer' : linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : failed ? 'not available' : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there.name}` : 'online';
   const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
+  const tries = <div className="jake-replies jake-try">{TRY.map((it) => <button key={it} type="button" className="jake-reply" onClick={() => send(it)}>{it}</button>)}</div>;
+  // Cleared: he is there, but he has said nothing, so the words are the page's and not a message.
+  const cleared = quiet && messages.length === 0 && !typing && asks.length === 0;
   return (
     <main className="panel jake" data-about={about || undefined}>
       <section className="jake-talk" aria-label="Conversation with Jake">
@@ -209,7 +214,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
                 </Bubble>
               );
             })}
-            {quiet && <div className="jake-replies jake-try">{TRY.map((it) => <button key={it} type="button" className="jake-reply" onClick={() => send(it)}>{it}</button>)}</div>}
+            {cleared ? <div className="jake-welcome"><EmptyState size="fill" icon={<JakeFace mood={mood} outfit={outfitOf(state)} size={112} follow />} title="What should Jake do next?" reason="Text him anything, or start with one of these." action={tries} /></div> : quiet && tries}
             {asks.map((it) => <Ask key={it.id} ask={it} onAnswer={(yes) => source.decide(it.id, yes, false).then(() => announceChange(source, ['approvals']), (e: Error) => setNotice(e.message))} />)}
             {typing && asks.length === 0 && (
               <div className="jake-row" data-first data-last data-new>
@@ -280,12 +285,14 @@ function Find({ source, onPick, onClose }: { source: Source; onPick: (it: JakeMe
   const [text, setText] = useState('');
   const [starred, setStarred] = useState(false);
   const [found, setFound] = useState<JakeMessage[] | null>(null);
+  const [problem, setProblem] = useState('');
   const asks = text.trim() !== '' || starred;
   useEffect(() => {
+    setProblem('');
     if (!asks) { setFound(null); return undefined; }
     let live = true;
     const timer = window.setTimeout(() => {
-      askJake<{ messages: JakeMessage[] }>(source, 'search', { text, starred }).then((it) => { if (live) setFound(it.messages); }, () => { if (live) setFound([]); });
+      askJake<{ messages: JakeMessage[] }>(source, 'search', { text, starred }).then((it) => { if (live) setFound(it.messages); }, (e: Error) => { if (live) { setFound(null); setProblem(e.message); } });
     }, 160);
     return () => { live = false; window.clearTimeout(timer); };
   }, [source, text, starred, asks]);
@@ -297,9 +304,10 @@ function Find({ source, onPick, onClose }: { source: Source; onPick: (it: JakeMe
         <button type="button" className="icon-btn" aria-label="Important only" title="Important" aria-pressed={starred} onClick={() => setStarred(!starred)}><Icon name="star" size={17} /></button>
         <button type="button" className="icon-btn" aria-label="Close search" title="Close" onClick={onClose}><Icon name="close" size={16} /></button>
       </div>
-      {found && (
+      {problem && <LoadError what="the messages" reason={problem} recovery="Search again in a moment." compact />}
+      {found?.length === 0 && <EmptyState size="inline" title={text.trim() ? 'No messages match.' : 'No important messages yet.'} reason={text.trim() ? undefined : 'Mark one with the star to keep it here.'} />}
+      {found && found.length > 0 && (
         <ul aria-label="Found messages">
-          {found.length === 0 && <li className="jake-none">Nothing found.</li>}
           {found.map((it) => (
             <li key={it.id}><button type="button" onClick={() => onPick(it)}>
               <span><strong>{it.mine ? 'You' : 'Jake'}</strong><time dateTime={it.at}>{dayName(new Date(it.at))}</time>{it.starred && <span className="jake-star"><Icon name="star" size={12} /><span className="sr-only">Important</span></span>}</span>
@@ -462,7 +470,7 @@ function Memory({ source }: { source: Source }) {
   return (
     <section className="jake-part">
       <h3>What he knows about you</h3>
-      <textarea className="jake-memory" aria-label="What Jake knows about you" value={text} disabled={saved === null} placeholder="Nothing yet. Tell him, or write it here." onChange={(e) => { setText(e.target.value); setNote(''); }} />
+      <textarea className="jake-memory" aria-label="What Jake knows about you" value={text} disabled={saved === null} placeholder={saved === null ? undefined : 'Nothing yet. Tell him, or write it here.'} onChange={(e) => { setText(e.target.value); setNote(''); }} />
       <div className="jake-memory-foot">{note && <span role="status">{note}</span>}{saved !== null && text !== saved && <button type="button" className="btn sm primary" onClick={() => void save()}>Save</button>}</div>
     </section>
   );
