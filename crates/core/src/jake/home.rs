@@ -22,13 +22,20 @@ pub const CHECK: i64 = 1;
 pub const STOP_TAKES: i64 = 5;
 /// How long the database keeps him for a computer that says nothing.
 pub const LEASE: i64 = 30;
-/// How often the others ask who has him.
+/// How often the others ask who has him while that may change soon. While all is quiet they ask as
+/// often as he is renewed.
 pub const LOOK: i64 = 3;
+/// Not heard of for this long, the one that has him missed a word, and the others ask every
+/// [`LOOK`]: all of them do before the database would let him go.
+pub const SILENT: i64 = RENEW + 2;
 /// After a time that ran out, everybody waits this much longer: whoever lost its connection has
 /// stopped by then.
 pub const SURE: i64 = 5;
 /// Each lower place waits this much longer, so a better one that is on has looked before.
 pub const PER_PLACE: i64 = 5;
+/// The same after he was given back while all was quiet: a better one may only look after
+/// [`RENEW`].
+pub const PER_PLACE_QUIET: i64 = RENEW + PER_PLACE;
 
 /// What the computer that has him may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,25 +95,30 @@ pub fn turn(renewed: DateTime<Utc>, now: DateTime<Utc>) -> Turn {
 }
 
 /// Whether `me` may take him, who was seen free since `since`. `order` is the person's, best first;
-/// with `stay` only the first one ever does.
+/// with `stay` only the first one ever does. Nobody waits for `by`, the one that gave him back.
 #[must_use]
 pub fn may_take(
     order: &[JakeMachine],
     me: &str,
     stay: bool,
     freed: Freed,
+    by: Option<&str>,
     since: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> bool {
-    let Some(place) = order.iter().position(|it| it.id == me) else {
+    if stay && order.first().is_none_or(|it| it.id != me) {
+        return false;
+    }
+    let (by, sure, each) = match freed {
+        Freed::Released => (by.filter(|it| *it != me), 0, PER_PLACE_QUIET),
+        Freed::RanOut => (None, SURE, PER_PLACE),
+    };
+    let mut order = order.iter().filter(|it| Some(it.id.as_str()) != by);
+    let Some(place) = order.position(|it| it.id == me) else {
         return false;
     };
-    let sure = match freed {
-        Freed::Released => 0,
-        Freed::RanOut => SURE,
-    };
-    let place = i64::try_from(place).unwrap_or(i64::MAX / PER_PLACE - SURE);
-    (place == 0 || !stay) && now - since >= Duration::seconds(sure + place * PER_PLACE)
+    let place = i64::try_from(place).unwrap_or(i64::from(i32::MAX));
+    now - since >= Duration::seconds(sure + place * each)
 }
 
 #[cfg(test)]
@@ -137,20 +149,22 @@ mod tests {
     #[test]
     fn the_next_one_takes_him_in_the_persons_order() {
         let now = Utc::now();
+        let since = |secs| now - Duration::seconds(secs);
         let may = |me: &str, stay, freed, secs| {
-            may_take(
-                &order(3),
-                me,
-                stay,
-                freed,
-                now - Duration::seconds(secs),
-                now,
-            )
+            may_take(&order(3), me, stay, freed, None, since(secs), now)
         };
         // Given back: the first at once, the others only when the better ones do not come.
         assert!(may("0", false, Freed::Released, 0));
-        assert!(!may("1", false, Freed::Released, 4) && may("1", false, Freed::Released, 5));
-        assert!(!may("2", false, Freed::Released, 9) && may("2", false, Freed::Released, 10));
+        assert!(!may("1", false, Freed::Released, 14) && may("1", false, Freed::Released, 15));
+        assert!(!may("2", false, Freed::Released, 29) && may("2", false, Freed::Released, 30));
+        // Nobody waits for the one that gave him back, and with Stay on nobody else takes him.
+        let after = |me: &str, by, stay, secs| {
+            let freed = Freed::Released;
+            may_take(&order(3), me, stay, freed, Some(by), since(secs), now)
+        };
+        assert!(after("1", "0", false, 0) && !after("1", "0", true, 90_000));
+        assert!(!after("2", "0", false, 14) && after("2", "0", false, 15));
+        assert!(after("0", "0", false, 0) && !after("2", "2", false, 29));
         // Run out: everybody waits longer.
         assert!(!may("0", false, Freed::RanOut, 4) && may("0", false, Freed::RanOut, 5));
         assert!(!may("1", false, Freed::RanOut, 9) && may("1", false, Freed::RanOut, 10));
@@ -160,8 +174,11 @@ mod tests {
         // One that is not on the list, and a clock that was put back.
         assert!(!may("stranger", false, Freed::Released, 90_000));
         assert!(!may("0", false, Freed::Released, -1));
-        // The better ones have looked at least once before a lower place is allowed.
-        const { assert!(PER_PLACE > LOOK) };
+        // The better ones have looked at least once before a lower place is allowed. After a time
+        // that ran out they look often, and began to before it did.
+        const { assert!(PER_PLACE > LOOK + CHECK) };
+        const { assert!(PER_PLACE_QUIET > RENEW + CHECK) };
+        const { assert!(SILENT + RENEW + CHECK < LEASE) };
     }
 
     /// Plays both computers in steps of a tenth of a second. The connection goes after a renewal
@@ -185,7 +202,10 @@ mod tests {
         let me = &order[place].id;
         let next = looks
             .iter()
-            .find(|it| may_take(&order, me, false, Freed::RanOut, at(looks[0]), at(**it)))
+            .find(|it| {
+                let since = at(looks[0]);
+                may_take(&order, me, false, Freed::RanOut, None, since, at(**it))
+            })
             .unwrap();
         (told + STOP_TAKES * 10, *next)
     }

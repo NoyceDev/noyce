@@ -128,6 +128,13 @@ pub(super) fn alone() -> bool {
     house().is_none_or(|it| it.alone())
 }
 
+/// The person looks at him on this computer.
+pub(super) fn looked() {
+    if let Some(house) = house() {
+        house.looked();
+    }
+}
+
 /// Whether he may begin something that takes long here.
 pub(super) fn may_begin() -> bool {
     house().map_or(cfg!(test), |it| it.may_begin())
@@ -569,6 +576,10 @@ async fn answered(db: &Arc<Mutex<Database>>, request: &Value, key: &str) -> Resu
             let has = has.map_err(|error| error.to_string())?;
             Ok(json!({"type": "jake_peer", "has": has}))
         }
+        "free" => {
+            house().ok_or("Jake is not here.")?.called();
+            Ok(json!({"type": "jake_peer"}))
+        }
         "push" => {
             take(request).await?;
             Ok(json!({"type": "jake_peer"}))
@@ -936,6 +947,22 @@ impl World for Noyce {
             }
             // Files are still here and follow later. Work that is missing there starts over.
             if work { done } else { Ok(()) }
+        })
+    }
+
+    fn free(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {
+            let Some(seat) = house().and_then(|it| it.seat()) else {
+                return;
+            };
+            let others = seat.computers().filter(|it| it.id != seat.me);
+            let tell = others.map(|machine| async move {
+                if let Ok(peer) = peer(&machine) {
+                    // One that is not told looks by itself.
+                    let _ = peer.ask(json!({"type": "jake_peer", "op": "free"})).await;
+                }
+            });
+            futures_util::future::join_all(tell).await;
         })
     }
 

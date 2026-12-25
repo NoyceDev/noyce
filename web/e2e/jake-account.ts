@@ -97,7 +97,14 @@ export async function startAccount(directory: string): Promise<Account> {
     psql(['-Xq'], SIGN_INS, 'supabase_admin');
     const folder = path.resolve(__dirname, '../../supabase/migrations');
     for (const file of readdirSync(folder).filter((it) => it.endsWith('.sql')).sort()) psql(['-Xq'], readFileSync(path.join(folder, file)));
-    psql(['-Xq'], `alter role authenticator with login password '${password}'; insert into auth.users(id) values ('${OWNER}'); insert into auth.sessions(id,user_id) values ('${signIn}','${OWNER}');`);
+    // Only the database's own admin may change this role. Who asks is read from the token as the
+    // sign-in service has it since its own migrations: the image alone knows an older way, which
+    // PostgREST does not use any more.
+    psql(['-Xq'], `alter role authenticator with login password '${password}';
+      create or replace function auth.uid() returns uuid language sql stable as $$
+        select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''),
+          nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid $$;`, 'supabase_admin');
+    psql(['-Xq'], `insert into auth.users(id) values ('${OWNER}'); insert into auth.sessions(id,user_id) values ('${signIn}','${OWNER}');`);
     // In the database's own network, so it reaches it on 127.0.0.1 and nothing else does.
     docker(['run', '-d', '--rm', '--memory', '256m', '--name', rest, '--network', `container:${db}`,
       '-e', `PGRST_DB_URI=postgres://authenticator:${password}@127.0.0.1:5432/postgres`, '-e', 'PGRST_DB_SCHEMAS=public', '-e', 'PGRST_DB_ANON_ROLE=anon',

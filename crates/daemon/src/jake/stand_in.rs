@@ -194,6 +194,11 @@ impl Cloud {
 
     /// Leaves a message as a phone does.
     pub(super) fn leave(&self, from: u8, number: u8, content: &Value) -> String {
+        self.leave_as(from, number, 1, content)
+    }
+
+    /// The same from a Noyce that writes `format`.
+    pub(super) fn leave_as(&self, from: u8, number: u8, format: u32, content: &Value) -> String {
         let mut kept = self.kept();
         let ring = ring(kept.generation);
         let content = content.to_string();
@@ -201,7 +206,7 @@ impl Cloud {
             OWNER,
             &id(number),
             &id(from),
-            1,
+            format,
             [number; 16],
             content.as_bytes(),
         );
@@ -345,7 +350,7 @@ impl Kept {
                 }
                 return Ok(json!(new));
             }
-            other => panic!("the account has no {other}"),
+            other => unreachable!("the account has no {other}"),
         }
         Ok(self.told())
     }
@@ -547,6 +552,11 @@ impl World for Here {
         Box::pin(async { Ok(()) })
     }
 
+    fn free(&self) -> BoxFuture<'_, ()> {
+        self.note("free");
+        Box::pin(async {})
+    }
+
     fn say<'a>(&'a self, message: &'a Value, _: bool) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             let word = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
@@ -678,11 +688,11 @@ pub(super) async fn until(
     on: &[&Computer],
     ready: impl AsyncFn() -> bool,
 ) -> u64 {
-    for secs in 0..600 {
-        if ready().await {
-            return secs;
-        }
+    let mut secs = 0;
+    while !ready().await {
+        assert!(secs < 600, "it did not come to that in ten minutes");
         run(cloud, on, 1).await;
+        secs += 1;
     }
-    panic!("it did not come to that in ten minutes");
+    secs
 }

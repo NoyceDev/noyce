@@ -52,7 +52,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); setMachines(state.machines ?? {}); setAway(state.away ?? ''); };
   const load = useCallback(() => {
     setError('');
-    askJake(source, 'state').then(take, (e: Error) => setError(e.message));
+    askJake(source, 'state', { looks: true }).then(take, (e: Error) => setError(e.message));
     source.projects().then((all) => setPlaces(all.flatMap((it) => (it.id ? [{ id: it.id, name: it.name }] : []))), () => undefined);
   }, [source]);
   useEffect(load, [load]);
