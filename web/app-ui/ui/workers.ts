@@ -34,7 +34,14 @@ export interface Worker {
   needs_user?: boolean;
   needs_user_kind?: string | null;
   needs_user_reason?: string | null;
+  last_message?: LastMessage | null;
 }
+
+/** Where the last message from the main chat to a worker is. */
+export interface LastMessage { state: 'queued' | 'delivered' | 'read' | 'failed'; at: number }
+
+/** What became of one message to one worker, as the daemon answers. */
+export interface MessageReceipt { worker_id: string; delivery: 'delivered' | 'queued' | 'failed'; message: string }
 
 export interface AgentChoice {
   id: string;
@@ -172,6 +179,7 @@ export interface PlanWorker {
   needs_user?: boolean;
   needs_user_kind?: string | null;
   needs_user_reason?: string | null;
+  last_message?: LastMessage | null;
 }
 
 export type PlanState = 'draft' | 'running' | 'paused_quota' | 'cancelled' | 'completed' | 'partial_failed';
@@ -253,6 +261,47 @@ export const PLAN_STATE: Record<PlanState, string> = {
   partial_failed: 'Some workers failed',
 };
 
+/** The last message to a worker in plain words, or '' when it got none. */
+export function lastMessageLabel(last: LastMessage | null | undefined): string {
+  switch (last?.state) {
+    case 'queued': return 'Your last message waits until the worker is free.';
+    case 'delivered': return 'Your last message was delivered.';
+    case 'read': return 'The worker has read your last message.';
+    case 'failed': return 'Your last message may not have arrived. Open the worker\'s chat to check.';
+    default: return '';
+  }
+}
+
+/** What to say after a message went to one worker or to several. */
+export function receiptsText(receipts: MessageReceipt[]): { ok: boolean; text: string } {
+  const failed = receipts.filter((r) => r.delivery === 'failed');
+  if (receipts.length === 1) return { ok: failed.length === 0, text: receipts[0].message };
+  const queued = receipts.filter((r) => r.delivery === 'queued').length;
+  const parts = [`${receipts.length - queued - failed.length} of ${receipts.length} workers have your message`];
+  if (queued) parts.push(`${queued} get it when they are free`);
+  if (failed.length) parts.push(`${failed.length} did not get it`);
+  return { ok: failed.length === 0, text: `${parts.join(', ')}.` };
+}
+
+/** True when a one-task worker takes a message: it works, or it starts again with it. */
+export function canMessageWorker(worker: Worker): boolean {
+  const merge = worker.steps.find((s) => s.name === 'merge')?.state;
+  return !worker.archived && !worker.retried_as && worker.state !== 'stopped' && merge !== 'passed' && merge !== 'running';
+}
+
+/** True when a plan still belongs to a chat that can write to, stop and add workers. */
+export function canSteerPlan(plan: Plan): boolean {
+  return Boolean(plan.lead_id) && !plan.archived && plan.state !== 'cancelled';
+}
+
+export function canMessagePlanWorker(plan: Plan, worker: PlanWorker): boolean {
+  return canSteerPlan(plan) && Boolean(worker.session_id) && ['running', 'completed', 'failed'].includes(worker.status);
+}
+
+export function canStopPlanWorker(plan: Plan, worker: PlanWorker): boolean {
+  return canSteerPlan(plan) && plan.state !== 'draft' && (worker.status === 'running' || worker.status === 'pending');
+}
+
 const PLAN_WORKER_STATE: Record<PlanWorkerStatus, string> = {
   pending: 'Not started',
   running: 'Working',
@@ -275,6 +324,8 @@ export function planProgress(plan: Plan): string {
   const skipped = plan.workers.filter((w) => w.status === 'skipped').length;
   const parts = [`${done} of ${total} ${total === 1 ? 'worker' : 'workers'} done`];
   if (failed) parts.push(`${failed} failed`);
+  const stopped = plan.state === 'cancelled' ? 0 : plan.workers.filter((w) => w.status === 'cancelled').length;
+  if (stopped) parts.push(`${stopped} stopped`);
   if (skipped) parts.push(`${skipped} skipped`);
   return parts.join(' · ');
 }
@@ -290,6 +341,7 @@ export function planWorkerState(plan: Plan, worker: PlanWorker): string {
   if (worker.status === 'running' && worker.needs_user) {
     return worker.needs_user_reason || 'Needs you';
   }
+  if (worker.status === 'cancelled' && plan.state !== 'cancelled') return 'Stopped';
   return PLAN_WORKER_STATE[worker.status];
 }
 

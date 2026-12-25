@@ -139,6 +139,54 @@ pub(crate) enum WorkerAction {
         #[arg(long)]
         plan: String,
     },
+    /// Write to a worker this chat started. A busy one gets it next, a finished one goes on.
+    Message {
+        /// Its plan; leave it out for a one-task worker.
+        #[arg(long)]
+        plan: Option<String>,
+        /// The worker; every running worker of the plan when left out.
+        #[arg(long, required_unless_present = "plan")]
+        worker: Option<String>,
+        #[arg(long)]
+        text: String,
+    },
+    /// Read the last messages and steps of a worker this chat started.
+    Read {
+        #[arg(long)]
+        plan: Option<String>,
+        #[arg(long)]
+        worker: String,
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=50))]
+        limit: u64,
+        /// The `before` value of the last page, to read further back.
+        #[arg(long)]
+        before: Option<String>,
+    },
+    /// Stop one worker this chat started. Its worktree stays, and its plan goes on.
+    Stop {
+        #[arg(long)]
+        plan: Option<String>,
+        #[arg(long)]
+        worker: String,
+    },
+    /// Add a worker to a plan this chat started; a finished plan runs again.
+    Add {
+        #[arg(long)]
+        plan: String,
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        /// Workers of the plan it waits for, separated by commas.
+        #[arg(long, value_delimiter = ',')]
+        depends_on: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -473,6 +521,43 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 json!({"type": "orchestration_cancel", "plan_id": plan}),
                 true,
             ),
+            WorkerAction::Message { plan, worker, text } => (
+                json!({"type": "workers_message", "plan_id": plan, "worker_id": worker, "text": text}),
+                false,
+            ),
+            WorkerAction::Read {
+                plan,
+                worker,
+                limit,
+                before,
+            } => (
+                json!({"type": "workers_read", "plan_id": plan, "worker_id": worker, "limit": limit, "before": before}),
+                false,
+            ),
+            WorkerAction::Stop { plan, worker } => (
+                json!({"type": "workers_stop", "plan_id": plan, "worker_id": worker}),
+                true,
+            ),
+            WorkerAction::Add {
+                plan,
+                agent,
+                prompt,
+                label,
+                model,
+                effort,
+                depends_on,
+            } => {
+                let mut worker = json!({"agent": agent, "prompt": prompt, "depends_on": depends_on});
+                for (key, value) in [("label", label), ("model", model), ("effort", effort)] {
+                    if let Some(value) = value {
+                        worker[key] = json!(value);
+                    }
+                }
+                (
+                    json!({"type": "orchestration_add", "plan_id": plan, "workers": [worker]}),
+                    false,
+                )
+            }
         },
         CtlCommand::Schedule(action) => match action {
             ScheduleAction::List { session } => {
@@ -656,8 +741,28 @@ pub(crate) async fn execute_against(
     )
 }
 
+/// Says which chat the command runs in, as Noyce told the agent it started there. It is never an
+/// option: only the chat that started a worker may write to it, read it or stop it.
+fn name_chat(payload: &mut Value, chat: Option<&str>) {
+    let Some(chat) = chat.map(str::trim).filter(|chat| !chat.is_empty()) else {
+        return;
+    };
+    match payload["type"].as_str() {
+        Some("workers_message" | "workers_read" | "workers_stop" | "orchestration_add") => {
+            payload["lead_id"] = json!(chat);
+        }
+        // A plan started in a chat belongs to it, so that chat can steer it.
+        Some("orchestration_create") if payload.get("session_id").is_none() => {
+            payload["session_id"] = json!(chat);
+        }
+        _ => {}
+    }
+}
+
 pub(crate) async fn run_ctl(cmd: CtlCommand, opts: CtlGlobalOpts) -> i32 {
-    let (payload, requires_confirm) = build_request(&cmd);
+    let (mut payload, requires_confirm) = build_request(&cmd);
+    let chat = std::env::var(noyce_pty::agent_tools::SESSION_ENV).ok();
+    name_chat(&mut payload, chat.as_deref());
     let (code, envelope) = if opts.dry_run || (requires_confirm && !opts.yes) {
         execute_against("http://127.0.0.1:0", "", payload, requires_confirm, &opts).await
     } else if let Some(endpoint) = noyce_daemon::approvals::client::Endpoint::from_daemon_info() {
@@ -1005,6 +1110,64 @@ mod tests {
         ));
         assert_eq!(code, EXIT_CONFIRM_OR_INPUT);
         assert_eq!(env["ok"], false);
+    }
+
+    #[test]
+    fn a_worker_command_names_its_chat_from_the_launch_and_from_nothing_else() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            action: WorkerAction,
+        }
+        let build = |args: &[&str]| {
+            let line = std::iter::once("worker").chain(args.iter().copied());
+            Cli::try_parse_from(line).map(|cli| build_request(&CtlCommand::Worker(cli.action)))
+        };
+        let (mut message, confirm) =
+            build(&["message", "--plan", "p", "--worker", "w1", "--text", "Go on"]).expect("message");
+        assert!(!confirm);
+        assert!(message.get("lead_id").is_none(), "it says who asks only from the launch");
+        name_chat(&mut message, Some("lead-1"));
+        assert_eq!(
+            message,
+            json!({"type": "workers_message", "plan_id": "p", "worker_id": "w1", "text": "Go on", "lead_id": "lead-1"})
+        );
+        assert!(build(&["message", "--text", "to whom"]).is_err());
+        for args in [
+            &["message", "--worker", "w1", "--text", "x", "--lead-id", "other"][..],
+            &["read", "--worker", "w1", "--session-id", "other"],
+            &["stop", "--worker", "w1", "--session-id", "other"],
+        ] {
+            assert!(build(args).is_err(), "no option names the chat: {args:?}");
+        }
+        let (read, _) = build(&["read", "--worker", "one", "--limit", "3"]).expect("read");
+        assert_eq!(read["type"], "workers_read");
+        assert_eq!(read["limit"], 3);
+        assert!(build(&["read", "--worker", "one", "--limit", "51"]).is_err());
+        let (stop, confirm) = build(&["stop", "--plan", "p", "--worker", "w1"]).expect("stop");
+        assert!(confirm, "stopping asks for --yes");
+        assert_eq!(stop["type"], "workers_stop");
+        let (mut add, _) = build(&[
+            "add", "--plan", "p", "--agent", "codex", "--prompt", "Test it", "--depends-on", "w1,w2",
+        ])
+        .expect("add");
+        name_chat(&mut add, Some("lead-1"));
+        assert_eq!(
+            add,
+            json!({"type": "orchestration_add", "plan_id": "p", "lead_id": "lead-1",
+                "workers": [{"agent": "codex", "prompt": "Test it", "depends_on": ["w1", "w2"]}]})
+        );
+        // Started in a chat, a plan is that chat's; a chat named on the line wins.
+        let mut create = json!({"type": "orchestration_create"});
+        name_chat(&mut create, Some("lead-1"));
+        assert_eq!(create["session_id"], "lead-1");
+        let mut named = json!({"type": "orchestration_create", "session_id": "other"});
+        name_chat(&mut named, Some("lead-1"));
+        assert_eq!(named["session_id"], "other");
+        let mut outside = json!({"type": "workers_read"});
+        name_chat(&mut outside, None);
+        assert_eq!(outside, json!({"type": "workers_read"}));
     }
 
     #[tokio::test]

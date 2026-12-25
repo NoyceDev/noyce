@@ -546,6 +546,7 @@ export class AccountSource implements Source {
       tool: e.tool_name,
       at: e.created_at,
       thought: e.status === 'thinking' || undefined,
+      fromLead: (e.role === 'user' && e.status === 'from_lead') || undefined,
       ...(typeof e.seq === 'number' ? { seq: e.seq } : {}),
     }));
   }

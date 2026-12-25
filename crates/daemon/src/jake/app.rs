@@ -87,7 +87,7 @@ const COMMANDS: &[Command] = &[
         "id! step!",
         Some("Go on with a worker's work"),
     ),
-    ("workers_stop", "id!", None),
+    ("workers_stop", "id lead_id plan_id worker_id", None),
     (
         "workers_discard",
         "id! force",

@@ -323,6 +323,114 @@ pub(crate) struct Worker {
     digest: u64,
     #[serde(default)]
     seen_busy: bool,
+    /// What it waits for the person for, when it does; a silent worker is only `Stalled`.
+    #[serde(default)]
+    waiting: Option<WorkerAttention>,
+    /// How often its main chat was told something about it (see `lead::tell`).
+    #[serde(default)]
+    told: u32,
+    /// A message from its main chat that is about to be handed over.
+    #[serde(default)]
+    next: Option<Baseline>,
+    /// The last such message it took: only what came after it counts as its outcome.
+    #[serde(default)]
+    base: Option<Baseline>,
+}
+
+/// The report and screen a worker already had when a message from its main chat went in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Baseline {
+    message: String,
+    report: Option<u64>,
+    tail: u64,
+}
+
+fn report_digest(report: Option<&str>) -> Option<u64> {
+    report.map(|text| digest_of(&[text.to_owned()]))
+}
+
+/// What the main chat should know about its worker now (see `lead::tell`).
+fn news(worker: &Worker) -> Option<crate::lead::News> {
+    use crate::lead::News;
+    match (worker.state, &worker.waiting) {
+        (WorkerState::Finished, _) => Some(News::of(
+            "finished",
+            worker
+                .report
+                .as_deref()
+                .and_then(|report| report.lines().find(|line| !line.trim().is_empty()))
+                .map_or("Worktree ready for review.", str::trim),
+        )),
+        (WorkerState::Failed, _) => Some(News::of(
+            "failed",
+            worker.error.as_deref().unwrap_or("Worker failed."),
+        )),
+        (WorkerState::Stopped, _) => None,
+        (_, Some(wait)) => Some(News::waiting(wait.kind.as_deref(), wait.reason.as_deref())),
+        (WorkerState::Stalled, None) => Some(News::waiting(Some("stalled"), None)),
+        _ => None,
+    }
+}
+
+/// A worker that got a message from its main chat is at work again, whatever it was before: its
+/// report, checks and pull request are due anew.
+fn take_message(worker: &mut Worker) {
+    let Some(base) = worker.next.take() else {
+        return;
+    };
+    worker.base = Some(base);
+    if worker.state != WorkerState::Running {
+        worker.state = WorkerState::Running;
+        worker.finished_at = None;
+        worker.report = None;
+        worker.error = None;
+        worker.steps = fresh_steps();
+    }
+    worker.seen_busy = false;
+    worker.last_output_at = now_string();
+    // Workers from before `told` was counted may have used its first ID.
+    worker.told = worker.told.max(1);
+}
+
+/// The one-task workers the chat `caller` started.
+pub(crate) fn mine(db: &Database, caller: &str) -> Vec<crate::lead::Mine> {
+    load_all(db)
+        .into_iter()
+        .filter(|worker| crate::lead::same_chat(db, &worker.lead_id, caller))
+        .map(|worker| {
+            let merge = worker.steps[step_index("merge")].state;
+            crate::lead::Mine {
+                closed: if worker.retried_as.is_some() {
+                    Some("It was started again as a new worker. Write to that one.")
+                } else if merge == StepState::Passed || merge == StepState::Running {
+                    Some("Its pull request is merged or being merged, so its work is done. Start a new worker.")
+                } else if worker.archived {
+                    Some("It was discarded, so its worktree is gone. Start a new worker.")
+                } else if worker.state == WorkerState::Stopped {
+                    Some("It was stopped. Retry starts it again.")
+                } else {
+                    None
+                },
+                plan_id: None,
+                state: serde_json::to_value(worker.state)
+                    .ok()
+                    .and_then(|state| state.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                running: worker.state.active(),
+                agent: worker.agent,
+                session_id: Some(worker.session_id).filter(|id| !id.is_empty()),
+                id: worker.id,
+            }
+        })
+        .collect()
+}
+
+/// Whether the first task of the one-task worker in `chat` is still being handed over.
+pub(crate) fn task_on_its_way(db: &Database, chat: &str) -> bool {
+    load_all(db).iter().any(|worker| {
+        worker.state == WorkerState::Starting
+            && crate::lead::same_chat(db, &worker.session_id, chat)
+    })
 }
 
 /// User settings for workers; edited in Settings.
@@ -1255,7 +1363,7 @@ fn parse_time(raw: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(raw).map_or_else(|_| Utc::now(), |t| t.to_utc())
 }
 
-fn digest_of(lines: &[String]) -> u64 {
+pub(crate) fn digest_of(lines: &[String]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     lines.hash(&mut hasher);
@@ -1341,13 +1449,30 @@ impl Supervisor {
         load_all(&guard).into_iter().find(|w| w.id == id)
     }
 
-    /// Applies `change` to one stored worker under the store lock.
+    /// Applies `change` to one stored worker under the store lock, and tells its main chat when
+    /// that is news to it.
     async fn update<R>(&self, id: &str, change: impl FnOnce(&mut Worker) -> R) -> Option<R> {
         let _store = STORE.lock().await;
         let guard = self.db.lock().await;
         let mut all = load_all(&guard);
         let worker = all.iter_mut().find(|w| w.id == id)?;
+        let before = news(worker);
         let result = change(worker);
+        let now = news(worker);
+        let (lead, who) = (
+            worker.lead_id.clone(),
+            format!("{} ({})", worker.id, worker.agent),
+        );
+        let key = worker.id.clone();
+        crate::lead::tell(
+            &guard,
+            &lead,
+            &key,
+            &who,
+            &mut worker.told,
+            before.as_ref(),
+            now.as_ref(),
+        );
         save_all(&guard, &all);
         Some(result)
     }
@@ -1367,7 +1492,7 @@ impl Supervisor {
             let snapshots = guard.get_latest_quota_snapshots().unwrap_or_default();
             let workers: Vec<Worker> = load_all(guard)
                 .into_iter()
-                .filter(|w| w.lead_id == lead)
+                .filter(|w| crate::lead::same_chat(guard, &w.lead_id, &lead))
                 .collect();
             (snapshots, workers)
         })
@@ -1508,6 +1633,10 @@ impl Supervisor {
             archived: false,
             digest: 0,
             seen_busy: false,
+            waiting: None,
+            told: 0,
+            next: None,
+            base: None,
         };
         if let Err(error) = write_task_file(&launched.worktree, &task).await {
             let _ = self.host.stop(&launched.session_id).await;
@@ -1533,7 +1662,6 @@ impl Supervisor {
         let Some(worker) = self.get(id).await else {
             return;
         };
-        let prev_state = worker.state;
         let sent = self
             .host
             .send_task(&worker.session_id, &prompt_text())
@@ -1554,9 +1682,6 @@ impl Supervisor {
             }
         })
         .await;
-        if let Some(updated) = self.get(id).await {
-            self.ping_spawner(&updated, prev_state).await;
-        }
     }
 
     /// Settles a worker whose first message a restart cut off (still Starting): Running once the
@@ -1568,7 +1693,6 @@ impl Supervisor {
         if worker.state != WorkerState::Starting {
             return;
         }
-        let prev_state = worker.state;
         let resumed = resume_first_message(&*self.host, &worker.session_id, &worker.worktree.cwd);
         let sent = self.on_host(id, resumed).await;
         self.update(id, |w| {
@@ -1585,9 +1709,6 @@ impl Supervisor {
             }
         })
         .await;
-        if let Some(updated) = self.get(id).await {
-            self.ping_spawner(&updated, prev_state).await;
-        }
     }
 
     /// Runs `work` for a worker whose chat runs on an SSH target on that host (see `ssh_host`).
@@ -1623,7 +1744,7 @@ impl Supervisor {
         if !worker.state.active() {
             return;
         }
-        let Ok(probe) = self.host.probe(&worker.session_id).await else {
+        let Ok(mut probe) = self.host.probe(&worker.session_id).await else {
             return;
         };
         let now = Utc::now();
@@ -1632,9 +1753,17 @@ impl Supervisor {
             let minutes = load_settings(&guard).stall_minutes.max(0.0);
             Duration::from_secs_f64(minutes * 60.0)
         };
-        let report = read_report(&worker.worktree).await;
-        let reported = reported_work(report.as_deref());
         let digest = digest_of(&probe.tail);
+        // What it said before the last message from its main chat is not its answer to it.
+        let base = worker.base.as_ref();
+        let report = read_report(&worker.worktree)
+            .await
+            .filter(|text| base.is_none_or(|it| it.report != report_digest(Some(text))));
+        let reported = reported_work(report.as_deref());
+        let tail = probe.tail.clone();
+        if base.is_some_and(|it| it.tail == digest) {
+            probe.tail.clear();
+        }
         let changed = probe.alive && digest != worker.digest;
         let last_output = if changed {
             now
@@ -1642,14 +1771,13 @@ impl Supervisor {
             parse_time(&worker.last_output_at)
         };
         let quiet = (now - last_output).to_std().unwrap_or_default();
-        let last_line = probe
-            .tail
+        let last_line = tail
             .iter()
             .rev()
             .find(|line| worker_output_line(line))
             .map_or_else(|| worker.last_line.clone(), |line| line.trim().to_owned());
         let seen_busy = worker.seen_busy || probe.busy == Some(true);
-        let tail_text = probe.tail.join("\n");
+        let tail_text = tail.join("\n");
         let signed_out = worker.state == WorkerState::Starting
             && probe.alive
             && is_claude_first_run(&worker.agent, &probe.tail);
@@ -1667,6 +1795,8 @@ impl Supervisor {
         } else if signed_out {
             Outcome::Failed(SIGNED_OUT.to_owned())
         } else if probe.busy != Some(true)
+            // An error from before the message stands on the screen until the agent goes on.
+            && (base.is_none() || quiet >= self.timing.settle)
             && matches!(
                 noyce_core::worker_lifecycle::turn_outcome(&probe.tail),
                 noyce_core::worker_lifecycle::TurnOutcome::Failed
@@ -1704,7 +1834,6 @@ impl Supervisor {
             Outcome::Running
         };
         let finished = matches!(outcome, Outcome::Finished);
-        let prev_state = worker.state;
         self.update(id, |w| {
             if !w.state.active() {
                 return;
@@ -1772,7 +1901,6 @@ impl Supervisor {
             self.advance(id).await;
         }
         if let Some(updated) = self.get(id).await {
-            self.ping_spawner(&updated, prev_state).await;
             let pending = crate::approvals::global().pending();
             let guard = self.db.lock().await;
             let attention = derive_attention(
@@ -1781,7 +1909,7 @@ impl Supervisor {
                 lookup_session_state(&guard, &updated.session_id),
                 pending_request_kind(&guard, &pending, &updated.session_id),
                 None,
-                &probe.tail,
+                &tail,
                 &updated.agent,
             );
             if attention.needs_user {
@@ -1794,93 +1922,46 @@ impl Supervisor {
                     &attention,
                 );
             }
+            drop(guard);
+            let waiting = Some(attention)
+                .filter(|it| it.needs_user && it.kind.as_deref() != Some("stalled"));
+            if updated.waiting != waiting {
+                self.update(id, |w| w.waiting = waiting).await;
+            }
         }
     }
 
-    /// Delivers a concise, deduped status ping to the spawner session when a worker transitions
-    /// to `Finished`, `Failed`, or `Stalled` (fail-open).
-    pub(crate) async fn ping_spawner(&self, worker: &Worker, prev_state: WorkerState) {
-        if worker.state == prev_state || worker.lead_id.trim().is_empty() {
-            return;
-        }
-        let state_slug = match worker.state {
-            WorkerState::Finished => "finished",
-            WorkerState::Failed => "failed",
-            WorkerState::Stalled => "stalled",
-            _ => return,
-        };
-        let detail = match worker.state {
-            WorkerState::Finished => worker
-                .report
-                .as_deref()
-                .and_then(|r| r.lines().find(|l| !l.trim().is_empty()))
-                .map(str::trim)
-                .unwrap_or("Worktree ready for review."),
-            WorkerState::Failed => worker.error.as_deref().unwrap_or("Worker failed."),
-            WorkerState::Stalled => "Worker stalled with no recent output.",
-            _ => return,
-        };
-        let summary: String = noyce_core::redact::redact_chat_content(detail)
-            .chars()
-            .take(240)
-            .collect();
-        let ping_text = format!(
-            "[Worker {} ({}) {}] {}",
-            worker.id, worker.agent, state_slug, summary
-        );
-        let dedup_key = format!("worker-ping:{}:{state_slug}", worker.id);
-        let (should_ping, has_session) = {
+    /// Notes what the worker in `chat` shows and has reported right before the message `message`
+    /// from its main chat goes in, and saves it, so a restart in between is settled too. Returns
+    /// the worker for [`Self::took_message`]; `None` when no one-task worker runs there.
+    pub(crate) async fn expect_message(&self, chat: &str, message: &str) -> Option<String> {
+        let worker = {
             let guard = self.db.lock().await;
-            let ok = matches!(
-                guard.automation_notice(&dedup_key, &worker.lead_id, &ping_text),
-                Ok(true)
-            );
-            let known = guard.session_exists(&worker.lead_id).unwrap_or(false)
-                || guard
-                    .conversation_launch(&worker.lead_id)
-                    .ok()
-                    .flatten()
-                    .is_some();
-            (ok, known)
+            load_all(&guard)
+                .into_iter()
+                .find(|w| crate::lead::same_chat(&guard, &w.session_id, chat))?
         };
-        if !should_ping {
-            return;
-        }
-        let msg_id = format!("worker-ping-{}-{state_slug}", worker.id);
-        let has_live_host = {
-            let guard = self.db.lock().await;
-            let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
-            let hosted = noyce_pty::list_active_sessions();
-            crate::remote::conversation_host(&guard, &worker.lead_id, &sessions, &hosted)
-                .ok()
-                .flatten()
-                .is_some()
-        };
-        if has_live_host {
-            match crate::project_trust::unwatched_chat(
-                &self.db,
-                &worker.lead_id,
-                crate::deliver_conversation_prompt(&self.db, &worker.lead_id, &ping_text),
-            )
+        let report = self
+            .on_host(&worker.id, read_report(&worker.worktree))
+            .await;
+        let tail = self
+            .host
+            .probe(&worker.session_id)
             .await
-            {
-                Ok(()) => return,
-                Err(crate::HandoffError::Busy | crate::HandoffError::NotReady) => {}
-                Err(error) => {
-                    tracing::debug!(
-                        worker = %worker.id,
-                        spawner = %worker.lead_id,
-                        %error,
-                        "worker-to-spawner ping skipped (fail-open)"
-                    );
-                    return;
-                }
-            }
-        }
-        if has_session {
-            let guard = self.db.lock().await;
-            let _ = guard.schedule_message(&msg_id, &worker.lead_id, &ping_text, 0);
-        }
+            .map(|probe| probe.tail)
+            .unwrap_or_default();
+        let next = Baseline {
+            message: message.to_owned(),
+            report: report_digest(report.as_deref()),
+            tail: digest_of(&tail),
+        };
+        self.update(&worker.id, |w| w.next = Some(next)).await;
+        Some(worker.id)
+    }
+
+    /// The agent has the message [`Self::expect_message`] prepared for.
+    pub(crate) async fn took_message(&self, id: &str) {
+        self.update(id, take_message).await;
     }
 
     /// Stops the worker's PTY. The worker only reads as stopped once the process is gone.
@@ -2059,6 +2140,10 @@ impl Supervisor {
 
     async fn finish_step(&self, id: &str, name: &str, state: StepState, detail: String) {
         self.update(id, |w| {
+            // A message from the main chat set it to work again meanwhile: this step is due anew.
+            if w.state != WorkerState::Finished {
+                return;
+            }
             let step = &mut w.steps[step_index(name)];
             step.state = state;
             step.detail = detail;
@@ -2192,6 +2277,10 @@ impl Supervisor {
             wt::git_push(Path::new(&record.path))
                 .await
                 .map_err(|e| format!("The branch could not be pushed: {e} Fix the remote or sign-in, then press Open PR again."))?;
+            // After a message from the main chat the pull request is there already.
+            if worker.pr_url.is_some() {
+                return Ok(None);
+            }
             self.forge
                 .create_pr(
                     Path::new(&record.path),
@@ -2204,11 +2293,21 @@ impl Supervisor {
                     },
                 )
                 .await
+                .map(Some)
                 .map_err(|e| e.message)
         }
         .await;
         match result {
-            Ok(created) => {
+            Ok(None) => {
+                self.finish_step(
+                    id,
+                    "pr",
+                    StepState::Passed,
+                    "Pushed the new commits to the open pull request.".to_owned(),
+                )
+                .await;
+            }
+            Ok(Some(created)) => {
                 let url = created.url.clone();
                 self.update(id, |w| {
                     w.pr_url = Some(created.url.clone());
@@ -2455,6 +2554,18 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
                         step.state = StepState::Pending;
                     }
                 }
+                // Or it came between a message from the main chat and the note that it arrived.
+                if let Some(next) = &worker.next
+                    && guard
+                        .get_scheduled_message(&worker.session_id, &next.message)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|it| {
+                            matches!(it.status.as_str(), "delivered" | "delivering" | "uncertain")
+                        })
+                {
+                    take_message(worker);
+                }
             }
             save_all(&guard, &all);
             all.into_iter()
@@ -2484,15 +2595,16 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
     })
 }
 
-fn worker_json(worker: &Worker) -> Value {
+pub(crate) fn worker_json(worker: &Worker) -> Value {
     worker_json_with_attention(worker, None)
 }
 
 fn worker_json_with_attention(worker: &Worker, attention: Option<&WorkerAttention>) -> Value {
     let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
-        object.remove("digest");
-        object.remove("seen_busy");
+        for inner in ["digest", "seen_busy", "waiting", "told", "next", "base"] {
+            object.remove(inner);
+        }
         object.insert(
             "worktree_path".into(),
             json!(noyce_platform::workspaces::display_path(Path::new(
@@ -2670,7 +2782,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             let workers_for_read = workers.clone();
             let pending = crate::approvals::global().pending();
             let installs = agent_installs_now().await;
-            let Some((agents, auto_merge, attentions)) = crate::reads::read(db, move |guard| {
+            let Some((agents, auto_merge, attentions, messages)) = crate::reads::read(db, move |guard| {
                 let settings = load_settings(guard);
                 let attentions = workers_for_read
                     .iter()
@@ -2698,6 +2810,13 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                         .iter()
                         .any(|l| l == &lead_for_read),
                     attentions,
+                    crate::lead::last_messages(
+                        guard,
+                        &workers_for_read
+                            .iter()
+                            .map(|w| w.session_id.as_str())
+                            .collect::<Vec<_>>(),
+                    ),
                 )
             })
             .await
@@ -2707,7 +2826,11 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             let worker_values = workers
                 .iter()
                 .zip(attentions.iter())
-                .map(|(w, a)| worker_json_with_attention(w, Some(a)))
+                .map(|(w, a)| {
+                    let mut value = worker_json_with_attention(w, Some(a));
+                    value["last_message"] = json!(messages.get(&w.session_id));
+                    value
+                })
                 .collect::<Vec<_>>();
             let summary = worker_summary_json(&workers, &attentions);
             json!({
@@ -2759,6 +2882,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 crate::ssh_host::scoped_session(db, &lead, supervisor.retry(text("id"))).await,
                 "workers_retry",
             )
+        }
+        "workers_message" | "workers_read" => crate::lead::command(db, request).await,
+        "workers_stop" if request.get("lead_id").is_some() => {
+            crate::lead::command(db, request).await
         }
         "workers_stop" => match Supervisor::live(db).stop(text("id")).await {
             Ok(worker) => {

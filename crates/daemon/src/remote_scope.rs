@@ -978,7 +978,15 @@ mod tests {
     #[test]
     fn workers_answer_to_their_lead_chat_sharing() {
         let db = Database::open_in_memory().expect("db");
-        for kind in ["workers_list", "workers_start", "workers_auto_merge"] {
+        for kind in [
+            "workers_list",
+            "workers_start",
+            "workers_auto_merge",
+            "workers_message",
+            "workers_read",
+            "workers_stop",
+            "orchestration_add",
+        ] {
             let reply = remote_refusal(&db, &json!({"type": kind, "lead_id": "private-lead"}));
             assert_eq!(reply.expect("refused")["message"], NOT_SHARED, "{kind}");
         }

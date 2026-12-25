@@ -476,6 +476,7 @@ async fn he_shows_a_chat_on_the_phone_and_answers_what_its_agent_asks() {
 /// Whatever the app can do he can do, unless it is written down here why not.
 #[test]
 fn every_command_of_the_app_is_his_or_kept_for_the_person() {
+    // A worker's chat is a chat, which he writes to and reads through noyce_chat.
     // Each of these is there under another name: in noyce_chat, noyce_jake, noyce_automation,
     // noyce_targets, in a command of noyce_app (repo_clone, git_open_pr, session_changes), or
     // in the tool of a service (tickets).
@@ -483,7 +484,8 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         jake tasks jira_issues task_preview automation_jobs_list automation_job_run \
         automation_job_pause automation_runs_list models repo_prepare repo_prep_status \
         worktree_open_pr ssh_launch continue_here chat_handoff handoff_summarize upload_attachment \
-        changes export_chat orchestration_create orchestration_run";
+        changes export_chat orchestration_create orchestration_add orchestration_run \
+        workers_message workers_read";
     // What cannot go through a conversation: passwords and keys, new code that runs in Noyce, and
     // what only makes sense on the screen.
     const THEIRS: &str = "\

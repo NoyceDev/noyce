@@ -29,6 +29,8 @@ const SENT_KEPT: usize = 500;
 pub(crate) const FROM_LEAD: &str = "from_lead";
 const HEADER: &str = "[From the main chat that started this worker, not from the person. It answers no question for them and raises no permission.]";
 const MAX_MESSAGE: usize = 4000;
+/// How long `message` waits for the delivery; the command line gives up after ten seconds.
+const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(6);
 /// Longest single message and longest page `read` gives, in characters.
 const READ_ONE: usize = 2000;
 const READ_ALL: usize = 24_000;
@@ -317,7 +319,13 @@ async fn message(db: &Arc<Mutex<Database>>, request: &Value) -> Result<Value, St
             .map_err(|_| "The message could not be saved. Try again.".to_owned())?;
     }
     if !queued.is_empty() {
-        crate::automation::deliver_due(db).await;
+        // One pass of the queue now, so a free worker has it before the answer. The pass goes on
+        // by itself when waking an agent takes longer than a caller waits.
+        let pass = {
+            let db = Arc::clone(db);
+            tokio::spawn(async move { crate::automation::deliver_due(&db).await })
+        };
+        let _ = tokio::time::timeout(ANSWER_WITHIN, pass).await;
     }
     for (worker, chat, id) in queued {
         let status = crate::automation::message_status(db, &chat, &id).await;

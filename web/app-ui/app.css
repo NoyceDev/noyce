@@ -3568,6 +3568,8 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .wk-plan-report { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); padding-top: var(--s1); border-top: 1px solid var(--line); min-width: 0; }
 .wk-plan .dot.failed { background: var(--danger); }
 .wk-plan .dot.done { background: var(--faint); }
+.wk-message { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); min-width: 0; }
+.wk-message .wk-task { min-height: 56px; }
 .wk-plan-gap { flex: none; width: 28px; }
 .wk-plan .dot.none { box-shadow: inset 0 0 0 1px var(--line-strong); }
 @container (max-width: 420px) {
@@ -4119,6 +4121,7 @@ html[data-resizing='true'] body { user-select: none; }
 /* Beside the bubble, which leaves that side free, so the message list keeps its rhythm. */
 .bubble-wrap { position: relative; }
 /* What Jake asked an agent, in the chat it works in. */
+.from-main-chat { color: var(--muted); font-size: var(--t-small); }
 .said-by-jake { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--t-small); }
 .by-jake { flex: none; display: inline-flex; }
 .bubble-wrap > .message-marks { position: absolute; top: 2px; right: calc(100% + 4px); }

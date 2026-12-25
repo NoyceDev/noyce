@@ -2702,6 +2702,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nobody_can_schedule_a_message_under_an_id_of_noyce() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        db.lock()
+            .await
+            .save_conversation_launch("chat", "codex", "/work", None)
+            .expect("chat");
+        let due = chrono::Utc::now().timestamp() + 600;
+        for (id, refused) in [
+            ("worker-lead-1", true),
+            ("worker-ping-one-finished", true),
+            ("mine-1", false),
+        ] {
+            let reply = command(
+                &db,
+                json!({"type": "schedule", "session_id": "chat", "id": id, "text": "Hello", "due_at": due}),
+            )
+            .await;
+            assert_eq!(reply["type"] == "error", refused, "{id}: {reply}");
+        }
+    }
+
+    #[tokio::test]
     async fn send_now_steers_only_on_the_agents_acknowledgment() {
         const CHILD: &str = "NOYCE_SEND_NOW_STEER_TEST";
         if std::env::var_os(CHILD).is_none() {
