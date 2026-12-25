@@ -78,6 +78,7 @@ mod interrupt;
 
 mod jake;
 pub mod jira;
+mod lead;
 mod linear_bot;
 mod live_ingest;
 mod loopback_http;

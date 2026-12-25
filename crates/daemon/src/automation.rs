@@ -62,7 +62,7 @@ async fn try_deliver_now(db: &Arc<Mutex<Database>>, conversation: &str, id: &str
 }
 
 /// Status of a scheduled message, or `None` when it is gone.
-async fn message_status(db: &Arc<Mutex<Database>>, conversation: &str, id: &str) -> Option<String> {
+pub(crate) async fn message_status(db: &Arc<Mutex<Database>>, conversation: &str, id: &str) -> Option<String> {
     let conversation = conversation.to_owned();
     let id = id.to_owned();
     store(db, move |db| {
@@ -659,6 +659,9 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
     .await?
     {
         return Err("Scheduled messages are turned off in Settings.".into());
+    }
+    if crate::lead::is_own(&id) {
+        return Err("That message ID is kept for Noyce's own messages. Use another one.".into());
     }
     let text = request["text"]
         .as_str()
@@ -1340,20 +1343,18 @@ pub(crate) async fn sync_keep_awake(
 /// scheduled message before the next one may be delivered.
 const REACTION_GRACE_MS: i64 = 60_000;
 
-async fn deliver_due(db: &Arc<Mutex<Database>>) {
+pub(crate) async fn deliver_due(db: &Arc<Mutex<Database>>) {
     deliver_due_inner(db, None).await;
 }
 
 async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
-    if !matches!(
-        store(db, |db| Ok(db
-            .get_feature_toggles()?
-            .scheduled_messages_enabled))
-        .await,
-        Ok(true)
-    ) {
+    let Ok(enabled) = store(db, |db| {
+        Ok(db.get_feature_toggles()?.scheduled_messages_enabled)
+    })
+    .await
+    else {
         return;
-    }
+    };
     let Ok(messages) = store(db, move |db| {
         db.due_messages(chrono::Utc::now().timestamp())
     })
@@ -1364,7 +1365,11 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
     // Each chat receives one user turn per pass; later messages remain pending.
     let mut batches: Vec<(String, Vec<noyce_store::ScheduledMessage>)> = Vec::new();
     for message in messages {
-        if forced.is_some_and(|id| id != message.id) {
+        // The switch is about the person's messages; what goes between a main chat and its
+        // workers is part of the workers.
+        if forced.is_some_and(|id| id != message.id)
+            || (!enabled && !crate::lead::is_own(&message.id))
+        {
             continue;
         }
         match batches
@@ -1375,7 +1380,7 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             None => batches.push((message.conversation_id.clone(), vec![message])),
         }
     }
-    for (conversation, batch) in batches {
+    for (conversation, mut batch) in batches {
         // Stop held this chat's queue; only the person's own action sends it now.
         if forced.is_none() {
             let id = conversation.clone();
@@ -1383,6 +1388,21 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
                 .await
                 .is_ok_and(|root| held_after_stop(&root))
             {
+                continue;
+            }
+        }
+        if crate::lead::is_own(&batch[0].id) {
+            let id = conversation.clone();
+            if crate::lead::is_message(&batch[0].id)
+                && !matches!(
+                    store(db, move |db| Ok(crate::lead::task_on_its_way(db, &id))).await,
+                    Ok(false)
+                )
+            {
+                continue;
+            }
+            if crate::lead::is_typed(db, &conversation).await {
+                crate::lead::type_in(db, &conversation, batch.remove(0)).await;
                 continue;
             }
         }
@@ -1456,7 +1476,12 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
         let Some(first) = claimed.first() else {
             continue;
         };
-        let notice_key = format!("outcome:{}", first.id);
+        // Notices that start with worker-ping are for the main chat, not for the person.
+        let notice_key = if crate::lead::is_own(&first.id) {
+            format!("worker-ping:outcome:{}", first.id)
+        } else {
+            format!("outcome:{}", first.id)
+        };
         let Some(text) = first.deliverable_text() else {
             let id = first.id.clone();
             if store(db, move |db| db.finish_message(&id, "failed"))
@@ -1468,12 +1493,16 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             notice(db, &notice_key, &conversation, SECRET_GONE).await;
             continue;
         };
+        let before = crate::lead::Before::message(db, &conversation, &first.id, false).await;
         let result = crate::project_trust::unwatched_chat(
             db,
             &conversation,
             crate::deliver_conversation_prompt_locked(db, &conversation, &text, false),
         )
         .await;
+        if result.is_ok() {
+            before.delivered(db).await;
+        }
         if matches!(
             result,
             Err(crate::HandoffError::Busy
