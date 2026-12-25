@@ -1,0 +1,13 @@
+{
+  "about": "A new device joins: made by crates/core/src/jake/join.rs and keyring.rs. The devices, the account and the key are those of vault-v1.json. The new device is the second one.",
+  "random": "0b30557a9fc4e90e33587da2c7ec1136",
+  "code": "BGNTZ-49EKR-X27CH-P9XA1",
+  "tag": "fc9c77a6dca17c48df4eff91da24bd91eedc9391d2c9a650963f59cb7316692d",
+  "generation": 2,
+  "answer": "eb8625833fcdb38d4395ff126453c87a7c1b1858bf385f20b88717849c03f5a6",
+  "proof": {
+    "nonce": "0123456789abcdef0123456789abcdef",
+    "what": "approve|BGNTZ-49EKR-X27CH-P9XA1",
+    "proof": "a5368bfdeff5312dd6758848a4d236ab25f301119b5841224ae72c8a1156991b"
+  }
+}
