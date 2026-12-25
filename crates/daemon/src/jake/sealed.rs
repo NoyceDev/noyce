@@ -106,6 +106,7 @@ fn held() -> Held {
                 between: String::new(),
                 devices: Vec::new(),
                 roster_version: 0,
+                alone_since: None,
             }))
         });
     }

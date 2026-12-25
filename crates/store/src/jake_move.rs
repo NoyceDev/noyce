@@ -202,15 +202,12 @@ impl Database {
         Ok(())
     }
 
-    /// Forgets one item, or with `None` all of them.
+    /// Forgets what is known of the account's items.
     ///
     /// # Errors
     /// Returns [`Error`] if the change fails.
-    pub fn jake_forget_item(&self, name: Option<&str>) -> Result<(), Error> {
-        self.conn.execute(
-            "DELETE FROM jake_item WHERE ?1 IS NULL OR name = ?1",
-            [name],
-        )?;
+    pub fn jake_forget_items(&self) -> Result<(), Error> {
+        self.conn.execute("DELETE FROM jake_item", [])?;
         Ok(())
     }
 
@@ -335,9 +332,7 @@ mod tests {
         let mut all = names(&db);
         all.sort();
         assert_eq!(all, [("projects".into(), 1), ("settings".into(), 2)]);
-        db.jake_forget_item(Some("projects")).unwrap();
-        assert_eq!(names(&db), [("settings".into(), 2)]);
-        db.jake_forget_item(None).unwrap();
+        db.jake_forget_items().unwrap();
         assert!(names(&db).is_empty());
     }
 

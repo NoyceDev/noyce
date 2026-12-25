@@ -1958,6 +1958,7 @@ fn seated(state: &State, owner: &str) -> Seat {
         between: hex(between.as_slice()),
         devices: state.members.devices.clone(),
         roster_version: state.roster.as_ref().map_or(0, |it| it.version),
+        alone_since: state.alone_since,
     }))
 }
 

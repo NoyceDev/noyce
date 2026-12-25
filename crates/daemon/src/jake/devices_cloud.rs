@@ -165,7 +165,8 @@ pub(crate) trait Cloud {
     ) -> Result<(), CloudError>;
     async fn remove(&self, proof: &str, call: &Removal) -> Result<(), CloudError>;
     async fn start_over(&self) -> Result<(), CloudError>;
-    /// Whether an item is still sealed with a key older than `generation`.
+    /// Whether an item, or a message that waits for him, is still sealed with a key older than
+    /// `generation`.
     async fn stale_items(&self, generation: i64) -> Result<bool, CloudError>;
 }
 
@@ -428,11 +429,17 @@ impl Cloud for Rest<'_> {
     }
 
     async fn stale_items(&self, generation: i64) -> Result<bool, CloudError> {
-        let query = format!("&generation=lt.{generation}&select=name&limit=1");
-        Ok(!self
-            .rows(&self.table("noyce_jake_items", &query))
-            .await?
-            .is_empty())
+        // Nobody could open such a message any more once nothing older is read.
+        for (table, which) in [
+            ("noyce_jake_items", "select=name"),
+            ("noyce_jake_inbox", "taken_at=is.null&select=id"),
+        ] {
+            let query = format!("&generation=lt.{generation}&{which}&limit=1");
+            if !self.rows(&self.table(table, &query)).await?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

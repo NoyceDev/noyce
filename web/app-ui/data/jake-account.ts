@@ -6,7 +6,7 @@
 // Loaded only when his screen is opened (AccountSource.openJake). It never runs him: it writes no
 // item, and a computer that answers is always asked first.
 import { supabase } from '../../lib/supabase';
-import { bytesOf, FORMAT, NEWER_KEY, NOT_HIS, OLDER_COPY, openItem, openKept, openMessage, proof, sealMessage, type JakeItemRow, type JakeItemSeen, type JakeSealedMessage } from '../../lib/jake-vault.mjs';
+import { bytesOf, FORMAT, itemName, NEWER_KEY, NOT_HIS, OLDER_COPY, openItem, openKept, openMessage, proof, sealMessage, sumOf, type JakeItemRow, type JakeItemSeen, type JakeSealedMessage } from '../../lib/jake-vault.mjs';
 import { ownKey, type JakeOwnKey } from './jake-devices';
 import { searchIn, stateOf, threadOf, withWaiting, type JakeWaits } from './jake-items';
 import { NOT_APPROVED, type JakeState, type JakeThread } from './jake';
@@ -22,6 +22,8 @@ const REFUSED = 'Your account did not take this message. Try again.';
 /** What the person can do here that waits for a computer. The rest changes too much to be done later. */
 const LATER = ['approve', 'discard', 'start', 'cancel', 'tick', 'unremind', 'react', 'star'];
 const PAGE = 200;
+/** The item that says what all the others are. It is written with every change, and names a hash over the last version of each. */
+const ALL = 'all';
 /** How often it looks while his screen is open: without a computer, and with one. */
 const LOOK_MS = 5_000;
 const LOOK_LIVE_MS = 30_000;
@@ -47,8 +49,9 @@ type Waiting = JakeWaits & { message: JakeSealedMessage; sent: boolean };
 /**
  * How far this device has read. Everything above `position` is new. `low` is where the first
  * reading of everything has got to, newest first; null once it is done. `round` counts such readings.
+ * `all` is the newest version of ALL that something here was written with.
  */
-type Meta = { owner: string; id: string; position: number; low: number | null; round: number };
+type Meta = { owner: string; id: string; position: number; low: number | null; round: number; all?: number };
 
 const done = (error: { code?: string; message?: string } | null) => {
   if (!error) return;
@@ -144,7 +147,9 @@ export class JakeAccount {
   private key: JakeOwnKey | null = null;
   private meta: Meta | null = null;
   /** What this device remembers of each row, and its plain name when it could be read. */
-  private seen = new Map<string, JakeItemSeen & { round: number; plain?: string }>();
+  private seen = new Map<string, JakeItemSeen & { round: number; plain?: string; gone?: boolean }>();
+  /** Rows that count from a lower version than was seen here, each with its hash. One of his devices wrote them; `settle` decides whether they are the last ones. */
+  private older = new Map<string, { row: JakeItemRow; digest: string }>();
   private items = new Map<string, unknown>();
   private waiting: Waiting[] = [];
   private off = false;
@@ -198,7 +203,7 @@ export class JakeAccount {
     if (!kept.meta) return undefined;
     this.meta = kept.meta;
     const rows = kept.rows.sort((a, b) => b.position - a.position);
-    for (const { version, generation, digest, understood, round, name } of rows) this.seen.set(name, { version, generation, digest, understood, round });
+    for (const { version, generation, digest, understood, round, name, deleted } of rows) this.seen.set(name, { version, generation, digest, understood, round, gone: deleted });
     // Also what only the Noyce from before an update could not read.
     const there = rows.filter((it) => !it.deleted && it.format <= FORMAT);
     for (let at = 0; at < there.length; at += PAGE) {
@@ -225,7 +230,7 @@ export class JakeAccount {
   }
 
   private async forget(): Promise<void> {
-    this.items.clear(); this.seen.clear(); this.waiting = []; this.meta = null;
+    this.items.clear(); this.seen.clear(); this.older.clear(); this.waiting = []; this.meta = null;
     await this.deps.shelf.wipe();
   }
 
@@ -279,29 +284,65 @@ export class JakeAccount {
     const key = this.key!;
     // Nothing read yet, or deletions were cleared away that this device never heard of: all of it.
     if (!this.meta || there.swept > this.meta.position) {
-      this.meta = { owner: key.owner, id: key.id, position: there.position, low: there.position + 1, round: (this.meta?.round ?? 0) + 1 };
+      this.meta = { owner: key.owner, id: key.id, position: there.position, low: there.position + 1, round: (this.meta?.round ?? 0) + 1, all: this.meta?.all };
     }
     const from = this.meta.position;
     let any = false;
-    for (let more = there.position > from; more;) {
-      const rows = await cloud.items({ above: this.meta.position }, PAGE);
-      if (!rows.length) break;
-      any = true;
-      await this.take(rows, { position: rows.at(-1)!.position });
-      more = rows.length === PAGE;
-    }
+    const above = async (more: boolean) => {
+      while (more) {
+        const rows = await cloud.items({ above: this.meta!.position }, PAGE);
+        if (!rows.length) break;
+        any = true;
+        await this.take(rows, { position: rows.at(-1)!.position });
+        more = rows.length === PAGE;
+      }
+    };
+    await above(there.position > from);
     // The first reading goes on where it stopped, also after the app was closed.
-    while (this.meta.low !== null) {
+    const whole = this.meta.low !== null;
+    while (this.meta.low) {
       const rows = await cloud.items({ below: this.meta.low }, PAGE);
       any = true;
-      await this.take(rows, { low: rows.length === PAGE ? rows.at(-1)!.position : null });
+      await this.take(rows, { low: rows.length === PAGE ? rows.at(-1)!.position : 0 });
     }
+    const left = () => whole ? [...this.seen].filter(([, it]) => !it.gone && it.round !== this.meta!.round).map(([name]) => name) : [];
+    if (left().length || this.older.size) {
+      // What changed while it was read moved up.
+      await above(true);
+      await this.settle(whole, left());
+    }
+    if (whole) await this.take([], { low: null });
     // Rows can be cleared away while it reads.
     if (any && ((await cloud.holder())?.swept ?? 0) > from) this.meta = { ...this.meta, position: 0 };
   }
 
-  /** Opens rows and writes them down together with how far this device has got. */
-  private async take(rows: JakeItemRow[], far: Partial<Meta>): Promise<void> {
+  /**
+   * Decides about rows that count from one again and about `left`, what the account does not have
+   * any more. Neither is believed on its word alone: only when what the computer that wrote last
+   * said of all of it, sealed, is what was read (`settle` in crates/daemon/src/jake/account.rs).
+   */
+  private async settle(whole: boolean, left: string[]): Promise<void> {
+    const name = await itemName(this.key!.keys.at(-1)!, ALL), all = this.seen.get(name);
+    const there = [...this.seen].filter(([one, it]) => one !== name && !it.gone && !left.includes(one) && !this.older.has(one)).map(([, it]) => it.digest);
+    const again = [...this.older.values()].filter((it) => !it.row.deleted).map((it) => it.digest);
+    const proven = all && !left.includes(name) && !this.older.has(name) && all.version >= (this.meta!.all ?? 0) && this.items.get(ALL) === await sumOf([...there, ...again]);
+    if (!proven) { this.note = this.odd = OLDER_COPY; return; }
+    const older = [...this.older.values()].map((it) => it.row);
+    this.older.clear();
+    if (older.length) await this.take(older, {}, true);
+    const keep: Kept[] = [];
+    for (const one of whole ? left : []) {
+      const it = { ...this.seen.get(one)!, gone: true, round: this.meta!.round };
+      if (it.plain) this.items.delete(it.plain);
+      this.seen.set(one, it);
+      keep.push({ name: one, version: it.version, generation: it.generation, digest: it.digest, understood: it.understood, format: 1, position: 0, deleted: true, sealed: '', round: it.round });
+    }
+    if (this.deps.keeps()) await this.deps.shelf.save(this.meta!, keep).catch(() => undefined);
+    this.first(); this.deps.changed();
+  }
+
+  /** Opens rows and writes them down together with how far this device has got. `anew`: whatever was seen of them. */
+  private async take(rows: JakeItemRow[], far: Partial<Meta>, anew = false): Promise<void> {
     const key = this.key!;
     const next = { ...this.meta!, ...far };
     const keep: Kept[] = [];
@@ -310,12 +351,15 @@ export class JakeAccount {
       const had = this.seen.get(row.name);
       let it;
       try {
-        it = await openItem(key.keys, key.floor, key.owner, row, had);
+        it = await openItem(key.keys, key.floor, key.owner, row, anew ? undefined : had);
+        this.older.delete(row.name);
       } catch (error) {
         const why = error instanceof Error ? error.message : NOT_HIS;
         // This device needs that key first. The page is read again once it has it.
         if (why === NEWER_KEY) { this.mustFollow = true; throw error; }
-        this.note = this.odd = why === OLDER_COPY ? OLDER_COPY : NOT_HIS;
+        const read = why === OLDER_COPY ? await openItem(key.keys, key.floor, key.owner, row).catch(() => null) : null;
+        if (read) this.older.set(row.name, { row, digest: read.seen.digest });
+        else this.note = this.odd = why === OLDER_COPY ? OLDER_COPY : NOT_HIS;
         // Not taken, and not gone either: this device keeps its own.
         if (had) had.round = next.round;
         return;
@@ -325,19 +369,10 @@ export class JakeAccount {
       changed = true;
       if (had?.plain && it.seen.understood) this.items.delete(had.plain);
       if (it.name) this.items.set(it.name, it.value);
-      this.seen.set(row.name, { ...it.seen, round: next.round, plain: it.name ?? had?.plain });
+      next.all = Math.max(next.all ?? 0, it.with ?? 0);
+      this.seen.set(row.name, { ...it.seen, round: next.round, plain: it.name ?? had?.plain, gone: Boolean(it.deleted) });
       keep.push({ ...row, ...it.seen, round: next.round });
     }));
-    if (far.low === null) {
-      // Everything was read: what is not among it was deleted.
-      for (const [name, it] of this.seen) {
-        if (it.round === next.round || !it.plain) continue;
-        this.items.delete(it.plain);
-        keep.push({ name, version: it.version, generation: it.generation, digest: it.digest, understood: it.understood, format: 1, position: 0, deleted: true, sealed: '', round: next.round });
-        this.seen.set(name, { ...it, plain: undefined, round: next.round });
-        changed = true;
-      }
-    }
     this.meta = next;
     if (this.deps.keeps()) await this.deps.shelf.save(next, keep).catch(() => undefined);
     if (changed) { this.first(); this.deps.changed(); }

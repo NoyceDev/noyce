@@ -70,8 +70,11 @@ export async function openItem(keys, floor, account, row, seen) {
   try { it = JSON.parse(text); } catch { /* said below */ }
   // The content says its own name, and it has to be the one it was found under.
   if (typeof it?.name !== 'string' || await itemName(key, it.name) !== row.name) throw new Error(NOT_HIS);
-  return { seen: now, name: it.name, value: it.value };
+  return { seen: now, name: it.name, value: it.value, with: it.all };
 }
+
+/** One hash over the hashes of all that is there, as the computer that writes makes it (`sum` in crates/daemon/src/jake/account.rs). */
+export const sumOf = async (digests) => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode([...digests].sort().join('')))));
 
 const messagePlace = (account, it) => {
   if (![it.id, it.from].every((one) => typeof one === 'string' && /^[0-9a-f]{32}$/.test(one))) throw new Error('Invalid message');

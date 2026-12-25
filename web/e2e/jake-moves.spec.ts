@@ -19,6 +19,7 @@ test.describe.configure({ mode: 'parallel' });
 type Reply = Record<string, unknown> & {
   type?: string; message?: string; code?: string; recovery_code?: string; away?: string | null;
   messages?: { id: string; text: string }[];
+  me?: string; removed?: string; confirm?: { staying: { id: string; key: string }[] };
   machines?: { on?: string | null; me?: string | null; list?: { id: string }[]; trouble?: string | null; account?: boolean };
 };
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -29,7 +30,7 @@ class Computer {
   token = '';
   private constructor(readonly who: string, readonly home: string, readonly env: NodeJS.ProcessEnv) {}
 
-  static async make(cloud: Away, account: Account, who: string, desktop: string) {
+  static async make(cloud: Away, account: Account, who: string, desktop: string, direct = true) {
     const home = await mkdtemp(path.join(tmpdir(), 'noyce-e2e-'));
     const devices = path.join(home, 'remote-devices', OWNER);
     await mkdir(devices, { recursive: true });
@@ -41,7 +42,7 @@ class Computer {
       ...process.env, PATH: path.join(home, 'bin'), NOYCE_HOME: home, HOME: home, USERPROFILE: home,
       CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'), NOYCE_DISABLE_WSL: '1', NOYCE_AUTO_UPDATE: '0',
       NOYCE_SUPABASE_URL: account.url(who), NOYCE_SUPABASE_KEY: account.key, NOYCE_TEST_ALLOW_LOOPBACK_HTTP: '1',
-      NOYCE_REMOTE_RELAY_URL: `ws://${cloud.url}/relay`, NOYCE_TEST_LEASE_API: `http://${cloud.url}`, HTTPS_PROXY: `http://${cloud.url}`, COMPUTERNAME: who.toUpperCase(),
+      NOYCE_REMOTE_RELAY_URL: direct ? `ws://${cloud.url}/relay` : 'ws://127.0.0.1:9/relay', NOYCE_TEST_LEASE_API: `http://${cloud.url}`, HTTPS_PROXY: `http://${cloud.url}`, COMPUTERNAME: who.toUpperCase(),
     });
     try { await it.start(); } catch (error) { await it.remove(); throw error; }
     return it;
@@ -105,25 +106,39 @@ async function seconds(what: string, ready: () => Promise<boolean>, most: number
   return (Date.now() - began) / 1_000;
 }
 
-/** Two computers of one account, with Jake on the first one, and what cleans up after them. */
-async function together() {
+/**
+ * Two computers of one account, with Jake on the first one, and what cleans up after them. `gone`
+ * more of the person's are devices of his too and are off for good. Without `direct` the computers
+ * do not reach each other, and every word goes through the account.
+ */
+async function together({ gone = [], direct = true }: { gone?: string[]; direct?: boolean } = {}) {
   const cloud = await startCloud();
   const account = await startAccount(`http://${cloud.url}`);
   const all: Computer[] = [];
   const clean = async () => { await Promise.all(all.map((it) => it.remove())); cloud.stop(); await account.stop(); };
   try {
-    for (const [who, desktop] of [['one', 'a'], ['two', 'b']]) all.push(await Computer.make(cloud, account, who, desktop.repeat(32)));
+    for (const [who, desktop] of [['one', 'a'], ['two', 'b']]) all.push(await Computer.make(cloud, account, who, desktop.repeat(32), direct));
     const [one, two] = all;
     await one.jake('meet', { on: true });
     await one.say('one');
     // He moves into the account by himself, a short while after the person is signed in.
     await seconds('the move into the account', async () => account.sql('select count(*) from public.noyce_jake_items;') !== '0', 30);
-    const { code } = await two.devices('join');
-    await one.devices('approve', { code });
-    await two.devices('look');
+    const joins = async (it: Computer) => {
+      const { code } = await it.devices('join');
+      await one.devices('approve', { code });
+      return (await it.devices('look')).me!;
+    };
+    await joins(two);
     await seconds('the second computer to know him', async () => await two.knows('one') === 1, 40);
+    const lost: string[] = [];
+    for (const [at, who] of gone.entries()) {
+      const it = await Computer.make(cloud, account, who, 'cd'[at].repeat(32), direct);
+      all.push(it);
+      lost.push(await joins(it));
+      await it.end('SIGKILL');
+    }
     expect([await one.has(), await two.has()]).toEqual([true, false]);
-    return { account, one, two, clean };
+    return { account, one, two, lost, clean };
   } catch (error) { await clean(); throw error; }
 }
 const holder = (account: Account) => account.sql('select epoch, released from public.noyce_jake_holder;');
@@ -143,7 +158,8 @@ test('a computer that is killed is followed within 45 seconds, and gets him back
     await wait(66_000);
     const [from, position] = [account.asked.length, account.sql('select position from public.noyce_jake_holder;')];
     await wait(21_000);
-    const asked = account.asked.slice(from);
+    // Whether a device was lost is asked beside him, and is not his.
+    const asked = account.asked.slice(from).filter((it) => it.path !== 'rpc/noyce_lost_state');
     const waits = asked.filter((it) => it.who === 'two').map((it) => it.path);
     expect(new Set(waits)).toEqual(new Set(['rpc/noyce_jake_home']));
     expect(waits.length).toBeLessThanOrEqual(3);
@@ -204,5 +220,45 @@ test('a computer that quits hands him over in seconds, and one that slept writes
     account.down(false);
     await one.say('after that');
     await seconds('a message after that', async () => await two.knows('after that') === 1, 20);
+  } finally { await clean(); }
+});
+
+test('what the person wrote arrives once, although a device was removed while it waited', async () => {
+  test.setTimeout(300_000);
+  const { account, one, two, lost, clean } = await together({ gone: ['three', 'four'], direct: false });
+  const removes = async (on: Computer, device: string) => {
+    const { confirm } = await on.devices('remove', { device });
+    const done = await on.devices('remove', { device, keep: confirm!.staying.map(({ id, key }) => ({ id, key })) });
+    expect(done.removed, JSON.stringify(done)).toBe(device);
+  };
+  const took = (from: number, name: string) => async () => account.asked.slice(from).some((it) => it.path === `rpc/noyce_jake_${name}` && it.status < 300);
+  try {
+    // It waits in the account while he stands still.
+    one.child!.kill('SIGSTOP');
+    let from = account.asked.length;
+    await two.say('in the account');
+    await seconds('the account to have it', took(from, 'send'), 15);
+    await removes(two, lost[0]);
+    one.child!.kill('SIGCONT');
+    await seconds('what waited in the account', async () => await one.knows('in the account') === 1, 40);
+    await seconds('him to be on the first computer', () => one.has(), 60);
+
+    // It is still on the computer that goes off. By the time that one is on again, everything is
+    // sealed with the next key and nothing older is read any more.
+    const held = account.hold(/^rpc\/noyce_jake_send$/, 'two');
+    await two.say('kept there');
+    await held.arrived;
+    await two.end('SIGKILL');
+    from = account.asked.length;
+    await removes(one, lost[1]);
+    await seconds('nothing older to be read any more', took(from, 'put_roster'), 90);
+    held.release();
+    expect(await one.knows('kept there')).toBe(0);
+    await two.start();
+    await seconds('what was kept there', async () => await one.knows('kept there') === 1, 60);
+
+    await wait(12_000);
+    expect([await one.knows('in the account'), await one.knows('kept there')]).toEqual([1, 1]);
+    expect(account.sql('select count(*) from public.noyce_jake_inbox where taken_at is null;')).toBe('0');
   } finally { await clean(); }
 });

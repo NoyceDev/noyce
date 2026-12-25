@@ -24,6 +24,8 @@ struct World {
     memory: BTreeMap<String, Vec<u8>>,
     /// The key generations items are sealed with.
     items: Vec<i64>,
+    /// The same of the messages that wait.
+    inbox: Vec<i64>,
     /// The time the account writes on a row, and counts a quarter of an hour from.
     now: String,
 }
@@ -360,7 +362,9 @@ impl Cloud for Fake {
     }
 
     async fn stale_items(&self, generation: i64) -> Result<bool, CloudError> {
-        Ok(self.world().items.iter().any(|it| *it < generation))
+        let world = self.world();
+        let mut all = world.items.iter().chain(&world.inbox);
+        Ok(all.any(|it| *it < generation))
     }
 }
 
@@ -1762,8 +1766,15 @@ async fn once_everything_is_sealed_again_the_older_key_opens_nothing() {
     let c = joined(&cloud, &mut b, "new").await;
     assert_eq!(ring(&c).unwrap().in_use().count(), 2);
 
-    // The computer that has Jake sealed them again.
+    // The computer that has Jake sealed them again. A message from before the removal still waits
+    // for him, and he could not open it any more.
     cloud.world().items = vec![2, 2];
+    cloud.world().inbox = vec![1];
+    for state in [&mut a, &mut b] {
+        look(&cloud, state).await;
+        assert_eq!(ring(state).unwrap().floor(), 1);
+    }
+    cloud.world().inbox.clear();
     look(&cloud, &mut a).await;
     look(&cloud, &mut b).await;
     for state in [&a, &b] {

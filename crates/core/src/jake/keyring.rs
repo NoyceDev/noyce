@@ -7,14 +7,15 @@
 //! - **The newest generation is remembered.** It is the newest key this device opened from a device
 //!   it trusts, never a number the server says. A server that offers an older one as the current
 //!   one is refused, and nothing is written with an older key.
-//! - **The floor.** When everything has been sealed again with the newest key, an approved device
-//!   says so in the sealed list of devices ([`super::roster`]). From then on nothing of an older
-//!   generation is read at all. The older keys are kept: they open nothing this device was not
-//!   allowed to read.
+//! - **The floor.** When everything has been sealed again with the newest key and no message waits
+//!   under an older one, an approved device says so in the sealed list of devices
+//!   ([`super::roster`]). From then on nothing of an older generation is read at all. The older
+//!   keys are kept: they open nothing this device was not allowed to read, and what it sealed
+//!   itself and still has here ([`Keyring::held`]).
 //!
 //! Between a removal and the new floor, an item this device has never seen could still be offered
-//! under an old key. That limit is in the threat model; `Seen` closes it for every item a device
-//! has seen.
+//! under an old key, and so could a message. That limit is in the threat model; `Seen` closes it
+//! for every item a device has seen.
 
 use std::collections::BTreeMap;
 
@@ -118,7 +119,11 @@ impl Keyring {
         }
     }
 
-    fn held(&self, generation: i64) -> Option<&JakeKey> {
+    /// The key of one generation, also below the floor. Only for what this device sealed itself
+    /// and kept on its own disk, where no removed device can put anything. For everything that
+    /// comes from the account it is [`Keyring::key`].
+    #[must_use]
+    pub fn held(&self, generation: i64) -> Option<&JakeKey> {
         if generation == self.generation() {
             Some(&self.newest)
         } else {
@@ -380,6 +385,9 @@ mod tests {
         );
         assert_eq!(ring.key(1).err(), Some(VaultError::Rollback));
         assert!(ring.key(2).is_ok() && ring.key(3).is_ok());
+        // What it sealed itself and still has here it can open, also after a start.
+        let after = Keyring::from_stored(&ring.stored()).unwrap();
+        assert!(ring.held(1).is_some() && after.held(1).is_some());
         assert_eq!(
             ring.in_use().map(JakeKey::generation).collect::<Vec<_>>(),
             [2, 3]
