@@ -1969,7 +1969,8 @@ async fn dispatch_request(
                         "project",
                         "status",
                         "source",
-                        "include_subagents"
+                        "include_subagents",
+                        "own"
                     ]
                     .map(|field| &request[field])
                 )
@@ -3662,6 +3663,9 @@ pub(crate) fn nest_subagents(rows: &mut [Value]) {
     }
 }
 
+/// Most chats started in Noyce that a list adds after its first page when asked for `own`.
+pub(crate) const OWN_CHATS: usize = 100;
+
 pub(crate) fn conversation_page(mut rows: Vec<Value>, query: &Value) -> Value {
     let search = query["search"].as_str().unwrap_or("").trim().to_lowercase();
     let include_subagents = query["include_subagents"].as_bool().unwrap_or(false);
@@ -3737,11 +3741,16 @@ pub(crate) fn conversation_page(mut rows: Vec<Value>, query: &Value) -> Value {
     let limit = query["limit"].as_u64().unwrap_or(50).clamp(1, 100) as usize;
     let pages = total.div_ceil(limit).max(1);
     let page = (query["page"].as_u64().unwrap_or(1) as usize).clamp(1, pages);
-    let rows: Vec<_> = rows
-        .into_iter()
-        .skip((page - 1) * limit)
-        .take(limit)
-        .collect();
+    let mut rows = rows.into_iter().skip((page - 1) * limit);
+    let mut listed: Vec<_> = rows.by_ref().take(limit).collect();
+    // As the desktop list does: sessions run elsewhere never push the person's own chats out.
+    if page == 1 && query["own"] == true {
+        listed.extend(
+            rows.filter(|row| row["source"] == "managed")
+                .take(OWN_CHATS),
+        );
+    }
+    let rows = listed;
     json!({"sessions":rows,"page":page,"total_pages":pages,"total_count":total})
 }
 

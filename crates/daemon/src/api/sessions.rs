@@ -26,6 +26,8 @@ pub struct SessionQueryParams {
     pub source: Option<String>,
     /// Include child agent conversations (off by default).
     pub include_subagents: Option<bool>,
+    /// On page 1, also list the chats started in Noyce that are older than the page.
+    pub own: Option<bool>,
 }
 
 pub(super) async fn focus_session_handler(
@@ -1462,13 +1464,20 @@ fn list_session_rows(
     limit: usize,
 ) -> Result<SessionPage, noyce_store::Error> {
     let live_hosted = crate::remote::live_hosted_native_ids(db);
-    let (mut sessions, total_count) = db.list_sessions_filtered_with_hosts(
+    let own = if params.own == Some(true) && offset == 0 {
+        crate::remote::OWN_CHATS
+    } else {
+        0
+    };
+    let (mut sessions, total_count) = db.list_sessions_and_own(
         params.agent.as_deref(),
         params.status.as_deref(),
         params.project.as_deref().filter(|value| !value.is_empty()),
         &live_hosted,
+        chrono::Utc::now(),
         offset,
         limit,
+        own,
     )?;
 
     let host = noyce_platform::hostname();
@@ -2089,6 +2098,8 @@ mod tests {
             session("antigravity:ide", AgentId::Antigravity, Surface::Ide),
             session("codex:mine", AgentId::Codex, Surface::Cli),
         ];
+        let mut sessions = sessions;
+        sessions[3].last_event_at = now - chrono::Duration::days(3);
         let checkpoint = noyce_store::SourceCheckpoint {
             file_path: "/fixture/continue.jsonl".into(),
             last_read_offset: 0,
@@ -2124,6 +2135,37 @@ mod tests {
             serde_json::json!({"type":"sessions","page":1,"limit":50}),
         )
         .await;
+        // Newer sessions from elsewhere fill the page; the chat started in Noyce is listed after it.
+        for own in [false, true] {
+            let params = SessionQueryParams {
+                own: Some(own),
+                ..Default::default()
+            };
+            let (desktop, total, _) =
+                super::list_session_rows(&*shared.lock().await, &params, 0, 1).expect("rows");
+            let phone = crate::remote::dispatch(
+                &shared,
+                serde_json::json!({"type":"sessions","page":1,"limit":1,"own":own}),
+            )
+            .await;
+            let phone = phone["sessions"].as_array().cloned().unwrap_or_default();
+            for (list, rows) in [("desktop", desktop), ("phone", phone)] {
+                let mine = |row: &serde_json::Value| {
+                    row["id"] == "codex:mine" || row["conversation_id"] == "codex:mine"
+                };
+                assert_eq!(
+                    rows.iter().filter(|row| mine(row)).count(),
+                    usize::from(own),
+                    "{list}: own {own}"
+                );
+                assert_eq!(
+                    rows.iter().filter(|row| !mine(row)).count(),
+                    1,
+                    "{list}: one other"
+                );
+            }
+            assert_eq!(total, 4);
+        }
         for (list, rows) in [
             ("desktop", rows),
             (

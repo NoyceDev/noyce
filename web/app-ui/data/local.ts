@@ -375,7 +375,7 @@ export class LocalSource implements Source {
 
   async chats(): Promise<Chat[]> {
     const [data, hosted] = await Promise.all([
-      get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true'),
+      get<{ sessions?: RawSession[] }>('/api/v1/sessions?page=1&limit=200&include_subagents=true&own=true'),
       get<{ sessions?: { session_id: string; agent: string; repo_path: string; started_at: string; title?: string; is_worker?: boolean; by_jake?: boolean; worker_label?: string | null; archived?: boolean; model?: string | null; conversation_id?: string; native_id?: string | null; alias_ids?: string[]; waiting?: string | null; can_switch_model?: boolean }[] }>('/api/v1/sessions/hosted').catch(() => ({ sessions: [] })),
     ]);
     // Subagents are listed under their parent chat, never as chats of their own.

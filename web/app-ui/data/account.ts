@@ -412,7 +412,7 @@ export class AccountSource implements Source {
     }
     if (!base.length) since = '';
     const reply = await this.link.request(
-      { type: 'sessions', page: 1, limit: 200, include_subagents: true, ...(since ? { since } : {}) },
+      { type: 'sessions', page: 1, limit: 200, include_subagents: true, own: true, ...(since ? { since } : {}) },
       'sessions',
     ).catch(() => null);
     // Asked of another computer than the one selected now: its answer must not show here.

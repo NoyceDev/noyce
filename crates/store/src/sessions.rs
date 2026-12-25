@@ -629,6 +629,45 @@ impl Database {
         offset: usize,
         limit: usize,
     ) -> Result<(Vec<SessionListItem>, usize), Error> {
+        self.list_sessions_and_own(
+            agent_filter,
+            status_filter,
+            project_filter,
+            live_hosted_ids,
+            now,
+            offset,
+            limit,
+            0,
+        )
+    }
+
+    /// Like [`Self::list_sessions_filtered_at`], and after that page up to `own` more chats that
+    /// were started in Noyce, newest first. Agents run elsewhere can add any number of sessions;
+    /// without this they push the person's own chats off the end of the list.
+    ///
+    /// # Errors
+    /// Returns an error on SQLite failure.
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_sessions_and_own(
+        &self,
+        agent_filter: Option<&str>,
+        status_filter: Option<&str>,
+        project_filter: Option<&str>,
+        live_hosted_ids: &[String],
+        now: DateTime<Utc>,
+        offset: usize,
+        limit: usize,
+        own: usize,
+    ) -> Result<(Vec<SessionListItem>, usize), Error> {
+        let own_rows = if own == 0 {
+            String::new()
+        } else {
+            format!(
+                "UNION ALL SELECT * FROM (SELECT * FROM matching m WHERE m.id NOT IN (SELECT id FROM newest)
+                    AND EXISTS (SELECT 1 FROM conversation_member c WHERE c.agent IS NOT NULL AND c.repo IS NOT NULL AND (c.native_id = m.id OR c.host_id = m.id))
+                    ORDER BY m.last_event_at DESC LIMIT {own})"
+            )
+        };
         let cutoff = (now
             - chrono::Duration::milliseconds(noyce_core::presence::RECENT_ACTIVITY_GRACE_MS))
         .to_rfc3339();
@@ -692,7 +731,7 @@ impl Database {
         )?;
         let mut stmt = self.conn.prepare(
             &format!(r#"
-            WITH page AS (
+            WITH matching AS (
                 SELECT s.*, p.name AS project_name,
                     CASE WHEN ({child_page} OR {hosted_tool_page} OR s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))) THEN 1 ELSE 0 END AS active_rank
                 FROM session s JOIN project p ON s.project_id = p.id
@@ -703,8 +742,10 @@ impl Database {
                    OR (?2 = 'ongoing' AND ({child_page} OR {hosted_tool_page} OR (s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))) OR (s.state = 'idle' AND julianday(s.last_event_at) >= julianday(?3))))
                    OR (?2 = 'active' AND ({child_page} OR {hosted_tool_page} OR s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))))
                     OR (?2 = 'idle' AND s.state = 'idle'))
-                ORDER BY active_rank DESC, s.last_event_at DESC
-                LIMIT ?5 OFFSET ?6
+            ), newest AS (
+                SELECT * FROM matching ORDER BY active_rank DESC, last_event_at DESC LIMIT ?5 OFFSET ?6
+            ), page AS (
+                SELECT * FROM newest {own_rows}
             )
             SELECT
                 s.id, s.agent, s.surface, s.project_name, s.model, s.state, s.started_at, s.last_event_at,
