@@ -788,15 +788,17 @@ fn name_chat(payload: &mut Value, chat: Option<&str>) {
     }
 }
 
-pub(crate) async fn run_ctl(cmd: CtlCommand, opts: CtlGlobalOpts) -> i32 {
-    let (mut payload, requires_confirm) = build_request(&cmd);
-    let chat = std::env::var(noyce_pty::agent_tools::SESSION_ENV).ok();
-    name_chat(&mut payload, chat.as_deref());
-    let (code, envelope) = if opts.dry_run || (requires_confirm && !opts.yes) {
-        execute_against("http://127.0.0.1:0", "", payload, requires_confirm, &opts).await
+/// Sends one request to the daemon on this computer, or says why it was not sent.
+pub(crate) async fn send(
+    payload: Value,
+    requires_confirm: bool,
+    opts: &CtlGlobalOpts,
+) -> (i32, Value) {
+    if opts.dry_run || (requires_confirm && !opts.yes) {
+        execute_against("http://127.0.0.1:0", "", payload, requires_confirm, opts).await
     } else if let Some(endpoint) = noyce_daemon::approvals::client::Endpoint::from_daemon_info() {
         let base_url = format!("http://127.0.0.1:{}", endpoint.port);
-        execute_against(&base_url, &endpoint.token, payload, requires_confirm, &opts).await
+        execute_against(&base_url, &endpoint.token, payload, requires_confirm, opts).await
     } else {
         (
             EXIT_DAEMON_UNAVAILABLE_OR_TIMEOUT,
@@ -806,6 +808,23 @@ pub(crate) async fn run_ctl(cmd: CtlCommand, opts: CtlGlobalOpts) -> i32 {
                 "error": DAEMON_NOT_RUNNING,
             }),
         )
+    }
+}
+
+pub(crate) async fn run_ctl(cmd: CtlCommand, opts: CtlGlobalOpts) -> i32 {
+    let (mut payload, requires_confirm) = build_request(&cmd);
+    let chat = std::env::var(noyce_pty::agent_tools::SESSION_ENV).ok();
+    name_chat(&mut payload, chat.as_deref());
+    // Only for a request that is really sent: a code is asked for, and a removal shows who stays.
+    let sent = !(opts.dry_run || (requires_confirm && !opts.yes));
+    let by_hand = if sent {
+        crate::jake::by_hand(&mut payload, &opts).await
+    } else {
+        None
+    };
+    let (code, envelope) = match by_hand {
+        Some(done) => done,
+        None => send(payload, requires_confirm, &opts).await,
     };
 
     if opts.json {

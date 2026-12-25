@@ -1,5 +1,6 @@
 //! `noyce jake`: Jake from the command line.
 
+use crate::ctl::{CtlGlobalOpts, EXIT_CONFIRM_OR_INPUT, EXIT_OK};
 use clap::Subcommand;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -56,26 +57,17 @@ pub(crate) enum DeviceAction {
     SetUp,
     /// Ask to read Jake on this computer: prints a code to type on a device that has him.
     Join,
-    /// Which device a code belongs to. Changes nothing.
-    Check {
-        /// The code the new device shows.
-        code: String,
-    },
-    /// Let the device that shows this code read Jake.
-    Add {
-        /// The code the new device shows.
-        code: String,
-    },
-    /// Stop a device from reading Jake. The others get a new key and you a new recovery code.
+    /// Which device a code belongs to. Asks for the code the new device shows. Changes nothing.
+    Check,
+    /// Let a new device read Jake. Asks for the code it shows, or reads it from standard input.
+    Add,
+    /// Stop a device from reading Jake. Shows which devices stay and asks whether all are yours.
     Remove {
-        /// Its name, as `noyce jake device list` prints it.
+        /// The start of its id, as `noyce jake device list` prints it.
         device: String,
     },
-    /// Get Jake back on this computer with your recovery code.
-    Recover {
-        /// The recovery code you saved.
-        code: String,
-    },
+    /// Get Jake back on this computer. Asks for your recovery code, or reads it from standard input.
+    Recover,
     /// Make a new recovery code. The old one stops working.
     NewCode,
     /// The recovery code is written down: stop reminding.
@@ -154,10 +146,12 @@ pub(crate) fn request(action: &JakeAction) -> (Value, bool) {
                 DeviceAction::List => (ask("look"), false),
                 DeviceAction::SetUp => (ask("set_up"), false),
                 DeviceAction::Join => (ask("join"), false),
-                DeviceAction::Check { code } => (with("find", "code", code), false),
-                DeviceAction::Add { code } => (with("approve", "code", code), true),
-                DeviceAction::Remove { device } => (with("remove", "device", device), true),
-                DeviceAction::Recover { code } => (with("recover", "code", code), false),
+                // A code is never an argument: `by_hand` asks for it.
+                DeviceAction::Check => (ask("find"), false),
+                DeviceAction::Add => (ask("approve"), true),
+                // Its yes is typed after the devices that stay are shown, not passed.
+                DeviceAction::Remove { device } => (with("remove", "device", device), false),
+                DeviceAction::Recover => (ask("recover"), false),
                 DeviceAction::NewCode => (ask("recovery_new"), true),
                 DeviceAction::Saved => (ask("recovery_saved"), false),
                 // `--yes` is the typed confirmation here.
@@ -178,7 +172,7 @@ pub(crate) fn devices_text(reply: &Value) -> String {
         let picture = noyce_core::byovm::render_qr_terminal(code, false).unwrap_or_default();
         let _ = writeln!(
             out,
-            "{picture}\n{code}\n\nType or scan this code within ten minutes on a device that has Jake\n(Settings, Jake, Devices, Add a device), or there: noyce jake device add {code} --yes\nDo not send it to anybody. Whoever has it decides who reads Jake."
+            "{picture}\n{code}\n\nType or scan this code within ten minutes on a device that has Jake\n(Settings, Jake, Devices, Add a device), or there: noyce jake device add --yes, which asks for it.\nDo not send it to anybody. Whoever has it decides who reads Jake."
         );
         if let Some(wrong) = word("wrong") {
             let _ = writeln!(out, "{wrong}");
@@ -188,12 +182,15 @@ pub(crate) fn devices_text(reply: &Value) -> String {
     if let Some(name) = reply["device"]["name"].as_str() {
         let _ = writeln!(
             out,
-            "This code belongs to {name}. Let it read Jake with: noyce jake device add <code> --yes"
+            "This code belongs to {name}. Let it read Jake with: noyce jake device add --yes"
         );
         return out;
     }
     if let Some(name) = word("approved") {
         let _ = writeln!(out, "{name} can read Jake now.");
+    }
+    if reply["removed"].is_string() {
+        out.push_str(REMOVED);
     }
     if let Some(code) = word("recovery_code") {
         let _ = writeln!(
@@ -211,24 +208,32 @@ pub(crate) fn devices_text(reply: &Value) -> String {
             "removed" =>
                 "This computer was removed from Jake's devices. Ask again with: noyce jake device join",
             "cannot" =>
-                "This computer can no longer follow Jake: it may have been removed, or Jake was started over. Ask again with: noyce jake device join",
+                "This computer can no longer follow Jake: the next key did not reach it. It may have been removed, or Jake was started over. It keeps what it has until you decide.\nWays back: a code from a device that reads Jake (noyce jake device join), your recovery code (noyce jake device recover), or noyce jake device start-over --yes.",
             "signed_out" => "Sign in to your Noyce account on this computer first.",
             _ if reply["account_has_jake"] == true =>
-                "This computer does not read Jake yet. Ask with: noyce jake device join, or use your recovery code: noyce jake device recover <code>",
+                "This computer does not read Jake yet. Ask with: noyce jake device join, or use your recovery code: noyce jake device recover",
             _ => "Jake is not in your account yet. Start with: noyce jake device set-up",
         }
     );
     for it in reply["devices"].as_array().into_iter().flatten() {
-        let name = it["name"].as_str().unwrap_or_default();
-        let here = if it["me"] == true {
-            " (this computer)"
-        } else {
-            ""
-        };
-        let _ = writeln!(out, "Device {name}{here}");
+        let _ = write!(out, "Device {}", named(it));
+        if it["removing"] == true {
+            out.push_str(", being removed");
+        }
+        let _ = writeln!(out, "{}", listed_as(it, "listed_as"));
+    }
+    if let Some(pending) = word("pending") {
+        let _ = writeln!(out, "[WAIT] {pending}");
+    }
+    if let Some(since) = reply["alone_since"].as_i64() {
+        let _ = writeln!(
+            out,
+            "This computer knows the other devices only since {}.",
+            when(since)
+        );
     }
     match word("recovery") {
-        Some("unsaved") => out.push_str("[WAIT] Your recovery code changed. When the new one is written down: noyce jake device saved. If you did not see it: noyce jake device new-code --yes\n"),
+        Some("unsaved") => out.push_str("[WAIT] Your recovery code is not marked as saved. When it is written down: noyce jake device saved. If you did not see it: noyce jake device new-code --yes\n"),
         Some("lost") => out.push_str("[WAIT] The recovery copy in your account is not the one your devices made. Make a new code: noyce jake device new-code --yes\n"),
         _ => {}
     }
@@ -236,6 +241,228 @@ pub(crate) fn devices_text(reply: &Value) -> String {
         let _ = writeln!(out, "{note}");
     }
     out
+}
+
+/// What a removal does not do. The step for a lost device, which also signs it out and takes it
+/// off Remote and connected services, will be named here.
+const REMOVED: &str = "It was removed from Jake's devices. Each device that stays gets the new key when it next looks.\nThis removed it from Jake only: its sign-in to your Noyce account, Remote and connected services are separate.\n";
+
+/// A time this computer keeps, in local time.
+fn when(seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(seconds, 0).map_or_else(String::new, |at| {
+        at.with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+    })
+}
+
+/// A device as this computer knows it: its name, its kind and the start of its id.
+fn named(device: &Value) -> String {
+    let word = |key: &str| device[key].as_str().unwrap_or_default();
+    let here = if device["me"] == true {
+        ", this computer"
+    } else {
+        ""
+    };
+    let id: String = word("id").chars().take(8).collect();
+    format!("{} ({}{here}) {id}", word("name"), word("kind"))
+        .trim_end()
+        .to_owned()
+}
+
+/// What the list in the account calls a device, when that is not what this computer knows it as.
+fn listed_as(device: &Value, key: &str) -> String {
+    let other = &device[key];
+    match (other["name"].as_str(), other["since"].as_i64()) {
+        (Some(name), Some(since)) => format!(
+            ". The list in your account calls it \"{name}\" since {}",
+            when(since)
+        ),
+        _ => String::new(),
+    }
+}
+
+/// What the person is asked before a device is removed: every device that stays, as this computer
+/// first saw it, the ones the removed device could have added first.
+fn who_stays(confirm: &Value) -> String {
+    let gone = &confirm["device"];
+    let name = gone["name"].as_str().unwrap_or_default();
+    let staying = confirm["staying"].as_array().cloned().unwrap_or_default();
+    let mut out = if gone["me"] == true {
+        format!(
+            "Remove this computer ({name}) from Jake's devices. It deletes Jake's keys here at once.\n"
+        )
+    } else {
+        format!("Remove {} from Jake's devices.\n", named(gone))
+    };
+    if staying.is_empty() {
+        out.push_str(
+            "No device stays. Jake stays sealed in your account, and your recovery code still opens him.\n\nType yes to remove it: ",
+        );
+        return out;
+    }
+    out.push_str("These devices stay and get his new key:\n\n");
+    for (at, it) in staying.iter().enumerate() {
+        let mark = if it["since"] == true { "[CHECK] " } else { "" };
+        let _ = write!(out, "{:>2}. {mark}{}", at + 1, named(it));
+        match it["first_seen"].as_i64() {
+            _ if it["id"] == confirm["me"] => out.push_str(", this computer"),
+            Some(seen) => {
+                let _ = write!(out, ", first seen here {}", when(seen));
+            }
+            None => {}
+        }
+        out.push_str(&listed_as(it, "renamed"));
+        if it["since"] == true {
+            let _ = write!(out, ". {name} could have added it");
+        }
+        out.push_str(".\n");
+    }
+    if let Some(since) = confirm["alone_since"].as_i64() {
+        let _ = write!(
+            out,
+            "\nThis computer knows the others only since {}. If you can, remove from a device you have used longer.\n",
+            when(since)
+        );
+    }
+    out.push_str(
+        "\nAre all of these yours? Type yes, or the numbers of those that are not: they are removed too.\nA device that was added after this list was made is removed as well; it can be added again.\n> ",
+    );
+    out
+}
+
+/// The devices the person confirmed, each with the key it was shown with. `None` when the answer
+/// is no yes: then nothing is removed.
+fn confirmed(confirm: &Value, typed: &str) -> Option<Value> {
+    let staying = confirm["staying"].as_array()?;
+    let typed = typed.trim().to_ascii_lowercase();
+    let not_mine: Vec<usize> = if typed == "yes" || typed == "y" {
+        Vec::new()
+    } else {
+        let numbers = typed.split([' ', ',']).filter(|it| !it.is_empty());
+        let all: Option<Vec<usize>> = numbers.map(|it| it.parse().ok()).collect();
+        all.filter(|all| !all.is_empty())?
+    };
+    // This computer is the one that seals the new key: it is not one of the others.
+    let not_one = |at: &usize| {
+        !(1..=staying.len()).contains(at) || staying[at - 1]["id"] == confirm["me"]
+    };
+    if not_mine.iter().any(not_one) {
+        return None;
+    }
+    let keep = staying.iter().enumerate();
+    let keep = keep.filter(|(at, _)| !not_mine.contains(&(at + 1)));
+    Some(
+        keep.map(|(_, it)| json!({"id": it["id"], "key": it["key"]}))
+            .collect(),
+    )
+}
+
+/// One line the person types or pipes in. `None` at the end of input.
+async fn line(prompt: &str, hidden: bool) -> Option<String> {
+    use std::io::IsTerminal as _;
+    let typed = if std::io::stdin().is_terminal() && hidden {
+        // With echo off, and Ctrl+C turns it back on.
+        crate::read_password(prompt).await.ok()?
+    } else {
+        if std::io::stdin().is_terminal() {
+            eprint!("{prompt}");
+        }
+        let read = tokio::task::spawn_blocking(|| {
+            let mut typed = String::new();
+            let read = std::io::stdin().read_line(&mut typed).ok()?;
+            (read > 0).then_some(typed)
+        });
+        read.await.ok()??
+    };
+    Some(typed.trim().to_owned())
+}
+
+fn refused(message: &str) -> Option<(i32, Value)> {
+    let reply = json!({"ok": false, "command": "jake_devices", "error": message});
+    Some((EXIT_CONFIRM_OR_INPUT, reply))
+}
+
+/// What a device command needs from the person and never takes as an argument. A code is typed or
+/// piped in, so it is in no shell history and no list of running programs. A removal first shows
+/// which devices stay and asks whether all of them are the person's; nothing passes that by.
+/// Answers the last reply when it sent the request itself.
+pub(crate) async fn by_hand(payload: &mut Value, opts: &CtlGlobalOpts) -> Option<(i32, Value)> {
+    if payload["type"] != "jake_devices" {
+        return None;
+    }
+    let op = payload["op"].as_str().unwrap_or_default().to_owned();
+    match op.as_str() {
+        "find" | "approve" => {
+            let code = line("The code the new device shows: ", false).await;
+            let Some(code) = code.filter(|it| !it.is_empty()) else {
+                return refused("No code was typed.");
+            };
+            payload["code"] = json!(code);
+            None
+        }
+        "recover" => {
+            let code = line("Your recovery code: ", true).await;
+            let Some(code) = code.filter(|it| !it.is_empty()) else {
+                return refused("No recovery code was typed.");
+            };
+            payload["code"] = json!(code);
+            None
+        }
+        "remove" => Some(remove(payload, opts).await),
+        _ => None,
+    }
+}
+
+/// Removes a device: finds it by the start of its id, shows who stays, and sends the removal with
+/// exactly the devices the person confirmed. Asked again when another device changed the list
+/// meanwhile.
+async fn remove(payload: &Value, opts: &CtlGlobalOpts) -> (i32, Value) {
+    let ask = |more: Value| {
+        let mut request = json!({"type": "jake_devices"});
+        if let (Some(request), Some(more)) = (request.as_object_mut(), more.as_object()) {
+            request.extend(more.clone());
+        }
+        crate::ctl::send(request, false, opts)
+    };
+    let (code, listed) = ask(json!({"op": "look"})).await;
+    if code != EXIT_OK {
+        return (code, listed);
+    }
+    let start = payload["device"].as_str().unwrap_or_default();
+    let devices = listed["data"]["devices"].as_array().cloned();
+    let found: Vec<String> = devices
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|it| it["id"].as_str())
+        .filter(|id| start.len() >= 4 && id.starts_with(start))
+        .map(str::to_owned)
+        .collect();
+    let [id] = found.as_slice() else {
+        let message = "Name the device by the start of its id (four characters or more), as noyce jake device list prints it.";
+        return refused(message).unwrap_or((code, listed));
+    };
+    let mut request = json!({"op": "remove", "device": id});
+    // Asked again only when another device changed who reads Jake meanwhile.
+    for _ in 0..4 {
+        let (code, reply) = ask(request.clone()).await;
+        let confirm = &reply["data"]["confirm"];
+        if code != EXIT_OK || !confirm.is_object() {
+            return (code, reply);
+        }
+        if let Some(again) = reply["data"]["again"].as_str() {
+            eprintln!("{again}");
+        }
+        // Shown also when the answer is piped in: what was confirmed is on the screen or in the log.
+        eprint!("{}", who_stays(confirm));
+        let typed = line("", false).await;
+        let Some(keep) = typed.and_then(|typed| confirmed(confirm, &typed)) else {
+            return refused("Nothing was removed.").unwrap_or((code, reply));
+        };
+        request = json!({"op": "remove", "device": id, "keep": keep});
+    }
+    refused("Jake's devices kept changing. Nothing was removed. Try again.")
+        .unwrap_or((EXIT_CONFIRM_OR_INPUT, Value::Null))
 }
 
 /// Jake's state in words.
@@ -358,30 +585,32 @@ mod tests {
             ask(DeviceAction::Join),
             (json!({"type": "jake_devices", "op": "join"}), false)
         );
-        // Looking up a code changes nothing. Letting its device in does.
-        let code = || "BGNTZ-49EKR-X27CH-P9XA1".to_owned();
+        // Looking up a code changes nothing. Letting its device in does. Neither request holds
+        // a code: it is asked for, never passed.
         assert_eq!(
-            ask(DeviceAction::Check { code: code() }),
+            ask(DeviceAction::Check),
+            (json!({"type": "jake_devices", "op": "find"}), false)
+        );
+        assert_eq!(
+            ask(DeviceAction::Add),
+            (json!({"type": "jake_devices", "op": "approve"}), true)
+        );
+        assert_eq!(
+            ask(DeviceAction::Recover),
+            (json!({"type": "jake_devices", "op": "recover"}), false)
+        );
+        for action in [DeviceAction::NewCode, DeviceAction::StartOver] {
+            assert!(ask(action).1);
+        }
+        // A removal asks its own question, which `--yes` does not answer.
+        let device = "3f9a2c1e".to_owned();
+        assert_eq!(
+            ask(DeviceAction::Remove { device }),
             (
-                json!({"type": "jake_devices", "op": "find", "code": code()}),
+                json!({"type": "jake_devices", "op": "remove", "device": "3f9a2c1e"}),
                 false
             )
         );
-        assert_eq!(
-            ask(DeviceAction::Add { code: code() }),
-            (
-                json!({"type": "jake_devices", "op": "approve", "code": code()}),
-                true
-            )
-        );
-        let device = "laptop".to_owned();
-        for action in [
-            DeviceAction::Remove { device },
-            DeviceAction::NewCode,
-            DeviceAction::StartOver,
-        ] {
-            assert!(ask(action).1);
-        }
         assert_eq!(ask(DeviceAction::StartOver).0["confirm"], "start over");
         for action in [DeviceAction::List, DeviceAction::SetUp, DeviceAction::Saved] {
             assert!(!ask(action).1);
@@ -395,18 +624,34 @@ mod tests {
             "code": "BGNTZ-49EKR-X27CH-P9XA1",
         }));
         assert!(joining.contains("\nBGNTZ-49EKR-X27CH-P9XA1\n") && joining.contains("ten minutes"));
-        assert!(joining.contains("noyce jake device add BGNTZ-49EKR-X27CH-P9XA1 --yes"));
+        // The code is shown once, and in no command to copy.
+        assert_eq!(joining.matches("BGNTZ-49EKR-X27CH-P9XA1").count(), 1);
+        assert!(joining.contains("noyce jake device add --yes, which asks for it."));
         let list = devices_text(&json!({
             "on": true, "state": "ready", "recovery": "lost", "note": null,
-            "devices": [{"name": "desk", "me": true}, {"name": "phone", "me": false}],
+            "pending": "Not finished yet. Noyce tries again when it is online.",
+            "devices": [
+                {"id": "3f9a2c1e77aa", "name": "desk", "kind": "computer", "me": true},
+                {"id": "0b1c2d3e44ff", "name": "phone", "kind": "phone", "me": false, "removing": true},
+                {"id": "aa11bb22cc33", "name": "laptop", "kind": "computer",
+                 "listed_as": {"name": "lost phone", "kind": "phone", "since": 1_800_000_000}},
+            ],
         }));
         assert_eq!(
             list,
-            "This computer reads Jake.\n\
-             Device desk (this computer)\n\
-             Device phone\n\
-             [WAIT] The recovery copy in your account is not the one your devices made. Make a new code: noyce jake device new-code --yes\n"
+            format!(
+                "This computer reads Jake.\n\
+                 Device desk (computer, this computer) 3f9a2c1e\n\
+                 Device phone (phone) 0b1c2d3e, being removed\n\
+                 Device laptop (computer) aa11bb22. The list in your account calls it \"lost phone\" since {}\n\
+                 [WAIT] Not finished yet. Noyce tries again when it is online.\n\
+                 [WAIT] The recovery copy in your account is not the one your devices made. Make a new code: noyce jake device new-code --yes\n",
+                when(1_800_000_000)
+            )
         );
+        let gone = devices_text(&json!({"on": true, "state": "ready", "removed": "0b1c2d3e44ff"}));
+        assert!(gone.starts_with("It was removed from Jake's devices."));
+        assert!(gone.contains("its sign-in to your Noyce account, Remote and connected services are separate"));
         let removed = devices_text(&json!({
             "on": true, "state": "ready", "recovery": "unsaved", "devices": [],
             "recovery_code": "AAAAA-BBBBB", "note": "Something to know.",
@@ -423,6 +668,75 @@ mod tests {
         );
         let found = devices_text(&json!({"on": true, "device": {"name": "flex-pilot-vcn"}}));
         assert!(found.starts_with("This code belongs to flex-pilot-vcn."));
+    }
+
+    #[test]
+    fn a_code_is_never_an_argument() {
+        use clap::Parser as _;
+        #[derive(Debug, clap::Parser)]
+        struct Line {
+            #[command(subcommand)]
+            action: DeviceAction,
+        }
+        let code = "BGNTZ-49EKR-X27CH-P9XA1";
+        let parse = |line: &[&str]| Line::try_parse_from(line.iter().copied()).map(|it| it.action);
+        for command in ["add", "check", "recover"] {
+            assert!(parse(&["device", command]).is_ok());
+            assert!(parse(&["device", command, code]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_removal_shows_who_stays_and_takes_only_what_was_confirmed() {
+        let confirm = json!({
+            "device": {"id": "0b1c2d3e44ff", "name": "lost phone", "kind": "phone", "me": false},
+            "me": "3f9a2c1e77aa",
+            "alone_since": null,
+            "staying": [
+                {"id": "ee55ff660011", "key": "k3", "name": "tablet", "kind": "phone",
+                 "first_seen": 1_800_000_400, "since": true, "renamed": null},
+                {"id": "aa11bb22cc33", "key": "k2", "name": "laptop", "kind": "computer",
+                 "first_seen": 1_800_000_101, "since": false,
+                 "renamed": {"name": "lost phone", "kind": "phone", "since": 1_800_000_500}},
+                {"id": "3f9a2c1e77aa", "key": "k1", "name": "desk", "kind": "computer",
+                 "first_seen": 1_800_000_000, "since": false, "renamed": null},
+            ],
+        });
+        assert_eq!(
+            who_stays(&confirm),
+            format!(
+                "Remove lost phone (phone) 0b1c2d3e from Jake's devices.\n\
+                 These devices stay and get his new key:\n\n \
+                 1. [CHECK] tablet (phone) ee55ff66, first seen here {}. lost phone could have added it.\n \
+                 2. laptop (computer) aa11bb22, first seen here {}. The list in your account calls it \"lost phone\" since {}.\n \
+                 3. desk (computer) 3f9a2c1e, this computer.\n\n\
+                 Are all of these yours? Type yes, or the numbers of those that are not: they are removed too.\n\
+                 A device that was added after this list was made is removed as well; it can be added again.\n> ",
+                when(1_800_000_400),
+                when(1_800_000_101),
+                when(1_800_000_500)
+            )
+        );
+        let key = |keep: &Value| -> Vec<String> {
+            let all = keep.as_array().cloned().unwrap_or_default();
+            all.iter().map(|it| it["key"].to_string()).collect()
+        };
+        assert_eq!(key(&confirmed(&confirm, " Yes\n").unwrap()), ["\"k3\"", "\"k2\"", "\"k1\""]);
+        // The ones that are not the person's are left out, and so removed with it.
+        assert_eq!(key(&confirmed(&confirm, "1").unwrap()), ["\"k2\"", "\"k1\""]);
+        assert_eq!(key(&confirmed(&confirm, "1, 2").unwrap()), ["\"k1\""]);
+        // Anything else is no yes, and `--yes` is not asked: nothing is removed.
+        for typed in ["", "no", "n", "4", "0", "3", "yes please", "1 x"] {
+            assert_eq!(confirmed(&confirm, typed), None, "{typed}");
+        }
+        // A computer that came back with the recovery code says since when it knows the others,
+        // and the last device is told what stays.
+        let mut alone = confirm.clone();
+        alone["alone_since"] = json!(1_800_000_000);
+        assert!(who_stays(&alone).contains("knows the others only since"));
+        let last = json!({"device": {"id": "3f9a2c1e77aa", "name": "desk", "kind": "computer", "me": true}, "me": "3f9a2c1e77aa", "staying": []});
+        assert!(who_stays(&last).contains("your recovery code still opens him"));
+        assert_eq!(confirmed(&last, "yes"), Some(json!([])));
     }
 
     #[test]
