@@ -304,6 +304,55 @@ fn integrate(config: &std::path::Path, extra: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// The suggestion goes to the host of the hook's own chat; every other helper that finishes, and a
+/// chat Noyce does not host, send nothing. Nothing is ever printed: Claude reads the output.
+#[test]
+fn a_suggested_message_goes_to_the_host_of_its_chat() {
+    let home = tempfile::tempdir().expect("home");
+    let (port, host) = fake_daemon(vec!["{}"]);
+    let sessions = home.path().join("sessions");
+    std::fs::create_dir_all(&sessions).expect("sessions");
+    std::fs::write(
+        sessions.join("chat-1.json"),
+        serde_json::json!({
+            "session_id": "chat-1", "agent": "claude", "repo_path": "/work", "model": null,
+            "host_pid": 1, "child_pid": 1, "port": port, "token": "h0st", "started_at": "x"
+        })
+        .to_string(),
+    )
+    .expect("record");
+    let recorded = include_str!("../../../fixtures/claude-code/v2.1.358/subagent-stop-hooks.jsonl");
+    let suggestion = recorded.lines().nth(1).expect("suggestion");
+    let run = |chat: &str, input: &str| {
+        let mut child = common::noyce(home.path())
+            .args(["hook", "--launch"])
+            .env("NOYCE_HOME", home.path())
+            .env("NOYCE_HOST_SESSION_ID", chat)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(input.as_bytes()).expect("write");
+        drop(stdin);
+        let output = child.wait_with_output().expect("output");
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    };
+    run("chat-unknown", suggestion);
+    let named = suggestion.replace(r#""agent_type": """#, r#""agent_type": "Explore""#);
+    assert_ne!(named, suggestion);
+    run("chat-1", &named);
+    run("chat-1", suggestion);
+    let seen = host.join().expect("host");
+    assert!(seen[0].starts_with("POST /suggestion "), "{}", seen[0]);
+    assert!(seen[0].contains("Bearer h0st"));
+    assert!(seen[0].ends_with(r#"{"text":"now add cherries at the end"}"#));
+    // The host is gone: still silent.
+    run("chat-1", suggestion);
+}
+
 #[test]
 fn integrate_backs_up_chains_and_removes_approval_hooks() {
     let config = tempfile::tempdir().expect("config");

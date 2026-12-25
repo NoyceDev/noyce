@@ -125,6 +125,8 @@ mod tests {
         );
         assert_eq!(initial["features"]["agent_browser_control_enabled"], true);
         assert!(older.agent_browser_control_enabled);
+        assert_eq!(initial["features"]["suggested_messages_enabled"], true);
+        assert!(older.suggested_messages_enabled);
 
         // Turning one off is saved, and turning it back on is saved too.
         let off = FeatureToggles {
@@ -136,6 +138,7 @@ mod tests {
             agent_web_enabled: false,
             agent_browser_control_enabled: false,
             agent_device_control_enabled: false,
+            suggested_messages_enabled: false,
         };
         let stored = handle_remote(&db, &json!({ "type": "features.set", "features": off })).await;
         assert_eq!(stored["features"]["scheduled_messages_enabled"], false);
@@ -163,6 +166,7 @@ mod tests {
             agent_web_enabled: true,
             agent_browser_control_enabled: true,
             agent_device_control_enabled: true,
+            suggested_messages_enabled: true,
         };
         let remote_set =
             handle_remote(&db, &json!({ "type": "features.set", "features": updated })).await;

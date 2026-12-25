@@ -86,7 +86,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Profiles: 'profile workspace identity color rules repo folder isolate shared copy wizard unlink credentials browser partition',
   Appearance: 'theme mode light dark system high contrast font text size preset background foreground hex accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
   Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce jake quiet hours stay connected background battery status bar live update',
-  Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop',
+  Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop suggested messages suggestion next message tab grey',
   Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees sign-in sync credentials login token copy',
   'Agent habits': 'instructions check limits project overrides',
   'Quick actions': 'saved prompts slash commands review',
@@ -797,6 +797,13 @@ function Agents({ api }: { api: DesktopApi }) {
           <span className="desc-line">Turning this off works for Claude Code and Codex, and keeps the browser pane to pages on this computer. Antigravity can always search, and OpenCode and terminal agents follow their own settings.</span>
         </>}>
           <Switch label="Let agents use the web" disabled={features.value === null} on={features.value?.agent_web_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, agent_web_enabled: on }))} />
+        </Row>
+        <Row title="Suggested messages" desc={<>
+          <span className="desc-line">When Claude Code finishes, the next message it suggests shows in grey in the empty message box. Press Tab to edit it, or Escape to hide it. It is never sent by itself.</span>
+          <span className="desc-line">Claude Code writes each suggestion with a short extra request of its own, which counts toward your plan's usage or API cost, also when you are close to a limit. Turning this off stops those requests in chats started from Noyce.</span>
+          <span className="desc-line">Applies when a chat starts or resumes. If you turned suggestions off in Claude Code, they stay off. Chats on SSH machines do not show them, and Codex and Antigravity do not suggest messages.</span>
+        </>}>
+          <Switch label="Suggested messages" disabled={features.value === null} on={features.value?.suggested_messages_enabled !== false} onChange={(on) => features.save(() => api.post('settings/features', { ...features.value, suggested_messages_enabled: on }))} />
         </Row>
         <Row title="Let agents control the browser pane" desc={<>
           <span className="desc-line">Agents can click, type and scroll in the browser pane of their own chat, for example to test a web app. You see every action and can stop it.</span>

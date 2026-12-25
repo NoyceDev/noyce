@@ -1199,6 +1199,8 @@ pub struct Scrollback {
     bytes: VecDeque<u8>,
     parser: vt100::Parser,
     limit_message: Option<String>,
+    /// The next message the agent said it suggests, in memory only. Offered while its box shows it.
+    suggestion: String,
     /// Claude said its credential was refused (only acted on for token launches).
     auth_failed: bool,
     total_bytes: u64,
@@ -1231,6 +1233,7 @@ impl Scrollback {
             bytes: VecDeque::new(),
             parser: vt100::Parser::new(24, 80, 0),
             limit_message: None,
+            suggestion: String::new(),
             auth_failed: false,
             total_bytes: 0,
             live_start: 0,
@@ -1387,6 +1390,13 @@ impl Scrollback {
     pub fn screen_rows(&self) -> Vec<String> {
         let (_, cols) = self.parser.screen().size();
         self.parser.screen().rows(0, cols).collect()
+    }
+
+    /// The suggested message, while the agent's own message box offers it.
+    fn offered_suggestion(&self) -> Option<&str> {
+        let cursor = self.parser.screen().cursor_position();
+        noyce_core::suggestion::is_offered(&self.screen_rows(), cursor, &self.suggestion)
+            .then_some(self.suggestion.as_str())
     }
 
     /// Returns the number of buffered raw terminal bytes.
@@ -1599,8 +1609,16 @@ pub async fn run_pty_host_with_env(
         );
         // The launch hook owns this chat's prompts. The flag travels with the process, so an
         // integrated hook stands down whichever Noyce home it reads (a WSL distro's included).
-        if agent_tools::prepare_approval_hook(session_id, repo, agent) {
+        let suggest = agent_tools::suggestions_for(agent, repo, &child_env);
+        let hooked =
+            agent_tools::prepare_approval_hook(session_id, repo, agent, suggest == Some(true));
+        if hooked {
             agent_tools::mark_launch_hook(&mut child_env);
+        }
+        // Turned on only with the hook that hears them; otherwise they would cost for nothing.
+        if let Some(on) = suggest.filter(|on| hooked || !on) {
+            let value = if on { "true" } else { "false" };
+            agent_tools::set_across_wsl(&mut child_env, agent_tools::SUGGESTIONS_ENV, value);
         }
     }
     let env_overrides = child_env.as_slice();
@@ -2056,6 +2074,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         .route("/health", get(host_health_handler))
         .route("/screen", get(host_screen_handler))
         .route("/stream", get(host_stream_handler))
+        .route("/suggestion", post(host_suggestion_handler))
         .route("/input", post(host_input_handler))
         .route("/retry-enter", post(host_retry_enter_handler))
         .route(
@@ -2228,6 +2247,29 @@ async fn host_screen_handler(
     Json(screen).into_response()
 }
 
+#[derive(Deserialize)]
+struct SuggestionRequest {
+    text: String,
+}
+
+/// Takes the next message the agent suggests, from its own launch hook (`noyce hook --launch`).
+async fn host_suggestion_handler(
+    headers: HeaderMap,
+    State(state): State<Arc<HostState>>,
+    Json(request): Json<SuggestionRequest>,
+) -> StatusCode {
+    if let Err(status) = authorize_loopback(&headers, &state.token) {
+        return status;
+    }
+    match state.scrollback.lock() {
+        Ok(mut output) => {
+            output.suggestion = request.text;
+            StatusCode::OK
+        }
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
 /// Native turn controls advertised by a hosted agent.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct NativeTurnState {
@@ -2356,10 +2398,23 @@ async fn host_health_handler(
                     output.auth_failed,
                 )
             });
+    // Offered only once the agent has finished and waits for nothing else.
+    let finished = noyce_core::capabilities::capabilities(&state.agent, state.protocol).suggestions
+        && setup.is_none()
+        && limit_message.is_none()
+        && native.busy != Some(true)
+        && !native.native_queue;
+    let suggestion = state
+        .scrollback
+        .lock()
+        .ok()
+        .and_then(|output| output.offered_suggestion().map(str::to_owned))
+        .filter(|_| finished);
     Json(serde_json::json!({
         "ok": true,
         "session_id": state.session_id,
         "child_pid": state.child_pid,
+        "suggestion": suggestion,
         "protocol": state.protocol,
         "setup": setup,
         "limit_message": limit_message,
@@ -4333,6 +4388,21 @@ pub async fn terminal_mode(record: &SessionRecord) -> Option<String> {
         .await
         .ok()?;
     health.get("terminal_mode")?.as_str().map(str::to_owned)
+}
+
+/// The next message the hosted agent suggests and still offers in its own message box.
+pub async fn suggestion(record: &SessionRecord) -> Option<String> {
+    let health: serde_json::Value = host_client()
+        .ok()?
+        .get(format!("http://127.0.0.1:{}/health", record.port))
+        .bearer_auth(&record.token)
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    health.get("suggestion")?.as_str().map(str::to_owned)
 }
 
 /// Returns the latest explicit quota rejection for the current host turn, if one was observed.
@@ -7030,6 +7100,83 @@ mod tests {
             4000,
             prompt
         ));
+    }
+
+    /// Claude Code 2.1.358 after a turn, with its suggestion in the box (recorded from this host).
+    const CLAUDE_SUGGESTS: &[u8] =
+        include_bytes!("../../../fixtures/claude-code/v2.1.358/suggested-message.pty");
+    const SUGGESTED: &str = "Now the third one, add cherries at the end.";
+
+    #[tokio::test]
+    async fn a_suggested_message_is_offered_only_while_the_agents_box_shows_it() {
+        let (input_tx, _input_rx) = std::sync::mpsc::channel();
+        let (output_tx, _) = broadcast::channel(8);
+        let state = Arc::new(HostState {
+            protocol: false,
+            agent: "claude".into(),
+            token: "suggest-test".into(),
+            session_id: "suggest-test".into(),
+            child_pid: 0,
+            scrollback: Arc::new(Mutex::new(Scrollback::new(SCROLLBACK_BYTES))),
+            output_tx,
+            input_tx,
+            stopping: Arc::new(AtomicBool::new(false)),
+            resize: Arc::new(|_, _| {}),
+            turn: None,
+            recent_input_ids: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            last_ctrl_c: Arc::new(Mutex::new(None)),
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
+        let hear = |headers: &HeaderMap, text: &str| {
+            host_suggestion_handler(
+                headers.clone(),
+                State(Arc::clone(&state)),
+                Json(SuggestionRequest {
+                    text: text.to_owned(),
+                }),
+            )
+        };
+        assert_eq!(hear(&headers, "x").await, StatusCode::UNAUTHORIZED);
+        headers.insert(
+            "authorization",
+            "Bearer suggest-test".parse().expect("token"),
+        );
+        let offered = |bytes: &'static [u8]| {
+            let (state, headers) = (Arc::clone(&state), headers.clone());
+            async move {
+                state.scrollback.lock().expect("lock").append(bytes);
+                let reply = host_health_handler(headers, State(state)).await;
+                let body = axum::body::to_bytes(reply.into_response().into_body(), 65536)
+                    .await
+                    .expect("body");
+                let health: serde_json::Value = serde_json::from_slice(&body).expect("json");
+                health["suggestion"].as_str().map(str::to_owned)
+            }
+        };
+        // The screen alone is never taken for a suggestion: the agent has to say so.
+        assert_eq!(offered(CLAUDE_SUGGESTS).await, None);
+        assert_eq!(hear(&headers, SUGGESTED).await, StatusCode::OK);
+        assert_eq!(offered(b"").await.as_deref(), Some(SUGGESTED));
+        // Taken over in the terminal, the cursor is behind the words: they are the person's now.
+        assert_eq!(offered(b"\x1b[21;46H").await, None);
+        assert_eq!(offered(b"\x1b[21;3H").await.as_deref(), Some(SUGGESTED));
+        // Another helper's answer (`/btw`) is not in the box.
+        assert_eq!(hear(&headers, "four").await, StatusCode::OK);
+        assert_eq!(offered(b"").await, None);
+        assert_eq!(hear(&headers, SUGGESTED).await, StatusCode::OK);
+        // A turn runs again, or a prompt waits in the agent's own queue.
+        assert_eq!(offered(b"\x1b[24;1Hesc to interrupt\x1b[21;3H").await, None);
+        assert_eq!(
+            offered(b"\x1b[24;1H\x1b[KPress up to edit queued messages\x1b[21;3H").await,
+            None
+        );
+        assert_eq!(
+            offered(b"\x1b[24;1H\x1b[K\x1b[21;3H").await.as_deref(),
+            Some(SUGGESTED)
+        );
+        // Typing in the terminal replaces it.
+        assert_eq!(offered(b"\x1b[Khello\x1b[21;8H").await, None);
     }
 
     #[tokio::test]

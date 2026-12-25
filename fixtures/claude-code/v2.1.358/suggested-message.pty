@@ -1,0 +1,12 @@
+[?25h[m[H[J
+[38;5;248;48;5;236m❯ [38;5;231mI want three small changes to notes.txt: sort the lines, then reverse the [39m    
+  [38;5;231morder, then add cherries at the end. Do only the first one now, by telling me[39m 
+  [38;5;231mthe sorted lines of: pear, apple, fig. Use no tools.[39m                          [6;1H[38;5;231;49m● [mapple
+  fig
+  pear[10;1H[38;5;248m✻ Churned for 2s · done 6:26 PM[12;1H[48;5;236m❯ [38;5;231mNow the second one, reversed. Use no tools.[39m                                   [14;1H[38;5;231;49m● [mpear
+  fig
+  apple[18;1H[38;5;248m✻ Churned for 1s · done 6:26 PM[20;1H[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[m❯ Now the third one, add cherries at the end.
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[m  [38;5;248mweek 48% left
+[38;5;244m  [38;5;220m⏵⏵ auto mode on[C[38;5;248m(shift+tab to cycle)[21;3H[m>[?1l[?2004h[?1003h[?1006h]0;✳ Notes.txt line sorting changes
