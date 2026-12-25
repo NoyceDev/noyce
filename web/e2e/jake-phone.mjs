@@ -4,6 +4,10 @@
 // TypeScript as it is, which Playwright's compiler does not. One line of JSON in, one out:
 // `{op, more}` is asked as the screen asks it and answers `{ok: view}` or `{error: message}`.
 // `pair` connects to the computer, `kept` says what the phone keeps, without any key.
+// For Jake himself: `jake` asks as the app does (sealed with his key when the phone has it),
+// `plain` sends a request in the open as any device that Remote let in can, `raw` seals with the
+// key the phone holds without looking for a newer one, `replay` sends the last sealed request
+// once more, and `timed` says how long one request takes.
 import { register } from 'node:module';
 import { createInterface } from 'node:readline';
 
@@ -42,6 +46,8 @@ const { createChannel, generateKeyPair } = await import('../lib/remote-crypto.mj
 const { deviceProof } = await import('../lib/remote-device.ts');
 const { supabase } = await import('../lib/supabase.ts');
 const { jakeDevices } = await import('../app-ui/data/jake-devices.ts');
+const { JakeSealed } = await import('../app-ui/data/jake-sealed.ts');
+const { numberOf, openAnswer, sealRequest } = await import('../lib/jake-remote.mjs');
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The account's list of computers is a stand-in, as in phone-link.mjs. Jake's tables are not:
@@ -74,6 +80,50 @@ const link = new RemoteLink({
   openSocket: (url) => { const it = new URL(url); it.host = relay; return new WebSocket(it); },
 });
 const source = { kind: 'account', demo: false, command: (request, reply, timeout = 30_000) => link.request(request, reply, undefined, timeout) };
+// As the account source wires it: what is Jake's goes sealed when this phone has his key.
+const sealedJake = new JakeSealed({ host: () => link.desktopId });
+link.jake = (value, type, ms, raw) => sealedJake.ask(value, type, ms, raw);
+// Every request that goes out is counted, to see what one message to him costs.
+let sent = 0;
+const send = link.dispatch.bind(link);
+link.dispatch = (...it) => { sent += 1; return send(...it); };
+
+/** As the app asks him. */
+async function jake(more) {
+  const from = sent;
+  const reply = await link.request({ type: 'jake', ...more }, 'jake', undefined, 30_000);
+  return { reply, sent: sent - from };
+}
+/** The median time of one request, of `n`. */
+async function timed({ n, request }) {
+  const from = sent;
+  const took = [];
+  for (let i = 0; i < n; i += 1) {
+    const start = performance.now();
+    await link.request(request, request.type, undefined, 30_000);
+    took.push(performance.now() - start);
+  }
+  return { median: took.sort((a, b) => a - b)[Math.floor(n / 2)], sent: sent - from };
+}
+// A device that keeps the key it has and asks with it, whatever the account says meanwhile.
+let session, last;
+async function raw({ request, fresh }) {
+  const mine = records.get('jake');
+  const key = mine?.keys.at(-1);
+  if (!key) throw new Error('This phone has no key of his.');
+  if (fresh || !session) {
+    const opened = await send({ type: 'jake', op: 'open' }, 'jake');
+    session = { id: opened.session, prefix: crypto.randomUUID().replaceAll('-', '').slice(0, 16), count: 0 };
+  }
+  const numbers = { computer: session.id, phone: numberOf(session.prefix, session.count += 1) };
+  last = await sealRequest(key, mine.offer.owner_id, numbers, request);
+  return openAnswer(key, mine.offer.owner_id, numbers, await send(last, 'jake'));
+}
+const ops = {
+  pair: () => paired(), kept: async () => kept(), jake, timed, raw,
+  plain: (request) => send(request, request.type),
+  replay: () => send(last, 'jake'),
+};
 
 /** Until the computer answers. */
 async function paired() {
@@ -93,7 +143,7 @@ function kept() {
 
 for await (const asked of createInterface({ input: process.stdin })) {
   const { op, more } = JSON.parse(asked);
-  const done = op === 'pair' ? paired() : op === 'kept' ? Promise.resolve(kept()) : jakeDevices(source, op, more);
-  process.stdout.write(`${JSON.stringify(await done.then((ok) => ({ ok }), (error) => ({ error: String(error?.message ?? error) })))}\n`);
+  const done = ops[op] ? ops[op](more) : jakeDevices(source, op, more);
+  process.stdout.write(`${JSON.stringify(await done.then((ok) => ({ ok }), (error) => ({ error: String(error?.message ?? error), refusal: error?.reply?.code })))}\n`);
 }
 process.exit(0);
