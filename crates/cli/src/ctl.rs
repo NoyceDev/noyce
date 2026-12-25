@@ -812,6 +812,8 @@ pub(crate) async fn run_ctl(cmd: CtlCommand, opts: CtlGlobalOpts) -> i32 {
         println!("{envelope}");
     } else if code == EXIT_OK && envelope.pointer("/data/type") == Some(&json!("jake")) {
         print!("{}", crate::jake::text(&envelope["data"]));
+    } else if code == EXIT_OK && envelope.pointer("/data/type") == Some(&json!("jake_devices")) {
+        print!("{}", crate::jake::devices_text(&envelope["data"]));
     } else if code == EXIT_OK {
         println!(
             "{}",
