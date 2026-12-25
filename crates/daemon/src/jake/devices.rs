@@ -528,9 +528,7 @@ fn step(
     rows: &[KeyRow],
 ) -> Result<JakeKey, Linked> {
     let item = Item {
-        name: key
-            .item_name(roster::CLOSED)
-            .map_err(|_| Linked::Cannot)?,
+        name: key.item_name(roster::CLOSED).map_err(|_| Linked::Cannot)?,
         version: 1,
         generation: key.generation(),
         format: closed.format,
@@ -925,7 +923,10 @@ async fn enlist<C: Cloud>(
         if there.iter().any(|row| row.generation == key.generation()) {
             continue;
         }
-        let sealed = own.device.seal_key(key, &own.me, random()?).map_err(broken)?;
+        let sealed = own
+            .device
+            .seal_key(key, &own.me, random()?)
+            .map_err(broken)?;
         let one = BTreeMap::from([(state.id.clone(), hex(&sealed.sealed))]);
         keys.insert(key.generation(), one);
     }
@@ -1990,7 +1991,12 @@ async fn catch_up<C: Cloud>(
 fn kept(keep: &Value) -> Option<Vec<(String, String)>> {
     keep.as_array()?
         .iter()
-        .map(|it| Some((it["id"].as_str()?.to_owned(), it["key"].as_str()?.to_owned())))
+        .map(|it| {
+            Some((
+                it["id"].as_str()?.to_owned(),
+                it["key"].as_str()?.to_owned(),
+            ))
+        })
         .collect()
 }
 
