@@ -315,6 +315,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 
 - **Tasks.** GitHub issues, Linear and Jira on one page. Filter to what is assigned to you, then start a chat or a worktree for an issue, on this computer or an SSH machine, or send it to a chat already working.
 - **Worktrees.** Every agent can run in its own worktree, with its branch shown in the chat header.
+- **A tidy chat list.** Pin a chat to the top of its project, or snooze it until later; it comes back at its time, or sooner when it needs you. If you turn it on in Settings, finished chats are archived after some days, and Noyce offers to remove worktrees that are merged and clean.
 - **Compare.** Send one request to two agents, each in its own worktree, and keep the answer you prefer.
 - **Side chat.** Select text in a reply and ask a question in a side chat without disturbing the main one.
 - **Select to agent.** Select text in any open file, or drag over part of a picture or PDF page, and send it with the file's name and lines.
