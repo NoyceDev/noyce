@@ -1,0 +1,33 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# brief.docx
+
+What Noyce read in this file.
+
+### Shop plan
+
+### Opening
+
+We open on [deleted by Ben: 3 March][inserted by Ana: 10 March] in Mill Road.[1]
+
+> Comment by Ben on "Mill Road": Is the lease signed?
+
+> Footnote 1: Number 12, next to the bakery.
+
+- Order the shelves
+   - White ones
+1. Call the painter
+
+| Item | Cost | Paid by |
+| --- | --- | --- |
+| Shelves | 400 | Ana [merged, 1 wide and 2 high] |
+| Paint | 120 |  |
+| Total 520 [merged, 3 wide and 1 high] |  |  |
+
+[Picture: The shop front (word/media/image1.png)]
+
+> Page header: Draft for Ana
+
+> Page footer: Shop plan 2027

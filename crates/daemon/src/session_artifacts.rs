@@ -47,6 +47,8 @@ fn classify_path(rel_path: &str) -> (&'static str, &'static str) {
         ("image", "image/gif")
     } else if lower.ends_with(".svg") {
         ("image", "image/svg+xml")
+    } else if crate::documents::reads(&lower) && !lower.ends_with(".pdf") {
+        ("document", "application/octet-stream")
     } else {
         ("other", "text/plain")
     }
@@ -243,6 +245,10 @@ pub(crate) async fn sources_command(db: &Arc<Mutex<Database>>, request: &Value) 
         let mut files: Vec<String> = Vec::new();
         for text in db.blocking_lock().conversation_messages_with_files(&id)? {
             for path in noyce_core::file_preview::attached_files(&text) {
+                // Its document is in the list too.
+                if path.ends_with(crate::documents::TEXT_SUFFIX) {
+                    continue;
+                }
                 if !files.iter().any(|it| it == path) {
                     files.push(path.to_owned());
                 }

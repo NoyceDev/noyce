@@ -910,6 +910,23 @@ fn outside_file(
         .or_else(|| resolve_extra_roots(chat_files.map_or(extra_roots, |chat| &chat.brains), raw))
 }
 
+/// The file `rel_raw` names inside the workspace, or an attachment or agent file outside it.
+fn named_file(
+    workspace: &Path,
+    attachments: &Path,
+    chat_files: Option<&ChatFiles>,
+    extra_roots: &[PathBuf],
+    rel_raw: &str,
+) -> Result<PathBuf, FileAccessError> {
+    match outside_file(attachments, workspace, chat_files, extra_roots, rel_raw) {
+        Some(file) => Ok(file),
+        None => workspace_relative(workspace, rel_raw)
+            .and_then(|rel| validate_relative_path(&rel, false))
+            .and_then(|rel| canonical_confined_path(workspace, &rel))
+            .map(|(_, file)| file),
+    }
+}
+
 /// Resolves `rel_raw` to a file inside the workspace (or an attachment / trusted root)
 /// and hands it to `launcher`. Paths outside allowed roots and traversal are refused first.
 pub(crate) fn open_workspace_file_in_roots(
@@ -921,14 +938,8 @@ pub(crate) fn open_workspace_file_in_roots(
     kind: noyce_platform::editor::OpenKind,
     launcher: &mut dyn FnMut(&OpenRequest) -> std::io::Result<()>,
 ) -> Result<(), String> {
-    let file = match outside_file(attachments, workspace, chat_files, extra_roots, rel_raw) {
-        Some(file) => file,
-        None => workspace_relative(workspace, rel_raw)
-            .and_then(|rel| validate_relative_path(&rel, false))
-            .and_then(|rel| canonical_confined_path(workspace, &rel))
-            .map(|(_, file)| file)
-            .map_err(|e| e.message().to_owned())?,
-    };
+    let file = named_file(workspace, attachments, chat_files, extra_roots, rel_raw)
+        .map_err(|e| e.message().to_owned())?;
     if !file.is_file() {
         return Err(
             "That is not a file Noyce can open. Pick a file in the project and try again.".into(),
@@ -1079,6 +1090,23 @@ pub(crate) async fn remote_command(
                     preview["session_id"] = json!(session_owned);
                     preview
                 }
+                Ok(Err(err)) => json!({"type": "error", "message": err.message()}),
+                Err(_) => json!({"type": "error", "message": "Could not read workspace file"}),
+            }
+        }
+        // What a document says, for the viewer.
+        "read_document" => {
+            let file = tokio::task::spawn_blocking(move || {
+                named_file(
+                    &workspace,
+                    &noyce_platform::attachments_root(),
+                    chat_files.as_deref(),
+                    &noyce_platform::antigravity_brain_roots(),
+                    &rel_path,
+                )
+            });
+            match file.await {
+                Ok(Ok(file)) => crate::documents::reply(&file, request).await,
                 Ok(Err(err)) => json!({"type": "error", "message": err.message()}),
                 Err(_) => json!({"type": "error", "message": "Could not read workspace file"}),
             }

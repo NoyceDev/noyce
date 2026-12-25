@@ -612,7 +612,7 @@ async fn he_reads_what_the_person_sent_and_nothing_else() {
     assert_eq!(sent.len(), 4_000_000);
     // Not every agent can open a PDF by itself.
     let (brief, scan) = (format!("{id}-brief.pdf"), format!("{id}-scan.pdf"));
-    std::fs::write(folder.join(&brief), crate::pdf::tests::BRIEF).unwrap();
+    std::fs::write(folder.join(&brief), crate::documents::tests::BRIEF).unwrap();
     std::fs::write(folder.join(&scan), "%PDF-1.4 torn").unwrap();
     let text = ask(&db, "his", "noyce_jake", read(&brief)).await.unwrap();
     assert!(text.contains("The budget is 4,250 pounds."), "{text}");

@@ -273,9 +273,14 @@ async fn read_sent(args: &Value) -> Result<String, String> {
     let (path, policy, bytes) = sent(args).await?;
     let text = match policy.kind {
         PreviewKind::Image => return Ok("The picture:".to_owned()),
-        PreviewKind::Pdf => crate::pdf::read(&path).await.ok_or(
-            "No words can be read in this PDF: it is a scan, locked or damaged. A picture of the page can be read.",
-        )?,
+        PreviewKind::Pdf | PreviewKind::Document => {
+            let read = crate::documents::read(&path).await;
+            let read = read.and_then(|it| match it.has_words() {
+                true => Ok(it.text(&path.file_name().unwrap_or_default().to_string_lossy())),
+                false => Err(it.notes.join(" ")),
+            });
+            read.map_err(|why| format!("{why} A picture of the page can be read."))?
+        }
         _ => String::from_utf8(bytes).map_err(|_| "That kind of file cannot be read here.")?,
     };
     let page = args["page"].as_u64().unwrap_or(1).max(1);

@@ -895,7 +895,7 @@ exit 0"#
     )
 }
 
-/// Prints the size on the first line, then the first 1 MiB of the file.
+/// Prints the size on the first line, then the first `$3` bytes of the file (1 MiB if not said).
 const READ_SCRIPT: &str = r#"f=$2
 [ -L "$f" ] && exit 93
 [ -e "$f" ] || exit 96
@@ -903,7 +903,7 @@ const READ_SCRIPT: &str = r#"f=$2
 d=$(dirname -- "$f"); real=$(cd -P -- "$d" 2>/dev/null && pwd -P) || exit 96
 case $real/ in "$root"/*) ;; *) exit 95;; esac
 wc -c < "$f" | tr -d ' '
-head -c 1048576 "$f""#;
+head -c "${3:-1048576}" "$f""#;
 
 /// Replaces the file with stdin when its SHA-256 is still `$3` (when the host can tell).
 const SAVE_SCRIPT: &str = r#"f=$2
@@ -979,7 +979,7 @@ pub(crate) async fn files_command(db: &Db, session_id: &str, request: &Value) ->
                 } else {
                     rel.to_owned()
                 };
-                match preview(&runner, &path).await {
+                match preview(&runner, session_id, &path).await {
                     Ok(mut preview) => {
                         preview["type"] = json!("repo_file");
                         preview["session_id"] = json!(session_id);
@@ -989,6 +989,9 @@ pub(crate) async fn files_command(db: &Db, session_id: &str, request: &Value) ->
                     Err(reply) => reply,
                 }
             }
+            "read_document" => match document(&runner, session_id, request).await {
+                Ok(reply) | Err(reply) => reply,
+            },
             "save_repo_file" => {
                 let content = request.get("content").and_then(Value::as_str).unwrap_or("");
                 let expected = request.get("expected_revision").and_then(Value::as_str);
@@ -1122,23 +1125,70 @@ fn split_read(stdout: &[u8]) -> Option<(u64, &[u8])> {
 }
 
 async fn read(runner: &HostRunner, rel: &str) -> Result<(u64, Vec<u8>), FileAccessError> {
-    let folder = runner_folder(runner);
+    read_in(runner, &runner_folder(runner), rel, MAX_READ_BYTES).await
+}
+
+async fn read_in(
+    runner: &HostRunner,
+    folder: &str,
+    rel: &str,
+    most: u64,
+) -> Result<(u64, Vec<u8>), FileAccessError> {
+    let args = [folder, rel, &most.to_string()];
     let ran = runner
-        .script(&format!("{CONFINE}{READ_SCRIPT}"), &[&folder, rel], None)
+        .script(&format!("{CONFINE}{READ_SCRIPT}"), &args, None)
         .await
         .map_err(|_| FileAccessError::Io)?;
     if ran.code != 0 {
         return Err(file_error(ran.code, &ran.stderr));
     }
     let (size, bytes) = split_read(&ran.stdout).ok_or(FileAccessError::Io)?;
-    let keep = usize::try_from(MAX_READ_BYTES.min(size)).unwrap_or(usize::MAX);
+    let keep = usize::try_from(most.min(size)).unwrap_or(usize::MAX);
     Ok((size, bytes[..bytes.len().min(keep)].to_vec()))
 }
 
-async fn preview(runner: &HostRunner, rel: &str) -> Result<Value, Value> {
+/// The folder of the file `named` and its path in it: a file attached to this chat is in the
+/// attachments folder on the host, everything else in the chat's own folder.
+fn place<'a>(runner: &HostRunner, chat: &str, named: &'a str) -> (String, &'a str) {
+    for id in [chat, &runner.session_id] {
+        let (folder, name) = named.rsplit_once('/').unwrap_or_default();
+        if folder.starts_with('/') && folder.ends_with(&format!("/.noyce/attachments/{id}")) {
+            return (folder.to_owned(), name);
+        }
+    }
+    (runner_folder(runner), named)
+}
+
+async fn preview(runner: &HostRunner, chat: &str, named: &str) -> Result<Value, Value> {
+    let (folder, rel) = place(runner, chat, named);
     let rel = clean(rel, false)?;
-    let (size, bytes) = read(runner, &rel).await.map_err(|e| error_reply(&e))?;
-    Ok(preview_from_bytes(&rel, size, &bytes))
+    let read = read_in(runner, &folder, &rel, MAX_READ_BYTES).await;
+    let (size, bytes) = read.map_err(|e| error_reply(&e))?;
+    let mut preview = preview_from_bytes(&rel, size, &bytes);
+    if folder != runner.folder {
+        preview["path"] = json!(named);
+        preview["attachment"] = json!(true);
+    }
+    Ok(preview)
+}
+
+/// `read_document` for a file on the host: it is fetched and read here.
+async fn document(runner: &HostRunner, chat: &str, request: &Value) -> Result<Value, Value> {
+    let named = request["path"].as_str().unwrap_or_default();
+    let (folder, rel) = place(runner, chat, named);
+    let rel = clean(rel, false)?;
+    let most = crate::attachments::MAX_FILE_BYTES as u64;
+    let read = read_in(runner, &folder, &rel, most).await;
+    let (size, bytes) = read.map_err(|e| error_reply(&e))?;
+    let fail = |why: &str| json!({"type": "error", "message": why});
+    if size > most {
+        return Err(fail(
+            "It is over 15 MiB, too large to fetch from that machine. Save a smaller copy there.",
+        ));
+    }
+    let file = crate::documents::keep(bytes).await;
+    let file = file.ok_or_else(|| fail("Noyce could not save the file to read it. Check that this computer's disk has free space."))?;
+    Ok(crate::documents::reply(file.path(), request).await)
 }
 
 async fn find_by_name(runner: &HostRunner, name: &str) -> Result<String, Value> {
@@ -1400,7 +1450,10 @@ pub(crate) async fn upload_attachments(
     let mut paths = Vec::new();
     for (name, bytes) in files {
         match copy_attachment(target, session_id, &name, bytes).await {
-            Ok(path) => paths.push(path),
+            Ok((path, text)) => {
+                paths.push(path);
+                paths.extend(text);
+            }
             Err(message) => {
                 // The files this call copied go too; earlier ones of the chat stay.
                 if !paths.is_empty() {
@@ -1415,7 +1468,30 @@ pub(crate) async fn upload_attachments(
     Ok(paths)
 }
 
+/// Copies a file, and the text of a document beside it for the agent. Returns both paths.
 async fn copy_attachment(
+    target: &SshTarget,
+    session_id: &str,
+    name: &str,
+    bytes: Vec<u8>,
+) -> Result<(String, Option<String>), String> {
+    let document = crate::documents::reads(name).then(|| bytes.clone());
+    let path = copy_file(target, session_id, name, bytes).await?;
+    let saved = path.rsplit('/').next().unwrap_or(name);
+    let mut text = None;
+    if let Some(bytes) = document
+        && let Some(file) = crate::documents::keep(bytes).await
+    {
+        let words = crate::documents::text(file.path(), saved).await;
+        let name = format!("{saved}{}", crate::documents::TEXT_SUFFIX);
+        // Without it the agent still has the file.
+        let copied = copy_file(target, session_id, &name, words.into_bytes()).await;
+        text = copied.ok();
+    }
+    Ok((path, text))
+}
+
+async fn copy_file(
     target: &SshTarget,
     session_id: &str,
     name: &str,
@@ -1469,7 +1545,7 @@ pub(crate) async fn attachment_command(db: &Db, request: &Value) -> Option<Value
     let size = bytes.len();
     Some(
         match copy_attachment(&runner.target, id, &name, bytes).await {
-            Ok(path) => json!({
+            Ok((path, text)) => json!({
                 "type": "attachment_ack",
                 "session_id": id,
                 "request_id": request_id,
@@ -1477,6 +1553,7 @@ pub(crate) async fn attachment_command(db: &Db, request: &Value) -> Option<Value
                 "mime_type": request.get("mime_type").cloned().unwrap_or(json!("application/octet-stream")),
                 "size": size,
                 "workspace_path": path,
+                "text_path": text,
             }),
             Err(message) => fail(message),
         },

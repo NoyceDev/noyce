@@ -913,7 +913,8 @@ export class AccountSource implements Source {
             kind: preview.kind,
             language: preview.language,
             attachment: true,
-            ...(preview.kind === 'image'
+            // The desktop reads a document; without it there is nothing to show.
+            ...(preview.kind === 'document' ? {} : preview.kind === 'image' || preview.kind === 'pdf'
               ? { data_url: `data:${mime};base64,${String(request.data_base64)}` }
               : { content: atob(String(request.data_base64)) }),
           };

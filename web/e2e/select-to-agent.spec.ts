@@ -43,8 +43,12 @@ const SAMPLES: Record<string, Sample> = {
   html: { file: 'page.html', content: '<style>body{margin:20px;font:20px sans-serif}</style><p>Hello from a page</p><script>document.body.textContent="ran"</script>', framed: 'p', quote: '`page.html`:\n\n> Hello from a page\n\n' },
   image: { file: 'shots/login.png', data_url: png, area: /^Part of `shots\/login\.png` \(from \d+, \d+ to \d+, \d+ of 10 x 10 pixels\), attached as `login-area-\w+\.png`:$/ },
   svg: { file: 'art/logo.svg', data_url: svg(400, 200), area: /^Part of `art\/logo\.svg` \(from \d+, \d+ to \d+, \d+ of 400 x 200 pixels\), attached as `logo-area-\w+\.png`:$/ },
+  document: { file: 'plans/budget.xlsx', drag: (file) => [file.locator('[data-cell="1:1"]'), file.locator('[data-cell="2:2"]')], quote: '`plans/budget.xlsx`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
   pdf: { file: 'spec.pdf', data_url: pdf('Total is 42'), drag: (file) => [file.locator('.pdf-text span').first(), file.locator('.pdf-text span').first()], quote: '`spec.pdf`, page 1:\n\n> Total is 42\n\n', area: /^Part of page 1 of `spec\.pdf`, attached as `spec-area-\w+\.png`:$/ },
 };
+
+/** What the desktop read in the document sample. */
+const SHEET = { notes: [], facts: [], parts: [{ kind: 'sheet', name: 'Costs', from: 0, total: 2, blocks: [], grid: [['Tea', '3'], ['Rye', '4']].map((row, i) => ({ number: i + 1, cells: row.map((it, c) => ({ column: c + 1, text: [it] })) })) }] };
 
 /** Opens a chat Noyce started (it has a message box) whose reply links to every file given. */
 async function openChat(page: Page, openApp: () => Promise<void>, kinds: string[], { managed = true } = {}) {
@@ -60,6 +64,7 @@ async function openChat(page: Page, openApp: () => Promise<void>, kinds: string[
   ] }));
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON();
+    if (body.type === 'read_document') return route.fulfill({ json: { type: 'document', document: SHEET } });
     if (body.type !== 'repo_file') return route.continue();
     const kind = kinds.find((it) => SAMPLES[it].file === body.path)!;
     const { file, content, data_url, language = '' } = SAMPLES[kind];

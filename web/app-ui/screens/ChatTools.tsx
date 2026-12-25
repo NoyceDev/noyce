@@ -23,6 +23,7 @@ import { GitConflicts } from '../ui/GitConflicts';
 import type { RepoState } from '../ui/git-actions';
 import { when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import type { ReadDocument } from '../ui/DocumentView';
 import { FileContents } from '../ui/FileContents';
 import type { LoadPicture } from '../ui/MarkdownHtml';
 import { ImageViewer } from '../ui/ImageViewer';
@@ -523,7 +524,7 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
 
 /* ---------- Files and artifacts ---------- */
 
-export interface Preview { /** Found by name before a large folder's search finished. */ searchIncomplete?: boolean; path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** Images in the opening scope, with keys that restore thumbnail focus. */ gallery?: ImageGallery; chatGallery?: ImageGallery }
+export interface Preview { /** Found by name before a large folder's search finished. */ searchIncomplete?: boolean; path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** Chosen for the next message; the desktop does not have it yet. */ unsent?: boolean; /** Images in the opening scope, with keys that restore thumbnail focus. */ gallery?: ImageGallery; chatGallery?: ImageGallery }
 
 /** Opens a file in the chat's folder for the file pane; rejects when it is not there. */
 export function openWorkspaceFile(source: Source, chatId: string, path: string, lookupByName = false): Promise<Preview> {
@@ -562,6 +563,10 @@ export const loadPicture = (source: Source, chat: Chat, folder?: string): LoadPi
   const file = path ? await openWorkspaceFile(source, chat.hostedId || chat.id, path) : null;
   return file?.dataUrl?.startsWith('data:image/') ? file.dataUrl : undefined;
 };
+
+/** Asks the desktop what the document at `path` says (DocumentView.tsx). */
+const loadDocument = (source: Source, chatId: string, path: string): ReadDocument => (ask) =>
+  source.command({ type: 'read_document', session_id: chatId, path, ...ask }, 'document', 60000).then(({ document, picture }) => ({ document, picture }));
 
 /**
  * What a click on a link inside chat or file text does. The page itself never navigates: a web
@@ -630,6 +635,8 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   // Not the chat itself: it is a new object on every refresh, and the pictures would load again.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const picture = useMemo(() => loadPicture(source, chat, folder), [source, chat.id, chat.hostedId, chat.workspace, folder]);
+  const chatId = chat.hostedId || chat.id;
+  const read = useMemo(() => (preview.unsent ? undefined : loadDocument(source, chatId, preview.path)), [source, chatId, preview]);
   const prevPath = useRef(preview.path);
   useEffect(() => {
     if (prevPath.current !== preview.path) {
@@ -773,13 +780,14 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         onLink={(e) => followLink(e, { source, chat, folder, onOpen: (p) => onOpenFile?.(p), onBrowser: onOpenUrl, onError: setNote })}
         picture={picture}
         onEscape={preview.gallery ? closeAndRefocus : undefined}
-        otherwise={<OpenExternalFile source={source} sessionId={chat.id} path={preview.path} remote={isRemoteChat(chat)} />}>
+        read={read}
+        otherwise={preview.unsent ? <p className="ov-empty small faint">{UNSENT}</p> : <OpenExternalFile source={source} sessionId={chat.id} path={preview.path} remote={isRemoteChat(chat)} />}>
         {draft != null
           ? <MonacoEditor value={draft} language={preview.language} path={preview.path} readOnly={busy} diagnostics={diagnostics} selected={editorPick} onChange={(value) => { diagnosticRequest.current = ''; setDiagnostics([]); setDraft(value); }} onSave={() => save()} />
           : shown && gallery ? <ImageViewer src={shown.dataUrl} alt={shown.name} path={shown.dataUrl === preview.dataUrl ? preview.path : shown.name} autoFocus position={gallery.items.length > 1 ? `${shownIndex + 1} of ${gallery.items.length}` : undefined} onPrev={gallery.items.length > 1 ? () => step(-1) : undefined} onNext={gallery.items.length > 1 ? () => step(1) : undefined} onEscape={closeAndRefocus} />
           : undefined}
       </FileContents>
-      {preview.truncated && <p className="term-note">Showing the start of a large file. Open it in your IDE to edit it.</p>}
+      {preview.truncated && saved != null && <p className="term-note">Showing the start of a large file. Open it in your IDE to edit it.</p>}
     </section>
   );
 }
@@ -1189,13 +1197,17 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
 
 /* ---------- Attachments ---------- */
 
+/** Said for a file only the desktop can read, before it is there. */
+export const UNSENT = "Noyce shows what is in this file once you send it. It is attached, and the agent can read it then.";
+
 /** Builds an isolated local preview for a file selected before send. */
 export async function previewLocalFile(file: File): Promise<Preview> {
   const { kind, language } = attachmentPreviewKind(file.name);
+  if (kind === 'document') return { path: file.name, name: file.name, kind, language, truncated: false, inRepo: false, unsent: true };
   if (kind === 'image' || kind === 'pdf') {
-    return { path: file.name, name: file.name, kind, language, dataUrl: await readDataUrl(file), truncated: false, inRepo: false };
+    return { unsent: true, path: file.name, name: file.name, kind, language, dataUrl: await readDataUrl(file), truncated: false, inRepo: false };
   }
-  return { path: file.name, name: file.name, kind, language, content: await file.text(), truncated: false, inRepo: false };
+  return { path: file.name, name: file.name, kind, language, content: await file.text(), truncated: false, inRepo: false, unsent: true };
 }
 
 /** Saves files in Noyce's data folder on the desktop (never in the project) and returns the message to send. */

@@ -16,6 +16,8 @@ export const SELECTS = {
   image: 'area',
   svg: 'area',
   pdf: 'both',
+  // Pictures inside it open in the picture viewer, which selects areas.
+  document: 'text',
   // Not shown at all (Open in external app instead), so there is nothing to select.
   binary: null,
 } as const satisfies Record<string, 'text' | 'area' | 'both' | null>;
@@ -33,17 +35,31 @@ export interface FilePick {
   to?: number;
   page?: number;
   toPage?: number;
+  /** Where else in the file it is, such as "slide 3" or "sheet Costs, cells A1 to B4". */
+  place?: string;
   /** Said after the lines, such as "before the change". */
   note?: string;
 }
 
 /** Selected text of a file as Markdown: where it is from, then the text. Empty for only spaces. */
-export function fileQuote({ path, text, language, from, to, page, toPage, note }: FilePick): string {
+export function fileQuote({ path, text, language, from, to, page, toPage, place, note }: FilePick): string {
   if (!text.trim()) return '';
-  const head = `${span(path)}${range('page', 'pages', page, toPage)}${range('line', 'lines', from, to)}${note ? ` (${note})` : ''}:\n\n`;
+  const head = `${span(path)}${range('page', 'pages', page, toPage)}${range('line', 'lines', from, to)}${place ? `, ${place}` : ''}${note ? ` (${note})` : ''}:\n\n`;
   if (language === undefined) return head + quoteMarkdown(text);
   const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((run) => run.length + 1)));
   return `${head}${fence}${language}\n${text.replace(/\r\n?/g, '\n').replace(/\n+$/, '')}\n${fence}\n\n`;
+}
+
+/** The letters of a spreadsheet column, from 1: 1 is A, 28 is AB. */
+export function columnName(column: number): string {
+  return column > 0 ? columnName(Math.floor((column - 1) / 26)) + String.fromCharCode(65 + ((column - 1) % 26)) : '';
+}
+
+/** The cells between the corners of a selection: "cell B2" or "cells A1 to C4". `cells` are [column, row]. */
+export function cellRange(cells: number[][]): string {
+  const [columns, rows] = [0, 1].map((side) => cells.map((cell) => cell[side]));
+  const [from, to] = [Math.min, Math.max].map((end) => `${columnName(end(...columns))}${end(...rows)}`);
+  return from === to ? `cell ${from}` : `cells ${from} to ${to}`;
 }
 
 export type Point = { x: number; y: number };

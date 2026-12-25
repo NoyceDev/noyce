@@ -16,6 +16,7 @@ pub mod chat_title;
 pub mod containers;
 pub mod credential_sync;
 pub mod device;
+pub mod document;
 pub mod effort;
 pub mod env;
 pub mod file_preview;

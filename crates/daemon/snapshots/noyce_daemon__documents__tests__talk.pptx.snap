@@ -1,0 +1,41 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# talk.pptx
+
+What Noyce read in this file.
+
+## Slide 1
+
+### Why a shop
+
+- Fresh bread
+   - Every morning
+
+[Picture: Plan of the shop (ppt/media/image1.png)]
+
+> Speaker notes: Bring samples of the rye bread.
+
+> Comment by Ben: Shorter title?
+
+## Slide 2
+
+### Sales
+
+Chart: Loaves sold
+
+|  | 2026 |
+| --- | --- |
+| Spring | 1200 |
+| Summer | 950 |
+
+| Day | Hours |
+| --- | --- |
+| Monday | 9 to 5 |
+
+## Slide 3 (hidden)
+
+### Backup
+
+Only if somebody asks

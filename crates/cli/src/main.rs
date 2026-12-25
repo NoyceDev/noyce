@@ -286,9 +286,12 @@ enum Commands {
     },
     /// Run the local MCP server for browser actions, session status, quota and handoff proposals.
     McpServer,
-    /// Internal: prints the words of a PDF.
+    /// Internal: prints what a document says, or a picture inside it.
     #[command(hide = true)]
-    PdfText { file: PathBuf },
+    ReadDocument {
+        file: PathBuf,
+        picture: Option<String>,
+    },
     /// Internal session host process.
     #[command(hide = true)]
     PtyHost {
@@ -447,10 +450,9 @@ async fn run() -> Result<()> {
                 .await
                 .map_err(Into::into)
         }
-        Commands::PdfText { file } => {
-            let words = noyce_daemon::pdf::text(&std::fs::read(file)?);
-            let words = words.ok_or_else(|| anyhow::anyhow!("There are no words in it."))?;
-            std::io::Write::write_all(&mut std::io::stdout(), words.as_bytes()).map_err(Into::into)
+        Commands::ReadDocument { file, picture } => {
+            let read = noyce_daemon::documents::extract(&file, picture.as_deref())?;
+            std::io::Write::write_all(&mut std::io::stdout(), &read).map_err(Into::into)
         }
         Commands::PtyHost {
             session_id,

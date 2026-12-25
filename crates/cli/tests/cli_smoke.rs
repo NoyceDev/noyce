@@ -384,45 +384,24 @@ fn integrate_tags_a_wsl_distro_and_keeps_the_first_backup() {
 }
 
 #[test]
-fn the_words_of_a_pdf_come_from_a_process_of_their_own() {
+fn a_document_is_read_in_a_process_of_its_own() {
     let home = tempfile::tempdir().expect("home");
-    let file = home.path().join("a.pdf");
-    let words = |bytes: &str| {
-        std::fs::write(&file, bytes).expect("write");
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/documents");
+    let read = |file: &std::path::Path, picture: Option<&str>| {
         let mut noyce = common::noyce(home.path());
-        noyce.arg("pdf-text").arg(&file).output().expect("noyce")
+        noyce.arg("read-document").arg(file).args(picture);
+        let out = noyce.output().expect("noyce");
+        assert!(out.status.success(), "{out:?}");
+        out.stdout
     };
-    let page = "BT /F1 14 Tf 60 700 Td (Total 1,204.50) Tj ET";
-    let good = format!(
-        "%PDF-1.4
-1 0 obj
-<</Type/Catalog/Pages 2 0 R>>
-endobj
-2 0 obj
-<</Type/Pages/Count 1/Kids[3 0 R]>>
-endobj
-3 0 obj
-<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>
-endobj
-4 0 obj
-<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>
-endobj
-5 0 obj
-<</Length {}>>stream
-{page}
-endstream
-endobj
-trailer<</Size 6/Root 1 0 R>>
-startxref
-0
-%%EOF",
-        page.len()
-    );
-    let good = words(&good);
-    assert!(good.status.success(), "{good:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&good.stdout).trim(),
-        "Total 1,204.50"
-    );
-    assert!(!words("%PDF-1.4 torn").status.success());
+    for name in ["brief.docx", "talk.pptx", "budget.xlsx", "lease.pdf"] {
+        let words = read(&folder.join(name), None);
+        assert!(words.starts_with(br#"{"Ok":"#), "{name}");
+    }
+    let picture = read(&folder.join("talk.pptx"), Some("ppt/media/image1.png"));
+    assert!(picture.starts_with(b"\x89PNG"));
+    // The daemon gets a sentence for the person, not a failure.
+    let torn = home.path().join("a.pdf");
+    std::fs::write(&torn, "%PDF-1.4 torn").expect("write");
+    assert!(read(&torn, None).starts_with(br#"{"Err":"It is damaged"#));
 }
