@@ -801,6 +801,24 @@ async fn what_waits_in_the_account_through_a_removal_is_read_or_stays() {
     assert_eq!((waits.all.len(), waits.unread, cloud.waiting()), (0, 1, 1));
 }
 
+/// Only so many are read at once, the oldest first.
+#[tokio::test]
+async fn what_nobody_can_read_hides_nothing_that_came_later() {
+    if !on_its_own("jake::account::tests::what_nobody_can_read_hides_nothing_that_came_later") {
+        return;
+    }
+    let cloud = Cloud::new(3, 1);
+    let one = Side::new(&cloud, 1);
+    let say = json!({"kind": "say", "id": "m1", "text": "Hi"});
+    for number in 1..=250 {
+        cloud.leave_as(2, number, 9, &say);
+    }
+    cloud.leave(2, 251, &say);
+    let waits = one.account.waiting(&one.seat, 1).await.unwrap();
+    assert_eq!((waits.all.len(), waits.newer), (1, 250));
+    assert_eq!(waits.all[0].id, id(251));
+}
+
 #[tokio::test]
 async fn only_what_an_approved_device_left_is_read() {
     if !on_its_own("jake::account::tests::only_what_an_approved_device_left_is_read") {

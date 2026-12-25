@@ -606,6 +606,48 @@ async fn nothing_that_waits_is_lost_when_a_device_is_removed() {
     assert!(cloud.waiting() == 0 && !two.house.account.is_leaving().await);
 }
 
+/// As long as something waits under an older key that key is still read, and a device that was
+/// removed has it.
+#[tokio::test]
+async fn what_cannot_be_read_holds_an_older_key_for_thirty_days_at_most() {
+    alone!("what_cannot_be_read_holds_an_older_key_for_thirty_days_at_most");
+    let (cloud, one, _two) = two().await;
+    let say = |text: &str| json!({"kind": "say", "id": text, "text": text});
+    // One that no Noyce reads, and one that cannot be kept here.
+    cloud.leave_as(2, 21, 9, &say("a"));
+    cloud.leave(2, 22, &say("b"));
+    one.world.full.store(true, Ordering::Relaxed);
+    cloud.kept().generation = 2;
+    cloud.kept().roster = 2;
+    // Under the newest key it holds nothing, and waits for an update for as long as it takes.
+    cloud.leave_as(2, 23, 9, &say("c"));
+    one.sit(Seat::In(Arc::new(seat(1, 2, 0, 2))));
+    run(&cloud, &[&one], 40).await;
+    assert!(one.house.here() && cloud.waiting() == 3);
+    assert_eq!(one.house.shown()["trouble"], NEWER);
+    cloud.pass(Duration::from_secs(29 * 86_400));
+    // Noyce is started again, and still knows since when.
+    let one = one.again().await;
+    until(&cloud, &[&one], async || one.house.here()).await;
+    run(&cloud, &[&one], 30).await;
+    assert_eq!(cloud.waiting(), 3);
+    cloud.pass(Duration::from_secs(86_400));
+    run(&cloud, &[&one], 1).await;
+    until(&cloud, &[&one], async || one.house.here()).await;
+    run(&cloud, &[&one], 30).await;
+    let waits: Vec<String> = {
+        let kept = cloud.kept();
+        let waits = kept.inbox.iter().filter(|it| !it.1);
+        waits.map(|it| it.0.id.clone()).collect()
+    };
+    assert_eq!(waits, [id(23)]);
+    // It is not said over by the one that stays.
+    assert_eq!(one.house.shown()["trouble"], GIVEN_UP);
+    run(&cloud, &[&one], 60).await;
+    assert_eq!(one.house.shown()["trouble"], GIVEN_UP);
+    assert_eq!(cloud.waiting(), 1);
+}
+
 #[tokio::test]
 async fn what_waits_for_a_jake_that_was_started_over_is_not_dropped_in_silence() {
     alone!("what_waits_for_a_jake_that_was_started_over_is_not_dropped_in_silence");

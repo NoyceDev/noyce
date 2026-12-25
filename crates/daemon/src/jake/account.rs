@@ -52,6 +52,12 @@ const SMALL_PAGE: usize = 10;
 /// The pref with [`Mark`], and the one with messages that wait to be sent from here.
 const MARK: &str = "jake_account";
 const LEAVING: &str = "jake_leaving";
+/// The pref with when each message that cannot be taken and holds an older key was first seen here.
+const STUCK: &str = "jake_stuck";
+/// How long, in seconds, such a message holds that key.
+const HOLDS: i64 = 30 * 86_400;
+/// Messages read in one call.
+pub(super) const WAITING: usize = 100;
 /// The pref with values the account has to get and may not have yet, sealed, by their names.
 const SAFE: &str = "jake_safe";
 /// The item that says what all the others are: a hash over the last version of each. It is written
@@ -85,8 +91,8 @@ pub(super) trait Storage: Send + Sync {
     /// The next items written after a position, each with its own.
     fn items(&self, after: i64, most: usize)
     -> BoxFuture<'_, Result<Vec<(i64, Item)>, CloudError>>;
-    /// The messages that wait, the oldest first.
-    fn waiting(&self) -> BoxFuture<'_, Result<Vec<Message>, CloudError>>;
+    /// The messages that wait, the oldest first: at most [`WAITING`], after the first `skip`.
+    fn waiting(&self, skip: usize) -> BoxFuture<'_, Result<Vec<Message>, CloudError>>;
 }
 
 /// The account this computer is signed in to.
@@ -141,15 +147,17 @@ impl Storage for Live {
         })
     }
 
-    fn waiting(&self) -> BoxFuture<'_, Result<Vec<Message>, CloudError>> {
+    fn waiting(&self, skip: usize) -> BoxFuture<'_, Result<Vec<Message>, CloudError>> {
         Box::pin(async move {
             let auth = link::auth(&self.0).await.map_err(|_| CloudError::Failed)?;
             let rest = Rest {
                 client: &self.0,
                 auth: &auth,
             };
-            let query = "&taken_at=is.null&select=id,sender,generation,format,sealed&order=created_at&limit=100";
-            let rows = rest.rows(&rest.table("noyce_jake_inbox", query)).await?;
+            let query = format!(
+                "&taken_at=is.null&select=id,sender,generation,format,sealed&order=created_at,id&limit={WAITING}&offset={skip}"
+            );
+            let rows = rest.rows(&rest.table("noyce_jake_inbox", &query)).await?;
             let read = |row: &Value| {
                 Some(Message {
                     id: row["id"].as_str()?.to_owned(),
@@ -344,6 +352,8 @@ pub(super) struct Pushed {
 pub(super) struct Waited {
     pub id: String,
     pub from: String,
+    /// Sealed with an older key than the newest one.
+    pub old: bool,
     pub content: Value,
 }
 
@@ -355,6 +365,8 @@ pub(super) struct Waiting {
     pub newer: usize,
     /// So many could not be read or kept here. They stay, and the person hears of it.
     pub unread: usize,
+    /// Those of all these under an older key, by id: nothing older is given up while they wait.
+    pub stuck: Vec<String>,
 }
 
 /// Jake's items in the account and what this computer knows of them.
@@ -983,40 +995,95 @@ impl Account {
     /// The messages that wait and can be opened. Only what no approved device wrote is thrown away.
     pub(super) async fn waiting(&self, seat: &Seated, epoch: i64) -> Result<Waiting, Trouble> {
         let mut waits = Waiting::default();
-        for it in self.storage.waiting().await? {
-            let known = seat.devices.iter().any(|device| device.id == it.from);
-            let content = match seat.ring.key(it.generation) {
-                // Its key is on the way here.
-                Err(VaultError::OtherGeneration(of)) if of > seat.ring.generation() => {
-                    return Err(Trouble::Key);
-                }
-                // A device that was removed has that key too, so this may not be from who it says.
-                Err(_) if known => {
-                    waits.unread += 1;
-                    continue;
-                }
-                Ok(key) if known => match key.open_message(&seat.owner, &it, FORMAT) {
-                    Err(VaultError::NewerFormat) => {
-                        waits.newer += 1;
-                        continue;
-                    }
-                    content => content.ok(),
-                },
-                _ => None,
-            };
-            match content.and_then(|it| serde_json::from_slice(&it).ok()) {
-                Some(content) => waits.all.push(Waited {
-                    id: it.id,
-                    from: it.from,
-                    content,
-                }),
-                None => {
-                    tracing::warn!("a message for Jake was not written by one of his devices");
-                    self.taken(seat, epoch, &it.id).await?;
-                }
+        // Those that stay come first each time and hide nothing. The account keeps a thousand.
+        for _ in 0..10 {
+            let page = self.storage.waiting(waits.newer + waits.unread).await?;
+            let last = page.len() < WAITING;
+            for it in page {
+                self.look_at(seat, epoch, it, &mut waits).await?;
+            }
+            if last || !waits.all.is_empty() {
+                break;
             }
         }
         Ok(waits)
+    }
+
+    async fn look_at(
+        &self,
+        seat: &Seated,
+        epoch: i64,
+        it: Message,
+        waits: &mut Waiting,
+    ) -> Result<(), Trouble> {
+        let old = it.generation < seat.ring.generation();
+        let known = seat.devices.iter().any(|device| device.id == it.from);
+        let content = match seat.ring.key(it.generation) {
+            // Its key is on the way here.
+            Err(VaultError::OtherGeneration(of)) if of > seat.ring.generation() => {
+                return Err(Trouble::Key);
+            }
+            // A device that was removed has that key too, so this may not be from who it says.
+            Err(_) if known => {
+                waits.unread += 1;
+                waits.stuck.extend(old.then_some(it.id));
+                return Ok(());
+            }
+            Ok(key) if known => match key.open_message(&seat.owner, &it, FORMAT) {
+                Err(VaultError::NewerFormat) => {
+                    waits.newer += 1;
+                    waits.stuck.extend(old.then_some(it.id));
+                    return Ok(());
+                }
+                content => content.ok(),
+            },
+            _ => None,
+        };
+        match content.and_then(|it| serde_json::from_slice(&it).ok()) {
+            Some(content) => waits.all.push(Waited {
+                id: it.id,
+                from: it.from,
+                old,
+                content,
+            }),
+            None => {
+                tracing::warn!("a message for Jake was not written by one of his devices");
+                self.taken(seat, epoch, &it.id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives up what cannot be taken and has held an older key for too long. `stuck` is all of
+    /// that now. Counted from when this computer first saw it: what the account says of its age
+    /// is only its word. Answers how many went.
+    pub(super) async fn give_up(
+        &self,
+        seat: &Seated,
+        epoch: i64,
+        stuck: Vec<String>,
+        now: DateTime<Utc>,
+    ) -> Result<usize, Trouble> {
+        let now = now.timestamp();
+        let since = store(&self.db, move |db| {
+            let kept = db.conn_query_pref(STUCK)?;
+            let before: BTreeMap<String, i64> = kept
+                .and_then(|it| serde_json::from_str(&it).ok())
+                .unwrap_or_default();
+            let first = |id: &str| before.get(id).map_or(now, |it| now.min(*it));
+            let since = stuck.into_iter().map(|id| (first(&id), id));
+            let since: BTreeMap<String, i64> = since.map(|(first, id)| (id, first)).collect();
+            if since != before {
+                db.conn_execute_pref(STUCK, &json!(since).to_string())?;
+            }
+            Ok(since)
+        });
+        let mut gone = 0;
+        for (id, _) in since.await?.iter().filter(|it| now - *it.1 >= HOLDS) {
+            tracing::warn!("a message for Jake that could not be read or kept was given up");
+            gone += usize::from(self.taken(seat, epoch, id).await?);
+        }
+        Ok(gone)
     }
 
     /// Leaves something for the computer that has him. Kept here, sealed, until the account has it.
