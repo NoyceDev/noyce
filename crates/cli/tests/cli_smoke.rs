@@ -389,7 +389,8 @@ fn a_document_is_read_in_a_process_of_its_own() {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/documents");
     let read = |file: &std::path::Path, picture: Option<&str>| {
         let mut noyce = common::noyce(home.path());
-        noyce.arg("read-document").arg(file).args(picture);
+        noyce.arg("read-document").arg(file);
+        noyce.args(picture.map(|it| format!("--entry={it}")));
         let out = noyce.output().expect("noyce");
         assert!(out.status.success(), "{out:?}");
         out.stdout

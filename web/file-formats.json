@@ -1,0 +1,355 @@
+[
+  {
+    "group": "Text and code",
+    "name": "Plain text, logs and subtitles",
+    "extensions": [
+      "txt",
+      "log",
+      "srt",
+      "vtt"
+    ],
+    "kind": "text",
+    "reads": "The text, in any common encoding. A large one is searched and shown in pieces."
+  },
+  {
+    "group": "Text and code",
+    "name": "Markdown",
+    "extensions": [
+      "md"
+    ],
+    "kind": "markdown",
+    "reads": "The text; the viewer draws it."
+  },
+  {
+    "group": "Text and code",
+    "name": "JSON and JSON Lines",
+    "extensions": [
+      "json",
+      "jsonl",
+      "ndjson"
+    ],
+    "kind": "json",
+    "reads": "The text."
+  },
+  {
+    "group": "Text and code",
+    "name": "XML, YAML, TOML and SQL",
+    "extensions": [
+      "xml",
+      "yaml",
+      "yml",
+      "toml",
+      "sql"
+    ],
+    "kind": "code",
+    "reads": "The text, with colors in the viewer."
+  },
+  {
+    "group": "Text and code",
+    "name": "Web pages",
+    "extensions": [
+      "html",
+      "htm"
+    ],
+    "kind": "code",
+    "reads": "The source, and for agents also its headings, lists and tables as text. Nothing in it runs or loads."
+  },
+  {
+    "group": "Documents",
+    "name": "PDF",
+    "extensions": [
+      "pdf"
+    ],
+    "kind": "pdf",
+    "reads": "Pages, bookmarks, form fields and comments. Pages that are pictures, such as a scan, are read with the text recognition of the computer."
+  },
+  {
+    "group": "Documents",
+    "name": "Word",
+    "extensions": [
+      "docx"
+    ],
+    "kind": "document",
+    "reads": "Text, tables, pictures, comments, footnotes and tracked changes."
+  },
+  {
+    "group": "Documents",
+    "name": "PowerPoint",
+    "extensions": [
+      "pptx"
+    ],
+    "kind": "document",
+    "reads": "Slides with their notes, tables, charts and pictures."
+  },
+  {
+    "group": "Documents",
+    "name": "Excel",
+    "extensions": [
+      "xlsx"
+    ],
+    "kind": "document",
+    "reads": "Every sheet with values, formulas and comments."
+  },
+  {
+    "group": "Documents",
+    "name": "Word and PowerPoint 97 to 2003",
+    "extensions": [
+      "doc",
+      "ppt"
+    ],
+    "kind": "document",
+    "reads": "The words, comments and speaker notes. Pictures are left out."
+  },
+  {
+    "group": "Documents",
+    "name": "Excel 97 to 2003 and binary Excel",
+    "extensions": [
+      "xls",
+      "xlsb"
+    ],
+    "kind": "document",
+    "reads": "Every sheet with values and formulas."
+  },
+  {
+    "group": "Documents",
+    "name": "OpenDocument",
+    "extensions": [
+      "odt",
+      "ods",
+      "odp"
+    ],
+    "kind": "document",
+    "reads": "Text, tables, pictures, comments and footnotes, sheets with formulas, and slides with their notes."
+  },
+  {
+    "group": "Documents",
+    "name": "Rich Text",
+    "extensions": [
+      "rtf"
+    ],
+    "kind": "document",
+    "reads": "Text and tables. Pictures are left out."
+  },
+  {
+    "group": "Documents",
+    "name": "Electronic books",
+    "extensions": [
+      "epub"
+    ],
+    "kind": "document",
+    "reads": "The chapters in order, with their pictures."
+  },
+  {
+    "group": "Documents",
+    "name": "Apple Pages, Numbers and Keynote",
+    "extensions": [
+      "pages",
+      "numbers",
+      "key"
+    ],
+    "kind": "document",
+    "reads": "The preview in the file and the words Noyce finds, which may be incomplete. Export as PDF or Office for all of it."
+  },
+  {
+    "group": "Data and notebooks",
+    "name": "Jupyter notebooks",
+    "extensions": [
+      "ipynb"
+    ],
+    "kind": "document",
+    "reads": "Cells in order with their numbers, code, text, tables and plots. Very long outputs are cut."
+  },
+  {
+    "group": "Data and notebooks",
+    "name": "CSV and TSV",
+    "extensions": [
+      "csv",
+      "tsv"
+    ],
+    "kind": "csv",
+    "reads": "A table. The separator and the encoding are found by themselves."
+  },
+  {
+    "group": "Data and notebooks",
+    "name": "SQLite",
+    "extensions": [
+      "db",
+      "sqlite",
+      "sqlite3"
+    ],
+    "kind": "document",
+    "reads": "Tables, their columns and definitions, and the first 200 rows of each. The file is never changed."
+  },
+  {
+    "group": "Data and notebooks",
+    "name": "Parquet",
+    "extensions": [
+      "parquet"
+    ],
+    "kind": "document",
+    "reads": "The columns and the first 200 rows."
+  },
+  {
+    "group": "Email and archives",
+    "name": "Email",
+    "extensions": [
+      "eml",
+      "msg"
+    ],
+    "kind": "document",
+    "reads": "Who it is from and to, its text, and the files attached to it. Each one opens on its own."
+  },
+  {
+    "group": "Email and archives",
+    "name": "Saved web pages",
+    "extensions": [
+      "mht",
+      "mhtml"
+    ],
+    "kind": "document",
+    "reads": "The text and pictures of the page."
+  },
+  {
+    "group": "Email and archives",
+    "name": "Archives",
+    "extensions": [
+      "zip",
+      "tar",
+      "tgz",
+      "gz",
+      "7z"
+    ],
+    "kind": "document",
+    "reads": "The list of files in it. One file at a time is opened; nothing is unpacked to the disk."
+  },
+  {
+    "group": "Pictures",
+    "name": "PNG, JPEG, WebP and GIF",
+    "extensions": [
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "gif"
+    ],
+    "kind": "image",
+    "reads": "The picture, and the words in it with Text. Agents get a smaller copy of a very large one, and one that is turned the right way."
+  },
+  {
+    "group": "Pictures",
+    "name": "SVG",
+    "extensions": [
+      "svg"
+    ],
+    "kind": "svg",
+    "reads": "The drawing, a PNG of it for agents, and the words in it."
+  },
+  {
+    "group": "Pictures",
+    "name": "BMP and ICO",
+    "extensions": [
+      "bmp",
+      "ico"
+    ],
+    "kind": "image",
+    "reads": "The picture, with a PNG or JPEG copy for agents."
+  },
+  {
+    "group": "Pictures",
+    "name": "TIFF",
+    "extensions": [
+      "tif",
+      "tiff"
+    ],
+    "kind": "image",
+    "reads": "The first page, with a PNG or JPEG copy for agents."
+  },
+  {
+    "group": "Pictures",
+    "name": "HEIC, HEIF and AVIF",
+    "extensions": [
+      "heic",
+      "heif",
+      "avif"
+    ],
+    "kind": "image",
+    "reads": "The picture, with a PNG or JPEG copy for agents. The computer's own tools open it: see below the list."
+  },
+  {
+    "group": "Video and sound",
+    "name": "Video",
+    "extensions": [
+      "mp4",
+      "mov",
+      "webm",
+      "mkv",
+      "avi"
+    ],
+    "kind": "video",
+    "reads": "Pictures of its frames with their times, what changes on the picture, and what is said. Needs ffmpeg: see below the list."
+  },
+  {
+    "group": "Video and sound",
+    "name": "Sound",
+    "extensions": [
+      "mp3",
+      "wav",
+      "m4a",
+      "ogg",
+      "flac"
+    ],
+    "kind": "audio",
+    "reads": "What is said, with the times. Needs ffmpeg: see below the list."
+  },
+  {
+    "group": "Drawings and designs",
+    "name": "Photoshop",
+    "extensions": [
+      "psd",
+      "psb"
+    ],
+    "kind": "document",
+    "reads": "The flattened picture, also as a PNG for agents, and the layers with their names and texts."
+  },
+  {
+    "group": "Drawings and designs",
+    "name": "Sketch",
+    "extensions": [
+      "sketch"
+    ],
+    "kind": "document",
+    "reads": "The preview in the file, also for agents, and the pages with their layers and texts."
+  },
+  {
+    "group": "Drawings and designs",
+    "name": "Figma",
+    "extensions": [
+      "fig"
+    ],
+    "kind": "document",
+    "reads": "The preview in the file. Export frames as PNG, SVG or PDF for the rest: Figma does not publish its format."
+  },
+  {
+    "group": "Drawings and designs",
+    "name": "draw.io",
+    "extensions": [
+      "drawio",
+      "dio"
+    ],
+    "kind": "document",
+    "reads": "Every page with its shapes, their words and what is connected to what."
+  },
+  {
+    "group": "Drawings and designs",
+    "name": "Mermaid and PlantUML",
+    "extensions": [
+      "mmd",
+      "mermaid",
+      "puml",
+      "plantuml",
+      "pu"
+    ],
+    "kind": "code",
+    "reads": "The source."
+  }
+]

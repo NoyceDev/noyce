@@ -225,7 +225,7 @@ fn has_drive(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-fn percent_decode(text: &str) -> Option<String> {
+pub(crate) fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -638,7 +638,7 @@ pub(crate) fn preview_workspace_file(root: &Path, rel_raw: &str) -> Result<Value
             }
         }
         let lossy = std::str::from_utf8(&bytes).is_err();
-        out["content"] = json!(String::from_utf8_lossy(&bytes));
+        out["content"] = json!(crate::documents::text::decode(&bytes).0);
         out["lossy"] = json!(lossy || policy.kind == PreviewKind::Binary);
         if !truncated && !lossy && policy.kind != PreviewKind::Binary {
             out["revision"] = json!(revision(&bytes));
@@ -690,7 +690,7 @@ pub(crate) fn preview_from_bytes(rel_display: &str, size: u64, bytes: &[u8]) -> 
             }
         }
         let lossy = std::str::from_utf8(&bytes).is_err();
-        out["content"] = json!(String::from_utf8_lossy(&bytes));
+        out["content"] = json!(crate::documents::text::decode(&bytes).0);
         out["lossy"] = json!(lossy || policy.kind == PreviewKind::Binary);
         if !truncated && !lossy && policy.kind != PreviewKind::Binary {
             out["revision"] = json!(revision(&bytes));

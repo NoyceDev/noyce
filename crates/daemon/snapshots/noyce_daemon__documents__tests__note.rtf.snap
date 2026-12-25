@@ -1,0 +1,19 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# note.rtf
+
+What Noyce read in this file.
+
+Note: There are pictures in this file that Noyce does not show.
+
+Grüße aus München
+
+Open from seven — every day.
+
+| Rye | 4.50 |
+| --- | --- |
+| Rolls | 0.80 |
+
+Emoji: 😀

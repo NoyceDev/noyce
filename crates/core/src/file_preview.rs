@@ -114,6 +114,11 @@ const CODE: &[(&str, &str)] = &[
     ("yaml", "yaml"),
     ("yml", "yaml"),
     ("css", "css"),
+    ("mmd", ""),
+    ("mermaid", ""),
+    ("puml", ""),
+    ("plantuml", ""),
+    ("pu", ""),
     ("scss", "css"),
     ("html", "html"),
     ("htm", "html"),
@@ -122,6 +127,11 @@ const CODE: &[(&str, &str)] = &[
     ("patch", "diff"),
     ("dockerfile", "dockerfile"),
     ("makefile", "makefile"),
+];
+
+/// Extensions that are text whatever its encoding, besides [`CODE`].
+const TEXT: &[&str] = &[
+    "txt", "log", "md", "markdown", "mdx", "json", "jsonl", "ndjson", "geojson", "csv", "tsv",
 ];
 
 /// Classifies a file by extension, then by content when the extension is unknown.
@@ -162,16 +172,32 @@ pub fn classify(name: &str, head: &[u8]) -> PreviewPolicy {
         "m4a" => return policy(PreviewKind::Audio, "audio/mp4", ""),
         "ogg" => return policy(PreviewKind::Audio, "audio/ogg", ""),
         "flac" => return policy(PreviewKind::Audio, "audio/flac", ""),
-        _ => {}
+        "bmp" => return policy(PreviewKind::Image, "image/bmp", ""),
+        "ico" => return policy(PreviewKind::Image, "image/x-icon", ""),
+        "avif" => return policy(PreviewKind::Image, "image/avif", ""),
+        "heic" | "heif" => return policy(PreviewKind::Image, "image/heic", ""),
+        "db" if !head.is_empty() && !head.starts_with(b"SQLite format 3\0") => {}
+        _ => {
+            use PreviewKind::{Document, Image};
+            let format = crate::file_formats::by_extension(&ext);
+            if let Some(it) = format.filter(|it| matches!(it.kind, Document | Image)) {
+                return policy(it.kind, it.mime_type, "");
+            }
+        }
     }
     let sniff = &head[..head.len().min(SNIFF_BYTES)];
-    if sniff.contains(&0) {
+    let is_text = TEXT.contains(&ext.as_str()) || CODE.iter().any(|(it, _)| *it == ext);
+    // Text of another encoding than UTF-8 is text too: UTF-16 has zeros in it, but says so first.
+    let wide = is_text && (sniff.starts_with(b"\xff\xfe") || sniff.starts_with(b"\xfe\xff"));
+    if sniff.contains(&0) && !wide {
         return policy(PreviewKind::Binary, "application/octet-stream", "");
     }
     match ext.as_str() {
         "md" | "markdown" | "mdx" => policy(PreviewKind::Markdown, "text/markdown", ""),
-        "json" | "jsonl" | "geojson" => policy(PreviewKind::Json, "application/json", "json"),
-        "csv" => policy(PreviewKind::Csv, "text/csv", ""),
+        "json" | "jsonl" | "ndjson" | "geojson" => {
+            policy(PreviewKind::Json, "application/json", "json")
+        }
+        "csv" | "tsv" => policy(PreviewKind::Csv, "text/csv", ""),
         _ => CODE.iter().find(|(e, _)| *e == ext).map_or_else(
             || {
                 // Invalid UTF-8 outside a cut multibyte tail means binary.
@@ -179,7 +205,7 @@ pub fn classify(name: &str, head: &[u8]) -> PreviewPolicy {
                     Ok(_) => true,
                     Err(err) => err.error_len().is_none(),
                 };
-                if valid {
+                if valid || is_text {
                     policy(PreviewKind::Text, "text/plain", "")
                 } else {
                     policy(PreviewKind::Binary, "application/octet-stream", "")
@@ -196,7 +222,9 @@ pub fn read_budget(policy: &PreviewPolicy, size: u64) -> (u64, bool) {
     if policy.is_media() {
         (0, false)
     } else if policy.is_inline_binary() {
-        if size > INLINE_BYTES_CAP {
+        // A browser cannot draw it: the console asks for a copy that it can.
+        let foreign = matches!(policy.mime_type, "image/heic" | "image/tiff");
+        if size > INLINE_BYTES_CAP || foreign {
             (0, true)
         } else {
             (size, false)
@@ -254,6 +282,10 @@ mod tests {
             ("rows.csv", PreviewKind::Csv),
             ("src/main.rs", PreviewKind::Code),
             ("notes.txt", PreviewKind::Text),
+            ("photo.HEIC", PreviewKind::Image),
+            ("rows.tsv", PreviewKind::Csv),
+            ("plot.ipynb", PreviewKind::Document),
+            ("thumbs.db", PreviewKind::Text),
             ("Makefile", PreviewKind::Code),
         ] {
             assert_eq!(classify(name, b"hello").kind, kind, "{name}");
@@ -269,6 +301,11 @@ mod tests {
             classify("a.dat", &[0xff, 0xfe, 0x41]).kind,
             PreviewKind::Binary
         );
+        // Text says so by its name or its first bytes, whatever its encoding.
+        let wide = b"\xff\xfea\0b\0";
+        assert_eq!(classify("a.log", wide).kind, PreviewKind::Text);
+        assert_eq!(classify("a.csv", b"caf\xe9;1").kind, PreviewKind::Csv);
+        assert_eq!(classify("a.txt", b"caf\xe9").kind, PreviewKind::Text);
         // A multibyte character cut at the sniff boundary is still text.
         assert_eq!(
             classify("a.txt", &[b'a', 0xe2, 0x82]).kind,
@@ -318,10 +355,41 @@ pub fn attached_files(text: &str) -> Vec<&str> {
     files
 }
 
-/// The pictures among them.
+/// The copy of a picture for agents: `made` is the path of the file and `.noyce.png` or
+/// `.noyce.jpg`.
+fn is_copy_of(made: &str, path: &str) -> bool {
+    matches!(made.strip_prefix(path), Some(".noyce.png" | ".noyce.jpg"))
+}
+
+/// Whether Noyce made this file beside an attachment, for the agent: its words or a picture.
+#[must_use]
+pub fn is_made(path: &str) -> bool {
+    [".noyce.md", ".noyce.png", ".noyce.jpg"]
+        .iter()
+        .any(|end| path.ends_with(end))
+}
+
+/// Whether agents open pictures of this MIME type themselves.
+#[must_use]
+pub fn agents_open(mime_type: &str) -> bool {
+    matches!(
+        mime_type,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
+}
+
+/// The pictures among them that agents can open: the copy Noyce made instead of the picture
+/// itself where there is one.
 pub fn attached_pictures(text: &str) -> impl Iterator<Item = &str> {
-    let files = attached_files(text).into_iter();
-    files.filter(|path| classify(path, &[]).kind == PreviewKind::Image)
+    let files = attached_files(text);
+    let copied: Vec<&str> = files
+        .iter()
+        .filter(|path| files.iter().any(|made| is_copy_of(made, path)))
+        .copied()
+        .collect();
+    files
+        .into_iter()
+        .filter(move |path| agents_open(classify(path, &[]).mime_type) && !copied.contains(path))
 }
 
 /// Local Markdown link destinations referenced by a conversation, independent of provider.
@@ -370,6 +438,12 @@ mod reference_tests {
         assert_eq!(
             super::attached_files(text),
             ["/a/b.png", "C:\\c d.pdf", "/e"]
+        );
+        let text = "Attached files:\n- /a.heic\n- /a.heic.noyce.jpg\n- /b.png\n- /b.png.noyce.png\n- /c.png\n- /d.tiff";
+        let pictures: Vec<_> = super::attached_pictures(text).collect();
+        assert_eq!(
+            pictures,
+            ["/a.heic.noyce.jpg", "/b.png.noyce.png", "/c.png"]
         );
         assert!(super::attached_files("- /a\nAttached files: none\n- /b").is_empty());
     }

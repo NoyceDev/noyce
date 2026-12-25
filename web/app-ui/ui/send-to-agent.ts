@@ -4,7 +4,7 @@
 
 import { quoteMarkdown } from './side-chat';
 
-/** How each kind of file is selected from: its text, an area of its picture, or both. */
+/** How each kind of file is selected from: its text, or also an area of its picture. */
 export const SELECTS = {
   text: 'text',
   code: 'text',
@@ -13,17 +13,18 @@ export const SELECTS = {
   markdown: 'text',
   html: 'text',
   other: 'text',
-  image: 'area',
-  svg: 'area',
+  // As a picture, or the words in it.
+  image: 'both',
+  svg: 'both',
   pdf: 'both',
   // Pictures inside it open in the picture viewer, which selects areas.
   document: 'text',
   // One frame is a picture; what is said and what changes is text.
   video: 'both',
   audio: 'text',
-  // Not shown at all (Open in external app instead), so there is nothing to select.
-  binary: null,
-} as const satisfies Record<string, 'text' | 'area' | 'both' | null>;
+  // What kind of file it is, or the list of files in it.
+  binary: 'text',
+} as const satisfies Record<string, 'text' | 'both'>;
 export type FileKind = keyof typeof SELECTS;
 
 const span = (text: string) => (text.includes('`') ? `\`\`${text}\`\`` : `\`${text}\``);
@@ -64,6 +65,9 @@ export function cellRange(cells: number[][]): string {
   const [from, to] = [Math.min, Math.max].map((end) => `${columnName(end(...columns))}${end(...rows)}`);
   return from === to ? `cell ${from}` : `cells ${from} to ${to}`;
 }
+
+/** The rows of a database table a selection covers: "rows 2 to 5". */
+export const rowRange = (cells: number[][]): string => range('row', 'rows', Math.min(...cells.map((cell) => cell[1])), Math.max(...cells.map((cell) => cell[1]))).slice(2);
 
 export type Point = { x: number; y: number };
 /** A box in the picture's own pixels. */

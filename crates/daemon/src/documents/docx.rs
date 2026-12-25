@@ -487,6 +487,8 @@ fn flat(blocks: Vec<Block>) -> (Vec<Run>, Vec<Aside>) {
                     }
                 }
             }
+            Body::Code { text, .. } | Body::Markdown { text } => runs.push(Run::Plain(text)),
+            Body::File { name, .. } => runs.push(Run::Plain(name)),
             Body::Picture { alt, entry } => {
                 let name = if alt.is_empty() { entry } else { alt };
                 runs.push(Run::Plain(format!("[Picture: {name}]")));

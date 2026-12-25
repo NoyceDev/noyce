@@ -2,37 +2,19 @@
 // draws a file's contents: the file pane and the preview before a chat both use it. A new kind of
 // file goes in VIEWERS here and in SELECTS (send-to-agent.ts); neither compiles without the other.
 
-import MarkdownIt from 'markdown-it';
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DocumentView, type ReadFile } from './DocumentView';
-import { highlightLines, isCode } from './highlight';
+import { reason } from './format';
+import { highlightLines } from './highlight';
 import { ImageViewer } from './ImageViewer';
 import { MediaView } from './MediaView';
-import { type LoadPicture, MarkdownHtml, picturesAsLinks } from './MarkdownHtml';
+import type { LoadPicture } from './MarkdownHtml';
+import { MarkdownView } from './MarkdownView';
 import { PdfView } from './PdfView';
 import { type FileKind, SELECTS } from './send-to-agent';
 import { type EditorPick, FileSelection } from './SendToAgent';
-
-/** Only real web addresses become links: "AGENTS.md" and "README.md" are file names, not domains. */
-export function onlyWebLinks(md: MarkdownIt): void {
-  (md as unknown as { linkify: { set: (options: object) => void } }).linkify.set({ fuzzyLink: false, fuzzyEmail: false, fuzzyIP: false });
-}
-
-// html: false escapes any HTML in the file, so rendering it is safe.
-const md = new MarkdownIt({ html: false, linkify: true, highlight: (code, lang) => (isCode(lang, '') ? highlightLines(code, lang).join(String.fromCharCode(10)) : '') });
-onlyWebLinks(md);
-picturesAsLinks(md);
-// Each block keeps the lines it was written on, so text selected in it can say where it is.
-md.core.ruler.push('source_lines', (state) => {
-  for (const token of state.tokens) if (token.map && token.nesting >= 0) token.attrSet('data-lines', `${token.map[0] + 1}-${Math.max(token.map[0] + 1, token.map[1])}`);
-});
-
-/** A Markdown file as it reads, with the pictures it names. */
-function MarkdownView({ text, onLink, picture }: { text: string; onLink?: (event: React.MouseEvent) => void; picture?: LoadPicture }) {
-  const words = !picture;
-  const html = useMemo(() => md.render(text, { words }), [text, words]);
-  return <MarkdownHtml className="md file-md" html={html} picture={picture} onClick={onLink} />;
-}
+import { LoadError, SkImage } from './Skeleton';
+import { TextWindow } from './TextWindow';
 
 /** A file's text with line numbers and syntax colors, like an editor shows it. */
 function CodeView({ text, language, path }: { text: string; language: string; path: string }) {
@@ -82,26 +64,48 @@ function PdfFile({ file, read }: { file: ShownFile; read?: ReadFile }) {
   return file.dataUrl && <PdfView path={file.path} name={file.name} src={file.dataUrl} tools={tools} />;
 }
 
-export interface ShownFile { path: string; name: string; kind: string; language: string; dataUrl?: string }
+/** A picture browsers do not draw, or a very large one: the desktop makes a copy they can. */
+function MadePicture({ file, read, onEscape }: { file: ShownFile; read: ReadFile; onEscape?: () => void }) {
+  const [src, setSrc] = useState('');
+  const [failed, setFailed] = useState('');
+  const load = useCallback(() => {
+    let live = true;
+    setFailed('');
+    read({ picture: '' })
+      .then((reply) => { if (live) setSrc(String(reply.picture)); })
+      .catch((error: unknown) => { if (live) setFailed(reason(error, 'The desktop did not answer.')); });
+    return () => { live = false; };
+  }, [read]);
+  useEffect(load, [load]);
+  if (failed) return <div className="ov-empty"><LoadError what={file.name} reason={failed} recovery="" onRetry={load} compact /></div>;
+  return src ? <ImageViewer src={src} alt={file.name} path={file.path} onEscape={onEscape} /> : <SkImage label={`Opening ${file.name}`} />;
+}
+
+export interface ShownFile { path: string; name: string; kind: string; language: string; dataUrl?: string; truncated?: boolean }
 type Viewer = (file: ShownFile, text: string | null | undefined, more: { onLink?: (event: React.MouseEvent) => void; picture?: LoadPicture; read?: ReadFile; onEscape?: () => void }) => ReactNode;
 
-const code: Viewer = (file, text) => text != null && <CodeView text={text} language={file.language} path={file.path} />;
-const picture: Viewer = (file, _text, { onEscape }) => file.dataUrl && <ImageViewer src={file.dataUrl} alt={file.name} path={file.path} onEscape={onEscape} />;
+const code: Viewer = (file, text, { read }) => (file.truncated && read
+  ? <TextWindow path={file.path} name={file.name} language={file.language} read={read} />
+  : text != null && <CodeView text={text} language={file.language} path={file.path} />);
+const words: Viewer = (file, _text, { read, onLink }) => read && <DocumentView path={file.path} name={file.name} read={read} onLink={onLink} />;
+const picture: Viewer = (file, _text, { read, onEscape }) => (file.dataUrl
+  ? <ImageViewer src={file.dataUrl} alt={file.name} path={file.path} onEscape={onEscape} />
+  : read && <MadePicture file={file} read={read} onEscape={onEscape} />);
 const VIEWERS: Record<FileKind, Viewer> = {
   text: code,
   code,
   json: code,
-  csv: code,
+  csv: (file, text, more) => words(file, text, more) || code(file, text, more),
   other: code,
   markdown: (_file, text, { onLink, picture: load }) => text != null && <MarkdownView text={text} onLink={onLink} picture={load} />,
   html: (file, text) => text != null && <PageView name={file.name} text={text} />,
   image: picture,
   svg: picture,
   pdf: (file, _text, { read }) => (file.dataUrl || read) && <PdfFile key={file.path} file={file} read={read} />,
-  document: (file, _text, { read }) => read && <DocumentView path={file.path} name={file.name} read={read} />,
+  document: words,
   video: (file, _text, { read }) => <MediaView key={file.path} file={file} read={read} />,
   audio: (file, _text, { read }) => <MediaView key={file.path} file={file} read={read} />,
-  binary: () => null,
+  binary: words,
 };
 
 /**
@@ -111,7 +115,7 @@ const VIEWERS: Record<FileKind, Viewer> = {
 export function FileContents({ file, text, asCode = false, onLink, picture: load, read, onEscape, otherwise, note, editor, children }: {
   file: ShownFile;
   text?: string | null;
-  /** Shows the file's text rather than what it draws. */
+  /** Shows the file's text rather than what it draws; for a picture, the words in it. */
   asCode?: boolean;
   onLink?: (event: React.MouseEvent) => void;
   /** Loads the pictures a Markdown file names. */
@@ -129,12 +133,12 @@ export function FileContents({ file, text, asCode = false, onLink, picture: load
   const kind = file.kind in SELECTS ? (file.kind as FileKind) : 'other';
   // Selected text of another file must not linger over this one.
   useEffect(() => () => { window.getSelection()?.removeAllRanges(); }, [file.path]);
-  const shown = children ?? ((asCode ? code : VIEWERS[kind])(file, text, { onLink, picture: load, read, onEscape }) || null);
+  const shown = children ?? ((!asCode ? VIEWERS[kind] : kind === 'svg' || kind === 'image' ? words : code)(file, text, { onLink, picture: load, read, onEscape }) || null);
   if (!shown) return otherwise;
   return (
-    <div ref={root} className="file-body">
+    <><div ref={root} className="file-body">
       {shown}
-      {SELECTS[kind] !== 'area' && <FileSelection root={root} path={file.path} language={file.language} note={note} editor={editor} />}
-    </div>
+      <FileSelection root={root} path={file.path} language={file.language} note={note} editor={editor} />
+    </div>{kind === 'binary' && otherwise}</>
   );
 }

@@ -6,6 +6,6 @@ expression: read.text(name)
 
 What Noyce read in this file.
 
-Note: This PDF has no text in it: its pages are pictures, such as a scan. Noyce cannot read words out of pictures yet.
+Note: No text on these pages: 1. The reason: they are empty or their pictures have no words that Noyce finds.
 
 ## Page 1

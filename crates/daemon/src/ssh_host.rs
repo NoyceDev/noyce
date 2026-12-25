@@ -1178,9 +1178,14 @@ async fn preview(runner: &HostRunner, chat: &str, named: &str) -> Result<Value, 
 /// `read_document` for a file on the host: it is fetched and read here.
 async fn document(runner: &HostRunner, chat: &str, request: &Value) -> Result<Value, Value> {
     let named = request["path"].as_str().unwrap_or_default();
+    if request["text"] == true {
+        let (folder, rel) = place(runner, chat, named);
+        let ask = crate::documents::window_ask(request);
+        return window(runner, &folder, &clean(rel, false)?, &ask).await;
+    }
     let bytes = fetch(runner, chat, named).await?;
     let fail = |why: &str| json!({"type": "error", "message": why});
-    let file = crate::documents::keep(bytes).await;
+    let file = crate::documents::keep(bytes, named).await;
     let file = file.ok_or_else(|| fail(NO_ROOM))?;
     Ok(crate::documents::reply(file.path(), request).await)
 }
@@ -1227,6 +1232,64 @@ async fn fetch(runner: &HostRunner, chat: &str, named: &str) -> Result<Vec<u8>, 
         ));
     }
     Ok(bytes)
+}
+
+/// Prints how many lines the file has and then the first 1,000 from line `$3` on; with `$4` only
+/// those with these words, the first 201 of them, with their numbers.
+const WINDOW_SCRIPT: &str = r#"f=./$2
+[ -L "$f" ] && exit 93
+[ -f "$f" ] || exit 96
+d=$(dirname -- "$f"); real=$(cd -P -- "$d" 2>/dev/null && pwd -P) || exit 96
+case $real/ in "$root"/*) ;; *) exit 95;; esac
+if [ -n "$4" ]; then
+  tail -n +"$3" "$f" | LC_ALL=C grep -n -i -F -m 201 -e "$4" | cut -c 1-4000
+else
+  wc -l < "$f" | tr -d ' '
+  tail -n +"$3" "$f" | head -n 1000 | cut -c 1-4000 | head -c 400000
+fi
+exit 0"#;
+
+/// Some lines of a long text on the host. It is searched there, so its size does not matter.
+async fn window(
+    runner: &HostRunner,
+    folder: &str,
+    rel: &str,
+    ask: &crate::documents::text::Ask,
+) -> Result<Value, Value> {
+    let from = ask.from.to_string();
+    let args = [folder, rel, &from, &ask.find];
+    let ran = runner
+        .script(&format!("{CONFINE}{WINDOW_SCRIPT}"), &args, None)
+        .await
+        .map_err(|_| error_reply(&FileAccessError::Io))?;
+    if ran.code != 0 {
+        return Err(error_reply(&file_error(ran.code, &ran.stderr)));
+    }
+    Ok(json!({"type": "document", "window": window_of(&ran.stdout, ask)}))
+}
+
+fn window_of(printed: &[u8], ask: &crate::documents::text::Ask) -> Value {
+    let printed = String::from_utf8_lossy(printed);
+    let mut all = printed.lines();
+    if ask.find.is_empty() {
+        // The last line may have no end, so it is not counted.
+        let count = all
+            .next()
+            .and_then(|it| it.parse::<u64>().ok())
+            .unwrap_or(0);
+        let lines: Vec<_> = (ask.from..).zip(all).collect();
+        let next = lines.last().map_or(ask.from, |it| it.0 + 1);
+        let more = next <= count;
+        return json!({"lines": lines, "total": count.max(next - 1), "next": more.then_some(next)});
+    }
+    let found = all.filter_map(|it| {
+        let (number, line) = it.split_once(':')?;
+        Some((number.parse::<u64>().ok()? + ask.from - 1, line))
+    });
+    let mut lines: Vec<_> = found.collect();
+    let next = lines.get(200).map(|it| it.0);
+    lines.truncate(200);
+    json!({"lines": lines, "total": null, "next": next})
 }
 
 async fn find_by_name(runner: &HostRunner, name: &str) -> Result<String, Value> {
@@ -1488,9 +1551,9 @@ pub(crate) async fn upload_attachments(
     let mut paths = Vec::new();
     for (name, bytes) in files {
         match copy_attachment(target, session_id, &name, bytes).await {
-            Ok((path, text)) => {
+            Ok((path, made)) => {
                 paths.push(path);
-                paths.extend(text);
+                paths.extend(made);
             }
             Err(message) => {
                 // The files this call copied go too; earlier ones of the chat stay.
@@ -1506,33 +1569,30 @@ pub(crate) async fn upload_attachments(
     Ok(paths)
 }
 
-/// Copies a file, and the text of a document beside it for the agent. Returns both paths.
+/// Copies a file, and beside it what the agent needs of it. Returns its path and theirs.
 async fn copy_attachment(
     target: &SshTarget,
     session_id: &str,
     name: &str,
     bytes: Vec<u8>,
-) -> Result<(String, Option<String>), String> {
-    let media = crate::media::reads(name);
-    let read = (media || crate::documents::reads(name)).then(|| bytes.clone());
-    let path = copy_file(target, session_id, name, bytes).await?;
-    if media {
-        let bytes = read.unwrap_or_default();
+) -> Result<(String, Vec<String>), String> {
+    if crate::media::reads(name) {
+        let path = copy_file(target, session_id, name, bytes.clone()).await?;
         let text = crate::media::attach_on_host(target, &path, bytes).await;
-        return Ok((path, text));
+        return Ok((path, text.into_iter().collect()));
     }
+    let here = crate::documents::keep(bytes.clone(), name).await;
+    let path = copy_file(target, session_id, name, bytes).await?;
     let saved = path.rsplit('/').next().unwrap_or(name);
-    let mut text = None;
-    if let Some(bytes) = read
-        && let Some(file) = crate::documents::keep(bytes).await
-    {
-        let words = crate::documents::text(file.path(), saved).await;
-        let name = format!("{saved}{}", crate::documents::TEXT_SUFFIX);
-        // Without it the agent still has the file.
-        let copied = copy_file(target, session_id, &name, words.into_bytes()).await;
-        text = copied.ok();
+    let mut paths = Vec::new();
+    if let Some(file) = here {
+        for (end, bytes) in crate::documents::made(file.path(), saved).await {
+            // Without it the agent still has the file.
+            let copied = copy_file(target, session_id, &format!("{saved}{end}"), bytes).await;
+            paths.extend(copied);
+        }
     }
-    Ok((path, text))
+    Ok((path, paths))
 }
 
 // Its chat may have been deleted with its folder meanwhile.
@@ -1615,7 +1675,8 @@ pub(crate) async fn attachment_command(db: &Db, request: &Value) -> Option<Value
     let size = bytes.len();
     Some(
         match copy_attachment(&runner.target, id, &name, bytes).await {
-            Ok((path, text)) => json!({
+            Ok((path, made)) => {
+                let mut reply = json!({
                 "type": "attachment_ack",
                 "session_id": id,
                 "request_id": request_id,
@@ -1623,8 +1684,10 @@ pub(crate) async fn attachment_command(db: &Db, request: &Value) -> Option<Value
                 "mime_type": request.get("mime_type").cloned().unwrap_or(json!("application/octet-stream")),
                 "size": size,
                 "workspace_path": path,
-                "text_path": text,
-            }),
+                });
+                crate::documents::name_made(&mut reply, &made);
+                reply
+            }
             Err(message) => fail(message),
         },
     )
@@ -1944,6 +2007,61 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).trim(),
             "./src/it's main.rs"
         );
+    }
+
+    /// A long log on a host is shown and searched just as one on this computer.
+    #[test]
+    #[cfg(unix)]
+    fn a_long_text_comes_in_the_same_pieces_as_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_string_lossy().into_owned();
+        let line = |it: u32| {
+            format!(
+                "{it} {}",
+                if it.is_multiple_of(9) {
+                    "Fault: x"
+                } else {
+                    "fine"
+                }
+            )
+        };
+        let text: Vec<String> = (1..=2500).map(line).collect();
+        let script = format!("{CONFINE}{WINDOW_SCRIPT}");
+        for end in ["\n", ""] {
+            let text = text.join("\n") + end;
+            std::fs::write(dir.path().join("-a.log"), &text).unwrap();
+            for (from, find) in [
+                (1, ""),
+                (1001, ""),
+                (2400, ""),
+                (9999, ""),
+                (1, "fault: X"),
+                (1900, "fault"),
+                (1, "nothing"),
+            ] {
+                let ask = crate::documents::text::Ask {
+                    from,
+                    find: find.to_owned(),
+                };
+                let ran = std::process::Command::new("sh")
+                    .args([
+                        "-c",
+                        &script,
+                        "sh",
+                        &folder,
+                        "-a.log",
+                        &from.to_string(),
+                        find,
+                    ])
+                    .output()
+                    .unwrap();
+                assert!(ran.status.success(), "{ran:?}");
+                let here = crate::documents::text::window(text.as_bytes(), &ask).unwrap();
+                let there = window_of(&ran.stdout, &ask);
+                assert_eq!(there["lines"], json!(here.lines), "{from} {find}");
+                assert_eq!(there["next"], json!(here.next), "{from} {find}");
+            }
+        }
     }
 
     #[test]

@@ -17,7 +17,7 @@ import {
   type OfflineSave,
   type OfflineScope,
 } from './offline-history';
-import { attachmentPreviewKind } from '../shell/sources';
+import { attachmentPreviewKind, browserDraws } from '../shell/sources';
 import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { drafts } from '../ui/drafts';
@@ -914,7 +914,7 @@ export class AccountSource implements Source {
             language: preview.language,
             attachment: true,
             // The desktop reads a document or a video; without it there is nothing to show.
-            ...(['document', 'video', 'audio'].includes(preview.kind) ? {} : preview.kind === 'image' || preview.kind === 'pdf'
+            ...(['document', 'binary', 'video', 'audio'].includes(preview.kind) || !browserDraws(name) ? {} : ['image', 'svg', 'pdf'].includes(preview.kind)
               ? { data_url: `data:${mime};base64,${String(request.data_base64)}` }
               : { content: atob(String(request.data_base64)) }),
           };

@@ -73,7 +73,7 @@ pub(crate) struct Job {
     name: String,
     file: PathBuf,
     /// A copy of a file from another machine lives as long as this.
-    _copy: Option<tempfile::NamedTempFile>,
+    _copy: Option<crate::documents::Kept>,
     place: Place,
     /// Subtitles that came with it from another machine: name and text.
     subtitles: Option<(String, String)>,
@@ -258,7 +258,7 @@ pub(crate) async fn from_host(
     bytes: Vec<u8>,
     attached: bool,
 ) -> Option<Arc<Job>> {
-    let copy = crate::documents::keep(bytes).await?;
+    let copy = crate::documents::keep(bytes, path).await?;
     let file = copy.path().to_path_buf();
     let subtitles = crate::ssh_host::subtitles(target, path).await;
     let place = if attached {
@@ -298,7 +298,7 @@ fn known(key: &str) -> Option<Arc<Job>> {
 fn start(
     key: String,
     file: &Path,
-    copy: Option<tempfile::NamedTempFile>,
+    copy: Option<crate::documents::Kept>,
     place: Place,
     subtitles: Option<(String, String)>,
 ) -> Arc<Job> {

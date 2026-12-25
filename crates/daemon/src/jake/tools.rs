@@ -272,8 +272,11 @@ async fn sent(args: &Value) -> Result<(PathBuf, PreviewPolicy, Vec<u8>), String>
 async fn read_sent(args: &Value) -> Result<String, String> {
     let (path, policy, bytes) = sent(args).await?;
     let text = match policy.kind {
-        PreviewKind::Image => return Ok("The picture:".to_owned()),
-        PreviewKind::Pdf | PreviewKind::Document => {
+        PreviewKind::Image => {
+            let picture = crate::documents::picture_for_agents(&path).await;
+            return picture.map(|_| "The picture:".to_owned());
+        }
+        PreviewKind::Pdf | PreviewKind::Document | PreviewKind::Binary => {
             let read = crate::documents::read(&path).await;
             let read = read.and_then(|it| match it.has_words() {
                 true => Ok(it.text(&path.file_name().unwrap_or_default().to_string_lossy())),
@@ -287,7 +290,7 @@ async fn read_sent(args: &Value) -> Result<String, String> {
             let text = tokio::fs::read_to_string(text).await;
             text.map_err(|_| "Noyce has no text of it. Ask them to send it again.".to_owned())?
         }
-        _ => String::from_utf8(bytes).map_err(|_| "That kind of file cannot be read here.")?,
+        _ => crate::documents::text::decode(&bytes).0,
     };
     let page = args["page"].as_u64().unwrap_or(1).max(1);
     let skip = usize::try_from(page - 1).unwrap_or(usize::MAX);
@@ -308,9 +311,12 @@ async fn picture(tool: &str, args: &Value) -> Option<Value> {
     if tool != "noyce_jake" || word(args, "op") != Some("read") {
         return None;
     }
-    let (_, policy, bytes) = sent(args).await.ok()?;
-    let is = policy.kind == PreviewKind::Image;
-    is.then(|| json!({"data": encode_base64(&bytes), "kind": policy.mime_type}))
+    let (path, policy, _) = sent(args).await.ok()?;
+    if policy.kind != PreviewKind::Image {
+        return None;
+    }
+    let (bytes, kind) = crate::documents::picture_for_agents(&path).await.ok()?;
+    Some(json!({"data": encode_base64(&bytes), "kind": kind}))
 }
 
 /// `noyce_jake`.

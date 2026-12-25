@@ -9,6 +9,8 @@ pub mod keepawake;
 pub mod listening_ports;
 pub mod media;
 pub mod media_tools;
+pub mod ocr;
+pub mod pictures;
 pub mod power;
 pub mod priority;
 pub mod sandbox;

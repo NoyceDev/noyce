@@ -87,7 +87,7 @@ test('a huge area is made smaller and a small drawing is drawn larger, keeping i
 });
 
 // The rule for every viewer, now and later: a file kind the desktop can send must say how a person
-// selects in it. Only a file Noyce cannot show at all may have nothing to select.
+// selects in it. Of a file nobody can read it is what is said about it.
 test('every kind of file the desktop sends can be selected from',()=>{
   const rust=read('../../crates/core/src/file_preview.rs');
   const kinds=[...rust.match(/pub enum PreviewKind \{([\s\S]*?)\n\}/)[1].matchAll(/^\s{4}(\w+),/gm)].map((m)=>m[1].toLowerCase());
@@ -95,6 +95,6 @@ test('every kind of file the desktop sends can be selected from',()=>{
   assert.ok(kinds.length>=9&&artifacts.length>=4);
   for(const kind of new Set([...kinds,...artifacts])){
     assert.ok(kind in SELECTS,`${kind} files have no way to select from them: add it to SELECTS and to FileContents`);
-    if(kind!=='binary') assert.ok(SELECTS[kind],`${kind} files can be shown, so they must be selectable`);
+    assert.ok(SELECTS[kind],`${kind} files can be shown, so they must be selectable`);
   }
 });

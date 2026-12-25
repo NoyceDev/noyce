@@ -1,0 +1,71 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# shop.db
+
+What Noyce read in this file.
+
+## Indexes
+
+- by_day: CREATE INDEX by_day ON "daily visits"(day)
+
+## Views
+
+- busy: CREATE VIEW busy AS SELECT day FROM "daily visits" WHERE visitors > 40
+
+## Table people
+
+Columns:
+- id: INTEGER, primary key
+- name: TEXT, not null
+- note: TEXT
+- photo: BLOB
+
+| id | name | note | photo |
+| --- | --- | --- | --- |
+| 1 | Ana | likes \| rye | (binary, 3 bytes) |
+| 2 | Ben | NULL | NULL |
+| 3 | Zoë | two / lines | NULL |
+
+Definition
+
+```sql
+CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT, photo BLOB)
+```
+
+## Table daily visits
+
+Columns:
+- day: TEXT
+- visitors: INTEGER, default 0
+- person: refers to people(id)
+
+The first 6 of 1,200 rows.
+
+| day | visitors | person |
+| --- | --- | --- |
+| day 0 | 0 | 1 |
+| day 1 | 1 | 2 |
+| day 2 | 2 | 3 |
+| day 3 | 3 | 1 |
+| day 4 | 4 | 2 |
+| day 5 | 5 | 3 |
+
+Definition
+
+```sql
+CREATE TABLE "daily visits" (day TEXT, visitors INTEGER DEFAULT 0, person REFERENCES people(id))
+```
+
+## Table empty
+
+Columns:
+- a
+- b
+
+Definition
+
+```sql
+CREATE TABLE empty (a, b)
+```

@@ -1,0 +1,18 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# sign.psd
+
+What Noyce read in this file.
+
+[Picture: All layers together]
+
+120 by 80 points.
+
+#### Layers
+
+- Sign für
+   - Text: Fresh from München
+   - Old price (hidden)
+- Background

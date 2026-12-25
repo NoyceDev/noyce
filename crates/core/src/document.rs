@@ -48,6 +48,18 @@ pub enum PartKind {
     Slide,
     /// A sheet: its cells are in [`Part::grid`].
     Sheet,
+    /// A table of a database or data file: [`Part::columns`] names what is in [`Part::grid`].
+    Table,
+}
+
+/// A column of a [`PartKind::Table`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Column {
+    /// What it is called.
+    pub name: String,
+    /// What it holds, as the file says it: "INTEGER, primary key".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub holds: String,
 }
 
 /// A page, slide or sheet, or the whole text.
@@ -60,6 +72,12 @@ pub struct Part {
     /// The file hides it from whoever opens it.
     #[serde(default, skip_serializing_if = "is_default")]
     pub hidden: bool,
+    /// The columns of a table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<Column>,
+    /// How many rows the file has, when that is more than were read into `grid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u64>,
     /// The cells of a sheet; rows and cells that are empty are left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grid: Vec<Row>,
@@ -119,6 +137,29 @@ pub enum Body {
         title: String,
         /// Its rows.
         rows: Vec<Row>,
+    },
+    /// Code, or what a program printed: spaces and lines count.
+    Code {
+        /// Said above it, such as "In \[3\]"; empty for none.
+        title: String,
+        /// Its language for the colours; empty for none.
+        language: String,
+        /// The code.
+        text: String,
+    },
+    /// Text written in Markdown.
+    Markdown {
+        /// As it was written.
+        text: String,
+    },
+    /// A file inside the file: in an archive, or attached to an email.
+    File {
+        /// What it is called, with its folders.
+        name: String,
+        /// How to ask for it.
+        entry: String,
+        /// Its size in bytes, when the file says.
+        size: Option<u64>,
     },
     /// A picture inside the file.
     Picture {
@@ -405,14 +446,30 @@ impl Document {
             if !part.name.is_empty() {
                 let what = match part.kind {
                     PartKind::Sheet => "Sheet ",
+                    PartKind::Table => "Table ",
                     _ => "",
                 };
                 let hidden = if part.hidden { " (hidden)" } else { "" };
                 let _ = write!(out, "\n## {what}{}{hidden}\n", part.name);
             }
+            if !part.columns.is_empty() {
+                out.push_str("\nColumns:\n");
+                for Column { name, holds } in &part.columns {
+                    let colon = if holds.is_empty() { "" } else { ": " };
+                    let _ = writeln!(out, "- {name}{colon}{holds}");
+                }
+            }
+            if let Some(rows) = part.rows {
+                let here = counted(part.grid.len() as u64);
+                let _ = write!(out, "\nThe first {here} of {} rows.\n", counted(rows));
+            }
             if !part.grid.is_empty() {
                 out.push('\n');
-                table(&mut out, &part.grid, true);
+                if part.kind == PartKind::Table {
+                    table(&mut out, &part.with_names(), false);
+                } else {
+                    table(&mut out, &part.grid, true);
+                }
             }
             let mut in_list = false;
             for block in &part.blocks {
@@ -428,6 +485,36 @@ impl Document {
         }
         out
     }
+}
+
+impl Part {
+    /// The rows of a table under a row of the names of its columns.
+    fn with_names(&self) -> Vec<Row> {
+        let name = |(at, it): (u32, &Column)| Cell {
+            column: at,
+            text: plain(&it.name),
+            ..Cell::default()
+        };
+        let names = Row {
+            number: 0,
+            cells: (1..).zip(&self.columns).map(name).collect(),
+        };
+        std::iter::once(names).chain(self.grid.clone()).collect()
+    }
+}
+
+/// A number with commas: 48,000.
+#[must_use]
+pub fn counted(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.char_indices() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// Words with tracked changes said in brackets.
@@ -448,6 +535,23 @@ pub fn words(runs: &[Run]) -> String {
         }
     }
     out
+}
+
+/// A size for people: `15 KB`, `3.2 MB`.
+#[must_use]
+pub fn bytes_said(bytes: u64) -> String {
+    let (unit, name) = match bytes {
+        0..1_000 => return format!("{bytes} bytes"),
+        1_000..1_000_000 => (1_000, "KB"),
+        1_000_000..1_000_000_000 => (1_000_000, "MB"),
+        _ => (1_000_000_000, "GB"),
+    };
+    let tenths = bytes / (unit / 10);
+    if tenths >= 100 {
+        format!("{} {name}", counted(tenths / 10))
+    } else {
+        format!("{}.{} {name}", tenths / 10, tenths % 10)
+    }
 }
 
 fn said_by(by: &str) -> String {
@@ -482,6 +586,24 @@ fn block_text(out: &mut String, body: &Body) {
             table(out, rows, false);
             Ok(())
         }
+        Body::Code {
+            title,
+            language,
+            text,
+        } => {
+            if !title.is_empty() {
+                let _ = write!(out, "{title}\n\n");
+            }
+            let ticks = text.split(|it| it != '`').map(str::len).max().unwrap_or(0);
+            let fence = "`".repeat(ticks.max(2) + 1);
+            writeln!(out, "{fence}{language}\n{}\n{fence}", text.trim_end())
+        }
+        Body::Markdown { text } => writeln!(out, "{}", text.trim_end()),
+        Body::File { name, size, .. } => {
+            let size = size.map(|it| format!(" ({})", bytes_said(it)));
+            writeln!(out, "- File: {name}{}", size.unwrap_or_default())
+        }
+        Body::Picture { alt, entry } if entry.is_empty() => writeln!(out, "[Picture: {alt}]"),
         Body::Picture { alt, entry } if alt.is_empty() => writeln!(out, "[Picture: {entry}]"),
         Body::Picture { alt, entry } => writeln!(out, "[Picture: {alt} ({entry})]"),
     };
@@ -681,6 +803,46 @@ mod tests {
         assert!(cut.notes[0].contains("from Page 3 on"), "{:?}", cut.notes);
         let long = clip(&"\u{e9}".repeat(LONGEST + 1));
         assert!(long.ends_with("(cut here, it is too long)"));
+    }
+
+    #[test]
+    fn a_table_has_its_columns_and_says_how_many_rows_there_are() {
+        let mut part = sheet(2);
+        part.kind = PartKind::Table;
+        part.rows = Some(48_000);
+        part.columns = ["id", "name"]
+            .map(String::from)
+            .map(|name| Column {
+                name,
+                holds: String::new(),
+            })
+            .into();
+        let all = Document {
+            parts: vec![part],
+            ..Document::default()
+        };
+        let text = all.text("a.db");
+        assert!(text.contains("The first 2 of 48,000 rows."), "{text}");
+        assert!(
+            text.contains("| id | name |\n| --- | --- |\n|  | 1 |"),
+            "{text}"
+        );
+        assert_eq!(
+            (counted(7), counted(1_234_567)),
+            ("7".into(), "1,234,567".into())
+        );
+    }
+
+    #[test]
+    fn code_with_a_fence_in_it_stays_in_its_own() {
+        let mut out = String::new();
+        let code = Body::Code {
+            title: "In [1]".to_owned(),
+            language: "python".to_owned(),
+            text: "a = '```'\n".to_owned(),
+        };
+        block_text(&mut out, &code);
+        assert_eq!(out, "In [1]\n\n````python\na = '```'\n````\n");
     }
 
     #[test]

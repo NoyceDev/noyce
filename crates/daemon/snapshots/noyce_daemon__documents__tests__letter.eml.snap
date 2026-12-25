@@ -1,0 +1,35 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# letter.eml
+
+What Noyce read in this file.
+
+## Bread for München
+
+Subject: Bread for München
+
+From: Ana Mill <ana@example.com>
+
+To: Ben <ben@example.com>, cem@example.com
+
+Date: 2026-01-02T09:30:00+01:00
+
+Hello Ben,
+
+the list is attached.
+
+[Picture: The shop (1)]
+
+Ana
+
+### Attached files
+
+- File: File 1.png (244 bytes)
+
+- File: prices.csv (99 bytes)
+
+- File: brief.docx (4.0 KB)
+
+- File: The first question.eml (164 bytes)

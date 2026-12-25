@@ -1,0 +1,25 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# visits.parquet
+
+What Noyce read in this file.
+
+Columns:
+- id: INT64
+- city: BYTE_ARRAY, String
+- price: DOUBLE
+- sold: INT64, Timestamp
+- tags: list of values
+
+The first 6 of 48,000 rows.
+
+| id | city | price | sold | tags |
+| --- | --- | --- | --- | --- |
+| 0 | Leeds | 0 | 2026-01-01 00:00:00.000 +00:00 | ["new", "rye"] |
+| 1 | York | 1.5 | 2026-01-01 00:00:00.000 +00:00 | ["new", "rye"] |
+| 2 | NULL | 3 | 2026-01-01 00:00:00.000 +00:00 | ["new", "rye"] |
+| 3 | Leeds | 4.5 | 2026-01-01 00:00:00.000 +00:00 | ["new", "rye"] |
+| 4 | York | 6 | 2026-01-01 00:00:00.000 +00:00 | ["new", "rye"] |
+| 5 | NULL | 7.5 | 2026-01-01 00:00:00.000 +00:00 | ["new", "rye"] |

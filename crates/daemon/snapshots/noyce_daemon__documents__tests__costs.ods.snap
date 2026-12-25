@@ -1,0 +1,14 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# costs.ods
+
+What Noyce read in this file.
+
+## Sheet Costs
+
+|  | A | B |
+| --- | --- | --- |
+| 1 | Flour | 42.5 |
+| 2 | Twice | 85 (=B1*2) |

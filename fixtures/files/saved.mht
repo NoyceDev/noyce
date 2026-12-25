@@ -1,0 +1,17 @@
+From: <Saved by a browser>
+Subject: Opening hours
+MIME-Version: 1.0
+Content-Type: multipart/related; type="text/html"; boundary="-=part"
+
+---=part
+Content-Type: text/html
+Content-Location: https://example.com/hours
+
+<html><head><title>x</title></head><body><h1>Opening hours</h1><p>From seven.</p><img src='https://example.com/a.png' alt='The door'></body></html>
+---=part
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-Location: https://example.com/a.png
+
+iVBORw0KGgoAAAANSUhEUgAAAFoAAAA8CAIAAABpZzoSAAAAu0lEQVR4nO3SMQ0CQRRF0VmEYICWBglowQbIwAYNzapAAi0NAqiPgAmQ3CPg5efmL+thN6bZ3+5TZi/rjNkxxmbS7p8qB8qBcqAcKAfKgXKgHCgHyoFyoBwoB8qBcqAcKAfKgXJgeb+e377hh/QdKAfKgXKgHCgHyoFyoBwoB8qBcqAcKAfKgXKgHCgHlu35OG/9cbrOG5+h70A5UA6UA+VAOVAOlAPlQDlQDpQD5UA5UA6UA+VAOVAOfAD+5wpKLlWQsgAAAABJRU5ErkJggg==
+---=part--
