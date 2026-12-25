@@ -6767,8 +6767,8 @@ mod tests {
                 .expect("plan");
             sync_conversation_bindings(&db, &sessions, &hosted).expect("sync");
             assert!(!needs_conversation_binding_sync(&db, &sessions, &hosted));
-            for at in 0..2 {
-                let native = &sessions[at].id;
+            for (at, session) in sessions.iter().enumerate() {
+                let native = &session.id;
                 assert_eq!(db.conversation_id(native).unwrap(), format!("host-{at}"));
                 assert!(crate::workers::lookup_session_state(&db, &format!("host-{at}")).is_some());
             }
@@ -6839,7 +6839,7 @@ mod tests {
                 })
                 .expect("event");
             }
-            for at in 0..2 {
+            for (at, session) in sessions.iter().enumerate() {
                 let host = format!("host-{at}");
                 let known = binding_sessions(&db, &[&host], &hosted).expect("sessions");
                 let native = conversation_session_id(&host, &known, &hosted);
@@ -6847,7 +6847,7 @@ mod tests {
                 let ties = conversation_chat_needs_sync(&db, &host, &native, &known, &hosted);
                 assert_eq!(ties, at == 0, "{host_agent}");
                 let bound = active_conversation_id(&db, &host, &known, &hosted).expect("bound");
-                assert_eq!(bound, sessions[at].id);
+                assert_eq!(bound, session.id);
                 let shown = conversation_chat_readonly(&db, &host, &bound, None, None);
                 let shown: Vec<_> = shown
                     .expect("chat")
@@ -7420,6 +7420,7 @@ mod tests {
 
     #[tokio::test]
     async fn delta_sync_sessions_and_chat_accept_since_cursor_and_return_deletions() {
+        let _changes = super::CHANGES_IN_TESTS.lock().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj", None);
@@ -7486,37 +7487,38 @@ mod tests {
         let full = dispatch(&db, json!({"type":"sessions","page":1,"limit":50})).await;
         assert_eq!(full["delta"], false);
         let cursor1 = full["cursor"].as_str().expect("cursor").to_owned();
-        // Other tests of this process save hosted chats of their own, which are listed too.
-        let own = |id: &str| {
-            let rows = full["sessions"].as_array().expect("sessions");
-            rows.iter().any(|row| row["id"] == id)
+        // Other tests of this process save hosted chats and announce changes of their own: only
+        // this test's chats are looked at.
+        let own = |reply: &Value, list: &str| -> Vec<String> {
+            let rows = reply[list].as_array().expect("list").iter();
+            let ids = rows.filter_map(|row| row["id"].as_str().or(row.as_str()));
+            let mut ids: Vec<String> = ids
+                .filter(|id| id.starts_with("s-delta-"))
+                .map(str::to_owned)
+                .collect();
+            ids.sort();
+            ids
         };
-        assert!(own("s-delta-1") && own("s-delta-2"));
+        assert_eq!(own(&full, "sessions"), ["s-delta-1", "s-delta-2"]);
 
         // No changes since cursor1 -> empty delta
         let empty = dispatch(&db, json!({"type":"sessions","since":cursor1})).await;
         assert_eq!(empty["delta"], true);
-        assert_eq!(empty["sessions"], json!([]));
-        assert_eq!(empty["deleted"], json!([]));
+        assert_eq!(own(&empty, "sessions"), [""; 0]);
+        assert_eq!(own(&empty, "deleted"), [""; 0]);
 
         // Stale/other-boot cursor -> full list fallback
         let stale = dispatch(&db, json!({"type":"sessions","since":"9999999999999:1"})).await;
         assert_eq!(stale["delta"], false);
-        assert_eq!(stale["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(own(&stale, "sessions"), ["s-delta-1", "s-delta-2"]);
 
         // Announce a message update on s-delta-1 and deletion of s-delta-2 (non-list topic)
         crate::changes::notify_messages(vec!["s-delta-1".into()]);
         crate::changes::notify(&["graph"], vec!["s-delta-2".into()]);
         let delta = dispatch(&db, json!({"type":"sessions","since":cursor1})).await;
         assert_eq!(delta["delta"], true);
-        assert_eq!(delta["deleted"], json!(["s-delta-2"]));
-        let changed_ids: Vec<_> = delta["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|r| r["id"].as_str())
-            .collect();
-        assert_eq!(changed_ids, vec!["s-delta-1"]);
+        assert_eq!(own(&delta, "deleted"), ["s-delta-2"]);
+        assert_eq!(own(&delta, "sessions"), ["s-delta-1"]);
 
         // Chat delta: unchanged cursor returns empty, older cursor with after_turn filters
         let chat_full = dispatch(
@@ -7555,6 +7557,7 @@ mod tests {
 
     #[tokio::test]
     async fn sessions_delta_includes_parent_when_subagent_changes() {
+        let _changes = super::CHANGES_IN_TESTS.lock().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj-sub", None);
@@ -7613,6 +7616,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_delta_exceeding_limit_returns_full_read_signal() {
+        let _changes = super::CHANGES_IN_TESTS.lock().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj-cap", None);
@@ -7667,6 +7671,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_delta_forces_full_read_when_older_turn_edited() {
+        let _changes = super::CHANGES_IN_TESTS.lock().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj-edit", None);
@@ -8139,10 +8144,13 @@ mod stable_identity_tests {
         )
         .await;
         // Other tests of this process save hosted chats of their own, which are listed too.
-        for id in ["codex:local-only", "codex:exposed"] {
-            let rows = local_list["sessions"].as_array().expect("sessions");
-            assert!(rows.iter().any(|row| row["id"] == id), "{id}");
-        }
+        let own = |reply: &Value| -> Vec<Value> {
+            let rows = reply["sessions"].as_array().expect("sessions").iter();
+            rows.filter(|row| row["id"] == "codex:local-only" || row["id"] == "codex:exposed")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(own(&local_list).len(), 2, "{local_list}");
 
         let remote_empty = dispatch_with_origin(
             &db,
@@ -8150,7 +8158,7 @@ mod stable_identity_tests {
             CommandOrigin::Remote,
         )
         .await;
-        assert_eq!(remote_empty["sessions"].as_array().unwrap().len(), 0);
+        assert_eq!(own(&remote_empty), Vec::<Value>::new());
 
         let ack = dispatch(
             &db,
@@ -8166,8 +8174,8 @@ mod stable_identity_tests {
             CommandOrigin::Remote,
         )
         .await;
-        let scoped_rows = remote_scoped["sessions"].as_array().unwrap();
-        assert_eq!(scoped_rows.len(), 1);
+        let scoped_rows = own(&remote_scoped);
+        assert_eq!(scoped_rows.len(), 1, "{remote_scoped}");
         assert_eq!(scoped_rows[0]["id"], "codex:exposed");
         assert_eq!(scoped_rows[0]["remote_exposed"], true);
 
@@ -8232,6 +8240,11 @@ mod stable_identity_tests {
         assert_eq!(toggle_get["auto_on_lock"], false);
     }
 }
+
+/// One log of changes serves every test of this process. A test that asks what changed since a
+/// moment holds this while it does, and so does the one that announces that every chat changed.
+#[cfg(test)]
+static CHANGES_IN_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod remote_sharing_tests {
@@ -8655,7 +8668,24 @@ mod remote_sharing_tests {
         registry.cancel(&shared.id);
 
         let list = remote(&db, json!({"type":"sessions","limit":50})).await;
-        assert_eq!(list["unshared_count"], 1, "{list}");
+        assert!(list["unshared_count"].as_u64() >= Some(1), "{list}");
+        {
+            // Without the hosted chats other tests of this process save: exactly the private one.
+            let db = db.lock().await;
+            let sessions = db.list_active_sessions(usize::MAX).expect("sessions");
+            let ask = json!({"limit":50});
+            let list = super::build_sessions_page(
+                &db,
+                &sessions,
+                &[],
+                &ask,
+                None,
+                "",
+                CommandOrigin::Remote,
+            )
+            .expect("page");
+            assert_eq!(list["unshared_count"], 1, "{list}");
+        }
         let local_list = dispatch(&db, json!({"type":"sessions","limit":50})).await;
         assert!(local_list.get("unshared_count").is_none(), "{local_list}");
     }
@@ -8665,6 +8695,7 @@ mod remote_sharing_tests {
     /// old rows for good.
     #[tokio::test]
     async fn every_chat_notice_sends_the_whole_list() {
+        let _changes = super::CHANGES_IN_TESTS.lock().await;
         let db = fixture();
         let req = json!({"type":"sessions","page":1,"limit":200,"include_subagents":true});
         let full = remote(&db, req.clone()).await;

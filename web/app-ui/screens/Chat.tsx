@@ -39,7 +39,7 @@ import { revealActiveTab } from '../ui/tabStrip';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { Toast, toastIsProblem } from '../ui/Toast';
 import { useDataChanged, wasDeleted } from '../data/changes';
-import { CHAT_TAIL, mergeTail, pendingArrived, unseenStatus, type PendingMark } from '../data/chat-tail';
+import { CHAT_TAIL, mergeTail, pendingArrived, takenFromQueue, unseenStatus, type PendingMark } from '../data/chat-tail';
 import { hasMessagesFor } from '../data/message-news';
 import { useBusy } from '../ui/busy';
 import { LoadingState, SkChat, SkInline, useSlowLoading } from '../ui/Skeleton';
@@ -79,7 +79,7 @@ import { DockTargets, layoutText, MovePaneControl, OverviewDivider, OverviewLayo
 import { Composer, seedComposer } from '../shell/Composer';
 import { drafts } from '../ui/drafts';
 import { SelectionToolbar } from '../ui/SelectionToolbar';
-import { insertQuote, isSentMessage, ownWords, quoteBlocked, sideChatTitle, splitSideContext, watchOnly as isWatchOnly } from '../ui/side-chat';
+import { insertQuote, ownWords, quoteBlocked, sideChatTitle, splitSideContext, watchOnly as isWatchOnly } from '../ui/side-chat';
 import { type AgentTarget, putInChat, SendToAgent } from '../ui/SendToAgent';
 import { quoteIntoBox, SideChatBanner, SideChatStatus, SideContextChip, useSideChats } from '../ui/SideChat';
 import { McpSection } from '../shell/McpSection';
@@ -1021,14 +1021,20 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
     const split = splitAttachments(text);
     return <>{split.body.trim() && <ClampedBubble text={split.body} />}{split.files.length > 0 && <Attachments source={source} chat={chat} files={split.files} onOpen={openPreview} />}</>;
   };
-  /** A message that waited is with the agent now. */
-  const wentOut = (text: string) => {
+  /** A message that waited is with the agent now. `seen`: what the chat ended with before that. */
+  const wentOut = (text: string, seen: { last: string | null; at: number }) => {
     // Its bubble stays until the agent's own copy is there, which may be already.
-    if ((loaded || []).slice(-CHAT_TAIL).some((m) => m.role === 'user' && isSentMessage(m.text, text) && Date.parse(m.at) > Date.now() - 60000)) return;
+    const mark = takenFromQueue(loaded || [], text, seen, pendingNow.current.length);
+    if (!mark) return;
     const local: Message = { id: `local-${crypto.randomUUID()}`, role: 'user', text, tool: null, at: new Date().toISOString() };
-    if (loaded !== null) pendingMarks.current.set(local.id, { last: loaded.length ? loaded[loaded.length - 1].id : null, ahead: pendingNow.current.length });
+    pendingMarks.current.set(local.id, mark);
     setPending((list) => [...list, local]);
     load(true);
+  };
+  /** One that waited on this device went out a moment ago: the agent's copy is known by its words and time. */
+  const sentNow = (text: string) => {
+    const byWords = { last: '', at: Date.now() };
+    if (takenFromQueue(loaded || [], text, byWords, 0)) wentOut(text, loaded ? { last: loaded.at(-1)?.id ?? null, at: byWords.at } : byWords);
   };
   const offlineSaveProblem = source.offlineSaveProblem?.(chat.id);
   // A card above answers the agent here, so a banner sending you to its terminal would ask twice.
@@ -1134,9 +1140,9 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
           <HabitNotice source={source} chatId={chat.id} />
           {!watchOnly && <ResumeOnReset key={`resume-${conversationKey(chat)}`} source={source} sessionId={chat.id} offer={agentLimits?.headline?.leftPct === 0} />}
           {/* Last, whatever the agent says meanwhile: they are said after it. */}
-          {messages !== null && <QueuedMessages key={`queued-${conversationKey(chat)}`} source={source} chat={chat} lastYours={loaded?.findLast((m) => m.role === 'user')?.id} onTaken={() => load(true)} onToast={setToast} bubble={waitingBubble} onSent={wentOut} />}
+          {messages !== null && <QueuedMessages key={`queued-${conversationKey(chat)}`} source={source} chat={chat} lastYours={loaded?.findLast((m) => m.role === 'user')?.id} newest={loaded?.at(-1)?.id ?? null} onTaken={() => load(true)} onToast={setToast} bubble={waitingBubble} onSent={wentOut} />}
           <WaitingMessages source={source} chats={[chat.id, chat.hostedId, ...(chat.aliasIds ?? [])]} bubble={waitingBubble} onToast={setToast}
-            onSent={(id, text, queued) => (queued ? queuedNow(chat.id, id, text) : wentOut(text))} />
+            onSent={(id, text, queued) => (queued ? queuedNow(chat.id, id, text) : sentNow(text))} />
         </div>
       </div>
       <ToLatest scroller={scroller} following={atBottom} onLeave={win.apart ? win.leave : undefined} />

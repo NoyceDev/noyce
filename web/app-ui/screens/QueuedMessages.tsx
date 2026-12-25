@@ -18,7 +18,7 @@ const scheduledLater = (q: Queued) => q.due_at * 1000 > Date.now() + 60000;
 /** A Unix time as the value a datetime-local field shows, in this device's time zone. */
 const localInput = (seconds: number) => { const d = new Date(seconds * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 
-export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTaken, onToast }: { source: Source; chat: Chat; /** Your newest message in the chat: a new one may be one that waited. */ lastYours?: string; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string) => void; /** The agent took one out of its own queue: the chat has it. */ onTaken: () => void; onToast: ShowNotice }) {
+export function QueuedMessages({ source, chat, lastYours, newest, bubble, onSent, onTaken, onToast }: { source: Source; chat: Chat; /** Your newest message in the chat: a new one may be one that waited. */ lastYours?: string; /** The newest message shown: one that waits comes after it. */ newest: string | null; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string, seen: { last: string | null; at: number }) => void; /** The agent took one out of its own queue: the chat has it. */ onTaken: () => void; onToast: ShowNotice }) {
   const [items, setItems] = useState<Queued[]>([]);
   const [native, setNative] = useState<NativeQueueItem[]>([]);
   const [mode, setMode] = useState(chat.sendNowMode);
@@ -33,7 +33,11 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   // Stop held the queue: nothing goes out until the person writes again or sends a message.
   const [held, setHeld] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const latest = useRef(0);
+  const reading = useRef<{ again: boolean } | null>(null);
+  // What the chat ended with, and when, as each message was first seen waiting: the agent's copy comes after that.
+  const seen = useRef(new Map<string, { last: string | null; at: number }>());
+  const newestNow = useRef(newest);
+  newestNow.current = newest;
   const shown = useRef<Queued[]>([]);
   shown.current = items;
   const agentHeld = useRef<NativeQueueItem[]>([]);
@@ -42,33 +46,49 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   const taken = useRef(onTaken);
   taken.current = onTaken;
 
+  const began = (id: string) => { if (!seen.current.has(id)) seen.current.set(id, { last: newestNow.current, at: Date.now() }); };
+  const loadAgain = useRef<() => unknown>(() => undefined);
   const load = useCallback(() => {
     if (source.connection && source.connection.state !== 'ready') return Promise.resolve();
-    const turn = ++latest.current;
+    // One read at a time. What changed meanwhile makes its answer old, and it is asked once more.
+    if (reading.current) { reading.current.again = true; return Promise.resolve(); }
+    const read = { again: false };
+    reading.current = read;
     return source.command({ type: 'schedules', session_id: chat.id }, 'schedules').then((r) => {
-      if (turn !== latest.current) return;
+      if (reading.current !== read || read.again) return;
       // The desktop lists the newest first.
       const all = ((r.messages as Queued[]) || []).slice().reverse();
       const inAgent = normalizeNativeQueue(r.native_queue);
       const holds = (id: string) => inAgent.some((it) => it.id === id);
       // Typed into the agent's own queue it is delivered, but it still waits: not in the chat yet.
-      for (const was of shown.current) if (waits(was) && !holds(was.id) && all.some((it) => it.id === was.id && it.status === 'delivered')) sent.current(was.text);
+      for (const was of shown.current) if (waits(was) && !holds(was.id) && all.some((it) => it.id === was.id && it.status === 'delivered')) {
+        sent.current(was.text, seen.current.get(was.id) ?? { last: newestNow.current, at: Date.now() });
+      }
       if (agentHeld.current.some((was) => !holds(was.id))) taken.current();
       agentHeld.current = inAgent;
+      for (const it of all) if (waits(it)) began(it.id);
       setItems(all.filter((it) => waits(it) || (unsure(it) && it.text)));
       setHeld(r.held_after_stop === true);
       setMode(typeof r.send_now_mode === 'string' ? r.send_now_mode : chat.sendNowMode);
       setNative(inAgent);
       setFailed(false);
-    }).catch(() => { if (turn === latest.current) setFailed(true); });
+    }).catch(() => { if (reading.current === read) setFailed(true); }).finally(() => {
+      if (reading.current !== read) return;
+      reading.current = null;
+      if (read.again) void loadAgain.current();
+    });
   }, [source, chat.id, chat.sendNowMode]);
 
+  loadAgain.current = load;
+  useEffect(() => () => { reading.current = null; }, [load]);
   useEffect(() => { void load(); }, [load, chat.queuedCount, lastYours]);
   // Only a chat with something waiting is asked again and again.
   const some = items.length + native.length > 0 || Boolean(chat.queuedCount);
   useEffect(() => {
     if (!some) return;
-    const timer = window.setInterval(() => void load(), 5000);
+    // Not on top of a read that is under way: over a slow link no answer would ever count, and a
+    // message that went out would stay here as queued.
+    const timer = window.setInterval(() => { if (!reading.current) void load(); }, 5000);
     return () => window.clearInterval(timer);
   }, [some, load]);
   useEffect(() => {
@@ -76,6 +96,7 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
     // A message that was just queued is there at once, not after the desktop was asked.
     const changed = (event: Event) => {
       const added = (event as CustomEvent<{ chat: string; id: string; text: string; due_at?: number } | null>).detail;
+      if (added?.chat === chat.id) began(added.id);
       if (added?.chat === chat.id) setItems((list) => (list.some((it) => it.id === added.id) ? list : [...list, { id: added.id, text: added.text, due_at: added.due_at ?? 0, status: 'pending' }]));
       void load();
     };

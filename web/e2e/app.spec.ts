@@ -507,6 +507,33 @@ test.describe('the queue on a phone', () => {
   });
 });
 
+test('a message that went out while the phone was away takes its place, also over a slow link', async ({ page, openApp }) => {
+  let status = 'pending';
+  const row = (event_id: string, role: string, content: string, ago: number) => ({ event_id, role, content, tool_name: null, created_at: new Date(Date.now() - ago * 60_000).toISOString() });
+  const before = [row('u-1', 'user', 'try it with two tabs', 30), row('a-1', 'assistant', 'Two tabs work.', 29)];
+  const after = [...before, row('u-2', 'user', 'try it with two tabs', 10), row('a-2', 'assistant', 'They still do.', 9)];
+  await page.route('**/api/v1/sessions/*/chat?*', (route) => route.fulfill({ json: status === 'pending' ? before : after }));
+  await page.route('**/api/v1/command', async (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type !== 'schedules') return route.continue();
+    const messages = [{ id: 'q-1', text: 'try it with two tabs', due_at: 0, status }];
+    // Slower than the queue is asked for: each answer has to count all the same.
+    if (status === 'delivered') await new Promise((done) => setTimeout(done, 6500));
+    return route.fulfill({ json: { type: 'schedules', session_id: body.session_id, messages } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const queue = page.getByRole('group', { name: 'Queued messages' });
+  await expect(queue.locator('.queued')).toContainText('try it with two tabs');
+  status = 'delivered';
+  await expect(queue).toHaveCount(0, { timeout: 25_000 });
+  // Without opening the chat again: once, above the agent's answer to it.
+  const sent = page.locator('.chat-scroll .bubble-wrap', { hasText: 'try it with two tabs' });
+  await expect(page.getByText('They still do.')).toBeVisible();
+  await expect(sent).toHaveCount(2);
+  expect((await sent.last().boundingBox())!.y).toBeLessThan((await page.getByText('They still do.').boundingBox())!.y);
+});
+
 test('the composer Send now button and Alt+Enter prioritize the current draft', async ({ page, openApp }) => {
   const drafts: string[] = [];
   const immediate: string[] = [];
