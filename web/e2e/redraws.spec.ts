@@ -134,3 +134,25 @@ test('approvals are read when one arises, not for every message the agent writes
   await expect(page.locator('.chat-column').getByText('Run: npm publish')).toBeVisible({ timeout: 2_000 });
   console.log(`a request showed after ${Date.now() - asked} ms`);
 });
+
+test('a check for approvals that fails is said quietly, and as an error only when it lasts', async ({ page }) => {
+  await page.clock.install();
+  await open(page);
+  await page.route('**/api/v1/approvals', (route) => route.abort());
+  const bar = page.getByRole('region', { name: 'Waiting for you' });
+  await expect(async () => {
+    await page.clock.runFor(4_000);
+    await expect(bar.getByRole('status')).toHaveText('Checking for approvals takes longer than usual. Retrying.', { timeout: 200 });
+  }).toPass();
+  await expect(bar.getByRole('alert')).toHaveCount(0);
+  await page.clock.runFor(70_000);
+  await expect(async () => {
+    await page.clock.runFor(4_000);
+    await expect(bar.getByRole('alert')).toContainText('Could not check approvals.', { timeout: 200 });
+  }).toPass();
+  await page.unroute('**/api/v1/approvals');
+  await expect(async () => {
+    await page.clock.runFor(4_000);
+    await expect(bar).toBeHidden({ timeout: 200 });
+  }).toPass();
+});

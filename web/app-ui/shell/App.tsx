@@ -271,24 +271,33 @@ function BrowserUseChip({ source, chats, activeChat, onOpen }: { source: Source;
   );
 }
 
+/** The check for approvals has failed for this long before it is shown as an error. */
+const APPROVAL_TROUBLE_MS = 60_000;
+
 /** Approvals waiting in any chat, answerable from any screen. Never approves anything by itself. */
 function ApprovalBar({ source, chats, his, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; /** Jake's sessions; what he asks is in the conversation with him. */ his: string[] | undefined; /** `jake` on his screen. */ activeChat: string | null; onOpen: (id: string) => void }) {
   const [pending, setPending] = useState<Approval[]>([]);
   const [failed, setFailed] = useState('');
-  const [pollError, setPollError] = useState('');
+  // A check that fails repeats by itself: said quietly at first, and as an error only when it lasts.
+  const [pollError, setPollError] = useState<{ text: string; lasting: boolean } | null>(null);
+  const failing = useRef({ misses: 0, since: 0 });
   // A new approval, or one answered on another device, shows here at once.
   const [heard, setHeard] = useState(0);
   useDataChanged(source, ['approvals'], () => setHeard((n) => n + 1));
   const deciding = useBusy();
   useEffect(() => {
     let live = true;
-    let misses = 0;
     let inFlight = false;
     const load = () => {
       if (inFlight) return;
       inFlight = true;
-      void source.approvals().then((all) => { misses = 0; if (live) { setPending(all); setPollError(''); } })
-        .catch((e: Error) => { misses += 1; if (live && misses >= 2) setPollError(explainServiceError(e, 'Noyce', 'the connection did not answer').text); })
+      void source.approvals().then((all) => { failing.current.misses = 0; if (live) { setPending((shown) => keepSame(shown, all)); setPollError(null); } })
+        .catch((e: Error) => {
+          const now = failing.current;
+          if (!now.misses) now.since = Date.now();
+          now.misses += 1;
+          if (live && now.misses >= 2) setPollError({ text: explainServiceError(e, 'Noyce', 'the connection did not answer').text, lasting: Date.now() - now.since >= APPROVAL_TROUBLE_MS });
+        })
         .finally(() => { inFlight = false; });
     };
     load();
@@ -327,7 +336,9 @@ function ApprovalBar({ source, chats, his, activeChat, onOpen }: { source: Sourc
         );
       })}
       {hidden.length > 0 && <button type="button" className="btn" onClick={() => onOpen(hidden[0].chatId)}>{hidden.length} more waiting</button>}
-      {pollError && <p className="error small" role="alert">Could not check approvals. {pollError} Retrying.</p>}
+      {pollError && (pollError.lasting
+        ? <p className="error small" role="alert">Could not check approvals. {pollError.text} Retrying.</p>
+        : <p className="faint small" role="status">Checking for approvals takes longer than usual. Retrying.</p>)}
       {failed && <p className="error small" role="alert">{failed}</p>}
     </section>
   );
