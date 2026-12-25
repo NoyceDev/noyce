@@ -300,7 +300,7 @@ async fn what_none_of_the_persons_devices_wrote_changes_nothing_here() {
         .unwrap()
         .1
         .clone();
-    type Lie = Box<dyn Fn(&mut Item)>;
+    type Lie<'a> = Box<dyn Fn(&mut Item) + 'a>;
     let lies: [(&str, Lie); 5] = [
         (
             "an older version again",

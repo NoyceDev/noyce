@@ -43,7 +43,7 @@ class Computer {
       NOYCE_SUPABASE_URL: account.url(who), NOYCE_SUPABASE_KEY: account.key, NOYCE_TEST_ALLOW_LOOPBACK_HTTP: '1',
       NOYCE_REMOTE_RELAY_URL: `ws://${cloud.url}/relay`, NOYCE_TEST_LEASE_API: `http://${cloud.url}`, COMPUTERNAME: who.toUpperCase(),
     });
-    await it.start();
+    try { await it.start(); } catch (error) { await it.remove(); throw error; }
     return it;
   }
 
@@ -56,11 +56,12 @@ class Computer {
     const file = path.join(this.home, 'daemon.json');
     await rm(file, { force: true });
     this.child = spawn(binaryPath(), ['daemon', '--port', String(port)], { env: this.env, stdio: 'ignore' });
-    await expect.poll(async () => {
+    const up = async () => {
       const info = JSON.parse(await readFile(file, 'utf8')) as { port: number; token: string };
       [this.base, this.token] = [`http://127.0.0.1:${info.port}`, info.token];
       return (await fetch(`${this.base}/health`, { headers: { Authorization: `Bearer ${this.token}` } })).ok;
-    }, { timeout: 30_000 }).toBe(true);
+    };
+    await seconds('Noyce to start', () => up().catch(() => false), 30);
   }
 
   async ask(request: Record<string, unknown>): Promise<Reply> {
@@ -105,9 +106,11 @@ async function seconds(what: string, ready: () => Promise<boolean>, most: number
 async function together() {
   const cloud = await startCloud();
   const account = await startAccount(`http://${cloud.url}`);
-  const [one, two] = await Promise.all([Computer.make(cloud, account, 'one', 'a'.repeat(32)), Computer.make(cloud, account, 'two', 'b'.repeat(32))]);
-  const clean = async () => { await Promise.all([one.remove(), two.remove()]); cloud.stop(); await account.stop(); };
+  const all: Computer[] = [];
+  const clean = async () => { await Promise.all(all.map((it) => it.remove())); cloud.stop(); await account.stop(); };
   try {
+    for (const [who, desktop] of [['one', 'a'], ['two', 'b']]) all.push(await Computer.make(cloud, account, who, desktop.repeat(32)));
+    const [one, two] = all;
     await one.jake('meet', { on: true });
     await one.say('one');
     // He moves into the account by himself, a short while after the person is signed in.
@@ -117,8 +120,8 @@ async function together() {
     await two.devices('look');
     await seconds('the second computer to know him', async () => await two.knows('one') === 1, 40);
     expect([await one.has(), await two.has()]).toEqual([true, false]);
+    return { account, one, two, clean };
   } catch (error) { await clean(); throw error; }
-  return { account, one, two, clean };
 }
 const holder = (account: Account) => account.sql('select epoch, released from public.noyce_jake_holder;');
 
