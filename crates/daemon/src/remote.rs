@@ -2026,6 +2026,7 @@ async fn dispatch_request(
                         .map(str::to_owned),
                     profile_id,
                     prepared: None,
+                    keep_tree: false,
                 };
                 return match crate::api::generic_cli::launch_with_db(db.clone(), launch_req).await {
                     Ok(response) => {
@@ -2702,6 +2703,8 @@ async fn dispatch_request(
             "workers_list"
             | "workers_message"
             | "workers_read"
+            | "workers_pause"
+            | "workers_resume"
             | "workers_start"
             | "workers_retry"
             | "workers_stop"

@@ -169,6 +169,24 @@ pub(crate) enum WorkerAction {
         #[arg(long)]
         worker: String,
     },
+    /// Pause workers this chat started: they end their step, save their work and close.
+    Pause {
+        /// All workers of this plan; every worker of this chat when both are left out.
+        #[arg(long)]
+        plan: Option<String>,
+        #[arg(long)]
+        worker: Option<String>,
+        /// Stop them at once, without waiting for the end of their step.
+        #[arg(long)]
+        now: bool,
+    },
+    /// Go on with paused workers, in the same chats.
+    Resume {
+        #[arg(long)]
+        plan: Option<String>,
+        #[arg(long)]
+        worker: Option<String>,
+    },
     /// Add a worker to a plan this chat started; a finished plan runs again.
     Add {
         #[arg(long)]
@@ -538,6 +556,14 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 json!({"type": "workers_stop", "plan_id": plan, "worker_id": worker}),
                 true,
             ),
+            WorkerAction::Pause { plan, worker, now } => (
+                json!({"type": "workers_pause", "plan_id": plan, "worker_id": worker, "now": now}),
+                false,
+            ),
+            WorkerAction::Resume { plan, worker } => (
+                json!({"type": "workers_resume", "plan_id": plan, "worker_id": worker}),
+                false,
+            ),
             WorkerAction::Add {
                 plan,
                 agent,
@@ -748,7 +774,10 @@ fn name_chat(payload: &mut Value, chat: Option<&str>) {
         return;
     };
     match payload["type"].as_str() {
-        Some("workers_message" | "workers_read" | "workers_stop" | "orchestration_add") => {
+        Some(
+            "workers_message" | "workers_read" | "workers_stop" | "workers_pause"
+            | "workers_resume" | "orchestration_add",
+        ) => {
             payload["lead_id"] = json!(chat);
         }
         // A plan started in a chat belongs to it, so that chat can steer it.
@@ -1148,6 +1177,16 @@ mod tests {
         let (stop, confirm) = build(&["stop", "--plan", "p", "--worker", "w1"]).expect("stop");
         assert!(confirm, "stopping asks for --yes");
         assert_eq!(stop["type"], "workers_stop");
+        let (mut pause, _) = build(&["pause", "--plan", "p", "--now"]).expect("pause");
+        name_chat(&mut pause, Some("lead-1"));
+        assert_eq!(
+            pause,
+            json!({"type": "workers_pause", "plan_id": "p", "worker_id": null, "now": true, "lead_id": "lead-1"})
+        );
+        let (mut resume, _) = build(&["resume"]).expect("all of this chat");
+        name_chat(&mut resume, Some("lead-1"));
+        assert_eq!(resume["type"], "workers_resume");
+        assert_eq!(resume["lead_id"], "lead-1");
         let (mut add, _) = build(&[
             "add", "--plan", "p", "--agent", "codex", "--prompt", "Test it", "--depends-on", "w1,w2",
         ])

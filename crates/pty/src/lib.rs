@@ -936,6 +936,13 @@ pub fn read_exit_info(session_id: &str) -> Option<ExitInfo> {
     serde_json::from_slice(&fs::read(exit_file_path(session_id)).ok()?).ok()
 }
 
+/// Forgets why a session ended, before the same session starts again.
+pub fn forget_exit(session_id: &str) {
+    if valid_session_id(session_id) {
+        let _ = fs::remove_file(exit_file_path(session_id));
+    }
+}
+
 /// Classifies an agent exit from what the host saw: stop request first, then a recent Ctrl+C.
 #[must_use]
 pub fn classify_exit(stop_requested: bool, since_ctrl_c: Option<Duration>) -> ExitReason {

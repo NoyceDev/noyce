@@ -881,6 +881,7 @@ fn cancellation_and_idle_without_report_are_not_worker_completion() {
         stopped: false,
         tail: vec![],
         busy: Some(false),
+        lost: false,
     };
     // Going quiet between turns is not finishing a task.
     assert!(!worker_completion_evidence(&probe, false));
@@ -1053,6 +1054,7 @@ fn clean_end_of_turn_with_output_is_completion() {
             ">".into(),
         ],
         busy: Some(false),
+        lost: false,
     };
     assert!(!worker_completion_evidence(&probe, false));
 }
@@ -1574,6 +1576,7 @@ fn failed_turn_overrides_report_and_busy_is_not_completion() {
             exit_code: None,
             stopped: false,
             busy: Some(false),
+            lost: false,
             tail: vec![tail.into()],
         };
         assert!(!worker_completion_evidence(&probe, true), "{tail}");
@@ -1583,6 +1586,7 @@ fn failed_turn_overrides_report_and_busy_is_not_completion() {
         exit_code: None,
         stopped: false,
         busy: Some(true),
+        lost: false,
         tail: vec!["working".into()],
     };
     assert!(!worker_completion_evidence(&probe, true));
@@ -1771,4 +1775,121 @@ async fn a_one_task_worker_answers_only_to_its_main_chat() {
     for inner in ["told", "next", "base", "waiting", "digest"] {
         assert!(listed["workers"][0].get(inner).is_none(), "{inner} is not for the console");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_worker_closes_its_agent_stays_paused_and_is_told_once() {
+    if !crate::isolated_home(
+        "workers::tests::a_paused_worker_closes_its_agent_stays_paused_and_is_told_once",
+    ) {
+        return;
+    }
+    let rig = rig(HELLO_THEN_SILENT, 300);
+    know_lead(&rig).await;
+    let started = rig.start().await;
+    let worker = rig
+        .until(&started.id, "running", |w| w.state == WorkerState::Running)
+        .await;
+    let id = worker.id.as_str();
+    let chat = worker.session_id.as_str();
+    rig.supervisor.pause(id, "worker-lead-p", false).await.expect("pause");
+    {
+        let guard = rig.supervisor.db.lock().await;
+        assert!(crate::pause::holds(&guard, chat, "worker-lead-other"));
+        assert!(!crate::pause::holds(&guard, chat, "worker-lead-p"));
+        assert!(protects_from_hibernation(&guard, chat));
+    }
+    // The message that asks for it sets nothing to work again.
+    rig.supervisor.expect_message(chat, "worker-lead-p").await;
+    rig.supervisor.took_message(id).await;
+    assert_eq!(rig.supervisor.get(id).await.expect("worker").state, WorkerState::Pausing);
+
+    std::fs::write(Path::new(&worker.worktree.cwd).join(".noyce/worker/STATE.md"), "next: more\n")
+        .expect("note");
+    std::fs::write(Path::new(&worker.worktree.path).join("left.txt"), "left").expect("work");
+    let paused = rig
+        .until(id, "paused", |w| w.state == WorkerState::Paused)
+        .await;
+    assert!(!probe_session(chat).await.alive, "its agent is closed");
+    assert!(Path::new(&worker.worktree.path).join("left.txt").exists());
+    let note = paused.pause.and_then(|it| it.note).expect("note");
+    assert_eq!(note, "Paused. 1 file is not committed; it is still in its folder.");
+    // Not failed at the next look, nor after a restart: what is stored says it all.
+    for _ in 0..3 {
+        rig.supervisor.tick().await;
+    }
+    let after = rig.supervisor.get(id).await.expect("worker");
+    assert_eq!((after.state, after.error), (WorkerState::Paused, None));
+    assert_eq!(pings(&rig, id).await, ["paused"]);
+    assert!(rig.supervisor.retry(id).await.is_err(), "nothing starts it anew");
+
+    // It goes on.
+    rig.supervisor.expect_message(chat, "worker-lead-q").await;
+    rig.supervisor.took_message(id).await;
+    let on = rig.supervisor.get(id).await.expect("worker");
+    assert_eq!((on.state, on.pause), (WorkerState::Running, None));
+    rig.supervisor.pause(id, "worker-lead-r", true).await.expect("again");
+    rig.until(id, "paused again", |w| w.state == WorkerState::Paused).await;
+    let stopped = rig.supervisor.stop(id).await.expect("stop");
+    assert_eq!(stopped.state, WorkerState::Stopped);
+    assert!(rig.supervisor.pause(id, "worker-lead-s", false).await.is_err());
+    rig.cleanup(&worker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_whose_terminal_went_away_with_the_computer_is_paused_not_failed() {
+    if !crate::isolated_home(
+        "workers::tests::a_worker_whose_terminal_went_away_with_the_computer_is_paused_not_failed",
+    ) {
+        return;
+    }
+    let rig = rig(HELLO_THEN_SILENT, 300);
+    know_lead(&rig).await;
+    let started = rig.start().await;
+    let worker = rig
+        .until(&started.id, "running", |w| w.state == WorkerState::Running)
+        .await;
+    rig.cleanup(&worker).await;
+    noyce_pty::write_exit_info(
+        &worker.session_id,
+        &noyce_pty::ExitInfo {
+            reason: noyce_pty::ExitReason::HostLost,
+            at: Utc::now().to_rfc3339(),
+            resumed: false,
+            resume_error: None,
+            exit_code: None,
+            at_start: false,
+        },
+    );
+    let paused = rig
+        .until(&worker.id, "paused", |w| !w.state.active())
+        .await;
+    assert_eq!(paused.state, WorkerState::Paused);
+    let note = paused.pause.and_then(|it| it.note).expect("note");
+    assert!(note.contains("computer restarted"), "{note}");
+    assert_eq!(pings(&rig, &worker.id).await, ["paused"]);
+}
+
+#[tokio::test]
+async fn a_used_up_limit_is_said_in_plain_words() {
+    let mut db = Database::open_in_memory().expect("db");
+    assert_eq!(used_up(&db, "codex"), None, "no reading is no limit");
+    for (used, stops) in [(99.0, false), (100.0, true)] {
+        let checkpoint = noyce_store::SourceCheckpoint {
+            file_path: format!("q{used}"),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "q".into(),
+            last_ingested_at: Utc::now(),
+        };
+        let reading = [quota("codex", used, QuotaWindow::FiveHour, 3)];
+        db.commit_batch(&[], &[], &[], &[], &reading, &checkpoint)
+            .expect("reading");
+        let why = used_up(&db, "codex@wsl:Ubuntu");
+        assert_eq!(why.is_some(), stops, "{used}: {why:?}");
+        if let Some(why) = why {
+            assert!(why.contains("5-hour limit is used up until"), "{why}");
+        }
+    }
+    assert_eq!(used_up(&db, "claude-code"), None);
 }

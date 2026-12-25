@@ -402,6 +402,8 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         | "orchestration_cleanup"
         | "orchestration_worker_update"
         | "workers_message"
+        | "workers_pause"
+        | "workers_resume"
         | "workers_start"
         | "workers_stop"
         | "workers_discard"

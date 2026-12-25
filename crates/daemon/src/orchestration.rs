@@ -56,6 +56,17 @@ pub(crate) enum WorkerStatus {
     Failed,
     Cancelled,
     Skipped,
+    /// Asked to pause: it ends its step and saves its work.
+    Pausing,
+    /// Its agent is closed until it is resumed. What waits for it waits on (see `pause.rs`).
+    Paused,
+}
+
+impl WorkerStatus {
+    /// Its agent is open and uses the computer.
+    fn at_work(self) -> bool {
+        matches!(self, Self::Running | Self::Pausing)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,6 +120,9 @@ pub(crate) struct WorkerNode {
     /// How often the plan's main chat was told something about it (see `lead::tell`).
     #[serde(default)]
     pub told: u32,
+    /// Set while it is pausing or paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<crate::pause::Pause>,
 }
 
 impl WorkerNode {
@@ -128,6 +142,7 @@ impl WorkerNode {
             needs_user: false,
             needs_user_kind: None,
             needs_user_reason: None,
+            pause: None,
             ..like
         }
     }
@@ -146,6 +161,13 @@ impl WorkerNode {
             WorkerStatus::Failed => Some(News::of(
                 "failed",
                 self.error.as_deref().unwrap_or("Worker failed."),
+            )),
+            WorkerStatus::Paused => Some(News::of(
+                "paused",
+                self.pause
+                    .as_ref()
+                    .and_then(|pause| pause.note.as_deref())
+                    .unwrap_or("Paused."),
             )),
             WorkerStatus::Running if self.needs_user => Some(News::waiting(
                 self.needs_user_kind.as_deref(),
@@ -209,6 +231,9 @@ pub(crate) struct OrchestrationPlan {
     /// True once a finished or cancelled plan has been cleaned up and archived out of the active list.
     #[serde(default)]
     pub archived: bool,
+    /// The whole plan is paused: no waiting worker starts until it is resumed or run again.
+    #[serde(default)]
+    pub hold: bool,
 }
 
 /// Maps each orchestration worker's session id to its own short label.
@@ -507,19 +532,24 @@ fn skip_blocked(plan: &mut OrchestrationPlan) {
     }
 }
 
+/// Lets waiting workers start again once nothing of a paused plan is paused any more.
+fn unhold(plan: &mut OrchestrationPlan) {
+    plan.hold &= plan
+        .workers
+        .iter()
+        .any(|w| matches!(w.status, WorkerStatus::Pausing | WorkerStatus::Paused));
+}
+
 fn recompute_plan_state(plan: &mut OrchestrationPlan) {
     if matches!(plan.state, PlanState::Cancelled | PlanState::PausedQuota) {
         return;
     }
     skip_blocked(plan);
-    let any_running = plan
-        .workers
-        .iter()
-        .any(|w| w.status == WorkerStatus::Running);
+    let any_running = plan.workers.iter().any(|w| w.status.at_work());
     let any_pending = plan
         .workers
         .iter()
-        .any(|w| w.status == WorkerStatus::Pending);
+        .any(|w| matches!(w.status, WorkerStatus::Pending | WorkerStatus::Paused));
     let any_failed = plan
         .workers
         .iter()
@@ -596,11 +626,10 @@ fn quota_exhausted_reason(db: &Database, plan: &OrchestrationPlan) -> Option<Str
 /// Returns IDs of workers eligible to dispatch now (un-dispatched, pending, deps completed,
 /// within `max_concurrency`).
 fn ready_worker_indices(plan: &OrchestrationPlan) -> Vec<usize> {
-    let running_count = plan
-        .workers
-        .iter()
-        .filter(|w| w.status == WorkerStatus::Running)
-        .count();
+    if plan.hold {
+        return Vec::new();
+    }
+    let running_count = plan.workers.iter().filter(|w| w.status.at_work()).count();
     let slots = plan.max_concurrency.saturating_sub(running_count);
     if slots == 0 {
         return Vec::new();
@@ -817,15 +846,23 @@ async fn record_delivery(
     }
 }
 
-/// The workers of the plan `plan_id`, when the chat `caller` started it.
-pub(crate) fn mine(db: &Database, caller: &str, plan_id: &str) -> Vec<crate::lead::Mine> {
-    let plans = load_plans(db).unwrap_or_default();
-    let Some(plan) = plans.into_iter().find(|plan| {
-        plan.id == plan_id
-            && crate::lead::same_chat(db, plan.lead_id.as_deref().unwrap_or_default(), caller)
-    }) else {
-        return Vec::new();
-    };
+/// Whether the chat `caller` started this plan, and it is the one named, if one is.
+fn is_of(db: &Database, plan: &OrchestrationPlan, caller: &str, plan_id: Option<&str>) -> bool {
+    plan_id.is_none_or(|id| plan.id == id)
+        && crate::lead::same_chat(db, plan.lead_id.as_deref().unwrap_or_default(), caller)
+}
+
+/// The workers of the plan `plan_id`, or of every plan, that the chat `caller` started.
+pub(crate) fn mine(db: &Database, caller: &str, plan_id: Option<&str>) -> Vec<crate::lead::Mine> {
+    load_plans(db)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|plan| is_of(db, plan, caller, plan_id))
+        .flat_map(workers_of)
+        .collect()
+}
+
+fn workers_of(plan: OrchestrationPlan) -> Vec<crate::lead::Mine> {
     let gone = if plan.archived {
         Some("Its plan was cleaned up, so its worktree is gone. Start a new worker.")
     } else if plan.state == PlanState::Cancelled {
@@ -844,14 +881,14 @@ pub(crate) fn mine(db: &Database, caller: &str, plan_id: &str) -> Vec<crate::lea
                 WorkerStatus::Pending => Some(
                     "It has not started yet: a worker before it is still at work, or the plan is not running.",
                 ),
+                WorkerStatus::Pausing | WorkerStatus::Paused => Some(crate::workers::PAUSED),
                 _ => None,
             }),
             plan_id: Some(plan.id.clone()),
-            state: serde_json::to_value(worker.status)
-                .ok()
-                .and_then(|status| status.as_str().map(str::to_owned))
-                .unwrap_or_default(),
-            running: worker.status == WorkerStatus::Running,
+            state: crate::lead::name_of(worker.status),
+            running: worker.status.at_work(),
+            model: worker.model,
+            cwd: worker.cwd.unwrap_or_default(),
             agent: worker.agent,
             session_id: worker.session_id,
             id: worker.id,
@@ -859,18 +896,198 @@ pub(crate) fn mine(db: &Database, caller: &str, plan_id: &str) -> Vec<crate::lea
         .collect()
 }
 
+/// The plan worker in `chat`.
+fn in_chat(db: &Database, chat: &str) -> Option<WorkerNode> {
+    load_plans(db)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|plan| plan.workers)
+        .find(|worker| {
+            worker
+                .session_id
+                .as_deref()
+                .is_some_and(|session| crate::lead::same_chat(db, session, chat))
+        })
+}
+
 /// Whether the first task of the plan worker in `chat` is still being handed over.
 pub(crate) fn task_on_its_way(db: &Database, chat: &str) -> bool {
-    load_plans(db).unwrap_or_default().iter().any(|plan| {
-        plan.workers.iter().any(|worker| {
-            worker.status == WorkerStatus::Running
-                && worker.delivery == Some(Delivery::Sending)
-                && worker
-                    .session_id
-                    .as_deref()
-                    .is_some_and(|session| crate::lead::same_chat(db, session, chat))
-        })
+    in_chat(db, chat).is_some_and(|worker| {
+        worker.status.at_work() && worker.delivery == Some(Delivery::Sending)
     })
+}
+
+/// The state of the plan worker in `chat`.
+pub(crate) fn state_in(db: &Database, chat: &str) -> Option<String> {
+    in_chat(db, chat).map(|worker| crate::lead::name_of(worker.status))
+}
+
+/// The pause of the plan worker in `chat`, and whether it is there already.
+pub(crate) fn pause_of(db: &Database, chat: &str) -> Option<(bool, crate::pause::Pause)> {
+    let worker = in_chat(db, chat)?;
+    let paused = worker.status == WorkerStatus::Paused;
+    worker
+        .pause
+        .filter(|_| paused || worker.status == WorkerStatus::Pausing)
+        .map(|pause| (paused, pause))
+}
+
+/// Holds back the waiting workers of the chat's running plans, or of the one named, or lets them
+/// start again. Returns whether there is such a plan.
+pub(crate) async fn hold(
+    db: &Arc<Mutex<Database>>,
+    caller: &str,
+    plan_id: Option<&str>,
+    on: bool,
+) -> Result<bool, String> {
+    let _plans = PLANS_LOCK.lock().await;
+    let guard = db.lock().await;
+    let mut plans = load_plans(&guard)?;
+    let mut any = false;
+    for plan in plans.iter_mut().filter(|plan| {
+        plan.hold != on
+            && !plan.archived
+            && (!on || plan.state == PlanState::Running)
+            && is_of(&guard, plan, caller, plan_id)
+    }) {
+        plan.hold = on;
+        any = true;
+    }
+    if any {
+        save_plans(&guard, &plans)?;
+    }
+    Ok(any)
+}
+
+async fn release(db: &Arc<Mutex<Database>>, plan_id: &str) -> Result<(), String> {
+    let _plans = PLANS_LOCK.lock().await;
+    let guard = db.lock().await;
+    let mut plans = load_plans(&guard)?;
+    match plans.iter_mut().find(|p| p.id == plan_id && p.hold) {
+        Some(plan) => plan.hold = false,
+        None => return Ok(()),
+    }
+    save_plans(&guard, &plans)
+}
+
+/// Changes one stored plan worker under the plans lock. `None` when it is gone.
+async fn change<R>(
+    db: &Arc<Mutex<Database>>,
+    plan_id: &str,
+    worker_id: &str,
+    work: impl FnOnce(&mut WorkerNode) -> R,
+) -> Option<R> {
+    let _plans = PLANS_LOCK.lock().await;
+    let guard = db.lock().await;
+    let mut plans = load_plans(&guard).ok()?;
+    let plan = plans.iter_mut().find(|p| p.id == plan_id)?;
+    let done = work(plan.workers.iter_mut().find(|w| w.id == worker_id)?);
+    recompute_plan_state(plan);
+    if let Err(msg) = save_plans(&guard, &plans) {
+        tracing::warn!("a plan worker could not be saved: {msg}");
+        return None;
+    }
+    Some(done)
+}
+
+/// Sends a running worker on its way to a pause; `message` is the one that asks it.
+pub(crate) async fn pause_worker(
+    db: &Arc<Mutex<Database>>,
+    plan_id: &str,
+    worker_id: &str,
+    message: &str,
+    now: bool,
+) -> Result<(), String> {
+    let gone = || "That worker is not running any more.".to_owned();
+    let (lead, cwd) = load_plans(&*db.lock().await)?
+        .into_iter()
+        .find(|p| p.id == plan_id)
+        .and_then(|p| {
+            let worker = p.workers.into_iter().find(|w| w.id == worker_id)?;
+            Some((p.lead_id.unwrap_or_default(), worker.cwd.unwrap_or_default()))
+        })
+        .ok_or_else(gone)?;
+    let asked = crate::pause::Pause::ask(&cwd, message, now);
+    let pause = crate::ssh_host::scoped_session(db, &lead, asked).await;
+    change(db, plan_id, worker_id, |worker| {
+        if worker.status == WorkerStatus::Pausing
+            && let Some(asked) = &mut worker.pause
+        {
+            asked.now |= now;
+        } else if worker.status.at_work() {
+            worker.status = WorkerStatus::Pausing;
+            worker.pause = Some(pause);
+        } else {
+            return Err(gone());
+        }
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|| Err(gone()))
+}
+
+/// Notes why a paused or failed worker could not go on.
+pub(crate) async fn note_pause(
+    db: &Arc<Mutex<Database>>,
+    plan_id: &str,
+    worker_id: &str,
+    why: &str,
+) {
+    change(db, plan_id, worker_id, |worker| match &mut worker.pause {
+        Some(pause) => pause.note = Some(why.to_owned()),
+        None => worker.error = Some(why.to_owned()),
+    })
+    .await;
+}
+
+/// One look at every worker on its way to a pause.
+pub(crate) async fn settle_pauses(
+    db: &Arc<Mutex<Database>>,
+    host: &dyn crate::workers::Host,
+    now: DateTime<Utc>,
+) {
+    let plans = load_plans(&*db.lock().await).unwrap_or_default();
+    for plan in plans.iter().filter(|p| !p.archived) {
+        let lead = plan.lead_id.as_deref().unwrap_or_default();
+        for worker in &plan.workers {
+            let (WorkerStatus::Pausing, Some(session), Some(pause)) =
+                (worker.status, &worker.session_id, &worker.pause)
+            else {
+                continue;
+            };
+            let pause = crate::pause::Pause {
+                unsent: worker.delivery == Some(Delivery::Sending),
+                ..pause.clone()
+            };
+            let cwd = worker.cwd.as_deref().unwrap_or_default();
+            let look = crate::pause::settle(host, session, cwd, &pause, now);
+            let (seen, paused) = crate::ssh_host::scoped_session(db, lead, look).await;
+            if !paused && seen == pause {
+                continue;
+            }
+            change(db, &plan.id, &worker.id, |worker| {
+                // "Pause now" may have come during the look.
+                let Some(kept) = worker
+                    .pause
+                    .take()
+                    .filter(|_| worker.status == WorkerStatus::Pausing)
+                else {
+                    return;
+                };
+                worker.pause = Some(crate::pause::Pause {
+                    now: kept.now,
+                    ..seen
+                });
+                if paused {
+                    worker.status = WorkerStatus::Paused;
+                    worker.needs_user = false;
+                    worker.needs_user_kind = None;
+                    worker.needs_user_reason = None;
+                }
+            })
+            .await;
+        }
+    }
 }
 
 /// Stops one worker of a plan. Its worktree and branch stay, what waits for it is skipped, and
@@ -891,19 +1108,19 @@ pub(crate) async fn stop_worker(
         .iter_mut()
         .find(|w| w.id == worker_id)
         .ok_or("That worker is no longer in the plan.")?;
-    if !matches!(
-        worker.status,
-        WorkerStatus::Pending | WorkerStatus::Running
-    ) {
+    if !worker.status.at_work()
+        && !matches!(worker.status, WorkerStatus::Pending | WorkerStatus::Paused)
+    {
         return Err("This worker is not running.".to_owned());
     }
-    if worker.status == WorkerStatus::Running
+    if worker.status.at_work()
         && let Some(session) = worker.session_id.as_deref()
     {
         let host = crate::workers::LiveHost { db: Arc::clone(db) };
         crate::workers::Host::stop(&host, session).await?;
     }
     worker.status = WorkerStatus::Cancelled;
+    worker.pause = None;
     worker.needs_user = false;
     worker.needs_user_kind = None;
     worker.needs_user_reason = None;
@@ -1030,6 +1247,7 @@ fn parse_workers(raw: &[Value], known: &[WorkerNode]) -> Result<Vec<WorkerNode>,
             needs_user_kind: None,
             needs_user_reason: None,
             told: 0,
+            pause: None,
         });
     }
     Ok(workers)
@@ -1211,6 +1429,8 @@ enum Verdict {
     Working,
     Done(String),
     Failed(String),
+    /// Its agent closed with Noyce or the computer, not with its work.
+    Lost,
 }
 
 fn report_digest(report: Option<&str>) -> Option<u64> {
@@ -1314,6 +1534,8 @@ fn judge(
     if !probe.alive {
         return if reported {
             Verdict::Done(summary_of(look, reported))
+        } else if probe.lost {
+            Verdict::Lost
         } else {
             Verdict::Failed("The worker's session ended without a current report, so Noyce cannot tell whether the task finished. Open its chat to check.".to_owned())
         };
@@ -1349,7 +1571,10 @@ pub(crate) async fn advance<F>(
                     .filter(|w| {
                         matches!(
                             w.status,
-                            WorkerStatus::Running | WorkerStatus::Completed | WorkerStatus::Failed
+                            WorkerStatus::Running
+                                | WorkerStatus::Completed
+                                | WorkerStatus::Failed
+                                | WorkerStatus::Paused
                         )
                     })
                     .filter_map(|w| {
@@ -1395,15 +1620,21 @@ pub(crate) async fn advance<F>(
                 w.id == target.worker_id
                     && matches!(
                         w.status,
-                        WorkerStatus::Running | WorkerStatus::Completed | WorkerStatus::Failed
+                        WorkerStatus::Running
+                            | WorkerStatus::Completed
+                            | WorkerStatus::Failed
+                            | WorkerStatus::Paused
                     )
                     && w.session_id.as_deref() == Some(target.session_id.as_str())
             }) else {
                 continue;
             };
+            // A paused worker's terminal agent cannot say it is busy; it runs only when somebody
+            // opened it again.
             let resumed = seen.probe.alive
-                && seen.probe.busy == Some(true)
-                && worker.status != WorkerStatus::Running;
+                && worker.status != WorkerStatus::Running
+                && (seen.probe.busy == Some(true)
+                    || (seen.probe.busy.is_none() && worker.status == WorkerStatus::Paused));
             if resumed {
                 worker.status = WorkerStatus::Running;
                 worker.watch = WatchState {
@@ -1414,6 +1645,7 @@ pub(crate) async fn advance<F>(
                 };
                 worker.output_summary = None;
                 worker.error = None;
+                worker.pause = None;
                 if plan.state == PlanState::PausedQuota {
                     plan.state = PlanState::Running;
                 }
@@ -1491,6 +1723,7 @@ pub(crate) async fn advance<F>(
                                 downstream.error = None;
                             }
                         }
+                        unhold(plan);
                         recompute_plan_state(plan);
                     }
                     continue;
@@ -1502,6 +1735,10 @@ pub(crate) async fn advance<F>(
                     worker.needs_user = false;
                     worker.needs_user_kind = None;
                     worker.needs_user_reason = None;
+                }
+                Verdict::Lost => {
+                    worker.status = WorkerStatus::Pausing;
+                    worker.pause = Some(crate::pause::Pause::lost());
                 }
                 Verdict::Failed(why) => {
                     worker.status = WorkerStatus::Failed;
@@ -1598,10 +1835,15 @@ pub(crate) async fn session_prompted(db: &Arc<Mutex<Database>>, watches: Vec<(Ta
         else {
             continue;
         };
+        // The message that asks for a pause sets nothing to work again.
+        if worker.status == WorkerStatus::Pausing {
+            continue;
+        }
         worker.status = WorkerStatus::Running;
         worker.delivery = Some(Delivery::Delivered);
         worker.output_summary = None;
         worker.error = None;
+        worker.pause = None;
         worker.watch = WatchState {
             baseline_set: true,
             stale_report: report_digest(seen.report.as_deref()),
@@ -1615,6 +1857,7 @@ pub(crate) async fn session_prompted(db: &Arc<Mutex<Database>>, watches: Vec<(Ta
                 downstream.error = None;
             }
         }
+        unhold(plan);
         recompute_plan_state(plan);
         if let Err(msg) = save_plans(&guard, &plans) {
             tracing::warn!("resumed worker state could not be saved: {msg}");
@@ -1626,7 +1869,7 @@ pub(crate) async fn session_prompted(db: &Arc<Mutex<Database>>, watches: Vec<(Ta
 /// SSH target when it has one).
 fn live_look(db: Arc<Mutex<Database>>, target: Target) -> LookFuture {
     Box::pin(async move {
-        let probe = crate::workers::probe_session(&target.session_id).await;
+        let probe = crate::workers::probe_chat(&db, &target.session_id).await;
         let Some(delivery) = &target.delivery else {
             return legacy_look(&db, &target, probe).await;
         };
@@ -1691,7 +1934,7 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
                     let lead = p.lead_id.clone().unwrap_or_default();
                     let plan_id = p.id.clone();
                     p.workers.into_iter().filter_map(move |w| {
-                        (w.status == WorkerStatus::Running && w.delivery == Some(Delivery::Sending))
+                        (w.status.at_work() && w.delivery == Some(Delivery::Sending))
                             .then_some((
                                 plan_id.clone(),
                                 w.id,
@@ -1731,6 +1974,10 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
                 true,
             )
             .await;
+            let host = crate::workers::LiveHost {
+                db: Arc::clone(&db),
+            };
+            settle_pauses(&db, &host, Utc::now()).await;
         }
     })
 }
@@ -1882,6 +2129,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 state: PlanState::Draft,
                 workers,
                 archived: false,
+                hold: false,
             };
             let guard = db.lock().await;
             let mut plans = match load_plans(&guard) {
@@ -1903,6 +2151,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             if let Some(worker_id) = request.get("retry").and_then(Value::as_str)
                 && let Err(message) = retry_worker(db, plan_id, worker_id, !dry_run).await
             {
+                return json!({"type":"error","message":message});
+            }
+            // Running a paused plan starts its waiting workers again.
+            if let Err(message) = release(db, plan_id).await {
                 return json!({"type":"error","message":message});
             }
             run_plan(db, plan_id, !dry_run).await
@@ -1934,7 +2186,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 let live: Vec<String> = plan
                     .workers
                     .iter()
-                    .filter(|w| w.status == WorkerStatus::Running)
+                    .filter(|w| w.status.at_work())
                     .filter_map(|w| w.session_id.clone())
                     .collect();
                 (plan, live)
@@ -1946,8 +2198,11 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             }
             plan.state = PlanState::Cancelled;
             for w in &mut plan.workers {
-                if matches!(w.status, WorkerStatus::Pending | WorkerStatus::Running) {
+                if w.status.at_work()
+                    || matches!(w.status, WorkerStatus::Pending | WorkerStatus::Paused)
+                {
                     w.status = WorkerStatus::Cancelled;
+                    w.pause = None;
                 }
             }
             let cleanup =
@@ -2290,6 +2545,7 @@ mod tests {
         tail: Vec<String>,
         task: TaskDelivery,
         report: Option<String>,
+        lost: bool,
     }
 
     fn fake(alive: bool, busy: Option<bool>, tail: &str) -> Fake {
@@ -2300,6 +2556,7 @@ mod tests {
             tail: tail.lines().map(ToOwned::to_owned).collect(),
             task: TaskDelivery::Delivered,
             report: None,
+            lost: false,
         }
     }
 
@@ -2311,6 +2568,7 @@ mod tests {
                 stopped: false,
                 tail: f.tail.clone(),
                 busy: f.busy,
+                lost: f.lost,
             },
             task: f.task.clone(),
             report: f.report.clone(),
@@ -3342,5 +3600,62 @@ mod tests {
         assert_eq!(remote_command(&db, &cancel("lead-1")).await["plan"]["state"], "cancelled");
         let gone = remote_command(&db, &add("lead-1", json!([{"prompt": "Late"}]))).await;
         assert_eq!(gone["type"], "error");
+    }
+
+    #[tokio::test]
+    async fn a_worker_lost_with_the_computer_waits_paused_and_so_does_what_depends_on_it() {
+        let db = test_db();
+        let plan = led_plan(&db, &[("a", &[]), ("b", &["a"]), ("c", &[])]).await;
+        let sessions: Sessions = Arc::default();
+        let set = |id: &str, it: Fake| sessions.lock().unwrap().insert(id.into(), it);
+        set("c", fake(true, Some(true), "working"));
+        set("a", Fake { lost: true, ..fake(false, None, "") });
+        step(&db, &sessions).await;
+        let host = crate::workers::LiveHost { db: Arc::clone(&db) };
+        settle_pauses(&db, &host, Utc::now()).await;
+        step(&db, &sessions).await;
+        let now = plan_of(&db, &plan).await;
+        assert_eq!(worker(&now, "a").status, WorkerStatus::Paused);
+        assert_eq!(worker(&now, "a").error, None);
+        assert_eq!(worker(&now, "b").status, WorkerStatus::Pending, "not skipped");
+        assert_eq!(now.state, PlanState::Running);
+        assert_eq!(told(&db, &plan).await, ["a-paused"]);
+
+        // The others finish: a plan with a paused worker is not done.
+        set("c", Fake { report: Some("All tests pass".into()), ..fake(true, Some(false), "done") });
+        step(&db, &sessions).await;
+        step(&db, &sessions).await;
+        let now = plan_of(&db, &plan).await;
+        assert_eq!(worker(&now, "c").status, WorkerStatus::Completed);
+        assert_eq!(now.state, PlanState::Running);
+
+        // Resumed in its own chat, it counts as at work again.
+        set("a", fake(true, Some(true), "working again"));
+        step(&db, &sessions).await;
+        let now = plan_of(&db, &plan).await;
+        assert_eq!(worker(&now, "a").status, WorkerStatus::Running);
+        assert_eq!(worker(&now, "a").pause, None);
+    }
+
+    #[tokio::test]
+    async fn a_held_plan_starts_nothing_until_it_is_run_or_resumed() {
+        let db = test_db();
+        let plan = led_plan(&db, &[("a", &[]), ("b", &["a"])]).await;
+        assert!(!hold(&db, "lead-2", Some(&plan), true).await.unwrap());
+        assert!(hold(&db, "lead-1", None, true).await.unwrap());
+        let sessions: Sessions = Arc::default();
+        sessions.lock().unwrap().insert(
+            "a".into(),
+            Fake { report: Some("All tests pass".into()), ..fake(true, Some(false), "done") },
+        );
+        for _ in 0..3 {
+            step(&db, &sessions).await;
+        }
+        let now = plan_of(&db, &plan).await;
+        assert_eq!(worker(&now, "a").status, WorkerStatus::Completed);
+        assert_eq!(worker(&now, "b").status, WorkerStatus::Pending);
+        let run = json!({"type": "orchestration_run", "plan_id": plan, "dry_run": true});
+        let _ = remote_command(&db, &run).await;
+        assert_eq!(worker(&plan_of(&db, &plan).await, "b").status, WorkerStatus::Running);
     }
 }

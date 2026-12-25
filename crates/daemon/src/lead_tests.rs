@@ -4,12 +4,12 @@
 use super::*;
 use std::sync::Mutex as StdMutex;
 
-fn memory() -> Arc<Mutex<Database>> {
+pub(crate) fn memory() -> Arc<Mutex<Database>> {
     Arc::new(Mutex::new(Database::open_in_memory().expect("db")))
 }
 
 /// Makes `lead` a chat Noyce knows.
-fn know(db: &Database, lead: &str) {
+pub(crate) fn know(db: &Database, lead: &str) {
     db.save_conversation_launch(lead, "claude-code", "/noyce-test-lead", None)
         .expect("lead");
 }
@@ -19,7 +19,7 @@ fn queued(db: &Database, chat: &str) -> Vec<ScheduledMessage> {
 }
 
 /// A running worker `w1` of a new plan of `lead`, and its chat.
-async fn plan_worker(db: &Arc<Mutex<Database>>, lead: &str, agent: &str) -> (String, String) {
+pub(crate) async fn plan_worker(db: &Arc<Mutex<Database>>, lead: &str, agent: &str) -> (String, String) {
     let made = crate::orchestration::remote_command(
         db,
         &json!({"type": "orchestration_create", "title": "Plan", "repo_path": "/noyce-test-repo",
@@ -55,15 +55,15 @@ async fn status_of(db: &Arc<Mutex<Database>>, plan: &str) -> String {
 }
 
 #[derive(Default)]
-struct Shown {
+pub(crate) struct Shown {
     busy: bool,
     screen: String,
     setup: Option<&'static str>,
-    typed: String,
+    pub(crate) typed: String,
 }
 
 /// A terminal host for `chat` that shows what the test says and keeps what is typed.
-async fn terminal(chat: &str, agent: &str) -> Arc<StdMutex<Shown>> {
+pub(crate) async fn terminal(chat: &str, agent: &str) -> Arc<StdMutex<Shown>> {
     let shown = Arc::new(StdMutex::new(Shown {
         screen: "ready".into(),
         ..Shown::default()
@@ -124,7 +124,7 @@ async fn say(db: &Arc<Mutex<Database>>, lead: &str, plan: &str, text: &str) -> V
 }
 
 /// Runs the queue as the background loop does until `done`, at most `passes` times.
-async fn passes(
+pub(crate) async fn passes(
     db: &Arc<Mutex<Database>>,
     passes: usize,
     shown: &StdMutex<Shown>,
@@ -140,7 +140,7 @@ async fn passes(
     done(&shown.lock().expect("shown"))
 }
 
-const AGENTS: [&str; 5] = [
+pub(crate) const AGENTS: [&str; 5] = [
     "claude-code",
     "codex",
     "antigravity",

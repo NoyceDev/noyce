@@ -416,7 +416,10 @@ pub(crate) async fn launch_with_db(
                 };
                 if saved.is_err() {
                     let stopped = noyce_pty::stop_session(&id).await.is_ok();
-                    if stopped && let Some(tree) = &isolated {
+                    if stopped
+                        && !request.keep_tree
+                        && let Some(tree) = &isolated
+                    {
                         crate::worktree_api::abort_launch(tree).await;
                     }
                     return Ok(message(StatusCode::INTERNAL_SERVER_ERROR, "The CLI session could not be saved because local storage failed. Restart Noyce and retry.").into_response());
@@ -465,10 +468,52 @@ pub(crate) async fn launch_with_db(
         },
         Err(error) => error,
     };
-    if let Some(tree) = &isolated {
+    if !request.keep_tree
+        && let Some(tree) = &isolated
+    {
         crate::worktree_api::abort_launch(tree).await;
     }
     Ok(refuse(&failure))
+}
+
+/// Starts the profile's agent again in the worktree of `chat`, which stays whatever happens: with
+/// the profile's resume command when it has one.
+pub(crate) async fn start_again(
+    db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
+    chat: &str,
+    profile: &str,
+) -> Result<(), String> {
+    let tree = crate::worktree_session::load_record(&crate::worktree_session::managed_root(), chat)
+        .ok_or("The worker's folder is gone, so it cannot go on. Start a new worker.")?;
+    let resumes = !load(&*db.lock().await, Some(profile))?.resume.is_empty();
+    let request = super::LaunchSessionRequest {
+        agent: if resumes {
+            "generic-cli-resume"
+        } else {
+            "generic-cli"
+        }
+        .to_owned(),
+        repo_path: tree.repo.clone(),
+        model: None,
+        effort: None,
+        worktree: false,
+        worktree_branch: None,
+        profile_id: Some(profile.to_owned()),
+        prepared: Some(tree),
+        keep_tree: true,
+    };
+    let failed = "The CLI agent could not be started. Check its profile in Settings and try again.";
+    let response = launch_with_db(std::sync::Arc::clone(db), request)
+        .await
+        .map_err(|_| failed.to_owned())?;
+    if response.status().is_success() {
+        return Ok(());
+    }
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    Err(body["message"].as_str().unwrap_or(failed).to_owned())
 }
 
 #[cfg(test)]

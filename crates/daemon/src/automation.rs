@@ -228,6 +228,14 @@ async fn agent_queue_items(db: &Arc<Mutex<Database>>, conversation: &str) -> Vec
     }
 }
 
+/// Whether the person's Stop holds the queue of `conversation`.
+pub(crate) async fn is_held(db: &Arc<Mutex<Database>>, conversation: &str) -> bool {
+    let id = conversation.to_owned();
+    store(db, move |db| db.conversation_id(&id))
+        .await
+        .is_ok_and(|root| held_after_stop(&root))
+}
+
 fn held_after_stop(root: &str) -> bool {
     HELD_AFTER_STOP.lock().is_ok_and(|held| held.contains(root))
 }
@@ -1382,29 +1390,24 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
     }
     for (conversation, mut batch) in batches {
         // Stop held this chat's queue; only the person's own action sends it now.
-        if forced.is_none() {
+        if forced.is_none() && is_held(db, &conversation).await {
+            continue;
+        }
+        if batch.iter().any(|it| crate::lead::is_message(&it.id)) {
             let id = conversation.clone();
-            if store(db, move |db| db.conversation_id(&id))
-                .await
-                .is_ok_and(|root| held_after_stop(&root))
-            {
+            let sendable = store(db, move |db| {
+                batch.retain(|it| crate::lead::may_send(db, &id, &it.id));
+                Ok(batch)
+            })
+            .await;
+            batch = sendable.unwrap_or_default();
+            if batch.is_empty() {
                 continue;
             }
         }
-        if crate::lead::is_own(&batch[0].id) {
-            let id = conversation.clone();
-            if crate::lead::is_message(&batch[0].id)
-                && !matches!(
-                    store(db, move |db| Ok(crate::lead::task_on_its_way(db, &id))).await,
-                    Ok(false)
-                )
-            {
-                continue;
-            }
-            if crate::lead::is_typed(db, &conversation).await {
-                crate::lead::type_in(db, &conversation, batch.remove(0)).await;
-                continue;
-            }
+        if crate::lead::is_own(&batch[0].id) && crate::lead::is_typed(db, &conversation).await {
+            crate::lead::type_in(db, &conversation, batch.remove(0)).await;
+            continue;
         }
         let Ok(_control) = crate::CONVERSATION_CONTROL.try_lock() else {
             break;

@@ -984,6 +984,8 @@ mod tests {
             "workers_auto_merge",
             "workers_message",
             "workers_read",
+            "workers_pause",
+            "workers_resume",
             "workers_stop",
             "orchestration_add",
         ] {

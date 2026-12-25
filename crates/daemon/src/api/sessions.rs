@@ -86,6 +86,9 @@ pub struct LaunchSessionRequest {
     /// takes its session id, and no other worktree is made. Never read from a request body.
     #[serde(skip)]
     pub(crate) prepared: Option<crate::worktree_session::WorktreeRecord>,
+    /// `prepared` holds work already: it stays when the agent cannot be started.
+    #[serde(skip)]
+    pub(crate) keep_tree: bool,
 }
 
 pub(super) async fn launch_session_handler(
