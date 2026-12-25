@@ -743,6 +743,23 @@ fn mail_sent_by_a_machine_is_known_by_how_it_was_sent() {
     }
 }
 
+/// Whole sets of headers in the forms that common senders use. Names, addresses and ids are made up.
+#[test]
+fn whole_mails_of_machines_and_of_people_are_told_apart() {
+    let mails = include_str!("../../../../fixtures/jake/mail-headers.txt");
+    let mut told = (0, 0);
+    for mail in mails.split("\n=== ").skip(1) {
+        let (title, headers) = mail.split_once('\n').unwrap();
+        let (who, about) = title.split_once(": ").unwrap();
+        let text = format!("{}\r\n\r\n", headers.trim().replace('\n', "\r\n"));
+        let mail = mail_parser::MessageParser::default().parse(text.as_bytes());
+        let personal = super::mail::is_personal(&mail.unwrap());
+        assert_eq!(personal, who == "person", "{about}");
+        if personal { told.0 += 1 } else { told.1 += 1 }
+    }
+    assert_eq!(told, (5, 11));
+}
+
 #[tokio::test]
 async fn trust_covers_only_what_is_the_persons_alone() {
     let it = Desk::connected().await;
