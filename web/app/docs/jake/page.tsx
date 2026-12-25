@@ -149,7 +149,7 @@ export default function Page() {
       <section id="kept">
         <h2>{"Where is he kept?"}</h2>
         <p>{"Without an account he stays on one computer. Signed in, his conversation, memory, lists, reminders, tasks and settings, your calendar and mail accounts and your GitHub, GitLab, Linear, Jira and Bitbucket sign-ins are kept in your Noyce account, encrypted before they leave your computer, so only your devices can read him. Noyce cannot. The account does see your devices and their names, which one runs him, and when and how much is written. Files and pictures you send him, and unfinished code, never go to the account: they go from device to device. Agent sign-ins follow only if you turn on sign-in sync."}</p>
-        <p>{"GitHub through the gh command line is not copied: sign in with the GitHub button once and he can use it on your other computers. A computer with its own sign-in for a service keeps it. Signing out withdraws the shared one everywhere."}</p>
+        <p>{"GitHub through the gh command line is not copied: sign in with the GitHub button once and he can use it on your other computers. A computer with its own sign-in for a service keeps it. Signing out of a service withdraws the shared one everywhere. Signing a computer out of Noyce does not take them off it: remove the device for that."}</p>
       </section>
       <section>
         <h2>{"How do I add a computer or a phone?"}</h2>
