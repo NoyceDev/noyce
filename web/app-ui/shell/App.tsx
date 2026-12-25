@@ -841,6 +841,17 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   const openChatOrigin = route.view === 'chat' && !settingsOpen ? limitsOriginOfWorkspace(current?.workspace) : '';
   const workspaceLayout = useWorkspaceLayout(current?.workspace || current?.id || '');
 
+  // Before the return below: a hook after it is skipped when signed out, and React stops the whole page.
+  useEffect(() => {
+    const shell = window as { noyceBack?: () => boolean };
+    shell.noyceBack = () => {
+      if (closeTop()) return true;
+      if (!phone() || sidebarOpen || route.view === 'home') return false;
+      go('home');
+      return true;
+    };
+    return () => { delete shell.noyceBack; };
+  });
   if (link === 'signed-out') {
     return (
       <div className="app signin-screen">
@@ -877,16 +888,6 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   const backToChats = isPhone && Boolean(current) && route.view === 'chat' && !sidebarOpen && !panelOpen;
   // Icon-only bar buttons also carry their name as text: Android's WebView reported some of them
   // with no name from aria-label alone.
-  useEffect(() => {
-    const shell = window as { noyceBack?: () => boolean };
-    shell.noyceBack = () => {
-      if (closeTop()) return true;
-      if (!phone() || sidebarOpen || route.view === 'home') return false;
-      go('home');
-      return true;
-    };
-    return () => { delete shell.noyceBack; };
-  });
   const sidebarLabel = phoneOverviewOpen ? 'Back to chat' : backToChats ? 'Back to chats' : isPhone ? (sidebarOpen ? 'Hide sidebar' : 'Show sidebar') : (sidebarOpen ? 'Unpin sidebar' : 'Pin sidebar open');
   return (
     <div className="app">

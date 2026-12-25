@@ -53,6 +53,13 @@ test('phone (390px): reads saved chats offline with disabled composer, missing a
   await expect(pill).toHaveCount(0);
   await expect(page.locator('#composer-input')).toHaveValue('Keep this');
 
+  // Signed out and in again without a reload: the app stays up.
+  await link('signed-out');
+  await expect(page.locator('#composer-input')).toHaveCount(0);
+  await expect(page.locator('.app')).toBeVisible();
+  await link('ready');
+  await expect(page.locator('#composer-input')).toBeVisible();
+
   // Desktop goes offline: one word, the reason when pressed, and composer disabled.
   await link('offline');
   await expect(pill).toHaveText('Offline');
