@@ -42,7 +42,7 @@ async function fill({ id }) {
     insert into public.gnomcode_push_subscription(user_id,endpoint,subscription) values ('${id}','https://push.example/${id}','{}');
     insert into public.gnomcode_push_delivery(user_id,event_id) values ('${id}','one');
     insert into public.gnomcode_session_meta(user_id,session_id,agent,surface,project_name,started_at,last_event_at) values ('${id}','s','claude','cli','p',now(),now());
-    insert into public.gnomcode_usage_record(user_id,dedup_key,session_id,"timestamp",model) values ('${id}','k','s',now(),'m');
+    insert into public.gnomcode_usage_record(user_id,dedup_key,session_id,"timestamp",model,cost_basis) values ('${id}','k','s',now(),'m','estimated');
     insert into public.noyce_credential_hosts(user_id,id,public_key) values ('${id}','${lost}','${hex(32)}');
     insert into public.noyce_credential_items(user_id,item,version,source_id) values ('${id}','codex',1,'${lost}');
     insert into public.noyce_jake_devices(user_id,id,kind,name,public_key) values ('${id}','${jake}','computer','Laptop','${hex(32)}');
