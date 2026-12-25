@@ -411,6 +411,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 .folder-actions .icon-btn { width: 28px; height: 28px; }
 .menu-item.danger { color: var(--danger); }
 .confirm { width: 100%; max-width: 440px; padding: var(--s5); display: flex; flex-direction: column; gap: var(--s3); }
+/* A question taller than the screen scrolls, so its buttons can be reached; its parts keep their height. */
+.modal.confirm { max-height: 100%; overflow-y: auto; }
+.modal.confirm > * { flex-shrink: 0; }
 .confirm h2 { margin: 0; font-size: calc(17px * var(--text-scale, 1)); font-weight: 600; }
 .confirm p { margin: 0; color: var(--muted); line-height: 1.5; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s2); flex-wrap: wrap; }

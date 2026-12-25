@@ -38,6 +38,8 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - "Restart to update" did nothing in the first half minute after the download.
 - Errors in bots, workers and chat tools say what to do next.
 - Signing in or out on the phone or the website could leave an empty page until you loaded it again.
+- On a phone, a question taller than the screen hid its buttons, so a first chat in a project could not be started.
+- Attached files show their own name, without the id Noyce saves them under.
 - In a narrow window the song in the footer covered the last agent's limit, and the chat's top row showed through the Overview.
 
 ## 2.5.1 - 2026-12-24

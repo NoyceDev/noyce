@@ -45,6 +45,8 @@ test('one tap sends in a chat and closes the keyboard', async ({ page, openApp }
   await box.fill('hello from the phone');
   await tapOnce(page, page.locator('.composer .send'));
   // The first chat of a project asks this before it starts.
+  // On a small phone the question is taller than the screen.
+  await page.setViewportSize({ width: 360, height: 560 });
   await page.getByRole('button', { name: 'Start chat' }).tap();
   await expect.poll(() => started).toBe(1);
 });
