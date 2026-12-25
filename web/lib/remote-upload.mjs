@@ -1,6 +1,7 @@
 // Keep encrypted hex frames below the relay's 64 KiB ceiling.
 export function* remoteRequestParts(value) {
-  if (value.type !== 'upload_attachment') { yield value; return; }
+  // A file, and a request to Jake that is sealed with his key (it may hold a file for him).
+  if (value.type !== 'upload_attachment' && !(value.type === 'jake' && value.op === 'sealed')) { yield value; return; }
   const text = JSON.stringify(value);
   if (text.length <= 6000) { yield value; return; }
   for (let start = 0; start < text.length;) {

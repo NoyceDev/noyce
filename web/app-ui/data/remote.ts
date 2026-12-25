@@ -160,6 +160,11 @@ export class RemoteLink {
   private switchedTo = '';
   hosts: PairedHost[] = [];
   capabilities: HostCapabilities | null = null;
+  /**
+   * Set by the account source: answers a request about Jake sealed with his key, or null for one
+   * that is not his (data/jake-sealed.ts). `raw` sends one request as it is.
+   */
+  jake: ((value: Record<string, unknown>, type: string, timeoutMs: number, raw: (value: Record<string, unknown>, type: string, timeoutMs?: number) => Promise<Reply>) => Promise<Reply> | null) | null = null;
   reason = '';
   private listeners = new Set<() => void>();
   protected changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[]; cursor?: string }) => void>();
@@ -434,7 +439,8 @@ export class RemoteLink {
       return new Promise<void>((resolve) => this.writeWaiters.push(resolve)).then(() => this.request(value, type, match, timeoutMs));
     }
     const key = dedupeKey(value, type);
-    const ask = () => this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
+    const raw = (sent: Record<string, unknown>, as: string, ms?: number) => this.dispatch(sent, as, sent === value ? match : undefined, ms);
+    const ask = () => this.lane.run(requestPriority(value.type), () => this.jake?.(value, type, timeoutMs, raw) ?? this.dispatch(value, type, match, timeoutMs));
     // Sent into a connection that broke: nobody knows whether it arrived.
     // A computer that keeps receipts knows an action again by its id, so that may be asked twice too.
     const repeats = canRepeat(value) || (typeof value.once === 'string' && this.capabilities?.features.receipts === true);

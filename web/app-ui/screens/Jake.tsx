@@ -34,6 +34,7 @@ import { LoadError } from '../ui/Skeleton';
 import { Switch } from './Settings';
 import { useTransientNotice } from '../ui/live';
 import { Toast } from '../ui/Toast';
+import { NEEDS_KEY } from '../data/jake-sealed';
 
 const TRY = ['What can you do for me?', 'Remind me in 20 minutes to stretch', 'What is running right now?', 'Start a list for today'];
 
@@ -194,7 +195,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
         <SendToAgent.Provider value={TO_JAKE}>
         <div className="jake-thread" ref={list} tabIndex={0} role="log" aria-label="Messages" onScroll={(e) => scrolled(e.currentTarget)}>
           <div className="jake-column">
-            {failed && <div className="jake-hello"><p>{failed}</p><button type="button" className="btn outline" onClick={() => { void load(); void reload(); }}>Try again</button>{failed === NOT_APPROVED && <button type="button" className="btn primary" onClick={onOpenSettings}>Jake&rsquo;s settings</button>}</div>}
+            {failed && <div className="jake-hello"><p>{failed}</p><button type="button" className="btn outline" onClick={() => { void load(); void reload(); }}>Try again</button>{(failed === NOT_APPROVED || failed === NEEDS_KEY) && <button type="button" className="btn primary" onClick={onOpenSettings}>Jake&rsquo;s settings</button>}</div>}
             {!loaded && !failed && <div className="jake-ghosts" role="status" aria-label="Loading the conversation"><i /><i data-mine /><i /><i /></div>}
             {rowsOf(messages).map((row) => {
               const it = row.message;

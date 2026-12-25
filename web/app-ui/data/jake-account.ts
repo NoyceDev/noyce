@@ -11,6 +11,7 @@ import { ownKey, type JakeOwnKey } from './jake-devices';
 import { searchIn, stateOf, threadOf, withWaiting, type JakeWaits } from './jake-items';
 import { NOT_APPROVED, type JakeState, type JakeThread } from './jake';
 import { isOfflineHistoryEnabled } from './offline-history';
+import { NOT_HIS_COMPUTER } from './jake-sealed';
 import { CommandError, type Reply } from './source';
 
 const NEEDS_COMPUTER = 'This needs one of Jake\u2019s computers. Turn one on, then try again.';
@@ -403,6 +404,11 @@ export class JakeAccount {
         }
         return Array.isArray(reply.messages) && op !== 'search' ? { ...withWaiting(reply as unknown as JakeThread, this.waiting), type: 'jake' } : reply;
       } catch (error) {
+        // A computer without his key is asked nothing about him by a device that has it: the account answers.
+        if (error instanceof Error && error.message === NOT_HIS_COMPUTER) {
+          await this.look();
+          if (this.useful) return this.answer(op, request);
+        }
         const refused = error instanceof CommandError;
         const reads = op === 'state' || op === 'thread';
         // It may have arrived before the line broke: the same id makes it count once.

@@ -51,6 +51,8 @@ export type JakeState = {
   reminders: JakeReminder[]; lists: JakeListItem[];
   accounts?: JakeAccount[];
   machines?: JakeMachines;
+  /** Over Remote this computer answers about him only to a device that has his key. An older desktop does not say. */
+  keyed?: boolean;
   /** Why the computer he is on could not be asked. Then this is what was known here last. */
   away?: string;
   /** Null when only a computer could say. */
