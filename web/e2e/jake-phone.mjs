@@ -80,8 +80,15 @@ const link = new RemoteLink({
   openSocket: (url) => { const it = new URL(url); it.host = relay; return new WebSocket(it); },
 });
 const source = { kind: 'account', demo: false, command: (request, reply, timeout = 30_000) => link.request(request, reply, undefined, timeout) };
+// This phone's keys for notifications, made as lib/push-key.ts makes them: one for every chat,
+// and for what Jake writes one for each key of his.
+const random = (bytes) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (it) => it.toString(16).padStart(2, '0')).join('');
+const chats = { kid: random(16), key: random(32) };
+const own = new Map();
+// Notifications are allowed on this phone from its first `push` on, so the requests before it can be counted.
+let notifies = false;
 // As the account source wires it: what is Jake's goes sealed when this phone has his key.
-const sealedJake = new JakeSealed({ host: () => link.desktopId });
+const sealedJake = new JakeSealed({ host: () => link.desktopId, pushKey: async (madeFor) => (notifies && madeFor ? own.get(madeFor) ?? own.set(madeFor, random(32)).get(madeFor) : null) });
 link.jake = (value, type, ms, raw) => sealedJake.ask(value, type, ms, raw);
 // Every request that goes out is counted, to see what one message to him costs.
 let sent = 0;
@@ -119,8 +126,15 @@ async function raw({ request, fresh }) {
   last = await sealRequest(key, mine.offer.owner_id, numbers, request);
   return openAnswer(key, mine.offer.owner_id, numbers, await send(last, 'jake'));
 }
+/** As the app does on every connection once notifications are allowed: the key for every chat's notifications. */
+async function push() {
+  notifies = true;
+  return link.request({ type: 'push_key', ...chats }, 'push_key', undefined, 30_000);
+}
 const ops = {
-  pair: () => paired(), kept: async () => kept(), jake, timed, raw,
+  pair: () => paired(), kept: async () => kept(), jake, timed, raw, push,
+  // This phone's keys for notifications, for the test to look for on the computer.
+  keys: async () => ({ chats: chats.key, own: [...own.values()] }),
   plain: (request) => send(request, request.type),
   replay: () => send(last, 'jake'),
 };

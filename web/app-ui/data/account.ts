@@ -3,7 +3,7 @@
 import { supabase } from '../../lib/supabase';
 import { clearWidgets, hasWidgets, publishWidgetSnapshot, type WidgetJake } from '../../lib/widget-bridge';
 import { forgetDevice, forgetJake } from '../../lib/remote-device';
-import { keepPushSealed, removeDevicePushBeforeSignOut } from '../../lib/notifications';
+import { jakePushKeyHere, removeDevicePushBeforeSignOut } from '../../lib/notifications';
 import { RECONNECT_AFTER_AWAY_MS, RemoteLink } from './remote';
 import { remoteTiming } from './remote-timing';
 import { announceChange } from './changes';
@@ -229,13 +229,10 @@ export class AccountSource implements Source {
 
   /**
    * What is Jake's goes to a computer sealed with his key when this device has it, and a notification
-   * of his is sealed only for a push key that arrived that way: the key is handed over again whenever
-   * a session with his key starts.
+   * of his is sealed only for a key of this device's own that arrived that way, with every session
+   * and every connection.
    */
-  private readonly sealedJake = new JakeSealed({
-    host: () => this.link.desktopId,
-    opened: () => { void keepPushSealed((request, reply) => this.command(request, reply)).catch(() => undefined); },
-  });
+  private readonly sealedJake = new JakeSealed({ host: () => this.link.desktopId, pushKey: jakePushKeyHere });
 
   constructor(link = new RemoteLink()) {
     this.link = link;

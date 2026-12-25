@@ -31,7 +31,6 @@ use noyce_core::jake::keyring::{Exchange, Side};
 use noyce_store::{Database, PushKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -48,6 +47,7 @@ pub(super) const OLD_KEY: &str =
 pub(super) const NO_SESSION: &str =
     "This computer does not know that request of Jake's. Ask again.";
 pub(super) const NOT_HIS: &str = "That is not asked under Jake's key.";
+const NO_PUSH_KEY: &str = "That is no notification key.";
 
 /// The first bytes of everything sealed here. A question about Jake's devices is sealed with the
 /// same key for numbers of the same shape (`devices.rs`); with this in front, neither opens as the
@@ -287,22 +287,20 @@ fn parts(number: &str) -> Option<(&str, u64)> {
 static GIVEN: StdMutex<Sessions> = StdMutex::new(Sessions(BTreeMap::new()));
 static LOOKED: AtomicI64 = AtomicI64::new(0);
 
-/// The key a phone gets its notifications sealed with, as it handed it over sealed with Jake's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The key a phone opens Jake's words in a notification with. It is a key of the phone's own for
+/// this, made for one generation of his key, and it comes only inside a request sealed with that
+/// key: the key a phone gives for every chat's notifications goes to whatever answers as a
+/// computer, so his words are never sealed for that one. It cannot be printed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Vouched {
     /// Jake's generation it was handed over under.
     generation: i64,
-    kid: String,
-    /// The SHA-256 of the key, hex: the key itself is with the other push keys.
-    key: String,
+    /// The key, in hex.
+    secret: String,
 }
 
 /// By the device Remote knows the phone as.
 pub(super) type Readers = BTreeMap<String, Vouched>;
-
-fn digest(key: &str) -> String {
-    super::devices_cloud::hex(&Sha256::digest(key.as_bytes()))
-}
 
 fn readers_path() -> PathBuf {
     noyce_platform::noyce_home().join(READERS_FILE)
@@ -315,19 +313,19 @@ pub(super) fn load_readers(path: &Path) -> Readers {
         .unwrap_or_default()
 }
 
-/// Notes that `key`'s device handed it over under Jake's `generation`. Ids, a counter and a hash:
-/// no key is written here.
-pub(super) fn vouch(path: &Path, generation: i64, key: &PushKey) {
+/// Keeps the key `device` handed over under Jake's `generation`, in a file only its owner reads.
+pub(super) fn vouch(path: &Path, generation: i64, device: &str, key: &str) {
     let mut all = load_readers(path);
     let vouched = Vouched {
         generation,
-        kid: key.kid.clone(),
-        key: digest(&key.key),
+        secret: key.to_owned(),
     };
-    if all.get(&key.device) == Some(&vouched) {
+    if all.get(device) == Some(&vouched) {
         return;
     }
-    all.insert(key.device.clone(), vouched);
+    // What came under a key of before seals nothing any more.
+    all.retain(|_, it| it.generation >= generation);
+    all.insert(device.to_owned(), vouched);
     // Not saved means his words wait for the phone's next connection.
     let saved = serde_json::to_vec(&all)
         .ok()
@@ -337,19 +335,25 @@ pub(super) fn vouch(path: &Path, generation: i64, key: &PushKey) {
     }
 }
 
-/// The push keys Jake's words may be sealed for, of `keys`: the ones a phone handed over sealed
-/// with his key of `generation`. A key that came any other way may be anybody's.
+/// What Jake's words are sealed with, for each phone of `keys` that handed a key over sealed with
+/// his key of `generation`: that key, under the name the account's server knows the phone's
+/// notifications by. The key of `keys` itself came in the open and may be anybody's, so a phone
+/// that handed over that very one gets no words.
 pub(super) fn vouched_of(all: &Readers, generation: i64, keys: &[PushKey]) -> Vec<PushKey> {
-    let his = |key: &&PushKey| {
-        all.get(&key.device).is_some_and(|it| {
-            it.generation == generation && it.kid == key.kid && it.key == digest(&key.key)
+    let his = |open: &PushKey| {
+        let own = all.get(&open.device)?;
+        (own.generation == generation && own.secret != open.key).then(|| PushKey {
+            device: open.device.clone(),
+            kid: open.kid.clone(),
+            key: own.secret.clone(),
         })
     };
-    keys.iter().filter(his).cloned().collect()
+    keys.iter().filter_map(his).collect()
 }
 
 /// The push keys the words of a notice of Jake's are sealed for: all of them while he is not in
-/// the account, and otherwise only those of phones that showed his key of the current generation.
+/// the account, and otherwise only the keys that phones handed over sealed with his key of the
+/// current generation.
 pub(crate) fn push_keys(keys: &[PushKey]) -> Vec<PushKey> {
     match held() {
         Held::No => keys.to_vec(),
@@ -361,13 +365,13 @@ pub(crate) fn push_keys(keys: &[PushKey]) -> Vec<PushKey> {
     }
 }
 
-/// What a sealed request may ask for: Jake himself, the files of his conversation, the lists his
-/// cards and notices are in, and the key this phone's notifications are sealed with. Everything
-/// else is asked as before.
+/// What a sealed request may ask for: Jake himself (the key his words in a notification are
+/// sealed for is handed over as one of his, [`answer`]), the files of his conversation, and the
+/// lists his cards and notices are in. Everything else is asked as before.
 pub(super) fn covers(inner: &Value) -> bool {
     match inner["type"].as_str().unwrap_or_default() {
         "jake" => !matches!(inner["op"].as_str(), Some("open" | "sealed")),
-        "approvals" | "approval" | "activity_feed" | "notices" | "push_key" => true,
+        "approvals" | "approval" | "activity_feed" | "notices" => true,
         "upload_attachment" | "repo_file" | "read_document" | "read_media" => {
             inner["session_id"] == super::chat::HERE
         }
@@ -510,18 +514,17 @@ async fn answer(db: &Arc<Mutex<Database>>, inner: Value, device: &str, generatio
     if !covers(&inner) {
         return json!({"type": "error", "request_type": inner["type"], "message": NOT_HIS});
     }
-    if inner["type"] == "push_key" {
-        let reply = crate::remote::save_push_key(db, &inner, device.to_owned()).await;
-        if reply["type"] == "push_key" {
-            let word = |key: &str| inner[key].as_str().unwrap_or_default().to_owned();
-            let key = PushKey {
-                device: device.to_owned(),
-                kid: word("kid"),
-                key: word("key"),
-            };
-            vouch(&readers_path(), generation, &key);
+    if inner["type"] == "jake" && inner["op"] == "push_key" {
+        // This phone's key for his words in a notification. It is taken only here, and only
+        // when the phone made it for the key of his this request was sealed with: one made for
+        // a key of before went to every device that had that key.
+        let key = inner["key"].as_str().unwrap_or_default();
+        let made_for = inner["generation"].as_i64() == Some(generation);
+        if !made_for || !crate::account_devices::is_hex(key, 64) {
+            return json!({"type": "error", "request_type": "jake", "message": NO_PUSH_KEY});
         }
-        return reply;
+        vouch(&readers_path(), generation, device, key);
+        return json!({"type": "jake"});
     }
     let work = Box::pin(dispatch_with_origin(db, inner, CommandOrigin::Remote));
     SEALED.scope(true, work).await

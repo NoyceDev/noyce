@@ -15,6 +15,8 @@ const PRECACHE_ASSETS = [
 ];
 
 const CONSOLE = '/console';
+/** Where a notification of Jake's opens. */
+const JAKE = '/console#/jake';
 /** How long opening the console waits for a new page before it shows the one kept here. */
 const PATIENCE_MS = 300;
 
@@ -137,7 +139,7 @@ self.addEventListener('fetch', (event) => {
 
 const bytes = (hex) => Uint8Array.from(hex.match(/../g), (it) => parseInt(it, 16));
 
-/** Runs `ask` where web/lib/push-key.ts keeps this device's key, and answers what it read. */
+/** Runs `ask` where web/lib/push-key.ts keeps this device's keys, and answers what it read. */
 const pushStore = (mode, ask) => new Promise((resolve, reject) => {
   const open = indexedDB.open('noyce-push', 1);
   // Never made here: a page that opens it first would find no place for the key.
@@ -161,16 +163,22 @@ async function keep(chat, sealed) {
   await pushStore('readwrite', (store) => store.put([{ chat, at: Date.now(), sealed }, ...boxes.filter((it) => it.chat !== chat && it.at > day)].slice(0, 10), 'boxes'));
 }
 
-/** What the computer wrote, opened with this device's key (web/lib/push-key.ts keeps it). */
+/**
+ * What the computer wrote, opened with one of this device's keys (web/lib/push-key.ts keeps them).
+ * On a device that has Jake's key, what he wrote opens only with its key for him: the other one
+ * goes to whatever answers as a computer.
+ */
 async function opened(data) {
   if (!data.sealed) return data;
   try {
-    const mine = await pushStore('readonly', (store) => store.get('mine'));
+    const about = data.data && data.data.url === JAKE;
+    const mine = (about && await pushStore('readonly', (store) => store.get('his'))) || await pushStore('readonly', (store) => store.get('mine'));
     const box = Uint8Array.from(atob(data.sealed), (it) => it.charCodeAt(0));
     const key = await crypto.subtle.importKey('raw', bytes(mine.key), 'AES-GCM', false, ['decrypt']);
     const text = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: box.slice(0, 12), additionalData: new TextEncoder().encode('noyce-push-v1') }, key, box.slice(12));
     const { title, body, chat, message } = JSON.parse(new TextDecoder().decode(text));
-    if (message) await keep(chat, data.sealed).catch(() => {});
+    // His conversation is named only by what opened as his.
+    if (message && (chat === 'jake') === Boolean(about)) await keep(chat, data.sealed).catch(() => {});
     return { ...data, title, body };
   } catch {
     // The plain sentence still says that there is something.
@@ -214,7 +222,7 @@ self.addEventListener('push', (event) => {
   event.waitUntil(opened(data).then(async (data) => {
     const url = (data.data && data.data.url) || CONSOLE;
     if (await onScreen(url).catch(() => false)) return tellPages({ type: 'noyce:push', url });
-    const his = url === '/console#/jake';
+    const his = url === JAKE;
     return self.registration.showNotification(data.title || 'Noyce', {
       body: data.body || '',
       icon: his ? '/icons/jake-192.png' : '/icons/noyce-192.png',

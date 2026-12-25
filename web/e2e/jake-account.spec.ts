@@ -6,7 +6,7 @@
 // they do with what it really answers. Needs Docker and a built noyce (NOYCE_BINARY, as the
 // other specs). Nothing leaves this machine, and no Supabase project is touched.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -143,7 +143,7 @@ test('nothing of Jake is in the account, and every computer says so', async () =
   expect((await jakeAt(one, 'settings', { settings: { on_phone: true } })).type).toBe('jake');
   expect((await jakeAt(one, 'memory', { text: REMEMBERED })).text).toBe(REMEMBERED);
   const read = await onPhone('jake', { op: 'memory' });
-  expect([read.reply?.text, read.sent]).toEqual([REMEMBERED, 1]);
+  expect([read.reply?.text, read.sent], read.message).toEqual([REMEMBERED, 1]);
   before = (await onPhone('timed', { n: 20, request: ASK })).median!;
 });
 
@@ -309,12 +309,22 @@ test('over Remote the phone reads Jake only under his key: sealed, each request 
   // As the app asks: sealed with his key. The first request of a link asks for a session, and
   // every later one is one request, as before.
   const first = await onPhone('jake', { op: 'memory' });
-  expect([first.reply?.text, first.sent]).toEqual([REMEMBERED, 2]);
+  expect([first.reply?.text, first.sent], first.message).toEqual([REMEMBERED, 2]);
   const next = await onPhone('jake', { op: 'memory' });
-  expect([next.reply?.text, next.sent]).toEqual([REMEMBERED, 1]);
+  expect([next.reply?.text, next.sent], next.message).toEqual([REMEMBERED, 1]);
   // What went over the link once is not answered twice.
   expect((await onPhone('raw', { request: ASK })).text).toBe(REMEMBERED);
   expect((await onPhone('replay')).refusal).toBe('jake_session');
+  // Notifications. The phone gives the computer the key for every chat's, in the open as it
+  // always did. Its own key for what Jake writes goes beside it sealed with his key, and that
+  // one alone is what the computer keeps for his words.
+  expect((await onPhone('push')).type).toBe('push_key');
+  const sealsWith = async () => Object.values(JSON.parse(await readFile(path.join(one.home, 'jake-push-readers.json'), 'utf8').catch(() => '{}')) as Record<string, { secret: string }>).map((it) => it.secret);
+  await expect.poll(sealsWith).toHaveLength(1);
+  const keys = await onPhone('keys') as unknown as { chats: string; own: string[] };
+  expect(keys.own).toHaveLength(1);
+  expect(await sealsWith()).toEqual(keys.own);
+  expect(keys.own).not.toContain(keys.chats);
   // It takes no longer than before he was in the account.
   const after = await onPhone('timed', { n: 20, request: ASK });
   expect(after.sent).toBe(20);
@@ -524,11 +534,15 @@ test('every call the programs made is one the database has, with its names and i
     for (const { arg, type } of takes_.all) if (arg in sent && !fits[type]?.(sent[arg])) wrong.push(`${name}: ${arg} is not ${type} (${sent[arg] === null ? 'null' : typeof sent[arg]})`);
   }
   expect([...new Set(wrong)]).toEqual([]);
-  // The whole way used every function a device calls today. The four of step 1 (take, release,
-  // put, send) ask for the proof too and are called by nothing yet: they are tested in SQL. The
-  // step for a lost device has its own whole way (lost-device-account.spec.ts).
-  expect([...called].sort()).toEqual(['computer noyce_jake_first', 'computer noyce_jake_list', 'computer noyce_jake_put_roster', 'computer noyce_jake_remove', 'computer noyce_jake_seal', 'computer noyce_jake_start_over', 'computer noyce_lost_state', 'phone noyce_jake_list']);
-  expect([...takes.keys()].filter((name) => ![...called].some((it) => it.endsWith(` ${name}`)))).toEqual(['noyce_jake_put', 'noyce_jake_release', 'noyce_jake_send', 'noyce_jake_take', 'noyce_lost_device']);
+  // The whole way used every function a device calls for Jake's devices today, and the database
+  // has no other one for them. Who has him and what he writes (taking and giving him up, the
+  // sign of life, his items and what is sent) is asked by a computer that runs him, now and
+  // then and whatever is done here: that has its own whole way (jake-moves.spec.ts), as the
+  // step for a lost device has (lost-device-account.spec.ts).
+  const elsewhere = [...['beat', 'home', 'put', 'put_all', 'release', 'send', 'take', 'taken'].map((name) => `noyce_jake_${name}`), 'noyce_lost_device'];
+  const here = (call: string) => !elsewhere.some((name) => call.endsWith(` ${name}`));
+  expect([...called].filter(here).sort()).toEqual(['computer noyce_jake_first', 'computer noyce_jake_list', 'computer noyce_jake_put_roster', 'computer noyce_jake_remove', 'computer noyce_jake_seal', 'computer noyce_jake_start_over', 'computer noyce_lost_state', 'phone noyce_jake_list']);
+  expect([...takes.keys()].filter((name) => !elsewhere.includes(name) && ![...called].some((it) => it.endsWith(` ${name}`)))).toEqual([]);
   // Every read named columns the tables have, and nothing was refused for its shape: only
   // what the steps above name was refused at all (a proof of the key before, a list that moved
   // on, a second first key, a key for a device that is not listed, an account that is full).

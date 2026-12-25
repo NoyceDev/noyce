@@ -50,7 +50,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"What is in a notification?"}</h2>
-        <p>{"The name of the chat and the start of what the agent said, or which limit reset. Jake writes in his own words, with his picture; on a phone that does not have his key yet, his notification only says that there is a message. Tap one to open that chat, where you can answer an approval with Allow or Deny. Noyce never answers an approval for you."}</p>
+        <p>{"The name of the chat and the start of what the agent said, or which limit reset. Jake writes in his own words, with his picture; on a phone that does not have his key yet, or in an Android app older than 2.6.0, his notification only says that there is a message. Tap one to open that chat, where you can answer an approval with Allow or Deny. Noyce never answers an approval for you."}</p>
       </section>
       <section>
         <h2>{"Who can read it?"}</h2>

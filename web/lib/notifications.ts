@@ -1,4 +1,4 @@
-import {pushKey,type PushKey} from './push-key';
+import {jakePushKey,pushKey,type PushKey} from './push-key';
 import {supabase} from './supabase';
 /**
  * Noyce notification service for desktop browsers and mobile Progressive Web Apps.
@@ -256,6 +256,14 @@ export async function keepPushSealed(command: (request: Record<string, unknown> 
   try { told = localStorage.getItem(PUSH_KID_KEY); } catch { /* storage unavailable */ }
   if (told !== key.kid) await subscribeToPushServer();
 }
+
+/**
+ * This device's key for what Jake writes in a notification, for the key of his that `madeFor`
+ * names, while it shows notifications. It is given to a computer only sealed with that key of his
+ * (app-ui/data/jake-sealed.ts). With `null`, on a device without his key, it is forgotten.
+ */
+export const jakePushKeyHere = (madeFor: string | null): Promise<string | null> =>
+  madeFor && getNotificationPermission() !== 'granted' ? Promise.resolve(null) : jakePushKey(madeFor);
 
 /** Android app: registers this phone with Firebase and saves its token to the account. */
 async function subscribeNativePush(push: NativePush, key: PushKey | null): Promise<PushSubscriptionResult> {

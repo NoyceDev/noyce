@@ -29,6 +29,14 @@ public class SealedMessagingService extends MessagingService {
         context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("key", key).apply();
     }
 
+    /**
+     * Keeps the key the page made for what Jake writes; the page gives it to a computer only
+     * sealed with his key. Empty when this phone has no key of his.
+     */
+    static void keepJakeKey(Context context, String key) {
+        context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("jake_key", key).apply();
+    }
+
     @Override
     public void onMessageReceived(@NonNull RemoteMessage message) {
         Map<String, String> data = message.getData();
@@ -40,24 +48,25 @@ public class SealedMessagingService extends MessagingService {
         // What can be said without the key, when it is another one by now.
         String title = data.getOrDefault("title", "Noyce");
         String body = data.getOrDefault("body", "");
+        String url = data.getOrDefault("url", "/console");
         try {
-            String key = getSharedPreferences(PREFS, MODE_PRIVATE).getString("key", "");
+            android.content.SharedPreferences kept = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String key = SealedPush.keyFor(url, kept.getString("key", ""), kept.getString("jake_key", ""));
             JSONObject words = new JSONObject(SealedPush.open(Base64.decode(sealed, Base64.DEFAULT), key));
             title = words.getString("title");
             body = words.getString("body");
-            // Before it is shown: the tap comes after.
-            if (words.has("message")) KeptPushes.add(this, words.getString("chat"), sealed);
+            // Before it is shown: the tap comes after. His conversation is named only by what opened as his.
+            if (words.has("message") && JAKE.equals(words.getString("chat")) == SealedPush.jake(url)) KeptPushes.add(this, words.getString("chat"), sealed);
         } catch (Exception unreadable) {
             android.util.Log.w("Noyce", "A notification could not be opened");
         }
-        String url = data.getOrDefault("url", "/console");
         if (!MainActivity.shows(url)) show(title, body, url, data.getOrDefault("tag", "noyce"), message.getMessageId());
         // Shown first; then what it is about is saved, so it is there when the person opens the app.
         MainActivity.wakePage(WAKE_SECONDS, url);
     }
 
     private void show(String title, String body, String url, String tag, String id) {
-        boolean jake = url.endsWith("#/jake");
+        boolean jake = SealedPush.jake(url);
         String channel = jake ? JAKE : "agents";
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -40,6 +40,18 @@ public class WidgetBridgePlugin extends Plugin {
         call.resolve();
     }
 
+    /** Keeps the key that opens what Jake wrote in a notification. An empty one forgets it. */
+    @PluginMethod
+    public void setJakePushKey(PluginCall call) {
+        String key = call.getString("key", "");
+        if (!key.isEmpty() && !key.matches("[0-9a-f]{64}")) {
+            call.reject("invalid key");
+            return;
+        }
+        SealedMessagingService.keepJakeKey(getContext(), key);
+        call.resolve();
+    }
+
     /** From now on what notifications are about is kept for this account; without one nothing is. */
     @PluginMethod
     public void keepPushed(PluginCall call) {

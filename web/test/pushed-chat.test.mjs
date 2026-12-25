@@ -14,6 +14,7 @@ const { supabase } = await import(new URL('../lib/supabase.ts', import.meta.url)
 const { AccountSource } = await import(new URL('../app-ui/data/account.ts', import.meta.url));
 const { offlineChatStore, setOfflineHistoryEnabled } = await import(new URL('../app-ui/data/offline-history.ts', import.meta.url));
 const { keepPushed, openPushed } = await import(new URL('../lib/pushed.ts', import.meta.url));
+const { jakePushKey } = await import(new URL('../lib/push-key.ts', import.meta.url));
 const { showsNow, tappedOn } = await import(new URL('../lib/tapped.ts', import.meta.url));
 
 const KEY = '07'.repeat(32), HERE = 'a'.repeat(32), THERE = 'b'.repeat(32);
@@ -39,9 +40,9 @@ after(() => {
   setTimeout(() => process.exit(0), 200).unref();
 });
 
-function box(about, more = {}, desktop = HERE) {
+function box(about, more = {}, desktop = HERE, key = KEY) {
   const words = { title: 'Empty carts', body: 'Done.', desktop, chat: about, message: { id: 'm9', agent: 'codex', at: '2026-12-25T11:00:00Z', text: 'The cart keeps its items.', cut: false, ...more } };
-  const nonce = randomBytes(12), cipher = createCipheriv('aes-256-gcm', Buffer.from(KEY, 'hex'), nonce);
+  const nonce = randomBytes(12), cipher = createCipheriv('aes-256-gcm', Buffer.from(key, 'hex'), nonce);
   cipher.setAAD(Buffer.from('noyce-push-v1'));
   return { chat: about, at: Date.now(), sealed: Buffer.concat([nonce, cipher.update(JSON.stringify(words)), cipher.final(), cipher.getAuthTag()]).toString('base64') };
 }
@@ -166,6 +167,54 @@ test('Jake is not put among the chats', async () => {
   const source = phone();
   assert.equal((await source.chats()).some((c) => c.id === 'jake'), false);
   assert.equal((await source.pushedByJake()).it.message.text, 'The cart keeps its items.');
+});
+
+test('on a device that has his key, what Jake wrote counts only under its key for him', async () => {
+  const HIS = '09'.repeat(32);
+  idb.all['noyce-push'].key.set('his', { madeFor: 'a'.repeat(64), key: HIS });
+  const source = phone();
+  // Sealed with the key every computer gets: whoever has that one could have written it.
+  came(box('jake'));
+  assert.equal(await source.pushedByJake(), null);
+  // Sealed with the key that went out only under his key.
+  came(box('jake', {}, HERE, HIS));
+  assert.equal((await source.pushedByJake()).it.message.text, 'The cart keeps its items.');
+  // A chat's message opens as before, and not with the key that is only his.
+  came(box('c1'), box('c2', {}, HERE, HIS));
+  assert.deepEqual((await openPushed('u1')).map(({ it }) => it.chat), ['c1']);
+  // What is kept as a chat and names him inside is nobody's.
+  came({ ...box('jake'), chat: 'c1' });
+  assert.deepEqual(await openPushed('u1'), []);
+});
+
+test('the key for what Jake wrote is made for one key of his, is never the one for chats, and goes when his key does', async () => {
+  const kept = (name) => idb.all['noyce-push'].key.get(name);
+  const [one, two] = ['a'.repeat(64), 'b'.repeat(64)];
+  const first = await jakePushKey(one);
+  assert.match(first, /^[0-9a-f]{64}$/);
+  assert.notEqual(first, KEY);
+  assert.deepEqual(kept('his'), { madeFor: one, key: first });
+  assert.equal(await jakePushKey(one), first);
+  // His next key, or his first one after he was started over, gets another. The one of before is gone.
+  const next = await jakePushKey(two);
+  assert.ok(next !== first && /^[0-9a-f]{64}$/.test(next));
+  assert.deepEqual(kept('his'), { madeFor: two, key: next });
+  // A device that has no key of his any more keeps none. The key for chats is as it was.
+  assert.equal(await jakePushKey(null), null);
+  assert.equal(kept('his'), undefined);
+  assert.deepEqual(kept('mine'), { kid: 'k', key: KEY });
+
+  // On Android the app keeps it too, for when the page is not running.
+  const given = [];
+  globalThis.Capacitor = { isNativePlatform: () => true, Plugins: { WidgetBridge: { setJakePushKey: async ({ key }) => { given.push(key); } } } };
+  const app = await jakePushKey(one);
+  await jakePushKey(null);
+  assert.deepEqual(given, [app, '']);
+  // An app from before this key cannot open with it: no key is handed to any computer.
+  globalThis.Capacitor = { isNativePlatform: () => true, Plugins: { WidgetBridge: {} } };
+  assert.equal(await jakePushKey(one), null);
+  assert.equal(kept('his'), undefined);
+  delete globalThis.Capacitor;
 });
 
 test('a push saves its own chat before the list, and never asks this computer for another one\'s', async () => {
