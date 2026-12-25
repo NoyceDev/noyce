@@ -23,6 +23,8 @@ export interface ConnectionRecord {
   connected_at: string;
   status: 'ok' | 'needs_sign_in' | 'error' | string;
   last_error?: string;
+  /** The one all of the person's computers use, kept in their account. */
+  shared?: boolean;
 }
 
 interface ConnectionItem {
@@ -190,7 +192,9 @@ export function ConnectionSignIn({ api, provider, name, onChange, remote = false
       {connection ? (
         <Row
           title={expired ? `${name} needs you to sign in again` : `Signed in to ${name}`}
-          desc={expired ? (connection.last_error || `${name} no longer accepts the saved sign-in.`) : `Connected as ${connectedAs(connection)}. Noyce renews the sign-in on its own.`}
+          desc={expired
+            ? `${connection.last_error || `${name} no longer accepts the saved sign-in.`}${remote ? ` Sign in again from Noyce on ${connection.shared ? 'one of your computers' : 'your computer'}.` : ''}`
+            : `Connected as ${connectedAs(connection)}. Noyce renews the sign-in on its own.${connection.shared ? ' Your computers share it, so signing out here signs all of them out.' : ''}`}
         >
           <div className="row-actions">
             {expired && !remote && <button type="button" className="btn sm" disabled={busy !== ''} onClick={() => void signIn()}>Sign in again</button>}
