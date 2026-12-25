@@ -20,7 +20,7 @@ function Cmd({ name, children }: { name: string; children: ReactNode }) {
 export default function Page() {
   return (
     <DocPage
-      path="/docs/cli-reference" updated="2026-12-24"
+      path="/docs/cli-reference" updated="2026-12-26"
       published="2026-12-05"
       title="Noyce CLI Reference"
       answer="The noyce command starts the app and its local daemon, reports usage and limits, sets up integrations, and scripts chats, worktrees and workers. Run noyce --help or noyce COMMAND --help for the same text. With no command, noyce opens the local console on port 41738."
@@ -65,7 +65,7 @@ export default function Page() {
         <Cmd name="noyce session"><p>{"list; launch --agent AGENT --repo PATH with optional --model, --profile and --worktree; resume --session ID; export ID prints a whole chat as Markdown for a manual handoff (--out FILE writes it to a file, --brief keeps only the handoff brief)."}</p></Cmd>
         <Cmd name="noyce worker"><p>{"Orchestration plans. list; create --title --repo --agent --prompt with optional --model, --effort, --session-id (lead chat) and --max-concurrency 1 to 8 (default 2); run --plan ID and cancel --plan ID, which need --yes."}</p></Cmd>
         <Cmd name="noyce schedule"><p>{"list --session ID lists a chat's scheduled messages. create --session ID --prompt TEXT --delay-seconds N (default 60, up to one year) schedules one and prints its ID. cancel --id ID needs --yes and finds the chat from the ID; --session is optional."}</p></Cmd>
-        <Cmd name="noyce jake"><p>{"Jake. status says what he is doing and what waits for you; on and off turn his work on tickets on and off; pause and resume hold new work back. start, cancel, approve and discard act on one task: approve sends its pull request and ticket comment. computer lists, adds, allows and removes the other computers he can run on."}</p></Cmd>
+        <Cmd name="noyce jake"><p>{"Jake. status says what he is doing and what waits for you; on and off turn his work on tickets on and off; pause and resume hold new work back. start, cancel, approve and discard act on one task: approve sends its pull request and ticket comment. computer lists the computers he can run on, puts one first and keeps him there or lets him move. device lists who can read him, lets a new computer or phone in with its code, removes one, and keeps the recovery code."}</p></Cmd>
         <Cmd name="noyce target"><p>{"workspaces lists the folders you can open as a workspace: your home folder's, or those in --path. profiles lists account profiles, and tasks lists GitHub or Linear issues (--provider github or linear, --session ID)."}</p></Cmd>
         <Cmd name="noyce browser ACTION"><p>{"Asks the browser pane of a chat open in the desktop app to open (--url), list, text or screenshot (--tab). --session ID picks the chat. The app has up to 30 seconds to answer, and the command waits 35 seconds by default."}</p></Cmd>
         <Cmd name="noyce media"><p>{"Reads a video or a recording on this computer; needs ffmpeg. frame FILE TIME saves the frame at a time, such as 0:01.25, at full size. look FILE with --from, --to and --every (seconds between frames) saves sheets of a part and lists what changes in it. read FILE saves the sheets and a text with the changes and the transcript. Files go beside an attachment, else in the temp folder; --out chooses another place."}</p></Cmd>

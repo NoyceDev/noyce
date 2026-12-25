@@ -9,7 +9,7 @@ export const metadata = pageMetadata(
 
 const questions = [
   { question: "What does Jake cost?", answer: "Nothing extra. He thinks with one of the agents you already have, so what he does counts against that agent's limits. Under Advanced in Settings > Jake you can have him tell you, or stop, when a day passes a number of tokens." },
-  { question: "Does he work while my computer is off?", answer: "One of your computers has to be on. If you let him run on several, the next one goes on about two minutes after the first stops answering." },
+  { question: "Does he work while my computer is off?", answer: "One of your computers has to be on. Signed in with a second computer that reads him, the next one goes on when the first stops: within seconds after you close it properly, after about half a minute when it just vanishes. With every computer off, your phone still shows him and what you write waits." },
   { question: "Which agents can he use?", answer: "Codex, Antigravity, OpenCode and Claude Code. Claude Code thinks or works for him only if you chose it." },
   { question: "Can he see my files?", answer: "Only what you send him, and what Noyce shows of a chat's project. For work in a project he sets one of your agents going, in its own copy of the code." },
   { question: "Does he have a voice, or use my screen?", answer: "No. You text him, and he works through Noyce, not by moving your mouse." }
@@ -20,6 +20,7 @@ export default function Page() {
     <DocPage
       path="/docs/jake"
       published="2026-12-24"
+      updated="2026-12-26"
       title="Jake, the Sidekick You Can Text"
       answer="Jake is your sidekick in Noyce. You text him what you want in plain words, and he gets it done with the coding agents you already have: a ticket, a review, a question, a reminder. Nothing other people would see goes out until you say yes, unless you allowed that kind of thing."
     >
@@ -74,18 +75,37 @@ export default function Page() {
         <h2>{"Where can I text him?"}</h2>
         <ul>
           <li>{"In Noyce on your computer."}</li>
-          <li>{"On your phone, after you turn on On my phone in Settings > Jake on the computer."}</li>
+          <li>{"On your phone, after you turn on On my phone in Settings > Jake on the computer and let the phone read him with a code, once. With every computer off it still shows the conversation, lists, reminders and tasks, and what you write waits."}</li>
           <li>{"In a direct message with your own Slack or Discord bot. Settings > Jake gives you a code to link it; nobody else who writes to the bot reaches him. What you say there passes through that service."}</li>
         </ul>
       </section>
       <section>
         <h2>{"How do I connect calendar and mail?"}</h2>
-        <p>{"In Settings > Jake, under Calendar and mail. Use a mail address with an app password (iCloud, Fastmail, Yahoo, GMX, mailbox.org, Gmail's mail and others, or your own server), or a calendar's private link, which also covers Google and Outlook calendars; a link can be read but not changed. Passwords stay in this computer's secret store. He never marks mail as read and never deletes it."}</p>
+        <p>{"In Settings > Jake, under Calendar and mail. Use a mail address with an app password (iCloud, Fastmail, Yahoo, GMX, mailbox.org, Gmail's mail and others, or your own server), or a calendar's private link, which also covers Google and Outlook calendars; a link can be read but not changed. Passwords are kept in the secret store of each of your computers and travel between them only encrypted. He never marks mail as read and never deletes it."}</p>
         <p>{"Good morning, in the same settings, has him say at a time you choose what the day has and what waits for you. Things you may have forgotten brings up reviews and questions that waited for a day, and what you wrote you would do, once each."}</p>
       </section>
       <section>
+        <h2>{"Where is he kept?"}</h2>
+        <p>{"Without an account he stays on one computer. Signed in, his conversation, memory, lists, reminders, tasks and settings, your calendar and mail accounts and your GitHub, GitLab, Linear, Jira and Bitbucket sign-ins are kept in your Noyce account, encrypted before they leave your computer, so only your devices can read him. Noyce cannot. The account does see your devices and their names, which one runs him, and when and how much is written. Files and pictures you send him, and unfinished code, never go to the account: they go from device to device. Agent sign-ins follow only if you turn on sign-in sync."}</p>
+        <p>{"GitHub through the gh command line is not copied: sign in with the GitHub button once and he can use it on your other computers. A computer with its own sign-in for a service keeps it. Signing out withdraws the shared one everywhere."}</p>
+      </section>
+      <section>
+        <h2>{"How do I add a computer or a phone?"}</h2>
+        <p>{"Open Settings > Jake > Computers and phones. On the new device choose Show a code; on a device that has him choose Add a device, type or scan the code and say yes once. On a computer without a screen, noyce jake device join prints the code and noyce jake device add asks for it on the one that has him. A computer set up over SSH from one that has him needs no code. Being signed in is not enough: without the code a device reads nothing."}</p>
+        <p>{"The first computer shows a recovery code once. Write it down and keep it away from your devices: with it and your account he comes back when every device is gone. If the devices and the code are both gone, Start over deletes him from the account and begins again. Removing a device makes a new key and a new recovery code. What that device already read cannot be taken back."}</p>
+      </section>
+      <section>
         <h2>{"Can he run on several computers?"}</h2>
-        <p>{"Yes. Add another of your computers in Settings > Jake, or with noyce jake computer add, and allow it there. One has him at a time and the others keep a copy. When it stops answering the next one goes on, with the unfinished work, if it has that project. Or keep him on one computer: he then waits while it is off. The computers need the same Noyce account, the same version and Remote turned on."}</p>
+        <p>{"Yes. One has him at a time. Put the computer that stays on first: a desktop, a VM or a laptop that stays plugged in. The others take over in your order when it is off, and he goes back when it is on again. Or choose Stay on, and he waits instead. He never moves only because another computer stays on. A computer without internet cannot have him; it shows its copy and messages wait."}</p>
+        <p>{"Close one properly and the next has him within seconds. What other people would see is marked before it is sent, so a computer that takes over never sends it twice by itself: it checks the service where it can, or asks you."}</p>
+      </section>
+      <section>
+        <h2>{"Are my projects ready there?"}</h2>
+        <p>{"The computer he lives on and the next one keep your most recent projects with a remote ready, cloned into Noyce's own folder. Never into a folder of yours, without running setup scripts, at most five, up to 2 GB each and only while 10 GB are free. A project that cannot be prepared is named with the reason. Turn it off in Settings > Jake, where you can also remove the copies. Uncommitted work travels directly between your computers while both are on; if it did not arrive, he says so and asks whether to wait or start again."}</p>
+      </section>
+      <section>
+        <h2>{"What if I lose a device?"}</h2>
+        <p>{"Choose Remove this device everywhere. It ends every other sign-in of your account (you sign in again on your other devices), takes the device off Remote and out of Jake with a new key, and names what else to end: the GitHub or Google session in its browser, the agents' own sign-ins and the services he was connected to. What the device already had stays on it."}</p>
       </section>
       <section>
         <h2>Questions</h2>

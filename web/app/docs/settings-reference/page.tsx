@@ -11,7 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/settings-reference"
-      updated="2026-12-24"
+      updated="2026-12-26"
       published="2026-12-05"
       title="Noyce Settings Reference"
       answer="Settings opens from the sidebar. Its pages sit in six groups: General (General, Profiles, Appearance, Notifications), Agents (Agents, Machines, Agent habits, Quick actions, MCP servers, Plugins), Integrations (GitHub, GitLab, Bitbucket, Jira, Linear, Slack, Discord, Spotify), Phone and account (Devices and phone, Account, Security), Advanced (Advanced, Diagnostics) and Help (Report a problem, About). The search box at the top of the list finds a page by its name or by a setting on it, such as theme or token; Enter opens the first match and Escape clears the search. The website and phone show only Appearance, Notifications, Quick actions, Devices and phone, Account and Security, in the same groups; the rest is changed on the desktop."
@@ -28,10 +28,10 @@ export default function Page() {
       <section>
         <h2>{"Jake"}</h2>
         <ul>
-          <li>{"Take on tickets turns his work on tickets on. Off, he still answers and reminds you. On my phone lets paired phones text him; it is changed at the computer."}</li>
+          <li>{"Take on tickets turns his work on tickets on. Off, he still answers and reminds you. On my phone lets your phone text him; it is changed at the computer."}</li>
           <li>{"Thinks with: the agent he thinks with, or Whoever has room, and its Model."}</li>
           <li>{"Speaks up: Good morning at a time you choose, and Things you may have forgotten."}</li>
-          <li>{"Text him from Slack or Discord, Calendar and mail, and the Computers he can run on."}</li>
+          <li>{"Text him from Slack or Discord, Calendar and mail, and Computers and phones: where he lives, in which order your computers take over, who can read him, and the recovery code."}</li>
           <li>{"Watches: the sources he looks at. Tickets and projects: which project a team's tickets are for, and whether he does them, does them and has another agent check, or only looks into them."}</li>
           <li>{"Starts without asking: your rules, and the most in a day. Sends without asking: one switch per kind of action. Mail and invitations always wait for your yes."}</li>
           <li>{"Advanced: whether Claude Code works on tickets, how many agents at the same time (up to 3), how much of a limit to leave, the longest step, and warnings or stops for the tokens he uses."}</li>
