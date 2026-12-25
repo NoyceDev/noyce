@@ -96,6 +96,23 @@ test('a finished turn says how many files it changed and opens that turn alone',
   await expect(diff.getByRole('button', { name: /^Comment on/ })).toHaveCount(0);
 });
 
+test('an edit begun while an earlier message is back in the box returns only what was half-written', async ({ page, openApp }) => {
+  const mock = await openChat(page, openApp);
+  await boxOf(page).fill('half a thought');
+  await boxOf(page).press('ArrowUp');
+  await expect(boxOf(page)).toHaveValue('Now make it blue');
+  await boxOf(page).press('ArrowUp');
+  await expect(boxOf(page)).toHaveValue('Add a login page');
+  await edit(page, 'Now make it blue');
+  await expect(boxOf(page)).toHaveValue('Now make it blue');
+  await boxOf(page).fill('Now make it green');
+  await boxOf(page).press('Enter');
+  await expect(chatOf(page).locator('.bubble', { hasText: 'Now make it green' })).toBeVisible();
+  await expect(chatOf(page).getByRole('group', { name: 'Edit from here' })).toHaveCount(0);
+  await expect(boxOf(page)).toHaveValue('half a thought');
+  expect(mock.sent).toEqual(['Now make it green\n\nAttached files:\n- /home/me/blue.png']);
+});
+
 test('only the chat goes back: the words are edited, sent once, and the rest stays readable', async ({ page, openApp }) => {
   const mock = await openChat(page, openApp);
   await boxOf(page).fill('half a thought');
