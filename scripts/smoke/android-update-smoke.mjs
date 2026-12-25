@@ -82,6 +82,8 @@ const press = (label) => until(`the button ${label}`, () => page(`(() => { const
 async function tap(match, { once = false } = {}) {
   let tapped = false;
   await until(`${match} is on the screen`, async () => {
+    // The file of the last look stays when a look fails.
+    adb('shell', 'rm', '-f', '/sdcard/ui.xml');
     adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml');
     const node = adb('exec-out', 'cat', '/sdcard/ui.xml').match(/<node [^>]*>/g)?.find((it) => match.test(it));
     if (!node) return tapped;
@@ -156,6 +158,11 @@ try {
 } catch (error) {
   failed = error.stack;
   console.error(`FAIL ${failed}`);
+  try {
+    const said = adb('shell', 'logcat', '-d', '-v', 'time').split('\n');
+    if (process.env.SMOKE_OUT) writeFileSync(path.join(process.env.SMOKE_OUT, 'logcat.txt'), said.join('\n'));
+    console.error(said.filter((it) => /AndroidRuntime|ActivityManager.*(Killing|Force stopping|died|crash)|PackageInstaller|PackageManager.*(noyce|gnomcode)|INSTALL_/i.test(it)).slice(-60).join('\n'));
+  } catch { /* no phone */ }
   try { shot('failed'); console.error(JSON.stringify(await page('[location.href, document.body.innerText.slice(0, 300), window.noyceShellUpdate?.status]'))); } catch { /* the app is not open */ }
 }
 server.close();
