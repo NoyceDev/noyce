@@ -13,7 +13,8 @@ noyce-core = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
-chrono-tz = { workspace = true }
+jiff = { workspace = true }
+jiff-tzdb = { workspace = true }
 sha2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
