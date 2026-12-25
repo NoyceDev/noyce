@@ -479,6 +479,7 @@ pub(super) struct Here {
     pub slept: StdMutex<Duration>,
     pub copy: AtomicBool,
     pub busy: AtomicBool,
+    pub owner: StdMutex<String>,
     /// The profile whose sign-ins it shares, in the tests of those.
     pub profile: StdMutex<Option<String>>,
     /// What it was told to do.
@@ -512,6 +513,10 @@ impl World for Here {
 
     fn seat(&self) -> Seat {
         self.seat.lock().unwrap().clone()
+    }
+
+    fn owner(&self) -> Option<String> {
+        Some(self.owner.lock().unwrap().clone())
     }
 
     fn follow_key(&self) {
@@ -622,6 +627,7 @@ impl Computer {
             slept: StdMutex::default(),
             copy: AtomicBool::new(false),
             busy: AtomicBool::new(false),
+            owner: StdMutex::new(OWNER.to_owned()),
             profile: StdMutex::default(),
             did: StdMutex::default(),
         });

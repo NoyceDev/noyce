@@ -38,6 +38,8 @@ struct Side {
     offline: AtomicBool,
     /// Stays when Noyce is started again.
     safe: StdMutex<HashMap<String, Value>>,
+    /// What is kept there cannot be opened.
+    locked: AtomicBool,
     /// Writes that still arrive before this computer stops in the middle of one.
     stops_after: AtomicI64,
     writes: AtomicUsize,
@@ -72,7 +74,10 @@ impl Account for Side {
         self.name.clone()
     }
     fn safe<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<Value>> {
-        Box::pin(async move { self.safe.lock().unwrap().get(name).cloned() })
+        Box::pin(async move {
+            let kept = self.safe.lock().unwrap().get(name).cloned();
+            kept.filter(|_| !self.locked.load(Ordering::SeqCst))
+        })
     }
     fn keep_safe<'a>(
         &'a self,
@@ -267,6 +272,7 @@ impl Computer {
             standing: StdMutex::new(Standing::Standby),
             offline: AtomicBool::new(false),
             safe: StdMutex::default(),
+            locked: AtomicBool::new(false),
             stops_after: AtomicI64::new(-1),
             writes: AtomicUsize::new(0),
             stuck: service.stuck.clone(),
@@ -579,6 +585,19 @@ async fn cut_off_before_the_account_had_it_the_computer_that_has_it_hands_it_ove
     laptop.look(0).await;
     assert!(laptop.side.safe.lock().unwrap().is_empty());
     assert_eq!(service.asked(), 1);
+
+    // One that cannot be opened is not taken for an old one: it may be all there is.
+    let (_, _, laptop, _) = two("cut-late-locked").await;
+    laptop.side.stops_after.store(1, Ordering::SeqCst);
+    laptop.dies_looking(SOON).await;
+    let settles = async || {
+        settle_quietly(&laptop.db, &*laptop.side, &laptop.name, Provider::Github).await;
+        laptop.side.safe.lock().unwrap().len()
+    };
+    laptop.side.locked.store(true, Ordering::SeqCst);
+    assert_eq!(settles().await, 1);
+    laptop.side.locked.store(false, Ordering::SeqCst);
+    assert_eq!(settles().await, 0, "the account has it");
 
     // And when he is still there after Noyce was started again.
     let (service, account, laptop, _) = two("cut-late-same").await;

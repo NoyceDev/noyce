@@ -271,6 +271,16 @@ pub(super) struct Mark {
     pub mine: bool,
     /// Another device took this computer off, and it gave up what opens the person's services.
     pub taken_off: bool,
+    /// What is here is his copy from when he went on at other computers, and it is new to the
+    /// account. Until the person says which Jake they keep, it does not run.
+    pub old_copy: bool,
+}
+
+impl Mark {
+    /// Whether he goes on at another computer, whatever this one can do now.
+    pub(super) fn is_elsewhere(&self) -> bool {
+        self.old_copy || self.follows && self.others
+    }
 }
 
 #[derive(Default)]
@@ -435,11 +445,12 @@ impl Account {
     }
 
     /// Forgets what is known of the account, and nothing of what is his here.
-    pub(super) async fn forget(&self, owner: &str, me: &str) -> Result<(), String> {
+    pub(super) async fn forget(&self, owner: &str, me: &str, old_copy: bool) -> Result<(), String> {
         let mut kept = self.kept.lock().await;
         let mark = Mark {
             owner: owner.to_owned(),
             me: me.to_owned(),
+            old_copy,
             ..Mark::default()
         };
         let text = said_mark(&mark)?;
