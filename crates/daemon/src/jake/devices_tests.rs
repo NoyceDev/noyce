@@ -2785,6 +2785,29 @@ async fn a_new_recovery_code_is_shown_only_once_the_account_has_it() {
 }
 
 #[tokio::test]
+async fn a_recovery_code_that_another_device_replaced_is_no_longer_shown() {
+    let (cloud, mut a, old) = first().await;
+    let mut b = joined(&cloud, &mut a, "laptop").await;
+    // The first computer still shows the code it made: nobody said yet that it is saved. Looking
+    // at the account changes nothing of that.
+    round(&cloud, &mut a, &me("desk"), at(20)).await.unwrap();
+    assert_eq!(view(&a, true)["recovery_code"], old.as_str());
+    // The laptop makes a new one. Only that opens Jake from now on.
+    new_recovery(&cloud, &mut b, &me("laptop"), at(21))
+        .await
+        .unwrap();
+    assert!(opens(&cloud, &b.code) && !opens(&cloud, &old));
+    round(&cloud, &mut a, &me("desk"), at(30)).await.unwrap();
+    // Shown on, the dead one would be written down, and "I saved it" would say so of the new one.
+    assert!(view(&a, true).get("recovery_code").is_none());
+    assert_eq!(view(&a, true)["recovery"], "unsaved");
+    // The laptop keeps showing its own.
+    round(&cloud, &mut b, &me("laptop"), at(40)).await.unwrap();
+    assert_eq!(view(&b, true)["recovery_code"], b.code.as_str());
+    assert!(!b.code.is_empty());
+}
+
+#[tokio::test]
 async fn a_device_that_came_back_with_the_code_lists_itself_at_its_next_contact() {
     for lost in [Lost::Request, Lost::Answer] {
         let (cloud, mut a, code) = first().await;

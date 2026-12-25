@@ -1094,6 +1094,22 @@ pub(crate) async fn round<C: Cloud>(
                 copy.still_there(key.generation(), there.map(|row| row.sealed.as_slice()))
             })
         });
+    // A code kept here to show is dead once another device made the next one. Shown on, it would
+    // be written down and marked as saved in place of the one that opens him.
+    let kept = RecoveryCode::parse(&state.code).ok();
+    let current = kept.is_some_and(|code| {
+        copies.iter().any(|row| {
+            let copy = RecoveryCopy::of(row.generation, &row.sealed);
+            row.generation == ring.generation()
+                && state.members.recovery.contains(&copy)
+                && code
+                    .open_key(&state.owner, row.generation, &row.sealed)
+                    .is_ok()
+        })
+    });
+    if !state.code.is_empty() && !current {
+        state.code.clear();
+    }
     // Sealed again with the newest key, and nothing older read once nothing older is left.
     let mut next = state.members.clone();
     if next.floor < ring.generation()
