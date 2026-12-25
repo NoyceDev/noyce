@@ -1688,6 +1688,15 @@ span.diff-ln { cursor: default; }
 .media-stage > :is(p, .sk-wrap) { margin: auto; }
 .media-stage video { flex: 1; min-height: 0; width: 100%; background: #000; }
 .doc-view > .media-stage:only-child { flex: 1; }
+/* The tools stand above the frame, which is small here: over it they would hide a part, and under it a low pane would cut them off. */
+.media-stage .img-viewer { display: flex; flex-direction: column; }
+.media-stage .img-tools { order: -1; position: static; transform: none; flex: none; flex-wrap: wrap; justify-content: center; margin: 4px auto; max-width: 100%; }
+.media-view { container: media / size; overflow-y: auto; }
+/* No room for a part that scrolls by itself: all of it scrolls. */
+@container media (max-height: 640px) {
+  .media-stage { flex-basis: 270px; }
+  .media-page { flex: none; overflow: visible; }
+}
 .media-sound { flex: none; width: calc(100% - 2 * var(--s3)); height: 54px; margin: var(--s3); }
 .media-stage[data-kind="audio"] .media-sound { margin: auto var(--s3); }
 .media-progress { display: flex; align-items: center; gap: var(--s2); padding: 6px var(--s3); border-bottom: 1px solid var(--line); font-size: var(--t-small); }

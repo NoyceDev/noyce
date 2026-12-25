@@ -210,6 +210,9 @@ test('the viewer fits a phone and passes WCAG AA in both themes', async ({ page,
         await file.getByRole('button', { name: 'Frame at 0:00.50' }).click();
         await expect(file.locator('.img-stage img')).toHaveAttribute('alt', /0:00\.[45]/);
       }
+      // The frame that was chosen is in view, and so is the top of the pane.
+      if (name === 'screen.webm') await expect(file.locator('.img-stage')).toBeInViewport({ ratio: 0.9 });
+      await expect(file.getByRole('button', { name: 'Close file' })).toBeInViewport();
       const over = await file.locator('.doc-view').evaluate((el) => el.scrollWidth - el.clientWidth);
       expect(over, name).toBeLessThanOrEqual(0);
       for (const theme of ['dark', 'light']) {
@@ -235,6 +238,7 @@ test.describe('without ffmpeg', () => {
       const file = await open(page, 'broken.mp4');
       await expect(file.getByText('ffmpeg is not installed on this computer')).toBeVisible();
       await expect(file.getByRole('button', { name: 'Copy command' })).toBeVisible();
+      await setTheme(page, 'dark');
       if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/missing-1440.png` });
     } finally {
       await daemon.stop();

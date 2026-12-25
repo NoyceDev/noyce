@@ -68,6 +68,21 @@ One table in `crates/core/src/agent_cli.rs` names each agent's program, its inst
 - An agent that is there but cannot work reads "Needs reinstalling" with the file and the command that replaces it, never "Sign-in required" or ready: its `--version` fails, or (Codex) the `codex-code-mode-host` program it runs commands with is missing, as when only the `codex` file was copied. Checked for every agent on SSH machines, and for Claude Code, Codex, Antigravity and OpenCode on this computer and in WSL.
 - Setup opens by itself while it was never finished and no agent can start a chat (installed and not signed out) on this computer, in a WSL distro that holds a project, or on an SSH machine; a stopped distro counts as nothing found. A sign-in Noyce cannot read (OpenCode) counts as unknown, never as missing.
 
+## Video and sound
+
+Noyce reads attached video and sound with programs the person installs. It bundles and downloads none of them. A missing one is said with its install command in the message box, the viewer, the agent's text and `noyce doctor`.
+
+| Platform | `ffmpeg` and `ffprobe` | `whisper-cli` (whisper.cpp, only for speech without subtitles) |
+| :--- | :--- | :--- |
+| Windows | `PATH`, then the winget, Scoop and Chocolatey folders and `C:\ffmpeg\bin`. `winget install Gyan.FFmpeg` | `PATH`, Scoop, `%USERPROFILE%\whisper.cpp`. `scoop install whisper-cpp` |
+| macOS | `PATH`, then the Homebrew and MacPorts folders. `brew install ffmpeg` | `PATH`, Homebrew, `~/whisper.cpp`. `brew install whisper.cpp` |
+| Linux | `PATH`, then the Homebrew and snap folders. The command of the package manager that is there (apt, dnf, pacman, zypper, apk) | `PATH`, Homebrew, `~/whisper.cpp`. `brew install whisper.cpp` |
+
+- **Speech model:** `NOYCE_WHISPER_MODEL`, else the largest `ggml-*.bin` up to 600 MB in `<NOYCE_HOME>/models`, `~/.cache/whisper.cpp`, `~/whisper.cpp/models` or beside the program.
+- **WSL chats:** the Windows programs read the file, and the agent gets its paths and the `noyce media` command in `/mnt/c/...` form.
+- **SSH chats:** the file is read on this computer and the sheets and text are copied to the host. The agent there gets no `noyce media` command, because the host may have no Noyce.
+- **Tests:** CI reads real files with ffmpeg on Linux; the same tests are listed as ignored or skipped on Windows and macOS. A stand-in with whisper.cpp's command line covers the transcript there.
+
 ## New chat from a repository
 
 New chat can start from a GitHub, GitLab or Bitbucket repository (listed with the profile's sign-in, a saved token, or `gh` for GitHub) or from any clone URL. Noyce clones into `~/noyce/repos/<host>/<owner>/<repo>` (or `$NOYCE_HOME/repos/...`), reuses a clone whose `origin` matches, fetches the chosen branch and gives the chat its own worktree. A token reaches Git only through the child environment, read by a one-command credential helper; it is never in a URL, an argument or `.git/config`. Nothing is reset or pulled, and setup scripts in the repository are not run.

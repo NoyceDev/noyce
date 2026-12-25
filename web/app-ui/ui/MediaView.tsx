@@ -85,6 +85,7 @@ export function MediaView({ file, read }: { file: { path: string; name: string; 
   const [note, setNote] = useState('');
   const player = useRef<HTMLVideoElement>(null);
   const strip = useRef<HTMLDivElement>(null);
+  const view = useRef<HTMLDivElement>(null);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
@@ -122,7 +123,12 @@ export function MediaView({ file, read }: { file: { path: string; name: string; 
     return () => { on = false; clearTimeout(wait); };
   }, [at, read, seen]);
   useEffect(() => {
-    strip.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    // Only the strip scrolls: scrollIntoView would move the panes around it too.
+    const [box, one] = [strip.current, strip.current?.querySelector('[aria-pressed="true"]')?.getBoundingClientRect()];
+    if (!box || !one) return;
+    const { left, right } = box.getBoundingClientRect();
+    if (one.left < left) box.scrollLeft += one.left - left - 12;
+    else if (one.right > right) box.scrollLeft += one.right - right + 12;
   }, [at]);
 
   // A file that is not sent yet is here already.
@@ -157,6 +163,8 @@ export function MediaView({ file, read }: { file: { path: string; name: string; 
     setAt(Math.max(0, ms));
     if (player.current) { player.current.currentTime = ms / 1000; if (video) player.current.pause(); }
     if (video) setPlaying(false);
+    // In a low pane the frame may be scrolled away.
+    view.current?.scrollTo({ top: 0 });
   }, [video]);
 
   const media = found?.media;
@@ -191,7 +199,7 @@ export function MediaView({ file, read }: { file: { path: string; name: string; 
   }
   const canPlay = Boolean(media?.info) && found.plays;
   return (
-    <div className="doc-view" data-reading={Boolean(found.reading)}>
+    <div ref={view} className="doc-view media-view" data-reading={Boolean(found.reading)}>
       {found.reading && <div className="media-progress" role="status">
         <span className="grow">{found.reading.step}{found.reading.percent > 0 && `, ${found.reading.percent}%`}</span>
         <progress max={100} value={found.reading.percent || undefined} aria-label={found.reading.step} />
@@ -199,8 +207,8 @@ export function MediaView({ file, read }: { file: { path: string; name: string; 
       </div>}
       {media?.info && <div className="doc-bar">
         {canPlay && (playing && video
-          ? <button type="button" className="btn" disabled={!url} title="Stop the video here and show this frame at full size" onClick={() => show(Math.round((player.current?.currentTime ?? 0) * 1000))}>Show this frame</button>
-          : (video || !url) && <button type="button" className="btn" disabled={loading != null} onClick={() => void play()}>{loading != null ? `Loading, ${loading}%` : 'Play'}</button>)}
+          ? <button type="button" className="btn outline" disabled={!url} title="Stop the video here and show this frame at full size" onClick={() => show(Math.round((player.current?.currentTime ?? 0) * 1000))}>Show this frame</button>
+          : (video || !url) && <button type="button" className="btn outline" disabled={loading != null} onClick={() => void play()}>{loading != null ? `Loading, ${loading}%` : 'Play'}</button>)}
         {video && !playing && frame && put && <button type="button" className="btn primary" onClick={send} title={to?.blocked ? 'Ask about this frame in a side chat' : 'Attach this frame to your message'}><Icon name={to?.blocked ? 'chats' : 'attach'} size={15} />{to?.blocked ? 'Ask in side chat' : 'Add frame to message'}</button>}
         <span className="grow" />
         {found.sheets > 0 && <button type="button" className="btn ghost" title="Save the sheets of frames with their times, for example to attach them to an issue" onClick={() => void save('sheets')}>Save frames</button>}

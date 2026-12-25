@@ -1535,24 +1535,26 @@ async fn copy_attachment(
     Ok((path, text))
 }
 
+// Its chat may have been deleted with its folder meanwhile.
+const PUT_SCRIPT: &str = r#"[ -d "${1%/*}" ] && cat > "$1.part" && mv -f -- "$1.part" "$1""#;
+/// The name of the subtitles beside a video, then what is in them.
+const SUBTITLES_SCRIPT: &str = r#"for f in "$1.srt" "$1.vtt" "$1".*.srt "$1".*.vtt; do
+if [ -f "$f" ] && [ ! -L "$f" ]; then printf '%s\n' "${f##*/}"; head -c 4194304 -- "$f"; exit 0; fi
+done"#;
+
 /// Writes a file at `path` on the host. Who reads it there gets the old one or the new one.
 pub(crate) async fn put_file(target: &SshTarget, path: &str, bytes: Vec<u8>) -> bool {
-    // Its chat may have been deleted with its folder meanwhile.
-    let script = r#"[ -d "${1%/*}" ] && cat > "$1.part" && mv -f -- "$1.part" "$1""#;
     let patience = Duration::from_secs(120);
-    let ran = run_raw(target, script, &[path], Some(bytes), patience).await;
+    let ran = run_raw(target, PUT_SCRIPT, &[path], Some(bytes), patience).await;
     ran.is_ok_and(|it| it.code == 0)
 }
 
 /// The subtitles beside a video on the host (`clip.srt` or `clip.en.vtt` for `clip.mp4`): name
 /// and text.
 pub(crate) async fn subtitles(target: &SshTarget, path: &str) -> Option<(String, String)> {
-    let script = r#"for f in "$1.srt" "$1.vtt" "$1".*.srt "$1".*.vtt; do
-if [ -f "$f" ]; then printf '%s\n' "${f##*/}"; head -c 4194304 -- "$f"; exit 0; fi
-done"#;
     let (stem, _) = path.rsplit_once('.')?;
     let patience = Duration::from_secs(30);
-    let ran = run_raw(target, script, &[stem], None, patience).await;
+    let ran = run_raw(target, SUBTITLES_SCRIPT, &[stem], None, patience).await;
     let said = ran.ok().filter(|it| it.code == 0)?.stdout;
     let said = String::from_utf8_lossy(&said);
     let (name, text) = said.split_once('\n')?;
@@ -1819,6 +1821,28 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&first).expect("first"), "one");
         assert_eq!(std::fs::read_to_string(&second).expect("second"), "two");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_was_read_in_a_video_replaces_the_first_text_and_subtitles_are_found() {
+        let dir = tempfile::tempdir().expect("dir");
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        for text in ["wait", "all of it"] {
+            let out = script(PUT_SCRIPT, &[&at("it's.mp4.noyce.md")], text.as_bytes());
+            assert!(out.status.success(), "{out:?}");
+        }
+        let text = std::fs::read_to_string(at("it's.mp4.noyce.md")).expect("text");
+        assert_eq!(text, "all of it");
+        let gone = script(PUT_SCRIPT, &[&at("gone/a.md")], b"x");
+        assert!(!gone.status.success());
+
+        let found = |stem: &str| script(SUBTITLES_SCRIPT, &[&at(stem)], b"").stdout;
+        assert!(found("clip").is_empty());
+        std::fs::write(at("clip.en.vtt"), "WEBVTT\n").expect("vtt");
+        assert_eq!(found("clip"), b"clip.en.vtt\nWEBVTT\n");
+        std::os::unix::fs::symlink(at("it's.mp4.noyce.md"), at("clip.srt")).expect("link");
+        assert_eq!(found("clip"), b"clip.en.vtt\nWEBVTT\n");
     }
 
     #[cfg(unix)]
