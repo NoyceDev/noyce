@@ -64,6 +64,10 @@ export interface Setup {
   fallbackReason: string;
   /** Plan mode, when the agent offers one: whether turns start in it. Null when it has none. */
   planMode: boolean | null;
+  /** This agent suggests the next message by itself (`capabilities.suggestions`). */
+  suggests: boolean;
+  /** The message it suggests now, while it offers one; empty otherwise. */
+  suggestion: string;
 }
 
 export function useSetup(source: Source, chat: Chat): [Setup | null, () => void] {
@@ -86,19 +90,30 @@ export function useSetup(source: Source, chat: Chat): [Setup | null, () => void]
         nativeTerminal: r.native_terminal === true || (r.native_terminal === undefined && typeof r.agent === 'string' && r.busy === null),
         fallbackReason: str((r.route as { fallback_reason?: unknown } | undefined)?.fallback_reason),
         planMode: typeof (r.plan_mode as { on?: unknown } | null | undefined)?.on === 'boolean' ? Boolean((r.plan_mode as { on: boolean }).on) : null,
+        suggests: (r.capabilities as { suggestions?: unknown } | undefined)?.suggestions === true,
+        suggestion: str(r.suggestion),
       }))
       .catch(() => setSetup(null));
   }, [source, chat.id, chat.hostedId]);
   const waiting = Boolean(setup?.blocker);
+  const suggests = Boolean(setup?.suggests);
+  const suggested = Boolean(setup?.suggestion);
   // A different chat's reading says nothing about this one, and keeping it would judge the new
   // chat by the old chat's turn for a whole round-trip.
   const conversation = conversationKey(chat);
   useEffect(() => { setSetup(null); }, [conversation]);
   useEffect(() => {
     load();
-    const t = window.setInterval(load, waiting ? 2000 : chat.state === 'idle' ? 15000 : 4000);
+    // A suggestion on show is read again sooner: the agent may stop offering it.
+    const t = window.setInterval(load, waiting ? 2000 : chat.state === 'idle' && !suggested ? 15000 : 4000);
     return () => window.clearInterval(t);
-  }, [load, chat.state, waiting]);
+  }, [load, chat.state, waiting, suggested]);
+  // The agent writes its suggestion in the seconds after its turn.
+  useEffect(() => {
+    if (!suggests || chat.state !== 'idle') return;
+    const timers = [2000, 5000].map((ms) => window.setTimeout(load, ms));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [load, chat.state, suggests]);
   return [setup, load];
 }
 

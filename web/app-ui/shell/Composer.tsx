@@ -147,7 +147,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], projectsFailed = false, onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, onToast, repo = null, onRepository, options, optionsLabel = '', switchOff }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, suggestion = '', onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], projectsFailed = false, onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, onToast, repo = null, onRepository, options, optionsLabel = '', switchOff }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -174,6 +174,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   running?: boolean;
   /** Pending queued messages exist, so Send now can jump ahead even between turns. */
   hasQueued?: boolean;
+  /** The next message the agent itself suggests: grey in the empty box until the person takes it. */
+  suggestion?: string;
   onStop?: () => void;
   /** The stop request is on its way: the button waits for it instead of sending another. */
   stopping?: boolean;
@@ -675,6 +677,13 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     caret.current = null;
     setText(value);
   };
+
+  // Offered only in an empty box with nothing under way. Escape hides it until the agent's next turn.
+  const [hiddenSuggestion, setHiddenSuggestion] = useState('');
+  useEffect(() => { if (running) setHiddenSuggestion(''); }, [running]);
+  const offered = suggestion !== hiddenSuggestion && !text && files.length === 0 && !running && !hasQueued
+    && !busy && !sending && !sendBlocked && !disabled && !dictRecording && !dictBusy ? suggestion : '';
+  const takeSuggestion = () => { put(offered); area.current?.focus(); };
 
   // The browser pane's Annotate hands its notes to this box: sent through onSend like a typed
   // message, or placed in the box with their pictures attached so they can be checked first.
@@ -1268,12 +1277,19 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </section>
         ) : <>
         <label htmlFor="composer-input" className="sr">Message</label>
+        {offered && <div className="suggestion-use">
+          <button type="button" tabIndex={-1} aria-label="Tab: use the suggested message" onMouseDown={(e) => e.preventDefault()} onClick={takeSuggestion}>
+            {matchMedia('(pointer: coarse)').matches ? 'Use' : <kbd>Tab</kbd>}
+          </button>
+        </div>}
         <textarea
           id="composer-input"
           ref={area}
           rows={1}
           disabled={disabled}
-          placeholder={placeholder}
+          placeholder={offered || placeholder}
+          data-suggested={offered ? '' : undefined}
+          aria-describedby={offered ? `${slashId}-suggested` : undefined}
           onChange={(e) => { setText(e.target.value); keepCaret(); }}
           onSelect={keepCaret}
           onBlur={keepCaret}
@@ -1285,6 +1301,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               e.preventDefault();
               void send(undefined, true);
               return;
+            }
+            if (offered && !e.nativeEvent.isComposing) {
+              if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); takeSuggestion(); return; }
+              if (e.key === 'Escape') { e.preventDefault(); setHiddenSuggestion(offered); return; }
             }
             if (showSlash && !e.nativeEvent.isComposing) {
               const count = slashChoices.length;
@@ -1309,6 +1329,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             }
           }}
         />
+        <span id={`${slashId}-suggested`} className="sr-only" role="status">{offered && `Suggested message: ${offered}. Press Tab to edit it.`}</span>
         <input className="control-file" ref={picker} type="file" multiple hidden onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
         <div className="bar">
           <button type="button" className="icon-btn attach-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>

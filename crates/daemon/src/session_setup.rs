@@ -70,6 +70,20 @@ pub(crate) async fn answers_trust(
         .is_ok_and(|paths| paths.contains(&path))
 }
 
+/// The message the hosted agent suggests next, redacted; none once the person turned suggested
+/// messages off, also for an agent that started before.
+async fn suggestion(
+    db: &Arc<Mutex<Database>>,
+    record: &noyce_pty::SessionRecord,
+) -> Option<String> {
+    let text = noyce_pty::suggestion(record).await?;
+    crate::reads::read(db, |db| db.get_feature_toggles())
+        .await?
+        .ok()?
+        .suggested_messages_enabled
+        .then(|| noyce_core::redact::redact_chat_content(&text))
+}
+
 /// What the conversation's hosted agent is waiting on: `blocker` is `trust_folder`, `setup`
 /// or null. An unknown conversation or unreachable host reports null, never a question.
 pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
@@ -97,6 +111,8 @@ pub(crate) async fn status(db: &Arc<Mutex<Database>>, id: &str) -> Value {
         "native_terminal": protocol == Some(false),
         "folder": record.repo_path,
         "limit_message": noyce_pty::limit_message(&record).await,
+        // The agent's own suggested next message, while it offers one. Never stored or logged.
+        "suggestion": suggestion(db, &record).await,
         // A reachable host uses protocol or terminal evidence when it has either.
         "busy": noyce_pty::turn_busy(&record).await,
         "can_background": controls.as_ref().is_some_and(|c| c.can_background),
@@ -338,6 +354,36 @@ mod tests {
             &screen(r"C:\Users\Me\.noyce\attachments\x").replace("Yes, add it", "Yes"),
             root
         ));
+    }
+
+    /// The host's suggestion reaches the chat redacted, and not at all once it is turned off.
+    #[tokio::test]
+    async fn a_suggested_message_is_redacted_and_follows_the_switch() {
+        let secret = format!("ghp_{}", "a1B2".repeat(9));
+        let health = json!({"suggestion": format!("Push it with {secret}")});
+        let app = axum::Router::new().route(
+            "/health",
+            axum::routing::get(move || std::future::ready(Json(health.clone()))),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let record: noyce_pty::SessionRecord = serde_json::from_value(json!({
+            "session_id": "chat-1", "agent": "claude", "repo_path": "/work", "model": null,
+            "host_pid": 1, "child_pid": 1, "token": "h0st", "started_at": "x",
+            "port": listener.local_addr().expect("addr").port(),
+        }))
+        .expect("record");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+        let text = suggestion(&db, &record).await.expect("suggestion");
+        assert!(text.starts_with("Push it with ") && !text.contains(&secret));
+        let off = noyce_core::FeatureToggles {
+            suggested_messages_enabled: false,
+            ..noyce_core::FeatureToggles::default()
+        };
+        db.lock().await.set_feature_toggles(&off).expect("save");
+        assert_eq!(suggestion(&db, &record).await, None);
     }
 
     #[tokio::test]

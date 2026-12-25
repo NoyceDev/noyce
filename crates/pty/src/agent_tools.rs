@@ -31,6 +31,62 @@ fn enabled() -> bool {
     SETTING.load(Ordering::Relaxed) == ON
 }
 
+static SUGGESTIONS: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+/// Records the "Suggested messages" setting for launches from this process, like [`set_enabled`]:
+/// until it is known the agent starts as the person set it up.
+pub fn set_suggestions(on: bool) {
+    SUGGESTIONS.store(if on { ON } else { OFF }, Ordering::Relaxed);
+}
+
+/// Claude Code's own switch for the next message it suggests. A version that does not know the
+/// variable ignores it.
+pub const SUGGESTIONS_ENV: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION";
+
+/// Whether to turn the agent's suggested messages on or off for this launch; `None` leaves the
+/// agent as the person set it up. They cost a request each, so they are turned on only where
+/// somebody reads them, and never when the person turned them off in the agent.
+pub(crate) fn suggestions_for(agent: &str, repo: &Path, env: &[(String, String)]) -> Option<bool> {
+    if !noyce_core::capabilities::capabilities(agent, false).suggestions {
+        return None;
+    }
+    match SUGGESTIONS.load(Ordering::Relaxed) {
+        OFF => return Some(false),
+        ON => {}
+        _ => return None,
+    }
+    if only_noyce(env) || env.iter().any(|(key, _)| key == crate::UNATTENDED_ENV) {
+        return None;
+    }
+    let given = |name: &str| {
+        env.iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    };
+    let user_dir = match given("CLAUDE_CONFIG_DIR") {
+        Some(dir) if crate::wsl::target(repo).is_none() => PathBuf::from(dir),
+        _ => claude_user_dir(repo)?,
+    };
+    let own = given(SUGGESTIONS_ENV).or_else(|| std::env::var(SUGGESTIONS_ENV).ok());
+    (!suggestions_turned_off(own.as_deref(), &claude_settings(repo, &user_dir)?)).then_some(true)
+}
+
+/// Whether the person turned suggested messages off in Claude Code: with its variable (`own`, or
+/// the `env` block of a settings file) or its setting.
+fn suggestions_turned_off(own: Option<&str>, settings: &[Value]) -> bool {
+    let off = |value: &str| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        )
+    };
+    own.is_some_and(off)
+        || settings.iter().any(|it| {
+            it["promptSuggestionEnabled"] == false
+                || it["env"][SUGGESTIONS_ENV].as_str().is_some_and(off)
+        })
+}
+
 /// Variable naming the Noyce chat host an attached server belongs to; `noyce mcp-server` uses it
 /// as the default browser-pane session.
 pub const SESSION_ENV: &str = "NOYCE_HOST_SESSION_ID";
@@ -991,10 +1047,11 @@ pub fn hook_settings_path(home: &Path, session_id: &str) -> std::path::PathBuf {
 }
 
 /// Claude settings holding Noyce's `PermissionRequest` hook running `command`, plus its limits
-/// `status_line` when there is one. Passed with `--settings` for one launch; the person's own
+/// `status_line` when there is one and, with `suggestions`, the hook that hears the message Claude
+/// suggests next. Passed with `--settings` for one launch; the person's own
 /// Claude settings are never written.
 #[must_use]
-pub fn hook_settings(command: &str, status_line: Option<&str>) -> Value {
+pub fn hook_settings(command: &str, status_line: Option<&str>, suggestions: bool) -> Value {
     let mut settings = json!({"hooks": {"PermissionRequest": [{"hooks": [{
         "type": "command",
         "command": command,
@@ -1002,6 +1059,15 @@ pub fn hook_settings(command: &str, status_line: Option<&str>) -> Value {
         "timeout": noyce_core::approval::HOOK_TIMEOUT_SECS,
         "onFailure": "continue",
     }]}]}});
+    if suggestions {
+        settings["hooks"]["SubagentStop"] = json!([{"hooks": [{
+            "type": "command",
+            "command": command,
+            "args": ["hook", LAUNCH_HOOK_ARG],
+            "timeout": 5,
+            "onFailure": "continue",
+        }]}]);
+    }
     if let Some(line) = status_line {
         settings["statusLine"] = json!({"type": "command", "command": line});
     }
@@ -1020,6 +1086,12 @@ fn status_line_for(
     if noyce_core::integration::is_transient_program(command) {
         return None;
     }
+    noyce_core::integration::launch_status_line(&claude_settings(repo, user_dir)?, command, origin)
+}
+
+/// The Claude settings files that count for a launch in `repo`: the user's in `user_dir`, then the
+/// project's. `None` when one of them cannot be read.
+fn claude_settings(repo: &Path, user_dir: &Path) -> Option<Vec<Value>> {
     let project = repo.join(".claude");
     let mut settings = Vec::new();
     for path in [
@@ -1033,61 +1105,77 @@ fn status_line_for(
             Err(_) => return None,
         }
     }
-    noyce_core::integration::launch_status_line(&settings, command, origin)
+    Some(settings)
 }
 
-/// [`status_line_for`] with the Claude settings of the place `repo` is in: this computer's
-/// (`CLAUDE_CONFIG_DIR`, else `~/.claude`) or a WSL distro's, whose readings are tagged with it.
-fn launch_status_line(repo: &Path, command: &str) -> Option<String> {
-    match crate::wsl::target(repo) {
-        Some((distro, _)) => {
-            let origin = format!("wsl:{distro}");
-            noyce_core::wsl::valid_origin(&origin).then_some(())?;
-            let user_dir = launch_home(repo)?.join(".claude");
-            status_line_for(repo, &user_dir, command, Some(&origin))
-        }
-        None => {
-            let user_dir = noyce_core::env::user_dir("CLAUDE_CONFIG_DIR")
-                .unwrap_or_else(|| noyce_platform::user_home_dir().join(".claude"));
-            status_line_for(repo, &user_dir, command, None)
-        }
+/// The Claude folder of the place `repo` is in: this computer's (`CLAUDE_CONFIG_DIR`, else
+/// `~/.claude`) or a WSL distro's.
+fn claude_user_dir(repo: &Path) -> Option<PathBuf> {
+    if crate::wsl::target(repo).is_some() {
+        return Some(launch_home(repo)?.join(".claude"));
     }
+    Some(
+        noyce_core::env::user_dir("CLAUDE_CONFIG_DIR")
+            .unwrap_or_else(|| noyce_platform::user_home_dir().join(".claude")),
+    )
+}
+
+/// [`status_line_for`] with the Claude settings of the place `repo` is in; a WSL distro's readings
+/// are tagged with it.
+fn launch_status_line(repo: &Path, command: &str) -> Option<String> {
+    let user_dir = claude_user_dir(repo)?;
+    let Some((distro, _)) = crate::wsl::target(repo) else {
+        return status_line_for(repo, &user_dir, command, None);
+    };
+    let origin = format!("wsl:{distro}");
+    noyce_core::wsl::valid_origin(&origin).then_some(())?;
+    status_line_for(repo, &user_dir, command, Some(&origin))
 }
 
 /// Variable set on a Claude process whose launch carries Noyce's approval hook. An
 /// integrated hook (from `noyce integrate claude`) seeing it leaves prompts to the launch hook.
 pub const LAUNCH_HOOK_ENV: &str = "NOYCE_LAUNCH_HOOK";
 
-/// Sets [`LAUNCH_HOOK_ENV`] in `env` and lists it in `WSLENV`, so it crosses into WSL too.
+/// Sets [`LAUNCH_HOOK_ENV`] in `env`, for WSL too.
 pub fn mark_launch_hook(env: &mut Vec<(String, String)>) {
-    if !env.iter().any(|(key, _)| key == LAUNCH_HOOK_ENV) {
-        env.push((LAUNCH_HOOK_ENV.to_owned(), "1".to_owned()));
-    }
+    set_across_wsl(env, LAUNCH_HOOK_ENV, "1");
+}
+
+/// Sets `name` in `env` and lists it in `WSLENV`, so it crosses into WSL too.
+pub(crate) fn set_across_wsl(env: &mut Vec<(String, String)>, name: &str, value: &str) {
+    env.retain(|(key, _)| key != name);
+    env.push((name.to_owned(), value.to_owned()));
     let listed = |list: &str| {
         list.split(':')
-            .any(|item| item.split('/').next() == Some(LAUNCH_HOOK_ENV))
+            .any(|item| item.split('/').next() == Some(name))
     };
     if let Some((_, list)) = env.iter_mut().find(|(key, _)| key == "WSLENV") {
         if !listed(list) {
             if !list.is_empty() {
                 list.push(':');
             }
-            list.push_str(LAUNCH_HOOK_ENV);
+            list.push_str(name);
         }
         return;
     }
     let list = match std::env::var("WSLENV").ok().filter(|list| !list.is_empty()) {
         Some(list) if listed(&list) => list,
-        Some(list) => format!("{list}:{LAUNCH_HOOK_ENV}"),
-        None => LAUNCH_HOOK_ENV.to_owned(),
+        Some(list) => format!("{list}:{name}"),
+        None => name.to_owned(),
     };
     env.push(("WSLENV".to_owned(), list));
 }
 
-/// Writes the per-launch Claude settings holding Noyce's approval hook for `session_id`.
+/// Writes the per-launch Claude settings holding Noyce's approval hook for `session_id`, and the
+/// one for suggested messages with `suggestions`.
 /// Returns whether the launch carries the hook: false (fail open, Claude asks in its terminal)
 /// for other agents or when the program path or the file cannot be had.
-pub(crate) fn prepare_approval_hook(session_id: &str, repo: &Path, agent: &str) -> bool {
+pub(crate) fn prepare_approval_hook(
+    session_id: &str,
+    repo: &Path,
+    agent: &str,
+    suggestions: bool,
+) -> bool {
     let path = hook_settings_path(&noyce_platform::noyce_home(), session_id);
     let _ = std::fs::remove_file(&path);
     if !matches!(agent, "claude" | "claude-code") {
@@ -1110,6 +1198,7 @@ pub(crate) fn prepare_approval_hook(session_id: &str, repo: &Path, agent: &str) 
             hook_settings(
                 &server.command,
                 launch_status_line(repo, &server.command).as_deref(),
+                suggestions,
             )
             .to_string()
             .as_bytes(),
@@ -1602,7 +1691,7 @@ mod tests {
 
     #[test]
     fn launch_hook_settings_hold_only_the_marked_permission_hook() {
-        let settings = hook_settings(r"C:\N\noyce-hook.exe", None);
+        let settings = hook_settings(r"C:\N\noyce-hook.exe", None, false);
         assert!(settings.get("statusLine").is_none());
         let hooks = settings["hooks"].as_object().expect("hooks");
         assert_eq!(hooks.len(), 1);
@@ -1619,6 +1708,73 @@ mod tests {
     }
 
     #[test]
+    fn suggested_messages_have_their_own_launch_hook() {
+        let settings = hook_settings("/opt/noyce/noyce-hook", None, true);
+        assert_eq!(settings["hooks"].as_object().expect("hooks").len(), 2);
+        let handler = &settings["hooks"]["SubagentStop"][0]["hooks"][0];
+        assert_eq!(handler["command"], "/opt/noyce/noyce-hook");
+        assert_eq!(handler["args"], json!(["hook", LAUNCH_HOOK_ARG]));
+        assert_eq!(handler["onFailure"], "continue");
+    }
+
+    /// One test for the setting: it is shared by the process, so its states are tried in turn.
+    #[test]
+    fn suggested_messages_follow_the_setting_and_the_persons_own_choice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (user, repo) = (dir.path().join("user"), dir.path().join("repo"));
+        std::fs::create_dir_all(&user).expect("user");
+        std::fs::create_dir_all(repo.join(".claude")).expect("repo");
+        let profile = ("CLAUDE_CONFIG_DIR".to_owned(), user.display().to_string());
+        let with = |extra: &[(&str, &str)]| {
+            let mut env = vec![profile.clone()];
+            env.extend(
+                extra
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+            );
+            suggestions_for("claude", &repo, &env)
+        };
+        assert_eq!(with(&[]), None, "an unknown setting changes nothing");
+        set_suggestions(true);
+        assert_eq!(with(&[]), Some(true));
+        assert_eq!(with(&[(SUGGESTIONS_ENV, "true")]), Some(true));
+        assert_eq!(with(&[(SUGGESTIONS_ENV, "false")]), None);
+        // Nobody reads the box of a run nobody watches, or of Jake's agent.
+        assert_eq!(with(&[(crate::UNATTENDED_ENV, "edits")]), None);
+        assert_eq!(with(&[(ONLY_NOYCE_TOOLS_ENV, "1")]), None);
+        for agent in ["codex", "agy", "antigravity", "opencode", "generic-cli"] {
+            assert_eq!(suggestions_for(agent, &repo, &[]), None, "{agent}");
+        }
+        // Turned off in Claude Code: by the person, in the project, or in a settings `env` block.
+        let off = r#"{"promptSuggestionEnabled":false}"#;
+        let by_env = format!(r#"{{"env":{{"{SUGGESTIONS_ENV}":"false"}}}}"#);
+        for (file, text) in [
+            (user.join("settings.json"), off),
+            (repo.join(".claude").join("settings.json"), off),
+            (
+                repo.join(".claude").join("settings.local.json"),
+                by_env.as_str(),
+            ),
+            (user.join("settings.json"), "{unreadable"),
+        ] {
+            std::fs::write(&file, text).expect("write");
+            assert_eq!(with(&[]), None, "{} {text}", file.display());
+            std::fs::remove_file(&file).expect("remove");
+        }
+        std::fs::write(
+            user.join("settings.json"),
+            r#"{"promptSuggestionEnabled":true}"#,
+        )
+        .expect("write");
+        assert_eq!(with(&[]), Some(true));
+        // Off in Noyce: no request is spent on a message nobody sees.
+        set_suggestions(false);
+        assert_eq!(with(&[]), Some(false));
+        assert_eq!(suggestions_for("codex", &repo, &[]), None);
+        SUGGESTIONS.store(UNKNOWN, Ordering::Relaxed);
+    }
+
+    #[test]
     fn launch_status_line_is_passed_only_when_the_place_sets_none() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (user, repo) = (dir.path().join("user"), dir.path().join("repo"));
@@ -1631,7 +1787,7 @@ mod tests {
         );
         let line = status_line_for(&repo, &user, program, None);
         assert_eq!(line.as_deref(), Some("\"/opt/noyce/bin/noyce\" statusline"));
-        let settings = hook_settings(program, line.as_deref());
+        let settings = hook_settings(program, line.as_deref(), false);
         assert_eq!(
             settings["statusLine"]["command"],
             line.as_deref().unwrap_or("")

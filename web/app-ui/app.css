@@ -478,6 +478,16 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* One line, cut with an ellipsis: a wrapped placeholder clips mid-word and puts a scrollbar in an empty box. */
 .composer textarea:placeholder-shown { overflow: hidden; text-overflow: ellipsis; }
 .composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The agent's suggested message is the placeholder; what takes it sits on the same line, over the
+   box, so nothing moves when a suggestion comes or goes. */
+#composer-input[data-suggested] { padding-inline-end: calc(56px * var(--text-scale, 1)); }
+.suggestion-use { position: relative; height: 0; }
+.suggestion-use button { position: absolute; right: 0; top: 0; z-index: 1; height: 44px; min-width: 44px; padding: 0 var(--s2); border: 0; background: transparent; color: var(--muted); font-size: var(--t-small); font-weight: 600; }
+.suggestion-use kbd { font: inherit; font-weight: 400; padding: 2px 7px; border: 1px solid var(--line-strong); border-radius: 6px; }
+.suggestion-use button:hover { color: var(--text); }
+@media (pointer: coarse) { .suggestion-use button { color: var(--text); } }
+/* A focused box shows no ellipsis: a long suggestion fades out instead of ending inside a letter. */
+#composer-input[data-suggested]:focus { mask-image: linear-gradient(to left, transparent calc(56px * var(--text-scale, 1)), #000 calc(88px * var(--text-scale, 1))); }
 .composer .bar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
 .composer .bar .grow { flex: 1 1 0; min-width: 0; }
 .composer .bar > * { flex-shrink: 0; }
@@ -1135,6 +1145,7 @@ a.btn { text-decoration: none; cursor: pointer; }
   /* Compact composer: one row when idle (attach, input, send); expands on focus. */
   .composer[data-compact='true']:not([data-expanded='true']) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px; }
   .composer[data-compact='true']:not([data-expanded='true']) textarea { order: 2; flex: 1 1 0; min-width: 0; width: auto; min-height: 44px; padding: 10px 4px; }
+  .composer[data-compact='true']:not([data-expanded='true']) .suggestion-use { order: 3; width: 0; height: 44px; margin-left: -4px; }
   .composer[data-compact='true']:not([data-expanded='true']) .bar { display: contents; }
   .composer[data-compact='true']:not([data-expanded='true']) .bar > :not(.attach-btn):not(.send):not(.send-now-btn) { display: none; }
   .composer .send-now-btn[data-idle] { display: none; }

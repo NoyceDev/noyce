@@ -687,6 +687,10 @@ fn cmd_hook(launch: bool) -> Result<()> {
             hook_notification(&payload);
             return Ok(());
         }
+        Some("SubagentStop") => {
+            hook_suggestion(&payload);
+            return Ok(());
+        }
         _ => {}
     }
     let Some(id) = payload
@@ -737,6 +741,31 @@ fn cmd_hook(launch: bool) -> Result<()> {
 /// the agent process, so it holds whichever Noyce home this hook reads (WSL included).
 fn launch_hook_present() -> bool {
     std::env::var(noyce_pty::agent_tools::LAUNCH_HOOK_ENV).as_deref() == Ok("1")
+}
+
+/// `SubagentStop` hook: hands the message Claude Code suggests next to the host of its chat,
+/// which keeps it in memory. Every failure is silent: the suggestion is then not shown in Noyce.
+fn hook_suggestion(payload: &serde_json::Value) {
+    use noyce_daemon::approvals::client::{Endpoint, REPLY_BUDGET, call};
+    let Some(text) = noyce_core::suggestion::from_claude_hook(payload) else {
+        return;
+    };
+    let Some(host) = std::env::var(noyce_pty::agent_tools::SESSION_ENV)
+        .ok()
+        .and_then(|id| noyce_pty::load_session_record(&id).ok())
+    else {
+        return;
+    };
+    let _ = call(
+        &Endpoint {
+            port: host.port,
+            token: host.token,
+        },
+        "POST",
+        "/suggestion",
+        Some(&serde_json::json!({"text": text})),
+        REPLY_BUDGET,
+    );
 }
 
 /// `PermissionRequest` hook: ask the daemon whether a phone or the console can answer.
@@ -2249,6 +2278,7 @@ async fn cmd_pty_host(
     match Database::open(db_path).and_then(|db| db.get_feature_toggles()) {
         Ok(toggles) => {
             noyce_pty::agent_tools::set_enabled(toggles.agent_tools_enabled);
+            noyce_pty::agent_tools::set_suggestions(toggles.suggested_messages_enabled);
             web = toggles.agent_web_enabled;
         }
         Err(error) => {
