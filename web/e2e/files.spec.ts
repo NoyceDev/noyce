@@ -95,7 +95,7 @@ async function quote(page: Page, from: string, to = from) {
 test('notebooks, data and pictures are attached with what the agent needs, and shown', async ({ page, openApp }) => {
   const sent = await attached(page, openApp);
   const paths = sent.split('Attached files:\n')[1].split('\n').map((line) => line.slice(2));
-  const saved = paths.map((it) => it.replace(/^.*\/[0-9a-f]+-/, ''));
+  const saved = paths.map((it) => it.replace(/^.*[\\/][0-9a-f]+-/, ''));
   for (const name of ['bakery.ipynb', 'shop.db', 'visits.parquet', 'prices.csv', 'logo.svg', 'page.html']) expect(saved).toContain(`${name}.noyce.md`);
   for (const name of ['logo.svg', 'photo.tiff']) expect(saved).toContain(`${name}.noyce.png`);
   // The system or a tool opens it; where neither can, the agent and the person read why.
