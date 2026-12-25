@@ -65,7 +65,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Los instaladores de Windows no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. Windows (x64 y ARM64) es la única plataforma cuya app de escritorio instala las actualizaciones por sí sola. La app de escritorio para Windows on ARM (Noyce-Setup-arm64.exe) está compilada de forma nativa para ARM64, así que funciona sin emulación x64. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Los instaladores de Windows no tienen firma Authenticode, así que SmartScreen puede mostrar un aviso. Las apps de macOS no están notarizadas, así que Gatekeeper puede pedirte confirmación. La app de escritorio se actualiza sola en Windows (x64 y ARM64), macOS y Linux. La app de escritorio para Windows on ARM (Noyce-Setup-arm64.exe) está compilada de forma nativa para ARM64, así que funciona sin emulación x64. En Windows, Noyce lee las distribuciones WSL en ejecución y lanza los agentes dentro de ellas. Tus datos permanecen en `~/.noyce` al actualizar o reinstalar. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 

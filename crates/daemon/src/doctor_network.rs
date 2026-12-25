@@ -277,13 +277,13 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
                 "objects.githubusercontent.com",
                 "release-assets.githubusercontent.com",
             ],
-            "Downloads a newer version when the update check finds one.",
+            "Downloads a newer version when the update check finds one, or the version before when you choose to go back.",
             Use::from(setup.update_check),
         ),
         entry(
             "Phone console refresh",
             &[&website],
-            "Android app only: checks the same noyce.dev update manifest for a signed console bundle.",
+            "Android app only: checks the same noyce.dev update manifest for a signed console bundle and a new version of the app.",
             Use::from(setup.remote && setup.update_check),
         ),
         entry(

@@ -20,7 +20,19 @@ Agent habits use the shared Noyce MCP server on all three operating systems. Cla
 | Linux arm64 | Verified: native archive on an arm64 runner and packaged smoke | None | None |
 | Linux x64 musl | Verified: static binary, packaged smoke | None | None |
 
-Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. The update manifest carries the two Windows installers and `android-console`, the console the Android app downloads to stay current between APK updates; macOS, Linux, npm and Homebrew installs are told a new version exists and how to get it (the downloads page, `npm install -g @noycedev/cli@latest` or `brew upgrade noyce`). A Scoop install runs the Windows setup, so it updates in the app. A standalone CLI (release archive or `noyce.exe`) is pointed at the downloads page.
+The desktop app updates itself on Windows (x64 and ARM64), macOS and Linux. Each download is checked (SHA-256 and Ed25519 signature) before anything is replaced, the version it replaces is kept until the new one has started, and it comes back if the new one does not start. Settings > About can also go back to the version before. What differs:
+
+| Install | How it updates |
+| :--- | :--- |
+| Windows setup, Scoop | Runs the setup silently, without an administrator prompt. |
+| macOS app | Replaces its own app bundle. An app that runs from the disk image or a folder it may not change is asked to move to Applications first. |
+| Linux deb | Installs the new package through the system's password box (`pkexec`). Without it, Noyce points to the downloads page. |
+| Linux zip | Replaces its own folder. |
+| npm, Homebrew | Update now runs the package manager's own command; the command is shown too. |
+| CLI on its own (release archive, `noyce.exe`) | `noyce update`, and `noyce update --back`. |
+| AUR and builds from source | Noyce says that a new version exists; the helper or your own build updates it. |
+| Android app | Downloads the new APK, checks it and opens Android's installer. Android asks once to allow installs from Noyce. The console inside it updates by itself between APKs. |
+| iPhone and browsers | Always the current version. |
 
 ## Windows (x64 and ARM64)
 

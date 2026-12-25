@@ -1,4 +1,4 @@
-//! Installs a staged version of the desktop app and makes sure that it starts (ADR 0069).
+//! Installs a staged version of the desktop app and makes sure that it starts (ADR 0073).
 //!
 //! The desktop app starts a copy of `noyce` from the updates folder with `update-install`, waits
 //! for its first line and then quits. The helper outlives the app: it replaces the app, opens it,
