@@ -36,6 +36,8 @@ struct Side {
     /// What this computer believes, which can be wrong for a moment.
     standing: StdMutex<Standing>,
     offline: AtomicBool,
+    /// Stays when Noyce is started again.
+    safe: StdMutex<HashMap<String, Value>>,
     /// Writes that still arrive before this computer stops in the middle of one.
     stops_after: AtomicI64,
     writes: AtomicUsize,
@@ -63,6 +65,26 @@ impl Account for Side {
             self.writes.fetch_add(1, Ordering::SeqCst);
             let mut items = self.account.items.lock().unwrap();
             items.insert(name.to_owned(), value);
+            Ok(())
+        })
+    }
+    fn me(&self) -> String {
+        self.name.clone()
+    }
+    fn safe<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<Value>> {
+        Box::pin(async move { self.safe.lock().unwrap().get(name).cloned() })
+    }
+    fn keep_safe<'a>(
+        &'a self,
+        name: &'a str,
+        value: Option<Value>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let mut safe = self.safe.lock().unwrap();
+            match value {
+                Some(value) => safe.insert(name.to_owned(), value),
+                None => safe.remove(name),
+            };
             Ok(())
         })
     }
@@ -244,6 +266,7 @@ impl Computer {
             name: name.clone(),
             standing: StdMutex::new(Standing::Standby),
             offline: AtomicBool::new(false),
+            safe: StdMutex::default(),
             stops_after: AtomicI64::new(-1),
             writes: AtomicUsize::new(0),
             stuck: service.stuck.clone(),
@@ -457,20 +480,37 @@ async fn two_that_both_believe_they_have_him_renew_once() {
     assert_eq!(in_account(&account)["record"]["status"], "ok");
 }
 
+/// The other computers have waited long enough for the one that was cut off.
+fn waited(account: &Shared) {
+    let mut items = account.items.lock().unwrap();
+    let at = json!(chrono::Utc::now() - chrono::Duration::minutes(11));
+    items.get_mut(GITHUB).unwrap()["renewing"]["at"] = at;
+}
+
 #[tokio::test]
-async fn cut_off_before_the_service_heard_of_it_the_next_computer_renews() {
+async fn cut_off_before_the_service_heard_of_it_only_that_computer_tries_again() {
     let (service, account, laptop, vm) = two("cut-early").await;
     service.is(Mood::Silent);
     laptop.dies_looking(SOON).await;
-    assert!(in_account(&account)["renewing"].is_string());
+    assert_eq!(in_account(&account)["renewing"]["by"], laptop.name.as_str());
     service.is(Mood::Fine);
+    let asked = service.asked();
     vm.takes_jake(Some(&laptop));
-    // It does not run out soon, but it may be used up already.
+    vm.look(SOON).await;
+    assert_eq!(service.asked(), asked, "the token may be used up");
+    assert_eq!(vm.record().await.unwrap().status, "ok");
+    assert!(vm.token().await.is_ok(), "the old one still holds");
+    // Also when it was given up meanwhile.
+    waited(&account);
     vm.look(0).await;
+    assert_eq!(vm.record().await.unwrap().status, "needs_sign_in");
+    assert_eq!(service.asked(), asked);
+    laptop.takes_jake(Some(&vm));
+    laptop.look(0).await;
     assert_eq!(in_account(&account)["record"]["status"], "ok");
     assert!(in_account(&account)["renewing"].is_null());
-    laptop.look(0).await;
-    assert_eq!(laptop.access(), vm.access());
+    vm.look(0).await;
+    assert_eq!(laptop.token().await.unwrap(), vm.token().await.unwrap());
 }
 
 #[tokio::test]
@@ -479,7 +519,12 @@ async fn cut_off_with_the_answer_lost_every_computer_says_connect_again_and_that
     service.is(Mood::Lost);
     laptop.dies_looking(SOON).await;
     service.is(Mood::Fine);
+    let asked = service.asked();
     vm.takes_jake(Some(&laptop));
+    vm.look(0).await;
+    laptop.look(0).await;
+    assert_eq!(vm.record().await.unwrap().status, "ok", "it waits");
+    waited(&account);
     vm.look(0).await;
     laptop.look(0).await;
     for it in [&vm, &laptop] {
@@ -491,9 +536,8 @@ async fn cut_off_with_the_answer_lost_every_computer_says_connect_again_and_that
             matches!(&why, ConnError::NeedsSignIn(it) if it.contains("Sign in to GitHub again"))
         );
     }
-    let asked = service.asked();
     vm.look(SOON).await;
-    assert_eq!(service.asked(), asked, "it goes on asking");
+    assert_eq!(service.asked(), asked, "the token was used a second time");
 
     // On the computer that does not have him.
     laptop.sign_in("octo").await;
@@ -502,6 +546,16 @@ async fn cut_off_with_the_answer_lost_every_computer_says_connect_again_and_that
     assert_eq!(vm.record().await.unwrap().status, "ok");
     assert_eq!(vm.token().await.unwrap(), laptop.token().await.unwrap());
     assert_eq!(in_account(&account)["record"]["status"], "ok");
+
+    // The computer that was cut off finds out by itself, and asks once.
+    let (service, account, laptop, _) = two("cut-lost-same").await;
+    service.is(Mood::Lost);
+    laptop.dies_looking(SOON).await;
+    service.is(Mood::Fine);
+    laptop.look(0).await;
+    laptop.look(0).await;
+    assert_eq!(service.asked(), 2);
+    assert_eq!(in_account(&account)["record"]["status"], "needs_sign_in");
 }
 
 #[tokio::test]
@@ -512,6 +566,7 @@ async fn cut_off_before_the_account_had_it_the_computer_that_has_it_hands_it_ove
     laptop.dies_looking(SOON).await;
     assert_eq!(service.asked(), 1);
     vm.takes_jake(Some(&laptop));
+    waited(&account);
     vm.look(0).await;
     assert_eq!(vm.record().await.unwrap().status, "needs_sign_in");
     // The laptop is back.
@@ -521,6 +576,9 @@ async fn cut_off_before_the_account_had_it_the_computer_that_has_it_hands_it_ove
     vm.reads_inbox().await;
     assert_eq!(vm.record().await.unwrap().status, "ok");
     assert_eq!(vm.access(), laptop.access());
+    laptop.look(0).await;
+    assert!(laptop.side.safe.lock().unwrap().is_empty());
+    assert_eq!(service.asked(), 1);
 
     // And when he is still there after Noyce was started again.
     let (service, account, laptop, _) = two("cut-late-same").await;
@@ -533,6 +591,7 @@ async fn cut_off_before_the_account_had_it_the_computer_that_has_it_hands_it_ove
         laptop.access().as_str()
     );
     assert!(in_account(&account)["renewing"].is_null());
+    assert!(laptop.side.safe.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

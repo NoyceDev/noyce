@@ -235,7 +235,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
             )}
           </div>
         </div></SendToAgent.Provider>
-        {(notice || (loaded && stateError) || state?.away) && <p className="jake-notice" role="alert">{notice || stateError || state?.away}</p>}
+        {(notice || (loaded && stateError) || state?.away) && <p className="jake-notice" role="alert">{notice || stateError || state?.away}{!notice && !stateError && state?.machines?.taken_off && <> <button type="button" className="link-btn" onClick={onOpenSettings}>Choose what happens to it</button></>}</p>}
         {!notice && state?.machines?.choose === 'which' && <p className="jake-notice" role="status">There is another Jake in your account. <button type="button" className="link-btn" onClick={onOpenSettings}>Choose which one you keep</button></p>}
         <ToLatest scroller={list} following={atEnd} />
         <Write kept={state?.account} onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />

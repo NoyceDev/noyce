@@ -709,6 +709,7 @@ export class RemoteLink {
       // already filed, so the desktop shows it when it comes back.
       if (!desktop.online) return 'away';
       // After a lost device the computer waits for a yes: this device's own, or the person's there.
+      // Its own counts within seconds, or not at all: then the person reads what to do.
       if (entry === undefined) entry = await this.deps.lostEntry(this.deps.supabase, owner, desktop.id, saved.offer.request_id!, saved.enrollment?.publicHex);
       if (entry === 'anew') {
         // The yes it had ended, and with it the key that computer knew it by. The messages that wait here stay.
@@ -716,7 +717,7 @@ export class RemoteLink {
         await this.deps.forgetDevice(owner, desktop.id);
         continue;
       }
-      this.reason = entry && entry !== 'own' ? `Since you removed a lost device, ${this.desktopName} lets a device in only after your yes. In Noyce there, open Settings, Devices and phone, and choose Let in next to this code: ${entry.code}` : '';
+      this.reason = entry && (!entry.own || attempt > 2) ? `Since you removed a lost device, ${this.desktopName} lets a device in only after your yes. In Noyce there, open Settings, Devices and phone, and choose Let in next to this code: ${entry.code}` : '';
       this.set('approving');
       await new Promise((r) => setTimeout(r, 3000));
     }

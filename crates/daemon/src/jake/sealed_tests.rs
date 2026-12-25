@@ -1,6 +1,7 @@
 //! Jake over Remote once he is in the account: what a device with his key gets, and what a device
 //! that is only signed in does not.
 
+use super::house::Seat;
 use super::sealed::{
     self, DOMAIN, HELD, IDLE, NEEDS_KEY, NOT_HERE, NOT_HIS, OF_ONE, Readers, Sessions, Vouched,
     WINDOW, held_as, load_readers, open_as_phone, seal_as_phone, test_keys, vouch, vouched_of,
@@ -327,7 +328,11 @@ async fn a_computer_that_was_removed_from_jake_answers_nobody() {
     let asked = async {
         let open = sealed::command(&db, json!({"type": "jake", "op": "open"}), "phone").await;
         assert_eq!(open["code"], "jake_closed", "{open}");
-        for request in [thread(), json!({"type": "jake", "op": "state"})] {
+        let ops = [
+            "state", "thread", "search", "copies", "memory", "seen", "wake", "say", "settings",
+        ];
+        let asks = ops.map(|op| json!({"type": "jake", "op": op, "text": "dentist"}));
+        for request in asks.into_iter().chain([thread()]) {
             let reply = sealed::command(&db, request, "phone").await;
             assert_eq!(reply["message"], NOT_HERE, "{reply}");
             assert!(!reply.to_string().contains("dentist"));
@@ -340,6 +345,11 @@ async fn a_computer_that_was_removed_from_jake_answers_nobody() {
         assert!(sealed::push_keys(&keys).is_empty());
     };
     HELD.scope(held_as(&owner, None), asked).await;
+    // What a computer is that had his key and lost it, however that came
+    // (`a_code_that_was_shown_does_not_open_what_a_removed_computer_kept`).
+    for seat in [Seat::Removed, Seat::Left, Seat::Cannot, Seat::Other] {
+        assert!(matches!(sealed::held_by(seat), sealed::Held::Stopped));
+    }
 }
 
 #[test]

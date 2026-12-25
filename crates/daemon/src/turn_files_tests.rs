@@ -448,3 +448,15 @@ fn looks_at_the_chats_find_beginnings_and_ends() {
     assert_eq!(look(&[], open()), (none(), none(), none()));
     assert_eq!(look(&[], open()), (none(), vec!["fresh".into()], none()));
 }
+
+#[test]
+fn it_looks_every_second_only_while_a_turn_is_open() {
+    let mut rested = 0;
+    let mut due = |open, changed| is_due(open, changed, &mut rested);
+    assert!(due(true, false) && due(true, false));
+    // Nobody at work: once in five seconds, and at once when an agent wrote something.
+    let quiet: Vec<bool> = (0..10).map(|_| due(false, false)).collect();
+    assert_eq!(quiet.iter().filter(|it| **it).count(), 2);
+    assert!(!due(false, false) && due(false, true));
+    assert!(!due(false, false));
+}

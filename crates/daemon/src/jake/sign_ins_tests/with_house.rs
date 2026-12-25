@@ -6,7 +6,7 @@ use super::super::house::{Seat, Standing};
 use super::super::sign_ins::{Live, look, register};
 use super::super::stand_in::{self, Cloud, id, on_its_own, run, until};
 use super::{GITHUB, Mood, Noyce, SOON, Service, save_profile};
-use crate::connections::{Provider, load_tokens};
+use crate::connections::{Provider, connection, load_tokens, save_tokens, set_connection};
 use noyce_core::jake::home::LEASE;
 use serde_json::json;
 use std::sync::Arc;
@@ -76,6 +76,26 @@ impl Computer {
             settings
         });
         self.pc.house.reorder(&settings.await);
+    }
+
+    /// It has a sign-in of its own for the service, and looks after the shared one all the same.
+    async fn has_its_own(&self) {
+        let db = self.db.lock().await;
+        let mut record = connection(&db, &self.name, Provider::Github).unwrap();
+        record.account.id = "id-work".to_owned();
+        record.account.login = "work".to_owned();
+        record.shared = false;
+        set_connection(&db, &self.name, Provider::Github, Some(record)).unwrap();
+        let mut tokens = load_tokens(&self.name, Provider::Github).unwrap().unwrap();
+        tokens.access = "work/access".to_owned();
+        tokens.expires_at = None;
+        save_tokens(&self.name, Provider::Github, &tokens).unwrap();
+    }
+
+    /// What it keeps for the account, as it is on the disk.
+    async fn safe(&self) -> String {
+        let kept = self.db.lock().await.conn_query_pref("jake_safe");
+        kept.unwrap().unwrap_or_default()
     }
 
     /// Looks, and is switched off at a request to the account. False when it was done before.
@@ -314,9 +334,9 @@ async fn he_is_taken_over_in_the_middle_of_a_renewal() {
         service.goes_on.notify_one();
     };
     tokio::join!(laptop.look(SOON), middle);
-    // The next one finds the mark, and that the token was used up.
-    vm.look(0).await;
-    assert_eq!(record(&cloud)["status"], "needs_sign_in");
+    // The next one finds the mark, and does not use the token again.
+    vm.look(ALWAYS).await;
+    assert_eq!(record(&cloud)["status"], "ok");
     // The one that has the new version is back. He may move back to it meanwhile.
     laptop.pc.cut(false);
     for _ in 0..3 {
@@ -325,8 +345,87 @@ async fn he_is_taken_over_in_the_middle_of_a_renewal() {
         vm.look(0).await;
     }
     assert_eq!(record(&cloud)["status"], "ok");
-    assert_eq!(service.asked(), 2);
+    assert_eq!(service.asked(), 1);
     assert_eq!(laptop.token().await.unwrap(), vm.token().await.unwrap());
+}
+
+/// Lets both look until all is said.
+async fn settled(cloud: &Arc<Cloud>, both: [&Computer; 2]) {
+    for _ in 0..4 {
+        run(cloud, &[&both[0].pc, &both[1].pc], 15).await;
+        both[0].look(0).await;
+        both[1].look(0).await;
+    }
+}
+
+/// All is well with the one renewal, on every computer.
+async fn renewed_once(cloud: &Cloud, service: &Service, laptop: &Computer, vm: &Computer) {
+    assert_eq!(service.asked(), 1);
+    assert_eq!(record(cloud)["status"], "ok");
+    assert_eq!(record(cloud)["renewals"], 1);
+    let there = cloud.read()[GITHUB].clone();
+    assert!(there["renewing"].is_null());
+    assert_eq!(vm.token().await.unwrap(), there["tokens"]["access"]);
+    let own = laptop.login().await.as_deref() == Some("work");
+    let has = laptop.token().await.unwrap();
+    if own {
+        assert_eq!(has, "work/access", "its own was replaced");
+    } else {
+        assert_eq!(has, there["tokens"]["access"]);
+    }
+    assert!(!laptop.safe().await.contains("sealed"));
+}
+
+#[tokio::test]
+async fn the_account_is_away_for_longer_than_it_is_tried() {
+    alone!("the_account_is_away_for_longer_than_it_is_tried");
+    // For a moment, or until he has moved to the other computer.
+    for (own, away) in [(false, 5), (false, 90), (true, 5), (true, 90)] {
+        let (service, cloud, mut all) = some(2).await;
+        let (vm, laptop) = (all.pop().unwrap(), all.pop().unwrap());
+        if own {
+            laptop.has_its_own().await;
+        }
+        service.is(Mood::Waits);
+        let middle = async {
+            service.stuck.notified().await;
+            laptop.pc.cut(true);
+            service.is(Mood::Fine);
+            service.goes_on.notify_one();
+        };
+        tokio::join!(laptop.look(SOON), middle);
+        let safe = laptop.safe().await;
+        assert!(safe.contains("sealed") && !safe.contains("octo"), "{safe}");
+        run(&cloud, &[&laptop.pc, &vm.pc], away).await;
+        assert_eq!(vm.pc.house.here(), away == 90);
+        laptop.look(ALWAYS).await;
+        vm.look(ALWAYS).await;
+        assert_eq!(record(&cloud)["status"], "ok");
+        // Noyce is started again before the account is there.
+        let laptop = laptop.again().await;
+        laptop.pc.cut(false);
+        settled(&cloud, [&laptop, &vm]).await;
+        renewed_once(&cloud, &service, &laptop, &vm).await;
+    }
+}
+
+#[tokio::test]
+async fn killed_between_the_answer_and_the_account() {
+    alone!("killed_between_the_answer_and_the_account");
+    // The mark is the first request, the new version the second.
+    for (own, after) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (service, cloud, mut all) = some(2).await;
+        let (vm, laptop) = (all.pop().unwrap(), all.pop().unwrap());
+        if own {
+            laptop.has_its_own().await;
+        }
+        *laptop.pc.line.dies.lock().unwrap() = Some((1, after));
+        assert!(laptop.dies_looking(SOON).await);
+        assert_eq!(service.asked(), 1);
+        let laptop = laptop.again().await;
+        settled(&cloud, [&laptop, &vm]).await;
+        renewed_once(&cloud, &service, &laptop, &vm).await;
+    }
 }
 
 #[tokio::test]
@@ -398,7 +497,6 @@ async fn a_computer_that_is_out_of_the_account() {
     assert_eq!(vm.login().await.as_deref(), Some("octo"));
     assert_eq!(service.asked(), 0);
     // Taken off his devices it gives them up.
-    // From then on it has a Jake of its own, as without an account.
     vm.pc.sit(Seat::Removed);
     run(&cloud, &[&vm.pc], 5).await;
     run(&cloud, &[&laptop.pc], 5).await;
@@ -406,6 +504,12 @@ async fn a_computer_that_is_out_of_the_account() {
     assert!(load_tokens(&vm.name, Provider::Github).unwrap().is_none());
     assert_eq!(laptop.login().await.as_deref(), Some("octo"));
     assert_eq!(record(&cloud)["status"], "ok");
+    // What the person connects there from then on is its own, and stays.
+    vm.sign_in("octo").await;
+    assert!(!vm.record().await.unwrap().shared);
+    let vm = vm.again().await;
+    run(&cloud, &[&laptop.pc, &vm.pc], 15).await;
+    assert_eq!(vm.login().await.as_deref(), Some("octo"));
 
     // The only one keeps them as its own, and renews them as before.
     let cloud = Cloud::new(1, 0);

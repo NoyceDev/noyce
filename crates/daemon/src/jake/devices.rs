@@ -13,6 +13,14 @@
 //! that list is missing or names no sender, this device stops and says so; it never falls back
 //! on a list it remembers.
 //!
+//! After a device was reported lost ([`hear`]) that is not enough: the lost one has the key too,
+//! so it can write such a list and make the next key. From then on this computer takes a key only
+//! from a device it knew before the first step, or that the person let in or confirmed here. A key
+//! of any other device waits for the person's answer ([`State::asks`]), and until then this
+//! computer keeps the key it has. The same holds for its own removal: it gives up its keys only when
+//! such a device says that it took it off. What it keeps of him in words is not decided here
+//! ([`super::house`]).
+//!
 //! A phone or browser reaches this computer through Remote, and the keys of that connection pass
 //! through the account. So whoever runs the account may sit in the middle of it. What changes who
 //! reads Jake is therefore asked and answered sealed with Jake's newest key ([`unsealed`]): the
@@ -29,8 +37,8 @@
 
 use super::account::Seated;
 use super::devices_cloud::{
-    ClosedRow, Cloud, CloudError, DeviceRow, First, KeyRow, Listing, RECOVERY, Removal, Rest,
-    RosterRow, Sealing, hex, unhex,
+    ClosedRow, Cloud, CloudError, DeviceRow, First, KeyRow, Listing, LostDevices, RECOVERY,
+    Removal, Rest, RosterRow, Sealing, UNNAMED, hex, unhex,
 };
 use super::house::Seat;
 use super::link;
@@ -86,6 +94,7 @@ pub(super) const LEFT: &str = "This device deleted Jake's keys, but your account
 pub(super) const NOT_SHOWN: &str =
     "That is not the list of devices this device showed you. Look at it again.";
 pub(super) const NOT_JAKES: &str = "That device is not one of Jake's.";
+const NOT_ASKED: &str = "This is not the question any more. Look again.";
 pub(super) const RECOVERY_WRONG: &str = "That recovery code does not open Jake. A code from before a device was removed stopped working then.";
 pub(super) const RECOVERY_BEHIND: &str = "Your account did not give this device the newest list of Jake's devices, so it did not take one. Try again, or add this device from one that has Jake.";
 pub(super) const RECOVERY_OLD: &str =
@@ -206,6 +215,13 @@ pub(crate) struct State {
     pub recovery_lost: bool,
     /// What the last round could not do, in plain words.
     pub trouble: String,
+    /// The newest lost-device step this device acted on.
+    pub lost: LostDevices,
+    /// The device that made a key this one did not take. The person says whether that was theirs.
+    pub asks: Option<Member>,
+    /// Only while such a device is taken off here: its key is followed to make the next one.
+    #[serde(skip)]
+    anyway: bool,
     /// The newest recovery code made here, until the person says that they saved it.
     code: String,
     /// It has Jake's keys from the recovery code and has not written itself onto the list yet.
@@ -214,6 +230,12 @@ pub(crate) struct State {
     /// The last step of this device's own that the account took: the request and its device. The
     /// same button pressed again is then a success, not a mistake.
     pub finished: Option<(String, String)>,
+    /// The person took this device out at this device itself. Not so when a phone asked for it,
+    /// or a list says it: whoever has a stolen device can do both.
+    pub left_here: bool,
+    /// It had Jake's key, and what he had here may still be here. Until the person deletes that or
+    /// starts over it is no computer he was never on, whatever codes it showed since.
+    pub was_in: bool,
 }
 
 impl std::fmt::Debug for State {
@@ -228,6 +250,7 @@ impl std::fmt::Debug for State {
             .field("joining", &self.join.is_some())
             .field("via", &self.via.as_ref().map(|it| &it.id))
             .field("stopped", &self.stopped)
+            .field("asks", &self.asks.as_ref().map(|it| &it.id))
             .field("owes", &self.owed.as_ref().map(|it| &it.op))
             .field("unlisted", &self.unlisted)
             .finish_non_exhaustive()
@@ -404,13 +427,16 @@ pub(crate) fn identify(state: &mut State, owner: &str) -> Result<(), String> {
 }
 
 /// Deletes Jake's keys and everything that came with them here. This device's own key stays, and
-/// so does what it knows of the other devices: a list from the account never replaces that.
+/// so does what it knows of the other devices and of lost ones: a list from the account never
+/// replaces that.
 pub(crate) fn forget(state: &mut State) {
     *state = State {
         owner: std::mem::take(&mut state.owner),
         id: std::mem::take(&mut state.id),
         private: std::mem::take(&mut state.private),
         known: std::mem::take(&mut state.known),
+        was_in: state.was_in || !state.keys.is_empty() || state.stopped.is_some(),
+        lost: std::mem::take(&mut state.lost),
         ..State::default()
     };
 }
@@ -517,21 +543,62 @@ enum Linked {
     Here,
     /// The closing list of a key it has does not name it.
     Removed,
+    /// This device made the next key, and it is not one whose key counts here by itself.
+    Asks(Member),
     /// A link is missing: no closing list, or no next key from a device on it.
     Cannot,
     Trouble(&'static str),
 }
 
+impl State {
+    /// Whether a key of this device counts here without a question.
+    fn counts(&self, id: &str) -> bool {
+        self.lost.step == 0 || self.anyway || id == self.id || self.known.trusts(id)
+    }
+
+    /// The devices on `list` that count here.
+    fn sure(&self, list: &Roster) -> Vec<TrustedDevice> {
+        let sure = list.devices.iter().filter(|it| self.counts(&it.id));
+        sure.filter_map(|it| it.trusted().ok()).collect()
+    }
+}
+
+/// Asks the account whether a device was lost, before anything else of it is read. At the first
+/// step the devices this one knows are the ones from before: whatever the lost one wrote since,
+/// this device has not read yet. A later step adds nobody. The lost device can sign in again and
+/// take the step itself, and what it let in meanwhile would count then.
+async fn hear<C: Cloud>(cloud: &C, state: &mut State) -> Result<(), String> {
+    let lost = cloud.lost().await.map_err(words)?;
+    if lost.step <= state.lost.step {
+        return Ok(());
+    }
+    if state.lost.step == 0 {
+        for it in &state.members.devices {
+            state.known.trust(&it.id);
+        }
+    }
+    state.lost = lost;
+    doubt_lost(state);
+    Ok(())
+}
+
+/// The key of a device that was lost does not count here until the person says so.
+fn doubt_lost(state: &mut State) {
+    for id in &state.lost.jake_devices {
+        state.known.doubt((id != UNNAMED).then_some(id.as_str()));
+    }
+}
+
 /// One link: opens the closing list of the key this device has, and the next key from a device
 /// that list names. Who sent a key is what its row says and what opening it proves, never what
-/// the account lists as a device.
+/// the account lists as a device. Answers the key and who made it.
 fn step(
     state: &State,
     own: &Own,
     key: &JakeKey,
     closed: &ClosedRow,
     rows: &[KeyRow],
-) -> Result<JakeKey, Linked> {
+) -> Result<(JakeKey, Member), Linked> {
     let item = Item {
         name: key.item_name(roster::CLOSED).map_err(|_| Linked::Cannot)?,
         version: 1,
@@ -549,20 +616,35 @@ fn step(
         _ => return Err(Linked::Cannot),
     };
     if !names(&list, state, own) {
-        return Err(Linked::Removed);
+        // Every device with the key can write a list without this one. After a lost device this
+        // one gives up its keys only when a device it is sure of took it off.
+        let said = list.took_off(&own.device, &state.sure(&list), key.generation());
+        let removed = state.lost.step == 0 || said;
+        return Err(if removed {
+            Linked::Removed
+        } else {
+            Linked::Cannot
+        });
     }
     let from = list.trusted().map_err(|_| Linked::Cannot)?;
     // The generation after this one and no other: none is ever skipped.
     let after = key.generation().saturating_add(1);
     rows.iter()
         .filter(|row| row.generation == after)
-        .find_map(|row| own.device.open_key(&from, &sealed_key(row)).ok())
+        .find_map(|row| {
+            let key = own.device.open_key(&from, &sealed_key(row)).ok()?;
+            Some((key, list.member(row.sender.as_deref()?)?.clone()))
+        })
         .ok_or(Linked::Cannot)
 }
 
 /// Follows the account to the key it calls current, one generation at a time. Each step starts
 /// from the closing list of the generation it leaves, so who may send the key after the next is
 /// read from the next generation's own closing list, never from what this device remembers.
+///
+/// A key of a device that does not count here is taken only together with a later one of a device
+/// that does: that one took the other off, and the key between them only opens what was written
+/// with it. Without such a key this device stays where it is, and the person is asked.
 async fn link<C: Cloud>(
     cloud: &C,
     state: &mut State,
@@ -570,23 +652,31 @@ async fn link<C: Cloud>(
     ring: &mut Keyring,
     generation: i64,
 ) -> Result<Linked, String> {
-    while ring.generation() < generation {
-        let Some(closed) = cloud.closed(ring.generation()).await.map_err(words)? else {
+    let mut asks = None;
+    let mut ahead = Keyring::from_stored(&ring.stored()).map_err(broken)?;
+    while ahead.generation() < generation {
+        let Some(closed) = cloud.closed(ahead.generation()).await.map_err(words)? else {
             return Ok(Linked::Cannot);
         };
         let rows = cloud.keys(&state.id).await.map_err(words)?;
-        let next = match step(state, own, ring.newest(), &closed, &rows) {
+        let (next, by) = match step(state, own, ahead.newest(), &closed, &rows) {
             Ok(next) => next,
             Err(stopped) => return Ok(stopped),
         };
-        if ring.add(next).is_err() {
+        if ahead.add(next).is_err() {
             return Ok(Linked::Trouble(OLDER));
         }
-        keep(state, ring);
+        if !state.counts(&by.id) {
+            asks = Some(by);
+            continue;
+        }
+        asks = None;
+        keep(state, &ahead);
+        *ring = Keyring::from_stored(&ahead.stored()).map_err(broken)?;
         // The list of the new generation starts at its first version.
         state.roster = None;
     }
-    Ok(Linked::Here)
+    Ok(asks.map_or(Linked::Here, Linked::Asks))
 }
 
 /// Whether the account has what an owed call writes: then it took the call, and the answer was
@@ -734,7 +824,7 @@ pub(crate) async fn set_up<C: Cloud>(
         devices: vec![member(&next, &own, me)],
         floor: key.generation(),
         recovery: vec![RecoveryCopy::of(key.generation(), &copy)],
-        saved: false,
+        ..Roster::default()
     };
     let content = members.written();
     let (item, seen) = key
@@ -904,6 +994,10 @@ async fn via_round<C: Cloud>(
     if !inherited {
         state.alone_since = Some(now.timestamp());
     }
+    // That device may have written it before it heard of the loss.
+    doubt_lost(state);
+    // The person carried the code from one to the other, or set this one up from there.
+    state.known.trust(sender.id());
     keep(state, &ring);
     state.stopped = None;
     state.roster = None;
@@ -977,6 +1071,7 @@ pub(crate) async fn round<C: Cloud>(
 ) -> Result<(), String> {
     state.trouble.clear();
     settle(cloud, state, me, now).await?;
+    hear(cloud, state).await?;
     answer_round(cloud, state, me, now).await?;
     via_round(cloud, state, me, now).await?;
     // A device that could not follow looks again: the keys it kept may lead on now.
@@ -991,6 +1086,7 @@ pub(crate) async fn round<C: Cloud>(
         state.stopped = Some(Stopped::Cannot);
         return Ok(());
     };
+    state.asks = None;
     match ring.offered(account.generation) {
         Err(_) => {
             state.trouble = OLDER.to_owned();
@@ -1007,6 +1103,11 @@ pub(crate) async fn round<C: Cloud>(
                 }
                 Linked::Cannot => {
                     state.stopped = Some(Stopped::Cannot);
+                    return Ok(());
+                }
+                Linked::Asks(by) => {
+                    state.stopped = Some(Stopped::Cannot);
+                    state.asks = Some(by);
                     return Ok(());
                 }
                 Linked::Trouble(message) => {
@@ -1039,6 +1140,12 @@ pub(crate) async fn round<C: Cloud>(
             }
             // This device is new, and the list it was let in with has not reached it yet.
             Ok(list) if state.via.is_some() && !names(&list, state, &own) => return Ok(()),
+            // A removal always starts a new key, so after a lost device a list of this key without
+            // this device proves nothing.
+            Ok(list) if state.lost.step > 0 && !names(&list, state, &own) => {
+                state.stopped = Some(Stopped::Cannot);
+                return Ok(());
+            }
             // A device with Jake's key took this one off the list.
             Ok(list) if !names(&list, state, &own) => {
                 forget(state);
@@ -1256,6 +1363,7 @@ async fn admit<C: Cloud>(
     // list and no account can put another name or date in it.
     let mut known = state.known.clone();
     known.meet(&new, now.timestamp());
+    known.trust(&new.id);
     let memory = own
         .device
         .seal_note(&to, random()?, &known.handed(&next))
@@ -1274,6 +1382,7 @@ async fn admit<C: Cloud>(
         .await
         .map_err(said)?;
     state.roster = Some(seen);
+    state.known = known;
     learn(state, &next, now);
     Ok(())
 }
@@ -1477,6 +1586,12 @@ pub(crate) async fn remove<C: Cloud>(
     let mut last = state.members.clone();
     last.devices
         .retain(|it| stay.member(&it.id).is_some() || (itself && it.id == id));
+    let ends = ring.generation();
+    for it in &state.members.devices {
+        if last.member(&it.id).is_none() {
+            last.take_off(it, &own.device, ends).map_err(broken)?;
+        }
+    }
     let (closed, _) = ring
         .newest()
         .write_item(
@@ -1539,6 +1654,11 @@ pub(crate) async fn remove<C: Cloud>(
         owed
     } else {
         ring.add(key).map_err(broken)?;
+        // The person looked at each of them here and said that it is theirs.
+        for it in &stay.devices {
+            state.known.trust(&it.id);
+        }
+        state.known.doubt(Some(id));
         let then = Then {
             keys: ring.stored().to_string(),
             roster: Some(seen),
@@ -1656,19 +1776,59 @@ pub(crate) async fn start_over<C: Cloud>(
         Err(error) => return Err(words(error)),
     }
     forget(state);
+    state.was_in = false;
     set_up(cloud, state, me, now).await
 }
 
 // What follows touches this computer: its saved state, its account and its clock.
 
-/// Jake's keys on this computer for `account`, with the devices that read him by id and name.
-/// `None` when it has none that count. For saying and checking a yes (`account_devices::lost`).
-pub(crate) fn held(account: &str) -> Option<(Keyring, Vec<(String, String)>)> {
+/// The device whose key this one did not take, by the name this device knows it by, or else the
+/// one the list gives it.
+fn asked_about(state: &State) -> Option<Member> {
+    let by = state.asks.clone()?;
+    Some(match state.known.get(&by.id) {
+        Some(known) => Member {
+            name: known.name.clone(),
+            kind: known.kind.clone(),
+            ..by
+        },
+        None => by,
+    })
+}
+
+/// This computer among Jake's devices: for saying a yes and for checking one
+/// (`account_devices::lost`). It says nothing about his key. A computer that waits for the
+/// person's answer still knows whom it is sure of.
+pub(crate) struct Standing {
+    pub me: Device,
+    /// Its id among Jake's.
+    pub id: String,
+    /// The newest lost-device step that is in what follows.
+    pub step: i64,
+    /// The devices that read him, as this computer knows them.
+    pub members: Vec<Member>,
+    /// The others among them whose yes counts here.
+    pub sure: Vec<TrustedDevice>,
+    /// The device that made a key this computer did not take.
+    pub asks: Option<Member>,
+}
+
+/// `None` when this computer is not one of Jake's devices of `account`.
+pub(crate) fn standing(account: &str) -> Option<Standing> {
     let state = load(&state_path());
-    let ring = ring(&state).filter(|_| state.owner == account && state.stopped.is_none())?;
-    let members = state.members.devices.iter();
-    let members = members.map(|it| (it.id.clone(), it.name.clone())).collect();
-    Some((ring, members))
+    if state.owner != account || ring(&state).is_none() {
+        return None;
+    }
+    let mut sure = state.sure(&state.members);
+    sure.retain(|it| it.id() != state.id);
+    Some(Standing {
+        me: own(&state).ok()?.device,
+        step: state.lost.step,
+        members: state.members.devices.clone(),
+        sure,
+        asks: asked_about(&state),
+        id: state.id,
+    })
 }
 
 /// Whether Jake's devices reach the account from `home` (for `noyce doctor --network`).
@@ -1699,6 +1859,7 @@ fn waits(state: &State) -> bool {
         || state.via.is_some()
         || state.owed.is_some()
         || state.unlisted
+        || state.asks.is_some()
         || !state.trouble.is_empty()
         || ring(state).is_some_and(|it| state.members.floor < it.generation())
 }
@@ -1842,8 +2003,8 @@ pub(crate) async fn serve() {
     }
 }
 
-/// Looks at once: the account has a newer key or list than this device.
-pub(super) fn look() {
+/// Looks at once: the account has a newer key or list than this device, or a device was lost.
+pub(crate) fn look() {
     WAKE.notify_one();
 }
 
@@ -1930,8 +2091,9 @@ fn seated(state: &State, owner: &str) -> Seat {
     let ring = ring(state).filter(|_| state.stopped.is_none());
     let Some(ring) = ring else {
         return match state.stopped {
+            _ if state.left() && state.left_here => Seat::Left,
             _ if state.left() => Seat::Removed,
-            None if state.join.is_none() && state.via.is_none() => Seat::Without,
+            None if state.join.is_none() && state.via.is_none() && !state.was_in => Seat::Without,
             _ => Seat::Cannot,
         };
     };
@@ -1949,6 +2111,7 @@ fn seated(state: &State, owner: &str) -> Seat {
         between: hex(between.as_slice()),
         devices: state.members.devices.clone(),
         roster_version: state.roster.as_ref().map_or(0, |it| it.version),
+        alone_since: state.alone_since,
     }))
 }
 
@@ -2030,7 +2193,8 @@ fn unsealed(state: &State, at: &At<'_>, request: &Value) -> Option<(Keyring, Exc
 /// Answers `{"type":"jake_devices","op":...}` from the app, a phone or `noyce jake`.
 ///
 /// Without `op` it is the view. `look` runs a round first. `set_up`, `join`, `cancel`, `find` and
-/// `approve` (`code`), `remove` (`device`, and `keep` once the person confirmed who stays),
+/// `approve` (`code`), `remove` (`device`, and `keep` once the person confirmed who stays), `trust`
+/// (`device`, whose key this computer did not take: that was the person),
 /// `recovery_new`, `recovery_saved`, `recover` (`code`), `start_over` (`confirm`), `forget`,
 /// `expect` (`id`, `key`, `generation`) and `add_ssh` (`target_id`) change or answer something.
 /// `challenge` gives a number for one `sealed` request (`computer`, `phone`, `generation`,
@@ -2133,6 +2297,7 @@ async fn catch_up<C: Cloud>(
         }
     } else if !matches!(op, "state" | "forget" | "cancel") {
         settle(cloud, state, at.me, at.now).await?;
+        hear(cloud, state).await?;
     }
     // This computer may have been behind when it opened the question. A device that was removed
     // meanwhile still has the key it was sealed with, so that key has to be the newest now too.
@@ -2155,6 +2320,45 @@ fn kept(keep: &Value) -> Option<Vec<(String, String)>> {
             ))
         })
         .collect()
+}
+
+/// Asks who stays when a device is taken off, or takes it off once the person said so.
+async fn take_off<C: Cloud>(
+    cloud: &C,
+    state: &mut State,
+    me: &Me,
+    (asked, request): (Asked, &Value),
+    now: DateTime<Utc>,
+    more: &mut Value,
+) -> Result<(), String> {
+    // By its id, never by a name: a name is what a list says.
+    let id = request["device"].as_str().unwrap_or_default();
+    let Some(keep) = kept(&request["keep"]) else {
+        // Nothing is removed before the person has seen who stays.
+        more["confirm"] = question(state, id)?;
+        return Ok(());
+    };
+    let itself = id == state.id;
+    let done = remove(cloud, state, me, (id, &keep), now).await;
+    // Its keys are gone, also when the account has not answered yet.
+    if itself && id != state.id && asked == Asked::Here {
+        state.left_here = true;
+    }
+    match done {
+        // Somebody started the next key meanwhile, so what was shown is not what is there any
+        // more. The person is asked again.
+        Err(message) if message == SAME_MOMENT => {
+            round(cloud, state, me, now).await?;
+            more["confirm"] = question(state, id)?;
+            more["again"] = json!(SAME_MOMENT);
+            Ok(())
+        }
+        Ok(()) => {
+            more["removed"] = json!(id);
+            Ok(())
+        }
+        Err(message) => Err(message),
+    }
 }
 
 /// Does what one request asks, on a device that is up to the account.
@@ -2189,30 +2393,33 @@ async fn act<C: Cloud>(
             more["approved"] = json!(approve(cloud, state, word("code"), now).await?);
             Ok(())
         }
-        "remove" => {
-            // By its id, never by a name: a name is what a list says.
-            let id = word("device");
-            let Some(keep) = kept(&request["keep"]) else {
-                // Nothing is removed before the person has seen who stays.
-                more["confirm"] = question(state, id)?;
-                return Ok(());
-            };
-            match remove(cloud, state, me, (id, &keep), now).await {
-                // Somebody started the next key meanwhile, so what was shown is not what is
-                // there any more. The person is asked again.
-                Err(message) if message == SAME_MOMENT => {
-                    round(cloud, state, me, now).await?;
-                    more["confirm"] = question(state, id)?;
-                    more["again"] = json!(SAME_MOMENT);
-                    Ok(())
-                }
-                Ok(()) => {
-                    more["removed"] = json!(id);
-                    Ok(())
-                }
-                Err(message) => Err(message),
-            }
+        // The key this computer did not take is the person's after all.
+        "trust" => {
+            let by = state.asks.clone().filter(|it| it.id == word("device"));
+            let by = by.ok_or(NOT_ASKED)?;
+            state.known.meet(&by, now.timestamp());
+            state.known.trust(&by.id);
+            round(cloud, state, me, now).await
         }
+        // It is not. The account goes by that key now, so this computer follows it once, to make
+        // the next one without that device. Nothing of it stays unless the person goes on.
+        "remove" if state.asks.is_some() => {
+            if asked != Asked::Here {
+                return Err(ONLY_HERE.to_owned());
+            }
+            let mut ahead = State {
+                anyway: true,
+                ..state.clone()
+            };
+            round(cloud, &mut ahead, me, now).await?;
+            let done = take_off(cloud, &mut ahead, me, (asked, request), now, more).await;
+            ahead.anyway = false;
+            if ahead.owed.is_some() || (done.is_ok() && more["confirm"].is_null()) {
+                *state = ahead;
+            }
+            done
+        }
+        "remove" => take_off(cloud, state, me, (asked, request), now, more).await,
         "recovery_new" => {
             new_recovery(cloud, state, me, now).await?;
             // To a phone it goes sealed with the newest key. At this computer the view has it.
@@ -2227,8 +2434,13 @@ async fn act<C: Cloud>(
         "start_over" => Err(format!(
             "Type \"{CONFIRM}\" to delete Jake from your account and begin again."
         )),
+        "forget" if holds(state) => {
+            Err("This computer reads Jake. Take it off his devices first.".to_owned())
+        }
         "forget" => {
             forget(state);
+            state.left_here = true;
+            state.was_in = false;
             // The person wants nothing of him here any more.
             state.finished = Some((op.to_owned(), state.id.clone()));
             Ok(())
@@ -2434,6 +2646,11 @@ fn view(state: &State, here: bool) -> Value {
         "recovery": recovery,
         "pending": (state.owed.is_some() || state.unlisted).then_some(PENDING),
         "alone_since": state.alone_since,
+        "asks": asked_about(state).map(|it| json!({
+            "id": it.id, "name": it.name, "kind": it.kind,
+            "lost": state.lost.jake_devices.contains(&it.id),
+            "first_seen": state.known.get(&it.id).map(|known| known.first_seen),
+        })),
     });
     if let Some(ring) = ring(state) {
         // A counter, not a secret: a phone sees from it whether the key it holds is the newest.

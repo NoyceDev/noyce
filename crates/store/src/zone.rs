@@ -3,9 +3,10 @@
 
 use crate::{Database, Error};
 use chrono::{
-    DateTime, FixedOffset, Local, LocalResult, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc,
+    DateTime, Datelike, FixedOffset, Local, LocalResult, NaiveDate, NaiveDateTime, Offset,
+    TimeZone, Timelike, Utc,
 };
-use chrono_tz::Tz;
+use jiff::tz::{self, AmbiguousOffset};
 
 /// The person's time zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,14 +14,16 @@ pub enum Zone {
     /// This computer's, until a device of theirs said its own.
     Here,
     /// The one of the device they last talked to Jake from.
-    Named(Tz),
+    /// Only [`Zone::named`] makes one, so the name is always known.
+    Named(&'static str),
 }
 
 impl Zone {
     /// The zone of a name like `Asia/Karachi`.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
-        name.parse().ok().map(Self::Named)
+        let (name, _) = jiff_tzdb::get(name)?;
+        tz::TimeZone::get(name).ok().map(|_| Self::Named(name))
     }
 
     /// What their clock shows now.
@@ -31,6 +34,41 @@ impl Zone {
 
     const fn at(self, fixed: FixedOffset) -> ZoneOffset {
         ZoneOffset { zone: self, fixed }
+    }
+}
+
+/// The rules of a zone by its name.
+fn rules(name: &str) -> tz::TimeZone {
+    tz::TimeZone::get(name).unwrap_or(tz::TimeZone::UTC)
+}
+
+fn fixed(offset: tz::Offset) -> FixedOffset {
+    FixedOffset::east_opt(offset.seconds()).unwrap_or_else(|| Utc.fix())
+}
+
+/// How far a zone is from UTC at `at`, a time in UTC.
+fn from_utc(name: &str, at: &NaiveDateTime) -> FixedOffset {
+    jiff::Timestamp::from_second(at.and_utc().timestamp())
+        .map_or_else(|_| Utc.fix(), |at| fixed(rules(name).to_offset(at)))
+}
+
+/// How far a zone is from UTC when its clocks show `at`: never, once, or twice.
+fn from_clock(name: &str, at: &NaiveDateTime) -> LocalResult<FixedOffset> {
+    let part = |it: u32| i8::try_from(it).unwrap_or_default();
+    let Ok(year) = i16::try_from(at.year()) else {
+        return LocalResult::None;
+    };
+    let (month, day) = (part(at.month()), part(at.day()));
+    let (hour, minute, second) = (part(at.hour()), part(at.minute()), part(at.second()));
+    let Ok(at) = jiff::civil::DateTime::new(year, month, day, hour, minute, second, 0) else {
+        return LocalResult::None;
+    };
+    match rules(name).to_ambiguous_timestamp(at).offset() {
+        AmbiguousOffset::Unambiguous { offset } => LocalResult::Single(fixed(offset)),
+        AmbiguousOffset::Gap { .. } => LocalResult::None,
+        AmbiguousOffset::Fold { before, after } => {
+            LocalResult::Ambiguous(fixed(before), fixed(after))
+        }
     }
 }
 
@@ -67,7 +105,7 @@ impl TimeZone for Zone {
     fn offset_from_local_datetime(&self, at: &NaiveDateTime) -> LocalResult<ZoneOffset> {
         match self {
             Self::Here => Local.offset_from_local_datetime(at),
-            Self::Named(zone) => zone.offset_from_local_datetime(at).map(|it| it.fix()),
+            Self::Named(name) => from_clock(name, at),
         }
         .map(|it| self.at(it))
     }
@@ -79,7 +117,7 @@ impl TimeZone for Zone {
     fn offset_from_utc_datetime(&self, at: &NaiveDateTime) -> ZoneOffset {
         self.at(match self {
             Self::Here => Local.offset_from_utc_datetime(at),
-            Self::Named(zone) => zone.offset_from_utc_datetime(at).fix(),
+            Self::Named(name) => from_utc(name, at),
         })
     }
 }
@@ -136,6 +174,8 @@ mod tests {
         assert_eq!(shows("Asia/Kathmandu", at("2026-12-26T03:30:00Z")), "09:15");
         assert_eq!(shows("Europe/London", at("2026-12-26T08:30:00Z")), "08:30");
         assert_eq!(shows("Europe/London", at("2026-07-26T08:30:00Z")), "09:30");
+        // Some browsers still say the old name of a place.
+        assert_eq!(shows("Asia/Calcutta", at("2026-12-26T03:30:00Z")), "09:00");
         let now = Utc::now();
         assert_eq!(
             now.with_timezone(&Zone::Here).naive_local(),
@@ -148,10 +188,11 @@ mod tests {
         let london = Zone::named("Europe/London").unwrap();
         let find = |text: &str| london.from_local_datetime(&text.parse().unwrap());
         assert_eq!(find("2026-03-29T01:30:00"), LocalResult::None);
-        assert!(matches!(
-            find("2026-10-25T01:30:00"),
-            LocalResult::Ambiguous(..)
-        ));
+        // The first of the two is the earlier one, still in summer time.
+        assert_eq!(
+            find("2026-10-25T01:30:00").map(|it| it.to_utc()),
+            LocalResult::Ambiguous(at("2026-10-25T00:30:00Z"), at("2026-10-25T01:30:00Z"))
+        );
     }
 
     #[test]

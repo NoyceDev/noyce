@@ -30,7 +30,7 @@ pub(super) fn on_its_own(name: &str) -> bool {
         return true;
     }
     let home = tempfile::tempdir().unwrap();
-    let done = std::process::Command::new(std::env::current_exe().unwrap())
+    let done = noyce_platform::executables::background_command(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env(CHILD, "1")
         .env("NOYCE_HOME", home.path())
@@ -82,6 +82,7 @@ pub(super) fn seat(me: u8, devices: u8, phones: u8, generation: u8) -> Seated {
         ring,
         devices: (1..=devices).map(member).collect(),
         roster_version: i64::from(devices),
+        alone_since: None,
     }
 }
 
@@ -479,6 +480,8 @@ pub(super) struct Here {
     pub slept: StdMutex<Duration>,
     pub copy: AtomicBool,
     pub busy: AtomicBool,
+    /// Nothing new can be kept here.
+    pub full: AtomicBool,
     /// The profile whose sign-ins it shares, in the tests of those.
     pub profile: StdMutex<Option<String>>,
     /// What it was told to do.
@@ -564,6 +567,9 @@ impl World for Here {
         Box::pin(async move {
             let word = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
             let (id, text) = (word("id"), word("text"));
+            if self.full.load(Ordering::Relaxed) {
+                return Err("The disk is full.".to_owned());
+            }
             self.note(format!("say {id}"));
             let name = id.clone();
             store(&self.db, move |db| {
@@ -622,6 +628,7 @@ impl Computer {
             slept: StdMutex::default(),
             copy: AtomicBool::new(false),
             busy: AtomicBool::new(false),
+            full: AtomicBool::new(false),
             profile: StdMutex::default(),
             did: StdMutex::default(),
         });

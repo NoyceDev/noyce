@@ -139,7 +139,7 @@ it('the step ends every sign-in but the one that asks, now and not when the toke
 
   const done = await step(phone.access_token, { p_desktop: ids.lost, p_jake: ids.jake });
   assert.equal(done.status, 200, JSON.stringify(done.body));
-  assert.deepEqual([done.body.step, done.body.name, done.body.desktops, done.body.jake_devices, done.body.jake_after], [2, 'Laptop', [ids.lost], [ids.jake], 4]);
+  assert.deepEqual([done.body.step, done.body.name, done.body.desktops, done.body.jake_devices], [2, 'Laptop', [ids.lost], [ids.jake]]);
   assert.deepEqual(done.body.sessions.map((it) => it.mine), [true]);
 
   const tried = [];
@@ -212,11 +212,10 @@ it('what the marker says only ever asks more of a device', async () => {
   const { jake, lost } = await fill(me);
   const thief = await on.signIn(me);
   const was = (await step(thief.access_token, { p_jake: jake, p_desktop: lost })).body;
-  assert.equal(was.jake_after, 4);
   // Signed in again with one click in its browser, it cannot take that back.
   const later = (await step(thief.access_token)).body;
-  assert.deepEqual([later.step, later.jake_after, later.jake_devices, later.desktops], [was.step + 1, 4, [jake], [lost]]);
-  for (const [method, body] of [['PATCH', { step: 1, jake_after: 0 }], ['DELETE', undefined], ['POST', { user_id: me.id, step: 1, press: hex(16), name: 'x' }]]) {
+  assert.deepEqual([later.step, later.jake_devices, later.desktops], [was.step + 1, [jake], [lost]]);
+  for (const [method, body] of [['PATCH', { step: 1, jake_devices: [] }], ['DELETE', undefined], ['POST', { user_id: me.id, step: 1, press: hex(16), name: 'x' }]]) {
     const wrote = await on.ask(`/rest/v1/noyce_lost?user_id=eq.${me.id}`, { token: thief.access_token, method, body });
     assert.deepEqual([wrote.status, wrote.body.code], [403, '42501'], method);
   }
