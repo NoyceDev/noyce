@@ -1,0 +1,20 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# goods.sketch
+
+What Noyce read in this file.
+
+## Shop
+
+[Picture: The preview in the file]
+
+#### Front door
+
+- Sign
+   - Text: Open from seven
+   - Text (hidden): Closed
+- Handle
+
+## Later

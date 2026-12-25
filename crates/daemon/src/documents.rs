@@ -13,6 +13,7 @@ mod archive;
 mod cfb_file;
 mod csv;
 mod data;
+mod design;
 mod docx;
 mod epub;
 mod html;
@@ -100,6 +101,8 @@ fn parse(bytes: &[u8], name: &str) -> Result<Document, Unreadable> {
         "ipynb" => return notebook::read(bytes),
         "csv" | "tsv" => return csv::read(bytes),
         "svg" => return pictures::words(bytes),
+        "drawio" | "dio" => return design::read_drawing(bytes),
+        "fig" | "sketch" | "psd" | "psb" => return design::read(bytes, &end),
         "html" | "htm" => {
             let blocks = html::blocks(&text::decode(bytes).0);
             let part = Part {
@@ -366,7 +369,8 @@ pub(crate) async fn made(file: &Path, name: &str) -> Made {
         let _ = open.take(8 * 1024).read_to_end(&mut head);
     }
     let kind = classify(name, &head);
-    if matches!(kind.kind, PreviewKind::Image | PreviewKind::Svg) {
+    let design = matches!(&*end_of(name), "psd" | "psb" | "sketch" | "fig");
+    if design || matches!(kind.kind, PreviewKind::Image | PreviewKind::Svg) {
         match apart(file, &[], Piece::Copy).await {
             Ok(copy) if copy.is_empty() => {}
             Ok(copy) => {

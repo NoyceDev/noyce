@@ -45,7 +45,7 @@ startxref
 707
 %%EOF";
 
-const FILES: [&str; 23] = [
+const FILES: [&str; 27] = [
     "brief.docx",
     "talk.pptx",
     "budget.xlsx",
@@ -69,6 +69,10 @@ const FILES: [&str; 23] = [
     "costs.xls",
     "note.rtf",
     "bread.epub",
+    "sign.psd",
+    "goods.sketch",
+    "goods.fig",
+    "bakery.drawio",
 ];
 
 fn fixture(name: &str) -> PathBuf {
@@ -124,6 +128,11 @@ fn a_torn_or_changed_file_is_refused_or_read_and_never_a_crash() {
             // Its words are there up to the end, and it says so.
             Some("rtf") => assert!(
                 half.unwrap().notes[0].contains("end of this file"),
+                "{name}"
+            ),
+            // The layers come before the picture.
+            Some("psd") => assert!(
+                half.unwrap().notes[0].contains("flattened picture"),
                 "{name}"
             ),
             // The files before the end are listed.
@@ -694,5 +703,18 @@ fn an_apple_file_gives_its_preview_and_the_words_found() {
         let mut bent = bytes.clone();
         bent[end] ^= 0x15;
         let _ = parse(&bent, "plan.pages");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_gets_the_picture_and_the_words_of_a_design() {
+    for name in ["sign.psd", "goods.sketch", "goods.fig"] {
+        let made = made(&fixture(name), name).await;
+        let ends: Vec<_> = made.iter().map(|it| it.0).collect();
+        assert_eq!(ends, [".noyce.png", TEXT_SUFFIX], "{name}");
+        let [red, blue, green] = corners(&made[0].1);
+        assert!(red[0] > 150 && red[2] < 80, "{name} {red:?}");
+        assert!(blue[2] > 130 && blue[0] < 80, "{name} {blue:?}");
+        assert!(green[1] > 100 && green[0] < 80, "{name} {green:?}");
     }
 }

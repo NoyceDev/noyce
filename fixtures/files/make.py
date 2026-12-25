@@ -310,6 +310,96 @@ def office():
     book.save(str(HERE / "costs.xls"))
 
 
+def photoshop():
+    """A Photoshop file: a packed picture, and a group with a text in it."""
+    image = drawing(120, 80)
+
+    def packed(row):
+        # Copies of up to 128 bytes, and one run where the row has a single color.
+        if len(set(row)) == 1:
+            return bytes([257 - len(row), row[0]])
+        return bytes([len(row) - 1]) + row
+
+    rows = [packed(plane.tobytes()[y * 120:(y + 1) * 120]) for plane in image.split() for y in range(80)]
+    picture = b"\0\1" + b"".join(len(it).to_bytes(2, "big") for it in rows) + b"".join(rows)
+
+    def block(key, data):
+        return b"8BIM" + key + len(data).to_bytes(4, "big") + data + b"\0" * (len(data) % 2)
+
+    def words(text):
+        return len(text).to_bytes(4, "big") + text.encode("utf-16-be")
+
+    def layer(name, *more, flags=0):
+        short = name.encode("ascii", "replace")
+        extra = b"\0" * 8 + bytes([len(short)]) + short + b"\0" * (-(len(short) + 1) % 4)
+        extra += block(b"luni", words(name)) + b"".join(more)
+        head = b"\0" * 16 + b"\0\0" + b"8BIMnorm" + bytes([255, 0, flags, 0])
+        return head + len(extra).to_bytes(4, "big") + extra
+
+    group = [(it).to_bytes(4, "big") for it in (3, 1)]
+    text = block(b"TySh", b"\0\1head" + b"Txt TEXT" + words("Fresh\rfrom München\0"))
+    layers = [
+        layer("Background"),
+        layer("</Layer group>", block(b"lsct", group[0])),
+        layer("Old price", flags=2),
+        layer("Title", text),
+        layer("Sign für", block(b"lsct", group[1])),
+    ]
+    layers = len(layers).to_bytes(2, "big") + b"".join(layers)
+    layers = len(layers).to_bytes(4, "big") + layers
+    head = b"8BPS\0\1" + b"\0" * 6 + b"\0\3" + (80).to_bytes(4, "big") + (120).to_bytes(4, "big") + b"\0\x08\0\3"
+    (HERE / "sign.psd").write_bytes(head + b"\0" * 8 + len(layers).to_bytes(4, "big") + layers + picture)
+
+
+def designs():
+    """Sketch, Figma, draw.io and Mermaid."""
+    import urllib.parse
+    import zlib
+
+    photoshop()
+    picture = io.BytesIO()
+    drawing(120, 80).save(picture, "PNG")
+
+    def text(words):
+        return {"_class": "text", "name": "Text", "attributedString": {"string": words}}
+
+    page = {"_class": "page", "name": "Shop", "layers": [{"_class": "artboard", "name": "Front door", "layers": [
+        {"_class": "group", "name": "Sign", "layers": [text("Open from seven"), {**text("Closed"), "isVisible": False}]},
+        {"_class": "shapeGroup", "name": "Handle", "layers": [{"_class": "oval", "name": "Path"}]},
+    ]}]}
+    files = {
+        "goods.sketch": {
+            "document.json": json.dumps({"pages": [{"_ref": "pages/b"}, {"_ref": "pages/a"}]}),
+            "pages/a.json": json.dumps({"_class": "page", "name": "Later", "layers": []}),
+            "pages/b.json": json.dumps(page),
+            "previews/preview.png": picture.getvalue(),
+        },
+        "goods.fig": {"canvas.fig": b"fig-kiwi\0\0", "thumbnail.png": picture.getvalue()},
+    }
+    for name, inside in files.items():
+        with zipfile.ZipFile(HERE / name, "w", zipfile.ZIP_DEFLATED) as out:
+            for path, data in inside.items():
+                out.writestr(zipfile.ZipInfo(path, (2026, 1, 2, 9, 30, 0)), data)
+
+    plain = (
+        '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+        '<mxCell id="oven" value="&lt;b&gt;Oven&lt;/b&gt;&lt;br&gt;hot" vertex="1" parent="1"/>'
+        '<object id="shelf" label="Shelf für Brot"><mxCell vertex="1" parent="1"/></object>'
+        '<mxCell id="tray" value="Tray" vertex="1" parent="shelf"/>'
+        '<mxCell id="way" value="rolls" edge="1" parent="1" source="oven" target="shelf"/>'
+        '<mxCell id="on" value="every hour" vertex="1" parent="way"/></root></mxGraphModel>'
+    )
+    pack = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = pack.compress(urllib.parse.quote(plain, safe="").encode()) + pack.flush()
+    (HERE / "bakery.drawio").write_text(
+        f'<mxfile><diagram id="a" name="Baking">{base64.b64encode(packed).decode()}</diagram>'
+        '<diagram id="b" name="Shop"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+        '<mxCell id="2" value="Till" vertex="1" parent="1"/></root></mxGraphModel></diagram></mxfile>\n',
+        encoding="utf-8", newline="\n",
+    )
+    (HERE / "day.mmd").write_text("flowchart LR\n  Oven --> Shelf\n", encoding="utf-8", newline="\n")
+
+
 if __name__ == "__main__":
     pictures()
     notebook()
@@ -318,3 +408,4 @@ if __name__ == "__main__":
     texts()
     packed()
     office()
+    designs()

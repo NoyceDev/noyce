@@ -1,0 +1,27 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# bakery.drawio
+
+What Noyce read in this file.
+
+Note: Noyce lists the shapes and connections of this drawing. To see it drawn, export it from draw.io as SVG or PNG.
+
+## Baking
+
+#### Shapes
+
+- Oven hot
+- Shelf für Brot
+- Tray (in Shelf für Brot)
+
+#### Connections
+
+- Oven hot -> Shelf für Brot: rolls, every hour
+
+## Shop
+
+#### Shapes
+
+- Till

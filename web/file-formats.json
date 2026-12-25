@@ -272,5 +272,56 @@
     ],
     "kind": "image",
     "reads": "The picture, with a PNG or JPEG copy for agents. The computer's own tools open it: see below the list."
+  },
+  {
+    "group": "Drawings and designs",
+    "name": "Photoshop",
+    "extensions": [
+      "psd",
+      "psb"
+    ],
+    "kind": "document",
+    "reads": "The flattened picture, also as a PNG for agents, and the layers with their names and texts."
+  },
+  {
+    "group": "Drawings and designs",
+    "name": "Sketch",
+    "extensions": [
+      "sketch"
+    ],
+    "kind": "document",
+    "reads": "The preview in the file, also for agents, and the pages with their layers and texts."
+  },
+  {
+    "group": "Drawings and designs",
+    "name": "Figma",
+    "extensions": [
+      "fig"
+    ],
+    "kind": "document",
+    "reads": "The preview in the file. Export frames as PNG, SVG or PDF for the rest: Figma does not publish its format."
+  },
+  {
+    "group": "Drawings and designs",
+    "name": "draw.io",
+    "extensions": [
+      "drawio",
+      "dio"
+    ],
+    "kind": "document",
+    "reads": "Every page with its shapes, their words and what is connected to what."
+  },
+  {
+    "group": "Drawings and designs",
+    "name": "Mermaid and PlantUML",
+    "extensions": [
+      "mmd",
+      "mermaid",
+      "puml",
+      "plantuml",
+      "pu"
+    ],
+    "kind": "code",
+    "reads": "The source."
   }
 ]

@@ -50,6 +50,7 @@ const DOCUMENTS: &str = "Documents";
 const DATA: &str = "Data and notebooks";
 const MAIL: &str = "Email and archives";
 const PICTURES: &str = "Pictures";
+const DESIGNS: &str = "Drawings and designs";
 const PLAIN: &str = "text/plain";
 
 /// Every format, in the order the docs list them.
@@ -98,6 +99,15 @@ pub const FORMATS: &[Format] = &[
     row(PICTURES, "TIFF", &["tif", "tiff"], Image, "image/tiff", "The first page, with a PNG or JPEG copy for agents."),
     row(PICTURES, "HEIC, HEIF and AVIF", &["heic", "heif", "avif"], Image, "",
         "The picture, with a PNG or JPEG copy for agents. The computer's own tools open it: see below the list."),
+    row(DESIGNS, "Photoshop", &["psd", "psb"], Document, "image/vnd.adobe.photoshop",
+        "The flattened picture, also as a PNG for agents, and the layers with their names and texts."),
+    row(DESIGNS, "Sketch", &["sketch"], Document, "application/x-sketch",
+        "The preview in the file, also for agents, and the pages with their layers and texts."),
+    row(DESIGNS, "Figma", &["fig"], Document, "application/x-figma",
+        "The preview in the file. Export frames as PNG, SVG or PDF for the rest: Figma does not publish its format."),
+    row(DESIGNS, "draw.io", &["drawio", "dio"], Document, "application/vnd.jgraph.mxfile",
+        "Every page with its shapes, their words and what is connected to what."),
+    row(DESIGNS, "Mermaid and PlantUML", &["mmd", "mermaid", "puml", "plantuml", "pu"], Code, PLAIN, "The source."),
 ];
 
 /// The format of files whose names end in `extension`, which is in lower case.

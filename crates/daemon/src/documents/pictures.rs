@@ -2,6 +2,7 @@
 //! far too large: a PNG or JPEG copy of them. And the words in a drawing (SVG).
 
 use super::Unreadable;
+use super::design;
 use super::package::{MAX_NODES, is};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits};
@@ -135,6 +136,10 @@ fn is_svg(name: &str) -> bool {
 pub(super) fn made(bytes: &[u8], name: &str, needed: bool) -> Result<Vec<u8>, Unreadable> {
     if is_svg(name) {
         return draw(bytes);
+    }
+    // Of the zips only designs come here, for the preview in them.
+    if design::is_photoshop(bytes) || bytes.starts_with(b"PK") {
+        return copy(design::preview(bytes)?);
     }
     if let Some(end) = foreign(bytes) {
         return copy(decoded(&by_the_system(bytes, end)?)?);
