@@ -48,7 +48,12 @@ pub fn key_without_login(id: &str, key: &str) -> Option<String> {
             return None;
         }
         let second = path.split('/').next().unwrap_or_default();
-        first.len() + 1 + second.rfind('@')?
+        let before = second.rfind('@')?;
+        // An owner, as in `github.com/@team/repo`, and not a token with an empty password.
+        if before == 0 && first.contains('.') && !second.contains('.') {
+            return None;
+        }
+        first.len() + 1 + before
     };
     let address = &rest[at + 1..];
     let (host, path) = address.split_once('/').unwrap_or((address, ""));
@@ -98,6 +103,10 @@ mod tests {
                 "tok-1@github.com/acme/shop",
             ),
             (
+                "https://tok-1:@github.com/acme/shop.git",
+                "tok-1/@github.com/acme/shop",
+            ),
+            (
                 "http://j.doe:a:b@github.com/acme/shop/",
                 "j.doe/a:b@github.com/acme/shop",
             ),
@@ -141,6 +150,7 @@ mod tests {
         for (remote, key) in [
             ("git@github.com:acme/shop.git", "github.com/acme/shop"),
             ("https://github.com/acme/shop.git", "github.com/acme/shop"),
+            ("https://github.com/@team/repo.git", "github.com/@team/repo"),
             (
                 "ssh://git@git.example.com:2222/acme/shop.git",
                 "git.example.com/2222/acme/shop",
