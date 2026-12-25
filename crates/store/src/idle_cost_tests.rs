@@ -110,11 +110,16 @@ fn heavy_database() -> (tempfile::TempDir, Database) {
 
 /// Thousands of virtual-machine steps `read` takes on `db`.
 fn cost<T>(db: &Database, read: impl FnOnce(&Database) -> T) -> u64 {
+    counted(db, STEP, read)
+}
+
+/// Virtual-machine steps `read` takes on `db`, in units of `every`.
+pub(crate) fn counted<T>(db: &Database, every: i32, read: impl FnOnce(&Database) -> T) -> u64 {
     let steps = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&steps);
     db.conn
         .progress_handler(
-            STEP,
+            every,
             Some(move || {
                 counter.fetch_add(1, Ordering::Relaxed);
                 false
@@ -123,7 +128,7 @@ fn cost<T>(db: &Database, read: impl FnOnce(&Database) -> T) -> u64 {
         .expect("progress handler");
     let _ = read(db);
     db.conn
-        .progress_handler(STEP, None::<fn() -> bool>)
+        .progress_handler(every, None::<fn() -> bool>)
         .expect("progress handler off");
     steps.load(Ordering::Relaxed)
 }

@@ -363,6 +363,7 @@ mod tests {
         let rows: Vec<(&str, &str)> = rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         let db = chats(&rows);
         member(&db, "host", "native");
+        member(&db, "other-host", "new0");
         let ids = |own| -> Vec<String> {
             db.list_sessions_and_own(None, None, None, &[], at(NOW), 0, 10, own)
                 .unwrap()
@@ -371,14 +372,22 @@ mod tests {
                 .map(|it| it.id)
                 .collect()
         };
-        assert_eq!(ids(100).len(), 11, "the page and the chat started in Noyce");
+        assert_eq!(
+            ids(100).len(),
+            12,
+            "the page and the chats started in Noyce"
+        );
         db.pin_chat("host", true, at(NOW)).unwrap();
         db.pin_chat("outside", true, at(NOW)).unwrap();
         let listed = ids(100);
-        assert_eq!(listed.len(), 12, "{listed:?}");
+        assert_eq!(listed.len(), 13, "{listed:?}");
         for id in ["native", "outside"] {
             assert_eq!(listed.iter().filter(|it| *it == id).count(), 1, "{id}");
         }
+        // Pinned chats come on top of the places for the person's own chats.
+        let few = ids(1);
+        assert_eq!(few.len(), 13, "{few:?}");
+        assert!(few.contains(&"new0".to_owned()), "{few:?}");
         // Later pages ask without `own`, and repeat no pinned chat.
         assert_eq!(ids(0).len(), 10);
     }
@@ -467,43 +476,101 @@ mod tests {
         assert_eq!(found, ["failed", "later", "queued"]);
     }
 
-    /// The owner's condition: pinned chats must not make the list slower. Prints what it took.
-    #[test]
-    #[ignore = "a measurement; run it by hand with --ignored --nocapture"]
-    fn measure_the_list_with_many_chats() {
+    /// The chat list as the console asks for it.
+    fn read_list(db: &Database) -> usize {
+        db.list_sessions_and_own(None, None, None, &[], at(NOW), 0, 100, 100)
+            .unwrap()
+            .0
+            .len()
+    }
+
+    /// `chats` of agents run elsewhere, every fifth one started in Noyce, newest first from `s1`.
+    fn many(chats_in_all: usize) -> Database {
         let db = chats(&[]);
         db.conn
-            .execute_batch(
-                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+            .execute_batch(&format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{chats_in_all})
                  INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at)
                    SELECT 's'||i,'codex','cli','p','idle',strftime('%Y-%m-%dT%H:%M:%S+00:00','2026-12-25','-'||i||' minutes'),strftime('%Y-%m-%dT%H:%M:%S+00:00','2026-12-25','-'||i||' minutes') FROM n;
                  INSERT INTO conversation_member(host_id,conversation_id,native_id,position,agent,repo)
-                   SELECT 'h'||rowid,'h'||rowid,id,0,'codex','/repo' FROM session WHERE rowid%5=0;
-                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000)
+                   SELECT 'h'||rowid,'h'||rowid,id,0,'codex','/repo' FROM session WHERE rowid%5=0;"
+            ))
+            .unwrap();
+        db
+    }
+
+    /// The owner's condition: pinned and snoozed chats must not make the list slower. Counted in
+    /// SQLite's own steps, which are the same on a busy computer.
+    #[test]
+    fn pinned_and_snoozed_chats_cost_the_list_next_to_nothing() {
+        // The steps of the plain list, and what 20 snoozed and then 20 pinned chats add. They are
+        // on the page already, so no row is added.
+        let added = |chats_in_all: usize| {
+            let db = many(chats_in_all);
+            let steps = || crate::idle_cost_tests::counted(&db, 1, read_list);
+            let plain = steps();
+            for n in 1..=20 {
+                let until = Some(at("2026-12-26T09:00:00Z"));
+                db.snooze_chat(&format!("s{n}"), until, false, at(NOW))
+                    .unwrap();
+            }
+            let snoozed = steps();
+            for n in 1..=20 {
+                db.pin_chat(&format!("s{n}"), true, at(NOW)).unwrap();
+            }
+            (plain, snoozed.abs_diff(plain), steps().abs_diff(plain))
+        };
+        let (few, many) = (added(1000), added(3000));
+        println!("plain, 20 snoozed, 20 pinned: {few:?} with 1000 chats, {many:?} with 3000");
+        assert!(few.1 < 50 && many.1 < 50, "snoozed: {few:?}, {many:?}");
+        // With pins each further chat may cost 2% more than without. It is 1%, for looking up the
+        // person's own chats among the pins; another pass over all chats took 6% and more.
+        assert!(
+            (many.2 - few.2) * 50 < many.0 - few.0,
+            "pinned: {few:?}, {many:?}"
+        );
+    }
+
+    /// Prints what the list takes with many chats, to compare two versions of its query.
+    #[test]
+    #[ignore = "a measurement; run it by hand with --ignored --nocapture"]
+    fn measure_the_list_with_many_chats() {
+        let db = many(5000);
+        db.conn
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000)
                  INSERT INTO usage_record(dedup_key,session_id,timestamp,model,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,context_tokens,cost_usd,cache_savings_usd,cost_basis,pricing_version)
                    SELECT 'u'||i,'s'||(i%5000+1),'2026-12-25T00:00:00+00:00','m',1,1,0,0,0,0,0,0,0,'estimated','t' FROM n;",
             )
             .unwrap();
-        let time = |label: &str| {
-            let mut took: Vec<_> = (0..25)
+        let measure = |label: &str| {
+            let mut took: Vec<_> = (0..101)
                 .map(|_| {
                     let start = std::time::Instant::now();
-                    let rows = db
-                        .list_sessions_and_own(None, None, None, &[], at(NOW), 0, 100, 100)
-                        .unwrap()
-                        .0
-                        .len();
-                    (start.elapsed(), rows)
+                    read_list(&db);
+                    start.elapsed()
                 })
                 .collect();
             took.sort();
-            println!("{label}: median {:?}, {} rows", took[12].0, took[12].1);
+            println!(
+                "{label}: {} steps, fastest {:?}, median {:?}, {} rows",
+                crate::idle_cost_tests::counted(&db, 1, read_list),
+                took[0],
+                took[50],
+                read_list(&db)
+            );
         };
-        time("no pins");
-        for n in 0..20 {
-            db.pin_chat(&format!("s{}", 4901 + n), true, at(NOW))
+        measure("no pins");
+        let old = || (4901..=4920).map(|n| format!("s{n}"));
+        for id in old() {
+            db.snooze_chat(&id, Some(at("2026-12-26T09:00:00Z")), false, at(NOW))
                 .unwrap();
         }
-        time("20 old pins");
+        measure("20 snoozed");
+        for id in old() {
+            db.snooze_chat(&id, None, false, at(NOW)).unwrap();
+            db.pin_chat(&id, true, at(NOW)).unwrap();
+        }
+        measure("20 old pins");
     }
 }
