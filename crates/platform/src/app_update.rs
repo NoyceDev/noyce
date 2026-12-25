@@ -522,7 +522,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let (install, _) = folder(dir.path());
         let binary = install.root.join("resources/bin/noyce");
-        std::fs::copy("/bin/sh", &binary).expect("copy");
+        // By a child process: a program this process wrote can be "Text file busy" when another
+        // test thread starts one at the same time.
+        let copied = std::process::Command::new("cp")
+            .arg("/bin/sh")
+            .arg(&binary)
+            .status();
+        assert!(copied.expect("cp").success());
         let start = |role: &str| {
             write(&dir.path().join(role), "read line");
             background_command(&binary)
