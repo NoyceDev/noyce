@@ -2,6 +2,7 @@
 //!
 //! See `docs/SPEC.md` §3.5 and §4.2 for the adapter architecture and invariants.
 
+pub mod acp;
 mod activity;
 pub mod antigravity;
 pub mod claude;
