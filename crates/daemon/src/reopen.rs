@@ -126,7 +126,13 @@ async fn open(db: &Arc<Mutex<Database>>, it: &Closed, go_on: bool) -> Result<(),
     crate::resume_conversation(db, &it.chat)
         .await
         .map(drop)
-        .map_err(|error| error.to_string())
+        .map_err(|error| match error {
+            crate::HandoffError::UnsupportedTarget => {
+                "This agent cannot go on with an earlier conversation. Start it again in a new chat."
+                    .to_owned()
+            }
+            error => error.to_string(),
+        })
 }
 
 /// `reopen_list`, `reopen_chats` (`sessions`, `workers_go_on`) and `reopen_dismiss` (`sessions`).
