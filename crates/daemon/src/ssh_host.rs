@@ -1202,7 +1202,7 @@ async fn document(runner: &HostRunner, chat: &str, request: &Value) -> Result<Va
 
 /// Prints how many lines the file has and then the first 1,000 from line `$3` on; with `$4` only
 /// those with these words, the first 201 of them, with their numbers.
-const WINDOW_SCRIPT: &str = r#"f=$2
+const WINDOW_SCRIPT: &str = r#"f=./$2
 [ -L "$f" ] && exit 93
 [ -f "$f" ] || exit 96
 d=$(dirname -- "$f"); real=$(cd -P -- "$d" 2>/dev/null && pwd -P) || exit 96
@@ -1920,6 +1920,52 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).trim(),
             "./src/it's main.rs"
         );
+    }
+
+    /// A long log on a host is shown and searched just as one on this computer.
+    #[test]
+    #[cfg(unix)]
+    fn a_long_text_comes_in_the_same_pieces_as_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_string_lossy().into_owned();
+        let line = |it: u32| format!("{it} {}", if it % 9 == 0 { "Fault: x" } else { "fine" });
+        let text: Vec<String> = (1..=2500).map(line).collect();
+        let script = format!("{CONFINE}{WINDOW_SCRIPT}");
+        for end in ["\n", ""] {
+            let text = text.join("\n") + end;
+            std::fs::write(dir.path().join("-a.log"), &text).unwrap();
+            for (from, find) in [
+                (1, ""),
+                (1001, ""),
+                (2400, ""),
+                (9999, ""),
+                (1, "fault: X"),
+                (1900, "fault"),
+                (1, "nothing"),
+            ] {
+                let ask = crate::documents::text::Ask {
+                    from,
+                    find: find.to_owned(),
+                };
+                let ran = std::process::Command::new("sh")
+                    .args([
+                        "-c",
+                        &script,
+                        "sh",
+                        &folder,
+                        "-a.log",
+                        &from.to_string(),
+                        find,
+                    ])
+                    .output()
+                    .unwrap();
+                assert!(ran.status.success(), "{ran:?}");
+                let here = crate::documents::text::window(text.as_bytes(), &ask).unwrap();
+                let there = window_of(&ran.stdout, &ask);
+                assert_eq!(there["lines"], json!(here.lines), "{from} {find}");
+                assert_eq!(there["next"], json!(here.next), "{from} {find}");
+            }
+        }
     }
 
     #[test]
