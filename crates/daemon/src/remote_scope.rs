@@ -26,7 +26,7 @@ pub(crate) fn remember_terminal(request: &Value, reply: &Value) {
             Some(chat) if !chat.trim().is_empty() => Some(chat.trim().to_owned()),
             _ => return,
         },
-        Some("ssh_machine_terminal") => None,
+        Some("ssh_machine_terminal" | "agent_terminal") => None,
         _ => return,
     };
     if let Ok(mut owners) = TERMINAL_OWNERS.lock() {

@@ -1569,8 +1569,7 @@ async fn require_idle_checkout(top: &Path) -> Result<(), WorktreeError> {
         Err(error) => return Err(WorktreeError::Io(error.to_string())),
     };
     if hosts.iter().any(|record| {
-        crate::agent_for_model("@default", Some(&record.agent)).is_some()
-            && same_or_inside(Path::new(&record.repo_path), top)
+        crate::chat_agent(&record.agent) && same_or_inside(Path::new(&record.repo_path), top)
     }) {
         return Err(WorktreeError::InUse);
     }

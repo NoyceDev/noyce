@@ -54,6 +54,10 @@ pub struct Step {
     /// Command the user runs in their own terminal to finish the step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// Command that brings an installed agent up to date, when Noyce knows the one that fits how
+    /// it was installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<String>,
     /// Short words for the Home checklist when the step needs doing for a reason other than
     /// never having been done (Noyce moved since setup); the console's usual words otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +157,7 @@ fn step(id: &'static str, label: &'static str, state: StepState, trust: Trust) -
         trust,
         note: String::new(),
         command: None,
+        update: None,
         missing: None,
     }
 }
@@ -186,6 +191,12 @@ fn installed_step(inputs: &Inputs<'_>, os: &str) -> Step {
         Some(cli) if cli.detected => Step {
             state: StepState::Done,
             trust: Trust::Exact,
+            update: noyce_core::agent_cli::find(inputs.provider).and_then(|agent| {
+                let os = noyce_core::agent_cli::TargetOs::parse(os);
+                agent
+                    .update_command(os, cli.binary.as_deref()?)
+                    .map(str::to_owned)
+            }),
             note: cli.version.clone().unwrap_or_else(|| {
                 match (
                     inputs.distro,
@@ -583,7 +594,7 @@ pub(crate) fn wsl_home(distro: &str) -> Option<PathBuf> {
         .cloned()
 }
 
-fn valid_distro(distro: &str) -> bool {
+pub(crate) fn valid_distro(distro: &str) -> bool {
     !distro.is_empty()
         && !distro.starts_with('-')
         && distro
@@ -855,6 +866,27 @@ mod tests {
         assert_eq!(state(&s, "integrated"), StepState::Todo);
         assert_eq!(state(&s, "limits"), StepState::Todo);
         assert_eq!(state(&s, "first_data"), StepState::Waiting);
+    }
+
+    #[test]
+    fn an_installed_agent_offers_the_update_that_fits_how_it_was_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        for (binary, update) in [
+            (
+                r"C:\Users\u\AppData\Roaming\npm\codex.cmd",
+                Some("npm install -g @openai/codex"),
+            ),
+            (r"C:\Tools\codex.exe", None),
+        ] {
+            let mut inputs = inputs("codex", dir.path());
+            if let Some(cli) = &mut inputs.cli {
+                cli.detected = true;
+                cli.binary = Some(binary.to_owned());
+            }
+            let step = &evaluate(&inputs).steps[0];
+            assert_eq!(step.state, StepState::Done);
+            assert_eq!(step.update.as_deref(), update, "{binary}");
+        }
     }
 
     /// Claude Code keeps `.claude.json` in `CLAUDE_CONFIG_DIR` when set, else in the home folder.

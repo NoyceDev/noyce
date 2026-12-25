@@ -694,7 +694,7 @@ impl Before {
 pub(crate) async fn is_typed(db: &Arc<Mutex<Database>>, chat: &str) -> bool {
     crate::ssh_remote::find_session(db, chat).await.is_some()
         || noyce_pty::load_session_record(chat)
-            .is_ok_and(|record| crate::agent_for_model("@default", Some(&record.agent)).is_none())
+            .is_ok_and(|record| !crate::chat_agent(&record.agent))
 }
 
 /// Words a terminal shows while it waits for a choice. Typing then could answer it.

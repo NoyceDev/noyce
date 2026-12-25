@@ -1161,7 +1161,7 @@ impl Host for LiveHost {
             // Chat handoff covers Claude Code, Codex and Antigravity; OpenCode and custom CLI
             // agents get the message typed into their terminal.
             if let Ok(record) = noyce_pty::load_session_record(session_id)
-                && crate::agent_for_model("@default", Some(&record.agent)).is_none()
+                && !crate::chat_agent(&record.agent)
             {
                 return type_into_terminal(session_id, text).await;
             }
