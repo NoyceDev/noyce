@@ -100,6 +100,8 @@ pub(super) enum Seat {
 pub(super) trait World: Send + Sync {
     fn now(&self) -> Moment;
     fn seat(&self) -> Seat;
+    /// The account that is signed in here.
+    fn owner(&self) -> Option<String>;
     /// Looks at once for a new key or a new list of devices.
     fn follow_key(&self);
     /// This computer had a copy of a Jake who lived on another one, from before he was in the
@@ -160,6 +162,11 @@ pub(crate) enum Standing {
     Holder,
     /// He is here, and this is the only computer.
     Alone,
+}
+
+/// What is here and what the account has belong together from now on.
+fn follow(mark: &mut Mark) {
+    (mark.follows, mark.old_copy) = (true, false);
 }
 
 #[derive(Default)]
@@ -337,6 +344,7 @@ const UNREACHED: &str = "Noyce cannot ask which computer Jake is on. Check the c
 const SIGNED_OUT: &str =
     "Jake is on your other computers. Sign in to Noyce here to go on with him.";
 const LEFT_BEHIND: &str = "Jake got a new key that did not reach this computer. Settings > Jake shows how to add it again.";
+const CHOOSE: &str = "There is another Jake in your account, and the one here is an older copy. Choose in Settings > Jake which one you keep. Until then he does not run here.";
 const TAKEN_OFF: &str = "Another of your devices took this computer off Jake. What he had here is still here, and no other device can read it. He does not run here. Settings > Jake shows what you can do.";
 const COPY: &str =
     "Jake lives in your account now. Add this computer in Settings > Jake to go on with him here.";
@@ -346,6 +354,7 @@ const OLDER: &str = "Your account answered with an older state of Jake than this
 const WRONG: &str = "Something of Jake's in your account was not written by one of your devices. This computer kept what it had.";
 const MISSING: &str = "Your account shows an older state of Jake: things this computer has are missing there, and nothing proves that you deleted them. They stay here, and the computer that has him writes them again.";
 const UNREAD: &str = "A message for Jake that waits in your account could not be read or kept here. It stays there. If you miss an answer, write it again.";
+const GIVEN_UP: &str = "A message for Jake waited in your account for 30 days and could not be read or kept here. It was given up. If you miss an answer, write it again.";
 const UNSENT: &str = "Something you left for Jake on this computer can no longer be sent. If you miss an answer, write it again.";
 const NEWER: &str =
     "A newer Noyce wrote something of Jake's that this one cannot read. Update Noyce here.";
@@ -623,19 +632,27 @@ impl House {
                 state.asked = None;
             }
             let new = !state.seat.as_ref().is_some_and(|it| Arc::ptr_eq(it, seat));
-            new || matches!(state.role, Role::Away)
+            new || state.role == Role::Away && !state.choose
         };
         if !new {
             return Ok(());
         }
-        let mark = self.account.mark();
+        let mut mark = self.account.mark();
+        if mark.is_elsewhere() && mark.owner != seat.owner {
+            // It is one of his in another account already.
+            self.move_out(true).await?;
+            self.state().lose();
+            mark = self.account.mark();
+        }
         let mut unsent = false;
         // One that was taken off comes back as a new one: nothing in the account may take the place
         // of what is here before the person said so.
         if mark.taken_off || mark.owner != seat.owner || !self.account.fits(seat).await {
             // He was started over, or this computer was taken off, while something waited here.
             unsent = mark.owner == seat.owner && self.account.is_leaving().await;
-            self.account.forget(&seat.owner, &seat.me).await?;
+            // In the same step, so that what is here never counts as a Jake of its own.
+            let old_copy = mark.is_elsewhere();
+            self.account.forget(&seat.owner, &seat.me, old_copy).await?;
         }
         self.account.unlock(seat).await;
         let alone = seat.alone();
@@ -711,7 +728,10 @@ impl House {
         let mark = self.account.mark();
         let before = self.shown();
         // He goes on elsewhere, and two of him would remind twice and work on the same tickets.
-        let elsewhere = mark.follows && mark.others;
+        let elsewhere = mark.is_elsewhere();
+        // What the devices keep may be new already for the account that is signed in now.
+        let another = elsewhere && self.world.owner().is_some_and(|it| it != mark.owner);
+        let seat = if another { Seat::Other } else { seat };
         let (role, trouble) = match seat {
             Seat::SignedOut if elsewhere => (Role::Away, Some(SIGNED_OUT)),
             // Its keys are gone, which says nothing about what the person wants.
@@ -812,7 +832,7 @@ impl House {
         }
         super::account::clear(&self.db).await?;
         super::account::move_files(kept.map(|it| it.with_extension("files"))).await;
-        self.account.forget("", "").await?;
+        self.account.forget("", "", false).await?;
         let mut state = self.state();
         state.aside = None;
         state.ends = true;
@@ -821,7 +841,8 @@ impl House {
 
     async fn stay_apart(&self, last: bool) -> Result<(), String> {
         self.world.left(last).await?;
-        self.account.set_mark(|mark| mark.follows = false).await?;
+        let own = |mark: &mut Mark| (mark.follows, mark.old_copy) = (false, false);
+        self.account.set_mark(own).await?;
         self.mirror(None).await
     }
 
@@ -875,9 +896,13 @@ impl House {
             if choose || !theirs && told.position == 0 && !self.is_met().await {
                 // The person says which one they keep, or there is no Jake yet at all.
                 let mut state = self.state();
-                state.role = Role::Off;
+                // One that had a Jake of its own goes on with him. An old copy would be a second one.
+                let waits = choose && mark.old_copy;
+                state.role = if waits { Role::Away } else { Role::Off };
                 state.choose = choose;
-                state.trouble = None;
+                if state.trouble.as_deref() != Some(UNSENT) {
+                    state.trouble = waits.then(|| CHOOSE.to_owned());
+                }
                 state.missing = false;
                 return;
             }
@@ -896,10 +921,10 @@ impl House {
             }
             state.missing = false;
             state.choose = false;
-            if matches!(state.trouble.as_deref(), Some(UNREACHED | OLDER)) {
+            if matches!(state.trouble.as_deref(), Some(UNREACHED | OLDER | CHOOSE)) {
                 state.trouble = None;
             }
-            if state.role == Role::Off {
+            if matches!(state.role, Role::Off | Role::Away) {
                 state.role = Role::Unknown;
             }
             state.told = told.clone();
@@ -1064,7 +1089,7 @@ impl House {
         match why {
             Trouble::NotSetUp => {
                 // As without an account, and nothing alarming is said.
-                let others = !state.alone && self.account.mark().follows;
+                let others = self.account.mark().is_elsewhere();
                 state.lose();
                 state.missing = true;
                 state.role = if others { Role::Away } else { Role::Off };
@@ -1112,7 +1137,10 @@ impl House {
             // What went wrong the last time is said again when it still does. What was lost is
             // said only once.
             let mut state = self.state();
-            let stays = matches!(state.trouble.as_deref(), Some(UNREACHED | UNSENT));
+            let stays = matches!(
+                state.trouble.as_deref(),
+                Some(UNREACHED | UNSENT | GIVEN_UP)
+            );
             if state.failures > 0 && !stays {
                 state.trouble = None;
             }
@@ -1226,7 +1254,7 @@ impl House {
             self.pull(&seat).await?;
         }
         if !mark.follows {
-            self.account.set_mark(|mark| mark.follows = true).await?;
+            self.account.set_mark(follow).await?;
             self.world.no_copy();
         }
         Ok(())
@@ -1240,7 +1268,7 @@ impl House {
         let first = !self.account.mark().follows && self.state().told.position == 0;
         // Also when nothing seems new: the last write may have come after the last look.
         self.pull(&seat).await?;
-        self.account.set_mark(|mark| mark.follows = true).await?;
+        self.account.set_mark(follow).await?;
         self.world.no_copy();
         self.world.arrive(first).await;
         let mut state = self.state();
@@ -1356,6 +1384,7 @@ impl House {
                         Err(error) => {
                             tracing::warn!("a message for Jake could not be kept: {error}");
                             waits.unread += 1;
+                            waits.stuck.extend(it.old.then_some(it.id));
                             continue;
                         }
                     };
@@ -1381,10 +1410,16 @@ impl House {
                 }
             }
         }
+        let now = self.world.now().at;
+        let gone = self.account.give_up(seat, epoch, waits.stuck, now).await?;
         let mut state = self.state();
         state.told.waiting = 0;
         state.changed = true;
-        if waits.newer > 0 {
+        if gone > 0 {
+            state.trouble = Some(GIVEN_UP.to_owned());
+        } else if state.trouble.as_deref() == Some(GIVEN_UP) {
+            // What still waits does not take its place: nobody might have seen it.
+        } else if waits.newer > 0 {
             state.trouble = Some(NEWER.to_owned());
         } else if waits.unread > 0 {
             state.trouble = Some(UNREAD.to_owned());
@@ -1608,9 +1643,11 @@ impl House {
             let kept = self.room().await?;
             super::account::move_files(Some(kept.with_extension("files"))).await;
         }
-        self.account.set_mark(|mark| mark.mine = this).await?;
+        let chosen = |mark: &mut Mark| (mark.mine, mark.old_copy) = (this, false);
+        self.account.set_mark(chosen).await?;
         let mut state = self.state();
         state.choose = false;
+        state.trouble.take_if(|it| it == CHOOSE);
         state.asked = None;
         state.role = Role::Unknown;
         drop(state);

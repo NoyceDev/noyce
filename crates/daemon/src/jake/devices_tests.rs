@@ -1608,6 +1608,33 @@ async fn starting_over_begins_a_new_key_that_nothing_from_before_follows() {
     assert_eq!(generation(&alone), 1);
 }
 
+/// The account is empty and the new key is not there: what the computer kept stays closed.
+#[tokio::test]
+async fn a_start_over_that_is_half_done_opens_nothing() {
+    for (call, lost) in [
+        ("list", Lost::Request),
+        ("list", Lost::Answer),
+        ("first", Lost::Request),
+        ("first", Lost::Answer),
+    ] {
+        let (cloud, mut a, _) = first().await;
+        let mut b = joined(&cloud, &mut a, "laptop").await;
+        removes(&cloud, &mut a, &b.id).await.unwrap();
+        look(&cloud, &mut b).await;
+        let between = Between::once(&cloud, call, lost);
+        start_over(&between, &mut b, &me("laptop"), at(60))
+            .await
+            .unwrap_err();
+        let b: State = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert!(!holds(&b) && matches!(seated(&b, OWNER), Seat::Cannot));
+        // Pressed again it gets through.
+        let mut b = b;
+        let again = json!({"op": "start_over", "confirm": CONFIRM});
+        here(&cloud, &mut b, again).await;
+        assert!(matches!(seated(&b, OWNER), Seat::In(_)), "{call}");
+    }
+}
+
 #[tokio::test]
 async fn jake_is_set_up_once() {
     let (cloud, mut a, code) = first().await;
@@ -2366,7 +2393,7 @@ async fn a_code_that_was_shown_does_not_open_what_a_removed_computer_kept() {
         start_over(&cloud, &mut over, &me("laptop"), at(9_100))
             .await
             .unwrap();
-        assert!(matches!(seated(&over, OWNER), Seat::In(_)) && !over.was_in);
+        assert!(matches!(seated(&over, OWNER), Seat::In(_)));
     }
     // One that never had his key is as before.
     let (cloud, _, _) = first().await;

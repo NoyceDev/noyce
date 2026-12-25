@@ -3,7 +3,7 @@
 //! them on the real database), computers that reach it, and a time that moves only when a test
 //! says so.
 
-use super::account::{Seated, Storage};
+use super::account::{Seated, Storage, WAITING};
 use super::devices_cloud::{CloudError, bytea, hex, unhex};
 use super::house::{House, Moment, Seat, World};
 use super::sign_ins;
@@ -462,9 +462,10 @@ impl Storage for Line {
         }))
     }
 
-    fn waiting(&self) -> BoxFuture<'_, Result<Vec<Message>, CloudError>> {
-        Box::pin(self.ask("waiting", Vec::new(), |kept| {
+    fn waiting(&self, skip: usize) -> BoxFuture<'_, Result<Vec<Message>, CloudError>> {
+        Box::pin(self.ask("waiting", Vec::new(), move |kept| {
             let waits = kept.inbox.iter().filter(|it| !it.1);
+            let waits = waits.skip(skip).take(WAITING);
             Ok(waits.map(|it| it.0.clone()).collect())
         }))
     }
@@ -480,6 +481,7 @@ pub(super) struct Here {
     pub slept: StdMutex<Duration>,
     pub copy: AtomicBool,
     pub busy: AtomicBool,
+    pub owner: StdMutex<String>,
     /// Nothing new can be kept here.
     pub full: AtomicBool,
     /// The profile whose sign-ins it shares, in the tests of those.
@@ -515,6 +517,10 @@ impl World for Here {
 
     fn seat(&self) -> Seat {
         self.seat.lock().unwrap().clone()
+    }
+
+    fn owner(&self) -> Option<String> {
+        Some(self.owner.lock().unwrap().clone())
     }
 
     fn follow_key(&self) {
@@ -628,6 +634,7 @@ impl Computer {
             slept: StdMutex::default(),
             copy: AtomicBool::new(false),
             busy: AtomicBool::new(false),
+            owner: StdMutex::new(OWNER.to_owned()),
             full: AtomicBool::new(false),
             profile: StdMutex::default(),
             did: StdMutex::default(),

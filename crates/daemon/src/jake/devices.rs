@@ -1839,8 +1839,8 @@ pub(crate) async fn start_over<C: Cloud>(
         Ok(()) | Err(CloudError::NotSetUp) => {}
         Err(error) => return Err(words(error)),
     }
+    // What is still here stays closed until the new key is there.
     forget(state);
-    state.was_in = false;
     set_up(cloud, state, me, now).await
 }
 
@@ -2024,7 +2024,7 @@ fn save(path: &Path, state: &State) -> Result<(), String> {
     saved.ok_or_else(|| NOT_SAVED.to_owned())
 }
 
-fn session_owner() -> Option<String> {
+pub(super) fn session_owner() -> Option<String> {
     std::fs::read(noyce_platform::noyce_home().join("session.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
