@@ -35,16 +35,16 @@ test.describe('in a chat', () => {
   });
   test.afterAll(async () => { await daemon?.stop(); });
 
-  interface Agent { text: string; at: number; asked: number[] }
+  interface Agent { text: string; at: number; asked: number[]; stored: boolean }
 
   /** Opens the chat as one Noyce runs whose agent works. `write` is what the agent has written so far. */
   async function open(page: Page): Promise<{ agent: Agent; write: (text: string) => void; finish: (text: string) => Promise<void> }> {
-    const agent: Agent = { text: '', at: 0, asked: [] };
-    let last = `a${turns - 1}`;
+    const agent: Agent = { text: '', at: 0, asked: [], stored: false };
+    let last: string | null = null;
     await page.route(/\/api\/v1\/sessions(\?.*)?$/, async (route) => {
       const response = await route.fetch();
       const body = await response.json();
-      for (const it of (Array.isArray(body) ? body : body.sessions) || []) Object.assign(it, { managed: true, state: 'running' });
+      for (const it of (Array.isArray(body) ? body : body.sessions) || []) Object.assign(it, { managed: true, status: 'working', live: { ...it.live, state: 'working' } });
       await route.fulfill({ response, json: body });
     });
     await page.route('**/api/v1/command', async (route) => {
@@ -53,15 +53,15 @@ test.describe('in a chat', () => {
       if (request.type !== 'message_being_written') return route.fallback();
       agent.asked.push(Date.now());
       for (let n = 0; n < 15 && request.after === agent.at; n++) await new Promise((resolve) => setTimeout(resolve, 50));
-      const id = await page.evaluate((end) => [...document.querySelectorAll('.reply[data-event-id]')].map((it) => it.getAttribute('data-event-id')).findLast((it) => it?.includes(end)) ?? null, last).catch(() => null);
-      return route.fulfill({ json: { type: 'writing', session_id: request.session_id, hosted: true, at: agent.at, text: request.after === agent.at && agent.at ? null : agent.text, stored: false, last: id } }).catch(() => undefined);
+      return route.fulfill({ json: { type: 'writing', session_id: request.session_id, hosted: true, at: agent.at, text: request.after === agent.at && agent.at ? null : agent.text, stored: agent.stored, last } }).catch(() => undefined);
     });
     await page.goto(`${daemon.consoleUrl}#/chat/${encodeURIComponent(`claude-code:${ID}`)}`);
-    await expect(page.getByText(`Answer ${turns - 1},`)).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('.chat-column').getByText(`Question ${turns - 1}`, { exact: true })).toBeVisible({ timeout: 30_000 });
+    last = await page.locator('.reply[data-event-id]').last().getAttribute('data-event-id');
     return {
       agent,
-      write: (text) => { agent.text = text; agent.at += 1; },
-      finish: async (text) => { await appendFile(log, asked(turns, `Question ${turns}`) + said(turns, text)); last = `a${turns}`; turns += 1; },
+      write: (text) => { agent.text = text; agent.at += 1; agent.stored = false; },
+      finish: async (text) => { await appendFile(log, asked(turns, `Question ${turns}`) + said(turns, text)); turns += 1; agent.stored = true; },
     };
   }
   const growing = (page: Page) => page.locator('.reply.growing');
@@ -131,6 +131,20 @@ test.describe('in a chat', () => {
     await expect(growing(page).locator('li')).toHaveCount(3);
   });
 
+  test('a window nobody sees asks for nothing', async ({ page }) => {
+    const { agent, write } = await open(page);
+    write(FIRST);
+    await expect(growing(page)).toBeVisible();
+    await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }));
+    await page.waitForTimeout(1200);
+    const before = agent.asked.length;
+    write(WHOLE);
+    await page.waitForTimeout(2500);
+    expect(agent.asked.length).toBe(before);
+    await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }));
+    await expect(growing(page).locator('li')).toHaveCount(2);
+  });
+
   test('a long chat is not drawn again when the reply grows', async ({ page }) => {
     const redraws = await countRedraws(page);
     const { write } = await open(page);
@@ -182,13 +196,6 @@ test.describe('from the agent to the chat', () => {
       const daemon = await startDaemon({ binFirst: bin });
       try {
         const id = await launch(daemon, agent);
-        // The stand-in writes no log, so nothing says that it works: the list says so here.
-        await page.route(/\/api\/v1\/sessions(\?.*)?$/, async (route) => {
-          const response = await route.fetch();
-          const body = await response.json();
-          for (const it of (Array.isArray(body) ? body : body.sessions) || []) it.state = 'running';
-          await route.fulfill({ response, json: body });
-        });
         await page.goto(`${daemon.consoleUrl}#/chat/${encodeURIComponent(id)}`);
         const reply = page.locator('.reply.growing');
         await expect(reply).toContainText(first, { timeout: 30_000 });

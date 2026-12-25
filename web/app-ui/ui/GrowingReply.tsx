@@ -48,6 +48,8 @@ export function GrowingReply({ source, chat, messages, active, scroller, followi
     };
     // One question at a time: a slow link gets the newest text, never a line of old ones.
     const ask = async () => {
+      // Nobody looks: the computer is not asked, and the agent's hook falls silent.
+      if (document.hidden) { timer = window.setTimeout(() => void ask(), 1000); return; }
       const wait = waiting < MAX_WAITING;
       if (wait) waiting += 1;
       let pause = 0;
