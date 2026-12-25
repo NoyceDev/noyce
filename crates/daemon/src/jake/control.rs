@@ -44,9 +44,14 @@ pub(super) async fn left(
 }
 
 fn said(reply: Result<Value, String>) -> Value {
-    reply.unwrap_or_else(
-        |message| json!({"type": "error", "request_type": "jake", "message": message}),
-    )
+    reply.unwrap_or_else(|message| {
+        let mut reply = json!({"type": "error", "request_type": "jake", "message": message});
+        // A device tells by this that it needs his key, whatever the words are.
+        if let Some(code) = super::sealed::code_of(&message) {
+            reply["code"] = json!(code);
+        }
+        reply
+    })
 }
 
 async fn answer(
@@ -59,12 +64,13 @@ async fn answer(
     let flag = |key: &str| request.get(key).and_then(Value::as_bool);
     let op = word("op").unwrap_or("state").to_owned();
     let since = word("since").and_then(|it| it.parse().ok());
-    // A VM has no screen to choose this at.
     let phone = origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode();
-    if phone && !known {
+    // What a device left in the account was sealed with his key there, by a device the person let in.
+    if origin == CommandOrigin::Remote && !known {
+        // The switch, and his key once he is in the account. `remote_scope` asks the same first.
         let settings = crate::automation::store(db, Database::jake_settings).await?;
-        if !settings.on_phone {
-            return Err(NOT_ON_PHONE.to_owned());
+        if let Some(why) = super::sealed::closed(super::sealed::came_sealed(), settings.on_phone) {
+            return Err(why.to_owned());
         }
     }
     if op == "seen" {
@@ -551,6 +557,8 @@ pub(super) fn state(db: &Database) -> Result<Value, noyce_store::Error> {
         "chats": db.jake_chats()?,
         "accounts": super::accounts::shown(db)?,
         "machines": super::hop::shown(&settings),
+        // Over Remote only a device with his key reads him; without that, the switch decides.
+        "keyed": super::sealed::in_account(),
         "settings": settings,
         "tasks": tasks,
         "brief": db.jake_brief_items(false)?,

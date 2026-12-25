@@ -48,6 +48,7 @@ import { Insights } from '../screens/Insights';
 import { Jake } from '../screens/Jake';
 import { usePhoneStatus, useWidgets } from '../ui/StayConnected';
 import { moodOfAll, outfitOf, useJakeState } from '../data/jake';
+import { NEEDS_KEY, toldNeedsKey } from '../data/jake-sealed';
 import { JakeFace } from '../ui/jake/JakeFace';
 import { Automations } from '../screens/Automations';
 import { Sidebar } from './Sidebar';
@@ -899,6 +900,10 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
   useEffect(() => {
     if (link === 'ready' && source.connection) keepPushSealed((request, reply) => source.command(request, reply)).catch(() => { /* an older desktop: plain sentences */ });
   }, [link, source]);
+  // A device that read Jake before he needed his key is told once how to be let in.
+  useEffect(() => {
+    if (jake.error === NEEDS_KEY && !toldNeedsKey()) setToast(NEEDS_KEY, { label: 'Jake\u2019s settings', run: () => openSettings('Jake') });
+  }, [jake.error, setToast, openSettings]);
   // The sessions Jake speaks in are his; the person talks to him on his own screen.
   const hisChats = useRef(jake.state?.chats);
   hisChats.current = keepSame(hisChats.current, jake.state?.chats);

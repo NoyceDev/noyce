@@ -464,3 +464,70 @@ async fn a_device_that_swaps_two_names_in_the_list_is_still_the_one_that_is_remo
         b"after the removal"
     ));
 }
+
+/// Finding 7. Remote asks of a device that it is signed in to the account, and the conversation
+/// with Jake asked of a device that Remote let in only that the computer's "On my phone" switch
+/// is on. So a device that was removed from Jake, or one that only had the account's sign-in,
+/// read what the person writes to him and wrote to him through any computer with Remote on.
+/// Once he is in the account his key is asked for: such a device reads nothing and writes
+/// nothing. As before it may change nothing about who reads him.
+#[tokio::test]
+async fn a_device_that_is_only_signed_in_reads_and_writes_nothing_of_jake_through_a_computer() {
+    use crate::jake::sealed;
+    use crate::remote::{CommandOrigin, dispatch_with_origin};
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+    let here = |body: Value| dispatch_with_origin(&db, body, CommandOrigin::Local);
+    // What `remote.rs` makes of a request to Jake of a device it let in, and of every other one.
+    // No key is part of either.
+    let far = |body: Value| sealed::command(&db, body, "a-signed-in-device");
+    let as_any = |body: Value| dispatch_with_origin(&db, body, CommandOrigin::Remote);
+    let thread = json!({"type": "jake", "op": "thread"});
+    let (owner, ring) = sealed::test_keys(1);
+
+    let in_account = async {
+        // The switch was the only thing in the way, and the person turned it on for their phone.
+        let on = json!({"type": "jake", "op": "settings", "settings": {"on_phone": true}});
+        assert_eq!(here(on).await["type"], "jake");
+
+        // The person writes to him at the computer, after the device was removed.
+        let told = "Remind me of the dentist on Friday.";
+        let said = json!({"type": "jake", "op": "say", "id": "m1", "text": told});
+        assert_eq!(here(said).await["type"], "jake");
+
+        // The device reads nothing of it.
+        for read in [far(thread.clone()).await, as_any(thread.clone()).await] {
+            assert_eq!(read["message"], sealed::NEEDS_KEY, "{read}");
+            assert_eq!(read["code"], "jake_key_needed", "{read}");
+            assert!(read["messages"].is_null() && !read.to_string().contains("dentist"));
+        }
+        // And it writes nothing to him as the person.
+        let wrote =
+            json!({"type": "jake", "op": "say", "id": "m2", "text": "Tell me what is planned."});
+        assert_eq!(far(wrote.clone()).await["code"], "jake_key_needed");
+        assert_eq!(as_any(wrote).await["code"], "jake_key_needed");
+        let after = here(thread).await;
+        assert_eq!(
+            after["messages"].as_array().map(Vec::len),
+            Some(1),
+            "{after}"
+        );
+    };
+    sealed::HELD
+        .scope(sealed::held_as(&owner, Some(&ring)), in_account)
+        .await;
+
+    // With the same standing it is refused whatever changes who reads him.
+    let changes = [
+        "find",
+        "approve",
+        "remove",
+        "recovery_new",
+        "recover",
+        "join",
+        "set_up",
+        "start_over",
+    ];
+    for op in changes {
+        assert!(!allowed(Asked::Far, op), "{op}");
+    }
+}

@@ -33,7 +33,14 @@ type View = Record<string, unknown> & {
   device?: { id: string; kind: string; in: boolean };
   confirm?: { device: { id: string }; me: string; by?: string; staying: { id: string; key: string; since: boolean; first_seen: number | null }[] };
   phone?: { id: string; state: string; code?: string };
+  /** Of a request to Jake himself: what he answered, how many requests it took, how long one takes, and what a refusal is known by. */
+  reply?: { text?: string }; sent?: number; median?: number; refusal?: string; text?: string;
 };
+/** What the person told Jake to remember, at the first computer. No device without his key may get it. */
+const REMEMBERED = 'The dentist is on Friday at nine.';
+const ASK = { type: 'jake', op: 'memory' };
+/** How long one request to Jake took over Remote before he was in the account, in milliseconds. */
+let before = 0;
 
 let cloud: Away, relay: { port: number; child: ChildProcess }, account: Account;
 let one: Daemon, two: Daemon, three: Daemon;
@@ -65,11 +72,16 @@ async function at(daemon: Daemon, op: string, more: Record<string, unknown> = {}
   const reply = await fetch(`${daemon.base}/api/v1/command`, { method: 'POST', headers: { Authorization: `Bearer ${daemon.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'jake_devices', op, ...more }) });
   return await reply.json() as View;
 }
-/** Asks as the phone's screen does. What the phone could not do comes back as `message`. */
+/** Asks Jake himself at the computer, as its own screen does. */
+async function jakeAt(daemon: Daemon, op: string, more: Record<string, unknown> = {}): Promise<View> {
+  const reply = await fetch(`${daemon.base}/api/v1/command`, { method: 'POST', headers: { Authorization: `Bearer ${daemon.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'jake', op, ...more }) });
+  return await reply.json() as View;
+}
+/** Asks as the phone's screen does. What the phone could not do comes back as `message`, and what the computer calls its refusal as `refusal`. */
 async function onPhone(op: string, more: Record<string, unknown> = {}): Promise<View> {
   phone.stdin!.write(`${JSON.stringify({ op, more })}\n`);
-  const answer = JSON.parse((await said.next()).value) as { ok?: View; error?: string };
-  return answer.error ? { type: 'error', message: answer.error } : answer.ok ?? {};
+  const answer = JSON.parse((await said.next()).value) as { ok?: View; error?: string; refusal?: string };
+  return answer.error ? { type: 'error', message: answer.error, refusal: answer.refusal } : answer.ok ?? {};
 }
 const kept = async () => await onPhone('kept') as unknown as { id: string; generations: number[]; members: string[]; known: string[]; alone_since: number | null; joining: boolean };
 /** Removes a device as the screen does: the question first, then the answer with everybody the person kept. */
@@ -124,6 +136,15 @@ test('nothing of Jake is in the account, and every computer says so', async () =
     expect([view.state, view.account_has_jake, view.devices], JSON.stringify(view.note)).toEqual(['none', false, []]);
   }
   expect(account.sql('select count(*) from public.noyce_jake_holder;')).toBe('0');
+
+  // Without his key in the account a phone reads him by the switch alone, as it always did. How
+  // long one request takes is kept, to hold the same request under his key against it.
+  expect((await onPhone('plain', ASK)).message).toMatch(/not on your phone yet/);
+  expect((await jakeAt(one, 'settings', { settings: { on_phone: true } })).type).toBe('jake');
+  expect((await jakeAt(one, 'memory', { text: REMEMBERED })).text).toBe(REMEMBERED);
+  const read = await onPhone('jake', { op: 'memory' });
+  expect([read.reply?.text, read.sent]).toEqual([REMEMBERED, 1]);
+  before = (await onPhone('timed', { n: 20, request: ASK })).median!;
 });
 
 test('two computers set Jake up at the same moment: one makes him, also when its answer is lost, and the other is told that he is there', async () => {
@@ -277,6 +298,32 @@ test('a phone joins: its code is shown only once the account has it, and a compu
   expect([saved.recovery, saved.recovery_code]).toEqual(['saved', undefined]);
 });
 
+test('over Remote the phone reads Jake only under his key: sealed, each request once, and in the open it gets one sentence', async () => {
+  // In the open, as every device that Remote let in can ask: one sentence, and nothing of him.
+  for (const request of [ASK, { type: 'jake', op: 'thread' }, { type: 'jake', op: 'state' }, { type: 'jake', op: 'memory', text: 'Forget the dentist.' }, { type: 'repo_file', session_id: 'jake', path: 'memory/me.md' }]) {
+    const refused = await onPhone('plain', request);
+    expect([refused.type, refused.refusal], JSON.stringify(request)).toEqual(['error', 'jake_key_needed']);
+    expect(refused.message).toMatch(/^Only your devices that have Jake's key can read him\. On this device, open Jake's settings/);
+    expect(JSON.stringify(refused)).not.toContain('dentist');
+  }
+  // As the app asks: sealed with his key. The first request of a link asks for a session, and
+  // every later one is one request, as before.
+  const first = await onPhone('jake', { op: 'memory' });
+  expect([first.reply?.text, first.sent]).toEqual([REMEMBERED, 2]);
+  const next = await onPhone('jake', { op: 'memory' });
+  expect([next.reply?.text, next.sent]).toEqual([REMEMBERED, 1]);
+  // What went over the link once is not answered twice.
+  expect((await onPhone('raw', { request: ASK })).text).toBe(REMEMBERED);
+  expect((await onPhone('replay')).refusal).toBe('jake_session');
+  // It takes no longer than before he was in the account.
+  const after = await onPhone('timed', { n: 20, request: ASK });
+  expect(after.sent).toBe(20);
+  const took = `One request to Jake over Remote, median of 20: ${before.toFixed(1)} ms in the open before he was in the account, ${after.median!.toFixed(1)} ms sealed with his key.`;
+  test.info().annotations.push({ type: 'timing', description: took });
+  console.log(took);
+  expect(after.median!).toBeLessThan(before + 100);
+});
+
 test('a removal asks who stays, is finished by the same press when its answer is lost, and the removed phone reads nothing after', async () => {
   // A third computer waits with its code, and the second one's yes for it waits at the door.
   const waiting = await at(three, 'join');
@@ -329,6 +376,13 @@ test('a removal asks who stays, is finished by the same press when its answer is
   expect(keysOf(known.three)).toMatch(/(^|,)2$/);
   expect(row()).toBe('2|2|1|3');
 
+  // The phone's link stayed open, and it still has the key of before. What it seals with that
+  // is refused since the removal, in the session it had and in a new one.
+  const behind = await onPhone('raw', { request: ASK });
+  expect([behind.type, behind.refusal]).toEqual(['error', 'jake_key_behind']);
+  expect((await onPhone('raw', { request: ASK, fresh: true })).refusal).toBe('jake_key_behind');
+  expect(JSON.stringify(behind)).not.toContain('dentist');
+
   // The phone was off for it. It looks: it is not on the closing list, so it forgets its keys.
   const gone = await onPhone('look');
   expect([gone.phone!.state, gone.asked]).toEqual(['none', 'far']);
@@ -337,6 +391,8 @@ test('a removal asks who stays, is finished by the same press when its answer is
   // Nothing in the account is sealed for it any more, and it can ask a computer nothing.
   expect(keysOf(known.phone)).toBe('');
   expect((await onPhone('recovery_new')).message).toMatch(/cannot read Jake yet/);
+  // Of Jake himself it gets the sentence that says how to be let in, as the app shows it.
+  expect((await onPhone('jake', { op: 'memory' })).message).toMatch(/^Only your devices that have Jake\u2019s key can read him\. To add this one, show a code/);
 });
 
 test('the account is gone in the middle and back: nothing is lost and nothing is said to be done', async () => {

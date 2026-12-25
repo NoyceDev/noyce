@@ -153,7 +153,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"How do I add a computer or a phone?"}</h2>
-        <p>{"Open Settings > Jake > Computers and phones. On the new device choose Show a code; on a device that has him choose Add a device, type or scan the code and say yes once. On a computer without a screen, noyce jake device join prints the code and noyce jake device add asks for it on the one that has him. A computer set up over SSH from one that has him needs no code. Being signed in is not enough: without the code a device reads nothing."}</p>
+        <p>{"Open Settings > Jake > Computers and phones. On the new device choose Show a code; on a device that has him choose Add a device, type or scan the code and say yes once. On a computer without a screen, noyce jake device join prints the code and noyce jake device add asks for it on the one that has him. A computer set up over SSH from one that has him needs no code. Being signed in is not enough: without the code a device reads nothing. A device you let into Remote can still use the chats and terminals you show on phones, and with a terminal it can do what you can on that computer, so take a device you do not trust off Remote too."}</p>
         <p>{"The first computer shows a recovery code once. Write it down and keep it away from your devices: with it and your account he comes back when every device is gone. If the devices and the code are both gone, Start over deletes him from the account and begins again. Removing a device makes a new key and a new recovery code. What that device already read cannot be taken back."}</p>
       </section>
       <section>

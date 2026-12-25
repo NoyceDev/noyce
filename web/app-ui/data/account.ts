@@ -3,7 +3,7 @@
 import { supabase } from '../../lib/supabase';
 import { clearWidgets, hasWidgets, publishWidgetSnapshot, type WidgetJake } from '../../lib/widget-bridge';
 import { forgetDevice, forgetJake } from '../../lib/remote-device';
-import { removeDevicePushBeforeSignOut } from '../../lib/notifications';
+import { keepPushSealed, removeDevicePushBeforeSignOut } from '../../lib/notifications';
 import { RECONNECT_AFTER_AWAY_MS, RemoteLink } from './remote';
 import { remoteTiming } from './remote-timing';
 import { announceChange } from './changes';
@@ -23,6 +23,7 @@ import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProj
 import { diffStats } from './local';
 import { drafts } from '../ui/drafts';
 import type { HostCapabilities } from './host-selection';
+import { JakeSealed } from './jake-sealed';
 import { doOnce } from './once';
 import { clearOutbox, Outbox } from './outbox';
 import { chatMatches, mergeSnapshotChats } from './snapshot-chats';
@@ -104,6 +105,7 @@ export class AccountSource implements Source {
       }
       this.jake = null;
       this.jakeHere = null;
+      this.sealedJake.forget();
       await forgetJake().catch(() => undefined);
       await offlineChatStore?.clearAll?.().catch(() => undefined);
       await clearOutbox();
@@ -224,9 +226,22 @@ export class AccountSource implements Source {
   /** Messages written while the computer cannot be reached; see data/outbox.ts. */
   readonly outbox: Outbox;
 
+  /**
+   * What is Jake's goes to a computer sealed with his key when this device has it, and a notification
+   * of his is sealed only for a push key that arrived that way: the key is handed over again whenever
+   * a session with his key starts.
+   */
+  private readonly sealedJake = new JakeSealed({
+    host: () => this.link.desktopId,
+    opened: () => { void keepPushSealed((request, reply) => this.command(request, reply)).catch(() => undefined); },
+  });
+
   constructor(link = new RemoteLink()) {
     this.link = link;
     this.connection = link;
+    link.jake = (value, type, timeoutMs, raw) => this.sealedJake.ask(value, type, timeoutMs, raw);
+    // Signed out, here or from another device: whoever signs in next may be another account.
+    link.onChange(() => { if (link.state === 'signed-out') this.sealedJake.forget(); });
     this.outbox = new Outbox({
       scope: () => this.resolveScopeSync(),
       // A yes to Jake counts only when it goes out as it is written: while the link comes back the

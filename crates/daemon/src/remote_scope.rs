@@ -141,7 +141,9 @@ pub(crate) const CHAT_FIELDS: [&str; 5] = [
 ];
 
 fn refusal(kind: &str, message: &str) -> Value {
-    let code = (message == NOT_SHARED).then_some("not_shared");
+    let code = (message == NOT_SHARED)
+        .then_some("not_shared")
+        .or_else(|| crate::jake::sealed::code_of(message));
     json!({"type": "error", "request_type": kind, "message": message, "code": code})
 }
 
@@ -150,12 +152,35 @@ fn refusal(kind: &str, message: &str) -> Value {
 /// Remote clients may change neither the computer's Remote switch nor which chats are shared, and
 /// every command that names a chat (directly, or through a queued message, approval, image or
 /// scheduled message that belongs to one) runs only for chats shared with Remote.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
+    remote_refusal_for(db, request, false)
+}
+
+/// [`remote_refusal`] for a request that came sealed with Jake's newest key (`his`) or not: once
+/// he is in the account, what is his needs that (`crate::jake::sealed`).
+#[must_use]
+pub(crate) fn remote_refusal_for(db: &Database, request: &Value, his: bool) -> Option<Value> {
+    refusal_on(db, request, his, crate::byovm::is_headless_mode())
+}
+
+/// [`remote_refusal_for`] on a VM that shows every chat (`headless`), or on a computer.
+fn refusal_on(db: &Database, request: &Value, his: bool, headless: bool) -> Option<Value> {
     let kind = request
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    // Before anything else, and on a VM too: a request to Jake, or one that names his
+    // conversation, is answered only while what is his may go to whoever asks.
+    let names_him = CHAT_FIELDS
+        .iter()
+        .any(|field| request[*field].as_str().map(str::trim) == Some(crate::jake::HERE));
+    if (kind == "jake" || names_him)
+        && let Some(why) = crate::jake::sealed::closed_for(db, his)
+    {
+        return Some(refusal(kind, why));
+    }
     if kind == "remote_toggle_set" {
         return Some(refusal(kind, TOGGLE_FROM_REMOTE));
     }
@@ -171,8 +196,18 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
     if matches!(kind, "turn_take" | "turn_free") {
         return Some(refusal(kind, TURN_FROM_REMOTE));
     }
-    if crate::byovm::is_headless_mode() {
-        return None;
+    if headless {
+        // A VM shows every chat. A card of Jake's still needs his key.
+        let his_card = |id: &str| {
+            let pending = crate::approvals::global().pending();
+            let mut all = pending.iter();
+            all.any(|it| it.id == id && it.tool == crate::jake::CARD)
+        };
+        let of_jake = kind == "approval" && request["id"].as_str().is_some_and(his_card);
+        return of_jake
+            .then(|| crate::jake::sealed::closed_for(db, his))
+            .flatten()
+            .map(|why| refusal(kind, why));
     }
     // Without a chat it would name the commands of every chat.
     if kind == "turns_list" && request["lead_id"].as_str().is_none_or(str::is_empty) {
@@ -229,8 +264,8 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
             {
                 if pending.tool != crate::jake::CARD {
                     named.push(pending.session_id);
-                } else if !db.jake_settings().is_ok_and(|jake| jake.on_phone) {
-                    return Some(refusal(kind, crate::jake::NOT_ON_PHONE));
+                } else if let Some(why) = crate::jake::sealed::closed_for(db, his) {
+                    return Some(refusal(kind, why));
                 }
             }
         }
@@ -266,16 +301,11 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
         _ => {}
     }
     // The conversation with Jake is open to the person's phone; its files are too, nothing else.
+    // Whether it is open at all was asked at the top.
     if matches!(
         kind,
         "upload_attachment" | "repo_file" | "read_document" | "read_media"
-    ) && named.iter().any(|id| id == crate::jake::HERE)
-    {
-        let open =
-            crate::byovm::is_headless_mode() || db.jake_settings().is_ok_and(|jake| jake.on_phone);
-        if !open {
-            return Some(refusal(kind, crate::jake::NOT_ON_PHONE));
-        }
+    ) {
         named.retain(|id| id != crate::jake::HERE);
     }
     if named.iter().any(|id| !chat_visible_to_remote(db, id)) {
@@ -832,26 +862,38 @@ pub(crate) fn folder_known(known: &[String], path: &str) -> bool {
 }
 
 /// Drops entries about unshared chats from a list reply sent to a Remote client.
+#[cfg(test)]
 pub(crate) fn filter_remote_reply(db: &Database, reply: &mut Value) {
-    if crate::byovm::is_headless_mode() {
-        return;
-    }
+    filter_remote_reply_for(db, reply, false);
+}
+
+/// [`filter_remote_reply`] for a request that came sealed with Jake's newest key (`his`) or not.
+/// A VM shows every chat, and still keeps what is Jake's for a device that has his key.
+pub(crate) fn filter_remote_reply_for(db: &Database, reply: &mut Value, his: bool) {
+    filter_on(db, reply, his, crate::byovm::is_headless_mode());
+}
+
+fn filter_on(db: &Database, reply: &mut Value, his: bool, headless: bool) {
     let (list, field) = match reply.get("type").and_then(Value::as_str) {
         Some("approvals" | "activity_feed") => ("items", "session_id"),
         Some("running" | "reopen_list") => ("chats", "session_id"),
         Some("notices") => ("notices", "conversation_id"),
         // The pull request belongs to a project the phone lists; only its chat may be kept off.
         Some("pull_requests") => {
-            crate::pull_requests::hide_chats(reply, |chat| chat_visible_to_remote(db, chat));
+            if !headless {
+                crate::pull_requests::hide_chats(reply, |chat| chat_visible_to_remote(db, chat));
+            }
             return;
         }
         _ => return,
     };
-    let jake = db.jake_settings().is_ok_and(|jake| jake.on_phone);
+    let jake = crate::jake::sealed::closed_for(db, his).is_none();
     if let Some(items) = reply.get_mut(list).and_then(Value::as_array_mut) {
         items.retain(|item| {
             if from_jake(item) {
                 jake
+            } else if headless {
+                true
             } else {
                 match item.get(field).and_then(Value::as_str) {
                     Some(id) if !id.is_empty() => chat_visible_to_remote(db, id),
@@ -980,6 +1022,167 @@ mod tests {
         settings.on_phone = true;
         db.jake_set_settings(&settings).expect("save");
         assert!(remote_refusal(&db, &file).is_none());
+    }
+
+    /// Every word in the source of the Remote dispatch that could be the name of a request: more
+    /// than there are, and none left out, so a request that is added later is asked too.
+    fn every_request_name() -> std::collections::BTreeSet<&'static str> {
+        let name = |it: &&str| {
+            let mut all = it.bytes();
+            (2..=40).contains(&it.len())
+                && it.as_bytes()[0].is_ascii_lowercase()
+                && all.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        };
+        let source = include_str!("remote.rs");
+        source.split('"').filter(name).collect()
+    }
+
+    fn jake_on_the_phone() -> Database {
+        let db = Database::open_in_memory().expect("db");
+        let mut settings = db.jake_settings().expect("settings");
+        settings.on_phone = true;
+        db.jake_set_settings(&settings).expect("save");
+        db
+    }
+
+    /// Being let in by Remote says that a device is signed in. Once Jake is in the account that
+    /// is not enough for anything of his: whatever a request is called and in whichever field it
+    /// names his conversation, it is refused without his key, on a computer and on a VM.
+    #[test]
+    fn once_jake_is_in_the_account_no_request_that_names_him_is_answered_without_his_key() {
+        use crate::jake::sealed::{HELD, NEEDS_KEY, NOT_HERE, held_as, test_keys};
+        let db = jake_on_the_phone();
+        let names = every_request_name();
+        let known = [
+            "jake",
+            "repo_file",
+            "read_media",
+            "approvals",
+            "chat",
+            "prompt",
+        ];
+        assert!(names.len() > 200 && known.iter().all(|it| names.contains(it)));
+        let asks = |kind: &str, field: &str| {
+            let mut request = json!({"type": kind, "path": "note.txt", "id": "1"});
+            request[field] = json!("jake");
+            request
+        };
+        let files = [
+            "upload_attachment",
+            "repo_file",
+            "read_document",
+            "read_media",
+        ];
+        // He is not in the account: with the switch on his files are open to the phone, as before.
+        for kind in files {
+            assert!(remote_refusal(&db, &asks(kind, "session_id")).is_none());
+        }
+        let (owner, ring) = test_keys(1);
+        HELD.sync_scope(held_as(&owner, Some(&ring)), || {
+            for headless in [false, true] {
+                for kind in names
+                    .iter()
+                    .copied()
+                    .chain(["plugin_new", "", "not_made_yet"])
+                {
+                    for field in CHAT_FIELDS {
+                        let request = asks(kind, field);
+                        let refused = refusal_on(&db, &request, false, headless);
+                        let refused = refused.unwrap_or_default();
+                        assert_eq!(refused["message"], NEEDS_KEY, "{request}");
+                        assert_eq!(refused["code"], "jake_key_needed", "{request}");
+                    }
+                }
+                // A request to him names no chat at all.
+                for op in ["state", "thread", "say", "memory", "not_made_yet"] {
+                    let request = json!({"type": "jake", "op": op});
+                    let refused = refusal_on(&db, &request, false, headless);
+                    assert_eq!(refused.expect("refused")["message"], NEEDS_KEY, "{op}");
+                    // Sealed with his newest key it goes on to him.
+                    assert!(refusal_on(&db, &request, true, headless).is_none(), "{op}");
+                }
+                for kind in files {
+                    let request = asks(kind, "session_id");
+                    assert!(
+                        refusal_on(&db, &request, true, headless).is_none(),
+                        "{kind}"
+                    );
+                }
+            }
+            // What is no file of his stays what it was for a device with his key: no chat of that
+            // name is shared.
+            let other = refusal_on(&db, &asks("chat", "session_id"), true, false);
+            assert_eq!(other.expect("refused")["message"], NOT_SHARED);
+        });
+        // A computer that was removed from Jake answers nobody, with or without a key.
+        HELD.sync_scope(held_as(&owner, None), || {
+            for (his, headless) in [(false, false), (true, false), (false, true), (true, true)] {
+                let request = asks("read_media", "session_id");
+                let refused = refusal_on(&db, &request, his, headless).expect("refused");
+                assert_eq!(refused["message"], NOT_HERE);
+            }
+        });
+        // The switch stays on top: off, it is all that is said, to a device with his key too.
+        let off = Database::open_in_memory().expect("db");
+        HELD.sync_scope(held_as(&owner, Some(&ring)), || {
+            let request = json!({"type": "jake", "op": "thread"});
+            for his in [false, true] {
+                let refused = refusal_on(&off, &request, his, false).expect("refused");
+                assert_eq!(refused["message"], crate::jake::NOT_ON_PHONE);
+            }
+        });
+    }
+
+    /// His cards and notices are in lists with those of every chat. They stay out of a list for a
+    /// device without his key, and his card is not answered by one, on a computer and on a VM.
+    #[test]
+    fn once_jake_is_in_the_account_his_cards_and_notices_need_his_key() {
+        use crate::jake::sealed::{HELD, NEEDS_KEY, held_as, test_keys};
+        let db = jake_on_the_phone();
+        let list = |kind: &str| {
+            let (name, his) = match kind {
+                "notices" => (
+                    "notices",
+                    json!({"conversation_id": "jake", "message": "his"}),
+                ),
+                _ => (
+                    "items",
+                    json!({"tool": crate::jake::CARD, "session_id": "s"}),
+                ),
+            };
+            let mut reply = json!({"type": kind});
+            reply[name] = json!([his]);
+            (name, reply)
+        };
+        let left = |kind: &str, his: bool, headless: bool| {
+            let (name, mut reply) = list(kind);
+            filter_on(&db, &mut reply, his, headless);
+            reply[name].as_array().map_or(0, Vec::len)
+        };
+        let card = crate::approvals::global()
+            .create("jake", "jake-card-of-a-test", crate::jake::CARD, "his", 60)
+            .expect("card");
+        let answer = json!({"type": "approval", "id": card.id, "decision": "approve"});
+        let kinds = ["approvals", "activity_feed", "notices"];
+        // He is not in the account: with the switch on they are the phone's, as before.
+        for kind in kinds {
+            assert!(needs_remote_filter(kind));
+            assert_eq!(left(kind, false, false), 1, "{kind}");
+        }
+        assert!(remote_refusal(&db, &answer).is_none());
+        let (owner, ring) = test_keys(1);
+        HELD.sync_scope(held_as(&owner, Some(&ring)), || {
+            for headless in [false, true] {
+                for kind in kinds {
+                    assert_eq!(left(kind, false, headless), 0, "{kind} {headless}");
+                    assert_eq!(left(kind, true, headless), 1, "{kind} {headless}");
+                }
+                let refused = refusal_on(&db, &answer, false, headless).expect("refused");
+                assert_eq!(refused["message"], NEEDS_KEY, "{headless}");
+                assert!(refusal_on(&db, &answer, true, headless).is_none());
+            }
+        });
+        crate::approvals::global().cancel(&card.id);
     }
 
     #[test]
