@@ -3429,6 +3429,14 @@ pub(crate) fn conversation_chat_needs_sync(
     if needs_binding {
         return true;
     }
+    // Its transcript can only be told by its folder: tie it now, or the chat opens empty.
+    if matching.iter().any(|record| record.session_id == requested) {
+        let bindings = session_bindings(sessions, hosted);
+        let by_folder = folder_bindings(db, sessions, hosted, &bindings);
+        if by_folder.iter().any(|(_, it)| it.session_id == requested) {
+            return true;
+        }
+    }
     requested != native
         && matches!(
             db.conversation_target(requested),
@@ -6666,6 +6674,84 @@ mod tests {
             let live: Vec<String> = sessions.iter().map(|it| it.id.clone()).collect();
             let tray = crate::workers::tray_session_counts_with_hosts(&db, &live, &hosted);
             assert_eq!(tray.expect("tray").ongoing_count, 0, "{host_agent}");
+        }
+    }
+
+    /// Two workers an older version left untied hours ago, their agents still running: opening a
+    /// worker's own chat ties it, and it shows the messages of its transcript.
+    #[test]
+    fn a_pair_left_untied_for_hours_is_tied_when_a_chat_is_opened() {
+        for (host_agent, agent) in [
+            ("claude-code", noyce_core::AgentId::ClaudeCode),
+            ("codex", noyce_core::AgentId::Codex),
+            ("agy", noyce_core::AgentId::Antigravity),
+        ] {
+            let mut db = Database::open_in_memory().expect("database");
+            let long_ago = chrono::Utc::now() - chrono::Duration::hours(9);
+            let project =
+                Project::from_origin(Some("https://github.com/acme/shop.git"), "/x", None);
+            let (mut hosted, mut sessions) = (Vec::new(), Vec::new());
+            for at in 0..2 {
+                let started = long_ago + chrono::Duration::seconds(4 * at);
+                let folder = format!("/worktrees/host-{at}/shop");
+                hosted.push(late_host(
+                    host_agent,
+                    &format!("host-{at}"),
+                    &folder,
+                    started,
+                    None,
+                ));
+                let id = format!("{}:native-{at}", agent.as_str());
+                let mut session = late_session(agent, &id, &folder, started);
+                session.project_id.clone_from(&project.id);
+                session.last_event_at = chrono::Utc::now();
+                sessions.push(session);
+            }
+            let checkpoint = noyce_store::SourceCheckpoint {
+                file_path: "test".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: String::new(),
+                last_ingested_at: long_ago,
+            };
+            db.commit_batch(&[project], &sessions, &[], &[], &[], &checkpoint)
+                .expect("commit");
+            for (at, session) in sessions.iter().enumerate() {
+                db.record_session_cwd(&session.id, &hosted[at].repo_path)
+                    .expect("folder");
+                // What the older version stored: the host alone.
+                let host = &hosted[at];
+                db.save_conversation_launch(&host.session_id, &host.agent, &host.repo_path, None)
+                    .expect("launch");
+                db.insert_chat_event(&noyce_core::ChatEvent {
+                    event_id: format!("event-{at}"),
+                    session_id: session.id.clone(),
+                    turn_index: 1,
+                    role: noyce_core::ChatRole::User,
+                    content: format!("Task {at}"),
+                    tool_name: None,
+                    status: None,
+                    created_at: session.started_at,
+                })
+                .expect("event");
+            }
+            for at in 0..2 {
+                let host = format!("host-{at}");
+                let known = binding_sessions(&db, &[&host], &hosted).expect("sessions");
+                let native = conversation_session_id(&host, &known, &hosted);
+                // Opening the first ties both.
+                let ties = conversation_chat_needs_sync(&db, &host, &native, &known, &hosted);
+                assert_eq!(ties, at == 0, "{host_agent}");
+                let bound = active_conversation_id(&db, &host, &known, &hosted).expect("bound");
+                assert_eq!(bound, sessions[at].id);
+                let shown = conversation_chat_readonly(&db, &host, &bound, None, None);
+                let shown: Vec<_> = shown
+                    .expect("chat")
+                    .into_iter()
+                    .map(|it| it.content)
+                    .collect();
+                assert_eq!(shown, [format!("Task {at}")], "{host_agent}");
+            }
         }
     }
 
