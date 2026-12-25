@@ -752,6 +752,7 @@ impl Account {
                 None => held.remove(&known.name),
             };
             kept.lost.remove(&known.hashed);
+            kept.items.remove(&unnamed(&known.hashed));
             kept.items.insert(known.name.clone(), known);
         }
     }
@@ -1346,7 +1347,12 @@ fn next(
     name: &str,
     content: Option<&[u8]>,
 ) -> Result<(Item, Seen), String> {
-    let known = kept.items.get(name);
+    // Deleted in the account before its name was known here, and it counts on from there.
+    let unnamed = || {
+        let hashed = seat.ring.newest().item_name(name).ok()?;
+        kept.items.get(&unnamed(&hashed))
+    };
+    let known = kept.items.get(name).or_else(unnamed);
     let seen = known.filter(|it| !kept.lost.contains(&it.hashed));
     let seen = seen.map(|it| &it.seen);
     let item = seat
@@ -1396,6 +1402,11 @@ fn add_all(
     Ok(())
 }
 
+/// What something is kept under here while its name is not known.
+fn unnamed(hashed: &str) -> String {
+    format!("?{hashed}")
+}
+
 /// Opens what the account has. What cannot be opened stays as it is here. `anew`: whatever was
 /// seen of it.
 fn open(
@@ -1427,7 +1438,7 @@ fn open(
             format: item.format,
             more: None,
         };
-        let unnamed = || format!("?{}", item.name);
+        let unnamed = || unnamed(&item.name);
         match read {
             Ok(Read::Same) => {}
             Ok(Read::New {
