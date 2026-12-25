@@ -2802,7 +2802,9 @@ async fn a_device_that_came_back_with_the_code_lists_itself_at_its_next_contact(
             // while it still owes its own line.
             joined(&cloud, &mut a, "third").await;
         }
-        look_at(&cloud, &mut new, 90).await;
+        round(&cloud, &mut new, &me("new"), at(90))
+            .await
+            .expect("round");
         assert!(holds(&new) && !new.unlisted && new.stopped.is_none());
         assert!(view(&new, true)["pending"].is_null());
         look_at(&cloud, &mut a, 91).await;
