@@ -1517,6 +1517,7 @@ async fn dispatch_request(
             crate::chat_state::command(db, &request).await
         }
         Some("agent_activity") => agent_activity(db, &request).await,
+        Some("message_being_written") => crate::writing::command(db, &request).await,
         Some("agent_exit") => agent_exit(db, &request).await,
         Some("switch_target") => {
             let current = request["current"].as_str().unwrap_or("").to_owned();
@@ -8353,6 +8354,7 @@ mod remote_sharing_tests {
             json!({"type":"chat","session_id":id,"limit":10}),
             json!({"type":"chat","session_id":id,"from":format!("ev-{id}")}),
             json!({"type":"chat_find","session_id":id,"query":"deploy"}),
+            json!({"type":"message_being_written","session_id":id}),
             json!({"type":"prompt","session_id":id,"text":"hello"}),
             json!({"type":"repo_files","session_id":id}),
             json!({"type":"repo_file","session_id":id,"path":"README.md"}),

@@ -333,13 +333,14 @@ pub(super) async fn act(
 
 /// What the app's chat screen may ask about a chat that is on another computer: to read it, write
 /// in it and stop it.
-const ASKED: [&str; 14] = [
+const ASKED: [&str; 15] = [
     "sessions",
     "chat",
     "chat_image",
     "chat_sources",
     "chat_state",
     "agent_activity",
+    "message_being_written",
     "session_changes",
     "prompt",
     "interrupt",

@@ -46,8 +46,8 @@ mod rules;
 mod schema;
 mod sessions;
 mod settings;
-mod tidy;
 mod spend;
+mod tidy;
 mod trajectory;
 mod usage_sync;
 mod worktree_ports;
@@ -69,9 +69,11 @@ pub use rules::*;
 pub use sessions::*;
 pub use settings::PendingHandoff;
 pub use settings::*;
-pub use tidy::{ChatPlace, SnoozedChat};
 pub use spend::ChatSpend;
-pub use trajectory::{TrajectoryRows, read_trajectory, trajectory_max_generation};
+pub use tidy::{ChatPlace, SnoozedChat};
+pub use trajectory::{
+    NewestStep, TrajectoryRows, newest_step, read_trajectory, trajectory_max_generation,
+};
 pub use usage_sync::{CloudSessionMeta, CloudUsageRecord, UsageSyncWatermark};
 pub use worktree_ports::{PortRange, WorktreePorts};
 

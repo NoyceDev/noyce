@@ -14,6 +14,7 @@ import { useSteady, useTicking } from '../ui/steady';
 import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from './paneSwap';
 import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { chatMatches, conversationKey } from '../data/snapshot-chats';
+import { GrowingReply } from '../ui/GrowingReply';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { type CSSProperties, memo, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Shown, useChatWindow } from '../ui/chat-window';
@@ -1091,6 +1092,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
           </Shown.Provider>
           {win.apart && <p className="older-note">Newer messages load as you scroll down.</p>}
 
+          {messages !== null && fresh && !win.apart && !watchOnly && !isRemoteChat(chat) && <GrowingReply key={`growing-${conversationKey(chat)}`} source={source} chat={chat} messages={messages} active={(chat.state === 'running' || sentAt !== null) && !settled && !isOffline} scroller={scroller} following={atBottom} />}
           {(chat.state === 'running' || sentAt !== null) && !settled && approvals.length === 0 && !setup?.blocker && messages !== null && fresh && <Working source={source} chat={chat} messages={messages} />}
           {messages?.at(-1)?.cut ? <p className="older-note" role="status">{linkState === 'offline' ? 'The rest is on your computer, which is not answering.' : 'The rest is loading.'}</p>
             : catchingUp && <p className="older-note" role="status">Getting the latest messages.</p>}
