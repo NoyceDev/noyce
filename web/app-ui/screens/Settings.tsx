@@ -473,6 +473,7 @@ function AccountWeb({ source, onSwitchComputer }: { source: Source; onSwitchComp
   const toast = useTransientNotice();
   const [, say] = toast;
   const [confirming, setConfirming] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [typed, setTyped] = useState('');
   const [deleted, setDeleted] = useState(false);
   const link = source.connection;
@@ -510,11 +511,14 @@ function AccountWeb({ source, onSwitchComputer }: { source: Source; onSwitchComp
       <div className="set-row"><div className="grow"><div>Not signed in</div><div className="set-desc">Sign in with the account you use in Noyce on your desktop.</div></div><a className="btn primary" href="/auth">Sign in</a></div>
     </Group>
   );
+  const unsent = source.outbox?.items.length ?? 0;
+  const signOut = async () => { setBusy(true); try { await source.account?.signOut(); } finally { window.location.assign('/auth'); } };
   return (
     <>
+      {leaving && <Confirm title={unsent === 1 ? 'Sign out and drop a waiting message?' : `Sign out and drop ${unsent} waiting messages?`} body="They were written while your computer could not be reached and have not been sent. Signing out removes them from this device." action="Sign out" onCancel={() => setLeaving(false)} onConfirm={signOut} />}
       <Group title="Signed in">
         <div className="set-row"><div className="grow"><div className="ellipsis">{email}</div></div>
-          <button type="button" className="btn outline" disabled={busy} onClick={async () => { setBusy(true); try { await source.account?.signOut(); } finally { window.location.assign('/auth'); } }}>Sign out</button>
+          <button type="button" className="btn outline" disabled={busy} onClick={() => { if (unsent) setLeaving(true); else void signOut(); }}>Sign out</button>
         </div>
       </Group>
       {link && <Group title="Your computers">

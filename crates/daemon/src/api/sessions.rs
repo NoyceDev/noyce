@@ -96,10 +96,25 @@ pub struct LaunchSessionRequest {
 pub(super) async fn launch_session_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
-    Json(payload): Json<LaunchSessionRequest>,
+    Json(asked): Json<LaunchBody>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    launch_with_db(state.db.clone(), payload).await
+    let words = format!("{:?}", asked.launch);
+    let work = launch_with_db(state.db.clone(), asked.launch);
+    match asked.once.as_deref().and_then(valid_message_id) {
+        Some(id) => crate::receipts::http(&state.db, "", id, &words, work).await,
+        None => work.await,
+    }
+}
+
+/// A launch from the console: `once` is an id it made for this one chat, so a launch asked for
+/// again after a lost answer gets the chat that was started.
+#[derive(Debug, Deserialize)]
+pub struct LaunchBody {
+    #[serde(default)]
+    once: Option<String>,
+    #[serde(flatten)]
+    launch: LaunchSessionRequest,
 }
 
 /// The launch itself, needing only the database, so a prepared repository starts its chat the
@@ -1065,28 +1080,39 @@ pub(super) async fn prompt_session_handler(
             return Ok((StatusCode::BAD_REQUEST, Json(json!({ "message": msg }))).into_response());
         }
     };
+    let Some(raw_id) = payload.id.as_deref() else {
+        return deliver_prompt(state, id, payload).await;
+    };
+    let Some(msg_id) = valid_message_id(raw_id).map(str::to_owned) else {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "message": "Invalid prompt delivery id" })),
+        )
+            .into_response());
+    };
+    let words = crate::receipts::message_words(text, payload.shell == Some(true));
+    let db = Arc::clone(&state.db);
+    let work = deliver_prompt(state, id.clone(), payload);
+    crate::receipts::http(&db, &id, &msg_id, &words, work).await
+}
 
-    if let Some(raw_id) = payload.id.as_deref() {
-        let Some(msg_id) = valid_message_id(raw_id) else {
-            return Ok((
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "message": "Invalid prompt delivery id" })),
-            )
-                .into_response());
-        };
+/// Sends a checked prompt, or queues it.
+async fn deliver_prompt(
+    state: AppState,
+    id: String,
+    payload: PromptSessionRequest,
+) -> Result<axum::response::Response, StatusCode> {
+    let text = payload.text.trim();
+    if let Some(msg_id) = payload.id.as_deref().and_then(valid_message_id) {
         let existing = {
             let db = state.db.lock().await;
             db.get_scheduled_message(&id, msg_id)
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         };
         if let Some(item) = existing {
-            let status = match item.status.as_str() {
-                "pending" => "queued",
-                "delivering" => "sending",
-                "delivered" => "sent",
-                other => other,
-            };
+            let status = crate::receipts::message_status(&item.status);
             return Ok(Json(json!({
+                "type": "prompt_ack",
                 "ok": matches!(status, "queued" | "sending" | "sent"),
                 "status": status,
                 "id": item.id,
@@ -1136,28 +1162,6 @@ pub(super) async fn prompt_session_handler(
     let is_hibernated = woke.is_some();
     let wake_notice: Option<String> = woke.flatten();
 
-    let claimed = payload
-        .id
-        .as_deref()
-        .and_then(valid_message_id)
-        .map(str::to_owned);
-    if let Some(msg_id) = claimed.as_deref()
-        && let Some(status) = crate::claim_prompt_id(&id, msg_id)
-    {
-        return Ok(Json(json!({
-            "ok": true,
-            "status": status,
-            "id": msg_id,
-            "session_id": id,
-            "deduplicated": true,
-        }))
-        .into_response());
-    }
-    let mut guard = claimed.as_deref().map(|msg_id| crate::PromptClaim {
-        session: id.clone(),
-        id: msg_id.to_owned(),
-        done: false,
-    });
     let shell = payload.shell == Some(true);
     // Queued or retried, a shell request is held as the rewritten prompt, never as raw text.
     let rewritten = match crate::shell_aware_text(text, shell) {
@@ -1187,16 +1191,13 @@ pub(super) async fn prompt_session_handler(
             delivered = crate::deliver_conversation_prompt(&state.db, &id, text).await;
         }
     }
-    if let Some(mut guard) = guard.take() {
-        guard.done = true;
-        crate::settle_prompt_id(&id, &guard.id, delivered.is_ok().then_some("sent"));
-    }
     // The person wrote again after a Stop: the messages they had queued may follow.
     if delivered.is_ok() {
         crate::automation::release_hold_for(&state.db, &id).await;
     }
     match delivered {
         Ok(()) => Ok(Json(json!({
+            "type": "prompt_ack",
             "ok": true,
             "status": "sent",
             "id": payload.id,
@@ -1217,6 +1218,7 @@ pub(super) async fn prompt_session_handler(
             let db = state.db.lock().await;
             match db.schedule_message(&msg_id, &id, text, 0) {
                 Ok(_) => Ok(Json(json!({
+                    "type": "prompt_ack",
                     "ok": true,
                     "status": "queued",
                     "id": msg_id,

@@ -39,6 +39,7 @@ mod pricing;
 mod profiles;
 mod projects;
 mod quota;
+mod receipt;
 mod relay;
 mod report;
 mod rules;
@@ -60,6 +61,7 @@ pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, Outbo
 pub use jake_chat::{JakeChat, ListItem, Reminder, Turn};
 pub use pricing::*;
 pub use projects::*;
+pub use receipt::Receipt;
 pub use relay::*;
 pub use report::*;
 pub use rules::*;

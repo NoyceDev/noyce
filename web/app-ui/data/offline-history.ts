@@ -85,6 +85,24 @@ interface StoredAttachmentEnvelope {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
+/** Encrypts a value for this device's storage. */
+export async function sealJson(cryptoObj: Crypto, key: CryptoKey, value: unknown): Promise<{ iv: Uint8Array; ciphertext: ArrayBuffer; byteSize: number }> {
+  const iv = cryptoObj.getRandomValues(new Uint8Array(12));
+  const plain = encoder.encode(JSON.stringify(value));
+  const ciphertext = await cryptoObj.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain);
+  return { iv, ciphertext, byteSize: ciphertext.byteLength };
+}
+
+/** Reads what `sealJson` wrote; null when this key cannot. */
+export async function openJson<T>(cryptoObj: Crypto, key: CryptoKey, iv: Uint8Array, ciphertext: ArrayBuffer): Promise<T | null> {
+  try {
+    const plain = await cryptoObj.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(iv) }, key, ciphertext);
+    return JSON.parse(decoder.decode(plain)) as T;
+  } catch {
+    return null;
+  }
+}
+
 function notifyChanged() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(OFFLINE_HISTORY_EVENT));
@@ -179,14 +197,14 @@ function openOfflineDb(factory: IDBFactory): Promise<IDBDatabase> {
   });
 }
 
-function idbReq<T>(req: IDBRequest<T>): Promise<T> {
+export function idbReq<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
-function idbTxDone(tx: IDBTransaction): Promise<void> {
+export function idbTxDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
@@ -253,22 +271,6 @@ export class OfflineChatStore {
     return existing || null;
   }
 
-  private async seal(cryptoObj: Crypto, key: CryptoKey, value: unknown): Promise<{ iv: Uint8Array; ciphertext: ArrayBuffer; byteSize: number }> {
-    const iv = cryptoObj.getRandomValues(new Uint8Array(12));
-    const plain = encoder.encode(JSON.stringify(value));
-    const ciphertext = await cryptoObj.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain);
-    return { iv, ciphertext, byteSize: ciphertext.byteLength };
-  }
-
-  private async open<T>(cryptoObj: Crypto, key: CryptoKey, iv: Uint8Array, ciphertext: ArrayBuffer): Promise<T | null> {
-    try {
-      const plain = await cryptoObj.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(iv) }, key, ciphertext);
-      return JSON.parse(decoder.decode(plain)) as T;
-    } catch {
-      return null;
-    }
-  }
-
   async saveChat(
     scope: OfflineScope,
     chat: Chat,
@@ -299,7 +301,7 @@ export class OfflineChatStore {
         ...(lastSeq !== undefined ? { lastSeq } : {}),
         ...(pinned !== undefined ? { pinned } : {}),
       };
-      const sealed = await this.seal(cryptoObj, key, payload);
+      const sealed = await sealJson(cryptoObj, key, payload);
       const record: StoredEnvelope = {
         scope: scopeId(scope),
         owner: scope.owner,
@@ -447,7 +449,7 @@ export class OfflineChatStore {
         await this.deleteChat(scope, chatId);
         return null;
       }
-      const opened = await this.open<OfflineChatRecord>(cryptoObj, key, row.iv, row.ciphertext);
+      const opened = await openJson<OfflineChatRecord>(cryptoObj, key, row.iv, row.ciphertext);
       if (!opened) return null;
       return { ...opened, chat: idleChat(opened.chat) };
     } finally {
@@ -496,7 +498,7 @@ export class OfflineChatStore {
       let newestMs = 0;
       let newestSavedAt: string | undefined;
       for (const r of validRows) {
-        const opened = await this.open<OfflineChatRecord>(cryptoObj, key, r.iv, r.ciphertext);
+        const opened = await openJson<OfflineChatRecord>(cryptoObj, key, r.iv, r.ciphertext);
         if (!opened) continue;
         chats.push(idleChat(opened.chat));
         savedAtByChat[opened.chat.id] = opened.savedAt;
@@ -571,7 +573,7 @@ export class OfflineChatStore {
     try {
       const key = await this.getOrCreateKey(db, cryptoObj);
       const nowMs = this.now();
-      const sealed = await this.seal(cryptoObj, key, { ...payload, path });
+      const sealed = await sealJson(cryptoObj, key, { ...payload, path });
       if (sealed.byteSize > OFFLINE_ATTACHMENT_MAX_BYTES + 4096) return;
       const record: StoredAttachmentEnvelope = {
         scope: scopeId(scope),
@@ -612,7 +614,7 @@ export class OfflineChatStore {
         await idbTxDone(delTx);
         return null;
       }
-      return await this.open<CachedAttachmentPayload>(cryptoObj, key, row.iv, row.ciphertext);
+      return await openJson<CachedAttachmentPayload>(cryptoObj, key, row.iv, row.ciphertext);
     } finally {
       db.close();
     }
@@ -757,7 +759,7 @@ export class OfflineChatStore {
         savedAt: new Date(nowMs).toISOString(),
         ...(cursor ? { cursor } : {}),
       };
-      const sealed = await this.seal(cryptoObj, key, payload);
+      const sealed = await sealJson(cryptoObj, key, payload);
       const record: StoredTopicEnvelope = {
         scope: scopeId(scope),
         owner: scope.owner,
@@ -795,7 +797,7 @@ export class OfflineChatStore {
         await idbTxDone(delTx);
         return null;
       }
-      return await this.open<OfflineTopicRecord<T>>(cryptoObj, key, row.iv, row.ciphertext);
+      return await openJson<OfflineTopicRecord<T>>(cryptoObj, key, row.iv, row.ciphertext);
     } finally {
       db.close();
     }

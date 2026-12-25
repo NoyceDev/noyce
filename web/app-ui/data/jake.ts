@@ -2,7 +2,7 @@
 // from the desktop (`{"type":"jake"}`), which decides everything. Here it is only arranged.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { announceChange, useDataChanged } from './changes';
-import type { Source } from './source';
+import type { Reply, Source } from './source';
 import { withAttachments } from '../ui/attachment-upload';
 import type { WidgetJake } from '../../lib/widget-bridge';
 
@@ -259,7 +259,11 @@ export function useJakeThread(source: Source) {
       await before;
       const whole = await withAttachments(source, JAKE_CHAT, text, own);
       const mine = ++asked.current;
-      take(mine, await askJake<JakeThread>(source, 'say', { id, text: whole, since: since.current, ...(more.replyTo ? { reply_to: more.replyTo.id } : {}) }));
+      const direct = () => askJake<Reply>(source, 'say', { id, text: whole, since: since.current, ...(more.replyTo ? { reply_to: more.replyTo.id } : {}) });
+      // Files need the computer; words can wait here for it, and then answer nothing (data/outbox.ts).
+      const reply = source.outbox && !own.length ? await source.outbox.send(JAKE_CHAT, whole, id, { title: 'Jake', replyTo: more.replyTo?.id, direct }) : await direct();
+      if (reply.status === 'waiting') { setSent((all) => all.filter((it) => it.id !== id)); return; }
+      take(mine, reply as unknown as JakeThread);
       files.current.delete(id);
       announceChange(source, ['jake']);
     } catch (e) {
