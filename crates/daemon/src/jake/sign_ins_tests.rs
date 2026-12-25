@@ -1,6 +1,6 @@
 //! Several computers, one account and a service that takes a renewal token once.
 
-use super::sign_ins::{Account, Standing, asked, left, look, register};
+use super::sign_ins::{Account, Standing, asked, left, look, register, settle_quietly};
 use crate::connections::{
     ConnError, Connection, Endpoints, Provider, access_token_with, connection, disconnect, finish,
     load_tokens, start,
@@ -587,7 +587,7 @@ async fn cut_off_before_the_account_had_it_the_computer_that_has_it_hands_it_ove
     assert_eq!(service.asked(), 1);
 
     // One that cannot be opened is not taken for an old one: it may be all there is.
-    let (_, _, laptop, _) = two("cut-late-locked").await;
+    let (_, _, laptop, _) = two("cut-locked").await;
     laptop.side.stops_after.store(1, Ordering::SeqCst);
     laptop.dies_looking(SOON).await;
     let settles = async || {
@@ -799,4 +799,22 @@ async fn until_the_account_has_answered_nothing_is_renewed_and_nothing_is_forgot
     laptop.believes(Standing::Holder);
     laptop.reads_inbox().await;
     assert!(vm.record().await.is_none() && laptop.record().await.is_none());
+}
+
+/// He was started over while a renewed sign-in was only on this computer. What was kept for the
+/// account from before is gone with it, and the new one is in this computer's own keychain.
+#[tokio::test]
+async fn a_renewed_sign_in_reaches_the_account_that_was_started_over() {
+    let (service, account, laptop, vm) = two("started-over").await;
+    laptop.side.stops_after.store(1, Ordering::SeqCst);
+    laptop.dies_looking(SOON).await;
+    let renewed = laptop.access();
+    assert_ne!(vm.access(), renewed);
+    laptop.side.safe.lock().unwrap().clear();
+    account.items.lock().unwrap().clear();
+    laptop.look(0).await;
+    vm.look(0).await;
+    assert_eq!(in_account(&account)["record"]["status"], "ok");
+    assert_eq!((vm.access(), laptop.access()), (renewed.clone(), renewed));
+    assert_eq!(service.asked(), 1, "the used one is not used again");
 }

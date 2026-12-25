@@ -1079,7 +1079,8 @@ impl Account {
     pub(super) async fn safe(&self, seat: &Seated, name: &str) -> Option<Value> {
         let kept = store(&self.db, kept_safe).await.ok()?.remove(name)?;
         let message = Leaving::deserialize(kept).ok()?.sealed()?;
-        let key = seat.ring.key(message.generation).ok()?;
+        // Sealed here, so it is also read when no older key is taken from the account any more.
+        let key = seat.ring.held(message.generation)?;
         let content = key.open_message(&seat.owner, &message, FORMAT).ok()?;
         serde_json::from_slice(&content).ok()
     }
