@@ -702,6 +702,11 @@ async fn run_connection(
             if kind == "jake_peer" {
                 return crate::jake::answer(&db, &value, &own_key).await;
             }
+            if kind == "jake_devices" {
+                // Remote let this device in: that says it is signed in, nothing about Jake's key.
+                let far = crate::jake::devices::Asked::Far;
+                return crate::jake::devices::command(&db, &value, far).await;
+            }
             if let Some(refusal) = remote_device_refusal(&value) {
                 return refusal;
             }
@@ -2651,6 +2656,13 @@ async fn dispatch_request(
         ) => crate::worktree_api::remote_command(db, &request).await,
         Some("running") => crate::running::command(db, &request).await,
         Some("jake") => crate::jake::command(db, &request, origin).await,
+        Some("jake_devices") => {
+            let asked = match origin {
+                CommandOrigin::Local => crate::jake::devices::Asked::Here,
+                CommandOrigin::Remote => crate::jake::devices::Asked::Far,
+            };
+            crate::jake::devices::command(db, &request, asked).await
+        }
         // Agents run on this computer.
         Some("jake_agent") if origin == CommandOrigin::Local => {
             crate::jake::call(db, &request).await

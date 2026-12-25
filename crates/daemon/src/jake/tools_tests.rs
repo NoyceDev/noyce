@@ -491,7 +491,7 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
     const THEIRS: &str = "\
              \
            \
-          credential_sync  jira_link  \
+          credential_sync  jira_link  jake_devices \
         ssh_always_on_finish_signin ssh_always_on_plan   \
          \
         discord_app_id_save  discord_test bot_connector_delete  \

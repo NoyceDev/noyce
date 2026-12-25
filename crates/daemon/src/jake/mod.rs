@@ -9,6 +9,8 @@ mod chat;
 mod chats;
 mod control;
 mod desk;
+pub(crate) mod devices;
+mod devices_cloud;
 mod engine;
 mod far;
 mod github;
@@ -84,6 +86,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     tokio::spawn(places::serve(db.clone()));
     tokio::spawn(nudge::serve(db.clone()));
     tokio::spawn(hop::serve(db.clone()));
+    tokio::spawn(devices::serve());
     let mut watcher = watch::Watcher::new(db.clone(), crate::connections::Endpoints::live());
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
