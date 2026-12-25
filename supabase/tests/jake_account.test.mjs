@@ -61,7 +61,9 @@ function session() { const it = new Session(); open.push(it); return it; }
 /** A connection the way a signed-in device has one. */
 async function signedIn(account) {
   const it = session();
-  await it.run(`set statement_timeout='15s'; set idle_in_transaction_session_timeout='15s'; set role authenticated; set request.jwt.claim.sub='${account}'; set request.jwt.claims='{"sub":"${account}","role":"authenticated"}';`);
+  const signIn = randomUUID();
+  await admin.run(`insert into auth.sessions(id,user_id) values ('${signIn}','${account}');`);
+  await it.run(`set statement_timeout='15s'; set idle_in_transaction_session_timeout='15s'; set role authenticated; set request.jwt.claim.sub='${account}'; set request.jwt.claims='{"sub":"${account}","role":"authenticated","session_id":"${signIn}"}';`);
   return it;
 }
 async function account() {
@@ -101,6 +103,10 @@ before(async () => {
   docker(['run', '-d', '--name', DB, '-p', '127.0.0.1::5432', '-e', `POSTGRES_PASSWORD=${PASSWORD}`, POSTGRES]);
   // It restarts once while it sets itself up; only the final server listens on TCP.
   await until('Postgres', () => docker(['exec', DB, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
+  // The sign-in service makes these; `lost_device.test.mjs` runs with the real one.
+  docker(['exec', '-i', '-e', `PGPASSWORD=${PASSWORD}`, DB, 'psql', '-Xq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'supabase_admin', 'postgres'],
+    `create table if not exists auth.sessions (id uuid primary key, user_id uuid not null references auth.users(id) on delete cascade, created_at timestamptz default now(), user_agent text);
+     grant all on auth.sessions to postgres;`);
   admin = session();
   const folder = new URL('../migrations/', import.meta.url);
   for (const file of readdirSync(folder).filter((it) => it.endsWith('.sql')).sort()) {
