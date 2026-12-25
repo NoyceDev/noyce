@@ -29,6 +29,7 @@ mod nudge;
 mod outbox;
 mod phone;
 mod places;
+mod projects_ready;
 mod remind;
 mod review;
 mod shell;
@@ -91,6 +92,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     tokio::spawn(nudge::serve(db.clone()));
     tokio::spawn(hop::serve(db.clone()));
     tokio::spawn(devices::serve());
+    tokio::spawn(projects_ready::serve(db.clone()));
     let mut watcher = watch::Watcher::new(db.clone(), crate::connections::Endpoints::live());
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

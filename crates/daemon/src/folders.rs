@@ -158,7 +158,8 @@ pub(crate) fn projects(db: &Database) -> Result<Vec<noyce_core::Project>, noyce_
     };
     if all.iter_mut().any(|it| gone(&it)) {
         let mut others = HashMap::new();
-        for folder in db.known_workspace_folders()? {
+        let listed = added(db).into_iter().map(|it| it.2);
+        for folder in db.known_workspace_folders()?.into_iter().chain(listed) {
             if Path::new(&folder).is_absolute() && is_there(&folder) {
                 let found = project_at(&folder);
                 let main = noyce_pty::mcp_servers::main_checkout(Path::new(&found.repo_root));
@@ -256,5 +257,12 @@ mod tests {
         // With no other folder it says where it was.
         std::fs::remove_dir_all(&main).unwrap();
         assert_eq!(now(&db), "shop-fix");
+        // Cloned again, and no chat ran there yet.
+        let new = dir.path().join("shop-new");
+        std::fs::create_dir_all(new.join(".git")).unwrap();
+        let origin = "[remote \"origin\"]\n\turl = https://github.com/acme/shop.git\n";
+        std::fs::write(new.join(".git/config"), origin).unwrap();
+        add(&db, &project_at(&at(&new)), &at(&new)).unwrap();
+        assert_eq!(now(&db), "shop-new");
     }
 }
