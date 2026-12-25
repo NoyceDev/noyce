@@ -111,7 +111,8 @@ export class AccountSource implements Source {
       writeLastLink(null);
       this.widgetJake = null;
       clearWidgets();
-      await supabase.auth.signOut();
+      // This device only. Ending every sign-in is a step of its own that says so (lost-device.ts).
+      await supabase.auth.signOut({ scope: 'local' });
       this.chatCursors.clear();
       this.ownerId = '';
       this.forgetHost({ owner: '', desktopId: '' });

@@ -2,10 +2,12 @@
 select set_config('noyce.test_owner',gen_random_uuid()::text,true);
 select set_config('noyce.test_other',gen_random_uuid()::text,true);
 insert into auth.users(id) values(current_setting('noyce.test_owner')::uuid),(current_setting('noyce.test_other')::uuid);
+insert into auth.sessions(id,user_id) values(current_setting('noyce.test_owner')::uuid,current_setting('noyce.test_owner')::uuid);
 insert into public.gnomcode_push_subscription(user_id,endpoint,subscription) values
 (current_setting('noyce.test_owner')::uuid,'https://fcm.googleapis.com/test-owner','{}'),
 (current_setting('noyce.test_other')::uuid,'https://fcm.googleapis.com/test-other','{}');
 select set_config('request.jwt.claim.sub',current_setting('noyce.test_owner'),true);
+select set_config('request.jwt.claims',json_build_object('session_id',current_setting('noyce.test_owner'))::text,true);
 set local role authenticated;
 do $$
 begin

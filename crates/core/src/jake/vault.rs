@@ -200,7 +200,7 @@ pub(super) fn account_id(value: &str) -> Result<&str, VaultError> {
     fits.then_some(value).ok_or(VaultError::Invalid)
 }
 
-fn random_id(value: &str) -> Result<&str, VaultError> {
+pub(super) fn random_id(value: &str) -> Result<&str, VaultError> {
     valid_host_id(value)
         .then_some(value)
         .ok_or(VaultError::Invalid)
@@ -528,6 +528,11 @@ impl JakeKey {
             &self.secret,
             &format!("noyce-jake-proof-v1|{account}|{}", self.generation),
         )
+    }
+
+    /// What only a device with the key of this generation can make for `place`, and check.
+    pub(super) fn sign(&self, place: &str) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        derive(&self.secret, place)
     }
 
     /// What the account keeps of [`JakeKey::proof`]: its SHA-256. Whoever starts a generation

@@ -1,0 +1,18 @@
+{
+  "about": "Made by crates/core/src/jake/lost.rs: the yes of a device with Jake's key, and the code a waiting device shows.",
+  "account": "6f1c0d6e-1111-4222-8333-944455556666",
+  "step": 3,
+  "computer": "0123456789abcdef0123456789abcdef",
+  "request": "fedcba9876543210fedcba9876543210",
+  "public_key": "a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209",
+  "code": "CDXHP-WZ2BM",
+  "key": {
+    "generation": 2,
+    "secret": "0505050505050505050505050505050505050505050505050505050505050505",
+    "names": "0808080808080808080808080808080808080808080808080808080808080808"
+  },
+  "vouch": {
+    "generation": 2,
+    "proof": "5c44e034256c36edd79191d2326cabb4d12dab0136f5d22fc146b150664b7c8d"
+  }
+}

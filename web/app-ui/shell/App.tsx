@@ -961,6 +961,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
         <Mark size={48} />
         <h1>Sign in to reach your desktop</h1>
         <p className="set-desc">Use the same account you signed in with on your computer.</p>
+        {source.connection?.signedOutNote && <p className="set-desc" role="status">{source.connection.signedOutNote}</p>}
         <a className="btn primary lg" href="/auth">Sign in</a>
         <UpdateNotice source={source} />
       </div>

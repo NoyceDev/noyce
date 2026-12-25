@@ -443,6 +443,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 .who-stays-name { color: var(--text); font-weight: 500; }
 .who-stays-check { color: var(--danger); font-size: calc(13px * var(--text-scale, 1)); }
 .who-stays p { font-size: calc(13px * var(--text-scale, 1)); }
+/* What removing a lost device does, one line each. */
+.lost-what { margin: 0; padding-inline-start: 20px; display: grid; gap: var(--s2); color: var(--muted); line-height: 1.5; }
+.confirm a.btn { min-height: var(--control-height); }
 /* Red reads on the panel in every theme, so the panel's color reads on red. */
 .btn.danger-solid { background: var(--danger); color: var(--panel); font-weight: 500; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 32px); padding: 10px 16px; border-radius: var(--r-md); background: var(--surface-floating); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); border: 1px solid var(--hairline); box-shadow: var(--shadow-float); }

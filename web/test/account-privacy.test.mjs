@@ -59,9 +59,10 @@ test('export reads every account table for this user only, page by page',async()
   assert.equal(out.usage_history_backup.usage_records.length,1500);
   assert.deepEqual(out.notifications.push_addresses,[{endpoint:'https://push.example/a',updated_at:'t'}]);
   const reads=log.filter(e=>e[0]==='read');
-  assert.deepEqual([...new Set(reads.map(e=>e[1]))].sort(),['gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_session_meta','gnomcode_usage_record','noyce_credential_hosts','noyce_credential_items','noyce_jake_closed','noyce_jake_devices','noyce_jake_holder','noyce_jake_inbox','noyce_jake_items','noyce_jake_keys','spawnt_desktops','spawnt_device_requests']);
+  assert.deepEqual([...new Set(reads.map(e=>e[1]))].sort(),['gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_session_meta','gnomcode_usage_record','noyce_credential_hosts','noyce_credential_items','noyce_jake_closed','noyce_jake_devices','noyce_jake_holder','noyce_jake_inbox','noyce_jake_items','noyce_jake_keys','noyce_lost','spawnt_desktops','spawnt_device_requests']);
   // Jake's part is there, and empty for an account that never had him.
   assert.deepEqual(out.jake,{devices:[],state:[],sealed_keys:[],sealed_items:[],waiting_messages:[],sealed_closing_lists:[]});
+  assert.deepEqual(out.lost_devices,[]);
   assert.ok(reads.every(e=>e[3]===JSON.stringify([['user_id','user-1']])));
   assert.deepEqual(reads.filter(e=>e[1]==='gnomcode_usage_record').map(e=>e[4]),[0,1000]);
   assert.equal(reads.find(e=>e[1]==='gnomcode_push_subscription')[2],'endpoint,updated_at');
@@ -136,7 +137,7 @@ test('with a service key the route deletes only the caller rows, then the sign-i
   const {call,log}=loadRoute({account:USER,rpcError:{code:'PGRST202'},env:{SUPABASE_SERVICE_ROLE_KEY:'service-key'},tableErrors:{gnomcode_session_meta:{code:'42P01'}}});
   assert.equal((await call({email:'me@example.com'})).status,200);
   const deletes=log.filter(e=>e[0]==='delete');
-  assert.deepEqual(deletes.map(e=>e[1]),['noyce_jake_inbox','noyce_jake_items','noyce_jake_keys','noyce_jake_devices','noyce_jake_closed','noyce_jake_holder','noyce_credential_items','noyce_credential_hosts','gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_usage_record','gnomcode_session_meta','spawnt_device_requests','spawnt_desktops']);
+  assert.deepEqual(deletes.map(e=>e[1]),['noyce_lost','noyce_jake_inbox','noyce_jake_items','noyce_jake_keys','noyce_jake_devices','noyce_jake_closed','noyce_jake_holder','noyce_credential_items','noyce_credential_hosts','gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_usage_record','gnomcode_session_meta','spawnt_device_requests','spawnt_desktops']);
   assert.ok(deletes.every(e=>e[2]==='user_id' && e[3]==='user-1'));
   assert.deepEqual(log.at(-1),['deleteUser','user-1']);
 });
@@ -231,3 +232,18 @@ test('letting a device in gives a signed-in device no table of Jake to write, an
   assert.doesNotMatch(sql,/storage\.(buckets|objects)/);
 });
 
+test('that a device was lost is read by its owner, written by one function and leaves with the account',()=>{
+  const read=(name)=>readFileSync(new URL(`../../supabase/migrations/${name}`,import.meta.url),'utf8');
+  const sql=read('20261226020000_lost_device.sql');
+  assert.deepEqual([...sql.matchAll(/create table if not exists public\.(\w+)/g)].map(m=>m[1]),['noyce_lost']);
+  assert.match(sql,/alter table public\.noyce_lost enable row level security;/);
+  assert.match(sql,/revoke all on public\.noyce_lost from anon, authenticated;\s*grant select on public\.noyce_lost to authenticated;/);
+  assert.equal(sql.match(/grant (insert|update|delete|all)[^;]*;/g),null);
+  // Every function acts for a sign-in that still exists (`supabase/tests/lost_device.test.mjs` proves it).
+  const functions=sql.split('create or replace function public.').slice(1).map(it=>it.split('$$;')[0]);
+  assert.equal(functions.length,7);
+  for(const it of functions.filter(it=>!it.startsWith('noyce_session_live(')))assert.match(it,/public\.noyce_(signed_in|session_live)\(\)/,it.slice(0,30));
+  const body=(text)=>text.slice(text.indexOf('create or replace function public.delete_my_account()'));
+  const cleared=(text)=>body(text).match(/delete from (public|auth)\.\w+ where \w+ = me;/g);
+  for(const line of [...cleared(read('20261225210000_jake_devices.sql')),'delete from public.noyce_lost where user_id = me;'])assert.ok(cleared(sql).includes(line),line);
+});

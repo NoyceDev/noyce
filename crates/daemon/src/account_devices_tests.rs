@@ -26,6 +26,8 @@ async fn native_consent_grants_all_account_devices_across_desktops_and_survives_
         offer: None,
         state: String::new(),
         last_connected_at: None,
+        vouch: None,
+        vouched: None,
     };
     let mut first = load_state(owner).await.expect("first desktop");
     first.remote_enabled = true;
@@ -182,6 +184,8 @@ fn device_request_rejects_paths_and_unbounded_labels() {
         offer: None,
         state: String::new(),
         last_connected_at: None,
+        vouch: None,
+        vouched: None,
     };
     assert!(request.valid());
     request.id = "../outside".into();
@@ -431,6 +435,8 @@ fn phone(id: char, last_connected_at: Option<i64>) -> Request {
         offer: None,
         state: String::new(),
         last_connected_at,
+        vouch: None,
+        vouched: None,
     }
 }
 

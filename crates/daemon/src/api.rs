@@ -775,6 +775,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/remote/devices",
             get(remote_devices_handler).post(remote_device_action_handler),
         )
+        .route(
+            "/api/v1/remote/lost",
+            get(lost_device_get_handler).post(lost_device_post_handler),
+        )
         .route("/api/v1/remote/status", get(remote_status_handler))
         .route("/api/v1/remote/revoke", post(remote_revoke_handler))
         .route(

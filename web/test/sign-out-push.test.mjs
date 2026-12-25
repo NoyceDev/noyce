@@ -61,7 +61,7 @@ test('a refused push removal keeps the subscription so the switch can try again'
 
 test('AccountSource signs out after removing the push address, even when removal fails, and clears drafts',async()=>{
  const steps=[];
- const supabase={auth:{getSession:async()=>({data:{session:SESSION}}),signOut:async()=>{steps.push('signOut');return {error:null};}}};
+ const supabase={auth:{getSession:async()=>({data:{session:SESSION}}),signOut:async(how)=>{steps.push(`signOut ${how?.scope}`);return {error:null};}}};
  const modules={
   '../../lib/supabase':{supabase},
   '../../lib/notifications':{removeDevicePushBeforeSignOut:async()=>{steps.push('removePush');return false;}},
@@ -75,5 +75,5 @@ test('AccountSource signs out after removing the push address, even when removal
  vm.runInNewContext(compile('../app-ui/data/account.ts'),context);
  const source=new context.exports.AccountSource();
  await source.account.signOut();
- assert.deepEqual(steps,['removePush','forgetDevice','forgetJake','clearOutbox','clearDrafts','signOut','reconnect']);
+  assert.deepEqual(steps,['removePush','forgetDevice','forgetJake','clearOutbox','clearDrafts','signOut local','reconnect']);
 });

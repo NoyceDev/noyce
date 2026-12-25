@@ -52,6 +52,7 @@ import { MachinesSettings } from './MachinesSettings';
 import { SignInSync } from './SignInSync';
 import { ReportProblem } from './ReportProblem';
 import { AccountDevices } from './AccountDevices';
+import { LostDevice, WaitingHere } from './LostDevice';
 import { Clock, Count, JakeSettings } from './JakeSettings';
 import { SlackSettings } from './SlackSettings';
 import { DiscordSettings } from './DiscordSettings';
@@ -551,6 +552,7 @@ function AccountWeb({ source, onSwitchComputer }: { source: Source; onSwitchComp
           </div>
         ))}
       </Group>}
+      <LostDevice source={source} />
       {link?.state === 'ready' && <SignInSync source={source} host={link.desktopName || 'your desktop'} />}
       <Group title="Your data">
         <Row title="Export my data" desc="Download a copy of everything your account holds: desktops, paired devices, desktop summaries, usage backup, notification addresses and encrypted sign-in sync data.">
@@ -1219,9 +1221,9 @@ function QuickActions({ source }: { source: Source }) {
 
 type Device = { id: string; label?: string; name?: string; kind?: string; last_seen_at?: string | null };
 
-type DevicesView = { account_access: boolean; devices: Device[] };
+type DevicesView = { account_access: boolean; devices: Device[]; waiting?: { id: string; name: string; code: string }[]; unchecked?: boolean };
 
-function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: ChangeFeed; onOpenAccount: () => void }) {
+function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source: Source; onOpenAccount: () => void }) {
   const d = useSetting<DevicesView>(api, 'remote/devices');
   // A phone that pairs, connects or is removed (here, on the phone or on the account) shows at once.
   useDataChanged(source, ['devices'], () => d.reload());
@@ -1269,6 +1271,7 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
         </Row>
         {toggle.error && <p className="error" role="alert">{toggle.error}</p>}
       </Group>
+      <WaitingHere waiting={d.value?.waiting} unchecked={d.value?.unchecked} busy={removing !== ''} onAct={(body) => { setRemoving(String(body.device_id)); void act(body).finally(() => setRemoving('')); }} />
       <Group title="Signed-in devices">
         {(d.value?.devices || []).length === 0 && <EmptyState title="No other devices yet" reason="Sign in on your phone with the same account." />}
         {(d.value?.devices || []).map((dev) => (
@@ -1278,12 +1281,13 @@ function Devices({ api, source, onOpenAccount }: { api: DesktopApi; source?: Cha
       </Group>
       {(d.value?.devices || []).length > 0 && <p className="set-desc">A phone or browser that is still signed in to your account reconnects on its own. To keep it out, sign out on that device first.</p>}
       {d.error && <p className="error" role="alert">{d.error}</p>}
+      <LostDevice source={source} />
     </>
   );
 }
 
 function Account({ api }: { api: DesktopApi }) {
-  const session = useSetting<{ paired: boolean; email: string | null }>(api, 'auth/session');
+  const session = useSetting<{ paired: boolean; email: string | null; ended?: boolean }>(api, 'auth/session');
   const features = useSetting<Record<string, boolean>>(api, 'settings/features');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -1338,6 +1342,7 @@ function Account({ api }: { api: DesktopApi }) {
       <section className="notice" role="status" aria-label="Account status">
         <div className="grow">
           <b>This desktop is signed out</b>
+          {session.value.ended && <div className="set-desc">Nobody signed it out here: that was done from another device, or its sign-in ran out.</div>}
           <div className="set-desc">Signing in shares nothing by itself. Afterwards, choose what this desktop shares here, and turn on phone access in Devices and phone.</div>
         </div>
       </section>

@@ -6,7 +6,9 @@ import { Confirm } from '../ui/Confirm';
 import { ago } from '../ui/format';
 import { LoadingState, SkSettings } from '../ui/Skeleton';
 import { Group, Row } from './Settings';
-import { useDataChanged, type ChangeFeed } from '../data/changes';
+import { LostDevice } from './LostDevice';
+import { useDataChanged } from '../data/changes';
+import type { Source } from '../data/source';
 
 // Matches the window the desktop picker uses to call a desktop online.
 const ONLINE_MS = 3 * 60 * 1000;
@@ -17,7 +19,7 @@ type Directory = { owner: string; desktops: Desktop[]; devices: Device[]; mine: 
 type Pending = { kind: 'desktop'; item: Desktop } | { kind: 'device'; item: Device };
 
 /** The account's desktops and the phones and browsers paired with them, each removable from here. */
-export function AccountDevices({ source }: { source?: ChangeFeed } = {}) {
+export function AccountDevices({ source }: { source?: Source } = {}) {
   const [dir, setDir] = useState<Directory | null>(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState<Pending | null>(null);
@@ -85,12 +87,13 @@ export function AccountDevices({ source }: { source?: ChangeFeed } = {}) {
           ))}
       </Group>
       {error && <p className="error" role="alert">{error}</p>}
+      {source && <LostDevice source={source} />}
       {pending && (
         <Confirm
           title={`Remove ${pending.item.name}?`}
           body={pending.kind === 'desktop'
             ? 'Every phone and browser paired with it loses access. If Noyce is still running and signed in on that computer, it comes back to this list within a few seconds. To remove it for good, sign out of Noyce on that computer or turn off phone access there.'
-            : 'It loses access to your desktops right away. If it is still signed in to your account it can pair again; sign out on it to stop that.'}
+            : 'It loses access to your desktops right away. If it is still signed in to your account it can pair again; sign out on it to stop that. If you lost it, use Remove a device everywhere instead.'}
           action="Remove"
           busyAction="Removing..."
           onConfirm={() => remove(pending)}

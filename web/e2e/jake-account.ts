@@ -9,7 +9,7 @@
 // named by digest (supabase/tests/images.mjs). Without Docker the tests that need it are skipped
 // by name with the reason; in CI on Linux that is a failure, because there they have to run.
 import { execFileSync } from 'node:child_process';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { createServer, request as ask, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -79,10 +79,11 @@ export async function startAccount(directory: string): Promise<Account> {
   // CI runs it on Linux (ci.yml, console e2e). There a skip would be a test nobody ran.
   if (none && process.env.CI && process.platform === 'linux') throw new Error(`${none}. In CI on Linux it has to run.`);
   test.skip(Boolean(none), none);
-  const { POSTGRES, POSTGREST } = await import('../../supabase/tests/images.mjs');
+  const { POSTGRES, POSTGREST, SIGN_INS } = await import('../../supabase/tests/images.mjs');
   const [db, password, secret] = [`noyce-jake-e2e-${hex(4)}`, hex(12), hex(32)];
   const rest = `${db}-rest`;
-  const psql = (flags: string[], input: string | Buffer) => docker(['exec', '-i', '-e', `PGPASSWORD=${password}`, db, 'psql', ...flags, '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'postgres', 'postgres'], input);
+  const signIn = randomUUID();
+  const psql = (flags: string[], input: string | Buffer, user = 'postgres') => docker(['exec', '-i', '-e', `PGPASSWORD=${password}`, db, 'psql', ...flags, '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', user, 'postgres'], input);
   const tidy = () => { for (const name of [rest, db]) { try { docker(['rm', '-f', '-v', name]); } catch { /* never started, or gone already */ } } };
   const stopped = () => { tidy(); process.exit(1); };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, stopped);
@@ -93,15 +94,16 @@ export async function startAccount(directory: string): Promise<Account> {
     docker(['run', '-d', '--rm', '--memory', '1g', '--name', db, '-p', '127.0.0.1::3000', '-e', `POSTGRES_PASSWORD=${password}`, POSTGRES]);
     // It restarts once while it sets itself up; only the final server listens on TCP.
     await until('Postgres', () => docker(['exec', db, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
+    psql(['-Xq'], SIGN_INS, 'supabase_admin');
     const folder = path.resolve(__dirname, '../../supabase/migrations');
     for (const file of readdirSync(folder).filter((it) => it.endsWith('.sql')).sort()) psql(['-Xq'], readFileSync(path.join(folder, file)));
-    psql(['-Xq'], `alter role authenticator with login password '${password}'; insert into auth.users(id) values ('${OWNER}');`);
+    psql(['-Xq'], `alter role authenticator with login password '${password}'; insert into auth.users(id) values ('${OWNER}'); insert into auth.sessions(id,user_id) values ('${signIn}','${OWNER}');`);
     // In the database's own network, so it reaches it on 127.0.0.1 and nothing else does.
     docker(['run', '-d', '--rm', '--memory', '256m', '--name', rest, '--network', `container:${db}`,
       '-e', `PGRST_DB_URI=postgres://authenticator:${password}@127.0.0.1:5432/postgres`, '-e', 'PGRST_DB_SCHEMAS=public', '-e', 'PGRST_DB_ANON_ROLE=anon',
       '-e', `PGRST_JWT_SECRET=${secret}`, '-e', 'PGRST_SERVER_PORT=3000', POSTGREST]);
     const inner = Number(docker(['port', db, '3000/tcp']).trim().split('\n')[0].split(':').pop());
-    const token = signed(secret, { sub: OWNER, role: 'authenticated', exp: 4_102_444_800 });
+    const token = signed(secret, { sub: OWNER, session_id: signIn, role: 'authenticated', exp: 4_102_444_800 });
     await until('PostgREST', async () => (await fetch(`http://127.0.0.1:${inner}/noyce_jake_holder?select=generation`, { headers: { Authorization: `Bearer ${token}` } })).ok);
 
     const asked: Asked[] = [];

@@ -499,6 +499,8 @@ export interface Connection {
   readonly capabilities?: HostCapabilities | null;
   /** Why the link is not ready, in plain words (empty when it is, or when nothing is known). */
   readonly reason?: string;
+  /** Why this device is signed out, when nobody pressed Sign out here. */
+  readonly signedOutNote?: string;
   /** Drops the current link and builds a new one now. */
   reconnect?(): void;
   /** Switches to another paired desktop host. */
