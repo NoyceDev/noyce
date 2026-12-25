@@ -269,7 +269,7 @@ async fn after_a_lost_device_nobody_comes_in_without_a_yes_here() {
     for _ in 0..2 {
         account.contact(&devices).await.expect("contact");
         let view = devices.view().await;
-        assert_eq!(ids(&view, "devices"), [], "nobody is in");
+        assert_eq!(ids(&view, "devices"), Vec::<char>::new(), "nobody is in");
         assert_eq!(ids(&view, "waiting"), ['b', 'c', 'd']);
     }
     assert!(devices.state.lock().await.rooms.is_empty());
@@ -362,7 +362,7 @@ async fn a_device_with_jakes_newest_key_says_yes_from_afar_and_the_lost_one_cann
         yes('a', &phone, &second),
         json!("yes"),
     ] {
-        assert_eq!(put(1, vouch.clone()).await, [], "{vouch}");
+        assert_eq!(put(1, vouch.clone()).await, Vec::<char>::new(), "{vouch}");
     }
     assert_eq!(put(0, yes('a', &phone, &second)).await, ['a']);
 
@@ -373,7 +373,7 @@ async fn a_device_with_jakes_newest_key_says_yes_from_afar_and_the_lost_one_cann
         .set(|it| it.requests[0]["state"] = json!("approved"))
         .await;
     account.contact(&devices).await.expect("contact");
-    assert_eq!(ids(&devices.view().await, "devices"), []);
+    assert_eq!(ids(&devices.view().await, "devices"), Vec::<char>::new());
     assert_eq!(account.data.lock().await.requests[0]["state"], "pending");
     assert_eq!(put(0, yes('a', &phone, &third)).await, ['a']);
 
@@ -431,7 +431,7 @@ async fn an_ended_sign_in_is_heard_before_anybody_is_let_in() {
     account.asks('a', 1, "Phone").await;
     account.set(|it| it.signed_out = true).await;
     assert!(!account.contact(&devices).await.expect("an answer"));
-    assert_eq!(ids(&devices.view().await, "devices"), []);
+    assert_eq!(ids(&devices.view().await, "devices"), Vec::<char>::new());
 }
 
 #[tokio::test]
