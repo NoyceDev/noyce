@@ -53,10 +53,10 @@ pub(crate) fn summarize_arguments(arguments: &Value) -> String {
                 .join(" "),
             _ => continue,
         };
-        // Some agents send the description already JSON-quoted.
+        let text = unquoted(&text);
         let line = text
             .lines()
-            .map(|line| line.trim().trim_matches('"'))
+            .map(str::trim)
             .find(|line| !line.is_empty())
             .unwrap_or("");
         if !line.is_empty() {
@@ -64,6 +64,22 @@ pub(crate) fn summarize_arguments(arguments: &Value) -> String {
         }
     }
     String::new()
+}
+
+/// Some agents send the description already JSON-quoted. Only quotes around the whole of it go:
+/// those of a command, as in `echo "a"` or `"my tool" "a"`, are part of it.
+fn unquoted(text: &str) -> std::borrow::Cow<'_, str> {
+    let text = text.trim();
+    // `"C:\temp\new.exe"` is a path in quotes, not JSON with a tab and a line break in it.
+    if let Ok(said) = serde_json::from_str::<String>(text)
+        && !said.contains(char::is_control)
+    {
+        return said.into();
+    }
+    match text.strip_prefix('"').and_then(|it| it.strip_suffix('"')) {
+        Some(inside) if !inside.contains('"') => inside.into(),
+        _ => text.into(),
+    }
 }
 
 /// Describes a patch given as plain text by the files it touches (`*** Update File: path`).
@@ -270,6 +286,23 @@ mod tests {
                 .count()
                 <= 141
         );
+    }
+
+    #[test]
+    fn only_quotes_around_the_whole_description_go() {
+        let said = |command: &str| summarize_arguments(&json!({ "command": command }));
+        for own in [
+            r#"grep --filter "belt (north)""#,
+            r#""my tool" --all"#,
+            r#""my tool" "a""#,
+        ] {
+            assert_eq!(said(own), own);
+        }
+        assert_eq!(said(r#""npm run \"build\"""#), r#"npm run "build""#);
+        for path in [r"C:\Users\a\x.ts", r"C:\temp\new.exe"] {
+            assert_eq!(said(&format!("\"{path}\"")), path);
+        }
+        assert_eq!(said(r#""""#), "");
     }
 
     #[test]

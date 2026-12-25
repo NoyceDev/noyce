@@ -23,7 +23,7 @@ Push uses Firebase Cloud Messaging (`@capacitor/push-notifications`); the device
 
 ## Returning from the background
 
-Android can suspend a WebView or close its sockets while the app is backgrounded, locked, or showing a file picker. Remote keeps a link that still works and rebuilds one that does not, about a second after the phone is unlocked. While the app is still in memory, a push also makes it fetch what is new, for up to 12 seconds.
+Android can suspend a WebView or close its sockets while the app is backgrounded, locked, or showing a file picker. Remote keeps a link that still works and rebuilds one that does not, about a second after the phone is unlocked. While the app is still in memory, a push also makes it fetch what is new, its own chat first, for up to 12 seconds. The message itself comes sealed with the push: `KeptPushes` holds it as it came until the page puts it into the saved chats.
 
 Stay connected (Settings > Notifications, off by default) is a foreground service of the type `remoteMessaging` with a silent notification: While agents work, or Always. From Android 16 it asks to be shown as a live update. Without it there is no persistent background WebSocket. Push remains subject to notification settings and Android power restrictions.
 

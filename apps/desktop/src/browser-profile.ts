@@ -284,9 +284,38 @@ export function classifyLoadError(detail: string): ClassifiedLoadError {
   };
 }
 
+/** Noyce's own shortcuts as the person set them in Settings > Keyboard (web/app-ui/ui/shortcuts.ts). */
+export interface ShellKey { action: 'search' | 'quick-open' | 'commands' | 'annotate'; key: string; control: boolean; meta: boolean; alt: boolean; shift: boolean }
+const OWN_ACTIONS = ['search', 'quick-open', 'commands', 'annotate'];
+let ownKeys: ShellKey[] | null = null;
+
+/** Takes the keys the console sends. Anything that is not such a list is refused. */
+export function setShellKeys(keys: unknown): void {
+  const valid = (item: unknown): item is ShellKey => {
+    const k = item as ShellKey;
+    return Boolean(k) && OWN_ACTIONS.includes(k.action) && typeof k.key === 'string' && k.key.length > 0 && k.key.length <= 20
+      && [k.control, k.meta, k.alt, k.shift].every((flag) => typeof flag === 'boolean');
+  };
+  if (!Array.isArray(keys) || keys.length > OWN_ACTIONS.length || !keys.every(valid)) throw new Error('Invalid shortcuts');
+  ownKeys = keys;
+}
+
+type KeyInput = { type: string; key: string; code?: string; control?: boolean; meta?: boolean; alt?: boolean; shift?: boolean };
+
+function pressed(input: KeyInput, own: ShellKey): boolean {
+  // A key without Ctrl, Cmd or Alt belongs to the page: it may be typed into a box there.
+  if (!(own.control || own.meta || own.alt)) return false;
+  if (Boolean(input.control) !== own.control || Boolean(input.meta) !== own.meta || Boolean(input.alt) !== own.alt || Boolean(input.shift) !== own.shift) return false;
+  if (input.key.toLowerCase() === own.key.toLowerCase()) return true;
+  // Another alphabet or Option types a different character on the same key.
+  return /^[a-z0-9]$/i.test(own.key) && !/^[a-z0-9]$/i.test(input.key) && (input.code === `Key${own.key.toUpperCase()}` || input.code === `Digit${own.key}`);
+}
+
 /** Keyboard shortcuts handled for the page, because a page view takes the keyboard away from the app. */
-export function shortcutFor(input: { type: string; key: string; control?: boolean; meta?: boolean; alt?: boolean; shift?: boolean }): BrowserShortcut | null {
+export function shortcutFor(input: KeyInput): BrowserShortcut | null {
   if (input.type !== 'keyDown') return null;
+  const own = ownKeys?.find((keys) => pressed(input, keys));
+  if (own) return own.action;
   if (input.key === 'F12') return 'devtools';
   if (input.key === 'F5' && !input.alt && !input.control && !input.meta) return 'reload';
   if (input.alt && !input.control && !input.meta && !input.shift) {
@@ -300,12 +329,14 @@ export function shortcutFor(input: { type: string; key: string; control?: boolea
   if (key === 'w' && !input.shift) return 'close-tab';
   if (key === 'l' && !input.shift) return 'focus-address';
   if (key === 'f' && !input.shift) return 'find';
-  // Ctrl+P, Ctrl+Shift+P and Ctrl+K belong to Noyce (quick open, commands, search), not to the page.
-  // Print stays in the browser pane menu.
-  if (key === 'p') return input.shift ? 'commands' : 'quick-open';
-  if (key === 'k' && !input.shift) return 'search';
+  // Until the console says which keys are the person's: Ctrl+P, Ctrl+Shift+P and Ctrl+K belong to
+  // Noyce (quick open, commands, search), not to the page. Print stays in the browser pane menu.
   // Ctrl+Shift+A turns Annotate on or off, so it works while the page has the keyboard.
-  if (key === 'a' && input.shift) return 'annotate';
+  if (!ownKeys) {
+    if (key === 'p') return input.shift ? 'commands' : 'quick-open';
+    if (key === 'k' && !input.shift) return 'search';
+    if (key === 'a' && input.shift) return 'annotate';
+  }
   if (key === '+' || key === '=') return 'zoom-in';
   if (key === '-' || key === '_') return 'zoom-out';
   if (key === '0') return 'zoom-reset';

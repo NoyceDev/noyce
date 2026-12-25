@@ -20,7 +20,7 @@ export function EmptyState({ title, reason, action, icon, size = 'block' }: { ti
   return (
     <div className="empty-state" data-size={size} role="status">
       {icon}
-      <h3>{title}</h3>
+      <p className="empty-title">{title}</p>
       {reason ? <p>{reason}</p> : null}
       {action}
     </div>

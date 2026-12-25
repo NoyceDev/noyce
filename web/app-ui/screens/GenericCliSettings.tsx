@@ -10,7 +10,7 @@ type Profile = {
   id: string; name: string; command: string; args: string[]; directory: string;
   env: Record<string, string>; resume: string[]; icon: string; mcp_config_flag?: string;
 };
-type Preset = { id: string; name: string; binary: string; installed: boolean };
+type Preset = { id: string; name: string; binary: string; /** What starts it, when Noyce knows more than its name. */ args?: string[]; installed: boolean };
 const PATH = 'generic-cli/profiles';
 const blank: Profile = { id: '', name: '', command: '', args: [], directory: '', env: {}, resume: [], icon: '', mcp_config_flag: '' };
 const lines = (value: string) => value ? value.split('\n') : [];
@@ -97,7 +97,7 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
           {profiles.map((item) => <SelectOption key={item.id} value={item.id}>{item.name}</SelectOption>)}
         </Select>
         {!profile.id && <div className="cli-profile-actions" role="group" aria-label="CLI presets">
-          {presets.map((item) => <button className="btn sm" key={item.id} type="button" disabled={busy || !item.installed} title={item.installed ? undefined : `${item.name} is not installed. Install it so ${item.binary} runs from a terminal, then reopen Settings.`} onClick={() => edit({ ...blank, name: item.name, command: item.binary })}>{item.name}{!item.installed && <span className="faint"> · Not installed</span>}</button>)}
+          {presets.map((item) => <button className="btn sm" key={item.id} type="button" disabled={busy || !item.installed} title={item.installed ? undefined : `${item.name} is not installed. Install it so ${item.binary} runs from a terminal, then reopen Settings.`} onClick={() => edit({ ...blank, name: item.name, command: item.binary, args: item.args ?? [] })}>{item.name}{!item.installed && <span className="faint"> · Not installed</span>}</button>)}
         </div>}
         <label htmlFor="cli-name">Name</label>
         <input id="cli-name" value={profile.name} onChange={(event) => setProfile({ ...profile, name: event.target.value })} />
@@ -105,6 +105,7 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
         <input id="cli-command" value={profile.command} placeholder="Command on PATH or full path" onChange={(event) => setProfile({ ...profile, command: event.target.value })} />
         <label htmlFor="cli-args">Arguments (one per line)</label>
         <textarea id="cli-args" rows={3} value={args} onChange={(event) => setArgs(event.target.value)} />
+        <p className="set-desc">If the command starts an agent that speaks the Agent Client Protocol, such as <code>copilot --acp --stdio</code>, you get a chat with messages, approvals and questions. Any other command runs in a terminal.</p>
         <details className="cli-profile-options">
           <summary className="btn outline">Launch options</summary>
           <label htmlFor="cli-directory">Working folder (relative to workspace)</label>

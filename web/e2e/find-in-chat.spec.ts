@@ -171,8 +171,9 @@ test('the search across chats opens an old message without drawing the chat up t
   await expect(async () => {
     await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
     await expect(page.locator('.chat-column')).toContainText(`Answer ${TURNS - 1}`, { timeout: 500 });
+    // What was joined up makes the chat longer: the end is reached when nothing newer is left.
+    await expect(page.getByRole('button', { name: 'Go to the latest message' })).toHaveCount(0, { timeout: 500 });
   }).toPass({ timeout: 30_000 });
-  await expect(page.getByRole('button', { name: 'Go to the latest message' })).toHaveCount(0);
   const ids = await page.locator('.chat-column [data-ask]').evaluateAll((all) => all.map((el) => el.getAttribute('data-ask')));
   expect(new Set(ids).size).toBe(ids.length);
 });

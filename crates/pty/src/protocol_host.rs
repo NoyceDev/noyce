@@ -1,4 +1,5 @@
-//! Opt-in protocol-mode session hosts for Codex `app-server` and Antigravity `agy acp` (ADR 0057).
+//! Protocol-mode session hosts: Codex `app-server` and Antigravity `agy acp`, both opt-in
+//! (ADR 0057), and every other agent whose command speaks ACP (`noyce_core::acp`).
 //!
 //! The host exposes the same authenticated loopback API as a PTY host (`/stream`, `/input`,
 //! `/stop`), but drives the official CLI's JSON-RPC protocol instead of a terminal. Approval
@@ -6,13 +7,14 @@
 //! ever auto-approved: no decision, a timeout or a missing daemon answers cancel.
 
 use crate::acp_approvals::{self, AcpApprovalOutcome};
-use crate::codex_app_server::{self, ApprovalOutcome};
+use crate::acp_log::AcpLog;
+use crate::codex_app_server::{self, ApprovalOutcome, QuestionOutcome};
 use crate::{
     Error, HostParts, LaunchCommand, PtyInput, Scrollback, TurnControl, launch_command, serve_host,
     valid_session_id,
 };
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -102,9 +104,49 @@ impl Term {
             .replace('\n', "\r\n")
             .into_bytes();
         if let Ok(mut scrollback) = self.scrollback.lock() {
+            // The driver knows when a turn ended at a limit ([`Term::failed`]). The same words in
+            // an agent's answer say nothing about this chat.
+            let limit = scrollback.limit_message.take();
             scrollback.append(&bytes);
+            scrollback.limit_message = limit;
         }
         let _ = self.tx.send(bytes);
+    }
+
+    /// A turn starts: a limit from before it no longer holds.
+    fn turn_started(&self) {
+        if let Ok(mut scrollback) = self.scrollback.lock() {
+            scrollback.limit_message = None;
+        }
+    }
+
+    /// Shows the agent's own error, and keeps it as the chat's limit when it is one (`limited`:
+    /// the agent said so apart from the words). Returns whether it is.
+    fn failed(&self, text: &str, limited: bool) -> bool {
+        self.emit(&format!("\r\n[ERROR] {text}\r\n\r\n> "));
+        let limit = noyce_core::quota::terminal_limit_message(text)
+            .or_else(|| limited.then(|| format!("Limit reached. {text}")));
+        let reached = limit.is_some();
+        if let (Some(limit), Ok(mut scrollback)) = (limit, self.scrollback.lock()) {
+            scrollback.limit_message = Some(limit);
+        }
+        reached
+    }
+
+    /// Adds to the message being written (`None`: nothing is being written any more).
+    fn wrote(&self, piece: Option<(&str, &str)>) {
+        let Ok(mut output) = self.scrollback.lock() else {
+            return;
+        };
+        match piece {
+            Some((message, delta)) => output.writing.add(noyce_core::writing::Piece {
+                message: message.to_owned(),
+                index: None,
+                delta: delta.to_owned(),
+                last: false,
+            }),
+            None => output.writing.clear(),
+        }
     }
 }
 
@@ -174,14 +216,11 @@ impl Composer {
 fn kind_for(agent: &str) -> Result<Kind, Error> {
     match agent {
         "codex" => Ok(Kind::Codex),
-        "antigravity" | "agy" => Ok(Kind::Acp),
+        "antigravity" | "agy" | "acp" => Ok(Kind::Acp),
         other => Err(Error::UnsupportedAgent(other.to_owned())),
     }
 }
 
-/// Runs a protocol-mode host for a new Codex or Antigravity session.
-///
-/// # Errors
 /// The protocol command for a WSL workspace: the same `wsl.exe` wrapper as the terminal
 /// launch (ADR 0060), with no working directory and no skip-permission flags.
 fn wsl_protocol_command(
@@ -218,7 +257,7 @@ fn wsl_protocol_command(
 }
 
 /// A saved conversation id the agent named itself: letters, digits, `-` and `_` only.
-fn valid_native_id(id: &str) -> bool {
+pub(crate) fn valid_native_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -226,6 +265,10 @@ fn valid_native_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
+/// Runs a protocol-mode host for a session of Codex, Antigravity or another ACP agent (`acp`,
+/// whose command comes with the launch).
+///
+/// # Errors
 /// Returns an error if validation, process creation or host startup fails.
 pub async fn run_protocol_host(
     session_id: &str,
@@ -248,12 +291,15 @@ pub async fn run_protocol_host(
         return Err(Error::SessionNotFound(id.to_owned()));
     }
     let kind = kind_for(agent)?;
-    let launch = launch_command(agent, repo, model)?;
+    let is_own = agent == "acp";
+    let own = is_own.then(crate::generic_launch).transpose()?;
+    if own.is_none() {
+        launch_command(agent, repo, model)?;
+    }
     let (name, subcommand) = match kind {
         Kind::Codex => ("codex", "app-server"),
         Kind::Acp => ("agy", "acp"),
     };
-    debug_assert_eq!(launch.executable, name);
     // Noyce's tools: Codex takes root `-c` overrides before the subcommand; Antigravity takes
     // `mcpServers` in `session/new`, next to its own MCP config.
     // The managed MCP servers in scope go the same way for Codex, and in `session/new` for ACP.
@@ -292,9 +338,11 @@ pub async fn run_protocol_host(
             // in an isolated `NOYCE_HOME` or dev copy; a global `noyce` entry there still starts
             // with this process's environment (`NOYCE_HOME`, the chat ID), so it reaches this
             // daemon. Either way the chat sees exactly one `noyce` server.
-            crate::agent_tools::sync_antigravity(session_id, repo);
-            if managed.is_some() && !only {
-                crate::agent_tools::sync_antigravity_managed(repo, &serde_json::Map::new());
+            if own.is_none() {
+                crate::agent_tools::sync_antigravity(session_id, repo);
+                if managed.is_some() && !only {
+                    crate::agent_tools::sync_antigravity_managed(repo, &serde_json::Map::new());
+                }
             }
             let mut acp = Vec::new();
             if let Some(mut entry) = tools
@@ -322,8 +370,22 @@ pub async fn run_protocol_host(
     arguments.push(subcommand.to_owned());
     let mut env = crate::agent_tools::launch_env_for(session_id, repo);
     env.extend(plan.env.iter().cloned());
-    let mut command = if let Some(std_command) = wsl_protocol_command(repo, name, &arguments, &env)?
-    {
+    let mut command = if let Some(own) = &own {
+        // Already the full command, wrapped for WSL when the folder is there.
+        env.extend(own.env.iter().cloned());
+        let mut command = tokio::process::Command::from(
+            noyce_platform::executables::background_command(&own.command.executable),
+        );
+        command
+            .args(&own.command.arguments)
+            .env_remove(crate::GENERIC_LAUNCH_ENV)
+            .env_remove(crate::wsl::HOST_SCAN_ENV)
+            .envs(env.iter().map(|(key, value)| (key, value)));
+        if crate::wsl::target(repo).is_none() {
+            command.current_dir(&own.cwd);
+        }
+        command
+    } else if let Some(std_command) = wsl_protocol_command(repo, name, &arguments, &env)? {
         tokio::process::Command::from(std_command)
     } else {
         let mut command = tokio::process::Command::from(
@@ -396,52 +458,96 @@ pub async fn run_protocol_host(
             }
         }
     });
+    let ready = Arc::new(AtomicBool::new(false));
     let ctx = Context {
         effort: effort.map(str::to_owned),
         kind,
         session_id: session_id.to_owned(),
-        agent: if kind == Kind::Codex {
-            "codex"
-        } else {
-            "antigravity"
+        agent: match (kind, &own) {
+            (Kind::Codex, _) => "codex",
+            (Kind::Acp, None) => "antigravity",
+            (Kind::Acp, Some(_)) => "acp",
         },
-        cwd: protocol_cwd(repo),
+        name: match (kind, &own) {
+            (Kind::Codex, _) => "Codex".to_owned(),
+            (Kind::Acp, None) => "Antigravity".to_owned(),
+            (Kind::Acp, Some(own)) => own.acp.clone().unwrap_or_default().name,
+        },
+        cwd: protocol_cwd(own.as_ref().map_or(repo, |own| own.cwd.as_path())),
         model: model.map(ToOwned::to_owned),
+        profile: own.map(|own| own.acp.unwrap_or_default().profile),
+        log: Mutex::new(None),
+        ready: Arc::clone(&ready),
+        workspace: repo.to_string_lossy().into_owned(),
         daemon,
         tools_note: crate::agent_tools::first_prompt_note(
             agent,
             tools.is_some().then_some(server_name),
         ),
-        skip_all_permissions: matches!(
-            std::env::var(crate::PROJECT_TRUST_ENV).ok().as_deref(),
-            Some("skip_all" | "yolo")
-        ) && std::env::var(crate::UNATTENDED_ENV).is_err(),
+        skip_all_permissions: !is_own
+            && matches!(
+                std::env::var(crate::PROJECT_TRUST_ENV).ok().as_deref(),
+                Some("skip_all" | "yolo")
+            )
+            && std::env::var(crate::UNATTENDED_ENV).is_err(),
         talks,
         refused: AtomicBool::new(false),
         resume: resume.map(ToOwned::to_owned),
     };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let driver_term = term.clone();
     let driver_busy = Arc::clone(&busy_flag);
     let driver_plan = Arc::clone(&plan);
     let stopping = Arc::new(AtomicBool::new(false));
-    let driver = tokio::spawn(async move {
-        if let Err(error) = drive(
-            ctx,
+    let mut driver = tokio::spawn(async move {
+        let ended = drive(
+            &ctx,
             driver_term.clone(),
             BufReader::new(stdout),
             stdin,
             prompt_rx,
             cancel_async_rx,
             steer_rx,
-            driver_busy,
+            Arc::clone(&driver_busy),
             driver_plan,
         )
-        .await
-        {
-            driver_term.emit(&format!("\r\n[ERROR] protocol session ended: {error}\r\n"));
+        .await;
+        driver_busy.store(false, Ordering::Relaxed);
+        if let Err(error) = &ended {
+            driver_term.emit(&format!("\r\n[ERROR] {error}\r\n"));
+            ctx.log(|log| log.failed(&error.to_string(), false));
+            if is_own {
+                // Nothing is left to talk to, so the chat shows that the agent has ended.
+                let _ = tokio::task::spawn_blocking(move || {
+                    noyce_platform::stop_owned_process(child_pid)
+                })
+                .await;
+            }
         }
+        ended
     });
+    // An agent of the person's own that cannot start (no ACP, not signed in) fails the launch,
+    // which then says why. One that is only slow goes on starting in the open chat.
+    if is_own {
+        let settled = async {
+            while !ready.load(Ordering::Relaxed) && !driver.is_finished() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+        let _ = tokio::time::timeout(START_SHOWN, settled).await;
+        if driver.is_finished() {
+            let ended = (&mut driver).await;
+            let _ = child.kill().await;
+            return ended
+                .unwrap_or_else(|error| Err(Error::Process(error.to_string())))
+                .and(Err(Error::Process(
+                    "the agent ended while it started".to_owned(),
+                )));
+        }
+    }
     let served = serve_host(HostParts {
+        listener,
+        reply_token: None,
         exit_code: None,
         session_id,
         agent,
@@ -475,7 +581,18 @@ struct Context {
     kind: Kind,
     session_id: String,
     agent: &'static str,
+    /// The agent as the person knows it, in every message about it.
+    name: String,
     cwd: String,
+    /// The CLI profile an agent of the person's own came from. Only its chats are recorded here
+    /// ([`AcpLog`]): Codex and Antigravity keep their own history.
+    profile: Option<String>,
+    log: Mutex<Option<AcpLog>>,
+    /// The chat's folder as Noyce names it (`cwd` is what the agent gets: a Linux path in WSL, or
+    /// the profile's subfolder).
+    workspace: String,
+    /// Set once the agent has opened the chat.
+    ready: Arc<AtomicBool>,
     model: Option<String>,
     effort: Option<String>,
     daemon: DaemonEndpoint,
@@ -489,6 +606,53 @@ struct Context {
     refused: AtomicBool,
     /// The agent's own id of a saved conversation to continue instead of starting a new one.
     resume: Option<String>,
+}
+
+impl Context {
+    /// Records something in the chat's own log, when it has one.
+    fn log(&self, record: impl FnOnce(&mut AcpLog)) {
+        if let Some(log) = self
+            .log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            record(log);
+        }
+    }
+
+    /// An agent of the person's own, which Noyce knows only by its protocol.
+    fn is_own(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    fn not_signed_in(&self) -> Error {
+        Error::Process(if self.is_own() {
+            format!(
+                "{0} is not signed in where this chat runs. Open a terminal there, sign in to {0} the way it asks, then start the chat again.",
+                self.name
+            )
+        } else {
+            AGY_NOT_SIGNED_IN.to_owned()
+        })
+    }
+}
+
+/// What the running turn and the steps in it look like from here.
+#[derive(Default)]
+struct Turn {
+    busy: bool,
+    /// The request that started it.
+    request: Option<u64>,
+    /// `(kind, title)` of the tool calls the agent announced, for a permission request that
+    /// names one by its id only.
+    tools: HashMap<String, (Value, Value)>,
+}
+
+/// A change of the running agent that waits for its answer.
+enum Asked {
+    Model(String),
+    Plan(bool),
 }
 
 struct Wire<W> {
@@ -538,12 +702,18 @@ async fn reply_to<R: AsyncBufRead + Unpin>(
     lines: &mut tokio::io::Lines<R>,
     id: u64,
 ) -> Result<Result<Value, Value>, Error> {
+    // A program that prints something else on its standard output does not speak the protocol.
+    let mut other = 0;
     while let Some(line) = lines
         .next_line()
         .await
         .map_err(|error| Error::Process(error.to_string()))?
     {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            other += 1;
+            if other > MOST_OTHER_LINES {
+                break;
+            }
             continue;
         };
         if message.get("method").is_none() && message.get("id") == Some(&json!(id)) {
@@ -555,6 +725,14 @@ async fn reply_to<R: AsyncBufRead + Unpin>(
     }
     Err(Error::Process("agent exited during start-up".to_owned()))
 }
+
+/// How many lines that are no protocol messages an agent may print while it starts.
+const MOST_OTHER_LINES: usize = 200;
+/// How long a launch waits to see an agent of the person's own start; the launch itself gives
+/// its host ten seconds.
+const START_SHOWN: std::time::Duration = std::time::Duration::from_secs(7);
+/// How long an agent of the person's own may take to answer `initialize`.
+const ACP_START_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Shown when Antigravity needs a sign-in Noyce cannot do for the person.
 const AGY_NOT_SIGNED_IN: &str = "Antigravity is not signed in on this computer. Open a terminal, run agy and sign in, then start the chat again.";
@@ -591,26 +769,64 @@ fn saved_sign_in_method(init: &Value) -> Option<String> {
 }
 
 /// Opens an ACP session: `initialize`, then `session/new`, or `session/resume` for a saved
-/// conversation (agy 1.5 offers it). When the agent asks for sign-in it is authenticated with
+/// conversation (agy 1.5 offers it), or `session/load` when the agent only has that. When the agent asks for sign-in it is authenticated with
 /// the person's saved sign-in and the open is retried once; an agent that would need an
-/// interactive sign-in ends the launch with [`AGY_NOT_SIGNED_IN`].
+/// interactive sign-in ends the launch with a message that says so. Only Antigravity's saved
+/// sign-in is used: another agent's could open a page nobody asked for.
 async fn open_acp_session<R, W>(
+    ctx: &Context,
     wire: &mut Wire<W>,
     lines: &mut tokio::io::Lines<R>,
-    cwd: &str,
-    resume: Option<&str>,
 ) -> Result<Value, Error>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     acp_approvals::send_initialize(&mut wire.out, 1).await?;
-    let init = response_to(lines, 1).await?;
-    let mut params = json!({"cwd": cwd, "mcpServers": crate::mcp_servers::acp_servers()});
-    let open = match resume {
+    let init = match tokio::time::timeout(ACP_START_WAIT, response_to(lines, 1)).await {
+        Ok(Ok(init)) => init,
+        Err(_) | Ok(Err(_)) if ctx.is_own() => {
+            return Err(Error::Process(format!(
+                "{} did not answer in the Agent Client Protocol. Check that its command starts it as an ACP server. To use it in its own terminal instead, leave the acp part out of its command.",
+                ctx.name
+            )));
+        }
+        Ok(Err(error)) => return Err(error),
+        Err(_) => return Err(Error::Process("the agent did not start in time".to_owned())),
+    };
+    if let Some(version) = init.get("protocolVersion").filter(|it| **it != json!(1)) {
+        return Err(Error::Process(format!(
+            "{} speaks version {version} of the Agent Client Protocol and Noyce speaks version 1. Update {0}, or use it in its own terminal.",
+            ctx.name
+        )));
+    }
+    let can = init.get("agentCapabilities");
+    let offers = |path: &str| {
+        can.and_then(|can| can.pointer(path))
+            .is_some_and(|it| !matches!(it, Value::Null | Value::Bool(false)))
+    };
+    let mut servers = crate::mcp_servers::acp_servers();
+    if let (Some(_), Some(list)) = (can, servers.as_array_mut()) {
+        // Every agent takes servers it starts itself; those on the web only when it says so.
+        list.retain(|server| match server.get("type").and_then(Value::as_str) {
+            Some(kind @ ("http" | "sse")) => offers(&format!("/mcpCapabilities/{kind}")),
+            _ => true,
+        });
+    }
+    let mut params = json!({"cwd": ctx.cwd, "mcpServers": servers});
+    let open = match &ctx.resume {
         Some(session) => {
             params["sessionId"] = json!(session);
-            "session/resume"
+            if can.is_none() || offers("/sessionCapabilities/resume") {
+                "session/resume"
+            } else if offers("/loadSession") {
+                "session/load"
+            } else {
+                return Err(Error::Process(format!(
+                    "{} cannot reopen a chat it has closed. Start a new chat.",
+                    ctx.name
+                )));
+            }
         }
         None => "session/new",
     };
@@ -620,8 +836,10 @@ where
         Err(error) if !needs_sign_in(&error) => return Err(rejected(error)),
         Err(_) => {}
     }
-    let not_signed_in = || Error::Process(AGY_NOT_SIGNED_IN.to_owned());
-    let method = saved_sign_in_method(&init).ok_or_else(not_signed_in)?;
+    let not_signed_in = || ctx.not_signed_in();
+    let method = saved_sign_in_method(&init)
+        .filter(|_| !ctx.is_own())
+        .ok_or_else(not_signed_in)?;
     let id = wire
         .request("authenticate", json!({"methodId": method}))
         .await?;
@@ -643,6 +861,76 @@ where
 /// since the agent runs inside the distro and would read a `\\wsl.localhost` path as relative.
 fn protocol_cwd(repo: &Path) -> String {
     crate::wsl::target(repo).map_or_else(|| repo.display().to_string(), |(_, cwd)| cwd)
+}
+
+/// The request that sets `model` in an ACP session: its `model` option when `session/new` listed
+/// one, else `session/set_model`, which only Antigravity is known to take.
+fn acp_model_request(
+    ctx: &Context,
+    session: &str,
+    option: Option<&str>,
+    model: &str,
+) -> Option<(&'static str, Value)> {
+    match option {
+        Some(id) if ctx.is_own() => Some((
+            "session/set_config_option",
+            json!({"sessionId": session, "configId": id, "value": model}),
+        )),
+        _ if ctx.is_own() => None,
+        _ => Some((
+            "session/set_model",
+            json!({"sessionId": session, "modelId": model}),
+        )),
+    }
+}
+
+/// Resolves when `work` does, or with `None` when the person presses Stop first. Dropping the
+/// wait takes the card away: the daemon cancels a request nobody waits for.
+async fn unless_stopped<T>(
+    cancels: &mut mpsc::UnboundedReceiver<()>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        Some(()) = cancels.recv() => None,
+        done = work => Some(done),
+    }
+}
+
+/// Asks the agent to end the running turn its own way.
+async fn stop_turn<W: AsyncWrite + Unpin>(
+    kind: Kind,
+    wire: &mut Wire<W>,
+    remote_id: &str,
+    turn_id: &str,
+) -> Result<(), Error> {
+    match kind {
+        // Codex needs the turn id and answers a request; a notification without it is
+        // ignored and the turn keeps running (checked live on 0.177.3).
+        Kind::Codex => {
+            wire.request(
+                "turn/interrupt",
+                json!({"threadId": remote_id, "turnId": turn_id}),
+            )
+            .await?;
+            // Ending the turn leaves commands Codex moved to background terminals running;
+            // Stop closes them too (experimental API, checked live on 0.177.3).
+            wire.request(
+                "thread/backgroundTerminals/clean",
+                json!({"threadId": remote_id}),
+            )
+            .await?;
+        }
+        Kind::Acp => {
+            wire.send(&json!({
+                "jsonrpc": "2.0",
+                "method": "session/cancel",
+                "params": {"sessionId": remote_id},
+            }))
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 fn codex_thread_start_params(cwd: &str, model: Option<&str>, skip_all_permissions: bool) -> Value {
@@ -669,7 +957,7 @@ fn safe_model(model: &str) -> bool {
 /// Drives one protocol session: start-up, then prompts in and approvals/output out.
 #[allow(clippy::too_many_arguments)]
 async fn drive<R, W>(
-    ctx: Context,
+    ctx: &Context,
     term: Term,
     reader: R,
     writer: W,
@@ -695,6 +983,7 @@ where
     let mut thread_model: Option<String> = None;
     let mut acp_modes: Option<(String, String)> = None;
     let mut plan_sent = false;
+    let mut model_option: Option<String> = None;
     let remote_id = match ctx.kind {
         Kind::Codex => {
             codex_app_server::send_initialize(&mut wire.out, 1).await?;
@@ -724,8 +1013,15 @@ where
                 .map(str::to_owned)
         }
         Kind::Acp => {
-            let result =
-                open_acp_session(&mut wire, &mut lines, &ctx.cwd, ctx.resume.as_deref()).await?;
+            let result = open_acp_session(ctx, &mut wire, &mut lines).await?;
+            model_option = result
+                .get("configOptions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|option| option["category"] == "model")
+                .and_then(|option| option["id"].as_str())
+                .map(str::to_owned);
             acp_modes = acp_plan_modes(&result);
             plan.supported.store(acp_modes.is_some(), Ordering::Relaxed);
             // `session/resume` answers without the id: it is the one asked for.
@@ -734,14 +1030,14 @@ where
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .or_else(|| ctx.resume.clone());
-            if let (Some(session), Some(model)) = (&session, &model) {
-                let id = wire
-                    .request(
-                        "session/set_model",
-                        json!({"sessionId": session, "modelId": model}),
-                    )
-                    .await?;
-                let _ = response_to(&mut lines, id).await;
+            if let (Some(session), Some(model)) = (&session, &model)
+                && let Some((method, params)) =
+                    acp_model_request(ctx, session, model_option.as_deref(), model)
+            {
+                let id = wire.request(method, params).await?;
+                if let Err(error) = reply_to(&mut lines, id).await? {
+                    term.emit(&not_set(model, &error));
+                }
             }
             session
         }
@@ -751,35 +1047,53 @@ where
     };
     // The agent just named its own conversation, so the daemon can bind this host to the
     // ingested transcript exactly instead of guessing from the repository and start time.
+    let native = if ctx.is_own() && !valid_native_id(&remote_id) {
+        // An id that cannot name a file: the chat is kept under the host's own.
+        ctx.session_id.as_str()
+    } else {
+        remote_id.as_str()
+    };
+    if let Some(profile) = &ctx.profile {
+        *ctx.log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(AcpLog::open(
+            &noyce_platform::noyce_home(),
+            native,
+            &ctx.workspace,
+            profile,
+        ));
+    }
+    ctx.ready.store(true, Ordering::Relaxed);
     crate::record_native_id(
         &ctx.session_id,
-        &crate::compose_native_id(ctx.agent, &remote_id),
+        &crate::compose_native_id(ctx.agent, native),
     )
     .await;
     term.emit(&format!(
         "[RUN] {} protocol session ready. Approvals appear in the Noyce console and phone.\r\n\r\n> ",
-        if ctx.kind == Kind::Codex {
-            "Codex"
-        } else {
-            "Antigravity"
-        }
+        ctx.name
     ));
 
-    let mut busy = false;
-    let mut turn_request: Option<u64> = None;
+    let mut turn = Turn::default();
+    // Stop was pressed before Codex named the turn it is about to start.
+    let mut stop_wanted = false;
+    // A turn that already ended with an error; Codex still reports it as completed.
+    let mut failed_turn: Option<String> = None;
+    let mut asked: HashMap<u64, Asked> = HashMap::new();
     let mut active_turn: Option<String> = None;
     let mut queued: VecDeque<String> = VecDeque::new();
     let mut nudges = 0;
     // Steers sent and waiting for the agent's answer, by request id.
-    let mut steering: std::collections::HashMap<
-        u64,
-        tokio::sync::oneshot::Sender<Result<(), String>>,
-    > = std::collections::HashMap::new();
+    let mut steering: HashMap<u64, tokio::sync::oneshot::Sender<Result<(), String>>> =
+        HashMap::new();
     loop {
         tokio::select! {
             line = lines.next_line() => {
                 let Some(line) = line.map_err(|error| Error::Process(error.to_string()))? else {
-                    return Ok(());
+                    return Err(Error::Process(format!(
+                        "{} stopped by itself. Send a message to start it again.",
+                        ctx.name
+                    )));
                 };
                 let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
                 if message.get("method").is_none()
@@ -791,17 +1105,45 @@ where
                     });
                     continue;
                 }
-                if ctx.kind == Kind::Codex {
-                    if let Some(id) = message.pointer("/params/turn/id").or_else(|| message.pointer("/result/turn/id")).and_then(Value::as_str) {
-                        active_turn = Some(id.to_owned());
-                    }
-                    if message["method"] == "turn/completed" { active_turn = None; }
+                if message.get("method").is_none()
+                    && let Some(change) = message.get("id").and_then(Value::as_u64).and_then(|id| asked.remove(&id))
+                {
+                    let refused = message.get("error");
+                    term.emit(&match (change, refused) {
+                        (Asked::Model(name), None) => format!("[RUN] model set to {name}\r\n\r\n> "),
+                        (Asked::Model(name), Some(error)) => not_set(&name, error),
+                        (Asked::Plan(on), None) => {
+                            plan.on.store(on, Ordering::Relaxed);
+                            plan_line(on).to_owned()
+                        }
+                        (Asked::Plan(_), Some(error)) => {
+                            format!("[ERROR] plan mode was not changed: {}\r\n\r\n> ", error_text(error))
+                        }
+                    });
+                    continue;
                 }
-                handle_message(
-                    &ctx, &term, &mut wire, &message, &mut busy, turn_request,
-                ).await?;
+                if ctx.kind == Kind::Codex {
+                    let named = message.pointer("/params/turn/id").or_else(|| message.pointer("/result/turn/id")).and_then(Value::as_str);
+                    match message["method"].as_str() {
+                        Some("turn/completed") => {
+                            if named.is_some() && failed_turn.take().as_deref() == named { continue; }
+                            active_turn = None;
+                        }
+                        Some("error") if message["params"]["willRetry"] != true => {
+                            failed_turn = active_turn.take();
+                        }
+                        _ => if let Some(id) = named { active_turn = Some(id.to_owned()); },
+                    }
+                }
+                let stopped = handle_message(ctx, &term, &mut wire, &message, &mut turn, &mut cancels).await?;
+                stop_wanted = turn.busy && (stop_wanted || stopped);
+                if stopped { term.emit(STOPPING); }
+                if stop_wanted && let Some(id) = turn_to_stop(ctx.kind, active_turn.as_deref()) {
+                    stop_turn(ctx.kind, &mut wire, &remote_id, id).await?;
+                    stop_wanted = false;
+                }
             }
-            prompt = prompts.recv(), if !busy || ctx.kind == Kind::Codex => {
+            prompt = prompts.recv(), if !turn.busy || ctx.kind == Kind::Codex => {
                 let Some(prompt) = prompt else { return Ok(()) };
                 nudges = 0;
                 queued.push_back(prompt);
@@ -810,7 +1152,7 @@ where
             Some(steer) = steers.recv() => {
                 // Refused before anything is sent when no turn is running (or it is compacting):
                 // the caller keeps the message queued for the next turn.
-                match (&active_turn, busy) {
+                match (&active_turn, turn.busy) {
                     (Some(turn_id), true) => {
                         let id = wire.request("turn/steer", steer_params(&remote_id, turn_id, &steer.text)).await?;
                         steering.insert(id, steer.reply);
@@ -820,100 +1162,86 @@ where
                     }
                 }
             }
-            cancel = cancels.recv(), if busy => {
+            cancel = cancels.recv(), if turn.busy => {
                 if cancel.is_none() { return Ok(()); }
                 // The person pressed Stop: ask the agent to end the turn its own way. The
                 // agent reports the stop itself, so `busy` clears when that arrives.
-                term.emit("
-[CANCEL] stopping this turn...
-");
-                match ctx.kind {
-                    // Codex needs the turn id and answers a request; a notification without it is
-                    // ignored and the turn keeps running (checked live on 0.177.3).
-                    Kind::Codex => match &active_turn {
-                        Some(turn_id) => {
-                            wire.request("turn/interrupt", json!({"threadId": remote_id, "turnId": turn_id})).await?;
-                            // Ending the turn leaves commands Codex moved to background
-                            // terminals running; Stop closes them too (experimental API,
-                            // checked live on 0.177.3).
-                            wire.request("thread/backgroundTerminals/clean", json!({"threadId": remote_id})).await?;
-                        }
-                        None => term.emit("[ERROR] no running turn to stop\r\n"),
-                    },
-                    Kind::Acp => {
-                        wire.send(&json!({
-                            "jsonrpc": "2.0",
-                            "method": "session/cancel",
-                            "params": {"sessionId": remote_id},
-                        })).await?;
-                    }
+                term.emit(STOPPING);
+                match turn_to_stop(ctx.kind, active_turn.as_deref()) {
+                    Some(id) => stop_turn(ctx.kind, &mut wire, &remote_id, id).await?,
+                    // Codex has not named the turn yet: it is stopped as soon as it does.
+                    None => stop_wanted = true,
                 }
                 // Messages already handed to this host are kept: Stop ends the turn, it does not
                 // discard what the person sent next.
             }
         }
-        if !busy && ctx.refused.swap(false, Ordering::Relaxed) && nudges < MOST_NUDGES {
+        if !turn.busy && ctx.refused.swap(false, Ordering::Relaxed) && nudges < MOST_NUDGES {
             nudges += 1;
             queued.push_front(GO_ON.to_owned());
         }
-        busy_flag.store(busy, Ordering::Relaxed);
-        while !busy {
+        busy_flag.store(turn.busy, Ordering::Relaxed);
+        while !turn.busy {
             let Some(prompt) = queued.pop_front() else {
                 break;
             };
             if let Some(on) = plan_command(&prompt) {
-                if plan.supported.load(Ordering::Relaxed) {
+                if let (Kind::Acp, Some((plan_id, default_id))) = (ctx.kind, &acp_modes) {
+                    let mode = if on { plan_id } else { default_id };
+                    let id = wire
+                        .request(
+                            "session/set_mode",
+                            json!({"sessionId": remote_id, "modeId": mode}),
+                        )
+                        .await?;
+                    asked.insert(id, Asked::Plan(on));
+                } else if plan.supported.load(Ordering::Relaxed) {
                     plan.on.store(on, Ordering::Relaxed);
-                    if let (Kind::Acp, Some((plan_id, default_id))) = (ctx.kind, &acp_modes) {
-                        let mode = if on { plan_id } else { default_id };
-                        let _ = wire
-                            .request(
-                                "session/set_mode",
-                                json!({"sessionId": remote_id, "modeId": mode}),
-                            )
-                            .await?;
-                    }
-                    term.emit(if on {
-                        "[RUN] plan mode on\r\n\r\n> "
-                    } else {
-                        "[RUN] plan mode off\r\n\r\n> "
-                    });
+                    term.emit(plan_line(on));
                 } else {
-                    term.emit("[ERROR] this agent has no plan mode\r\n\r\n> ");
+                    term.emit(&format!("[ERROR] {} has no plan mode\r\n\r\n> ", ctx.name));
                 }
                 continue;
             }
             if ctx.kind == Kind::Codex && prompt.trim() == "/compact" {
-                turn_request = Some(
+                turn.request = Some(
                     wire.request("thread/compact/start", json!({"threadId":remote_id}))
                         .await?,
                 );
+                term.turn_started();
                 term.emit("[RUN] compacting context...\r\n");
-                busy = true;
+                turn.busy = true;
                 busy_flag.store(true, Ordering::Relaxed);
                 continue;
             }
             if let Some(next) = prompt.strip_prefix("/model ") {
                 let next = next.trim();
-                if safe_model(next) {
+                let request = acp_model_request(ctx, &remote_id, model_option.as_deref(), next);
+                if ctx.kind == Kind::Acp && request.is_none() {
+                    term.emit(&format!(
+                        "[ERROR] {} does not let Noyce choose its model\r\n\r\n> ",
+                        ctx.name
+                    ));
+                } else if safe_model(next) {
                     model = Some(next.to_owned());
                     // Keep the chosen effort when the agent takes it; drop only one it does not.
                     effort =
                         effort.filter(|level| noyce_core::effort::supports(ctx.agent, None, level));
-                    if ctx.kind == Kind::Acp {
-                        let _ = wire
-                            .request(
-                                "session/set_model",
-                                json!({"sessionId": remote_id, "modelId": next}),
-                            )
-                            .await?;
+                    if let (Kind::Acp, Some((method, params))) = (ctx.kind, request) {
+                        // Said to be set once the agent took it.
+                        let id = wire.request(method, params).await?;
+                        asked.insert(id, Asked::Model(next.to_owned()));
+                    } else {
+                        term.emit(&format!("[RUN] model set to {next}\r\n\r\n> "));
                     }
-                    term.emit(&format!("[RUN] model set to {next}\r\n\r\n> "));
                 } else {
                     term.emit("[ERROR] unsupported model name\r\n\r\n> ");
                 }
                 continue;
             }
+            // A Stop that came too late for the turn before does not end this one.
+            while cancels.try_recv().is_ok() {}
+            ctx.log(|log| log.asked(&prompt));
             let id = match ctx.kind {
                 Kind::Codex => {
                     let prompt = match tools_note.take() {
@@ -956,49 +1284,83 @@ where
                     .await?
                 }
             };
-            turn_request = Some(id);
-            busy = true;
+            term.wrote(None);
+            turn.request = Some(id);
+            turn.busy = true;
+            turn.tools.clear();
+            term.turn_started();
             busy_flag.store(true, Ordering::Relaxed);
         }
     }
 }
 
-/// Renders one agent message and answers server requests (approvals fail closed).
+const STOPPING: &str = "\r\n[CANCEL] stopping this turn...\r\n";
+
+/// The turn to name when stopping: ACP cancels whatever runs, Codex needs the id of its turn.
+fn turn_to_stop(kind: Kind, active: Option<&str>) -> Option<&str> {
+    match kind {
+        Kind::Codex => active,
+        Kind::Acp => Some(""),
+    }
+}
+
+const fn plan_line(on: bool) -> &'static str {
+    if on {
+        "[RUN] plan mode on\r\n\r\n> "
+    } else {
+        "[RUN] plan mode off\r\n\r\n> "
+    }
+}
+
+fn not_set(model: &str, error: &Value) -> String {
+    format!(
+        "[ERROR] the model was not set to {model}: {}\r\n\r\n> ",
+        error_text(error)
+    )
+}
+
+/// Renders one agent message and answers server requests (approvals fail closed). `true` when
+/// the person pressed Stop while the agent waited for an answer.
 async fn handle_message<W: AsyncWrite + Unpin>(
     ctx: &Context,
     term: &Term,
     wire: &mut Wire<W>,
     message: &Value,
-    busy: &mut bool,
-    turn_request: Option<u64>,
-) -> Result<(), Error> {
+    turn: &mut Turn,
+    cancels: &mut mpsc::UnboundedReceiver<()>,
+) -> Result<bool, Error> {
     let method = message.get("method").and_then(Value::as_str);
     let has_id = message.get("id").is_some_and(|id| !id.is_null());
     match (method, has_id) {
-        (Some(_), true) => answer_server_request(ctx, term, wire, message).await,
+        (Some(_), true) => {
+            answer_server_request(ctx, term, wire, message, &turn.tools, cancels).await
+        }
         (Some(method), false) => {
-            render_notification(ctx.kind, term, method, message.get("params"), busy);
-            Ok(())
+            render_notification(ctx, term, method, message.get("params"), turn);
+            Ok(false)
         }
         (None, true) => {
-            if turn_request.is_some()
-                && message.get("id") == turn_request.map(|id| json!(id)).as_ref()
+            if turn.request.is_some()
+                && message.get("id") == turn.request.map(|id| json!(id)).as_ref()
             {
                 if let Some(error) = message.get("error") {
-                    term.emit(&format!("\r\n[ERROR] {}\r\n\r\n> ", error_text(error)));
-                    *busy = false;
+                    let text = error_text(error);
+                    let limit = term.failed(&text, false);
+                    ctx.log(|log| log.failed(&text, limit));
+                    turn.busy = false;
                 } else if ctx.kind == Kind::Acp {
                     let reason = message
                         .pointer("/result/stopReason")
                         .and_then(Value::as_str)
                         .unwrap_or("done");
                     term.emit(&format!("\r\n[DONE] {reason}\r\n\r\n> "));
-                    *busy = false;
+                    ctx.log(|log| log.ended(reason));
+                    turn.busy = false;
                 }
             }
-            Ok(())
+            Ok(false)
         }
-        _ => Ok(()),
+        _ => Ok(false),
     }
 }
 
@@ -1063,22 +1425,24 @@ fn error_text(error: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("request failed")
         .chars()
-        .take(200)
+        .take(400)
         .collect()
 }
 
 fn render_notification(
-    kind: Kind,
+    ctx: &Context,
     term: &Term,
     method: &str,
     params: Option<&Value>,
-    busy: &mut bool,
+    turn: &mut Turn,
 ) {
     let Some(params) = params else { return };
-    match (kind, method) {
+    match (ctx.kind, method) {
         (Kind::Codex, "item/agentMessage/delta") => {
             if let Some(delta) = params.get("delta").and_then(Value::as_str) {
                 term.emit(delta);
+                let id = params.get("itemId").and_then(Value::as_str);
+                term.wrote(Some((id.unwrap_or("reply"), delta)));
             }
         }
         (Kind::Codex, "item/started") => {
@@ -1092,7 +1456,7 @@ fn render_notification(
         }
         (Kind::Codex, "thread/compacted") => {
             term.emit("\r\n[DONE] context compacted\r\n\r\n> ");
-            *busy = false;
+            turn.busy = false;
         }
         (Kind::Codex, "turn/completed") => {
             let status = params
@@ -1104,24 +1468,51 @@ fn render_notification(
                 "failed" => "[ERROR] turn failed",
                 _ => "[DONE] turn complete",
             };
-            term.emit(&format!("\r\n{label}\r\n\r\n> "));
-            *busy = false;
+            // A failed turn says why in itself when no `error` came before it.
+            match params.pointer("/turn/error").filter(|it| it.is_object()) {
+                Some(error) => {
+                    term.failed(&error_text(error), codex_limit(error));
+                }
+                None => term.emit(&format!("\r\n{label}\r\n\r\n> ")),
+            }
+            turn.busy = false;
+        }
+        // Codex tries again by itself: the turn goes on.
+        (Kind::Codex, "error") if params["willRetry"] == true => {
+            let text = error_text(params.get("error").unwrap_or(&Value::Null));
+            term.emit(&format!("\r\n[WAIT] {text}\r\n"));
         }
         (Kind::Codex, "error") => {
             if let Some(error) = params.get("error") {
-                term.emit(&format!("\r\n[ERROR] {}\r\n", error_text(error)));
+                term.failed(&error_text(error), codex_limit(error));
             }
-            *busy = false;
+            turn.busy = false;
         }
         (Kind::Acp, "session/update") => {
             let update = params.get("update").unwrap_or(&Value::Null);
+            // What an agent repeats of an old chat while it opens it is not said again.
+            if turn.busy {
+                ctx.log(|log| log.update(update));
+            }
+            if let Some(id) = update.get("toolCallId").and_then(Value::as_str) {
+                let known = turn.tools.entry(id.to_owned()).or_default();
+                for (slot, key) in [(&mut known.0, "kind"), (&mut known.1, "title")] {
+                    if let Some(value) = update.get(key).filter(|it| it.is_string()) {
+                        *slot = value.clone();
+                    }
+                }
+            }
             match update.get("sessionUpdate").and_then(Value::as_str) {
                 Some("agent_message_chunk") => {
                     if let Some(text) = update.pointer("/content/text").and_then(Value::as_str) {
                         term.emit(text);
+                        let id = update.get("messageId").and_then(Value::as_str);
+                        term.wrote(Some((id.unwrap_or("reply"), text)));
                     }
                 }
                 Some("tool_call") => {
+                    // What follows a step is another message.
+                    term.wrote(None);
                     let title = update
                         .get("title")
                         .or_else(|| update.get("name"))
@@ -1136,50 +1527,116 @@ fn render_notification(
     }
 }
 
+/// Codex says apart from the words that the account's limit is reached.
+fn codex_limit(error: &Value) -> bool {
+    error["codexErrorInfo"] == "usageLimitExceeded"
+}
+
+/// A permission request that names its tool call by id only, with what the agent said about that
+/// call before (ACP lets it leave the rest out).
+fn with_known_tool(message: &Value, tools: &HashMap<String, (Value, Value)>) -> Value {
+    let mut message = message.clone();
+    if let Some(call) = message.pointer_mut("/params/toolCall")
+        && let Some((kind, title)) = call["toolCallId"].as_str().and_then(|id| tools.get(id))
+    {
+        for (key, value) in [("kind", kind), ("title", title)] {
+            if !call[key].is_string() && value.is_string() {
+                call[key] = value.clone();
+            }
+        }
+    }
+    message
+}
+
 /// Answers an approval request through the ADR 0032 API; anything else the host cannot serve
-/// gets a JSON-RPC error so the agent never waits on it.
+/// gets a JSON-RPC error so the agent never waits on it. `true` when the person pressed Stop
+/// instead of answering: the request is then cancelled and the turn is to be stopped.
 async fn answer_server_request<W: AsyncWrite + Unpin>(
     ctx: &Context,
     term: &Term,
     wire: &mut Wire<W>,
     message: &Value,
-) -> Result<(), Error> {
+    tools: &HashMap<String, (Value, Value)>,
+    cancels: &mut mpsc::UnboundedReceiver<()>,
+) -> Result<bool, Error> {
     let endpoint = (ctx.daemon)();
+    let mut stopped = false;
+    if ctx.kind == Kind::Acp && message["method"] == "elicitation/create" {
+        let Some(request) = acp_approvals::parse_elicitation(message) else {
+            wire.send(&json!({"jsonrpc": "2.0", "id": message["id"],
+                "error": {"code": -32602, "message": "Noyce shows forms with text, number, yes/no and choice fields only."}}))
+                .await?;
+            return Ok(false);
+        };
+        term.emit(ASKING);
+        let outcome = match &endpoint {
+            Some((port, token)) => {
+                let ask = codex_app_server::request_question_card(
+                    *port,
+                    token,
+                    &ctx.session_id,
+                    ctx.agent,
+                    &request.questions,
+                );
+                unless_stopped(cancels, ask).await.unwrap_or_else(|| {
+                    stopped = true;
+                    QuestionOutcome::NoDecision
+                })
+            }
+            None => QuestionOutcome::NoDecision,
+        };
+        term.emit(answered(&outcome));
+        wire.send(&acp_approvals::build_elicitation_response(
+            &request, &outcome,
+        ))
+        .await?;
+        return Ok(stopped);
+    }
     if ctx.kind == Kind::Codex
         && let Some(request) = codex_app_server::parse_user_input_request(message)
     {
-        term.emit("\r\n[WAIT] the agent is asking a question; answer it on the card\r\n");
+        term.emit(ASKING);
         let outcome = match &endpoint {
             Some((port, token)) => {
-                codex_app_server::request_daemon_answers(*port, token, &ctx.session_id, &request)
-                    .await
+                let ask = codex_app_server::request_daemon_answers(
+                    *port,
+                    token,
+                    &ctx.session_id,
+                    &request,
+                );
+                unless_stopped(cancels, ask).await.unwrap_or_else(|| {
+                    stopped = true;
+                    QuestionOutcome::NoDecision
+                })
             }
-            None => codex_app_server::QuestionOutcome::NoDecision,
+            None => QuestionOutcome::NoDecision,
         };
-        term.emit(match outcome {
-            codex_app_server::QuestionOutcome::Answered(_) => "[ANSWER] sent\r\n",
-            codex_app_server::QuestionOutcome::Skipped => "[SKIP] question skipped\r\n",
-            codex_app_server::QuestionOutcome::NoDecision => {
-                "[CANCEL] no answer; question cancelled\r\n"
-            }
-        });
-        return wire
-            .send(&codex_app_server::build_user_input_response(
-                &request, &outcome,
-            ))
-            .await;
+        term.emit(answered(&outcome));
+        wire.send(&codex_app_server::build_user_input_response(
+            &request, &outcome,
+        ))
+        .await?;
+        return Ok(stopped);
     }
     let response = match ctx.kind {
         Kind::Codex => codex_app_server::parse_server_request(message)
-            .map(|request| (request.tool.clone(), request.summary.clone(), request)),
+            .map(|request| (request.summary.clone(), request)),
         Kind::Acp => None,
     };
-    if let Some((tool, summary, request)) = response {
-        term.emit(&format!("\r\n[WAIT] approval needed: {tool} {summary}\r\n"));
+    if let Some((summary, request)) = response {
+        term.emit(&format!("\r\n[WAIT] approval needed: {summary}\r\n"));
         let outcome = match endpoint {
             Some((port, token)) => {
-                codex_app_server::request_daemon_approval(port, &token, &ctx.session_id, &request)
-                    .await
+                let ask = codex_app_server::request_daemon_approval(
+                    port,
+                    &token,
+                    &ctx.session_id,
+                    &request,
+                );
+                unless_stopped(cancels, ask).await.unwrap_or_else(|| {
+                    stopped = true;
+                    ApprovalOutcome::NoDecision
+                })
             }
             None => ApprovalOutcome::NoDecision,
         };
@@ -1189,14 +1646,15 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
             ApprovalOutcome::Deny => "[DENY] denied\r\n",
             ApprovalOutcome::NoDecision => "[CANCEL] no decision; request cancelled\r\n",
         });
-        return wire
-            .send(&codex_app_server::build_approval_response(
-                &request, outcome,
-            ))
-            .await;
+        wire.send(&codex_app_server::build_approval_response(
+            &request, outcome,
+        ))
+        .await?;
+        return Ok(stopped);
     }
     if ctx.kind == Kind::Acp
-        && let Some(request) = acp_approvals::parse_permission_request(message)
+        && let Some(request) =
+            acp_approvals::parse_permission_request(&with_known_tool(message, tools))
     {
         let free = request.is_free(ctx.talks);
         if ctx.skip_all_permissions || free {
@@ -1205,31 +1663,31 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
             } else {
                 "skipped permission prompt (Skip all)"
             };
-            term.emit(&format!(
-                "\r\n[ALLOW] {why}: {} {}\r\n",
-                request.tool, request.summary
-            ));
-            return wire
-                .send(&acp_approvals::build_permission_response(
-                    &request,
-                    AcpApprovalOutcome::Allow,
-                ))
-                .await;
+            term.emit(&format!("\r\n[ALLOW] {why}: {}\r\n", request.summary));
+            wire.send(&acp_approvals::build_permission_response(
+                &request,
+                AcpApprovalOutcome::Allow,
+            ))
+            .await?;
+            return Ok(false);
         }
         term.emit(&format!(
-            "\r\n[WAIT] approval needed: {} {}\r\n",
-            request.tool, request.summary
+            "\r\n[WAIT] approval needed: {}\r\n",
+            request.summary
         ));
         let outcome = match endpoint {
             Some((port, token)) => {
-                acp_approvals::request_daemon_approval(
+                let ask = acp_approvals::request_daemon_approval(
                     port,
                     &token,
                     ctx.agent,
                     &ctx.session_id,
                     &request,
-                )
-                .await
+                );
+                unless_stopped(cancels, ask).await.unwrap_or_else(|| {
+                    stopped = true;
+                    AcpApprovalOutcome::NoDecision
+                })
             }
             None => AcpApprovalOutcome::NoDecision,
         };
@@ -1238,21 +1696,39 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
             AcpApprovalOutcome::Deny => "[DENY] denied\r\n",
             AcpApprovalOutcome::NoDecision => "[CANCEL] no decision; request cancelled\r\n",
         });
-        if ctx.talks && outcome != AcpApprovalOutcome::Allow {
+        if ctx.talks && !stopped && outcome != AcpApprovalOutcome::Allow {
             ctx.refused.store(true, Ordering::Relaxed);
         }
-        return wire
-            .send(&acp_approvals::build_permission_response(&request, outcome))
-            .await;
+        wire.send(&acp_approvals::build_permission_response(&request, outcome))
+            .await?;
+        return Ok(stopped);
     }
-    let id = message.get("id").cloned().unwrap_or(Value::Null);
+    let method = message["method"].as_str().unwrap_or_default();
+    term.emit(&format!(
+        "\r\n[SKIP] {} asked for {method}, which Noyce does not offer\r\n",
+        ctx.name
+    ));
     wire.send(&json!({
         "jsonrpc": "2.0",
-        "id": id,
-        "error": {"code": -32601, "message": "unsupported by Noyce protocol host"},
+        "id": message["id"],
+        "error": {"code": -32601, "message": format!("Noyce does not offer {method}.")},
     }))
-    .await
+    .await?;
+    Ok(false)
 }
+
+const ASKING: &str = "\r\n[WAIT] the agent is asking a question; answer it on the card\r\n";
+
+const fn answered(outcome: &QuestionOutcome) -> &'static str {
+    match outcome {
+        QuestionOutcome::Answered(_) => "[ANSWER] sent\r\n",
+        QuestionOutcome::Skipped => "[SKIP] question skipped\r\n",
+        QuestionOutcome::NoDecision => "[CANCEL] no answer; question cancelled\r\n",
+    }
+}
+
+#[cfg(test)]
+mod contract_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1317,6 +1793,45 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader, duplex};
 
+    /// [`super::drive`] with a context of its own, so a test can spawn it.
+    #[allow(clippy::too_many_arguments)]
+    async fn drive<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+        ctx: Context,
+        term: Term,
+        reader: R,
+        writer: W,
+        prompts: mpsc::UnboundedReceiver<String>,
+        cancels: mpsc::UnboundedReceiver<()>,
+        steers: mpsc::UnboundedReceiver<crate::Steer>,
+        busy: Arc<AtomicBool>,
+        plan: Arc<crate::PlanMode>,
+    ) -> Result<(), Error> {
+        super::drive(
+            &ctx, term, reader, writer, prompts, cancels, steers, busy, plan,
+        )
+        .await
+    }
+
+    /// Answers one request outside a running chat.
+    async fn answer_alone(ctx: &Context, message: &Value) -> Value {
+        let mut wire = Wire {
+            out: Vec::<u8>::new(),
+            next_id: 1,
+        };
+        let (_stop, mut cancels) = mpsc::unbounded_channel();
+        answer_server_request(
+            ctx,
+            &term(),
+            &mut wire,
+            message,
+            &HashMap::new(),
+            &mut cancels,
+        )
+        .await
+        .expect("answer");
+        serde_json::from_slice(&wire.out).expect("json")
+    }
+
     /// Runs [`open_acp_session`] against a fake ACP agent whose answer to each request comes
     /// from `answer(method, session_new_count)`; returns the outcome and the requests seen.
     async fn open_against(answer: fn(&str, u32) -> Value) -> (Result<Value, Error>, Vec<String>) {
@@ -1360,7 +1875,9 @@ mod tests {
             next_id: 1,
         };
         let mut lines = BufReader::new(host_in).lines();
-        let result = open_acp_session(&mut wire, &mut lines, "C:/work", resume).await;
+        let mut ctx = context(Kind::Acp, Arc::new(|| None));
+        ctx.resume = resume.map(str::to_owned);
+        let result = open_acp_session(&ctx, &mut wire, &mut lines).await;
         drop(wire);
         drop(lines);
         (result, agent.await.expect("agent"))
@@ -1552,6 +2069,15 @@ mod tests {
             } else {
                 "antigravity"
             },
+            name: if kind == Kind::Codex {
+                "Codex".to_owned()
+            } else {
+                "Antigravity".to_owned()
+            },
+            profile: None,
+            log: Mutex::new(None),
+            ready: Arc::default(),
+            workspace: "C:/work".to_owned(),
             cwd: "C:/work".to_owned(),
             model: None,
             effort: (kind == Kind::Codex).then(|| "low".to_owned()),
@@ -2109,22 +2635,74 @@ mod tests {
         driver.abort();
     }
 
+    /// Both protocols feed the same growing message; a step ends it.
+    #[test]
+    fn text_deltas_make_the_message_being_written() {
+        let mut turn = Turn {
+            busy: true,
+            ..Turn::default()
+        };
+        let ctx = context(Kind::Codex, Arc::new(|| None));
+        let codex = term();
+        for (item, delta) in [("a", "One. Tw"), ("a", "o. Three"), ("b", "Next. ")] {
+            let params = json!({"threadId": "t", "turnId": "u", "itemId": item, "delta": delta});
+            let method = "item/agentMessage/delta";
+            render_notification(&ctx, &codex, method, Some(&params), &mut turn);
+            let output = codex.scrollback.lock().expect("lock");
+            let shown = output.writing.text().to_owned();
+            assert_eq!(
+                shown,
+                if item == "b" {
+                    "Next."
+                } else if delta == "One. Tw" {
+                    "One."
+                } else {
+                    "One. Two."
+                }
+            );
+        }
+        let ctx = context(Kind::Acp, Arc::new(|| None));
+        let acp = term();
+        let update = |update: Value| json!({"sessionId": "s", "update": update});
+        let chunk = |text: &str| {
+            update(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+            )
+        };
+        let mut hear = |params: Value| {
+            render_notification(&ctx, &acp, "session/update", Some(&params), &mut turn);
+            acp.scrollback
+                .lock()
+                .expect("lock")
+                .writing
+                .text()
+                .to_owned()
+        };
+        assert_eq!(hear(chunk("One. ")), "One.");
+        assert_eq!(hear(chunk("Two. ")), "One. Two.");
+        assert_eq!(
+            hear(update(json!({"sessionUpdate": "tool_call", "title": "ls"}))),
+            ""
+        );
+        assert_eq!(hear(chunk("After. ")), "After.");
+    }
+
     #[test]
     fn codex_error_notification_clears_busy() {
-        let (tx, _) = broadcast::channel(8);
-        let term = Term {
-            scrollback: Arc::new(Mutex::new(Scrollback::new(4096))),
-            tx,
+        let ctx = context(Kind::Codex, Arc::new(|| None));
+        let mut turn = Turn {
+            busy: true,
+            ..Turn::default()
         };
-        let mut busy = true;
+        let term = term();
         render_notification(
-            Kind::Codex,
+            &ctx,
             &term,
             "error",
             Some(&json!({"error": {"message": "Individual quota reached. Resets in 23m27s."}})),
-            &mut busy,
+            &mut turn,
         );
-        assert!(!busy, "error notification must clear busy state");
+        assert!(!turn.busy, "error notification must clear busy state");
     }
 
     #[tokio::test]
@@ -2139,15 +2717,6 @@ mod tests {
 
         let mut ctx = context(Kind::Acp, Arc::new(|| None));
         ctx.skip_all_permissions = true;
-        let (tx, _) = broadcast::channel(8);
-        let term = Term {
-            scrollback: Arc::new(Mutex::new(Scrollback::new(4096))),
-            tx,
-        };
-        let mut wire = Wire {
-            out: Vec::<u8>::new(),
-            next_id: 1,
-        };
         let req = json!({
             "jsonrpc": "2.0",
             "id": 99,
@@ -2160,10 +2729,7 @@ mod tests {
                 ]
             }
         });
-        answer_server_request(&ctx, &term, &mut wire, &req)
-            .await
-            .expect("answer");
-        let sent: Value = serde_json::from_slice(&wire.out).expect("json");
+        let sent = answer_alone(&ctx, &req).await;
         assert_eq!(sent["id"], 99);
         assert_eq!(sent["result"]["outcome"]["outcome"], "selected");
         assert_eq!(sent["result"]["outcome"]["optionId"], "opt-allow");
@@ -2176,10 +2742,6 @@ mod tests {
         let answer = async |talks: bool, name: &str, args: Value| {
             let mut ctx = context(Kind::Acp, Arc::new(|| None));
             ctx.talks = talks;
-            let mut wire = Wire {
-                out: Vec::<u8>::new(),
-                next_id: 1,
-            };
             let request = json!({
                 "jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
                 "params": {
@@ -2191,10 +2753,7 @@ mod tests {
                     ]
                 }
             });
-            answer_server_request(&ctx, &term(), &mut wire, &request)
-                .await
-                .expect("answer");
-            let sent: Value = serde_json::from_slice(&wire.out).expect("json");
+            let sent = answer_alone(&ctx, &request).await;
             sent["result"]["outcome"]["optionId"] == "allow"
         };
         let on = |server: &str| json!({"ServerName": server, "ToolName": "noyce_jake"});

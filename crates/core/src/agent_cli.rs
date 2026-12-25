@@ -79,6 +79,31 @@ impl AgentCli {
         }
     }
 
+    /// The command that brings the copy at `path` up to date: the installer it came from, run
+    /// again. `None` when something else put it there (Homebrew, winget, a system package), or
+    /// when Noyce knows no official command for that kind of install.
+    #[must_use]
+    pub fn update_command(&self, os: TargetOs, path: &str) -> Option<&'static str> {
+        let path = path.replace('\\', "/").to_lowercase();
+        let within = |folders: &[&str]| folders.iter().any(|folder| path.contains(folder));
+        let install = self.install_command(os);
+        if within(&["/npm/", "/.npm-global/", "/.nvm/", "/node_modules/"]) {
+            install.starts_with("npm ").then_some(install)
+        } else if within(&[
+            "/.local/bin/",
+            "/.claude/local/",
+            "/.gemini/bin/",
+            "/.opencode/bin/",
+            "/agy/bin/",
+            "/programs/",
+        ]) {
+            let native = self.repair_command(os);
+            (!native.starts_with("npm ")).then_some(native)
+        } else {
+            None
+        }
+    }
+
     /// "<binary> is not installed <where>. To install it, run: <command>".
     #[must_use]
     pub fn missing_message(&self, place: &str, os: TargetOs) -> String {
@@ -153,12 +178,13 @@ pub const TERMINAL_AGENTS: [(&str, &str); 4] = [
     ("gemini", "Gemini CLI"),
 ];
 
-/// Every program a scan looks for: the agent CLIs, then the terminal agents.
+/// Every program a scan looks for: the agent CLIs, the terminal agents, then the known ACP ones.
 pub fn scan_programs() -> impl Iterator<Item = &'static str> {
     AGENT_CLIS
         .iter()
         .map(|cli| cli.binary)
         .chain(TERMINAL_AGENTS.iter().map(|(program, _)| *program))
+        .chain(crate::acp::KNOWN.iter().map(|agent| agent.program))
 }
 
 /// A terminal program name, without a path, whitespace, or shell syntax.
@@ -553,6 +579,63 @@ pub fn parse_scan(stdout: &str) -> Option<CliScan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_is_the_installer_the_copy_came_from() {
+        let update =
+            |id: &str, os, path: &str| find(id).and_then(|cli| cli.update_command(os, path));
+        let (linux, mac, windows) = (TargetOs::Linux, TargetOs::MacOs, TargetOs::Windows);
+        for (id, os, path, wanted) in [
+            (
+                "claude",
+                linux,
+                "/home/u/.local/bin/claude",
+                Some("claude.ai/install.sh"),
+            ),
+            (
+                "codex",
+                linux,
+                "/home/u/.nvm/versions/node/v22/bin/codex",
+                Some("npm install -g @openai/codex"),
+            ),
+            (
+                "codex",
+                linux,
+                "/home/u/.local/bin/codex",
+                Some("codex/install.sh"),
+            ),
+            (
+                "codex",
+                windows,
+                r"C:\Users\u\AppData\Roaming\npm\codex.cmd",
+                Some("npm install -g @openai/codex"),
+            ),
+            (
+                "agy",
+                windows,
+                r"C:\Users\u\AppData\Local\agy\bin\agy.exe",
+                Some("install.ps1"),
+            ),
+            ("claude", mac, "/opt/homebrew/bin/claude", None),
+            ("codex", linux, "/usr/bin/codex", None),
+            ("claude", linux, "/home/u/.npm-global/bin/claude", None),
+            (
+                "opencode",
+                windows,
+                r"C:\Users\u\.opencode\bin\opencode.exe",
+                None,
+            ),
+        ] {
+            let command = update(id, os, path);
+            assert_eq!(command.is_some(), wanted.is_some(), "{path}");
+            assert!(
+                command
+                    .unwrap_or_default()
+                    .contains(wanted.unwrap_or_default()),
+                "{path}"
+            );
+        }
+    }
 
     #[test]
     fn every_agent_has_one_entry_and_an_install_command_per_os() {

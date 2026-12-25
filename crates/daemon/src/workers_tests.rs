@@ -1030,16 +1030,38 @@ fn worker_preview_skips_shell_prompts() {
     assert!(worker_output_line("Implemented tests"));
 }
 
-#[test]
-fn active_worker_sessions_are_protected_from_hibernation() {
-    let db = Database::open_in_memory().expect("db");
-    db.conn_execute_pref(
-        WORKERS_KEY,
-        r#"[{"session_id":"worker","state":"stalled"}]"#,
-    )
-    .expect("stored");
-    assert!(protects_from_hibernation(&db, "worker"));
-    assert!(!protects_from_hibernation(&db, "other"));
+/// A one-task worker as it is stored.
+pub(crate) fn saved(chat: &str, state: &str) -> Value {
+    json!({
+        "id": "one", "lead_id": "lead-1", "agent": "codex", "agent_name": "Codex", "provider": "codex",
+        "task": "Work", "session_id": chat, "state": state, "started_at": "", "finished_at": "x",
+        "last_output_at": "", "last_line": "", "limit_used_pct": null, "report": null, "error": "It crashed",
+        "steps": fresh_steps(), "pr_url": null, "pr_number": null, "retried_as": null,
+        "worktree": {"session_id": chat, "repo": "/r", "path": "/t", "cwd": "/t", "branch": "worker/x",
+            "base_branch": "main", "base_commit": "0", "created_at": ""},
+    })
+}
+
+/// Of either kind, and also once its chat runs in another host: after a restart, or after the
+/// person resumed it or went back in it.
+#[tokio::test]
+async fn workers_at_work_are_protected_from_hibernation() {
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+    let (_, planned) = crate::lead::tests::plan_worker(&db, "lead-1", "codex").await;
+    let guard = db.lock().await;
+    let workers = json!([saved("worker", "stalled"), saved("done", "finished")]);
+    guard
+        .conn_execute_pref(WORKERS_KEY, &workers.to_string())
+        .expect("stored");
+    for (chat, host) in [("worker", "resume-1"), (planned.as_str(), "resume-2")] {
+        guard
+            .save_conversation_launch(chat, "codex", "/r", None)
+            .expect("chat");
+        guard.continue_conversation(chat, host).expect("host");
+        let root = guard.conversation_id(host).expect("root");
+        assert!(kept_awake(&guard).contains(&root), "{chat}");
+    }
+    assert_eq!(kept_awake(&guard).len(), 2);
 }
 
 #[test]
@@ -1165,7 +1187,7 @@ fn agent_choices_use_installs_found_before_the_read() {
     assert_eq!(choices[1]["origin"], "wsl:Ubuntu");
 }
 
-fn seed_tray_session(
+pub(crate) fn seed_tray_session(
     db: &mut Database,
     id: &str,
     agent: noyce_core::AgentId,
@@ -1725,15 +1747,8 @@ fn a_message_taken_right_before_a_restart_still_sets_the_worker_to_work() {
         report: Some(1),
         tail: 2,
     };
-    let mut worker: Worker = serde_json::from_value(json!({
-        "id": "one", "lead_id": "lead-1", "agent": "codex", "agent_name": "Codex", "provider": "codex",
-        "task": "Work", "session_id": "chat", "state": "failed", "started_at": "", "finished_at": "x",
-        "last_output_at": "", "last_line": "", "limit_used_pct": null, "report": null, "error": "It crashed",
-        "steps": fresh_steps(), "pr_url": null, "pr_number": null, "retried_as": null,
-        "worktree": {"session_id": "chat", "repo": "/r", "path": "/t", "cwd": "/t", "branch": "worker/x",
-            "base_branch": "main", "base_commit": "0", "created_at": ""},
-    }))
-    .expect("a worker saved before messages existed");
+    let mut worker: Worker = serde_json::from_value(saved("chat", "failed"))
+        .expect("a worker saved before messages existed");
     assert_eq!((worker.told, &worker.next, &worker.base), (0, &None, &None));
     take_message(&mut worker);
     assert_eq!(worker.state, WorkerState::Failed, "no message, no change");
@@ -1857,7 +1872,7 @@ async fn a_paused_worker_closes_its_agent_stays_paused_and_is_told_once() {
         let guard = rig.supervisor.db.lock().await;
         assert!(crate::pause::holds(&guard, chat, "worker-lead-other"));
         assert!(!crate::pause::holds(&guard, chat, "worker-lead-p"));
-        assert!(protects_from_hibernation(&guard, chat));
+        assert!(kept_awake(&guard).contains(chat));
     }
     // The message that asks for it sets nothing to work again.
     rig.supervisor.expect_message(chat, "worker-lead-p").await;
@@ -1930,7 +1945,15 @@ async fn a_worker_whose_terminal_went_away_with_the_computer_is_paused_not_faile
     let worker = rig
         .until(&started.id, "running", |w| w.state == WorkerState::Running)
         .await;
+    let host = noyce_pty::load_session_record(&worker.session_id).expect("record");
     rig.cleanup(&worker).await;
+    // Its last act is to write that it was stopped.
+    for _ in 0..100 {
+        if !noyce_pty::is_pid_alive(host.host_pid) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     noyce_pty::write_exit_info(
         &worker.session_id,
         &noyce_pty::ExitInfo {
@@ -1971,4 +1994,139 @@ async fn a_used_up_limit_is_said_in_plain_words() {
         }
     }
     assert_eq!(used_up(&db, "claude-code"), None);
+}
+
+/// A plan of `lead-1` whose only worker has finished with a new file in its worktree.
+async fn finished_plan_worker(rig: &Rig) -> (String, String, WorktreeRecord) {
+    let db = &rig.supervisor.db;
+    crate::lead::tests::know(&*db.lock().await, "lead-1");
+    let (plan, chat) = crate::lead::tests::plan_worker(db, "lead-1", "codex").await;
+    let root = rig.supervisor.host.worktrees_root();
+    let branch = format!("orch/{plan}-w1");
+    let tree = wt::create(&root, &rig.repo, &chat, Some(&branch))
+        .await
+        .expect("worktree");
+    std::fs::write(Path::new(&tree.path).join("feature.txt"), "feature\n").expect("work");
+    crate::orchestration::finish_in(db, &plan, "w1", tree.clone()).await;
+    (plan, chat, tree)
+}
+
+/// Goes on as the background loop of plans does until `step` of the worker `id` is `state`.
+async fn until_step(rig: &Rig, id: &str, step: &str, state: StepState) -> Job {
+    for _ in 0..150 {
+        crate::orchestration::take_steps(&rig.supervisor).await;
+        if let Some(job) = rig.supervisor.job(id).await
+            && job.step(step) == state
+        {
+            return job;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let job = rig.supervisor.job(id).await;
+    unreachable!("timed out waiting for {step} {state:?}: {job:?}")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_worker_gets_checks_pull_request_and_merge_like_a_one_task_worker() {
+    if !crate::isolated_home(
+        "workers::tests::a_plan_worker_gets_checks_pull_request_and_merge_like_a_one_task_worker",
+    ) {
+        return;
+    }
+    let rig = rig("exit 0", 300);
+    rig.settings(|s| s.checks_command = "exit 0".into()).await;
+    let (plan, chat, tree) = finished_plan_worker(&rig).await;
+    let id = plan_key(&plan, "w1");
+    until_step(&rig, &id, "checks", StepState::Passed).await;
+    let db = &rig.supervisor.db;
+    // What leaves the computer is the person's step, whoever leads the worker.
+    for step in ["pr", "merge"] {
+        let ask = json!({"type": "workers_step", "lead_id": "lead-1", "plan_id": plan, "worker_id": "w1", "step": step});
+        assert_eq!(remote_command(db, &ask).await["message"], PERSONS_STEP);
+    }
+    for _ in 0..3 {
+        crate::orchestration::take_steps(&rig.supervisor).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(rig.forge.created.lock().expect("created").is_empty());
+    let early = rig.supervisor.click(&id, "merge").await;
+    assert!(early.expect_err("no pull request").contains("first"));
+
+    rig.supervisor.click(&id, "pr").await.expect("pr click");
+    let job = until_step(&rig, &id, "pr", StepState::Passed).await;
+    assert_eq!(job.pr_number, Some(7));
+    assert_eq!(job.title, "First");
+    assert_eq!(
+        *rig.forge.created.lock().expect("created"),
+        std::slice::from_ref(&tree.branch)
+    );
+    assert!(rig.forge.merged.lock().expect("merged").is_empty());
+    rig.supervisor
+        .click(&id, "merge")
+        .await
+        .expect("merge click");
+    until_step(&rig, &id, "merge", StepState::Passed).await;
+    assert_eq!(*rig.forge.merged.lock().expect("merged"), vec![7]);
+    assert!(!Path::new(&tree.path).exists(), "its worktree is gone");
+    let guard = db.lock().await;
+    assert!(guard.chat_presentation(&chat).expect("chat").1, "archived");
+    let mine = crate::lead::mine(&guard, "lead-1", Some(&plan), Some("w1")).expect("mine");
+    assert_eq!(mine[0].closed, Some(MERGED));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_worker_is_merged_unasked_only_for_a_chat_that_allows_it() {
+    if !crate::isolated_home(
+        "workers::tests::a_plan_worker_is_merged_unasked_only_for_a_chat_that_allows_it",
+    ) {
+        return;
+    }
+    let rig = rig("exit 0", 300);
+    rig.settings(|s| s.checks_command = "exit 0".into()).await;
+    let (plan, _, _) = finished_plan_worker(&rig).await;
+    let id = plan_key(&plan, "w1");
+    let db = &rig.supervisor.db;
+    // Nothing starts unasked while the plan is paused.
+    assert!(
+        crate::orchestration::hold(db, "lead-1", Some(&plan), true)
+            .await
+            .is_ok_and(|held| !held),
+        "a finished plan has nothing to hold back"
+    );
+    until_step(&rig, &id, "checks", StepState::Passed).await;
+    let allow =
+        |on: bool| json!({"type": "workers_auto_merge", "lead_id": "lead-1", "enabled": on});
+    assert_eq!(remote_command(db, &allow(true)).await["enabled"], true);
+    until_step(&rig, &id, "merge", StepState::Passed).await;
+    assert_eq!(*rig.forge.merged.lock().expect("merged"), vec![7]);
+    let _ = remote_command(db, &allow(false)).await;
+    assert!(!rig.supervisor.auto("lead-1").await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_done_unasked_for_plan_workers_from_before_the_steps() {
+    if !crate::isolated_home(
+        "workers::tests::nothing_is_done_unasked_for_plan_workers_from_before_the_steps",
+    ) {
+        return;
+    }
+    let rig = rig("exit 0", 300);
+    rig.settings(|s| {
+        s.checks_command = "exit 0".into();
+        s.auto_merge_leads = vec!["lead-1".into()];
+    })
+    .await;
+    let (plan, _, _) = finished_plan_worker(&rig).await;
+    let id = plan_key(&plan, "w1");
+    // As such a worker was stored: no steps, and its worktree only in Noyce's own notes.
+    let forget = |w: Steps<'_>| w.list.clear();
+    rig.supervisor.steps(&id, forget).await.expect("worker");
+    for _ in 0..3 {
+        crate::orchestration::take_steps(&rig.supervisor).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(rig.supervisor.job(&id).await.expect("job").steps.is_empty());
+    // Asked for, the checks run there too.
+    rig.supervisor.rerun_checks(&id).await.expect("checks");
+    until_step(&rig, &id, "checks", StepState::Passed).await;
 }

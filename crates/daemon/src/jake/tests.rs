@@ -592,6 +592,124 @@ async fn failed_checks_go_away_when_they_pass_or_the_pull_request_is_closed() {
     assert_eq!(look(&[], same).await, others, "merged or closed");
 }
 
+/// Branches whose merge conflicts still are in the brief.
+async fn conflicts(db: &Mutex<Database>) -> Vec<String> {
+    let items = db.lock().await.jake_brief_items(false).unwrap();
+    let kept = items
+        .into_iter()
+        .filter(|it| it.kind == BriefKind::MergeConflict);
+    let mut kept: Vec<String> = kept.map(|it| it.event.title).collect();
+    kept.sort();
+    kept
+}
+
+#[tokio::test]
+async fn a_merge_conflict_goes_away_when_it_is_solved() {
+    let db = database(&settings(&[EventSource::Local]));
+    let look = async |found: Option<&[(&str, Option<bool>)]>| {
+        let found = found.map(|it| it.iter().map(|it| (it.0.to_owned(), it.1)).collect());
+        learn(&db, EventSource::Local, local::conflicts(found)).await;
+        conflicts(&db).await
+    };
+    let (yes, no) = (Some(true), Some(false));
+    let both = ["jake/a", "jake/b"];
+    let first = [(both[0], yes), (both[1], yes), ("fix/mine", yes)];
+    assert_eq!(look(Some(&first)).await, both);
+    assert_eq!(look(None).await, both, "nothing was checked yet");
+    let unknown = [(both[0], None), (both[1], None)];
+    assert_eq!(look(Some(&unknown)).await, both, "could not be checked");
+    assert_eq!(
+        look(Some(&[(both[0], no), (both[1], yes)])).await,
+        ["jake/b"]
+    );
+    assert_eq!(look(Some(&[(both[0], yes), (both[1], yes)])).await, both);
+    assert!(look(Some(&[])).await.is_empty(), "the worktrees are gone");
+}
+
+#[tokio::test]
+async fn a_merge_conflict_goes_away_when_the_pull_request_is_closed() {
+    for (source, other, link, prefix) in [
+        (
+            EventSource::Github,
+            EventSource::Gitlab,
+            "https://github.com/acme/shop/pull/7",
+            "checks:",
+        ),
+        (
+            EventSource::Gitlab,
+            EventSource::Github,
+            "https://gitlab.com/acme/shop/-/merge_requests/7",
+            "checks:",
+        ),
+        (
+            EventSource::Bitbucket,
+            EventSource::Github,
+            "https://bitbucket.org/acme/shop/pull-requests/7",
+            "checks:acme/shop#",
+        ),
+    ] {
+        let db = database(&settings(&[EventSource::Local]));
+        let old = chrono::Utc::now() - chrono::Duration::hours(1);
+        let task = noyce_store::JakeTask {
+            id: "t".into(),
+            source: EventSource::Linear,
+            external_id: "NOY-7".into(),
+            project_id: "p".into(),
+            repo: None,
+            ticket_key: "NOY-7".into(),
+            title: "Cart".into(),
+            body: String::new(),
+            url: None,
+            template: Template::ImplementOnly,
+            status: TaskStatus::Published,
+            wait: None,
+            branch: Some("jake/noy-7".into()),
+            auto_started_at: None,
+            started_at: None,
+            wanted: None,
+            created_at: old,
+            updated_at: old,
+        };
+        let opened = noyce_store::OutboxRow {
+            id: "o".into(),
+            task_id: "t".into(),
+            seq: 1,
+            kind: noyce_core::jake::TrustedAction::PrReady,
+            target: "jake/noy-7".into(),
+            body: "Ready.".into(),
+            state: noyce_core::jake::OutboxState::Published,
+            commit: None,
+            external_ref: Some(link.into()),
+            error: None,
+            created_at: old,
+            approved_at: Some(old),
+            published_at: Some(old),
+        };
+        {
+            let db = db.lock().await;
+            db.jake_save_task(&task).unwrap();
+            db.jake_add_outbox(&opened).unwrap();
+        }
+        let found = ["jake/noy-7", "jake/noy-8"].map(|it| (it.to_owned(), Some(true)));
+        let polled = local::conflicts(Some(found.to_vec()));
+        learn(&db, EventSource::Local, polled).await;
+        let answer = |listed: &[&str]| Polled {
+            listed: listed.iter().map(|it| (*it).to_owned()).collect(),
+            ..Polled::default()
+        };
+        learn(&db, source, answer(&[])).await;
+        assert_eq!(conflicts(&db).await.len(), 2, "not a whole answer");
+        learn(&db, other, answer(&["checks:"])).await;
+        assert_eq!(conflicts(&db).await.len(), 2, "another service");
+        learn(&db, source, answer(&[prefix])).await;
+        assert_eq!(conflicts(&db).await, ["jake/noy-8"], "{link}");
+        // The branch still does not merge, which is not news.
+        let polled = local::conflicts(Some(found.to_vec()));
+        learn(&db, EventSource::Local, polled).await;
+        assert_eq!(conflicts(&db).await, ["jake/noy-8"], "{link}");
+    }
+}
+
 #[tokio::test]
 async fn failed_checks_go_away_on_gitlab_too() {
     let (fake, url) = serve().await;

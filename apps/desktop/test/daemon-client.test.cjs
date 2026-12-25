@@ -117,6 +117,44 @@ test('no daemon is started again once Noyce quits', async () => {
   assert.ok(Date.now() - began < 5000, 'the wait ends with it');
 });
 
+test('the wait goes on while the chats are copied or updated', async () => {
+  const { startDaemon } = require('../dist/daemon-client.js');
+  const began = Date.now();
+  const working = () => ({ working: Date.now() - began < 900, problem: '' });
+  const read = async () => (Date.now() - began > 1100 ? 'http://127.0.0.1:1/' : null);
+  assert.equal(await startDaemon(() => ({ exitedEarly: () => false }), read, 400, 20, working), 'http://127.0.0.1:1/');
+});
+
+test('a daemon that ended because of the chats is not started again', async () => {
+  const { startDaemon } = require('../dist/daemon-client.js');
+  let spawns = 0;
+  const began = Date.now();
+  assert.equal(await startDaemon(() => { spawns++; return { exitedEarly: () => true }; }, async () => null, 10_000, 20, () => ({ working: false, problem: 'No room.' })), null);
+  assert.equal(spawns, 1);
+  assert.ok(Date.now() - began < 5000, 'it is said at once');
+});
+
+test('what the daemon does with the chats is read from its folder, and a process that ended does nothing', async () => {
+  const { databaseNow } = require('../dist/daemon-client.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'noyce-database-now-'));
+  const nothing = { working: false, problem: '', offer: null };
+  try {
+    assert.deepEqual(databaseNow(dir), nothing);
+    await fs.mkdir(path.join(dir, 'state.db-copies'));
+    const say = now => fs.writeFile(path.join(dir, 'state.db-copies', 'now.json'), now);
+    await say(JSON.stringify({ pid: process.pid }));
+    assert.equal(databaseNow(dir).working, true);
+    assert.equal(databaseNow(dir, () => false).working, false);
+    await say(JSON.stringify({ problem: 'No room.', why: 'no room', offer: { name: 'a.db', made_at: '2026-12-25T14:03:00Z' } }));
+    assert.deepEqual(databaseNow(dir), { working: false, problem: 'No room.', offer: { name: 'a.db', madeAt: '2026-12-25T14:03:00Z' } });
+    await say(JSON.stringify({ problem: 'No room.', why: 'no room', offer: null }));
+    assert.equal(databaseNow(dir).offer, null);
+    for (const broken of ['{"pid":', 'null', '[]', '7']) { await say(broken); assert.deepEqual(databaseNow(dir), nothing, broken); }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('only a started child that has not exited counts as running', async () => {
   const { childRunning } = require('../dist/daemon-client.js');
   const { spawn } = require('node:child_process');

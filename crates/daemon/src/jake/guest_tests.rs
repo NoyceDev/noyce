@@ -109,8 +109,10 @@ pub(super) async fn all(db: &Db) -> Vec<AutomationRun> {
 /// Waits until the folder of the newest run is ready for its agent.
 pub(super) async fn queued(db: &Db) -> AutomationRun {
     for _ in 0..500 {
-        let run = all(db).await.pop().unwrap();
-        if run.status != RunStatus::AwaitingApproval {
+        // The step is saved a moment after the tick that started it.
+        if let Some(run) = all(db).await.pop()
+            && run.status != RunStatus::AwaitingApproval
+        {
             return run;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;

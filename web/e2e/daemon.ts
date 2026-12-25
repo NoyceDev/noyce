@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -166,6 +166,16 @@ export async function startDaemon(options: {
     async stop() {
       child.kill();
       await new Promise((resolve) => setTimeout(resolve, 300));
+      // Terminals outlive the service on purpose, so the ones of this home are ended by hand.
+      const sessions = path.join(home, 'sessions');
+      for (const name of await readdir(sessions).catch(() => [])) {
+        try {
+          const { host_pid: pid } = JSON.parse(await readFile(path.join(sessions, name), 'utf8')) as { host_pid: number };
+          if (pid > 1) process.kill(pid);
+        } catch {
+          /* it ended already, or the file is no record */
+        }
+      }
       await rm(home, { recursive: true, force: true }).catch(() => undefined);
       if (emptyBin) await rm(emptyBin, { recursive: true, force: true }).catch(() => undefined);
     },

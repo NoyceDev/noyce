@@ -1,13 +1,11 @@
 const { app, BrowserWindow, session, ipcMain } = require('electron');
 const { createServer } = require('node:http');
-const { mkdtempSync } = require('node:fs');
-const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { WebSocketServer } = require('ws');
 const { isAllowedResource, windowChrome } = require('../dist/security.js');
 const { handleLinks } = require('../dist/links.js');
 
-app.setPath('userData', mkdtempSync(path.join(tmpdir(), 'noyce-electron-test-')));
+app.setPath('userData', process.argv.at(-1));
 const timeout = setTimeout(() => { console.error('Terminal WebSocket timed out'); app.exit(1); }, 15000);
 app.whenReady().then(async () => {
   const server = createServer((_request, response) => {
