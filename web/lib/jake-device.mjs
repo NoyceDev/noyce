@@ -14,10 +14,10 @@ export const OLDER_LIST = 'Your account answered with an older state of Jake\'s 
 export const NOT_OURS = 'The list of devices in your account was not written by one of your devices. This device keeps what it had.';
 export const OTHER_KEY = 'The list of devices in your account names a device under a key that is not its own. This device did not take that list.';
 
-const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-const unhex = text => Uint8Array.from(text.match(/../g) ?? [], pair => Number.parseInt(pair, 16));
+export const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+export const unhex = text => Uint8Array.from(text.match(/../g) ?? [], pair => Number.parseInt(pair, 16));
 const letters = bytes => Array.from(bytes, byte => LETTERS[byte % 32]).join('');
-const mac = async (key, text) => {
+export const mac = async (key, text) => {
   const imported = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', imported, encoder.encode(text)));
 };
@@ -26,18 +26,18 @@ const zero = { name: 'AES-GCM', iv: new Uint8Array(12) };
 // One sealed value, as `lock` and `unlock` in crates/core/src/jake/vault.rs: a key of its own from
 // Jake's key, the place and a new salt, so it encrypts once and the nonce can be zero.
 const cipher = async (secret, place, use) => crypto.subtle.importKey('raw', await mac(unhex(secret), place), 'AES-GCM', false, [use]);
-const lock = async (secret, place, text, salt) => {
+export const lock = async (secret, place, text, salt) => {
   const at = `${place}|${hex(salt)}`;
   const sealed = await crypto.subtle.encrypt({ ...zero, additionalData: encoder.encode(at) }, await cipher(secret, at, 'encrypt'), encoder.encode(text));
   return hex(salt) + hex(new Uint8Array(sealed));
 };
-const unlock = async (secret, place, sealed) => {
+export const unlock = async (secret, place, sealed) => {
   if (typeof sealed !== 'string' || !/^([0-9a-f]{2}){32,}$/.test(sealed)) throw new Error('Not sealed');
   const at = `${place}|${sealed.slice(0, 32)}`;
   const opened = await crypto.subtle.decrypt({ ...zero, additionalData: encoder.encode(at) }, await cipher(secret, at, 'decrypt'), unhex(sealed.slice(32)));
   return new TextDecoder().decode(opened);
 };
-const count = it => Number.isSafeInteger(it) && it >= 1;
+export const count = it => Number.isSafeInteger(it) && it >= 1;
 const seconds = () => Math.floor(Date.now() / 1000);
 const check = async random => letters((await digest(`noyce-jake-join-check-v1|${random}`)).subarray(0, 4));
 // Compares all of both, so how long it takes says nothing about where they differ.
@@ -242,7 +242,7 @@ const openList = async (key, account, of, row, version) => {
   const devices = [];
   for (const it of list.devices) devices.push(await member(it));
   if (new Set(devices.map(it => it.id)).size !== devices.length) throw new Error(NOT_OURS);
-  return devices;
+  return { devices, floor: list.floor };
 };
 
 /**
@@ -260,7 +260,7 @@ export async function listUnder(account, key, row, seen) {
     if (now.version < seen.version || (now.version === seen.version && now.digest !== seen.digest)) throw new Error(OLDER_LIST);
     if (now.version === seen.version) return null;
   }
-  return { devices: await openList(key, account, 'devices', row, row.version), seen: now };
+  return { ...await openList(key, account, 'devices', row, row.version), seen: now };
 }
 
 /**
@@ -272,13 +272,13 @@ export async function listUnder(account, key, row, seen) {
  *
  * `kept` is what this device remembers: its keys (oldest first), the devices of the last list it
  * took, what it saw of that list, what it knows of the others (`known`), and whether a list ever
- * named it (`listed`). Answers the same, further along: with `cannot` when a link is missing (it
+ * named it (`listed`), and the oldest generation it still reads (`floor`). Answers the same, further along: with `cannot` when a link is missing (it
  * keeps its keys and looks again next time), with `said` when the account answered something this
  * device did not take, or `{ removed: true }` when a device with Jake's key took this one off.
  */
 export async function follow(cloud, account, me, local, kept, now = seconds()) {
-  let { keys, members, seen, known = {}, listed = false } = kept;
-  const here = more => ({ keys, members, seen, known, listed, cannot: false, said: null, ...more });
+  let { keys, members, seen, known = {}, listed = false, floor = 1 } = kept;
+  const here = more => ({ keys, members, seen, known, listed, floor, cannot: false, said: null, ...more });
   const holder = await cloud.account();
   if (!holder) return here({ cannot: true });
   if (!count(holder.generation) || holder.generation < keys.at(-1).generation) return here({ said: OLDER_LIST });
@@ -288,11 +288,11 @@ export async function follow(cloud, account, me, local, kept, now = seconds()) {
     // No closing list, or one that this key does not open or that is no list: a link is missing.
     const last = closed && typeof closed.sealed === 'string' ? await openList(newest, account, 'devices-closed', closed, 1).catch(() => null) : null;
     if (!last) return here({ cannot: true });
-    if (!last.some(it => it.id === me.id && it.key === me.key)) return { removed: true };
+    if (!last.devices.some(it => it.id === me.id && it.key === me.key)) return { removed: true };
     let next = null;
     // The generation after this one and no other: none is ever skipped.
     for (const row of (await cloud.keys(me.id)).filter(it => it.generation === newest.generation + 1)) {
-      const sender = last.find(it => it.id === row.sender);
+      const sender = last.devices.find(it => it.id === row.sender);
       // What does not open was not sealed for this device by a device on the closing list.
       next = sender ? await openKey(local, me.id, account, sender, row).catch(() => null) : null;
       if (next) break;
@@ -318,6 +318,8 @@ export async function follow(cloud, account, me, local, kept, now = seconds()) {
       ({ members, known } = take(known, list.devices, now));
       seen = list.seen;
       listed = true;
+      // Only goes up, as Keyring::raise_floor: nothing sealed with an older key is taken any more.
+      floor = Math.max(floor, Math.min(list.floor, keys.at(-1).generation));
     }
   }
   return here();

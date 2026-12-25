@@ -56,6 +56,19 @@ export async function forgetDevice(owner:string,desktop?:string) {
   });} finally {db.close();}
 }
 
+/** What this browser kept of Jake (app-ui/data/jake-account.ts). */
+const dropJake = () => new Promise<void>((resolve)=>{const gone=indexedDB.deleteDatabase('noyce-jake-account');gone.onsuccess=gone.onerror=gone.onblocked=()=>resolve();});
+
+/** Removes Jake's keys from this browser, and what it kept of him (app-ui/data/jake-account.ts). */
+export async function forgetJake() {
+  const db=await database();
+  try {await new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction('devices','readwrite');tx.objectStore('devices').delete('jake');
+    tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+  });} finally {db.close();}
+  await dropJake();
+}
+
 /** Removes every remembered desktop and enrollment key on this browser, so the next connection must pair again. */
 export async function forgetAllDevices() {
   const db=await database();
@@ -63,6 +76,7 @@ export async function forgetAllDevices() {
     const tx=db.transaction('devices','readwrite');tx.objectStore('devices').clear();
     tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
   });} finally {db.close();}
+  await dropJake();
 }
 
 export async function deviceProof(key:CryptoKey,context:string) {
