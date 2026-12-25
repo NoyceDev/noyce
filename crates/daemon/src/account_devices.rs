@@ -25,13 +25,13 @@ struct Request {
     /// Unix time the device last connected. Kept only in the saved approved record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_connected_at: Option<i64>,
-    /// The yes of a device with Jake's key, as the account has it (`lost`).
+    /// The yes of one of Jake's devices, as the account has it (`lost`).
     #[serde(default, skip_serializing)]
     vouch: Option<Value>,
-    /// The generation of the key of Jake's that yes was made with. Absent when the person said yes
-    /// here, or when nobody had to be asked.
+    /// Which of Jake's devices said that yes, by its id. Absent when the person said yes here, or
+    /// when nobody had to be asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    vouched: Option<i64>,
+    vouched: Option<String>,
 }
 
 impl Request {
@@ -541,15 +541,15 @@ impl AccountDevices {
             return Ok(());
         }
         let mut connections_changed = false;
-        let keys = lost::keys_for(&state).await;
+        let jake = lost::jake_for(&state).await;
         state.waiting.clear();
         for request in requests.values() {
             if request.revoked {
                 continue;
             }
-            let vouched = match state.yes(request, keys.as_ref()) {
+            let vouched = match state.yes(request, jake.as_ref()) {
                 lost::Yes::Here => None,
-                lost::Yes::Vouched(generation) => Some(generation),
+                lost::Yes::Vouched(by) => Some(by),
                 lost::Yes::NotYet => {
                     // One whose yes ended is closed at once, and asks again from the start.
                     if state.approved.remove(&request.id).is_some()
@@ -575,7 +575,7 @@ impl AccountDevices {
             connections_changed |= state
                 .approved
                 .get(&request.id)
-                .is_none_or(|known| known.vouched != vouched);
+                .is_none_or(|known| known.vouched != request.vouched);
             if !state.admit(request) {
                 continue;
             }

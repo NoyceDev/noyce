@@ -513,7 +513,7 @@ mod tests {
             devices: vec![member(0, "computer", "Desk"), member(1, "phone", "Phone")],
             floor: 2,
             recovery: Vec::new(),
-            saved: false,
+            ..Roster::default()
         };
         let written = list.written();
         assert_eq!(Roster::read(&written), Ok(list));

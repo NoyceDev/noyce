@@ -138,7 +138,24 @@ pub(crate) enum CloudError {
 
 /// Jake's storage in the account, as far as devices and keys go. `proof` is the hex of what a
 /// device with the current key shows the account.
+/// What the account says about lost devices (`noyce_lost_state`), as far as Jake's devices need it.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LostDevices {
+    /// How many times a device was reported lost.
+    pub step: i64,
+    /// Which of Jake's devices those were, by their ids. [`UNNAMED`] stands for one that may have
+    /// been among them, and nobody could say which.
+    #[serde(default)]
+    pub jake_devices: Vec<String>,
+}
+
+/// As `MAY_READ_JAKE` in `web/app-ui/data/lost-device.ts`.
+pub(crate) const UNNAMED: &str = "00000000000000000000000000000000";
+
 pub(crate) trait Cloud {
+    /// What the account says about lost devices. An account that does not know the step yet says
+    /// that none was.
+    async fn lost(&self) -> Result<LostDevices, CloudError>;
     /// The account's row, or `None` before any device was listed.
     async fn account(&self) -> Result<Option<AccountRow>, CloudError>;
     async fn devices(&self) -> Result<Vec<DeviceRow>, CloudError>;
@@ -266,6 +283,15 @@ impl Rest<'_> {
 }
 
 impl Cloud for Rest<'_> {
+    async fn lost(&self) -> Result<LostDevices, CloudError> {
+        let within = Duration::from_secs(20);
+        match self.ask("noyce_lost_state", json!({}), within).await {
+            Ok(said) => serde_json::from_value(said).map_err(|_| CloudError::Failed),
+            Err(CloudError::NotSetUp) => Ok(LostDevices::default()),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn account(&self) -> Result<Option<AccountRow>, CloudError> {
         let rows = self
             .rows(&self.table(

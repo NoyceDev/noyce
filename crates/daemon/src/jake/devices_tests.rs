@@ -26,6 +26,8 @@ struct World {
     items: Vec<i64>,
     /// The time the account writes on a row, and counts a quarter of an hour from.
     now: String,
+    /// What it says about lost devices.
+    lost: LostDevices,
 }
 
 #[derive(Default)]
@@ -254,6 +256,10 @@ impl World {
 }
 
 impl Cloud for Fake {
+    async fn lost(&self) -> Result<LostDevices, CloudError> {
+        Ok(self.world().lost.clone())
+    }
+
     async fn account(&self) -> Result<Option<AccountRow>, CloudError> {
         Ok(self.world().account.clone())
     }
@@ -435,6 +441,10 @@ impl<'a> Between<'a> {
 }
 
 impl Cloud for Between<'_> {
+    async fn lost(&self) -> Result<LostDevices, CloudError> {
+        self.real.lost().await
+    }
+
     async fn account(&self) -> Result<Option<AccountRow>, CloudError> {
         self.real.account().await
     }
@@ -2235,6 +2245,7 @@ async fn who_may_ask_for_what() {
         "expect",
         "add_ssh",
         "pair",
+        "trust",
         "sealed",
         "challenge",
         "anything",
@@ -2262,7 +2273,15 @@ async fn who_may_ask_for_what() {
     let (cloud, mut a, _) = first().await;
     let phone = joined(&cloud, &mut a, "phone").await;
     let given = numbers();
-    for op in ["set_up", "join", "recover", "start_over", "forget", "pair"] {
+    for op in [
+        "set_up",
+        "join",
+        "recover",
+        "start_over",
+        "forget",
+        "pair",
+        "trust",
+    ] {
         let request = json!({"type": "jake_devices", "op": op, "confirm": CONFIRM, "id": a.id});
         let reply = asks(&cloud, &mut a, &given, &request, Far).await;
         assert_eq!(reply["message"], ONLY_HERE, "{op}");
@@ -2996,6 +3015,9 @@ async fn a_device_that_is_a_step_behind_follows_and_tries_again_by_itself() {
 /// The proofs of the review of 2026-12-25, turned around: each passes only with its fix.
 #[path = "devices_review_tests.rs"]
 mod review;
+
+#[path = "devices_lost_tests.rs"]
+mod lost;
 
 #[test]
 fn a_device_that_shows_a_code_looks_every_few_seconds_until_the_code_runs_out() {

@@ -4,10 +4,11 @@
 // (supabase/tests/lost_device.test.mjs), a computer's in crates/daemon.
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire, register } from 'node:module';
 import * as lib from '../lib/lost-device.mjs';
+import { deviceId } from '../lib/jake-device.mjs';
+import { createChannel, generateKeyPair, x25519 } from '../lib/remote-crypto.mjs';
 
 const require = createRequire(import.meta.url), ts = require('typescript');
 const example = JSON.parse(readFileSync(new URL('../../fixtures/jake/vouch-v1.json', import.meta.url), 'utf8'));
@@ -16,14 +17,22 @@ const compiled = ts.transpileModule(readFileSync(new URL('../app-ui/data/lost-de
 const owner = example.account;
 const LAPTOP = 'a'.repeat(32), TOWER = 'b'.repeat(32), PHONE = 'c'.repeat(32), STRANGER = 'd'.repeat(32);
 const key = generation => ({ generation, secret: '05'.repeat(32), names: '08'.repeat(32) });
-const proofOf = (with_, step, computer, request, publicKey) => createHmac('sha256', Buffer.from(with_.secret, 'hex'))
-  .update(`noyce-remote-vouch-v1|${owner}|${with_.generation}|${step}|${computer}|${request}|${publicKey}`).digest('hex');
+/** One of Jake's devices: its own key pair, and how his list names it. */
+const jakes = async (name, kind) => { const pair = await generateKeyPair(); return { id: await deviceId(pair.publicHex), key: pair.publicHex, kind, name, pair }; };
+const [desk, attic, mine] = await Promise.all([jakes('Desk', 'computer'), jakes('Attic', 'computer'), jakes('Phone', 'phone')]);
+/** Whether the computer `at` reads in `yes` that `by` said it, as Device::marked in crates/core/src/jake/vault.rs. */
+const saidTo = async (at, by, yes, step, computer, request, publicKey) => {
+  const said = `${owner}|${by.id}|${at.id}|noyce-remote-vouch-v1|${owner}|${step}|${computer}|${request}|${publicKey}`;
+  const place = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(said))).toString('hex');
+  const channel = await createChannel(at.pair, by.key, `noyce-jake-mark-v1|${place}`, 'phone');
+  return channel.open({ sequence_num: 1, nonce: '000000000000000000000001', ciphertext: yes.marks[at.id] ?? '' }).then(it => it === 'yes', () => false);
+};
 
 /** The account: its two functions of this step and the tables a phone reads. `down` and `ended` as they can be at any time. */
-function accountWith({ step = 0, jake_after = 0, desktops = [], jake_devices = [], requests = [] } = {}) {
+function accountWith({ step = 0, desktops = [], jake_devices = [], requests = [] } = {}) {
   const it = {
     down: false, ended: false, old: false, calls: [], presses: new Set(),
-    marker: { step, at: step ? '2026-12-26T10:00:00Z' : null, press: null, name: step ? 'Laptop' : null, desktops, jake_devices, jake_after },
+    marker: { step, at: step ? '2026-12-26T10:00:00Z' : null, press: null, name: step ? 'Laptop' : null, desktops, jake_devices },
     tables: { spawnt_desktops: [{ id: LAPTOP, name: 'Laptop' }, { id: TOWER, name: 'Tower' }], spawnt_device_requests: requests, noyce_jake_devices: [] },
   };
   const answer = async (name, args) => {
@@ -62,14 +71,14 @@ function accountWith({ step = 0, jake_after = 0, desktops = [], jake_devices = [
 }
 
 /** A phone or browser with Jake's `keys` that is signed in to `account`. `now` is what a look at the account brings it. */
-function phoneWith(account, keys = [], members = [], now = null) {
+function phoneWith(account, keys = [], members = [desk, attic, mine], now = null) {
   const stored = new Map(), forgot = [], link = { reconnects: 0 };
   const modules = {
     '../../lib/supabase': { supabase: account.supabase }, '../../lib/lost-device.mjs': lib,
     '../../lib/remote-device': { forgetDevice: async (...which) => { forgot.push(which); } },
     '../../lib/notifications': { forgetPushKid: () => { forgot.push('address'); } },
     './jake-devices': {
-      keptJake: async who => (who === owner && keys.length ? { id: PHONE, keys, members } : null),
+      keptJake: async who => (who === owner && keys.length ? { id: mine.id, pair: mine.pair, keys, members } : null),
       ownKey: async look => { if (look && now) ({ keys, members } = now); },
     },
   };
@@ -82,10 +91,15 @@ const sent = (account, name = 'noyce_lost_device') => account.calls.filter(([one
 
 test('a phone makes the same yes and the same code as a computer', async () => {
   const asking = { account: owner, step: example.step, computer: example.computer, request: example.request, publicKey: example.public_key };
-  assert.deepEqual(await lib.vouch(example.key, asking), example.vouch);
+  const privateKey = Uint8Array.from(Buffer.from(example.from.private, 'hex'));
+  const local = { privateKey, publicHex: Buffer.from(x25519(privateKey, Uint8Array.from([9, ...new Array(31).fill(0)]))).toString('hex') };
+  assert.equal(await deviceId(local.publicHex), example.from.id);
+  const voucher = { local, me: example.from.id, members: [{ ...example.to, kind: 'computer' }, { id: example.from.id, key: local.publicHex, kind: 'computer' }, mine] };
+  // For his computers, and neither for itself nor for a phone.
+  assert.deepEqual(await lib.vouch(voucher, asking), example.vouch);
   assert.equal(await lib.deviceCode(example.public_key), example.code);
   for (const wrong of [{ account: owner.toUpperCase() }, { step: 0 }, { computer: 'x' }, { request: `${example.request}|` }, { publicKey: 'ab' }]) {
-    await assert.rejects(lib.vouch(example.key, { ...asking, ...wrong }), /not a device that asks/);
+    await assert.rejects(lib.vouch(voucher, { ...asking, ...wrong }), /not a device that asks/);
   }
 });
 
@@ -137,10 +151,10 @@ test('a phone whose own sign-in was ended, or an account without the step, does 
   }
 });
 
-test('a phone writes its own yes only with a key the lost device did not have, and only for its own key', async () => {
-  const mine = '12'.repeat(32), theirs = '34'.repeat(32);
+test('a phone writes its own yes as itself, and only for its own key', async () => {
+  const its = '12'.repeat(32), theirs = '34'.repeat(32);
   const row = () => ({ id: PHONE, desktop_id: TOWER, name: 'Phone cccc', public_key: theirs, state: 'pending', revoked: false, vouch: null });
-  const asks = async (marker, keys, publicKey = mine) => {
+  const asks = async (marker, keys, publicKey = its) => {
     const account = accountWith({ ...marker, requests: [row()] });
     const phone = phoneWith(account, keys);
     const entry = await phone.lostEntry(phone.cloud, owner, TOWER, PHONE, publicKey);
@@ -148,25 +162,32 @@ test('a phone writes its own yes only with a key the lost device did not have, a
   };
   // Nothing was ever lost: as before.
   assert.equal((await asks({}, [key(2)])).entry, null);
-  const own = await asks({ step: 3, jake_after: 1 }, [key(1), key(2)]);
-  assert.equal(own.entry, 'own');
-  // The account shows another key for this request: the yes is not for that one.
-  assert.deepEqual(own.row.vouch, { generation: 2, proof: proofOf(key(2), 3, TOWER, PHONE, mine) });
-  // The newest key is one the lost device had, or there is none: the person compares a code.
-  for (const keys of [[key(2)], []]) {
-    const { entry, row: left } = await asks({ step: 3, jake_after: 2 }, keys);
-    assert.deepEqual(entry, { code: await lib.deviceCode(mine) });
+  // The code is there too: where the computer does not know this phone, the person compares it.
+  const code = await lib.deviceCode(its);
+  const own = await asks({ step: 3, jake_devices: [STRANGER] }, [key(1)]);
+  assert.deepEqual(own.entry, { code, own: true });
+  const yes = own.row.vouch;
+  assert.deepEqual([yes.by, Object.keys(yes.marks).sort()], [mine.id, [desk.id, attic.id].sort()]);
+  for (const at of [desk, attic]) assert.equal(await saidTo(at, mine, yes, 3, TOWER, PHONE, its), true, at.name);
+  // The account shows another key for this request: the yes is not for that one, and for nothing else.
+  for (const other of [[3, TOWER, PHONE, theirs], [4, TOWER, PHONE, its], [3, LAPTOP, PHONE, its], [3, TOWER, STRANGER, its]]) {
+    assert.equal(await saidTo(desk, mine, yes, ...other), false);
+  }
+  // Not one of Jake's, or reported lost itself: only the person can say yes.
+  for (const [marker, keys] of [[{ step: 3 }, []], [{ step: 3, jake_devices: [mine.id] }, [key(2)]]]) {
+    const { entry, row: left } = await asks(marker, keys);
+    assert.deepEqual(entry, { code, own: false });
     assert.equal(left.vouch, null);
   }
   // Its yes ended and it has no key to ask with: it starts over instead of trusting the account's.
-  const again = await asks({ step: 3, jake_after: 1 }, [key(2)], null);
+  const again = await asks({ step: 3 }, [key(2)], null);
   assert.deepEqual(again, { entry: 'anew', row: undefined });
 });
 
-test('a phone with the key says yes for another device only when the code still fits', async () => {
+test('one of Jake\u2019s phones says yes for another device only when the code still fits', async () => {
   const publicKey = '56'.repeat(32), swapped = '78'.repeat(32);
   const request = { id: STRANGER, desktop_id: TOWER, name: 'New laptop', public_key: publicKey, state: 'pending', revoked: false, vouch: null };
-  const account = accountWith({ step: 1, jake_after: 1, requests: [request, { ...request, id: PHONE, vouch: {} }] });
+  const account = accountWith({ step: 1, requests: [request, { ...request, id: PHONE, vouch: {} }] });
   const phone = phoneWith(account, [key(2)]);
   const [asking, ...none] = (await phone.lostView(phone.source)).asking;
   assert.deepEqual(none, [], 'one that has a yes already is not asked about');
@@ -176,11 +197,11 @@ test('a phone with the key says yes for another device only when the code still 
   assert.equal(request.vouch, null);
   request.public_key = publicKey;
   await phone.letInFrom(phone.source, asking);
-  assert.deepEqual(request.vouch, { generation: 2, proof: proofOf(key(2), 1, TOWER, STRANGER, publicKey) });
+  assert.equal(await saidTo(attic, mine, request.vouch, 1, TOWER, STRANGER, publicKey), true);
 
-  const without = phoneWith(account, [key(1)]);
+  const without = phoneWith(account);
   assert.deepEqual((await without.lostView(without.source)).asking, []);
-  await assert.rejects(without.letInFrom(without.source, asking), /does not have Jake\u2019s newest key/);
+  await assert.rejects(without.letInFrom(without.source, asking), /does not read Jake, or it was reported lost/);
 });
 
 test('what is left to do on Jake is said by the devices that know him', async () => {
@@ -196,18 +217,18 @@ test('what is left to do on Jake is said by the devices that know him', async ()
 
 test('a phone nobody opened Jake\u2019s devices on since the loss looks for itself', async () => {
   const publicKey = 'ab'.repeat(32);
-  const account = accountWith({ step: 1, jake_after: 1, jake_devices: [STRANGER], requests: [{ desktop_id: TOWER, id: PHONE, public_key: publicKey, name: 'Tablet', state: 'pending', revoked: false, vouch: null }] });
+  const account = accountWith({ step: 1, jake_devices: [STRANGER], requests: [{ desktop_id: TOWER, id: PHONE, public_key: publicKey, name: 'Tablet', state: 'pending', revoked: false, vouch: null }] });
   // It never read the list: it learns that the laptop is still on it.
   const before = phoneWith(account, [key(1)], undefined, { keys: [key(1)], members: [{ id: STRANGER, name: 'Laptop' }] });
   assert.deepEqual((await before.lostView(before.source)).jake_left, [{ id: STRANGER, name: 'Laptop' }]);
-  // Another device took it off meanwhile, so there is a new key: this phone's yes counts at once.
-  const now = { keys: [key(1), key(2)], members: [{ id: PHONE, name: 'Phone' }] };
+  // Another device took it off meanwhile and added a computer: this phone's yes is for that one too.
+  const now = { keys: [key(1), key(2)], members: [desk, mine] };
   const phone = phoneWith(account, [key(1)], [], now);
   const view = await phone.lostView(phone.source);
   assert.deepEqual([view.jake_left, view.asking.map(it => it.name)], [[], ['Tablet']]);
   const other = phoneWith(account, [key(1)], [], now);
-  assert.equal(await other.lostEntry(other.cloud, owner, TOWER, PHONE, publicKey), 'own');
-  assert.equal(account.tables.spawnt_device_requests[0].vouch.generation, 2);
+  assert.equal((await other.lostEntry(other.cloud, owner, TOWER, PHONE, publicKey)).own, true);
+  assert.deepEqual(Object.keys(account.tables.spawnt_device_requests[0].vouch.marks), [desk.id]);
 });
 
 test('a computer and a device of Jake\u2019s become one line only when nothing else has that name', async () => {
@@ -257,7 +278,7 @@ function goes(name, { hosts, lost = [], remembered, entry = async () => null, en
     const link = new RemoteLink({
       supabase: {
         auth: { getSession: async () => ({ data: { session: signedIn ? { user: { id: owner } } : null } }), signOut: async how => { signedIn = false; seen.signedOut.push(how); return { error: null }; } }, from,
-        rpc: () => ({ abortSignal: async () => (ended ? { data: null, error: { code: 'PT401', message: 'signed_out' } } : { data: { step: lost.length, desktops: lost, jake_devices: [], jake_after: 0 }, error: null }) }),
+        rpc: () => ({ abortSignal: async () => (ended ? { data: null, error: { code: 'PT401', message: 'signed_out' } } : { data: { step: lost.length, desktops: lost, jake_devices: [] }, error: null }) }),
       },
       lostEntry: async (...args) => { seen.entries.push(args.slice(2)); return entry(seen.entries.length); },
       savedDevice: async () => undefined,
@@ -298,16 +319,19 @@ goes('with nothing but the lost computer there is no computer', { hosts: [LAPTOP
   assert.equal(link.state, 'no-desktop');
   assert.deepEqual(seen.inserted, []);
 });
-goes('a phone that waits shows the code to compare', { hosts: [TOWER], entry: async () => ({ code: 'CDXHP-WZ2BM' }) }, async ({ link, seen }) => {
+goes('a phone that waits shows the code to compare', { hosts: [TOWER], entry: async () => ({ code: 'CDXHP-WZ2BM', own: false }) }, async ({ link, seen }) => {
   assert.equal(link.state, 'approving');
   assert.match(link.reason, /Tower lets a device in only after your yes.*Let in next to this code: CDXHP-WZ2BM$/);
   assert.deepEqual(seen.entries, [[TOWER, '1'.padStart(32, '0'), '1'.padStart(64, '0')]]);
 });
-goes('a phone whose yes ended asks anew with a new key and keeps its waiting messages', { hosts: [TOWER], saved: 'proof', entry: async n => (n === 1 ? 'anew' : 'own') }, async ({ link, seen }) => {
+goes('a phone whose yes ended asks anew with a new key and keeps its waiting messages', { hosts: [TOWER], saved: 'proof', entry: async n => (n === 1 ? 'anew' : { code: 'CDXHP-WZ2BM', own: true }) }, async ({ link, seen }) => {
   assert.deepEqual(seen.entries.map(it => it[2]), [undefined, '2'.padStart(64, '0')]);
   assert.deepEqual(seen.forgot, [TOWER]);
   assert.equal(link.state, 'approving');
+  // Its own yes counts within seconds. Where it does not, the person reads what to do.
   assert.equal(link.reason, '');
+  for (let at = 0; at < 3; at++) { mock.timers.tick(3000); await settle(); }
+  assert.match(link.reason, /Let in next to this code: CDXHP-WZ2BM$/);
 });
 goes('a sign-in that was ended reads an empty list and signs out here', { hosts: [], ended: true }, async ({ link, seen }) => {
   assert.deepEqual(seen.signedOut, [{ scope: 'local' }]);

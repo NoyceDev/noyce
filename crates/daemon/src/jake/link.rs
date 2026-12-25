@@ -257,7 +257,8 @@ impl Link {
     }
 
     /// After a device was lost the other machine waits for a yes. This one says it itself when it
-    /// has Jake's key; otherwise the answer is the code the person compares there.
+    /// is one of Jake's devices. Answers the code the person compares there when that does not
+    /// count.
     async fn vouch(
         &self,
         client: &reqwest::Client,
@@ -266,25 +267,25 @@ impl Link {
     ) -> Option<String> {
         use crate::account_devices::lost::{Entry, entry};
         let key = RemoteKeyPair::from_private(pass.private).public_key_hex();
-        match entry(client, auth, &self.desktop, &pass.request, &key).await {
-            Entry::Open => None,
-            Entry::Person(code) => Some(code),
-            Entry::Own(vouch) => {
-                let sent = client
-                    .patch(format!(
-                        "{}/rest/v1/spawnt_device_requests?user_id=eq.{}&desktop_id=eq.{}&id=eq.{}",
-                        auth.base_url, auth.user_id, self.desktop, pass.request
-                    ))
-                    .header("apikey", &auth.public_key)
-                    .bearer_auth(&auth.access_token)
-                    .json(&json!({"vouch": vouch}))
-                    .timeout(Duration::from_secs(10))
-                    .send()
-                    .await;
-                drop(sent);
-                None
-            }
+        let entry = entry(client, auth, &self.desktop, &pass.request, &key).await;
+        let Entry::Asks { own, code } = entry else {
+            return None;
+        };
+        if let Some(own) = own {
+            let sent = client
+                .patch(format!(
+                    "{}/rest/v1/spawnt_device_requests?user_id=eq.{}&desktop_id=eq.{}&id=eq.{}",
+                    auth.base_url, auth.user_id, self.desktop, pass.request
+                ))
+                .header("apikey", &auth.public_key)
+                .bearer_auth(&auth.access_token)
+                .json(&json!({"vouch": own}))
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await;
+            drop(sent);
         }
+        Some(code)
     }
 
     async fn request(

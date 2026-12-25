@@ -1,6 +1,7 @@
 use super::*;
-use noyce_core::jake::vault::JakeKey;
-use noyce_core::remote_crypto::RemoteKeyPair;
+use noyce_core::jake::keyring::Keyring;
+use noyce_core::jake::vault::{Device, JakeKey, device_id};
+use noyce_core::remote_crypto::{RemoteKeyPair, encode_hex};
 
 const OWNER: &str = "10000000-0000-4000-8000-00000000000a";
 
@@ -51,7 +52,7 @@ struct Account {
 }
 
 fn marker(step: i64) -> Value {
-    json!({"step": step, "at": "2026-12-26T00:00:00Z", "press": "f".repeat(32), "name": "Laptop", "desktops": [], "jake_devices": [], "jake_after": 0, "sessions": []})
+    json!({"step": step, "at": "2026-12-26T00:00:00Z", "press": "f".repeat(32), "name": "Laptop", "desktops": [], "jake_devices": [], "sessions": []})
 }
 
 async fn answer(data: Arc<Mutex<Directory>>, request: axum::extract::Request) -> (u16, Value) {
@@ -262,7 +263,7 @@ async fn after_a_lost_device_nobody_comes_in_without_a_yes_here() {
         .set(|it| {
             it.requests[0]["state"] = json!("approved");
             it.requests[0]["offer"] = json!({"room": "x"});
-            it.requests[1]["vouch"] = json!({"generation": 9, "proof": "0".repeat(64)});
+            it.requests[1]["vouch"] = json!({"by": "0".repeat(32), "marks": {}});
         })
         .await;
     for _ in 0..2 {
@@ -311,31 +312,55 @@ async fn after_a_lost_device_nobody_comes_in_without_a_yes_here() {
     assert_eq!((told(":step:"), told(":asks:")), (1, 1), "{notices:?}");
 }
 
-fn jake(keys: &Keyring) {
-    let state = json!({"owner": OWNER, "keys": *keys.stored()});
+/// One of Jake's devices.
+fn jakes(private: u8) -> Device {
+    let key = RemoteKeyPair::from_private([private; 32]).public_key();
+    Device::new(OWNER, &device_id(key), [private; 32]).expect("device")
+}
+
+/// This computer as one of Jake's devices, `jakes(21)`, which acted on the lost-device `step` and
+/// is sure of `sure`. `of` are all the others on his list.
+fn jake(step: i64, of: &[&Device], sure: &[&Device]) {
+    let me = jakes(21);
+    let named = |it: &Device| {
+        let it = it.as_trusted();
+        json!({"id": it.id(), "kind": "computer", "name": "One of his", "key": it.key()})
+    };
+    let mut known = json!({});
+    for it in of {
+        let id = it.as_trusted().id().to_owned();
+        let sure = sure.iter().any(|sure| sure.as_trusted().id() == id);
+        known[&id] = json!({"key": it.as_trusted().key(), "kind": "computer", "name": "One of his", "first_seen": 1, "sure": sure});
+    }
+    let mut devices = vec![named(&me)];
+    devices.extend(of.iter().map(|it| named(it)));
+    let ring = Keyring::new(JakeKey::first([7; 32], [8; 32]));
+    let state = json!({
+        "owner": OWNER, "id": me.as_trusted().id(), "private": encode_hex(&[21; 32]),
+        "keys": *ring.stored(), "known": known,
+        "members": {"devices": devices, "floor": 1, "recovery": []},
+        "lost": {"step": step, "jake_devices": []},
+        "asks": of.last().map(|it| named(it)),
+    });
     let path = noyce_platform::noyce_home().join("jake-devices.json");
     noyce_platform::write_private_file(&path, state.to_string().as_bytes()).expect("Jake's state");
 }
 
 #[tokio::test]
-async fn a_device_with_jakes_newest_key_says_yes_from_afar_and_the_lost_one_cannot() {
-    if !in_temp_home("a_device_with_jakes_newest_key_says_yes_from_afar_and_the_lost_one_cannot") {
+async fn a_device_this_computer_is_sure_of_says_yes_from_afar_and_the_lost_one_cannot() {
+    if !in_temp_home("a_device_this_computer_is_sure_of_says_yes_from_afar_and_the_lost_one_cannot")
+    {
         return;
     }
-    // The lost laptop has key 1. Jake was taken off it, so there is a key 2.
-    let first = JakeKey::first([7; 32], [8; 32]);
-    let second = first.next([5; 32]).expect("key");
-    let third = second.next([6; 32]).expect("key");
-    let mut keys = Keyring::new(JakeKey::first([7; 32], [8; 32]));
-    keys.add(first.next([5; 32]).expect("key")).expect("ring");
-    jake(&keys);
-    let mut lost = marker(3);
-    lost["jake_after"] = json!(1);
-    let (account, devices) = (account(Some(lost)).await, computer().await);
+    // All of them read Jake. The laptop was lost, and it let another one in since.
+    let (desk, mine, laptop, planted) = (jakes(21), jakes(22), jakes(31), jakes(32));
+    let of = [&mine, &laptop, &planted];
+    jake(3, &of, &[&mine]);
+    let (account, devices) = (account(Some(marker(3))).await, computer().await);
     let desktop = devices.snapshot_desktop_id(OWNER).await.expect("id");
     let phone = account.asks('a', 1, "Phone").await;
     let thief = account.asks('b', 2, "Laptop").await;
-    let yes = |id: char, key: &str, with: &JakeKey| {
+    let yes = |id: char, key: &str, by: &Device| {
         let request = id.to_string().repeat(32);
         let asking = Asking {
             account: OWNER,
@@ -344,37 +369,48 @@ async fn a_device_with_jakes_newest_key_says_yes_from_afar_and_the_lost_one_cann
             request: &request,
             key,
         };
-        serde_json::to_value(asking.vouch(with).expect("vouch")).expect("json")
+        let said = asking.vouch(by, &[desk.as_trusted()]).expect("vouch");
+        serde_json::to_value(said).expect("json")
     };
     let put = async |at: usize, vouch: Value| {
         account.set(|it| it.requests[at]["vouch"] = vouch).await;
         account.contact(&devices).await.expect("contact");
         ids(&devices.view().await, "devices")
     };
-    // What the lost one can write: its own yes with the key it has, that yes under the newer
-    // number, and a copy of the phone's.
-    let mut dressed = yes('b', &thief, &first);
-    dressed["generation"] = json!(2);
+    // What the lost one can write: its own yes, one of the device it let in, its own under the
+    // phone's name, and a copy of what the phone said for itself.
+    let mut dressed = yes('b', &thief, &laptop);
+    dressed["by"] = json!(mine.as_trusted().id());
     for vouch in [
-        yes('b', &thief, &first),
+        yes('b', &thief, &laptop),
+        yes('b', &thief, &planted),
         dressed,
-        yes('a', &phone, &second),
+        yes('a', &phone, &mine),
         json!("yes"),
     ] {
         assert_eq!(put(1, vouch.clone()).await, Vec::<char>::new(), "{vouch}");
     }
-    assert_eq!(put(0, yes('a', &phone, &second)).await, ['a']);
+    assert_eq!(put(0, yes('a', &phone, &mine)).await, ['a']);
+    // The computer did not take a key, and says so.
+    let notices = account.notices().await;
+    let about = format!("lost-device:key:{}", planted.as_trusted().id());
+    assert!(notices.iter().any(|(id, _)| *id == about), "{notices:?}");
 
-    // Another device is taken off Jake later. Who came in by a yes of the key before asks again.
-    keys.add(second.next([6; 32]).expect("key")).expect("ring");
-    jake(&keys);
+    // Jake's devices here did not hear of the newest step yet: until then nobody says yes for
+    // another one, and who came in that way asks again.
+    jake(2, &of, &[&mine]);
     account
         .set(|it| it.requests[0]["state"] = json!("approved"))
         .await;
     account.contact(&devices).await.expect("contact");
     assert_eq!(ids(&devices.view().await, "devices"), Vec::<char>::new());
     assert_eq!(account.data.lock().await.requests[0]["state"], "pending");
-    assert_eq!(put(0, yes('a', &phone, &third)).await, ['a']);
+    jake(3, &of, &[&mine]);
+    assert_eq!(put(0, yes('a', &phone, &mine)).await, ['a']);
+    // The same once the one that said yes does not count here any more.
+    jake(3, &of, &[]);
+    account.contact(&devices).await.expect("contact");
+    assert_eq!(ids(&devices.view().await, "devices"), Vec::<char>::new());
 
     // A yes at the computer does not end with a key, and counts without Jake's key too.
     assert!(
