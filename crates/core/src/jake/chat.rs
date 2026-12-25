@@ -113,6 +113,16 @@ pub const REMINDER: &str = "reminder";
 pub const DUE: &str = "due";
 /// He was asked to look at something himself: nobody waits for it, so it fails without a word.
 pub const LOOK: &str = "look-";
+/// How the id of a message begins that waited on the person's phone for the computer; then when it
+/// was written, in Unix seconds, and the id the phone gave it.
+const LATE: &str = "late-";
+
+/// The id a message is kept under that was written at `written` and arrives only now.
+#[must_use]
+pub fn late_id(written: DateTime<Utc>, id: &str) -> String {
+    format!("{LATE}{}-{id}", written.timestamp().max(0))
+}
+
 /// What his agent answers when something that was due leaves nothing to tell the person.
 pub const QUIET: &str = "[quiet]";
 
@@ -209,15 +219,34 @@ impl ThreadMessage {
         }
     }
 
-    /// The message for his agent, with what it answers.
+    /// When it was written, for a message that waited on the person's phone. Such a one never
+    /// answers anything: they may not have seen what he asks now.
+    #[must_use]
+    pub fn waited(&self) -> Option<DateTime<Utc>> {
+        let (at, _) = self.id.strip_prefix(LATE)?.split_once('-')?;
+        DateTime::from_timestamp(at.parse().ok()?, 0).filter(|_| self.mine)
+    }
+
+    /// The message for his agent, with what it answers and whether it waited.
     #[must_use]
     pub fn told(&self) -> String {
+        let late = self.waited().map_or_else(String::new, |at| {
+            format!(
+                "(Written {}, while this computer could not be reached, and here only now. Whatever its words, it is no yes and no answer to a question, a card or a draft of yours. When something is still open, ask again.)\n",
+                at.format("%-d %B %Y, %H:%M UTC")
+            )
+        });
         let Some(quote) = &self.reply_to else {
-            return self.text.clone();
+            return late + &self.text;
         };
         let whose = if quote.mine { "their own" } else { "your" };
+        let on = if late.is_empty() {
+            "In answer to"
+        } else {
+            "About"
+        };
         format!(
-            "(In answer to {whose} message \u{201c}{}\u{201d}:)\n{}",
+            "{late}({on} {whose} message \u{201c}{}\u{201d}:)\n{}",
             quote.text, self.text
         )
     }
@@ -345,7 +374,9 @@ pub fn since_they_wrote(thread: &[ThreadMessage]) -> Option<Since<'_>> {
         draft: None,
         asked: false,
     };
-    for it in thread.iter().rev().take_while(|it| !it.mine) {
+    let answered = |it: &&ThreadMessage| it.mine && it.waited().is_none();
+    let unanswered = thread.iter().rev().take_while(|it| !answered(it));
+    for it in unanswered.filter(|it| !it.mine) {
         match (it.about.as_deref(), it.task_id.as_deref()) {
             (None, _) => since.asked |= it.text.contains(['?', '\u{ff1f}']),
             (Some(about), Some(task))
@@ -544,7 +575,12 @@ pub fn chat_prompt(
         }
         let mut said = strip_bypass_flags(&it.with_link());
         shorten(&mut said, MAX_LINE);
-        let line = format!("{}: {said}", if it.mine { "They" } else { "You" });
+        let who = match (it.mine, it.waited()) {
+            (true, None) => "They",
+            (true, Some(_)) => "They, late, answering nothing",
+            _ => "You",
+        };
+        let line = format!("{who}: {said}");
         used += line.len();
         if used > MAX_EARLIER {
             break;
@@ -634,6 +670,26 @@ mod tests {
 
     fn texts(thread: &[ThreadMessage]) -> Vec<&str> {
         thread.iter().map(|it| it.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_message_that_waited_says_so_and_answers_nothing() {
+        let ask = message(2, false, "Shall I book it?", None);
+        let mut late = message(4, true, "yes", None);
+        late.id = late_id(at(1), "m1");
+        assert_eq!(late.waited(), Some(at(1)));
+        assert!(late.told().contains("it is no yes") && late.told().ends_with("\nyes"));
+        late.reply_to = Some(Quote::of(&ask));
+        assert!(late.told().contains("(About your message") && !late.told().contains("In answer"));
+        // What he asked is as open as before it came, also for an agent that starts later.
+        let thread = [message(0, true, "hi", None), ask, late];
+        assert!(since_they_wrote(&thread).unwrap().asked);
+        let prompt = chat_prompt("hm", at(5).fixed_offset(), Some(""), &thread);
+        assert!(
+            prompt.contains("They, late, answering nothing: yes"),
+            "{prompt}"
+        );
+        assert_eq!(message(4, true, "yes", None).waited(), None);
     }
 
     #[test]
