@@ -8,6 +8,7 @@ mod claude_trust;
 pub mod codex_app_server;
 pub mod mcp_servers;
 pub mod protocol_host;
+mod reflow;
 mod web_access;
 mod worktree_ports;
 mod writing;
@@ -1231,6 +1232,8 @@ pub struct Scrollback {
     capacity: usize,
     bytes: VecDeque<u8>,
     parser: vt100::Parser,
+    /// Nobody repaints this screen after a resize, so its lines are wrapped again (`reflow`).
+    reflow: bool,
     limit_message: Option<String>,
     /// The next message the agent said it suggests, in memory only. Offered while its box shows it.
     suggestion: String,
@@ -1273,6 +1276,7 @@ impl Scrollback {
             capacity,
             bytes: VecDeque::new(),
             parser: vt100::Parser::new(24, 80, 0),
+            reflow: false,
             limit_message: None,
             suggestion: String::new(),
             writing: noyce_core::writing::Writing::default(),
@@ -1401,7 +1405,13 @@ impl Scrollback {
 
     /// Resizes the tracked VT100 screen.
     pub fn resize(&mut self, rows: u16, cols: u16) {
-        self.parser.set_size(rows, cols);
+        let screen = self.parser.screen();
+        // A full-screen program (vim, tmux) repaints everything itself.
+        if self.reflow && !screen.alternate_screen() && screen.size() != (rows, cols) {
+            self.parser = reflow::resized(screen, rows, cols);
+        } else {
+            self.parser.set_size(rows, cols);
+        }
     }
 
     /// Every retained byte written since `cursor`, or `None` when that cursor is no longer
@@ -2092,6 +2102,9 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
 
     let last_ctrl_c = Arc::new(Mutex::new(None));
     let final_screen = Arc::clone(&scrollback);
+    if let Ok(mut output) = scrollback.lock() {
+        output.reflow = reflow::needed(session_id, agent, protocol);
+    }
     // The chat of an agent on another machine shows none of its messages, so none is read there.
     if agent == "codex"
         && !protocol
@@ -4867,6 +4880,27 @@ mod tests {
             assert!(validate_effort(agent, "high --yolo").is_err());
         }
         assert!(validate_effort("antigravity", "high").is_err());
+    }
+
+    /// The page draws a snapshot after a resize; for a shell it must hold every letter.
+    #[test]
+    fn a_shell_that_gets_narrow_loses_nothing_and_an_agent_keeps_its_rows() {
+        for (reflow, second) in [(true, "@openai/codex"), (false, "")] {
+            let mut output = Scrollback::new(1024);
+            output.reflow = reflow;
+            output.append(b"fake npm got: install -g @openai/codex");
+            output.resize(24, 25);
+            let mut page = vt100::Parser::new(24, 25, 0);
+            let shown: Vec<u8> = serde_json::from_value(output.snapshot()["data"].take()).unwrap();
+            page.process(&shown);
+            let rows: Vec<String> = page
+                .screen()
+                .rows(0, 25)
+                .take(2)
+                .map(|row| row.trim_end().to_owned())
+                .collect();
+            assert_eq!(rows, ["fake npm got: install -g", second]);
+        }
     }
 
     #[test]

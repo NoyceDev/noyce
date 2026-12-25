@@ -256,20 +256,25 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
     }
     const names = await copies.evaluateAll((all) => all.map((b) => b.getAttribute('aria-label') ?? ''));
     expect(names.length).toBeGreaterThan(0);
-    const buttons = names.flatMap((name) => [name, name.replace(/^Copy the (.*) install command$/, 'Install $1')]);
-    expect(reached.slice(0, buttons.length + 1)).toEqual([...buttons, 'Refresh']);
-    // Nothing in the panel is cut off: each command sits on one line with its Copy, inside the
+    const inOrder = names.flatMap((name) => [name, name.replace(/^Copy the (.*) install command$/, 'Install $1')]);
+    expect(reached.slice(0, inOrder.length + 1)).toEqual([...inOrder, 'Refresh']);
+    // Nothing in the panel is cut off: each command sits on one line with its Copy and Install, inside the
     // popup (on a phone, the sheet), which scrolls.
     const m = await box(page.locator('.menu.agent-menu'));
     expect(m.y).toBeGreaterThanOrEqual(0);
     expect(m.y + m.height).toBeLessThanOrEqual(height);
     for (const line of await menu.locator('.install-line').all()) {
       await line.scrollIntoViewIfNeeded();
-      const [c, b] = [await box(line.locator('code')), await box(line.getByRole('menuitem'))];
-      expect(b.x + b.width).toBeLessThanOrEqual(m.x + m.width);
-      expect(b.x).toBeGreaterThanOrEqual(c.x + c.width - 1);
-      expect(b.y).toBeLessThan(c.y + c.height);
-      expect(b.y + b.height).toBeGreaterThan(c.y);
+      const c = await box(line.locator('code'));
+      const buttons = await line.getByRole('menuitem').all();
+      expect(buttons).toHaveLength(2);
+      for (const button of buttons) {
+        const b = await box(button);
+        expect(b.x + b.width).toBeLessThanOrEqual(m.x + m.width);
+        expect(b.x).toBeGreaterThanOrEqual(c.x + c.width - 1);
+        expect(b.y).toBeLessThan(c.y + c.height);
+        expect(b.y + b.height).toBeGreaterThan(c.y);
+      }
     }
     await refresh.scrollIntoViewIfNeeded();
     const r = await box(refresh);
