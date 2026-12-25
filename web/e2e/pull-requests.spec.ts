@@ -1,5 +1,8 @@
 import { AxeBuilder, expect, setTheme, test } from './fixtures';
 
+// Start a chat needs the new chat's message box, which a computer without an agent does not show.
+test.use({ claudeInstalled: true });
+
 // The Pull requests page: every project's open ones in one list. The hosts are answered here, so
 // nothing leaves the computer.
 
