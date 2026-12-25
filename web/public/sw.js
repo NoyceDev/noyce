@@ -44,8 +44,8 @@ self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
 
-  // Only handle GET requests from the same origin
-  if (request.method !== 'GET' || url.origin !== self.location.origin) {
+  // Only GET requests from the same origin, and never what was asked for fresh, such as the list of updates
+  if (request.method !== 'GET' || url.origin !== self.location.origin || request.cache === 'no-store') {
     return;
   }
 

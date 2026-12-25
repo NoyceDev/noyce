@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import vm from 'node:vm';
 import { createShellUpdate, describeShellUpdate } from '../app-ui/ui/shell-update.ts';
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -64,4 +66,13 @@ test('closing Android\'s installer leaves the update ready, with the reason', as
   const status = await updater.install();
   assert.equal(status.state, 'ready');
   assert.match(describeShellUpdate(status).error, /Nothing was changed/);
+});
+
+test('the offline cache never answers for the list of updates', () => {
+  const on = {};
+  const self = { location: { origin: 'https://noyce.dev' }, addEventListener: (name, run) => { on[name] = run; } };
+  vm.runInNewContext(readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8'), { self, URL, caches: { match: async () => 'old' }, fetch: async () => ({}) });
+  const kept = (path, cache) => { let answered = false; on.fetch({ request: { method: 'GET', url: `https://noyce.dev${path}`, mode: 'cors', cache }, respondWith: () => { answered = true; } }); return answered; };
+  assert.equal(kept('/downloads/latest.json', 'no-store'), false);
+  assert.equal(kept('/_next/static/app.js', 'default'), true);
 });
