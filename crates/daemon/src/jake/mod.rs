@@ -32,6 +32,7 @@ mod places;
 mod remind;
 mod review;
 mod shell;
+pub(crate) mod sign_ins;
 mod spot;
 mod steps;
 mod talks;
@@ -52,6 +53,8 @@ mod outbox_tests;
 #[cfg(test)]
 #[cfg(unix)]
 mod shell_tests;
+#[cfg(test)]
+mod sign_ins_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -114,3 +114,19 @@ test('when signing in is not available, the token form is open and the button ex
   await expect(page.getByText('Signing in to Bitbucket is not available yet. Use a token below instead.')).toBeVisible();
   await expect(page.getByLabel('Bitbucket workspace')).toBeVisible();
 });
+
+test('a sign-in the computers share says that signing out is for all of them', async ({ page, openApp }) => {
+  let list = items({ jira: { connection: { ...jiraConnection, shared: true } } });
+  await page.route('**/api/v1/connections', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: list }) }),
+  );
+  await page.route('**/api/v1/connections/jira', async (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    list = items();
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, note: 'Signed out of Jira on all your computers. One that is off signs out when it is back.' }) });
+  });
+  await openSection(page, openApp, 'Jira');
+  await expect(page.getByText('Your computers share it, so signing out here signs all of them out.')).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Signed out of Jira on all your computers.' })).toBeVisible();
+});

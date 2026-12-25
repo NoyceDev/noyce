@@ -13,6 +13,9 @@
 //!
 //! [`access_token`] hands out a valid token, renewing it shortly before it expires. A pasted
 //! token keeps working as before: callers ask for a connection first and fall back to it.
+//!
+//! The person's computers share the sign-ins of the default profile through their account, for
+//! Jake and for everything else here. The rules are in [`crate::jake::sign_ins`].
 
 use axum::{
     Json,
@@ -30,6 +33,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 use crate::api::{AppState, validate_auth};
+use crate::jake::sign_ins;
 
 /// The profile pref that holds the connection records (never secrets).
 pub(crate) const PREF_SCOPE: &str = "connections";
@@ -137,18 +141,38 @@ pub(crate) struct Connection {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// How often it was renewed. Tells two copies of one sign-in apart whatever the clocks say.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub renewals: u32,
+    /// The one the person's computers share, and not only this computer's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    /// The renewal that was last left for the computer Jake is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offered: Option<u32>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// The secret part, kept in the OS secret store.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Tokens {
-    access: String,
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Tokens {
+    pub access: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    refresh: Option<String>,
+    pub refresh: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    expires_at: Option<i64>,
+    pub expires_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refresh_expires_at: Option<i64>,
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Tokens(..)")
+    }
 }
 
 /// A token ready to use.
@@ -239,7 +263,7 @@ fn save_records(
     })
 }
 
-fn load_tokens(profile: &str, provider: Provider) -> Result<Option<Tokens>, ConnError> {
+pub(crate) fn load_tokens(profile: &str, provider: Provider) -> Result<Option<Tokens>, ConnError> {
     let raw = crate::profiles::load_profile_secret_with(
         crate::profiles::integration_secrets(),
         profile,
@@ -254,7 +278,11 @@ fn load_tokens(profile: &str, provider: Provider) -> Result<Option<Tokens>, Conn
     Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
 }
 
-fn save_tokens(profile: &str, provider: Provider, tokens: &Tokens) -> Result<(), ConnError> {
+pub(crate) fn save_tokens(
+    profile: &str,
+    provider: Provider,
+    tokens: &Tokens,
+) -> Result<(), ConnError> {
     let raw = serde_json::to_string(tokens).map_err(|e| ConnError::Storage(e.to_string()))?;
     crate::profiles::save_profile_secret_with(
         crate::profiles::integration_secrets(),
@@ -270,7 +298,7 @@ fn save_tokens(profile: &str, provider: Provider, tokens: &Tokens) -> Result<(),
     })
 }
 
-fn delete_tokens(profile: &str, provider: Provider) -> Result<(), String> {
+pub(crate) fn delete_tokens(profile: &str, provider: Provider) -> Result<(), String> {
     crate::profiles::delete_profile_secret_with(
         crate::profiles::integration_secrets(),
         profile,
@@ -283,7 +311,22 @@ pub(crate) fn connection(db: &Database, profile: &str, provider: Provider) -> Op
     load_records(db, profile).remove(provider.id())
 }
 
-fn update_record(
+/// Puts a connection record in, or takes it out.
+pub(crate) fn set_connection(
+    db: &Database,
+    profile: &str,
+    provider: Provider,
+    record: Option<Connection>,
+) -> Result<(), ConnError> {
+    let mut records = load_records(db, profile);
+    match record {
+        Some(record) => records.insert(provider.id().to_owned(), record),
+        None => records.remove(provider.id()),
+    };
+    save_records(db, profile, &records)
+}
+
+pub(crate) fn update_record(
     db: &Database,
     profile: &str,
     provider: Provider,
@@ -338,19 +381,23 @@ pub(crate) fn use_profile_for_gh(profile: &str) {
     }
 }
 
-async fn sync_gh(db: &Arc<Mutex<Database>>) {
+pub(crate) async fn sync_gh(db: &Arc<Mutex<Database>>) {
     if let Ok(profile) = db.lock().await.active_profile_id() {
         use_profile_for_gh(&profile);
     }
 }
 
 /// Renews every signed-in token that expires within ten minutes, once a minute, for every
-/// profile, so [`current_token`] keeps working for code that reads tokens without waiting.
+/// profile, so [`current_token`] keeps working for code that reads tokens without waiting. A
+/// sign-in that changed in the person's account is looked at right away.
 pub(crate) fn spawn_refresher(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {}
+                () = sign_ins::changed() => {}
+            }
             refresh_due(&db, &Endpoints::live(), 600).await;
             sync_gh(&db).await;
         }
@@ -358,9 +405,12 @@ pub(crate) fn spawn_refresher(db: Arc<Mutex<Database>>) -> tokio::task::JoinHand
 }
 
 async fn refresh_due(db: &Arc<Mutex<Database>>, endpoints: &Endpoints, within: i64) {
+    let profiles = db.lock().await.list_profiles().unwrap_or_default();
+    for profile in &profiles {
+        sign_ins::look(db, &profile.id, endpoints, within).await;
+    }
     let due: Vec<(String, Provider)> = {
         let guard = db.lock().await;
-        let profiles = guard.list_profiles().unwrap_or_default();
         let now = chrono::Utc::now().timestamp();
         profiles
             .iter()
@@ -388,7 +438,7 @@ async fn refresh_due(db: &Arc<Mutex<Database>>, endpoints: &Endpoints, within: i
 static REFRESH_LOCKS: LazyLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
     LazyLock::new(Default::default);
 
-fn refresh_lock(profile: &str, provider: Provider) -> Arc<Mutex<()>> {
+pub(crate) fn refresh_lock(profile: &str, provider: Provider) -> Arc<Mutex<()>> {
     let key = format!("{profile}\u{0}{}", provider.id());
     REFRESH_LOCKS
         .lock()
@@ -423,14 +473,18 @@ async fn token_within(
     endpoints: &Endpoints,
     margin: i64,
 ) -> Result<Option<Bearer>, ConnError> {
+    let lock = refresh_lock(profile, provider);
+    let _held = lock.lock().await;
+    let account = sign_ins::account(profile);
+    if let Some(account) = &account {
+        sign_ins::settle_quietly(db, &**account, profile, provider).await;
+    }
     let Some(record) = connection(&*db.lock().await, profile, provider) else {
         return Ok(None);
     };
     if record.status == "needs_sign_in" {
         return Err(needs_sign_in(provider, record.last_error.as_deref()));
     }
-    let lock = refresh_lock(profile, provider);
-    let _held = lock.lock().await;
     let Some(tokens) = load_tokens(profile, provider)? else {
         return Err(ConnError::NeedsSignIn(format!(
             "The {} sign-in is missing from the system keychain. Sign in again in Settings.",
@@ -443,6 +497,23 @@ async fn token_within(
         return Ok(Some(Bearer {
             token: tokens.access,
         }));
+    }
+    if let Some(account) = account.filter(|_| record.shared)
+        && account.standing() != sign_ins::Standing::Off
+    {
+        let old = tokens.clone();
+        let renewed =
+            sign_ins::renew_here(db, &*account, profile, provider, endpoints, record, tokens).await;
+        return match renewed {
+            Ok(fresh) => Ok(Some(Bearer {
+                token: fresh.access,
+            })),
+            // The old token may still work for a little while: use it rather than fail.
+            Err(ConnError::Unavailable(_)) if old.expires_at.is_some_and(|at| at > now) => {
+                Ok(Some(Bearer { token: old.access }))
+            }
+            Err(error) => Err(error),
+        };
     }
     let Some(refresh) = tokens.refresh.clone() else {
         // No way to renew: GitHub user tokens without expiry never reach here; a provider that
@@ -473,6 +544,7 @@ async fn token_within(
                 r.expires_at = fresh.expires_at;
                 r.status = "ok".to_owned();
                 r.last_error = None;
+                r.renewals = r.renewals.saturating_add(1);
             })?;
             Ok(Some(Bearer {
                 token: fresh.access,
@@ -500,7 +572,7 @@ async fn token_within(
     }
 }
 
-fn needs_sign_in(provider: Provider, reason: Option<&str>) -> ConnError {
+pub(crate) fn needs_sign_in(provider: Provider, reason: Option<&str>) -> ConnError {
     ConnError::NeedsSignIn(format!(
         "{}{}Sign in to {} again in Settings.",
         reason.unwrap_or(""),
@@ -523,7 +595,11 @@ async fn mark(
     });
 }
 
-fn tokens_from(reply: &Value, now: i64, previous: Option<&Tokens>) -> Result<Tokens, ConnError> {
+pub(crate) fn tokens_from(
+    reply: &Value,
+    now: i64,
+    previous: Option<&Tokens>,
+) -> Result<Tokens, ConnError> {
     let access = reply["access_token"]
         .as_str()
         .filter(|t| !t.is_empty())
@@ -552,7 +628,7 @@ fn tokens_from(reply: &Value, now: i64, previous: Option<&Tokens>) -> Result<Tok
 // Sign-in service
 
 #[derive(Debug)]
-enum BrokerError {
+pub(crate) enum BrokerError {
     /// The service or provider refused, with its error code and a readable message.
     Rejected { code: String, message: String },
     /// The service could not be reached.
@@ -560,7 +636,7 @@ enum BrokerError {
 }
 
 impl BrokerError {
-    fn message(&self, provider: Provider) -> String {
+    pub(crate) fn message(&self, provider: Provider) -> String {
         match self {
             Self::Rejected { message, .. } => message.clone(),
             Self::Unreachable(detail) => format!(
@@ -571,7 +647,7 @@ impl BrokerError {
     }
 }
 
-async fn broker_post(
+pub(crate) async fn broker_post(
     endpoints: &Endpoints,
     provider: Provider,
     op: &str,
@@ -884,7 +960,6 @@ async fn complete(
     let now = chrono::Utc::now().timestamp();
     let tokens = tokens_from(&reply, now, None).map_err(|e| e.to_string())?;
     let identity = identify(provider, &tokens.access, &reply, endpoints).await?;
-    save_tokens(&flow.profile, provider, &tokens).map_err(|e| e.to_string())?;
     let scopes = reply["scope"]
         .as_str()
         .map(|s| {
@@ -895,7 +970,10 @@ async fn complete(
         })
         .unwrap_or_default();
     let who = identity.account.login.clone();
-    let record = Connection {
+    let lock = refresh_lock(&flow.profile, provider);
+    let _held = lock.lock().await;
+    save_tokens(&flow.profile, provider, &tokens).map_err(|e| e.to_string())?;
+    let mut record = Connection {
         provider: provider.id().to_owned(),
         method: "broker".to_owned(),
         account: identity.account,
@@ -907,12 +985,20 @@ async fn complete(
         expires_at: tokens.expires_at,
         status: "ok".to_owned(),
         last_error: None,
+        renewals: 0,
+        shared: false,
+        offered: None,
     };
+    let account = sign_ins::account(&flow.profile);
     let guard = db.lock().await;
-    let mut records = load_records(&guard, &flow.profile);
-    records.insert(provider.id().to_owned(), record);
-    save_records(&guard, &flow.profile, &records).map_err(|e| e.to_string())?;
+    if let Some(account) = &account {
+        sign_ins::before_sign_in(&guard, &**account, &flow.profile, provider, &mut record);
+    }
+    set_connection(&guard, &flow.profile, provider, Some(record)).map_err(|e| e.to_string())?;
     drop(guard);
+    if let Some(account) = &account {
+        sign_ins::settle_quietly(db, &**account, &flow.profile, provider).await;
+    }
     sync_gh(db).await;
     Ok(who)
 }
@@ -1089,6 +1175,8 @@ pub(crate) async fn disconnect(
     provider: Provider,
     endpoints: &Endpoints,
 ) -> Result<Option<String>, String> {
+    let lock = refresh_lock(profile, provider);
+    let _held = lock.lock().await;
     let tokens = load_tokens(profile, provider).map_err(|e| e.to_string())?;
     let mut note = None;
     if let Some(tokens) = tokens {
@@ -1120,12 +1208,18 @@ pub(crate) async fn disconnect(
     }
     delete_tokens(profile, provider)?;
     let guard = db.lock().await;
-    let mut records = load_records(&guard, profile);
-    records.remove(provider.id());
-    save_records(&guard, profile, &records).map_err(|e| e.to_string())?;
+    let record = connection(&guard, profile, provider);
+    set_connection(&guard, profile, provider, None).map_err(|e| e.to_string())?;
     drop(guard);
+    let everywhere = match (sign_ins::account(profile), record) {
+        (Some(account), Some(record)) => {
+            sign_ins::signed_out(db, &*account, profile, provider, &record).await
+        }
+        _ => None,
+    };
     sync_gh(db).await;
-    Ok(note)
+    let notes: Vec<String> = everywhere.into_iter().chain(note).collect();
+    Ok((!notes.is_empty()).then(|| notes.join(" ")))
 }
 
 fn page(title: &str, body: &str) -> String {
@@ -1325,6 +1419,9 @@ pub(crate) fn connect_for_test(
             expires_at: None,
             status: "ok".to_owned(),
             last_error: None,
+            renewals: 0,
+            shared: false,
+            offered: None,
         },
     );
     save_records(db, profile, &records).expect("record");
