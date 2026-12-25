@@ -5,6 +5,7 @@
 mod chat;
 mod day;
 mod draft;
+pub mod home;
 mod hop;
 mod list;
 mod load;
@@ -16,10 +17,12 @@ mod picker;
 mod pipeline;
 mod poll;
 mod prompt;
+pub mod recovery;
 mod reminder;
 mod rules;
 mod seen;
 mod types;
+pub mod vault;
 
 pub use chat::*;
 pub use day::*;

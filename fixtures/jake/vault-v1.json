@@ -1,0 +1,62 @@
+{
+  "about": "Made by crates/core/src/jake/vault.rs. Byte strings are lowercase hex. A sealed value is a 16-byte salt, the ciphertext and a 16-byte tag.",
+  "account": "6f1c0d6e-1111-4222-8333-944455556666",
+  "devices": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "private": "0101010101010101010101010101010101010101010101010101010101010101",
+      "public": "a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209"
+    },
+    {
+      "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "private": "0202020202020202020202020202020202020202020202020202020202020202",
+      "public": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59"
+    }
+  ],
+  "items": [
+    {
+      "content": "Grüße, 𝄞 \"Jake\"\n",
+      "deleted": false,
+      "format": 3,
+      "generation": 2,
+      "name": "b47849aaae072eacc561ec4908f991d2ff7470ead17421e8529cbe6c9d1fb02b",
+      "of": "memory/tea",
+      "sealed": "01010101010101010101010101010101aca1ca6f0fe5ae449e0b3bb268b73c61b59fff9ffc8eb045ad7981ead3cb52003fdc940061",
+      "version": 1
+    },
+    {
+      "content": null,
+      "deleted": true,
+      "format": 3,
+      "generation": 2,
+      "name": "b47849aaae072eacc561ec4908f991d2ff7470ead17421e8529cbe6c9d1fb02b",
+      "of": "memory/tea",
+      "sealed": "02020202020202020202020202020202186826f292f3e073c61c0bdc2c218c94",
+      "version": 2
+    }
+  ],
+  "key": {
+    "generation": 2,
+    "names": "0808080808080808080808080808080808080808080808080808080808080808",
+    "secret": "0505050505050505050505050505050505050505050505050505050505050505"
+  },
+  "message": {
+    "content": "Grüße, 𝄞 \"Jake\"\n",
+    "format": 1,
+    "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "generation": 2,
+    "id": "0123456789abcdef0123456789abcdef",
+    "sealed": "03030303030303030303030303030303bc36def82a0a15f00051062a8c81756407ffc450a027b4e0f2f093f64978a436384f06d57f"
+  },
+  "recovery": {
+    "code": "07ENW-3AHRZ-6DMV2-9GQY5-CKT18-FJSZY",
+    "generation": 2,
+    "sealed": "0606060606060606060606060606060658eca5d1b7cf8904578c3e4e96faf8027aeee9807a1ace8f2ece00d09fb63853f8b05fdc1a4847809c769912c6cf82a6cd2f67c45dc17fed16398329742f7cabea0bfd3e13d4f074847c790655166f4e58647fc666ac7e40690edb7f3d59b3dc14a0dc97e21c093f036ed0e1aa6cec7268dcbe58212597bf76ff9c8d430f2d2f39fc02a93f6b9718cd9ecea1cc7e3a4083067da4c1ddd72dc7cac3a2ef4f7cf3f0c994f61222ebb0"
+  },
+  "sealed_key": {
+    "generation": 2,
+    "recipient": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "sealed": "0909090909090909090909090909090909d009049b00bfc0ca1700fb9b829b6ae4d986ea255e47c8a150224c403631a217e54767f903fe8e8eeab113f6209080c39905e951e7e64f8f95d05ec8a43b86bc1b34250765b599dadceac68401217a91828ee4a1835e404ab461f21a89e3ef81ead05f954bd6e9a5fadbc0f44a395898ddd25fe26ab27edd325e01c7684df30ad152af405c82595ffcb90fd6f0bf2193d5a4ee07df46abe2141f07aea3e4dac7eeabf4a268cf9b",
+    "sender": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}
