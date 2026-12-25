@@ -49,9 +49,11 @@ type Waiting = JakeWaits & { message: JakeSealedMessage; sent: boolean };
 /**
  * How far this device has read. Everything above `position` is new. `low` is where the first
  * reading of everything has got to, newest first; null once it is done. `round` counts such readings.
- * `all` is the newest version of ALL that something here was written with.
+ * `all` is the newest ALL that something here was written with: the generation of its key and its
+ * version. It begins again with each key, whatever a device wrote that was removed since.
  */
-type Meta = { owner: string; id: string; position: number; low: number | null; round: number; all?: number };
+type Meta = { owner: string; id: string; position: number; low: number | null; round: number; all?: [number, number] };
+const isOlder = (one: [number, number], than: [number, number] = [0, 0]) => one[0] < than[0] || (one[0] === than[0] && one[1] < than[1]);
 
 const done = (error: { code?: string; message?: string } | null) => {
   if (!error) return;
@@ -325,7 +327,7 @@ export class JakeAccount {
     const name = await itemName(this.key!.keys.at(-1)!, ALL), all = this.seen.get(name);
     const there = [...this.seen].filter(([one, it]) => one !== name && !it.gone && !left.includes(one) && !this.older.has(one)).map(([, it]) => it.digest);
     const again = [...this.older.values()].filter((it) => !it.row.deleted).map((it) => it.digest);
-    const proven = all && !left.includes(name) && !this.older.has(name) && all.version >= (this.meta!.all ?? 0) && this.items.get(ALL) === await sumOf([...there, ...again]);
+    const proven = all && !left.includes(name) && !this.older.has(name) && !isOlder([all.generation, all.version], this.meta!.all) && this.items.get(ALL) === await sumOf([...there, ...again]);
     if (!proven) { this.note = this.odd = OLDER_COPY; return; }
     const older = [...this.older.values()].map((it) => it.row);
     this.older.clear();
@@ -369,7 +371,8 @@ export class JakeAccount {
       changed = true;
       if (had?.plain && it.seen.understood) this.items.delete(had.plain);
       if (it.name) this.items.set(it.name, it.value);
-      next.all = Math.max(next.all ?? 0, it.with ?? 0);
+      const all: [number, number] = [row.generation, Number.isSafeInteger(it.with) ? it.with! : 0];
+      if (!isOlder(all, next.all)) next.all = all;
       this.seen.set(row.name, { ...it.seen, round: next.round, plain: it.name ?? had?.plain, gone: Boolean(it.deleted) });
       keep.push({ ...row, ...it.seen, round: next.round });
     }));

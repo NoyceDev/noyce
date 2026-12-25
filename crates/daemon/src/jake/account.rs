@@ -281,9 +281,10 @@ pub(super) struct Mark {
     /// The account left something out that nothing proves deleted. Once he is here everything is
     /// read again, and what is missing is written again.
     pub doubt: bool,
-    /// The newest version of [`ALL`] that something known here was written with. An older one
-    /// says nothing about what is missing.
-    pub all: i64,
+    /// The newest [`ALL`] that something known here was written with: the generation of its key
+    /// and its version. An older one says nothing about what is missing. It begins again with each
+    /// key, whatever a device wrote that was removed since.
+    pub with: (i64, i64),
 }
 
 #[derive(Default)]
@@ -626,7 +627,10 @@ impl Account {
         let Some(all) = kept.items.get(ALL) else {
             return false;
         };
-        if older(&all.hashed) || !there(&all.hashed) || all.seen.version < kept.mark.all {
+        if older(&all.hashed) || !there(&all.hashed) {
+            return false;
+        }
+        if (all.seen.generation, all.seen.version) < kept.mark.with {
             return false;
         }
         let known = kept.items.values().filter(|it| lives(it) && it.name != ALL);
@@ -1431,7 +1435,7 @@ fn open(
                     continue;
                 }
                 let with = content["all"].as_i64().unwrap_or_default();
-                kept.mark.all = kept.mark.all.max(with);
+                kept.mark.with = kept.mark.with.max((seen.generation, with));
                 let value = content["value"].clone();
                 // It was written here and the answer was lost, or Noyce was closed.
                 let own = kept.mark.follows

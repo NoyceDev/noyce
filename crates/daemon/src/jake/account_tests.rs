@@ -497,6 +497,64 @@ async fn a_computer_that_was_off_for_long_learns_of_deletions_that_were_cleared_
     }
 }
 
+/// Whoever has the newest key can write anything with it. That ends when it is removed.
+#[tokio::test]
+async fn what_a_removed_device_said_of_the_sum_ends_with_its_key() {
+    if !on_its_own("jake::account::tests::what_a_removed_device_said_of_the_sum_ends_with_its_key")
+    {
+        return;
+    }
+    let cloud = Cloud::new(3, 1);
+    let (one, two) = (Side::new(&cloud, 1), Side::new(&cloud, 2));
+    one.hears("m1").await;
+    one.hears("m2").await;
+    one.push().await.unwrap();
+    // It names a version of the sum that nobody reaches, and something that is no version.
+    for (at, all) in [(1, json!(i64::MAX)), (2, json!("x"))] {
+        let (key, name) = (ring(1), format!("connection/{at}"));
+        let content = json!({"name": name, "value": "x", "by": id(3), "all": all}).to_string();
+        let item = key.write_item(OWNER, &name, None, 1, [at; 16], Some(content.as_bytes()));
+        let mut kept = cloud.kept();
+        kept.position += 1;
+        let position = kept.position;
+        kept.items.push((position, item.unwrap().0));
+    }
+    for it in [&one, &two] {
+        assert!(!it.pull().await.wrong);
+    }
+    // It is removed, and everything is sealed with the next key.
+    cloud.kept().generation = 2;
+    let one = Side {
+        seat: seat(1, 3, 1, 2),
+        ..one
+    };
+    let two = Side {
+        seat: seat(2, 3, 1, 2),
+        ..two
+    };
+    one.with(|db| db.jake_drop_row("jake_message/m2").unwrap())
+        .await;
+    one.push().await.unwrap();
+    {
+        let mut kept = cloud.kept();
+        let gone = kept.items.iter().filter(|it| it.1.deleted);
+        let gone = gone.map(|it| it.0).max().unwrap();
+        kept.items.retain(|it| !it.1.deleted);
+        kept.swept = gone;
+    }
+    // What was deleted goes, and a name may count from one again.
+    let pulled = two.pull().await;
+    assert!(!pulled.missing && !pulled.wrong);
+    assert!(!two.rows().await.contains_key("jake_message/m2"));
+    one.hears("m2").await;
+    assert_eq!(one.push().await, Err(Trouble::Behind));
+    one.pull().await;
+    assert_eq!(one.push().await, Ok(1));
+    let pulled = two.pull().await;
+    assert!(!pulled.missing && !pulled.wrong);
+    assert!(two.rows().await.contains_key("jake_message/m2"));
+}
+
 /// A phone makes the same one: the value is in `web/test/jake-vault.test.mjs` too.
 #[test]
 fn what_all_of_it_is_has_one_sum_in_whatever_order_it_comes() {
