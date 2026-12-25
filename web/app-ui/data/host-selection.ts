@@ -6,6 +6,8 @@ export interface PairedHost {
   remoteEnabled: boolean;
   /** False while the computer's own Remote switch is off; null when the computer does not say. */
   accepting?: boolean | null;
+  /** The person reported it lost. A phone goes there only when the person picks it. */
+  lost?: boolean;
 }
 
 /** Whether a computer says its own Remote switch is off, so phones cannot connect for now. */
@@ -28,7 +30,7 @@ export interface HostCapabilities {
 export function pickActiveHost(hosts: PairedHost[], selectedId?: string | null, keepSelected = false): PairedHost | null {
   const kept = keepSelected && hosts.find((h) => h.id === selectedId);
   if (kept) return kept;
-  const enabled = hosts.filter((h) => h.remoteEnabled);
+  const enabled = hosts.filter((h) => h.remoteEnabled && !h.lost);
   const selected = selectedId ? enabled.find((h) => h.id === selectedId) : undefined;
   if (selected?.online) return selected;
   return enabled.find((h) => h.online) ?? selected ?? enabled[0] ?? null;
@@ -46,7 +48,7 @@ export interface SwitchOffer {
 
 /** The computers that could take over from `selectedId`: online with Remote on, the last seen first. */
 export function otherHostsOnline(hosts: PairedHost[], selectedId: string): PairedHost[] {
-  return hosts.filter((h) => h.id !== selectedId && h.online && h.remoteEnabled && !hostPaused(h));
+  return hosts.filter((h) => h.id !== selectedId && h.online && h.remoteEnabled && !h.lost && !hostPaused(h));
 }
 
 /** Parses a `host_capabilities` daemon reply into typed platform + feature flags. */
@@ -76,7 +78,7 @@ export function hostSwitchRows(hosts: PairedHost[], activeId: string, link: stri
     const current = h.id === activeId;
     const status = !h.remoteEnabled || hostPaused(h) ? 'Remote is off'
       : current ? (link === 'ready' ? 'Connected' : 'Connecting')
-      : h.online ? 'Online' : 'Offline';
+      : h.lost ? 'Reported lost' : h.online ? 'Online' : 'Offline';
     return { id: h.id, name: h.name, status, current, disabled: !h.remoteEnabled };
   });
 }

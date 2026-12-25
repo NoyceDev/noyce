@@ -4,7 +4,9 @@
 import { createChannel, generateKeyPair } from '../../lib/remote-crypto.mjs';
 import { deviceProof, enrollmentDevice, forgetDevice, rememberDevice, savedDevice, type DeviceOffer } from '../../lib/remote-device';
 import { remoteRequestParts } from '../../lib/remote-upload.mjs';
+import { forgetPushKid } from '../../lib/notifications';
 import { supabase } from '../../lib/supabase';
+import { finishLost, lostComputers, lostEntry, lostMarker } from './lost-device';
 import { hostPaused, otherHostsOnline, parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost, type SwitchOffer } from './host-selection';
 import { offlineChatStore } from './offline-history';
 import { clearOutbox } from './outbox';
@@ -68,8 +70,9 @@ export interface RemoteDeps {
   createChannel: typeof createChannel;
   generateKeyPair: typeof generateKeyPair;
   openSocket: (url: string) => WebSocket;
+  lostEntry: typeof lostEntry;
 }
-const defaultDeps: RemoteDeps = { supabase, savedDevice, enrollmentDevice, forgetDevice, rememberDevice, deviceProof, createChannel, generateKeyPair, openSocket: (url) => new WebSocket(url) };
+const defaultDeps: RemoteDeps = { lostEntry, supabase, savedDevice, enrollmentDevice, forgetDevice, rememberDevice, deviceProof, createChannel, generateKeyPair, openSocket: (url) => new WebSocket(url) };
 
 type LastLink = { owner: string; desktop: string };
 function readLastLink(): LastLink | null {
@@ -98,6 +101,9 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(SETUP_TIMEOUT)), ms); });
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
+
+/** Shown with the sign-in button: nobody pressed Sign out here. */
+const SIGNED_OUT_NOTE = 'This device was signed out: from another tab or device, or because its sign-in ran out. That also happens when a lost device is removed everywhere.';
 
 const notConnected = (state: LinkState) => new Error(state === 'approving'
   ? 'Your computer has not accepted this device yet. Open Noyce on it and choose Accept.'
@@ -161,6 +167,7 @@ export class RemoteLink {
   hosts: PairedHost[] = [];
   capabilities: HostCapabilities | null = null;
   reason = '';
+  signedOutNote = '';
   private listeners = new Set<() => void>();
   protected changeListeners = new Set<(change: { topics: string[]; deleted: string[]; chats?: string[]; cursor?: string }) => void>();
   private terminalListeners = new Set<(frame: { session_id: string; data_b64: string; cols?: number; rows?: number }) => void>();
@@ -381,7 +388,7 @@ export class RemoteLink {
     void this.connect();
     // Signing out (or in) on another tab or device must move this link too.
     supabase.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_OUT') { this.reason = ''; this.failures = 0; void this.connect(); }
+      if (event === 'SIGNED_OUT') { forgetPushKid(); this.signedOutNote = SIGNED_OUT_NOTE; this.reason = ''; this.failures = 0; void this.connect(); }
     });
     const comeBack = () => {
       const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
@@ -618,8 +625,9 @@ export class RemoteLink {
       const read = (columns: string) => this.deps.supabase.from('spawnt_desktops').select(columns).eq('user_id', owner).abortSignal(AbortSignal.timeout(10000));
       const withAccepting = await read('id,name,last_seen_at,remote_enabled,accepting');
       // An account directory without the newer column answers without it.
-      return withAccepting.error ? read('id,name,last_seen_at,remote_enabled') : withAccepting;
-    }) as { data: { id: string; name: string; last_seen_at: string; remote_enabled: boolean; accepting?: boolean | null }[] | null; error: unknown };
+      const [answer, lost] = await Promise.all([withAccepting.error ? read('id,name,last_seen_at,remote_enabled') : withAccepting, lostComputers(this.deps.supabase, owner)]);
+      return { ...answer, lost };
+    }) as { lost: string[]; data: { id: string; name: string; last_seen_at: string; remote_enabled: boolean; accepting?: boolean | null }[] | null; error: unknown };
     if (hosts.error) throw new Error('Directory unavailable');
     const nowMs = Date.now();
     this.hostsAt = nowMs;
@@ -632,12 +640,24 @@ export class RemoteLink {
         online: Number.isFinite(Date.parse(h.last_seen_at)) && nowMs - Date.parse(h.last_seen_at) < ONLINE_WINDOW_MS,
         remoteEnabled: Boolean(h.remote_enabled),
         accepting: typeof h.accepting === 'boolean' ? h.accepting : null,
+        lost: hosts.lost.includes(h.id),
       }));
+  }
+
+  /** An empty list can also be the answer to a sign-in that was ended from another device. */
+  private async signInEnded(): Promise<boolean> {
+    if (await lostMarker(this.deps.supabase).catch(() => null) !== 'ended') return false;
+    await this.deps.supabase.auth.signOut({ scope: 'local' });
+    return true;
   }
 
   /** Picks the newest desktop with account access on and returns its approved offer. */
   private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | 'paused' | null> {
+    // A lost device that was removed here while the account could not be reached goes first.
+    if (await finishLost(this.deps.supabase, owner)) this.shared.clear();
     await this.readHosts(owner);
+    if (!this.hosts.length && await this.signInEnded()) return null;
+    let entry: Awaited<ReturnType<typeof lostEntry>> | undefined;
     let preferredId = this.desktopId;
     if (!preferredId) {
       try { preferredId = localStorage.getItem(ACTIVE_HOST_KEY) || ''; } catch { preferredId = ''; }
@@ -645,9 +665,10 @@ export class RemoteLink {
     const desktop = pickActiveHost(this.hosts, preferredId || null, Boolean(this.switchedTo) && this.switchedTo === preferredId);
     if (!desktop) {
       // Desktops exist but none has Remote on: say so rather than "no desktop is shared".
-      if (!this.hosts.length) return null;
-      this.desktopId = this.hosts[0].id;
-      this.desktopName = this.hosts[0].name;
+      const [first] = this.hosts.filter((h) => !h.lost);
+      if (!first) return null;
+      this.desktopId = first.id;
+      this.desktopName = first.name;
       return 'remote-off';
     }
     this.desktopId = desktop.id;
@@ -681,6 +702,15 @@ export class RemoteLink {
       // Waiting here for an approval from a desktop that is away would never end. The request is
       // already filed, so the desktop shows it when it comes back.
       if (!desktop.online) return 'away';
+      // After a lost device the computer waits for a yes: this device's own, or the person's there.
+      if (entry === undefined) entry = await this.deps.lostEntry(this.deps.supabase, owner, desktop.id, saved.offer.request_id!, saved.enrollment?.publicHex);
+      if (entry === 'anew') {
+        // The yes it had ended, and with it the key that computer knew it by. The messages that wait here stay.
+        entry = undefined;
+        await this.deps.forgetDevice(owner, desktop.id);
+        continue;
+      }
+      this.reason = entry && entry !== 'own' ? `Since you removed a lost device, ${this.desktopName} lets a device in only after your yes. In Noyce there, open Settings, Devices and phone, and choose Let in next to this code: ${entry.code}` : '';
       this.set('approving');
       await new Promise((r) => setTimeout(r, 3000));
     }
@@ -740,7 +770,7 @@ export class RemoteLink {
         early = null;
       }
       if (found === 'pending') {
-        this.reason = 'Your desktop has not approved this phone yet. Open Noyce on it and accept, then it connects on its own.';
+        this.reason ||= 'Your desktop has not approved this phone yet. Open Noyce on it and accept, then it connects on its own.';
         this.set('offline');
         this.retry = setTimeout(() => void this.connect(), 5000);
         return;

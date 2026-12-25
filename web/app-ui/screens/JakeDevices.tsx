@@ -7,23 +7,23 @@ import { jakeDevices, type JakeConfirm, type JakeDevice, type JakeDevicesView, t
 import type { Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { Icon } from '../ui/Icon';
+import { LostDevice } from './LostDevice';
 import { Group, Row } from './Settings';
 
 type Asked = { title: string; body: string; action: string; danger?: boolean; typed?: string; op: string; more?: Record<string, unknown> };
 type Code = { title: string; code: string };
 /** A removal the person is asked about: the devices that stay, and the ones they said are not theirs. */
-type Leaving = { confirm: JakeConfirm; out: string[]; again?: string };
+export type Leaving = { confirm: JakeConfirm; out: string[]; again?: string };
 const CONFIRM = 'start over';
-const KINDS: Record<string, string> = { computer: 'Computer', phone: 'Phone', browser: 'Browser' };
-// What a removal does not do. The step for a lost device, which also signs it out and takes it off
-// Remote and connected services, will be offered next to this sentence.
-const ONLY_JAKE = 'This removed it from Jake only: its sign-in to your Noyce account, Remote and connected services are separate.';
+export const KINDS: Record<string, string> = { computer: 'Computer', phone: 'Phone', browser: 'Browser' };
+// What a removal does not do. The step that does all of it is right below the list (LostDevice.tsx).
+const ONLY_JAKE = 'This removed it from Jake only: its sign-in to your Noyce account, Remote and connected services are separate. If you lost it, use Remove a device everywhere.';
 const NOT_YOU = 'If that was not you, look at Who can read him on a second device first, and remove there what is not yours.';
 const FROM_SITE = 'This page comes from noyce.dev, so a phone or browser trusts that site with Jake. A computer with Noyce installed does not.';
 /** A time this device keeps, in seconds since 1970, in the person's own time. */
 const when = (seconds: number) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const listedAs = (it?: JakeRenamed | null) => (it ? ` The list in your account calls it "${it.name}" since ${when(it.since)}.` : '');
-const failed = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Noyce did not answer. Try again.');
+export const failed = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Noyce did not answer. Try again.');
 
 /** How long a code still holds, in words. */
 export function holds(until: string | undefined, now: number) {
@@ -43,6 +43,7 @@ export function JakeDevices({ source }: { source: Source }) {
   const [now, setNow] = useState(() => Date.now());
   const [recovering, setRecovering] = useState(false);
   const [leaving, setLeaving] = useState<Leaving | null>(null);
+  const [lost, setLost] = useState<{ id: string; name: string } | null>(null);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
 
@@ -107,7 +108,7 @@ export function JakeDevices({ source }: { source: Source }) {
   };
 
   return (
-    <Group title="Who can read him">
+    <><Group title="Who can read him">
       {view.state === 'signed_out' && <Row title="Sign in first" desc={note ?? 'Jake is kept in your Noyce account, sealed for your devices.'} />}
 
       {showing && (
@@ -192,14 +193,24 @@ export function JakeDevices({ source }: { source: Source }) {
         </Confirm>
       )}
       {leaving && (
-        <Confirm tone="danger" title={`Stop ${leaving.confirm.device.name} from reading Jake?`} action="Remove" busyAction="Removing..."
-          body={leaving.confirm.staying.length ? 'These devices stay. Each gets his new key when it next looks, and you get a new recovery code: the one you have stops working.' : 'It is the only device that reads him. He stays sealed in your account, and comes back only with your recovery code.'}
-          onCancel={() => setLeaving(null)}
-          onConfirm={() => remove({ ...leaving.confirm.device, me: false }, leaving.confirm.staying.filter((it) => !leaving.out.includes(it.id)).map(({ id, key }) => ({ id, key })))}>
-          {leaving.confirm.staying.length > 0 && <WhoStays leaving={leaving} here={here} onOut={(out) => setLeaving({ ...leaving, out })} />}
-        </Confirm>
+        <LeaveJake leaving={leaving} here={here} onChange={setLeaving} onCancel={() => setLeaving(null)} onRemove={(keep) => remove({ ...leaving.confirm.device, me: false }, keep)}
+          onLost={() => { setLost({ ...leaving.confirm.device }); setLeaving(null); }} />
       )}
     </Group>
+    <LostDevice source={source} start={lost} /></>
+  );
+}
+
+/** The question before a device is taken off Jake. `onLost` offers the step that also signs it out. */
+export function LeaveJake({ leaving, here, onChange, onCancel, onRemove, onLost }: { leaving: Leaving; here: string; onChange: (leaving: Leaving) => void; onCancel: () => void; onRemove: (keep: { id: string; key: string }[]) => Promise<void>; onLost?: () => void }) {
+  return (
+    <Confirm tone="danger" title={`Stop ${leaving.confirm.device.name} from reading Jake?`} action="Remove" busyAction="Removing..."
+      body={leaving.confirm.staying.length ? 'These devices stay. Each gets his new key when it next looks, and you get a new recovery code: the one you have stops working.' : 'It is the only device that reads him. He stays sealed in your account, and comes back only with your recovery code.'}
+      onCancel={onCancel}
+      onConfirm={() => onRemove(leaving.confirm.staying.filter((it) => !leaving.out.includes(it.id)).map(({ id, key }) => ({ id, key })))}>
+      {onLost && <p>Lost or stolen? This takes it off Jake only. <button type="button" className="btn sm outline" onClick={onLost}>Remove it everywhere</button></p>}
+      {leaving.confirm.staying.length > 0 && <WhoStays leaving={leaving} here={here} onOut={(out) => onChange({ ...leaving, out })} />}
+    </Confirm>
   );
 }
 

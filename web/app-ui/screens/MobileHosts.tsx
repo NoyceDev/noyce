@@ -8,6 +8,7 @@ import { hostOfflineStatus } from '../ui/link-status';
 import { EmptyState } from '../ui/Primitives';
 import { Confirm } from '../ui/Confirm';
 import { reason } from '../ui/format';
+import { LostDevice } from './LostDevice';
 import { Row, Switch } from './Settings';
 
 export function MobileHosts({
@@ -88,7 +89,7 @@ export function MobileHosts({
                   ? (host.online ? `Remote is off. Turn it on in Noyce there: ${REMOTE_SWITCH_PLACE}.` : hostOfflineStatus(false))
                   : isCurrent
                     ? (linkState === 'ready' ? 'Connected' : 'Connecting...')
-                    : host.online
+                    : host.lost ? 'Reported lost' : host.online
                       ? 'Online'
                       : hostOfflineStatus(true);
                 return (
@@ -170,6 +171,7 @@ export function MobileHosts({
             </div>
           </div>
         )}
+        <LostDevice source={source} />
       </div>
     </main>
   );

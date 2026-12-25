@@ -117,7 +117,7 @@ export function chatOutOfReach({ tapped, hash, link, connection, onHome }: { tap
     return <EmptyState size="fill" title="This computer is not in your account" reason="The chat is on a computer that was removed. To open it again, sign in to Noyce on that computer." action={home} />;
   }
   if (link === 'approving') {
-    return <EmptyState size="fill" title={`${name} has not accepted this device yet`} reason="Open Noyce on it and choose Accept. The chat opens here on its own." action={home} />;
+    return <EmptyState size="fill" title={`${name} has not accepted this device yet`} reason={connection?.reason || 'Open Noyce on it and choose Accept. The chat opens here on its own.'} action={home} />;
   }
   if (mine === 'finding' || linkTone(link) === 'pending') return <LoadingState loading what="this chat" skeleton={<SkChat />} />;
   if (link === 'offline') {

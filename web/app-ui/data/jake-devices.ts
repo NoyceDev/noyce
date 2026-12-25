@@ -79,6 +79,12 @@ const fresh = async (owner: string, known: Kept['known'] = {}): Promise<Kept> =>
   const pair = await generateKeyPair();
   return { offer: { owner_id: owner }, id: await deviceId(pair.publicHex), pair, keys: [], known };
 };
+/** What this phone or browser keeps of Jake, when it was let in to the account that is signed in. */
+export type JakeKept = Pick<Kept, 'keys' | 'members'>;
+export async function keptJake(owner: string): Promise<JakeKept | null> {
+  const it = await store<Kept | undefined>('readonly', (all) => all.get('jake'));
+  return it?.offer.owner_id === owner && !it.cannot ? it : null;
+}
 const bytes = (sealed: unknown) => String(sealed).replace(/^\\x/, '');
 
 /** The person's account as a phone or browser needs it, or null when this browser is not signed in. */
