@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopApi } from '../data/source';
 import { Confirm } from '../ui/Confirm';
-import { EmptyState } from '../ui/EmptyState';
+import { EmptyState } from '../ui/Primitives';
 import { Icon } from '../ui/Icon';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { useFocusTrap } from '../ui/focus-trap';
