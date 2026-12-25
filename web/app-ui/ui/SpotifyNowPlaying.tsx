@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import type { Source } from '../data/source';
 import { Icon } from './Icon';
+import { EmptyState } from './Primitives';
 import { Select, SelectOption } from './Select';
 import { SpotifyArt } from './SpotifyArt';
 import { formatDurationMs } from './spotify';
@@ -30,14 +31,10 @@ export function SpotifyNowPlaying({ source, spotify, compact = false }: { source
 
   if (!track) {
     return (
-      <div className="sp-empty">
-        <div className="sp-empty-art" aria-hidden="true"><Icon name="music" size={28} /></div>
-        <p className="sp-empty-title">Nothing playing</p>
-        <p className="sub">Noyce starts Spotify on this computer and plays from where you left off.</p>
-        <button type="button" className="btn primary" disabled={starting} onClick={() => void playHere()}>
+      <EmptyState icon={<Icon name="music" size={28} />} size="fill" title="Nothing playing" reason="Noyce starts Spotify on this computer and plays from where you left off."
+        action={<button type="button" className="btn primary" disabled={starting} onClick={() => void playHere()}>
           <Icon name="media-play" size={14} /> {starting ? 'Starting Spotify...' : 'Play on this computer'}
-        </button>
-      </div>
+        </button>} />
     );
   }
 

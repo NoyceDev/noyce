@@ -57,7 +57,7 @@ export function Automations({ source }: { source: Source }) {
         <div role="tabpanel" id={`auto-panel-${tab}`} aria-labelledby={`auto-tab-${tab}`}>
           {tab === 'tasks' && <ScheduledTasksTab source={source} runs={runs ?? []} cliProfiles={cliProfiles} onShowRuns={() => setTab('runs')} />}
           {tab === 'bots' && <BotsTab source={source} onShowRuns={() => setTab('runs')} />}
-          {tab === 'runs' && <RunsTab source={source} runs={runs} cliProfiles={cliProfiles} error={runsError} onRetry={() => void refresh()} onChanged={changed} />}
+          {tab === 'runs' && <RunsTab source={source} runs={runs} cliProfiles={cliProfiles} error={runsError} onRetry={() => void refresh()} onChanged={changed} onShowTasks={() => setTab('tasks')} />}
         </div>
       </div>
     </main>

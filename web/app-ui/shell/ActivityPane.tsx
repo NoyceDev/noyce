@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ActivityFeedPage, ActivityItem, Source } from '../data/source';
 import { agentName, ago, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { EmptyState } from '../ui/Primitives';
 import { Select, SelectOption } from '../ui/Select';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { useRefreshOnReturn } from '../ui/live';
@@ -335,12 +336,7 @@ export function ActivityPane({
 
       <div className="activity-body" aria-busy={loading || refreshing} data-pending={refreshing && !loading ? 'true' : undefined}>
         {!supported && (
-          <div className="activity-empty" role="status">
-            <p className="activity-empty-title">Activity shows on your computer</p>
-            <p className="activity-empty-sub">
-              Open Noyce on the computer that runs your agents to see activity across all worktrees.
-            </p>
-          </div>
+          <EmptyState size="fill" icon={<Icon name="activity" size={28} />} title="Activity shows on your computer" reason="Open Noyce on the computer that runs your agents to see activity across all worktrees." />
         )}
 
         {supported && (
@@ -360,18 +356,12 @@ export function ActivityPane({
         {actionError && <p className="activity-note activity-action-error" role="alert">{actionError}</p>}
 
         {supported && !loading && !error && items.length === 0 && (
-          <div className="activity-empty" role="status">
-            <p className="activity-empty-title">
-              {filtered ? 'No activity matches these filters.' : 'Nothing to show.'}
-            </p>
-            <p className="activity-empty-sub">
-              {needsAttention
-                ? 'Nothing is waiting for your approval, input, or recovery right now.'
-                : filtered
-                  ? 'Clear filters to see everything, or wait for new events.'
-                  : 'New events from your agents across all worktrees show here. Items you dismiss or clear stay hidden until something new happens.'}
-            </p>
-          </div>
+          <EmptyState size="fill" icon={<Icon name="activity" size={28} />} title={filtered ? 'No activity matches these filters.' : 'No new activity'}
+            reason={needsAttention
+              ? 'Nothing is waiting for your approval, input, or recovery right now.'
+              : filtered
+                ? 'Clear filters to see everything, or wait for new events.'
+                : 'Events from your agents across all worktrees show here. Items you dismiss or clear stay hidden until something new happens.'} />
         )}
 
         {items.length > 0 && (

@@ -1,6 +1,7 @@
 // A chat's record in the console: the State section of Overview, the marks on a message, and the
 // line that says a chat was continued from another agent.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { EmptyState } from './Primitives';
 import type { Chat, Source } from '../data/source';
 import { conversationKey } from '../data/snapshot-chats';
 import { Icon } from './Icon';
@@ -114,7 +115,7 @@ export function StateSection({ source, chat }: { source: Source; chat: Chat }) {
       {open && (
         <div className="ov-sec-body state-body">
           {error && <p className="error" role="alert">{error}</p>}
-          {nothing && <p className="ov-field-hint">Nothing yet. This fills in as the chat goes on.</p>}
+          {nothing && <EmptyState size="inline" title="Nothing yet." reason="This fills in as the chat goes on." />}
           {topic && (
             <Part title="Topic">
               {naming === null ? (

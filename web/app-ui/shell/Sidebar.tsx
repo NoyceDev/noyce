@@ -11,6 +11,7 @@ import { announceChange } from '../data/changes';
 import { dotState } from '../data/activity';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { EmptyState } from '../ui/Primitives';
 import type { JakeMood } from '../data/jake';
 import { JakeFace, JakeMark } from '../ui/jake/JakeFace';
 import { openProjectTrust } from '../ui/ProjectTrust';
@@ -86,7 +87,7 @@ const ChatRow = memo(function ChatRow({ chat: c, current, machines, conflict: cf
   );
 });
 
-export const Sidebar = memo(function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts, jakeWaits = false, jakeMood = 'watching', jakeOutfit, jakeLine }:  {
+export const Sidebar = memo(function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, chatsError, conflicts, jakeWaits = false, jakeMood = 'watching', jakeOutfit, jakeLine }:  {
   /** True when the sidebar shows icons only; the nav rows then need a tooltip for their name. */
   collapsed?: boolean;
   /** Predicted merge conflicts by worktree session id. */
@@ -99,6 +100,8 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
   /** What he is at, in words, for who does not see his clothes. */
   jakeLine?: string;
   source: Source;
+  /** Why the chat list could not be read. */
+  chatsError?: string;
   onChanged: (id: string, action: string) => Promise<unknown>;
   /** Finds chats by what was said in them (the desktop searches its local history). */
   searchContent?: (query: string) => Promise<{ id: string; snippet: string }[]>;
@@ -124,9 +127,12 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
   const [filterOpen, setFilterOpen] = useState(false);
   const [projectLimit, setProjectLimit] = useState(PROJECT_PAGE);
   const filtering = agentFilter !== 'all' || stateFilter !== 'all' || query.trim() !== '';
+  const clearFilters = () => { setAgentFilter('all'); setStateFilter('all'); setQuery(''); };
+  const sharing = source.remoteSharing?.();
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [found, setFound] = useState<Map<string, string>>(new Map());
+  const [searchFailed, setSearchFailed] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Group | null>(null);
   const [deleteEverywhere, setDeleteEverywhere] = useState(false);
@@ -142,10 +148,11 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
   // Message text is searched on the desktop once you stop typing; titles filter instantly.
   useEffect(() => {
     const q = query.trim();
+    setSearchFailed(false);
     if (!searchContent || q.length < 2) { setFound(new Map()); return; }
     let live = true;
     const timer = window.setTimeout(() => {
-      searchContent(q).then((hits) => { if (live) setFound(new Map(hits.map((h) => [h.id, h.snippet]))); }).catch(() => { if (live) setFound(new Map()); });
+      searchContent(q).then((hits) => { if (live) setFound(new Map(hits.map((h) => [h.id, h.snippet]))); }).catch(() => { if (live) { setFound(new Map()); setSearchFailed(true); } });
     }, 250);
     return () => { live = false; window.clearTimeout(timer); };
   }, [query, searchContent]);
@@ -249,18 +256,20 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
             <label className="menu-item check-item"><input className="control-check" type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /><span className="grow">Show archived projects</span></label>
             <label className="menu-item check-item"><input className="control-check" type="checkbox" checked={showTemp} onChange={(e) => setShowTemp(e.target.checked)} /><span className="grow">Show scratch, temp and agent folders</span></label>
             <label className="menu-item check-item"><input className="control-check" type="checkbox" checked={showWorkers} onChange={(e) => setShowWorkers(e.target.checked)} /><span className="grow">Show worker chats</span></label>
-            {filtering && <button type="button" className="menu-item" onClick={() => { setAgentFilter('all'); setStateFilter('all'); setQuery(''); }}><span className="grow">Clear filters</span></button>}
+            {filtering && <button type="button" className="menu-item" onClick={clearFilters}><span className="grow">Clear filters</span></button>}
           </div>
         )}
       </div>
 
       <div className="tree">
-        <LoadingState loading={chats === null} what="your chats" compact skeleton={<SkRows n={9} />} />
-        {chats !== null && groups.length === 0 && (filtering ? <p className="empty">No chats match these filters.</p> : (() => {
-          const sharing = source.remoteSharing?.();
-          return <p className="empty">{emptyChatListText(sharing?.unshared ?? 0, sharing?.failed)}
-            {sharing?.failed && <> <button type="button" className="btn sm outline" onClick={() => announceChange(source, ['chats'])}>Try again</button></>}</p>;
-        })())}
+        <LoadingState loading={chats === null} error={chats === null ? chatsError : ''} what="your chats" onRetry={() => announceChange(source, ['chats'])} compact skeleton={<SkRows n={9} />} />
+        {chats !== null && groups.length === 0 && (filtering
+          ? <EmptyState size="inline" title="No chats match." reason={searchFailed ? 'Messages could not be searched, only titles.' : undefined}
+            action={<button type="button" className="btn sm" onClick={clearFilters}>Clear filters</button>} />
+          : archivedChats ? <EmptyState size="inline" title="No archived chats." />
+            : hiddenTemp + hiddenArchived > 0 ? <EmptyState size="inline" title="Your chats are in hidden folders." />
+              : <EmptyState size="inline" title={emptyChatListText(sharing?.unshared ?? 0, sharing?.failed)}
+                action={sharing?.failed && <button type="button" className="btn sm outline" onClick={() => announceChange(source, ['chats'])}>Try again</button>} />)}
         {groups.slice(0, projectLimit).map((g, i) => {
           const isOpen = open[g.key] ?? (filtering || i < 3);
           const list = expanded[g.key] ? g.chats : g.chats.slice(0, PER_PROJECT);

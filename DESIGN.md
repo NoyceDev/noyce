@@ -210,6 +210,12 @@ Confirmation dialogs describe the action and consequence, focus Cancel initially
 
 Commands keep an integrated clipboard icon with a 44px target, an accessible name, keyboard focus and visible success/failure feedback. Copy the exact displayed command. Long snippets safely wrap or use a deliberate code container while the copy control remains visible.
 
+### Empty states
+
+A place with nothing in it uses `EmptyState` (`web/app-ui/ui/Primitives.tsx`), in one of three sizes: `fill` in the middle of a screen or pane that is empty as a whole, `block` at the head of a list on a page, `inline` for one quiet line in a menu or section. The first two say what will show there and carry the one useful next action, if there is one; an inline one is undecorated. Only `fill` takes an icon, and it is an icon the place already has. Jake is shown only where the place is his.
+
+Say which of these it is, in different words: nothing yet ("No runs yet"), nothing matches ("No chats match", with the way to clear the filter), or not available here ("Downloads need Noyce Desktop"). A read that failed is never an empty state: it is `LoadError`, with the reason and a retry. Until the first read ends, show the loading rows, so an empty state never flashes before the content.
+
 ### Reporting and workspace primitives
 
 The runtime token file owns the 4-64px spacing scale and application type roles. Reporting cards use the panel radius, controls the restrained control radius, and meters the small meter radius. Provider cards are collapsed disclosures with a monochrome provider mark, current summary, status label and optional command or recovery action. Session rows keep the title above agent/status metadata and a timestamp; their separate action control uses the shared geometric SVG treatment. Filters and selected tabs use a neutral raised fill rather than a new accent color.

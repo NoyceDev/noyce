@@ -13,6 +13,7 @@ import { UpdateNotice } from '../ui/UpdateNotice';
 import { costTotal, unpricedNote, compact, ago, reason } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
 import { LoadingState, SkChat } from '../ui/Skeleton';
+import { EmptyState } from '../ui/Primitives';
 import { Search, type WorkspaceBridge } from './Search';
 import { shortcutAction, type PaletteMode } from './quick-open';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
@@ -664,6 +665,9 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
   const [projects, setProjects] = useState<Project[]>([]);
+  // Until each list was read once, an empty one is not known to be empty.
+  const [projectsRead, setProjectsRead] = useState<'no' | 'yes' | 'failed'>('no');
+  const [chatsError, setChatsError] = useState('');
   const [startIn, setStartIn] = useState<Project | null>(null);
   // Translate an old-style link once, then keep the URL in the new form.
   useEffect(() => {
@@ -761,11 +765,11 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
     gatedRefresh(listGate.current, () => {
       const read = ++listRead.current;
       return Promise.allSettled([
-        source.chats().then((list) => { if (read === listRead.current) showChats(list); })
-          .catch(() => { if (read === listRead.current) setChats((c) => c ?? []); }),
+        source.chats().then((list) => { if (read === listRead.current) { showChats(list); setChatsError(''); } })
+          .catch((e: Error) => { if (read === listRead.current) setChatsError(e.message || 'no answer'); }),
         source.limits().then((l) => { setLimits((shown) => keepSame(shown, l)); setLimitsError(''); }).catch((e: Error) => { setLimitsError(e.message || 'no answer'); setLimits((l) => l ?? []); }),
         source.today().then((t) => setToday((shown) => keepSame(shown, t))).catch(() => undefined),
-        source.projects().then((list) => setProjects((shown) => keepSame(shown, list))).catch(() => undefined),
+        source.projects().then((list) => { setProjects((shown) => keepSame(shown, list)); setProjectsRead('yes'); }).catch(() => setProjectsRead((was) => (was === 'yes' ? was : 'failed'))),
       ]);
     }, () => latestRefresh.current());
     refreshDesktopAccount();
@@ -785,8 +789,8 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
     if (link === 'signed-out') return;
     gatedRefresh(chatsGate.current, () => {
       const read = ++listRead.current;
-      return source.chats().then((list) => { if (read === listRead.current) showChats(list); })
-        .catch(() => { if (read === listRead.current) setChats((c) => c ?? []); });
+      return source.chats().then((list) => { if (read === listRead.current) { showChats(list); setChatsError(''); } })
+        .catch((e: Error) => { if (read === listRead.current) setChatsError(e.message || 'no answer'); });
     }, () => latestRefreshChats.current());
   }, [source, link, showChats]);
   latestRefreshChats.current = refreshChats;
@@ -1134,7 +1138,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
           onFocus={() => { if (!sidebarOpen && !phone()) schedulePeek(true, 0); }}
           onBlur={(event) => { if (!sidebarOpen && !event.currentTarget.contains(event.relatedTarget as Node | null)) schedulePeek(false, 120); }}
           onKeyDown={(event) => { if (event.key === 'Escape' && sidebarPeek && !sidebarOpen) { setPeek(false); sidebarToggleRef.current?.focus(); } }}>
-          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} chats={ownChats} jakeWaits={jake.state?.mood === 'waiting'} jakeMood={jakeMood} jakeOutfit={outfitOf(jake.state)} jakeLine={jake.state?.line} projects={projects} searchContent={searchContent} width={sidebarWidth}
+          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} chats={ownChats} chatsError={chatsError} jakeWaits={jake.state?.mood === 'waiting'} jakeMood={jakeMood} jakeOutfit={outfitOf(jake.state)} jakeLine={jake.state?.line} projects={projects} searchContent={searchContent} width={sidebarWidth}
             view={route.view} chatId={route.chatId} {...sidebarDoes} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
@@ -1148,20 +1152,14 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
           onInitialLaunchConsumed={consumeInitialLaunch}
           openDiffRequest={diffRequest && chatMatches(current, diffRequest.chatId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
-          <main className="panel empty" style={{ flex: 1 }}>{away?.error ? <p role="alert">{away.error}</p> : chats === null || away || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading what="the conversation" skeleton={<SkChat />} /></div> : deletedOpen ? (
-            <div className="gone-state" role="status">
-              <p>This chat was deleted.</p>
-              <button type="button" className="btn primary" onClick={() => go('home')}>New chat</button>
-            </div>
+          <main className="panel chat-missing">{away?.error ? <p role="alert">{away.error}</p> : chats === null || away || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading error={chats === null && !away ? chatsError : ''} what="your chats" onRetry={refresh} skeleton={<SkChat />} /></div> : deletedOpen ? (
+            <EmptyState size="fill" title="This chat was deleted" action={<button type="button" className="btn primary" onClick={() => go('home')}>New chat</button>} />
           ) : (
-            <div className="gone-state" role="status">
-              <p>This chat is not on this computer.</p>
-              <p className="faint small">It may have been deleted, or the list is out of date. Refresh the list to look again.</p>
-              <div className="row">
+            <EmptyState size="fill" title="This chat is not on this computer" reason="It may have been deleted, or the list is out of date. Refresh the list to look again."
+              action={<div className="row">
                 <button type="button" className="btn" onClick={refresh}>Refresh list</button>
                 <button type="button" className="btn primary" onClick={() => go('home')}>Back to Home</button>
-              </div>
-            </div>
+              </div>} />
           )}</main>
         )}
         {route.view === 'compare' && route.chatId && route.chatId.split(',').length === 2 && <Compare source={source} ids={route.chatId.split(',') as [string, string]} chats={chats} onOpenChat={(id) => go('chat', id)} onChanged={refresh} onDone={() => go('home')} />}
@@ -1169,7 +1167,8 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
           <Tasks
             key={tasksProvider || 'saved'}
             source={source}
-            projects={projects}
+            projects={projectsRead === 'yes' ? projects : null}
+            projectsFailed={projectsRead === 'failed'}
             chats={ownChats}
             initialProvider={tasksProvider || undefined}
             onOpenChat={(id) => { refresh(); go('chat', id); }}

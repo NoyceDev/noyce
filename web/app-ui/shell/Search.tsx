@@ -5,6 +5,7 @@ import type { Chat, MessageSearchFilters, MessageSearchHit, MessageSearchPage, P
 import type { WorkspacePane } from '../ui/workspace-layout';
 import { ago } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { EmptyState } from '../ui/Primitives';
 import { Select, SelectOption } from '../ui/Select';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { paneLabels } from '../ui/WorkspaceLayout';
@@ -469,7 +470,7 @@ export function Search({
                 compact
                 skeleton={<SkRows n={3} />}
               />
-              {!searching && results.length === 0 && <p className="search-empty">No results.</p>}
+              {!searching && !fileError && results.length === 0 && <EmptyState size="inline" title={query.trim() ? <>Nothing matches &ldquo;{query.trim()}&rdquo;.</> : 'Chats, files and commands show here.'} reason={query.trim() ? 'Try fewer letters.' : undefined} />}
               {results.map((c, i) => (
                 <button
                   key={c.id}
@@ -497,15 +498,11 @@ export function Search({
                 </div>
               )}
               {!msgLoading && !msgError && query.trim().length < 2 && (
-                <p className="search-empty">{query.trim() ? 'Type at least 2 characters to search messages.' : 'Type to search user prompts, agent replies, and tool output across all chats.'}</p>
+                <EmptyState size="inline" title={query.trim() ? 'Type at least 2 characters to search messages.' : 'Type to search user prompts, agent replies, and tool output across all chats.'} />
               )}
               {!msgLoading && !msgError && query.trim().length >= 2 && msgGroups.length === 0 && (
-                <div className="search-empty">
-                  <p>{msgIndexing ? 'No matches yet. Noyce is still indexing older chats, so try again in a minute.' : <>No messages matched &ldquo;{query.trim()}&rdquo;.</>}</p>
-                  {hasActiveFilters && (
-                    <button type="button" className="btn sm" onClick={clearFilters}>Clear filters</button>
-                  )}
-                </div>
+                <EmptyState size="inline" title={msgIndexing ? 'No matches yet.' : <>No messages match &ldquo;{query.trim()}&rdquo;.</>} reason={msgIndexing ? 'Noyce is still indexing older chats, so try again in a minute.' : undefined}
+                  action={hasActiveFilters && <button type="button" className="btn sm" onClick={clearFilters}>Clear filters</button>} />
               )}
               {!msgLoading && !msgError && msgGroups.map((group) => (
                 <div key={group.chatId} className="search-group">

@@ -2,6 +2,7 @@
 // in Settings > Machines that adds, tests, renames, edits and removes targets, lists agents still
 // running there and removes worktrees. Rust does the work (ssh.rs, ssh_remote.rs).
 import { useCallback, useEffect, useId, useState } from 'react';
+import { EmptyState } from '../ui/Primitives';
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { useBusy } from '../ui/busy';
@@ -193,7 +194,7 @@ function MachineAgents({ machine, rows, onRun }: { machine: string; rows: AgentS
     : <span>{text}</span>;
   return (
     <div className="machine-agents" role="list" aria-label={`Agents on ${machine}`}>
-      {installed.length === 0 && <p className="dev-note">No agents found there yet.</p>}
+      {installed.length === 0 && <EmptyState size="inline" title="No agents found there yet." />}
       {[...shown, ...(showAll ? missing : [])].map((row) => (
         <div key={row.cli} role="listitem" className="machine-agent" data-state={row.state}>
           <span className="machine-agent-head"><strong>{row.name}</strong><span className={`status ${row.state === 'ready' ? 'ok' : row.state === 'not_installed' || row.state === 'not_checked' ? 'muted' : 'warn'}`}>{SETUP_TEXT[row.state]}</span></span>
@@ -530,7 +531,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
     <>
       {error && <p className="error" role="alert">{error}</p>}
       {targets === null && <SkRows n={2} />}
-      {targets?.length === 0 && <p className="dev-note">No SSH machines yet. Add one below; Noyce connects with your own SSH config, keys and ssh-agent.</p>}
+      {targets?.length === 0 && <EmptyState size="inline" title="No SSH machines yet." reason="Add one below; Noyce connects with your own SSH config, keys and ssh-agent." />}
       {(targets || []).map((t) => {
         const c = checks[t.id];
         const ao = alwaysOn[t.id];
@@ -641,7 +642,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
               <div className="ssh-list" aria-label={open.kind === 'agents' ? 'Agents running on this host' : 'Worktrees on this host'}>
                 {listNote && <p className="dev-note">{listNote}</p>}
                 {open.kind === 'agents' && agents === null && <SkRows n={1} icon={false} />}
-                {open.kind === 'agents' && agents?.length === 0 && !listNote && <p className="dev-note">No Noyce agents are running there.</p>}
+                {open.kind === 'agents' && agents?.length === 0 && !listNote && <EmptyState size="inline" title="No Noyce agents are running there." />}
                 {open.kind === 'agents' && agents?.filter((a) => a.known).map((a) => (
                   <div key={a.name} className="dev-item">
                     <span className="grow small">{a.title || a.name}<span className="faint">{a.attached ? ' (connected)' : ' (detached)'}</span></span>
@@ -653,7 +654,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
                   <p className="dev-note">{(agents || []).filter((a) => !a.known).length} more Noyce sessions there belong to no chat on this computer. To stop one, run <code>tmux kill-session -t NAME</code> on that machine: {(agents || []).filter((a) => !a.known).map((a) => a.name).join(', ')}.</p>
                 )}
                 {open.kind === 'worktrees' && worktrees === null && <SkRows n={1} icon={false} />}
-                {open.kind === 'worktrees' && worktrees?.filter((w) => !w.main).length === 0 && !listNote && <p className="dev-note">No worktrees besides the main folder.</p>}
+                {open.kind === 'worktrees' && worktrees?.filter((w) => !w.main).length === 0 && !listNote && <EmptyState size="inline" title="No worktrees besides the main folder." />}
                 {open.kind === 'worktrees' && worktrees?.filter((w) => !w.main).map((w) => (
                   <div key={w.path} className="dev-item">
                     <span className="grow small" title={w.path}>{w.branch || 'detached'}<br /><span className="faint">{w.path}</span></span>

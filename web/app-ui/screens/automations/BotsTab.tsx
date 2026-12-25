@@ -8,6 +8,7 @@ import type { DesktopApi, Model, Source } from '../../data/source';
 import { useDataChanged } from '../../data/changes';
 import { useBusy } from '../../ui/busy';
 import { LoadError } from '../../ui/Skeleton';
+import { EmptyState } from '../../ui/Primitives';
 import { PasswordInput } from '../../ui/PasswordInput';
 import { BrandIcon } from '../../ui/BrandIcon';
 import { Switch } from '../Settings';
@@ -149,10 +150,8 @@ export function BotsTab({ source, onShowRuns }: { source: Source; onShowRuns: ()
       {!failed && bots !== null && shown.length > 0 && <AllBotsDefault source={source} defaults={defaults} onSaved={load} />}
       {failed && <LoadError what="your bots" onRetry={load} />}
       {!failed && bots !== null && shown.length === 0 && (
-        <div className="automation-empty bots-empty">
-          <p>Let people ask an agent for work from Slack, Discord, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval.</p>
-          {api && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>}
-        </div>
+        <EmptyState title="No bots yet" reason="Let people ask an agent for work from Slack, Discord, GitHub or Linear. Only people you list can ask, and you choose whether each request waits for your approval."
+          action={api && <button type="button" className="btn primary" onClick={() => setEditing('new')}>Add a bot</button>} />
       )}
       {shown.map((bot) => {
         const words = statusWords(bot, status[bot.kind]);

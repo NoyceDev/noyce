@@ -381,7 +381,7 @@ test('on a short phone screen the opened file list keeps its height and the over
   await overview.getByRole('button', { name: 'Files' }).click();
   // The Files list is the first tree: a missing folder also shows an Artifacts load error in its own tree below it.
   const tree = overview.locator('.ov-tree').first();
-  await expect(tree.locator('.ov-file, .ov-empty, .load-error').first()).toBeAttached();
+  await expect(tree.locator('.ov-file, .empty-state, .load-error').first()).toBeAttached();
   // A scrolling flex child may shrink to nothing when the panel runs out of room.
   const height = await tree.evaluate((el) => el.getBoundingClientRect().height);
   expect(height).toBeGreaterThan(20);
@@ -399,7 +399,7 @@ test('the overview browses files, previews one and lists the actions', async ({ 
   await overview.getByRole('button', { name: 'Files' }).click();
   // The fixture folders may not exist on this machine: a listing or a plain reason, never a spinner.
   await expect(overview.locator('.ov-tree').first()).not.toContainText('Loading...');
-  await expect(overview.locator('.ov-tree').first().locator('.ov-file, .ov-empty, .load-error').first()).toBeVisible();
+  await expect(overview.locator('.ov-tree').first().locator('.ov-file, .empty-state, .load-error').first()).toBeVisible();
   await expect(overview.getByText('Actions')).toBeVisible();
   await overview.getByRole('button', { name: 'Agent terminal' }).click();
   await expect(page.getByRole('region', { name: 'Agent terminal' })).toBeVisible();
@@ -1563,7 +1563,7 @@ test('an open chat stays on screen while the list refreshes, its state changes o
   }
   expect(await page.evaluate(() => (window as unknown as { skeletons: number }).skeletons)).toBe(0);
   await expect(page.locator('.chat-scroll')).toBeVisible();
-  await expect(page.getByText('This chat is not on this computer.')).toHaveCount(0);
+  await expect(page.getByText('This chat is not on this computer')).toHaveCount(0);
 });
 
 test('changes still list when the whole diff was too big, and a file loads its own diff when opened', async ({ page, openApp }) => {

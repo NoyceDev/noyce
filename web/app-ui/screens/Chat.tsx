@@ -26,6 +26,7 @@ import { ago, agentName, stamp, when, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
 import { ToLatest } from '../ui/ToLatest';
 import { Icon } from '../ui/Icon';
+import { EmptyState } from '../ui/Primitives';
 import { JakeMark } from '../ui/jake/JakeFace';
 import { linkTone } from '../ui/link-status';
 import { Confirm } from '../ui/Confirm';
@@ -1044,7 +1045,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {more && messages !== null && !isOffline && <p className="older-note">Earlier messages load as you scroll up. <button type="button" className="btn sm" onClick={loadOlder}>Load earlier messages</button></p>}
           {more && messages !== null && linkDown && <p className="older-note" role="status">Earlier messages are on your desktop.</p>}
           {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={() => load()}>Retry</button></p>}
-          {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">{isRemoteChat(chat) ? 'This agent runs in its terminal on another machine: its replies show in the agent terminal, and you can type there.' : 'No messages yet. Say what you want to build.'}</p>}
+          {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <EmptyState size="fill" title="No messages yet" reason={isRemoteChat(chat) ? 'This agent runs in its terminal on another machine: its replies show in the agent terminal, and you can type there.' : watchOnly ? 'Its messages show here as the agent works.' : 'Say what you want to build.'} />}
           {view.map((b) => (
             <MessageRow key={b.key} source={source} chatId={chat.id} b={b}
               focusEventId={focusEventId}
@@ -2221,7 +2222,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
             </div>}
             <div className="add-pane-section" role="group" aria-labelledby={`add-pane-chats-${chat.id}`}>
               <span className="add-pane-heading" id={`add-pane-chats-${chat.id}`}>Open another chat</span>
-              {chatChoices.here.length + chatChoices.elsewhere.length === 0 && <span className="add-pane-empty">No other chats yet.</span>}
+              {chatChoices.here.length + chatChoices.elsewhere.length === 0 && <EmptyState size="inline" title="No other chats yet." />}
               {chatChoices.here.map((item) => chatChoice(item, false))}
               {chatChoices.elsewhere.length > 0 && <>
                 <span className="add-pane-subheading">Other projects</span>
@@ -2231,7 +2232,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
             <div className="add-pane-section" role="group" aria-labelledby={`add-pane-terminals-${chat.id}`}>
               <span className="add-pane-heading" id={`add-pane-terminals-${chat.id}`}>Attach another running agent&apos;s terminal</span>
               {paneChoices.attachable.map((item) => { const label = `${item.title || item.project} · ${item.agent}`; return <button key={item.id} type="button" className="btn add-pane-item" title={label} aria-label={label} onClick={() => attachTerminal(item.hostedId || item.id, item, false)}><span className="add-pane-label">{label}</span>{item.state === 'waiting' && <span className="add-pane-tag">Waiting</span>}</button>; })}
-              {paneChoices.attachable.length === 0 && <span className="add-pane-empty">No agents are running right now.</span>}
+              {paneChoices.attachable.length === 0 && <EmptyState size="inline" title="No agents are running right now." />}
               {paneChoices.outside.length > 0 && <>
                 <span className="add-pane-heading">Running outside Noyce</span>
                 <p className="add-pane-note">Started in another app, so Noyce can watch these but cannot attach a terminal. If one started in a terminal, open it and choose Continue in Noyce to take it over.</p>
@@ -2385,10 +2386,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
               <button type="button" className="icon-btn" aria-label="Close chat pane" title="Close pane" onClick={() => closeChatPane(id)}><Icon name="close" size={16} /></button>
             </header>
             {chats ? (
-              <div className="gone-state" role="status">
-                <p>{wasDeleted(source, id) ? 'This chat was deleted.' : 'This chat is not in the list any more. It may have been deleted or archived, or it is on another computer.'}</p>
-                <button type="button" className="btn" onClick={() => closeChatPane(id)}>Close pane</button>
-              </div>
+              <EmptyState size="fill" title={wasDeleted(source, id) ? 'This chat was deleted' : 'This chat is not in the list any more'} reason={wasDeleted(source, id) ? undefined : 'It may have been deleted or archived, or it is on another computer.'}
+                action={<button type="button" className="btn outline" onClick={() => closeChatPane(id)}>Close pane</button>} />
             )
               : <div className="chat-pane-missing"><LoadingState loading what="the chat" skeleton={<SkChat />} /></div>}
           </section>
@@ -2585,8 +2584,9 @@ function Overview({ source, chat, messages, refreshKey = 0, position, layout, on
           {gitBranch && gitBranch.behind > 0 && <span className="meta">{gitBranch.behind} to pull</span>}
         </div>
       )}
-      {showFiles && noFolder && <p className="ov-empty">This chat has no project folder, so there are no file changes to show.</p>}
+      {showFiles && noFolder && <EmptyState size="inline" title="This chat has no project folder, so there are no file changes to show." />}
       {showFiles && changesError && !noFolder && !changes?.length && <p className="ov-empty" role="status">Could not read changes: {changesError}</p>}
+      {showFiles && changes?.length === 0 && !changesError && <EmptyState size="inline" title="No uncommitted changes." />}
       {showFiles && (changes || []).map((c) => {
         const slash = c.file.lastIndexOf('/');
         const state = c.git?.state || (c.state === 'new' ? 'added' : c.state === 'changed' ? 'modified' : c.state || 'modified');

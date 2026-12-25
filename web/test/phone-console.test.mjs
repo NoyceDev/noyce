@@ -27,7 +27,7 @@ test('the phone tabs hide while the keyboard is open', () => {
 // daemon left them out, and the words explained neither.
 test('the Running page speaks plainly and says why a phone may list no chats', () => {
   const page = src('ui/Running.tsx');
-  assert.match(page, /source\.kind === 'account' \? 'No running chats\. A chat/);
+  assert.match(page, /source\.kind === 'account' \? 'A chat you do not show on your phone is not listed\.'/);
   const daemon = readFileSync(new URL('../../crates/daemon/src/running.rs', import.meta.url), 'utf8');
   const shown = [...`${page}\n${daemon}`.matchAll(/"([^"\n]{20,})"|'([^'\n]{20,})'/g)].map((m) => m[1] ?? m[2]);
   for (const jargon of [/lifecycle/i, /remain unknown/i, /attributed/i, /ingested/i, /observed\./i]) {

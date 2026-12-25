@@ -24,6 +24,7 @@ import { GitConflicts } from '../ui/GitConflicts';
 import type { RepoState } from '../ui/git-actions';
 import { when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import { EmptyState } from '../ui/Primitives';
 import type { ReadFile } from '../ui/DocumentView';
 import { FileContents } from '../ui/FileContents';
 import type { LoadPicture } from '../ui/MarkdownHtml';
@@ -834,7 +835,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
       {open && (
         <div className="ov-tree">
           {path && <button type="button" className="ov-file" title="Up one folder" aria-label={`Up one folder from ${path}`} onClick={() => setPath(path.split('/').slice(0, -1).join('/'))}><Icon name="back" size={14} /><span className="grow ellipsis">{path}</span></button>}
-          {hasNoFolder(error) && <p className="ov-empty">This chat has no project folder, so there are no files to browse.</p>}
+          {hasNoFolder(error) && <EmptyState size="inline" title="This chat has no project folder, so there are no files to browse." />}
           <LoadingState
             loading={entries === null}
             error={hasNoFolder(error) ? '' : error}
@@ -844,7 +845,7 @@ export function FilesSection({ source, chat, onOpen }: { source: Source; chat: C
             compact
             skeleton={<SkRows n={6} />}
           />
-          {entries?.length === 0 && !error && <p className="ov-empty">This folder is empty.</p>}
+          {entries?.length === 0 && !error && <EmptyState size="inline" title="This folder is empty." />}
           {entries && entries.length > 80 ? (
             <div className="ov-tree-window" onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
               // Only the rows on screen exist, so Tab alone cannot reach the rest: arrows, Page
@@ -978,7 +979,7 @@ export function SourcesSection({ source, chat, messages, onOpen, onUpdatePreview
         <div className="ov-tree">
           {error && <p className="ov-empty" role="alert">{error}</p>}
           {error && lastPath && !hasNoFolder(error) && <button type="button" className="ov-file" onClick={() => show(lastPath)}>Retry opening source</button>}
-          {open && items.length === 0 && <p className="ov-empty">Files attached to this chat appear here.</p>}
+          {open && items.length === 0 && <EmptyState size="inline" title="No sources yet." reason="Files attached to this chat show here." />}
           {open && items.map((item) => (
             <button key={item.path} type="button" className="ov-file" data-thumb-key={`source:${item.path}`} title={item.path} onClick={() => show(item.path)}>
               <Icon name="attach" size={14} /><span className="grow ellipsis">{item.name}</span>
@@ -1311,7 +1312,7 @@ export function FolderBrowser({ source, start, onPick, onClose }: { source: Sour
             skeleton={<SkRows n={7} />}
           />
           {listing?.folders.map((f) => <button key={f.path} type="button" className="ov-file" onClick={() => setPath(f.path)}><Icon name="folder" size={14} /><span className="grow ellipsis">{f.name}</span></button>)}
-          {listing && listing.folders.length === 0 && <p className="ov-empty">No folders inside.</p>}
+          {listing && listing.folders.length === 0 && <EmptyState size="inline" title="No folders inside." />}
           {listing && listing.roots.length > 1 && <div className="ov-label">Drives</div>}
           {listing && listing.roots.length > 1 && listing.roots.map((r) => <button key={r} type="button" className="ov-file" onClick={() => setPath(r)}><Icon name="computer" size={14} /><span className="grow ellipsis">{r}</span></button>)}
         </div>

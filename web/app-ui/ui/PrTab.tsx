@@ -4,6 +4,7 @@
 // Files reuses the diff pane for the pull request diff; Checks lists CI with failing logs.
 // `pr:new` is the create form for the chat's branch; once created it becomes `pr:<number>`.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { EmptyState } from './Primitives';
 import type { Change, Chat, Source } from '../data/source';
 import { revealActiveTab } from './tabStrip';
 import { DiffView } from './DiffView';
@@ -436,7 +437,7 @@ function PrDetail({
               </button>
             )}
           </div>
-          {threads.length === 0 && <p className="small faint">No review threads on this {w.noun} yet.</p>}
+          {threads.length === 0 && <EmptyState size="inline" title={`No review threads on this ${w.noun} yet.`} />}
           {threads.length > 0 && shownThreads.length === 0 && <p className="small faint">Every thread is resolved. Select Show resolved to read them.</p>}
           {shownThreads.map((t) => (
             <article key={t.id} id={`pr-thread-${paneId}-${t.id}`} tabIndex={-1} className={`pr-thread${t.is_resolved ? ' is-resolved' : ''}`} aria-label={`Thread on ${threadLocation(t)}`}>
@@ -479,7 +480,7 @@ function PrDetail({
           ))}
 
           <h3 className="ov-label pr-tab-section-head">Activity</h3>
-          {timeline(view).length === 0 && <p className="small faint">No reviews or comments yet.</p>}
+          {timeline(view).length === 0 && <EmptyState size="inline" title="No reviews or comments yet." />}
           <ul className="pr-timeline">
             {timeline(view).map((item) => item.kind === 'review' ? (
               <li key={`r-${item.review.id}`} className="pr-tab-card">
@@ -582,7 +583,7 @@ function PrDetail({
           </div>
           )}
           {!caps.failing_logs.available && failing.length > 0 && <p className="small faint" role="note">{caps.failing_logs.reason}</p>}
-          {view.checks.length === 0 && <p className="small faint">No checks have reported on this {w.noun}.</p>}
+          {view.checks.length === 0 && <EmptyState size="inline" title={`No checks have reported on this ${w.noun}.`} />}
           <ul className="pr-list">
             {view.checks.map((c, i) => {
               const b = checkStateBadge(c.state);

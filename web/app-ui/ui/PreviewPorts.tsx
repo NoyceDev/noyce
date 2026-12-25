@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { EmptyState } from './Primitives';
 import type { Reply, Source } from '../data/source';
 import { copyText } from './Copy';
 import { Icon } from './Icon';
@@ -144,7 +145,7 @@ function PortSheet({ source, sessionId, initialResult, onUpdated, close, onOpenP
           {busy.length > 0 && <p className="port-note" role="status">
             {busy.length === 1 ? 'Another or unidentified process is listening on port ' : 'Other or unidentified processes are listening on ports '}{busy.join(', ')}. Stop the service using the port or configure your dev server to use a free port in the reserved range.
           </p>}
-          {!result.notice && previews.length === 0 && <p className="faint">No listening servers detected in this worktree. Start a dev server that uses PORT, then refresh.</p>}
+          {!result.notice && previews.length === 0 && <EmptyState size="inline" title="No listening servers detected in this worktree." reason="Start a dev server that uses PORT, then refresh." />}
           {!local && previews.length > 0 && <p className="faint">These URLs point to services on your desktop. Copy a URL to open it there.</p>}
           {previews.length > 0 && <ul className="preview-port-list" aria-label="Listening servers">
             {previews.map((item) => <li key={item.url}>

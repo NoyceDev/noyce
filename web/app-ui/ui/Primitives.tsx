@@ -9,10 +9,17 @@ export function StatusBadge({ tone = 'neutral', children, title }: { tone?: Badg
   return <span className={`status-badge${tone === 'neutral' ? '' : ` ${tone}`}`} title={title}>{children}</span>;
 }
 
-// An empty list says why it is empty and what to do next.
-export function EmptyState({ title, reason, action }: { title: string; reason?: ReactNode; action?: ReactNode }) {
+/**
+ * What a place says when it holds nothing. `fill` stands in the middle of a screen or pane that is
+ * empty as a whole, `block` heads a list on a page, `inline` is one quiet line in a menu or section.
+ * Say which it is: nothing yet, nothing matches, or not available here. A read that failed is
+ * never this: that is LoadError (Skeleton.tsx).
+ */
+export function EmptyState({ title, reason, action, icon, size = 'block' }: { title: ReactNode; reason?: ReactNode; action?: ReactNode; /** Only with `fill`. */ icon?: ReactNode; size?: 'fill' | 'block' | 'inline' }) {
+  if (size === 'inline') return <p className="empty-state" data-size="inline">{title}{reason ? <> {reason}</> : null}{action ? <> {action}</> : null}</p>;
   return (
-    <div className="empty-state" role="status">
+    <div className="empty-state" data-size={size} role="status">
+      {icon}
       <h3>{title}</h3>
       {reason ? <p>{reason}</p> : null}
       {action}

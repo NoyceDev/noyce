@@ -8,6 +8,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { Icon } from './Icon';
+import { EmptyState } from './Primitives';
+import { LoadError } from './Skeleton';
 import { agentName, ago, money } from './format';
 import {
   CARD_H, KIND_ICON, KIND_LABEL, STATUS_LABEL, edgePath, expandAfter, filesText, fitTransform, formatDuration, formatStatsLine, handoffLabel,
@@ -249,19 +251,12 @@ export function AgentGraphPane({ source, target, title, paneId, position, layout
 
   const body = (() => {
     if (!graph) {
-      if (loading) return <div className="ag-empty" role="status"><span className="spinner" aria-hidden="true" /> Reading the history…</div>;
-      return <div className="ag-empty" role="alert">
-        <p><b>Could not load the agent graph.</b> {error}</p>
-        <p className="set-desc">Noyce tries again every few seconds. If it keeps failing, restart Noyce on this computer.</p>
-        <button type="button" className="btn primary" onClick={() => void reload()}>Try again</button>
-      </div>;
+      if (loading) return <EmptyState size="fill" icon={<span className="spinner" aria-hidden="true" />} title="Reading the history" />;
+      return <div style={{ margin: 'auto', padding: 'var(--s5)' }}><LoadError what="the agent graph" reason={error} recovery="Noyce tries again every few seconds. If it keeps failing, restart Noyce on this computer." onRetry={() => void reload()} retryLabel="Try again" /></div>;
     }
     if (!nodes.length) {
-      return <div className="ag-empty" role="status">
-        {target === 'all'
-          ? <p>No chats are active right now. Chats show here while an agent works or waits for you, and for 2 hours after they were last used.</p>
-          : <p>This chat has no stored history yet. Its graph fills in as soon as the agent writes its first step.</p>}
-      </div>;
+      return <EmptyState size="fill" icon={<Icon name="graph" size={28} />} title={target === 'all' ? 'No chats are active' : 'No steps yet'}
+        reason={target === 'all' ? 'A chat shows here while an agent works or waits for you, and for 2 hours after it was last used.' : 'The graph fills in as soon as the agent writes its first step.'} />;
     }
     if (narrow) {
       const rows = treeRows(nodes, collapsed);
