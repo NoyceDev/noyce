@@ -7112,7 +7112,12 @@ mod tests {
         let full = dispatch(&db, json!({"type":"sessions","page":1,"limit":50})).await;
         assert_eq!(full["delta"], false);
         let cursor1 = full["cursor"].as_str().expect("cursor").to_owned();
-        assert_eq!(full["sessions"].as_array().unwrap().len(), 2);
+        // Other tests of this process save hosted chats of their own, which are listed too.
+        let own = |id: &str| {
+            let rows = full["sessions"].as_array().expect("sessions");
+            rows.iter().any(|row| row["id"] == id)
+        };
+        assert!(own("s-delta-1") && own("s-delta-2"));
 
         // No changes since cursor1 -> empty delta
         let empty = dispatch(&db, json!({"type":"sessions","since":cursor1})).await;
@@ -7759,7 +7764,11 @@ mod stable_identity_tests {
             CommandOrigin::Local,
         )
         .await;
-        assert_eq!(local_list["sessions"].as_array().unwrap().len(), 2);
+        // Other tests of this process save hosted chats of their own, which are listed too.
+        for id in ["codex:local-only", "codex:exposed"] {
+            let rows = local_list["sessions"].as_array().expect("sessions");
+            assert!(rows.iter().any(|row| row["id"] == id), "{id}");
+        }
 
         let remote_empty = dispatch_with_origin(
             &db,
