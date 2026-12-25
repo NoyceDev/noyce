@@ -640,7 +640,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   // arrives); news meanwhile is folded into one more load when it ends.
   const loading = useRef(false);
   const loadAgain = useRef<boolean | null>(null);
-  const load = useCallback((tail = false) => {
+  const loadMessages = useCallback((tail = false) => {
     if (loading.current) { loadAgain.current = (loadAgain.current ?? true) && tail; return; }
     loading.current = true;
     // A different chat starts a new count: an answer for the chat left behind is dropped.
@@ -652,7 +652,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
       loading.current = false;
       const again = next ?? loadAgain.current;
       loadAgain.current = null;
-      if (again !== null) load(again);
+      if (again !== null) loadMessages(again);
     };
     if (shown === null) {
       source.savedMessages?.(chat.id).then((saved) => {
@@ -681,10 +681,26 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
       setLatest((m) => m ?? []);
       finish(null);
     });
-    if (!isOffline) {
-      source.approvals().then((all) => setApprovals(all.filter((a) => chatMatches(chat, a.chatId)))).catch(() => undefined);
-    }
   }, [source, chat.id, chat.hostedId, isOffline]);
+  // Read when the computer says a request came or went, when the chat opens or comes back, and by
+  // the timer below. Not for every message: an agent writing a long reply would ask each time. One
+  // read at a time; news meanwhile is one more read after it.
+  const approvalRead = useRef<{ chat: string; again: boolean } | null>(null);
+  const loadApprovals = useCallback(() => {
+    if (isOffline) { approvalRead.current = null; return; }
+    if (approvalRead.current?.chat === chat.id) { approvalRead.current.again = true; return; }
+    const read = { chat: chat.id, again: false };
+    approvalRead.current = read;
+    source.approvals()
+      .then((all) => { if (approvalRead.current === read) setApprovals((shown) => keepSame(shown, all.filter((a) => chatMatches(chat, a.chatId)))); })
+      .catch(() => undefined)
+      .finally(() => {
+        if (approvalRead.current !== read) return;
+        approvalRead.current = null;
+        if (read.again) loadApprovals();
+      });
+  }, [source, chat.id, chat.hostedId, isOffline]);
+  const load = useCallback((tail = false) => { loadMessages(tail); loadApprovals(); }, [loadMessages, loadApprovals]);
 
   useRefreshOnReturn(load);
   // Messages held back while text was selected arrive as soon as the selection ends.
@@ -757,8 +773,9 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   // for desktops that do not announce them. A chat with nothing yet reloads on any chat's news,
   // since its agent's own conversation id is not known until the agent first writes.
   useDataChanged(source, ['messages'], (change) => {
-    if (hasMessagesFor(change, chat.id, chat.hostedId) || (noMessages.current && change.topics.includes('messages'))) load(true);
+    if (hasMessagesFor(change, chat.id, chat.hostedId) || (noMessages.current && change.topics.includes('messages'))) loadMessages(true);
   }, 30);
+  useDataChanged(source, ['approvals'], loadApprovals, 30);
 
   useEffect(() => {
     const ids = chat.hostedId && chat.hostedId !== chat.id ? [chat.id, chat.hostedId] : [chat.id];

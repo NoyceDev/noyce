@@ -180,8 +180,15 @@ impl Approvals {
         } else {
             self.book().ask(&new, questions, now(), hold_secs)?
         };
-        self.changed.notify_waiters();
+        self.announce();
         Ok(created)
+    }
+
+    /// Wakes whoever waits for an answer and tells every open view. Views do not read approvals
+    /// again on other news, so this belongs to every change, not only to those made over HTTP.
+    fn announce(&self) {
+        self.changed.notify_waiters();
+        crate::changes::notify(crate::changes::APPROVALS, Vec::new());
     }
 
     /// Records a decision for the exact request id.
@@ -198,7 +205,7 @@ impl Approvals {
         if matches!(result, Ok(Applied::Recorded)) {
             tracing::info!(?decision, ?by, "approval decided");
         }
-        self.changed.notify_waiters();
+        self.announce();
         result
     }
 
@@ -216,7 +223,7 @@ impl Approvals {
         if matches!(result, Ok(Applied::Recorded)) {
             tracing::info!(?by, "question answered");
         }
-        self.changed.notify_waiters();
+        self.announce();
         result
     }
 
@@ -241,7 +248,7 @@ impl Approvals {
 
     fn decide_provider_session(&self, id: &str, by: Decider) -> Result<Applied, DecideError> {
         let result = self.book().decide_provider_session(id, by, now());
-        self.changed.notify_waiters();
+        self.announce();
         result
     }
 
@@ -264,8 +271,16 @@ impl Approvals {
 
     /// Marks a pending request cancelled because the agent stopped waiting.
     pub fn cancel(&self, id: &str) {
-        self.book().cancel(id, now());
-        self.changed.notify_waiters();
+        let was_pending = {
+            let mut book = self.book();
+            let pending = book.state(id, now()) == Some(ApprovalState::Pending);
+            book.cancel(id, now());
+            pending
+        };
+        // Every waiting hook cancels its request when it leaves, an answered one too.
+        if was_pending {
+            self.announce();
+        }
     }
 
     /// Requests still waiting.
@@ -1432,6 +1447,32 @@ mod tests {
             Err(DecideError::Conflict)
         );
         assert_eq!(registry.wait(&item.id).await, Outcome::Deny);
+    }
+
+    #[test]
+    fn a_request_made_decided_or_cancelled_inside_noyce_is_announced_to_open_views() {
+        fn announced(change: impl FnOnce()) -> bool {
+            let mut news = crate::changes::subscribe();
+            change();
+            std::iter::from_fn(|| news.try_recv().ok())
+                .any(|change| change.topics.contains(&"approvals"))
+        }
+        let registry = Approvals::default();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            assert!(announced(|| ids.push(
+                registry
+                    .create("claude-code", "s", "Bash", "ls", 30)
+                    .expect("create")
+                    .id
+            )));
+        }
+        assert!(announced(|| {
+            registry
+                .decide(&ids[0], Decision::Allow, Decider::Console)
+                .expect("decide");
+        }));
+        assert!(announced(|| registry.cancel(&ids[1])));
     }
 
     #[tokio::test]
