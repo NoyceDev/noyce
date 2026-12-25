@@ -445,7 +445,7 @@ async fn a_notification_of_jake_is_sealed_only_for_a_phone_that_showed_his_key()
     HELD.scope(held_as(&owner, Some(&ring)), asked).await;
 }
 
-/// The phone's code makes and opens the same bytes (`web/test/jake-remote.test.mjs`).
+/// The phone's code makes and opens the same bytes (`web/test/jake-sealed.test.mjs`).
 #[test]
 fn the_checked_in_request_and_answer_are_what_is_sealed_today() {
     let file: Value =
