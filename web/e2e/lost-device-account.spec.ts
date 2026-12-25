@@ -192,7 +192,9 @@ test('the person\u2019s phone goes to the tower and not to the lost laptop, and 
 });
 
 test('the lost laptop lets its browser read Jake and makes his next key, and the tower takes none of it', async () => {
-  // At the laptop the thief can say yes to anything. A wrong code is none there either.
+  // The step took the laptop off the account's list, so it came back with Remote off. At the laptop
+  // the thief can turn it on and say yes to anything. A wrong code is none there either.
+  expect(await api(laptop, 'remote/devices', { type: 'enable_account_access', remote_access_confirmed: true })).toMatchObject({ account_access: true });
   const asks = await back.ask('go', { desktop: LAPTOP, until: 'code', ms: 30_000 });
   expect(asks.there, JSON.stringify(asks)).toBe(true);
   let row: { id: string; code: string } | undefined;
