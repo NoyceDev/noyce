@@ -656,21 +656,16 @@ pub(crate) fn pull_requests(db: &Database) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Active and stalled workers own their lifetime; idle hibernation must leave them running.
-pub(crate) fn protects_from_hibernation(db: &Database, session_id: &str) -> bool {
-    db.conn_query_pref(WORKERS_KEY)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
-        .is_some_and(|workers| {
-            workers.iter().any(|worker| {
-                worker.get("session_id").and_then(Value::as_str) == Some(session_id)
-                    && matches!(
-                        worker.get("state").and_then(Value::as_str),
-                        Some("starting" | "running" | "stalled" | "pausing")
-                    )
-            })
-        })
+/// The conversations of workers at work, of either kind. They own their lifetime: idle hibernation
+/// must leave them running, also when their chat runs in another host than the one it began in.
+pub(crate) fn kept_awake(db: &Database) -> std::collections::HashSet<String> {
+    load_all(db)
+        .into_iter()
+        .filter(|worker| worker.state.active())
+        .map(|worker| worker.session_id)
+        .chain(crate::orchestration::sessions_at_work(db))
+        .map(|chat| db.conversation_id(&chat).unwrap_or(chat))
+        .collect()
 }
 
 /// The chat that started the worker this chat belongs to, by any id the chat is known by. `None`

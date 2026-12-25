@@ -1030,16 +1030,38 @@ fn worker_preview_skips_shell_prompts() {
     assert!(worker_output_line("Implemented tests"));
 }
 
-#[test]
-fn active_worker_sessions_are_protected_from_hibernation() {
-    let db = Database::open_in_memory().expect("db");
-    db.conn_execute_pref(
-        WORKERS_KEY,
-        r#"[{"session_id":"worker","state":"stalled"}]"#,
-    )
-    .expect("stored");
-    assert!(protects_from_hibernation(&db, "worker"));
-    assert!(!protects_from_hibernation(&db, "other"));
+/// A one-task worker as it is stored.
+pub(crate) fn saved(chat: &str, state: &str) -> Value {
+    json!({
+        "id": "one", "lead_id": "lead-1", "agent": "codex", "agent_name": "Codex", "provider": "codex",
+        "task": "Work", "session_id": chat, "state": state, "started_at": "", "finished_at": "x",
+        "last_output_at": "", "last_line": "", "limit_used_pct": null, "report": null, "error": "It crashed",
+        "steps": fresh_steps(), "pr_url": null, "pr_number": null, "retried_as": null,
+        "worktree": {"session_id": chat, "repo": "/r", "path": "/t", "cwd": "/t", "branch": "worker/x",
+            "base_branch": "main", "base_commit": "0", "created_at": ""},
+    })
+}
+
+/// Of either kind, and also once its chat runs in another host: after a restart, or after the
+/// person resumed it or went back in it.
+#[tokio::test]
+async fn workers_at_work_are_protected_from_hibernation() {
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+    let (_, planned) = crate::lead::tests::plan_worker(&db, "lead-1", "codex").await;
+    let guard = db.lock().await;
+    let workers = json!([saved("worker", "stalled"), saved("done", "finished")]);
+    guard
+        .conn_execute_pref(WORKERS_KEY, &workers.to_string())
+        .expect("stored");
+    for (chat, host) in [("worker", "resume-1"), (planned.as_str(), "resume-2")] {
+        guard
+            .save_conversation_launch(chat, "codex", "/r", None)
+            .expect("chat");
+        guard.continue_conversation(chat, host).expect("host");
+        let root = guard.conversation_id(host).expect("root");
+        assert!(kept_awake(&guard).contains(&root), "{chat}");
+    }
+    assert_eq!(kept_awake(&guard).len(), 2);
 }
 
 #[test]
@@ -1725,15 +1747,8 @@ fn a_message_taken_right_before_a_restart_still_sets_the_worker_to_work() {
         report: Some(1),
         tail: 2,
     };
-    let mut worker: Worker = serde_json::from_value(json!({
-        "id": "one", "lead_id": "lead-1", "agent": "codex", "agent_name": "Codex", "provider": "codex",
-        "task": "Work", "session_id": "chat", "state": "failed", "started_at": "", "finished_at": "x",
-        "last_output_at": "", "last_line": "", "limit_used_pct": null, "report": null, "error": "It crashed",
-        "steps": fresh_steps(), "pr_url": null, "pr_number": null, "retried_as": null,
-        "worktree": {"session_id": "chat", "repo": "/r", "path": "/t", "cwd": "/t", "branch": "worker/x",
-            "base_branch": "main", "base_commit": "0", "created_at": ""},
-    }))
-    .expect("a worker saved before messages existed");
+    let mut worker: Worker = serde_json::from_value(saved("chat", "failed"))
+        .expect("a worker saved before messages existed");
     assert_eq!((worker.told, &worker.next, &worker.base), (0, &None, &None));
     take_message(&mut worker);
     assert_eq!(worker.state, WorkerState::Failed, "no message, no change");
@@ -1857,7 +1872,7 @@ async fn a_paused_worker_closes_its_agent_stays_paused_and_is_told_once() {
         let guard = rig.supervisor.db.lock().await;
         assert!(crate::pause::holds(&guard, chat, "worker-lead-other"));
         assert!(!crate::pause::holds(&guard, chat, "worker-lead-p"));
-        assert!(protects_from_hibernation(&guard, chat));
+        assert!(kept_awake(&guard).contains(chat));
     }
     // The message that asks for it sets nothing to work again.
     rig.supervisor.expect_message(chat, "worker-lead-p").await;

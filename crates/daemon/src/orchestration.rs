@@ -278,6 +278,17 @@ pub(crate) fn sessions_in_work(db: &Database) -> Result<HashSet<String>, String>
         .collect())
 }
 
+/// The chats of plan workers whose agent is at work.
+pub(crate) fn sessions_at_work(db: &Database) -> Vec<String> {
+    load_plans(db)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|plan| plan.workers)
+        .filter(|worker| worker.status.at_work())
+        .filter_map(|worker| worker.session_id)
+        .collect()
+}
+
 /// Maps each orchestration worker's session id to its own short label.
 pub(crate) fn chat_labels(db: &Database) -> HashMap<String, String> {
     let mut labels = HashMap::new();

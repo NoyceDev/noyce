@@ -689,16 +689,17 @@ pub(crate) async fn reap_idle_sessions_once(db: &Arc<Mutex<Database>>) {
         let hibernated = load_hibernated(&guard);
         let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
         let hosted = noyce_pty::list_active_sessions();
+        let kept_awake = crate::workers::kept_awake(&guard);
         let now = Utc::now();
 
         let mut list = Vec::new();
         for record in hosted {
-            if crate::workers::protects_from_hibernation(&guard, &record.session_id) {
-                continue;
-            }
             let root = guard
                 .conversation_id(&record.session_id)
                 .unwrap_or_else(|_| record.session_id.clone());
+            if kept_awake.contains(&root) {
+                continue;
+            }
             let session = conversation_row(&guard, &record.session_id, Some(&record), &sessions);
             let is_working = session.is_some_and(|s| {
                 matches!(
