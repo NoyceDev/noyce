@@ -800,7 +800,10 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     const ids = chat.hostedId && chat.hostedId !== chat.id ? [chat.id, chat.hostedId] : [chat.id];
     return registerChatScroll(ids, () => {
       const el = scroller.current;
-      return el ? { top: el.scrollTop, atBottom: atBottom.current } : null;
+      if (!el) return null;
+      const edge = el.getBoundingClientRect().top;
+      const seen = [...el.querySelectorAll<HTMLElement>('[data-event-id]')].find((it) => it.getBoundingClientRect().bottom > edge);
+      return { top: el.scrollTop, atBottom: atBottom.current, from: seen && { id: seen.dataset.eventId!, y: seen.getBoundingClientRect().top - edge } };
     });
   }, [chat.id, chat.hostedId]);
 
@@ -815,6 +818,8 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
       if (swapped) {
         atBottom.current = swapped.atBottom;
         el.scrollTop = swapped.atBottom ? el.scrollHeight : swapped.top;
+        const seen = !swapped.atBottom && swapped.from && el.querySelector(`[data-event-id="${CSS.escape(swapped.from.id)}"]`);
+        if (seen) el.scrollTop += seen.getBoundingClientRect().top - el.getBoundingClientRect().top - swapped.from!.y;
         return;
       }
     }
