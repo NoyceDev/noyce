@@ -3,7 +3,7 @@
 //! it goes on after its program ended. The agent here is a small script.
 
 #![cfg(unix)]
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::panic)]
 
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
@@ -58,6 +58,7 @@ impl Drop for Running<'_> {
     }
 }
 
+#[derive(Clone)]
 struct Api {
     client: reqwest::Client,
     base: String,
@@ -91,6 +92,14 @@ impl Api {
         }
     }
 
+    /// The approvals that wait, asked the way the console does: only that makes Noyce hold one,
+    /// because it has someone who can answer.
+    async fn waiting(&self) -> Value {
+        let reply = self.client.get(format!("{}/approvals", self.base));
+        let reply = reply.bearer_auth(&self.token).send().await;
+        reply.expect("request").json().await.expect("approvals")
+    }
+
     /// Sends a message, allows the step the agent asks about, and waits for the `nth` answer.
     async fn turn(&self, chat: &str, text: &str, nth: usize) -> String {
         self.until(
@@ -99,20 +108,27 @@ impl Api {
             |reply| (reply["type"] != "error").then_some(()),
         )
         .await;
-        let card = self
-            .until("the approval", json!({"type": "approvals"}), |reply| {
-                let card = reply["items"].as_array()?.first()?;
-                assert!(card.to_string().contains("make the file"), "{card}");
-                card["id"].as_str().map(str::to_owned)
-            })
-            .await;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let card = loop {
+            let reply = self.waiting().await;
+            if let Some(card) = reply["items"].as_array().and_then(|items| items.first()) {
+                break card.clone();
+            }
+            if Instant::now() >= deadline {
+                let screen = json!({"type": "terminal_screen", "session_id": chat});
+                panic!("no approval: {}", self.post("command", screen).await);
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        };
+        assert!(card.to_string().contains("make the file"), "{card}");
+        let id = card["id"].as_str().expect("id");
         let allowed = self
             .post(
-                "command",
-                json!({"type": "approval", "id": card, "decision": "allow"}),
+                &format!("approvals/{id}/decision"),
+                json!({"decision": "allow", "scope": "once"}),
             )
             .await;
-        assert_ne!(allowed["type"], "error", "{allowed}");
+        assert_eq!(allowed["ok"], true, "{allowed}");
         self.until(
             "the answer",
             json!({"type": "chat", "session_id": chat}),
@@ -171,6 +187,15 @@ async fn an_acp_agent_added_as_a_command_is_a_chat_with_approvals_that_goes_on()
         token: info["token"].as_str().expect("token").to_owned(),
     };
 
+    // The console is open: it asks for approvals every four seconds.
+    let console = api.clone();
+    tokio::spawn(async move {
+        loop {
+            console.waiting().await;
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+    });
+
     let profile = api
         .post(
             "generic-cli/profiles",
@@ -192,7 +217,10 @@ async fn an_acp_agent_added_as_a_command_is_a_chat_with_approvals_that_goes_on()
 
     let shown = api.turn(&chat, "Make a file", 1).await;
     assert!(shown.contains("Make a file"), "{shown}");
-    assert!(shown.contains("make the file"), "{shown}");
+    assert!(
+        shown.contains(r#""tool_name":"edit""#) && shown.contains(r#""content":"make the file""#),
+        "{shown}"
+    );
 
     // The program ends by itself; the next message starts it again on the same conversation.
     api.post(
