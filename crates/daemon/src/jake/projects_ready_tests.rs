@@ -607,3 +607,51 @@ async fn a_computer_without_him_tells_what_is_used_there() {
     std::fs::remove_dir_all(folder).unwrap();
     assert_eq!(desk.ready.known().await.unwrap().0, []);
 }
+
+#[tokio::test]
+async fn a_task_gets_a_project_that_is_only_on_another_computer() {
+    let desk = Desk::new();
+    let remotes: Vec<String> = ["a", "b", "c", "d", "e", "site"]
+        .map(|it| desk.server(it))
+        .into();
+    let names = ["a", "b", "c", "d", "e", "site"].into_iter();
+    let list: Vec<(&str, &str)> = names.zip(remotes.iter().map(String::as_str)).collect();
+    desk.list(&list);
+    let site = of(desk.ready.list().last().unwrap());
+    assert_eq!(site.name, "site");
+    assert_eq!(only_there(&desk.ready.list(), &[]).len(), 6);
+    // Nobody waits for the sixth, so it is not kept ready.
+    desk.ready.pass().await;
+    assert!(!desk.copy("site").exists());
+    assert_eq!(desk.ready.want("unknown").await, None);
+    // The task says why it does not begin, and gets it before the others.
+    open(&desk.around).on_battery = Some(true);
+    let said = desk.ready.want(&site.id).await.unwrap().unwrap();
+    assert!(
+        said.contains("I copy it here first") && said.contains("plugged in"),
+        "{said}"
+    );
+    open(&desk.around).on_battery = Some(false);
+    desk.ready.pass().await;
+    assert!(desk.copy("site").join("first.txt").exists());
+    let here = desk.ready.db.lock().await.list_projects().unwrap();
+    assert!(here.iter().any(|it| it.id == site.id), "the task finds it");
+    assert!(!only_there(&desk.ready.list(), &here).contains(&site));
+}
+
+#[tokio::test]
+async fn a_task_hears_why_a_project_cannot_be_copied() {
+    let desk = Desk::new();
+    let nowhere = "file:///nowhere/acme/site";
+    desk.list(&[("site", nowhere)]);
+    let id = of(&desk.ready.list()[0]).id;
+    assert!(desk.ready.want(&id).await.unwrap().is_ok());
+    desk.ready.pass().await;
+    let why = desk.ready.want(&id).await.unwrap().unwrap_err();
+    assert!(why.contains("I could not copy it here"), "{why}");
+    // Said again, it is tried again.
+    assert!(desk.ready.want(&id).await.unwrap().is_ok());
+    desk.ask(json!({"do": "off"})).await;
+    let why = desk.ready.want(&id).await.unwrap().unwrap_err();
+    assert!(why.contains("Settings > Jake"), "{why}");
+}

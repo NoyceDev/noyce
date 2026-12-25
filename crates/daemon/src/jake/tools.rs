@@ -482,6 +482,28 @@ pub(super) fn projects(db: &Database) -> Result<Vec<noyce_core::Project>, noyce_
     Ok(all)
 }
 
+/// Like [`project`], and also one that is only on another computer: work on it waits until it is
+/// copied here.
+pub(super) fn project_anywhere(
+    db: &Database,
+    name: Option<&str>,
+) -> Result<noyce_core::Project, String> {
+    let found = project(db, name);
+    let (Err(why), Some(name)) = (&found, name) else {
+        return found;
+    };
+    let mut elsewhere = super::projects_ready::elsewhere(&projects(db).map_err(text)?).into_iter();
+    if let Some(it) = elsewhere.find(|it| it.name.eq_ignore_ascii_case(name)) {
+        return Ok(it);
+    }
+    if db.jake_settings().map_err(text)?.machines.len() < 2 {
+        return found;
+    }
+    Err(format!(
+        "{why}. One that is only on another computer is known here a few minutes after it was used there, if it has a Git address. Without one, you have to be on that computer to work on it."
+    ))
+}
+
 pub(super) fn project(db: &Database, name: Option<&str>) -> Result<noyce_core::Project, String> {
     let mut all = projects(db).map_err(text)?;
     let Some(name) = name else {
@@ -569,8 +591,19 @@ fn overview(db: &Database) -> Result<String, noyce_store::Error> {
     }
     let used = db.jake_usage(None, today(now, db.zone()?))?.input_tokens;
     let _ = writeln!(out, "Used today: {used} input tokens");
+    if settings.machines.len() > 1 {
+        let me = super::hop::own_id();
+        let all = settings.machines.iter().map(|it| {
+            let here = if it.id == me { " (you are on it)" } else { "" };
+            format!("{}{here}", it.name)
+        });
+        let all: Vec<String> = all.collect();
+        let _ = writeln!(out, "Their computers, for on: {}", all.join(", "));
+    }
     out.push_str("Projects and where they are:\n");
-    let (there, gone): (Vec<_>, Vec<_>) = projects(db)?
+    let all = projects(db)?;
+    let elsewhere = super::projects_ready::elsewhere(&all);
+    let (there, gone): (Vec<_>, Vec<_>) = all
         .into_iter()
         .partition(|it| crate::folders::is_there(&it.repo_root));
     for project in there.iter().take(40) {
@@ -578,6 +611,13 @@ fn overview(db: &Database) -> Result<String, noyce_store::Error> {
     }
     for project in gone.iter().take(10) {
         let _ = writeln!(out, "- {}: its folder is gone", project.name);
+    }
+    for project in elsewhere.iter().take(20) {
+        let _ = writeln!(
+            out,
+            "- {}: on another computer of theirs; work on it can start",
+            project.name
+        );
     }
     Ok(out)
 }
@@ -863,7 +903,7 @@ async fn start(db: &Arc<Mutex<Database>>, args: &Value, apis: &Apis) -> Result<S
     let guard = db.lock().await;
     let settings = guard.jake_settings().map_err(text)?;
     let place = match given {
-        Some(name) => project(&guard, Some(name))?.id,
+        Some(name) => project_anywhere(&guard, Some(name))?.id,
         None => {
             let repos = super::intake::repos(&guard).map_err(text)?;
             let mapped = map_project(&event, &settings, &repos);

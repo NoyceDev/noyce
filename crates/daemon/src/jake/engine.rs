@@ -559,6 +559,22 @@ impl Engine {
         let listed = nth.and_then(|it| list(task).get(it as usize - 1));
         let tree = worktree(&steps);
         let home = projects.iter().find(|it| it.id == task.project_id);
+        if home.is_none()
+            && tree.is_none()
+            && let Some(copied) = super::projects_ready::want(&self.db, &task.project_id).await
+        {
+            match copied {
+                Ok(said) => {
+                    let new = task.wait != Some(WaitReason::Machine);
+                    wait(WaitReason::Machine).await?;
+                    if new {
+                        tell(&self.db, task, BriefKind::Working, &said).await?;
+                    }
+                }
+                Err(why) => self.ask(task, &why).await?,
+            }
+            return Ok(false);
+        }
         // Before the first step every place is asked, so nothing is missing halfway.
         if listed.is_some()
             && !steps

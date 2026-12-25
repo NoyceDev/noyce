@@ -175,6 +175,8 @@ pub(super) struct Board {
     writing: Mutex<()>,
     file: StdMutex<()>,
     wake: Notify,
+    /// The project a task waits for, by its key.
+    asked: StdMutex<Option<String>>,
 }
 
 static BOARD: LazyLock<Arc<Board>> = LazyLock::new(Arc::default);
@@ -265,6 +267,12 @@ impl Ready {
         } else {
             self.tell(&used).await
         };
+        let mut all = all;
+        // What a task waits for comes before what may be needed.
+        let asked = open(&self.board.asked).clone();
+        if let Some(at) = all.iter().position(|it| Some(it.key()) == asked) {
+            all[..=at].rotate_right(1);
+        }
         let wanted = &all[..all.len().min(MOST_COPIES)];
         self.change(|kept| {
             kept.copies.retain(|it| it.folder.is_dir());
@@ -381,6 +389,39 @@ impl Ready {
             json!({"clone_url": remote, "provider": provider, "agent": repo_prep::NO_AGENT});
         let local = self.env.allow_local_urls;
         repo_prep::spec_from_request(&asked, DEFAULT_PROFILE_ID, false, local)
+    }
+
+    /// Sees to it that the project `id`, which is only on another computer, is copied here for a
+    /// task: what the person hears while it waits, or why it cannot be. `None` when no computer
+    /// has it on the list.
+    async fn want(&self, id: &str) -> Option<Result<String, String>> {
+        let mut list = self.list().into_iter();
+        let project = list.find(|it| of(it).id == id)?;
+        let (name, key) = (&project.name, project.key());
+        let kept = self.kept();
+        if kept.off {
+            return Some(Err(format!(
+                "{name} is only on another computer, and I may not copy projects to this one. Turn that on in Settings > Jake, then say again."
+            )));
+        }
+        let first = open(&self.board.asked).replace(key.clone()) != Some(key.clone());
+        if !first && let Some(it) = kept.missing.iter().find(|it| repo_key(&it.remote) == key) {
+            // Said again, it is tried again.
+            *open(&self.board.asked) = None;
+            return Some(Err(format!(
+                "{name} is only on another computer, and I could not copy it here: {}",
+                it.why
+            )));
+        }
+        if first {
+            self.change(|kept| kept.missing.retain(|it| repo_key(&it.remote) != key));
+            self.board.wake.notify_one();
+        }
+        let waits = self.waits().await;
+        let waits = waits.map_or_else(String::new, |why| format!(" {why}"));
+        Some(Ok(format!(
+            "{name} is only on another computer. I copy it here first, then I begin.{waits}"
+        )))
     }
 
     /// Clones one project, or fetches what is new in its copy.
@@ -616,6 +657,42 @@ impl Ready {
     }
 }
 
+/// A project of the list, as it is known here once it is copied.
+fn of(project: &SharedProject) -> Project {
+    let mut known = Project::from_origin(Some(&project.remote), "", None);
+    known.name.clone_from(&project.name);
+    known
+}
+
+/// Those of `list` that have no folder `here`.
+fn only_there(list: &[SharedProject], here: &[Project]) -> Vec<Project> {
+    let there = |it: &&Project| crate::folders::is_there(&it.repo_root);
+    let here: HashSet<&str> = here.iter().filter(there).map(|it| it.id.as_str()).collect();
+    let all = list.iter().map(of);
+    all.filter(|it| !here.contains(it.id.as_str())).collect()
+}
+
+/// The projects that are only on another computer of the person's.
+pub(super) fn elsewhere(here: &[Project]) -> Vec<Project> {
+    let list = super::account::read("projects").unwrap_or_default();
+    let one = |it: &Value| {
+        let it: SharedProject = serde_json::from_value(it.clone()).ok()?;
+        SharedProject::new(&it.name, &it.remote, it.used_at)
+    };
+    let list: Vec<_> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(one)
+        .collect();
+    only_there(&list, here)
+}
+
+/// See [`Ready::want`].
+pub(super) async fn want(db: &Arc<Mutex<Database>>, id: &str) -> Option<Result<String, String>> {
+    Ready::live(db).want(id).await
+}
+
 fn read(file: &Path) -> Kept {
     let bytes = std::fs::read(file).ok();
     let kept = bytes.and_then(|it| serde_json::from_slice(&it).ok());
@@ -837,7 +914,8 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>) {
             () = tokio::time::sleep(wait) => {}
             () = ready.board.wake.notified() => {}
         }
-        wait = LOOK;
+        // One that joins him says soon what is used there.
+        wait = if ready.shared.several() { LOOK } else { FIRST };
         ready.pass().await;
     }
 }
@@ -855,6 +933,7 @@ pub(super) async fn used_elsewhere(
     let ready = Ready::live(db);
     let used = ready.projects(&request["projects"]);
     ready.share(&used).await;
+    ready.board.wake.notify_one();
     Ok(json!({"type": "jake"}))
 }
 
