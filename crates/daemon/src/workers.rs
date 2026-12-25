@@ -3263,4 +3263,4 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 
 #[cfg(test)]
 #[path = "workers_tests.rs"]
-mod tests;
+pub(crate) mod tests;
