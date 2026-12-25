@@ -100,7 +100,7 @@ What this does not cover:
 ## Changes per turn and going back
 
 - Pictures of the files at each turn need Git 2.31 or newer and work the same on Windows, macOS and Linux. They are Git objects in the repository itself, under `refs/noyce/turns/`, made through a temporary index: no hook runs, and the person's index, branches and stash stay as they are. An ordinary `git push` does not send them; `git push --mirror` sends every ref, these included.
-- A picture is given 20 seconds, 64 MiB of new content and 20,000 changed files. A turn over that, or one whose agent changed files before the picture was ready, has no picture, and the chat says so under the turn. A folder that is not in a Git repository has none.
+- A picture is given 20 seconds, and up to 10 MB in 20,000 new and changed files. A turn over that, or one whose agent changed files before the picture was ready, has no picture, and the chat says so under the turn. A folder that is not in a Git repository has none.
 - Files that Git ignores, submodules and repositories inside the repository are not in a picture. When files go back, those are never removed or written over.
 - A worktree is its own folder: only its files go back, and only an agent at work in that worktree is in the way.
 - WSL: Git and the agent's copy of its session run in the distro through `wsl.exe`, so permissions and symbolic links are kept as they are there.
