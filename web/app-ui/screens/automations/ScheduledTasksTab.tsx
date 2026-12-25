@@ -15,6 +15,8 @@ import {
   agentLabel, automationAgentOptions, defaultForm, describeSchedule, formFromJob, formatWhen, isPullRequestWhen, lastRunByTask,
   missingSummary, previewNextRun, runActive, runView, skipText, toRequest, trustLine, usesAgentDefaults, validate,
 } from './scheduleForm';
+import { useTransientNotice } from '../../ui/live';
+import { Toast } from '../../ui/Toast';
 
 const WHEN_OPTIONS: [When, string][] = [
   ['every', 'Every'],
@@ -34,7 +36,9 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
   const [form, setForm] = useState<FormState>(defaultForm);
   const [touched, setTouched] = useState<Partial<Record<keyof FieldErrors, boolean>>>({});
   const [busy, setBusy] = useState('');
-  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [problem, setProblem] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
   const [formError, setFormError] = useState('');
   const [githubReady, setGithubReady] = useState(false);
   const [folders, setFolders] = useState<string[]>([]);
@@ -123,7 +127,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
     setForm(job ? formFromJob(job) : defaultForm());
     setTouched({});
     setFormError('');
-    setNotice(null);
+    setProblem(''); say('');
     setEditing(job ? job.id : 'new');
   };
   const close = () => { setEditing(null); setFormError(''); };
@@ -132,10 +136,10 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
   const act = (key: string, request: Record<string, unknown>, reply: string, done: (r: Record<string, unknown>) => string) => {
     if (busy) return;
     setBusy(key);
-    setNotice(null);
+    setProblem(''); say('');
     source.command(request, reply, 10000)
-      .then((r) => { setNotice({ ok: true, text: done(r) }); load(); })
-      .catch((e: Error) => setNotice({ ok: false, text: `${e.message || 'The desktop did not answer'}. Check that Noyce is running, then try again.` }))
+      .then((r) => { say(done(r)); load(); })
+      .catch((e: Error) => setProblem(`${e.message || 'The desktop did not answer'}. Check that Noyce is running, then try again.`))
       .finally(() => setBusy(''));
   };
 
@@ -147,7 +151,7 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
     setFormError('');
     const update = editing && editing !== 'new';
     source.command({ ...toRequest(form, -new Date().getTimezoneOffset()), type: update ? 'automation_job_update' : 'automation_job_create', id: update ? editing : undefined }, update ? 'automation_job_updated' : 'automation_job_created', 10000)
-      .then(() => { setNotice({ ok: true, text: update ? `Saved changes to “${form.name.trim()}”.` : `Saved “${form.name.trim()}”. It runs on its own from now on.` }); close(); load(); })
+      .then(() => { say(update ? `Saved changes to “${form.name.trim()}”.` : `Saved “${form.name.trim()}”. It runs on its own from now on.`); close(); load(); })
       .catch((e: Error) => setFormError(`Could not save: ${e.message || 'the desktop did not answer'}. ${/folder|name|time|gap|limit|agent|instructions/i.test(e.message) ? 'Change that, then save again.' : 'Check that Noyce is running, then try again.'}`))
       .finally(() => setBusy(''));
   };
@@ -182,7 +186,8 @@ export function ScheduledTasksTab({ source, runs, cliProfiles = [], onShowRuns }
         {!formOpen && live.length > 0 && <button type="button" className="btn primary" onClick={() => open()}>New scheduled task</button>}
       </div>
 
-      {notice && <p role="status" className={notice.ok ? 'auto-notice' : 'auto-notice error'}>{notice.text}</p>}
+      {problem && <p role="alert" className="auto-notice error">{problem}</p>}
+      <Toast of={toast} />
 
       {formOpen && (
         <form className="auto-form" aria-labelledby="sched-form-title" onSubmit={save} noValidate>

@@ -3,6 +3,8 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import type { DesktopApi } from '../../data/source';
 import { type Rule, STOP_ID, WARN_ID, parseAmount, ruleText, spendingErrors } from './spending';
+import { useTransientNotice } from '../../ui/live';
+import { Toast } from '../../ui/Toast';
 
 export function SpendingRules({ api }: { api: DesktopApi }) {
   const [rules, setRules] = useState<Rule[] | null>(null);
@@ -10,7 +12,9 @@ export function SpendingRules({ api }: { api: DesktopApi }) {
   const [warn, setWarn] = useState('');
   const [stop, setStop] = useState('');
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [problem, setProblem] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
 
   const load = useCallback(() => {
     setLoadError('');
@@ -31,13 +35,13 @@ export function SpendingRules({ api }: { api: DesktopApi }) {
     event.preventDefault();
     if (invalid || busy) return;
     setBusy(true);
-    setStatus(null);
+    setProblem(''); say('');
     const write = (id: string, amount: number | null, action: string) => amount === null
       ? api.del(`rules/${id}`)
       : api.post('rules', { id, project_id: null, agent: null, max_spend_usd: amount, max_turns: null, action });
     Promise.all([write(WARN_ID, parseAmount(warn), 'Warn'), write(STOP_ID, parseAmount(stop), 'HardStop')])
-      .then(() => { setStatus({ ok: true, text: 'Saved.' }); load(); })
-      .catch((e: Error) => setStatus({ ok: false, text: `Could not save: ${e.message || 'the desktop did not answer'}. Check that Noyce is running, then try again.` }))
+      .then(() => { say('Saved.'); load(); })
+      .catch((e: Error) => setProblem(`Could not save: ${e.message || 'the desktop did not answer'}. Check that Noyce is running, then try again.`))
       .finally(() => setBusy(false));
   };
 
@@ -54,12 +58,12 @@ export function SpendingRules({ api }: { api: DesktopApi }) {
         <form className="spend-form" onSubmit={save} noValidate>
           <label className="auto-field">
             <span>Warn me when a chat costs more than</span>
-            <span className="money-input">$<input inputMode="decimal" aria-label="Warning amount in dollars" aria-invalid={Boolean(errors.warn)} aria-describedby={errors.warn ? 'spend-warn-error' : undefined} placeholder="10" value={warn} disabled={rules === null} onChange={(e) => { setWarn(e.target.value); setStatus(null); }} /></span>
+            <span className="money-input">$<input inputMode="decimal" aria-label="Warning amount in dollars" aria-invalid={Boolean(errors.warn)} aria-describedby={errors.warn ? 'spend-warn-error' : undefined} placeholder="10" value={warn} disabled={rules === null} onChange={(e) => { setWarn(e.target.value); setProblem(''); say(''); }} /></span>
             {errors.warn && <span id="spend-warn-error" className="auto-field-error">{errors.warn}</span>}
           </label>
           <label className="auto-field">
             <span>Stop a chat when it costs more than</span>
-            <span className="money-input">$<input inputMode="decimal" aria-label="Stop amount in dollars" aria-invalid={Boolean(errors.stop)} aria-describedby={errors.stop ? 'spend-stop-error' : undefined} placeholder="25" value={stop} disabled={rules === null} onChange={(e) => { setStop(e.target.value); setStatus(null); }} /></span>
+            <span className="money-input">$<input inputMode="decimal" aria-label="Stop amount in dollars" aria-invalid={Boolean(errors.stop)} aria-describedby={errors.stop ? 'spend-stop-error' : undefined} placeholder="25" value={stop} disabled={rules === null} onChange={(e) => { setStop(e.target.value); setProblem(''); say(''); }} /></span>
             {errors.stop && <span id="spend-stop-error" className="auto-field-error">{errors.stop}</span>}
           </label>
           <ul className="spend-explain faint small">
@@ -69,7 +73,8 @@ export function SpendingRules({ api }: { api: DesktopApi }) {
             <li>Works for Claude Code, Codex, Antigravity and OpenCode chats that run in Noyce. Costs are estimates from each agent&apos;s token use and current prices. Chats Noyce is not running, such as ones started in a terminal or IDE, are reported but cannot be stopped. Custom terminal agents report no usage, so these limits cannot apply to them.</li>
           </ul>
           <div className="auto-form-footer">
-            {status && <span role="status" className={status.ok ? 'faint small' : 'auto-field-error'}>{status.text}</span>}
+            {problem && <span role="alert" className="auto-field-error">{problem}</span>}
+            <Toast of={toast} />
             <button type="submit" className="btn primary" disabled={busy || invalid || rules === null}>{busy ? 'Saving...' : 'Save limits'}</button>
           </div>
         </form>
@@ -80,7 +85,7 @@ export function SpendingRules({ api }: { api: DesktopApi }) {
           {others.map((rule) => (
             <div key={rule.id} className="spend-other">
               <span className="grow">{ruleText(rule)}</span>
-              <button type="button" className="btn ghost sm" disabled={busy} onClick={() => { setBusy(true); api.del(`rules/${encodeURIComponent(rule.id)}`).then(load).catch((e: Error) => setStatus({ ok: false, text: `Could not remove it: ${e.message || 'the desktop did not answer'}.` })).finally(() => setBusy(false)); }}>Remove</button>
+              <button type="button" className="btn ghost sm" disabled={busy} onClick={() => { setBusy(true); api.del(`rules/${encodeURIComponent(rule.id)}`).then(load).catch((e: Error) => setProblem(`Could not remove it: ${e.message || 'the desktop did not answer'}.`)).finally(() => setBusy(false)); }}>Remove</button>
             </div>
           ))}
         </div>

@@ -110,6 +110,9 @@ pub(super) async fn ask(
             let state = branch.and_then(|it| ended(last_run(&runs, it)?));
             polled.states.extend(pull(repo, node, "checks", state));
         }
+        if pulls["values"].is_array() && pulls["next"].is_null() {
+            polled.listed.push(format!("checks:{repo}#"));
+        }
         let place = get(path, &[("fields", "mainbranch.name")]).await?;
         if let Some(main) = place["mainbranch"]["name"].as_str()
             && let Some(run) = last_run(&runs, main)

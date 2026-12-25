@@ -710,6 +710,39 @@ async fn mail_is_read_without_a_trace_and_answered_after_a_yes() {
     assert_eq!(task.status, TaskStatus::Published);
 }
 
+#[test]
+fn mail_sent_by_a_machine_is_known_by_how_it_was_sent() {
+    let personal = |headers: &str| {
+        let text = format!("{headers}\r\nSubject: Hi\r\n\r\n");
+        let mail = mail_parser::MessageParser::default().parse(text.as_bytes());
+        super::mail::is_personal(&mail.unwrap())
+    };
+    let sam = "From: Sam Lee <sam@acme.dev>";
+    let shop = "From: Shop <support@shop.example>";
+    assert!(personal(sam));
+    assert!(personal(shop), "somebody there may have written");
+    for own in [
+        "Return-Path: <sam@acme.dev>",
+        "Return-Path: <SRS0=x1=ab=acme.dev=sam@forward.example>",
+        "Reply-To: Sam <sam@home.example>",
+        "Auto-Submitted: no",
+    ] {
+        assert!(personal(&format!("{own}\r\n{sam}")), "{own}");
+    }
+    for machine in [
+        "Feedback-ID: 1.eu-west-1.x:Sender",
+        "Return-Path: <bounces+12-ab=kim=acme.dev@mail.shop.example>",
+        "Return-Path: <>",
+        "Reply-To: no-reply@shop.example",
+        "List-Post: <mailto:all@shop.example>",
+        "X-Auto-Response-Suppress: All",
+        "Precedence: bulk",
+        "Auto-Submitted: auto-generated",
+    ] {
+        assert!(!personal(&format!("{machine}\r\n{shop}")), "{machine}");
+    }
+}
+
 #[tokio::test]
 async fn trust_covers_only_what_is_the_persons_alone() {
     let it = Desk::connected().await;

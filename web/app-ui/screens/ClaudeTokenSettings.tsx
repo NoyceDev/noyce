@@ -10,6 +10,8 @@ import { SkRows } from '../ui/Skeleton';
 import { reason } from '../ui/format';
 import { SETUP_COMMAND, savedLabel, statusLabel, testLine, tokenProblem, when, type ClaudeTokenState } from '../ui/claude-token';
 import { Group, Row, Switch } from './Settings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 const PATH = 'settings/claude-token';
 
@@ -40,7 +42,8 @@ function TokenSection({ api, distro }: { api: DesktopApi; distro?: string }) {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState<'' | 'save' | 'test' | 'remove' | 'switch'>('');
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
   const [confirming, setConfirming] = useState(false);
 
   const load = useCallback(() => {
@@ -146,7 +149,7 @@ function TokenSection({ api, distro }: { api: DesktopApi; distro?: string }) {
           {state.configured && <button type="button" className="btn sm" disabled={busy !== ''} onClick={() => setConfirming(true)}>Remove</button>}
         </form>
       </Row>
-      {(state.failing || shown || error || notice || state.store_error || testing) && (
+      {(state.failing || shown || error || state.store_error || testing) && (
         <div className="set-row">
           <div className="grow">
             {testing && <p className="set-desc" role="status">Testing with a short Claude Code request. This can take up to a minute.</p>}
@@ -162,10 +165,10 @@ function TokenSection({ api, distro }: { api: DesktopApi; distro?: string }) {
             )}
             {state.store_error && <p className="error" role="alert">{state.store_error}</p>}
             {error && <p className="error" role="alert">{error}</p>}
-            {notice && <p className="set-desc" role="status">{notice}</p>}
           </div>
         </div>
       )}
+      <Toast of={toast} />
       {confirming && (
         <Confirm
           title={`Remove the Claude token${where}?`}

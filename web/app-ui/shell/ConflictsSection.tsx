@@ -4,17 +4,17 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Change, Chat, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { collisionName, describeKind, entriesOf, entryForChat, overlapsOf, badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
-import { useRefreshOnReturn } from '../ui/live';
+import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { Icon } from '../ui/Icon';
 import { conversationKey } from '../data/snapshot-chats';
+import { Toast } from '../ui/Toast';
 
-export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat, onToast }: {
+export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat }: {
   source: Source;
   chat: Chat;
   changes: Change[] | null;
   onOpenFile: (c: Change) => void;
   onOpenChat: (id: string) => void;
-  onToast: (message: string) => void;
 }) {
   const [entry, setEntry] = useState<ConflictEntry | null>(null);
   const [failed, setFailed] = useState('');
@@ -22,7 +22,9 @@ export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat
   const [checking, setChecking] = useState(false);
   const [telling, setTelling] = useState('');
   // Shown inline too: on a phone the Overview sheet covers the toast.
-  const [told, setTold] = useState<{ ok: boolean; text: string } | null>(null);
+  const [told, setTold] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
 
   const load = useCallback((refresh = false) => {
     if (refresh) setChecking(true);
@@ -43,14 +45,13 @@ export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat
   useDataChanged(source, ['worktrees', 'git'], () => void load(), 1500);
 
   const tell = (withId: string | null | undefined, key: string) => {
-    setTelling(key);
+    setTelling(key); setTold('');
     void source.command({ type: 'conflict_notify', session_id: entry?.session_id ?? chat.id, ...(withId ? { with_session_id: withId } : {}) }, 'conflict_notify_ack', 20000)
       .then((r) => {
         const text = r.status === 'queued' ? 'Queued for the agent. It will see it at its next safe pause.' : 'Sent to the agent.';
-        setTold({ ok: true, text });
-        onToast(text);
+        say(text);
       })
-      .catch((e: Error) => { setTold({ ok: false, text: e.message }); onToast(e.message); })
+      .catch((e: Error) => { setTold(e.message); })
       .finally(() => setTelling(''));
   };
 
@@ -84,7 +85,8 @@ export function ConflictsSection({ source, chat, changes, onOpenFile, onOpenChat
               <span className="faint">{entry.error.recovery}</span>
             </div>
           )}
-          {told && <p className={told.ok ? 'cf-note' : 'error'} role={told.ok ? 'status' : 'alert'} style={{ padding: '2px 10px' }}>{told.text}</p>}
+          <Toast of={toast} />
+          {told && <p className="error" role="alert" style={{ padding: '2px 10px' }}>{told}</p>}
           {entry?.status === 'clean' && <p className="ov-empty">{entry.branch} merges cleanly with {entry.base_branch} and the other worktrees.</p>}
           {entry?.uncommitted === 'not_included' && entry.uncommitted_note && <p className="cf-note" role="status">{entry.uncommitted_note}</p>}
           {entry?.uncommitted === 'included' && <p className="cf-note">Includes your uncommitted changes.</p>}

@@ -3,6 +3,8 @@ import type { Reply, Source } from '../data/source';
 import { copyText } from './Copy';
 import { Icon } from './Icon';
 import { clickedDialogBackdrop } from './dismiss';
+import { useTransientNotice } from './live';
+import { Toast, toastIsProblem } from './Toast';
 
 type Preview = { port: number; url: string; outside_range: boolean };
 type PortReply = Reply & {
@@ -82,7 +84,8 @@ function PortSheet({ source, sessionId, initialResult, onUpdated, close, onOpenP
   const [result, setResult] = useState<PortReply | null>(initialResult ?? null);
   const [loading, setLoading] = useState(!initialResult);
   const [error, setError] = useState('');
-  const [clipboard, setClipboard] = useState('');
+  const toast = useTransientNotice(toastIsProblem);
+  const [, setClipboard] = toast;
   const local = source.kind === 'local';
   const desktop = (window as unknown as { noyceDesktop?: { browser?: { open?: unknown } } }).noyceDesktop;
   const embedded = local && Boolean(desktop?.browser?.open);
@@ -154,7 +157,7 @@ function PortSheet({ source, sessionId, initialResult, onUpdated, close, onOpenP
               </div>
             </li>)}
           </ul>}
-          <div className="small faint" role="status">{clipboard}</div>
+          <Toast of={toast} />
         </>}
       </div>
     </dialog>

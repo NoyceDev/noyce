@@ -36,6 +36,8 @@ pub(super) struct Polled {
     pub(super) talks: Vec<Talk>,
     /// Some states may be missing from the answer.
     pub(super) partial: bool,
+    /// Beginnings of the keys of which `states` has everything: what is not there is closed.
+    pub(super) listed: Vec<String>,
 }
 
 /// Why a source gave no answer.
@@ -296,7 +298,8 @@ impl Watcher {
     }
 }
 
-fn news(seen: &mut Seen, source: EventSource, polled: Polled) -> Vec<JakeEvent> {
+pub(super) fn news(seen: &mut Seen, source: EventSource, polled: Polled) -> Vec<JakeEvent> {
+    seen.lists(polled.listed);
     let mut news = seen.states(polled.states, !polled.partial);
     news.extend(nudges(polled.talks));
     if let Some((tickets, complete)) = polled.tickets {
@@ -326,6 +329,7 @@ pub(super) async fn save(
                 news.extend(intake::still_asked(db, &seen, source, now)?);
             }
             let changed = intake::apply(db, &settings, news, now)?;
+            let settled = intake::settle(db, &seen, source, now)?;
             if source.has_repos() {
                 intake::withdraw(db, &seen, source, now)?;
             }
@@ -336,7 +340,7 @@ pub(super) async fn save(
                 last_change_at: if changed { Some(now) } else { last },
                 backoff_until: None,
             })?;
-            Ok::<_, noyce_store::Error>(changed)
+            Ok::<_, noyce_store::Error>(changed || settled)
         })
     })
     .await?;

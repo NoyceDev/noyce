@@ -8,6 +8,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopApi } from '../data/source';
 import { desktopSpotifyBridge } from '../ui/spotify';
 import { Group, Row } from './Settings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 export type ConnectionProvider = 'github' | 'gitlab' | 'linear' | 'jira' | 'bitbucket';
 
@@ -114,7 +116,8 @@ export function ConnectionSignIn({ api, provider, name, onChange, remote = false
   const { item, loadError, reload } = useConnection(api, provider);
   const [busy, setBusy] = useState<'' | 'start' | 'waiting' | 'out'>('');
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
   const polling = useRef(0);
   useEffect(() => () => { polling.current += 1; }, []);
   const connection = item?.connection ?? null;
@@ -133,7 +136,6 @@ export function ConnectionSignIn({ api, provider, name, onChange, remote = false
       return;
     }
     setBusy('waiting');
-    setNotice(`Finish signing in to ${name} in your browser. This page updates when you are done.`);
     const ticket = ++polling.current;
     const started = Date.now();
     while (ticket === polling.current && Date.now() - started < GIVE_UP_MS) {
@@ -227,11 +229,12 @@ export function ConnectionSignIn({ api, provider, name, onChange, remote = false
         <p className="set-desc set-card-note">Noyce can use the repositories you chose on GitHub. <a href={installs.url} target="_blank" rel="noopener noreferrer">Change which ones</a>.</p>
       )}
       {unreachable && !connection && <p className="set-desc set-card-note">Noyce could not reach its sign-in service. Signing in may not work until your internet connection is back.</p>}
-      {(notice || error) && (
+      {(busy === 'waiting' || error) && (
         <div className="set-row">
-          {error ? <p className="error small" role="alert">{error}</p> : <p className="small" role="status">{notice}</p>}
+          {error ? <p className="error small" role="alert">{error}</p> : <p className="small" role="status">Finish signing in to {name} in your browser. This page updates when you are done.</p>}
         </div>
       )}
+      <Toast of={toast} />
     </Group>
   );
 }

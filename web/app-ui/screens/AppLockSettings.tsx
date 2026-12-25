@@ -7,13 +7,16 @@ import {
 import { PasswordInput } from '../ui/PasswordInput';
 import { Select, SelectOption } from '../ui/Select';
 import { Group, Row } from './Settings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 export function AppLockSettings() {
   const [lock, setLock] = useState<AppLockState>(emptyAppLockState);
   const [typing, setTyping] = useState(false);
   const [pin, setPin] = useState('');
   const [again, setAgain] = useState('');
-  const [note, setNote] = useState('');
+  const toast = useTransientNotice();
+  const [, setNote] = toast;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -84,7 +87,8 @@ export function AppLockSettings() {
           </Select>
         </Row>
       )}
-      {(error || note) && <div className="set-row"><p className={error ? 'error' : 'set-desc'} role={error ? 'alert' : 'status'}>{error || note}</p></div>}
+      {error && <div className="set-row"><p className="error" role="alert">{error}</p></div>}
+      <Toast of={toast} />
     </Group>
   );
 }

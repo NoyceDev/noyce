@@ -21,6 +21,8 @@ import {
   type SlackMode,
   type SlackSettingsState,
 } from '../ui/slack-helpers';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 type NoticeArea = 'connection' | 'channels' | 'notifications';
 
@@ -174,16 +176,20 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
   const [channelsLoading, setChannelsLoading] = useState(false);
   const [newProjectKey, setNewProjectKey] = useState('');
   const [busy, setBusy] = useState(false);
-  const [notice, setNoticeState] = useState<{ kind: 'ok' | 'err'; text: string; area: NoticeArea; retry?: () => void } | null>(null);
+  const [notice, setNoticeState] = useState<{ text: string; area: NoticeArea; retry?: () => void } | null>(null);
   const [channelNote, setChannelNote] = useState('');
   const [draftMode, setDraftMode] = useState<SlackMode>('bot_token');
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   // "Other ways to connect" starts open only for someone already using a webhook.
   const [otherOpen, setOtherOpen] = useState<boolean | null>(null);
+  const toast = useTransientNotice();
+  const [, say] = toast;
   const setNotice = useCallback(
-    (n: { kind: 'ok' | 'err'; text: string; area?: NoticeArea; retry?: () => void } | null) =>
-      setNoticeState(n ? { ...n, area: n.area ?? 'connection' } : null),
-    [],
+    (n: { kind: 'ok' | 'err'; text: string; area?: NoticeArea; retry?: () => void } | null) => {
+      say(n?.kind === 'ok' ? n.text : '');
+      setNoticeState(n?.kind === 'err' ? { ...n, area: n.area ?? 'connection' } : null);
+    },
+    [say],
   );
   const failNotice = useCallback(
     (err: unknown, fallback: string, area: NoticeArea, retry: () => void) => {
@@ -357,7 +363,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
 
   const renderNotice = (area: NoticeArea) =>
     notice && notice.area === area ? (
-      <div className={`slack-notice ${notice.kind}`} role={notice.kind === 'err' ? 'alert' : 'status'}>
+      <div className="slack-notice err" role="alert">
         <span>{notice.text}</span>
         {notice.retry && (
           <button type="button" className="btn outline" disabled={busy || channelsLoading} onClick={notice.retry}>Retry</button>
@@ -371,6 +377,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
 
   return (
     <>
+      <Toast of={toast} />
       <SlackGuidedSetup api={api} settings={settings} onSaved={(saved) => {
         setSettings({
           ...EMPTY_SETTINGS,

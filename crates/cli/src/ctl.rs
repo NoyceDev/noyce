@@ -444,7 +444,6 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
             } => {
                 let mut worker = json!({
                     "id": "w1",
-                    "label": "Worker 1",
                     "agent": agent,
                     "prompt": prompt,
                 });

@@ -987,9 +987,6 @@ fn worker_payload_create(args: &Value, host: Option<&str>) -> Result<Value, Stri
         if single.get("id").is_none() {
             single["id"] = json!("w1");
         }
-        if single.get("label").is_none() {
-            single["label"] = json!("Worker 1");
-        }
         vec![single]
     } else {
         return Err("Provide either workers (array) or prompt (string) for create.".to_owned());

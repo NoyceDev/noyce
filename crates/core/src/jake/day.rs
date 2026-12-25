@@ -261,8 +261,8 @@ fn one_line(text: &str) -> String {
 /// machine. `bulk` says that its headers name a list or an automatic sender.
 #[must_use]
 pub fn from_a_person(address: &str, bulk: bool) -> bool {
-    let name = address.split('@').next().unwrap_or_default().to_lowercase();
-    let name = name.replace(['-', '_', '.'], "");
+    let whole = address.split('@').next().unwrap_or_default().to_lowercase();
+    let name = whole.replace(['-', '_', '.'], "");
     let machine = [
         "noreply",
         "donotreply",
@@ -271,7 +271,23 @@ pub fn from_a_person(address: &str, bulk: bool) -> bool {
         "newsletter",
         "bounce",
     ];
-    !bulk && !name.is_empty() && !machine.iter().any(|it| name.contains(it))
+    // Whole words only: these are also parts of names.
+    let sends = [
+        "alert",
+        "automated",
+        "digest",
+        "mailer",
+        "marketing",
+        "news",
+        "postmaster",
+        "promo",
+        "promotion",
+        "recommendation",
+        "update",
+    ];
+    let mut words = whole.split(|it: char| !it.is_alphanumeric());
+    let sends = words.any(|it| sends.contains(&it.strip_suffix('s').unwrap_or(it)) || it == "news");
+    !bulk && !name.is_empty() && !sends && !machine.iter().any(|it| name.contains(it))
 }
 
 /// Servers of a mail provider, each `host` or `host:port`.
@@ -450,6 +466,16 @@ mod tests {
         assert!(!from_a_person("sam@acme.dev", true));
         assert!(!from_a_person("no-reply@shop.example", false));
         assert!(!from_a_person("notifications@github.com", false));
+        for machine in ["news", "product-updates", "recommendations", "alerts", ""] {
+            let address = format!("{machine}@shop.example");
+            assert!(!from_a_person(&address, false), "{machine}");
+        }
+        for person in ["kim.newsome", "talerts", "support"] {
+            assert!(
+                from_a_person(&format!("{person}@acme.dev"), false),
+                "{person}"
+            );
+        }
     }
 
     #[test]

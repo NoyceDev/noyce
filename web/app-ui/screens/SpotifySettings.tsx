@@ -6,6 +6,8 @@ import { Icon } from '../ui/Icon';
 import { SkSettings } from '../ui/Skeleton';
 import { desktopSpotifyBridge, isValidSpotifyClientId, type SpotifyConfigPublic } from '../ui/spotify';
 import { Group, Row } from './Settings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 export function SpotifySettings({ api }: { api: DesktopApi }) {
   const [cfg, setCfg] = useState<SpotifyConfigPublic | null>(null);
@@ -13,7 +15,8 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
   const [clientId, setClientId] = useState('');
   const [busy, setBusy] = useState<'' | 'save' | 'connect' | 'test' | 'disconnect'>('');
   const [copied, setCopied] = useState(false);
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
   const [err, setErr] = useState('');
   const [waiting, setWaiting] = useState(false);
 
@@ -116,7 +119,6 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
       } else {
         window.open(url, '_blank', 'noopener,noreferrer');
       }
-      setNotice('Finish signing in with Spotify in your browser. This page updates when you are done.');
       setWaiting(true);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Could not start Spotify sign-in.');
@@ -226,9 +228,8 @@ export function SpotifySettings({ api }: { api: DesktopApi }) {
             )}
           </div>
         </Row>
-        {notice && (
-          <Row title="Status" desc={notice} />
-        )}
+        {waiting && <Row title="Status" desc={<span role="status">Finish signing in with Spotify in your browser. This page updates when you are done.</span>} />}
+        <Toast of={toast} />
         {err && (
           <Row title="Error" desc={<span role="alert" style={{ color: 'var(--danger, #e5534b)' }}>{err}</span>} />
         )}

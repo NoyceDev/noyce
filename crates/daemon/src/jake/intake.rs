@@ -172,6 +172,42 @@ pub(super) fn withdraw(
     Ok(())
 }
 
+/// Puts away what he said about failed checks once they pass or the pull request is closed, and
+/// all but the newest about one pull request. True when anything was put away.
+pub(super) fn settle(
+    db: &Database,
+    seen: &Seen,
+    source: EventSource,
+    now: Time,
+) -> Result<bool, Error> {
+    let mut known = HashSet::new();
+    let mut settled = false;
+    for it in db.jake_brief_items(false)? {
+        if it.kind != BriefKind::CiRed || forge(&it.event) != source {
+            continue;
+        }
+        let key = format!("checks:{}", it.event.external_id);
+        let over = seen.state(&key) == Some("passed") || seen.gone(&key);
+        if over || !known.insert(key) {
+            db.jake_dismiss_brief_item(it.id, now)?;
+            settled = true;
+        }
+    }
+    Ok(settled)
+}
+
+/// Where the pull request is whose checks failed. All of them are news of [`EventSource::Ci`].
+fn forge(event: &JakeEvent) -> EventSource {
+    let repo = event.repo.as_deref().unwrap_or_default();
+    if event.external_id.contains('!') {
+        EventSource::Gitlab
+    } else if repo.starts_with("bitbucket.org/") {
+        EventSource::Bitbucket
+    } else {
+        EventSource::Github
+    }
+}
+
 /// The projects, with the repository each is of.
 pub(super) fn repos(db: &Database) -> Result<Vec<ProjectRepo>, Error> {
     let repo = |project: noyce_core::Project| ProjectRepo {

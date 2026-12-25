@@ -61,6 +61,8 @@ import { EmptyState, ListRow } from '../ui/Primitives';
 import { Field, IntegrationActions, IntegrationCard, IntegrationStatus, TOKEN_STORAGE } from '../ui/Integration';
 import { isValidJiraProjectKey, isValidJiraSiteUrl, type JiraConfigPublic, type JiraIssue, type JiraProjectTransitions, type JiraTestResult, type JiraTransition } from '../ui/jira';
 import { SpotifySettings } from './SpotifySettings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 /** Where account requests go when the app cannot do them (matches the privacy notice). */
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
 /** Every settings page, in the groups the nav shows. A page belongs to exactly one group. */
@@ -466,7 +468,9 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
 function AccountWeb({ source }: { source: Source }) {
   const [email, setEmail] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
-  const [data, setData] = useState<{ error?: string; notice?: string; fallback?: boolean }>({});
+  const [data, setData] = useState<{ error?: string; fallback?: boolean }>({});
+  const toast = useTransientNotice();
+  const [, say] = toast;
   const [confirming, setConfirming] = useState(false);
   const [typed, setTyped] = useState('');
   const [deleted, setDeleted] = useState(false);
@@ -477,7 +481,8 @@ function AccountWeb({ source }: { source: Source }) {
     try {
       const name = `noyce-account-${new Date().toISOString().slice(0, 10)}.json`;
       const saved = await saveToDevice(name, { text: await exportAccountData() });
-      setData(saved === 'failed' ? { error: 'Your data was read but this device could not save the file. Try again, or use another browser.' } : saved === 'saved' ? { notice: `Saved ${name} to your downloads.` } : {});
+      if (saved === 'failed') setData({ error: 'Your data was read but this device could not save the file. Try again, or use another browser.' });
+      if (saved === 'saved') say(`Saved ${name} to your downloads.`);
     } catch (e) {
       setData({ error: `Could not export your data: ${e instanceof Error ? e.message : 'unknown error'}. Check your connection and try again.` });
     } finally { setBusy(false); }
@@ -542,7 +547,7 @@ function AccountWeb({ source }: { source: Source }) {
         <Row title="Delete my account" desc="Deletes your account and everything above from Noyce's servers, and signs out here. Chats and history on your desktop stay there.">
           <button type="button" className="btn outline danger" disabled={busy} onClick={() => { setData({}); setTyped(''); setConfirming(true); }}>Delete account</button>
         </Row>
-        <FormResult error={data.error} notice={data.notice} />
+        <FormResult error={data.error} toast={toast} />
         {data.fallback && <Row title="Delete by email instead" desc={<>Email <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a> from {email} and your account will be deleted within 30 days.</>} />}
       </Group>
       {confirming && (
@@ -996,6 +1001,9 @@ function DevicePush() {
   const [on, setOn] = useState(false);
   useEffect(() => { void deviceNotificationsOn().then(setOn); }, []);
   const [note, setNote] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
+  const tell = ({ ok, message }: { ok: boolean; message: string }) => { setNote(ok ? '' : message); say(ok ? message : ''); };
   const unsupported = getNotificationPermission() === 'unsupported';
   return (
     <Group title="This device">
@@ -1007,7 +1015,7 @@ function DevicePush() {
             if (!granted) { setNote('Notifications were not allowed. Allow them in your browser or phone settings.'); return; }
             const result = await triggerServerPushTest();
             setOn(result.ok);
-            setNote(result.message);
+            tell(result);
           } else {
             const off = await disableDeviceNotifications();
             setOn(!off);
@@ -1017,10 +1025,11 @@ function DevicePush() {
       </Row>
       {on && (
         <Row title="Send a test" desc="Checks that alerts reach this device.">
-          <button type="button" className="btn outline" onClick={() => triggerServerPushTest().then((r) => setNote(r.message))}>Send test</button>
+          <button type="button" className="btn outline" onClick={() => triggerServerPushTest().then(tell)}>Send test</button>
         </Row>
       )}
       {note && <Row title={note} />}
+      <Toast of={toast} />
     </Group>
   );
 }
@@ -1429,7 +1438,8 @@ function ChatAttachments({ api }: { api: DesktopApi }) {
   const [asking, setAsking] = useState<LegacyAction | null>(null);
   const [working, setWorking] = useState('');
   const [error, setError] = useState('');
-  const [done, setDone] = useState('');
+  const toast = useTransientNotice();
+  const [, setDone] = toast;
   const load = useCallback(() => {
     setLoadError('');
     api.get<{ folders: LegacyFolder[]; data_folder: string }>('attachments/project-folders')
@@ -1475,7 +1485,7 @@ function ChatAttachments({ api }: { api: DesktopApi }) {
           </div>
         </Row>
       ))}
-      {done && <div className="set-row"><p className="grow" role="status">{done}</p></div>}
+      <Toast of={toast} />
       {error && (
         <div className="set-row">
           <p className="error small grow" role="alert">{error}</p>
@@ -1598,7 +1608,9 @@ const ABOUT_LINKS: [string, string][] = [
 
 function About({ api }: { api: DesktopApi }) {
   const [working, setWorking] = useState<'' | 'back' | 'run'>('');
-  const [said, setSaid] = useState<{ text: string; error: boolean } | null>(null);
+  const [problem, setProblem] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
   const u = useSetting<UpdateStatus>(api, 'update/status');
   const bridge = (window as { noyceDesktop?: { restartToUpdate?: () => void } }).noyceDesktop;
   const [checking, setChecking] = useState(false);
@@ -1614,12 +1626,12 @@ function About({ api }: { api: DesktopApi }) {
   // Going back downloads the earlier version; running the package manager takes as long as it takes.
   const work = async (what: 'back' | 'run') => {
     setWorking(what);
-    setSaid(null);
+    setProblem(''); say('');
     try {
       const done = await api.post<UpdateStatus & { updated?: string }>(`update/${what}`, {}, 20 * 60_000);
-      if (what === 'back') u.setValue(done); else setSaid({ text: done.updated || 'Noyce is updated.', error: false });
+      if (what === 'back') u.setValue(done); else say(done.updated || 'Noyce is updated.');
     } catch (e) {
-      setSaid({ text: e instanceof Error ? e.message : 'Noyce did not answer. Try again.', error: true });
+      setProblem(e instanceof Error ? e.message : 'Noyce did not answer. Try again.');
     } finally { setWorking(''); }
   };
   const checkButton = <button type="button" className="btn outline" disabled={checking} onClick={() => void checkNow()}>{checking ? 'Checking...' : 'Check now'}</button>;
@@ -1649,7 +1661,8 @@ function About({ api }: { api: DesktopApi }) {
         ) : checkButton}
       </Row>
       {u.error && <p className="error" role="alert">Could not check for updates: {u.error.replace(/\.$/, '')}. Check that Noyce is still running, then select Check now again.</p>}
-      {said && <p className={said.error ? 'error' : 'set-desc about-said'} role={said.error ? 'alert' : 'status'}>{said.text}</p>}
+      {problem && <p className="error" role="alert">{problem}</p>}
+      <Toast of={toast} />
       {status.back_to && status.state !== 'ready' && (
         <Row title={`Go back to Noyce ${status.back_to}`} desc="If something stopped working in this version. Your chats and settings stay, and Noyce waits for the next version before it updates again.">
           <button type="button" className="btn outline" disabled={working !== ''} onClick={() => void work('back')}>{working === 'back' ? 'Downloading...' : 'Go back'}</button>
@@ -1682,7 +1695,8 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
   const [username, setUsername] = useState('');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
   const [err, setErr] = useState('');
 
   useEffect(() => {
@@ -1838,21 +1852,20 @@ function BitbucketSettings({ api }: { api: DesktopApi }) {
           </p>
         </div>
       )}
-      <FormResult error={err || loadError} notice={notice} />
+      <FormResult error={err || loadError} toast={toast} />
     </Group>
   );
 }
 
-/** The outcome of a form action; scrolled into view so it never hides below the phone tab bar. */
-function FormResult({ error, notice }: { error?: string; notice?: string }) {
+/** The outcome of a form action. A failure is scrolled into view so it never hides below the phone tab bar. */
+function FormResult({ error, toast }: { error?: string; toast: ReturnType<typeof useTransientNotice> }) {
   const ref = useRef<HTMLDivElement>(null);
-  const text = error || notice;
-  useEffect(() => { if (text) ref.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); }, [text]);
-  if (!text) return null;
+  useEffect(() => { if (error) ref.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); }, [error]);
   return (
-    <div className="set-row" ref={ref} style={{ scrollMarginBottom: 96 }}>
-      {error ? <p className="error small" role="alert">{error}</p> : <p className="small" role="status">{notice}</p>}
-    </div>
+    <>
+      {error && <div className="set-row" ref={ref} style={{ scrollMarginBottom: 96 }}><p className="error small" role="alert">{error}</p></div>}
+      <Toast of={toast} />
+    </>
   );
 }
 
@@ -1861,12 +1874,15 @@ function LinearSettings({ api, onKeyChanged }: { api: DesktopApi; onKeyChanged: 
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState<'save' | 'test' | 'remove' | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [problem, setProblem] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
+  const setResult = ({ ok, message }: { ok: boolean; message: string }) => { setProblem(ok ? '' : message); say(ok ? message : ''); };
   const act = async (action: 'save' | 'test' | 'remove') => {
     if (!setup.value || busy) return;
     const { profile_id } = setup.value;
     setBusy(action);
-    setResult(null);
+    setProblem(''); say('');
     try {
       if (action === 'test') {
         const reply = await api.post<{ ok: boolean; message: string; recovery?: string }>('bots/test', { kind: 'linear', profile_id });
@@ -1897,7 +1913,8 @@ function LinearSettings({ api, onKeyChanged }: { api: DesktopApi; onKeyChanged: 
         <button type="button" className="btn outline" disabled={Boolean(busy) || !(saved || environmentKey) || Boolean(key.trim())} onClick={() => void act('test')}>{busy === 'test' ? 'Testing…' : 'Test connection'}</button>
         {saved && <button type="button" className="btn danger" disabled={Boolean(busy)} onClick={() => setConfirmRemove(true)}>Remove key</button>}
       </div>
-      {result && <p role={result.ok ? 'status' : 'alert'} className={result.ok ? 'set-desc' : 'error'}>{result.message}</p>}
+      {problem && <p role="alert" className="error">{problem}</p>}
+      <Toast of={toast} />
       {confirmRemove && <Confirm title="Remove the saved Linear key?" body={environmentKey ? 'This profile will fall back to LINEAR_API_KEY from the environment.' : 'Linear Tasks and bots that use this profile will lose access until you save another key.'} action="Remove key" onCancel={() => setConfirmRemove(false)} onConfirm={() => { setConfirmRemove(false); void act('remove'); }} />}
     </div>
   </Group>;
@@ -1922,7 +1939,8 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
   const [host, setHost] = useState('gitlab.com');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
   const [err, setErr] = useState('');
 
   useEffect(() => {
@@ -2022,7 +2040,7 @@ function GitLabSettings({ api }: { api: DesktopApi }) {
             The host changed from {value?.host} to {host.trim()}. Paste a personal access token for the new host to save or test it. Noyce only sends a saved token to the host it was saved for.
           </p>
         )}
-        <FormResult error={err || loadError} notice={notice} />
+        <FormResult error={err || loadError} toast={toast} />
       </IntegrationCard>
     </>
   );
@@ -2048,7 +2066,8 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
   const [loadingTransitions, setLoadingTransitions] = useState(false);
   const [names, setNames] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<'' | 'test' | 'save' | 'disconnect'>('');
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
   const [err, setErr] = useState('');
   const [retry, setRetry] = useState<(() => void) | null>(null);
   const showErr = (text: string) => { setErr(text); setRetry(null); };
@@ -2270,13 +2289,12 @@ function JiraSettings({ api, onOpenIssues }: { api: DesktopApi; onOpenIssues?: (
             </AskButton>
           )}
         </IntegrationActions>
-        {(err || cfg.error) ? (
+        <FormResult toast={toast} />
+        {(err || cfg.error) && (
           <div className="set-row" role="alert">
             <div className="grow"><p className="error small">{err || cfg.error}</p></div>
             {err && retry && <button type="button" className="btn outline" disabled={busy !== '' || loadingTransitions} onClick={retry}>Retry</button>}
           </div>
-        ) : (
-          <FormResult notice={notice} />
         )}
       </IntegrationCard>
 

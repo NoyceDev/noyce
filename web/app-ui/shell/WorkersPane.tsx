@@ -12,7 +12,7 @@ import { Icon } from '../ui/Icon';
 import { Select, SelectOption } from '../ui/Select';
 import { SectionHelp } from '../ui/SectionHelp';
 import { LoadError, SkRows } from '../ui/Skeleton';
-import { useRefreshOnReturn } from '../ui/live';
+import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import {
   PLAN_STATE, STEP_TITLES, actionsFor, agentOptionLabel, canCleanUpPlan, elapsedLabel, finishNote, isActive, limitLabel, planDefaultExpanded, planProgress, planWorkerStart,
   planWorkerState, plansForChat, stateBadge, stepBadge, workersRowStatus,
@@ -21,6 +21,7 @@ import {
 } from '../ui/workers';
 import { reason } from '../ui/format';
 import { conversationKey } from '../data/snapshot-chats';
+import { Toast } from '../ui/Toast';
 
 const FALLBACK_AGENTS: AgentChoice[] = [
   { id: 'claude-code', name: 'Claude Code', installed: true, provider: 'claude-code', used_pct: null, stop_pct: 100, blocked: false },
@@ -142,21 +143,22 @@ export function WorkersRow({ source, chat, onOpen }: { source: Source; chat: Cha
 }
 
 /** The Workers pane: one sentence on what workers are, New plan, then every worker with its status. */
-export function WorkersPane({ source, chat, position, layoutControl, onClose, onOpenChat, onToast }: {
+export function WorkersPane({ source, chat, position, layoutControl, onClose, onOpenChat }: {
   source: Source;
   chat: Chat;
   position?: CSSProperties;
   layoutControl?: ReactNode;
   onClose: () => void;
   onOpenChat: (id: string) => void;
-  onToast: (message: string) => void;
 }) {
   const data = useWorkers(source, chat);
   const { workers, plans, agents, autoMerge, failed, stale, reload } = data;
   const [composing, setComposing] = useState(false);
   const [models, setModels] = useState<Model[]>([]);
   const [busy, setBusy] = useState('');
-  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [note, setNote] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
   const [now, setNow] = useState(() => Date.now());
   const [cleanupPrompt, setCleanupPrompt] = useState<{ plan: Plan; summary: CleanupSummary } | null>(null);
   const [forceCleanup, setForceCleanup] = useState(false);
@@ -169,7 +171,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
     return () => window.clearInterval(timer);
   }, [anyActive]);
 
-  const report = (ok: boolean, text: string) => { setNote({ ok, text }); onToast(text); changed(); };
+  const report = (ok: boolean, text: string) => { setNote(ok ? '' : text); say(ok ? text : ''); changed(); };
 
   const actOnWorker = (worker: Worker, action: WorkerAction) => {
     const key = `${worker.id}:${action.kind}${action.step ?? ''}`;
@@ -204,7 +206,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
 
   const runPlanCleanup = (plan: Plan, force: boolean) => {
     setBusy(`${plan.id}:cleanup`);
-    setNote(null);
+    setNote('');
     return source.command({ type: 'orchestration_cleanup', plan_id: plan.id, force }, 'orchestration_ack', 60000)
       .then((reply) => {
         const updated = reply.plan as Plan | undefined;
@@ -225,7 +227,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
 
   const requestPlanCleanup = (plan: Plan) => {
     setBusy(`${plan.id}:cleanup`);
-    setNote(null);
+    setNote('');
     void source.command({ type: 'orchestration_cleanup', plan_id: plan.id, preview: true }, 'orchestration_ack', 30000)
       .then((reply) => {
         const summary = reply.cleanup as CleanupSummary | undefined;
@@ -242,7 +244,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
 
   const actOnPlan = (plan: Plan, kind: 'run' | 'cancel', retry?: PlanWorker) => {
     setBusy(retry ? `${plan.id}:retry:${retry.id}` : `${plan.id}:${kind}`);
-    setNote(null);
+    setNote('');
     const request = kind === 'run'
       ? { type: 'orchestration_run', plan_id: plan.id, ...(retry ? { retry: retry.id } : {}) }
       : { type: 'orchestration_cancel', plan_id: plan.id };
@@ -293,8 +295,9 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
                 if (plan) data.setPlans((list) => [...list.filter((p) => p.id !== plan.id), plan]);
                 report(true, text);
               }} />
-          : <div className="wk-actions"><button type="button" className="btn primary" onClick={() => { setComposing(true); setNote(null); }}><Icon name="plus" size={15} />New plan</button></div>}
-        {note && <p className={note.ok ? 'wk-hint' : 'error'} role={note.ok ? 'status' : 'alert'}>{note.text}</p>}
+          : <div className="wk-actions"><button type="button" className="btn primary" onClick={() => { setComposing(true); setNote(''); }}><Icon name="plus" size={15} />New plan</button></div>}
+        {note && <p className="error" role="alert">{note}</p>}
+        <Toast of={toast} />
         {failed && !stale && <LoadError what="workers" reason={failed} recovery="Noyce keeps workers on your computer. Check that it is running, then retry." onRetry={() => void reload()} compact />}
         {stale && <p className="wk-hint" role="status">This list may be out of date: Noyce could not reach your computer. It tries again every few seconds.</p>}
         {loading && <SkRows n={3} />}

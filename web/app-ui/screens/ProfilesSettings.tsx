@@ -19,6 +19,8 @@ import { Confirm } from '../ui/Confirm';
 import { Select, SelectOption } from '../ui/Select';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { Row, Switch } from './Settings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 const DEFAULT_COPY: ProfileCopyOptions = {
   source_profile_id: 'default',
@@ -59,7 +61,9 @@ export function ProfilesSettings({ source }: { source: Source }) {
   const [activeId, setActiveId] = useState('default');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
+  const [problem, setProblem] = useState('');
   const [editing, setEditing] = useState<UnifiedProfile | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -108,7 +112,7 @@ export function ProfilesSettings({ source }: { source: Source }) {
     setIsolation('isolated');
     setCopyEnabled(true);
     setCopyOpts({ ...DEFAULT_COPY, source_profile_id: activeId || 'default' });
-    setNotice('');
+    setNotice(''); setProblem('');
   };
 
   const openEdit = (profile: UnifiedProfile) => {
@@ -118,7 +122,7 @@ export function ProfilesSettings({ source }: { source: Source }) {
     setColor(profile.color || PROFILE_COLORS[0]);
     setRepoRulesText((profile.repo_rules || []).join('\n'));
     setFolderRulesText((profile.folder_rules || []).join('\n'));
-    setNotice('');
+    setNotice(''); setProblem('');
   };
 
   const closeForm = () => {
@@ -130,11 +134,11 @@ export function ProfilesSettings({ source }: { source: Source }) {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
-      setNotice('Enter a profile name.');
+      setProblem('Enter a profile name.');
       return;
     }
     setSaving(true);
-    setNotice('');
+    setNotice(''); setProblem('');
     try {
       const payload = creating
         ? {
@@ -159,7 +163,7 @@ export function ProfilesSettings({ source }: { source: Source }) {
       announceChange(source, ['profiles', 'settings', 'chats']);
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Could not save profile.');
+      setProblem(err instanceof Error ? err.message : 'Could not save profile.');
     } finally {
       setSaving(false);
     }
@@ -167,14 +171,14 @@ export function ProfilesSettings({ source }: { source: Source }) {
 
   const handleActivate = async (profile: UnifiedProfile) => {
     setBusyKey(`activate:${profile.id}`);
-    setNotice('');
+    setNotice(''); setProblem('');
     try {
       const next = await activateUnifiedProfile(source, profile.id);
       setActiveId(next);
       announceChange(source, ['profiles', 'settings', 'chats']);
       setNotice(`Active profile switched to ${profile.name}.`);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Could not switch profile.');
+      setProblem(err instanceof Error ? err.message : 'Could not switch profile.');
     } finally {
       setBusyKey('');
     }
@@ -182,13 +186,13 @@ export function ProfilesSettings({ source }: { source: Source }) {
 
   const handleToggleAgent = async (profile: UnifiedProfile, agentId: string, enabled: boolean) => {
     setBusyKey(`agent:${profile.id}:${agentId}`);
-    setNotice('');
+    setNotice(''); setProblem('');
     try {
       await setUnifiedProfileAgentEnabled(source, profile.id, agentId, enabled);
       announceChange(source, ['profiles', 'settings']);
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Could not update agent state.');
+      setProblem(err instanceof Error ? err.message : 'Could not update agent state.');
     } finally {
       setBusyKey('');
     }
@@ -199,14 +203,14 @@ export function ProfilesSettings({ source }: { source: Source }) {
     const { profileId, agentId, label } = confirmUnlink;
     setConfirmUnlink(null);
     setBusyKey(`unlink:${profileId}:${agentId}`);
-    setNotice('');
+    setNotice(''); setProblem('');
     try {
       await unlinkUnifiedProfileAgent(source, profileId, agentId);
       announceChange(source, ['profiles', 'settings']);
       setNotice(`Unlinked ${label} for this profile.`);
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Could not unlink agent.');
+      setProblem(err instanceof Error ? err.message : 'Could not unlink agent.');
     } finally {
       setBusyKey('');
     }
@@ -219,14 +223,14 @@ export function ProfilesSettings({ source }: { source: Source }) {
     setConfirmDelete(null);
     setDeleteIsolatedHomes(false);
     setBusyKey(`delete:${target.id}`);
-    setNotice('');
+    setNotice(''); setProblem('');
     try {
       await deleteUnifiedProfile(source, target.id, wipeHomes);
       announceChange(source, ['profiles', 'settings', 'chats']);
       setNotice(`Deleted profile "${target.name}".`);
       await load();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Could not delete profile.');
+      setProblem(err instanceof Error ? err.message : 'Could not delete profile.');
     } finally {
       setBusyKey('');
     }
@@ -245,7 +249,8 @@ export function ProfilesSettings({ source }: { source: Source }) {
         )}
       </div>
 
-      {notice && <p className="set-desc" role="status">{notice}</p>}
+      {problem && <p className="error" role="alert">{problem}</p>}
+      <Toast of={toast} />
 
       <LoadingState loading={loading && !profiles} error={error} what="profiles" onRetry={() => void load()} skeleton={<SkRows n={3} />} />
 

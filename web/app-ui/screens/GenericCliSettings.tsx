@@ -3,6 +3,8 @@ import type { DesktopApi, Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
 import { Select, SelectOption } from '../ui/Select';
 import { AdvancedArea } from './Settings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 type Profile = {
   id: string; name: string; command: string; args: string[]; directory: string;
@@ -24,7 +26,8 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
   const [worktree, setWorktree] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
   // Profiles saved or removed anywhere reload the list (never the form being edited).
   const [heard, setHeard] = useState(0);
   useDataChanged(source, ['settings'], () => setHeard((n) => n + 1));
@@ -124,7 +127,7 @@ export function GenericCliSettings({ api, source, onLaunched }: { api: DesktopAp
         </div>
         <p className="set-desc">Tokens, cost and limits are not reported.</p>
         {error && <p className="error" role="alert">{error}</p>}
-        {notice && <p className="set-desc" role="status">{notice}</p>}
+        <Toast of={toast} />
         <div className="cli-profile-actions">
           <button className="btn" value="save" disabled={busy}>Save profile</button>
           <button className="btn primary" value="launch" disabled={busy}>Launch session</button>
