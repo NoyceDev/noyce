@@ -7,6 +7,7 @@ const {
   actionsFor, agentOptionLabel, canCleanUpPlan, elapsedLabel, finishNote, isActive, isWorkerChat, limitLabel, parseBounded, planDefaultExpanded, planProgress, planWorkerStart, planWorkerState,
   plansForChat, shouldShowInSidebar, stateBadge, stepBadge, workerChatTitle, workersRowStatus,
   planNeedsUserCount, workerAttentionTransitions, workerNeedsUser, workersNeedsUserCount,
+  canMessagePlanWorker, canMessageWorker, canSteerPlan, canStopPlanWorker, lastMessageLabel, receiptsText,
 } = await import('../app-ui/ui/workers.ts');
 
 const step = (name, state) => ({ name, state, detail: '' });
@@ -239,4 +240,38 @@ test('App renders a dismissible clickable corner toast and WorkersPane renders N
   assert.match(app, /go\('chat', target\)/);
   assert.match(pane, /Needs you \{needsCount\}/);
   assert.match(pane, /Needs you\{needsYou > 1 \? ` \(\$\{needsYou\}\)` : ''\}/);
+});
+
+test('the main chat can write to a worker that works or can start again, and stop one that has not ended', () => {
+  const led = (state, workers) => ({ ...plan(workers), state, lead_id: 'lead' });
+  const chat = { session_id: 's' };
+  const p = led('running', [node('w1', 'running', chat), node('w2', 'completed', chat), node('w3', 'pending'), node('w4', 'cancelled', chat), node('w5', 'skipped')]);
+  assert.deepEqual(p.workers.map((w) => canMessagePlanWorker(p, w)), [true, true, false, false, false]);
+  assert.deepEqual(p.workers.map((w) => canStopPlanWorker(p, w)), [true, false, true, false, false]);
+  assert.equal(canSteerPlan({ ...p, lead_id: null }), false, 'a plan no chat started has nobody to speak for');
+  assert.equal(canSteerPlan({ ...p, state: 'cancelled' }), false);
+  assert.equal(canStopPlanWorker({ ...p, state: 'draft' }, p.workers[2]), false);
+  assert.equal(canMessageWorker(worker()), true);
+  assert.equal(canMessageWorker(worker({ state: 'finished' })), true);
+  assert.equal(canMessageWorker(worker({ state: 'stopped' })), false);
+  assert.equal(canMessageWorker(worker({ state: 'failed', retried_as: 'w2' })), false);
+  assert.equal(canMessageWorker(worker({ state: 'finished', steps: [step('checks', 'passed'), step('pr', 'passed'), step('merge', 'passed')] })), false);
+});
+
+test('a stopped worker is said to be stopped, and only in a plan that goes on', () => {
+  const p = plan([node('w1', 'cancelled'), node('w2', 'running')]);
+  assert.equal(planWorkerState(p, p.workers[0]), 'Stopped');
+  assert.match(planProgress(p), /1 stopped/);
+  assert.doesNotMatch(planProgress({ ...p, state: 'cancelled' }), /stopped/);
+});
+
+test('what became of a message is said in plain words', () => {
+  assert.equal(lastMessageLabel(null), '');
+  assert.match(lastMessageLabel({ state: 'queued', at: 1 }), /waits/);
+  assert.match(lastMessageLabel({ state: 'read', at: 1 }), /has read/);
+  assert.match(lastMessageLabel({ state: 'failed', at: 1 }), /may not have arrived/);
+  const one = (delivery) => ({ worker_id: 'w1', delivery, message: `It is ${delivery}.` });
+  assert.deepEqual(receiptsText([one('queued')]), { ok: true, text: 'It is queued.' });
+  assert.deepEqual(receiptsText([one('failed')]), { ok: false, text: 'It is failed.' });
+  assert.deepEqual(receiptsText([one('delivered'), one('queued'), one('failed')]), { ok: false, text: '1 of 3 workers have your message, 1 get it when they are free, 1 did not get it.' });
 });
