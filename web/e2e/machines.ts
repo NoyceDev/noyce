@@ -20,9 +20,9 @@ const body = async (request: IncomingMessage) => {
   return parts.length ? JSON.parse(Buffer.concat(parts).toString('utf8')) : null;
 };
 
-export interface Away { url: string; leases: Map<string, Row>; cut(on: boolean): void; stop(): void }
+export interface Away { url: string; leases: Map<string, Row>; cut(on: boolean): void; slow(ms: number): void; stop(): void }
 
-/** The account's directory and the relay. `cut` takes the relay away. Plain http, which a release build refuses. */
+/** The account's directory and the relay. `cut` takes the relay away, `slow` holds every answer for so long. Plain http, which a release build refuses. */
 export async function startCloud(): Promise<Away> {
   test.skip(/release/.test(binaryPath()), 'needs a debug build');
   const { applyLease } = await import('../../workers/remote-relay/fly/lease.mjs');
@@ -30,11 +30,13 @@ export async function startCloud(): Promise<Away> {
   const leases = new Map<string, Row>();
   const rooms = new Map<string, Map<string, Socket>>();
   let gone = false;
+  let late = 0;
   const server: Server = createServer((request, response) => void (async () => {
     const url = new URL(request.url ?? '/', 'http://relay');
     const reply = (status: number, value: unknown) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(value)); };
     const lease = /^\/lease\/([a-f0-9]{64})$/.exec(url.pathname);
     const sent = await body(request);
+    if (late) await new Promise((resolve) => { setTimeout(resolve, late); });
     if (lease) {
       if (gone) return reply(503, {});
       const done = applyLease(leases.get(lease[1]), sent, Date.now());
@@ -62,7 +64,7 @@ export async function startCloud(): Promise<Away> {
     rooms.set(name, room);
     sockets.handleUpgrade(request, socket, head, (ws: Socket) => {
       room.set(role, ws);
-      ws.on('message', (data, binary) => { for (const [other, peer] of room) if (other !== role) peer.send(data, { binary }); });
+      ws.on('message', (data, binary) => { for (const [other, peer] of room) if (other !== role) { if (late) setTimeout(() => peer.send(data, { binary }), late); else peer.send(data, { binary }); } });
       ws.on('close', () => { room.delete(role); for (const peer of room.values()) peer.close(); });
     });
   });
@@ -72,6 +74,7 @@ export async function startCloud(): Promise<Away> {
     url,
     leases,
     cut(on) { gone = on; if (on) for (const room of rooms.values()) for (const ws of room.values()) ws.close(); },
+    slow(ms) { late = ms; },
     stop() { server.closeAllConnections(); server.close(); },
   };
 }

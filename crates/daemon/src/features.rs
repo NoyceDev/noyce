@@ -47,9 +47,9 @@ pub(crate) async fn post_handler(
 /// Saves the toggles and undoes what a setting that is off now had put on this computer. The one
 /// way to save them, so the desktop and a phone do the same.
 async fn save(db: &Arc<Mutex<Database>>, toggles: FeatureToggles) -> Result<(), String> {
-    let db = Arc::clone(db);
+    let shared = Arc::clone(db);
     tokio::task::spawn_blocking(move || {
-        db.blocking_lock().set_feature_toggles(&toggles)?;
+        shared.blocking_lock().set_feature_toggles(&toggles)?;
         // Turning agent tools off also takes Noyce's entry out of Antigravity's own MCP config
         // (a WSL distro's copy goes at its next launch from Noyce).
         if !toggles.agent_tools_enabled {
@@ -59,7 +59,11 @@ async fn save(db: &Arc<Mutex<Database>>, toggles: FeatureToggles) -> Result<(), 
     })
     .await
     .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    if !toggles.turn_pictures_enabled {
+        while crate::turn_files::clean(db).await > 0 {}
+    }
+    Ok(())
 }
 
 /// Handles E2EE Remote `features.get` and `features.set` requests.
@@ -127,6 +131,8 @@ mod tests {
         assert!(older.agent_browser_control_enabled);
         assert_eq!(initial["features"]["suggested_messages_enabled"], true);
         assert!(older.suggested_messages_enabled);
+        assert_eq!(initial["features"]["turn_pictures_enabled"], true);
+        assert!(older.turn_pictures_enabled);
 
         // Turning one off is saved, and turning it back on is saved too.
         let off = FeatureToggles {
@@ -139,6 +145,7 @@ mod tests {
             agent_browser_control_enabled: false,
             agent_device_control_enabled: false,
             suggested_messages_enabled: false,
+            turn_pictures_enabled: false,
         };
         let stored = handle_remote(&db, &json!({ "type": "features.set", "features": off })).await;
         assert_eq!(stored["features"]["scheduled_messages_enabled"], false);
@@ -167,6 +174,7 @@ mod tests {
             agent_browser_control_enabled: true,
             agent_device_control_enabled: true,
             suggested_messages_enabled: true,
+            turn_pictures_enabled: true,
         };
         let remote_set =
             handle_remote(&db, &json!({ "type": "features.set", "features": updated })).await;

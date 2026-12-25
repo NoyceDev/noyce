@@ -169,6 +169,36 @@ pub(super) async fn say(
     Ok(())
 }
 
+/// Takes a message that waited on the person's phone since `written`. It is an ordinary message:
+/// no card, question or draft is touched, whatever its words, and his agent hears that it is late.
+pub(super) async fn say_late(
+    db: &Arc<Mutex<Database>>,
+    id: &str,
+    text: &str,
+    about: Option<&str>,
+    written: DateTime<Utc>,
+) -> Result<(), String> {
+    let text = crate::api::validate_prompt_text(text)?;
+    let id = crate::api::valid_message_id(id).ok_or("That message has no id.")?;
+    let keep = |db: &Database| -> Result<(), Error> {
+        // It arrived before: only the answer was lost, or it failed here and is tried again.
+        let late = match db.jake_message_at(id)? {
+            Some(_) => id.to_owned(),
+            None => noyce_core::jake::late_id(written.min(Utc::now()), id),
+        };
+        if db.jake_add_message(&late, &redact_chat_content(text), Utc::now())?
+            && let Some(to) = about.and_then(|it| message(db, it).ok())
+        {
+            db.jake_replies_to(&late, &Quote::of(&to))?;
+        }
+        Ok(())
+    };
+    keep(&*db.lock().await).map_err(|error| error.to_string())?;
+    crate::changes::notify(&["jake"], Vec::new());
+    spawn(db);
+    Ok(())
+}
+
 /// A message of the thread.
 fn message(db: &Database, id: &str) -> Result<ThreadMessage, String> {
     let thread = read_from(db, false, DateTime::UNIX_EPOCH);
@@ -1227,6 +1257,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_typed_yes_answers_the_one_card_that_waits_and_a_draft_once() {
+        let _alone = SAYS_YES.lock().await;
         let shared = super::super::control::tests::jake().await;
         {
             let db = shared.lock().await;
@@ -1283,6 +1314,70 @@ mod tests {
         *said_yes() = Some(("NOY-1".into(), Vec::new()));
         say("yes-0004", "wait, not yet").await;
         assert!(take_yes("NOY-1").is_none(), "they wrote something else");
+    }
+
+    /// What a yes was for is kept once for the whole process.
+    static SAYS_YES: Mutex<()> = Mutex::const_new(());
+
+    #[tokio::test]
+    async fn a_yes_that_waited_answers_nothing_and_arrives_once() {
+        let _alone = SAYS_YES.lock().await;
+        let shared = super::super::control::tests::jake().await;
+        {
+            let db = shared.lock().await;
+            db.jake_add_session("jake-late", None, "chat", "codex")
+                .unwrap();
+            super::super::tools_tests::drafted(&db, "NOY-1");
+        }
+        let registry = crate::approvals::global();
+        let card = registry
+            .create_detailed("Jake", "jake-late", "noyce_app", "Push?", "2 commits", 60)
+            .unwrap()
+            .id;
+        let state = || registry.state(&card);
+        let ask = async |op: &str, id: &str, text: &str| {
+            let said =
+                json!({"type":"jake","op":op,"id":id,"text":text,"written":"2026-12-24T09:00:00Z"});
+            dispatch_with_origin(&shared, said, CommandOrigin::Local).await
+        };
+        let waits = Some(noyce_core::approval::State::Pending);
+        // A yes, a no and an order to send: none of them is taken for an answer.
+        for (id, text) in [
+            ("late-a", "yes"),
+            ("late-b", "no, stop"),
+            ("late-c", "send NOY-1"),
+        ] {
+            let first = ask("say_late", id, text).await;
+            assert_eq!(first["status"], "sent", "{first}");
+            assert!(first.get("messages").is_none(), "no words in the receipt");
+            let again = ask("say_late", id, text).await;
+            assert_eq!(again["deduplicated"], true, "{again}");
+            assert_eq!(state(), waits, "{text}");
+        }
+        assert!(said_yes().as_ref().is_none_or(|it| it.0 != "NOY-1"));
+        let task = shared.lock().await.jake_task("NOY-1").unwrap().unwrap();
+        assert_eq!(task.status, TaskStatus::Drafted);
+        // Without the receipt too: the row is there already.
+        for _ in 0..2 {
+            let written = "2026-12-24T09:00:00Z".parse().unwrap();
+            say_late(&shared, "late-a", "yes", None, written)
+                .await
+                .unwrap();
+        }
+        let thread = read(&*shared.lock().await, false).unwrap().0;
+        let late: Vec<_> = thread.iter().filter(|it| it.waited().is_some()).collect();
+        assert_eq!(late.len(), 3);
+        assert!(late[0].told().contains("24 December 2026, 09:00 UTC"));
+        // A direct one still works, and one that arrived directly is not taken again.
+        let said = ask("say", "direct-1", "yes").await;
+        assert_eq!(said["type"], "jake", "{said}");
+        assert_eq!(state(), Some(noyce_core::approval::State::Allowed));
+        ask("say_late", "direct-1", "yes").await;
+        let thread = read(&*shared.lock().await, false).unwrap().0;
+        assert_eq!(thread.iter().filter(|it| it.mine).count(), 4);
+        let old = json!({"type":"jake","op":"say_late","id":"m","text":"hi"});
+        let old = dispatch_with_origin(&shared, old, CommandOrigin::Local).await;
+        assert_eq!(old["type"], "error", "it has to say when it was written");
     }
 
     #[test]

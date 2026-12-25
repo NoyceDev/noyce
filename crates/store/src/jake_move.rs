@@ -45,9 +45,8 @@ pub struct JakeItem {
 }
 
 /// Applies schema v34: what this computer knows of Jake's items in the account.
-pub(crate) fn migrate_v34(conn: &mut Connection) -> Result<(), Error> {
-    let tx = conn.transaction()?;
-    tx.execute_batch(
+pub(crate) fn migrate_v34(conn: &Connection) -> Result<(), Error> {
+    conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS jake_item (
              name TEXT PRIMARY KEY,
              hashed TEXT NOT NULL UNIQUE,
@@ -58,7 +57,6 @@ pub(crate) fn migrate_v34(conn: &mut Connection) -> Result<(), Error> {
          );
          INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (34, datetime('now'));",
     )?;
-    tx.commit()?;
     Ok(())
 }
 

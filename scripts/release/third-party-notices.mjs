@@ -30,6 +30,8 @@ export function releaseNotices(rustNotices, repoRoot = root) {
     + `<h2>xterm addon-fit 0.11.0 (MIT)</h2><pre>${htmlEncode(read('vendor', 'XTERM-FIT-LICENSE.txt'))}</pre>`
     + `<h2>Chat Markdown renderer</h2><pre>${htmlEncode(read('vendor', 'MARKDOWN-LICENSE.txt'))}</pre>`
     + `<h2>pdf.js (Apache-2.0)</h2><pre>${htmlEncode(read('vendor', 'PDFJS-LICENSE.txt'))}</pre>`
+    + `<h2>KaTeX and its fonts (MIT)</h2><pre>${htmlEncode(read('vendor', 'KATEX-LICENSE.txt'))}</pre>`
+    + `<h2>Mermaid (MIT) and what it includes</h2><pre>${htmlEncode(read('vendor', 'MERMAID-LICENSE.txt'))}</pre>`
     + fonts.join('\n'));
 }
 

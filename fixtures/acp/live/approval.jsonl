@@ -1,0 +1,14 @@
+{"noyce":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"noyce","version":"2.5.2"}}}}
+{"agent":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true}},"agentInfo":{"name":"example-agent","version":"1.0.0"},"authMethods":[]}}}
+{"noyce":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[]}}}
+{"agent":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-approval"}}}
+{"person":{"say":"RUN the command"}}
+{"noyce":{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-approval","prompt":[{"type":"text","text":"RUN the command"}]}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-approval","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"touch made-by-agent.txt","kind":"execute","status":"pending"}}}}
+{"agent":{"jsonrpc":"2.0","id":5,"method":"session/request_permission","params":{"sessionId":"sess-approval","toolCall":{"toolCallId":"call_1"},"options":[{"optionId":"always","name":"Always allow","kind":"allow_always"},{"optionId":"once","name":"Allow once","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}}
+{"person":{"card":"allow"}}
+{"noyce":{"jsonrpc":"2.0","id":5,"result":{"outcome":{"outcome":"selected","optionId":"once"}}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-approval","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"private tool output"}}]}}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-approval","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello from "}}}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-approval","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"the agent."}}}}}
+{"agent":{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}}

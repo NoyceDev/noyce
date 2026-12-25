@@ -1,0 +1,11 @@
+{"noyce":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"noyce","version":"2.5.2"}}}}
+{"agent":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true}},"agentInfo":{"name":"example-agent","version":"1.0.0"},"authMethods":[]}}}
+{"noyce":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[]}}}
+{"agent":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-message"}}}
+{"person":{"say":"Say hello"}}
+{"noyce":{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-message","prompt":[{"type":"text","text":"Say hello"}]}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-message","update":{"sessionUpdate":"plan","entries":[{"content":"Say hello","priority":"high","status":"pending"}]}}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-message","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello from "}}}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-message","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"the agent."}}}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-message","update":{"sessionUpdate":"usage_update","used":1200,"size":200000}}}}
+{"agent":{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}}

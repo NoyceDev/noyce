@@ -244,9 +244,7 @@ fn valid_path(path: &str) -> Result<&str> {
 }
 
 pub(crate) async fn current_branch(top: &Path) -> Result<String> {
-    git(top, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .await
-        .map_err(|_| WorktreeError::DetachedHead.into())
+    Ok(crate::worktree_session::checked_out(top).await?)
 }
 
 fn plural(count: u64, one: &str, many: &str) -> String {

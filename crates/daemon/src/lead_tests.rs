@@ -453,6 +453,18 @@ fn event(id: &str, chat: &str, turn: i64, role: ChatRole, text: &str) -> ChatEve
     }
 }
 
+/// A chat whose transcript Noyce has read: messages are kept only for those.
+async fn transcript(db: &Arc<Mutex<Database>>, chat: &str) {
+    crate::workers::tests::seed_tray_session(
+        &mut *db.lock().await,
+        chat,
+        noyce_core::AgentId::Codex,
+        noyce_core::SessionState::Idle,
+        None,
+        "/noyce-test-repo",
+    );
+}
+
 fn shown_chat(db: &Database, chat: &str) -> Vec<ChatEvent> {
     crate::remote::conversation_chat_readonly(db, chat, chat, Some(50), None).expect("chat")
 }
@@ -463,6 +475,8 @@ async fn only_words_on_record_carry_the_main_chat_mark_and_show_as_read() {
     know(&*db.lock().await, "lead-1");
     let (plan, chat) = plan_worker(&db, "lead-1", "codex").await;
     let _ = say(&db, "lead-1", &plan, "Use the new parser.\nThen test it.").await;
+    transcript(&db, &chat).await;
+    transcript(&db, "elsewhere").await;
     let guard = db.lock().await;
     let sent = queued(&guard, &chat).remove(0);
     guard
@@ -509,6 +523,8 @@ async fn only_words_on_record_carry_the_main_chat_mark_and_show_as_read() {
         .expect("event");
     assert_eq!(shown_chat(&guard, "elsewhere")[0].status, None);
 
+    // Nobody runs here, so the first try to deliver it has failed.
+    let _ = guard.requeue_message(&chat, &sent.id);
     assert!(guard.claim_message(&sent.id).expect("claim"));
     guard.finish_message(&sent.id, "delivered").expect("finish");
     assert_eq!(last_messages(&guard, &[&chat])[&chat]["state"], "read");
@@ -534,6 +550,7 @@ async fn reading_gives_the_last_steps_redacted_in_pages_and_says_it_is_data() {
     let db = memory();
     know(&*db.lock().await, "lead-1");
     let (plan, chat) = plan_worker(&db, "lead-1", "codex").await;
+    transcript(&db, &chat).await;
     {
         let guard = db.lock().await;
         guard

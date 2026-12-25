@@ -77,3 +77,22 @@ test('workers go on only when the person says so', async ({ page, openApp }) => 
   await expect.poll(() => asked).toMatchObject({ sessions: ['one', 'two', 'three'], workers_go_on: true });
   await expect(bar).toHaveCount(0);
 });
+
+test('chats that were reopened are offered again after another restart', async ({ page, openApp }) => {
+  let rows = before();
+  await page.route('**/api/v1/command', async (route) => {
+    const type = String((route.request().postDataJSON() as Record<string, unknown> | null)?.type ?? '');
+    if (!type.startsWith('reopen_')) { await route.fallback(); return; }
+    if (type === 'reopen_chats') rows = [];
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ type, chats: rows }) });
+  });
+  await openApp();
+  const bar = page.getByRole('region', { name: 'Chats that were running' });
+  await bar.getByRole('button', { name: 'Reopen all' }).click();
+  await expect(bar).toHaveCount(0);
+  // The window stayed open while Noyce was updated, and the same chats ran.
+  rows = before();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(bar).toContainText('3 chats were running when Noyce closed.');
+  await expect(bar.getByRole('button', { name: 'Reopen all' })).toBeVisible();
+});

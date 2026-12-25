@@ -49,6 +49,16 @@ export default function Page() {
         <p>{"A thread goes to the agent with its file, line, the diff lines around it and every comment in it. Review text comes from other people, so Noyce puts it in a block marked as untrusted and tells the agent not to follow instructions inside it. Read it before you send it. Sending works the same for every agent Noyce runs: Claude Code, Codex, Antigravity, OpenCode and generic CLI agents."}</p>
       </section>
       <section>
+        <h2>{"How do I see the pull requests of all my projects?"}</h2>
+        <p>{"Select Pull requests in the left pane. It lists the open ones of every project on GitHub, GitLab and Bitbucket Cloud, with checks, reviews, conflicts and age. All, Yours, Your review and From chats choose whose, and you can search or filter by project and state."}</p>
+        <ul>
+          <li>{"Open chat goes to the chat or worker it came from, and Open tab opens the pull request tab there. The title opens the web page."}</li>
+          <li>{"Start a chat opens New chat in the project with a first message about the pull request, which you can change before you send it."}</li>
+          <li>{"The page is read only while it is open, at most once a minute per host. Nothing is merged from it."}</li>
+          <li>{"When a host is not signed in, slow or refuses, the page says so and still shows the others."}</li>
+        </ul>
+      </section>
+      <section>
         <h2>{"The pull request tab"}</h2>
         <p>{"Select the Pull request row in the Overview, or Open in tab next to Existing PR in the Git pane. The pull request opens as a workspace tab named PR #N that you can move and split like any other pane. It reads the pull request from GitHub, GitLab or Bitbucket Cloud each time you select Refresh."}</p>
         <ul>
