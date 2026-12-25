@@ -36,6 +36,8 @@ for (const [width, scheme] of [[390, 'dark'], [320, 'light']] as const) {
     await expect(thread).toContainText('NOY-1 Add an export is yours now. Shall I start on it?');
     await expect(page.locator('.jake-kept')).toHaveText('From your account. What you write waits for his computer.');
     await expect(page.getByText(/^away/)).toBeVisible();
+    // What only a computer can do is not offered: choosing a project, opening a chat.
+    await expect(thread.getByRole('button', { name: /project|Open/i })).toHaveCount(0);
     await clean(page);
     await shot(page, `conversation-${width}`);
 

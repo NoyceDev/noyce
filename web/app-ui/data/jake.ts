@@ -124,7 +124,7 @@ export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: Ja
   const item = state.brief.find((it) => `news-${it.id}` === message.id);
   const link: JakeReply[] = item?.event.url && !message.several ? ['open-link'] : [];
   // Answered once the project is chosen: then the item is gone.
-  if (message.about === 'unmapped') return item ? ['settings', ...link] : [];
+  if (message.about === 'unmapped') return item ? [...(state.account ? [] : ['settings' as const]), ...link] : [];
   if (!message.task_id) return link;
   if (state.account && message.about === 'working') return [];
   if (message.about === 'working') return state.tasks.some((it) => it.task.id === message.task_id && it.rows?.length) ? [] : state.tasks.some((it) => it.task.id === message.task_id && it.steps.some((step) => step.run_id)) ? ['open-chat'] : [];
