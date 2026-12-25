@@ -8,6 +8,8 @@
 //! hand, `stop_early` is `stop` with the person quicker), Antigravity's start from 1.6.4. The ACP files are written from the protocol's own
 //! documentation, version 1.
 
+#![allow(clippy::panic)]
+
 use super::*;
 use std::path::PathBuf;
 use std::time::Duration;
