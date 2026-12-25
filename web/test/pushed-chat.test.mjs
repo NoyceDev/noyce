@@ -14,7 +14,7 @@ const { supabase } = await import(new URL('../lib/supabase.ts', import.meta.url)
 const { AccountSource } = await import(new URL('../app-ui/data/account.ts', import.meta.url));
 const { offlineChatStore, setOfflineHistoryEnabled } = await import(new URL('../app-ui/data/offline-history.ts', import.meta.url));
 const { keepPushed, openPushed } = await import(new URL('../lib/pushed.ts', import.meta.url));
-const { tappedOn } = await import(new URL('../lib/tapped.ts', import.meta.url));
+const { showsNow, tappedOn } = await import(new URL('../lib/tapped.ts', import.meta.url));
 
 const KEY = '07'.repeat(32), HERE = 'a'.repeat(32), THERE = 'b'.repeat(32);
 const scope = (desktopId) => ({ owner: 'u1', desktopId });
@@ -194,4 +194,15 @@ test('the address of a notification says the chat and the computer, and goes on 
   assert.deepEqual(read('/console#/chat/c1/else'), ['c1', '', '#/chat/c1']);
   assert.deepEqual(read('/console#/jake'), ['', '', '#/jake']);
   assert.equal(read('/console')[1], '');
+});
+
+test('a page knows whether it shows what a notification opens', () => {
+  const url = `/console#/chat/codex%3Aa/${HERE}`;
+  assert.equal(showsNow(url, 'chat', ['codex:a']), true);
+  assert.equal(showsNow('#/chat/codex%3Aa', 'chat', [null, 'other', 'codex:a']), true);
+  assert.equal(showsNow(url, 'chat', ['codex:b']), false);
+  assert.equal(showsNow(url, 'home', ['codex:a']), false);
+  assert.equal(showsNow('/console#/jake', 'jake', []), true);
+  assert.equal(showsNow('/console#/jake', 'chat', ['codex:a']), false);
+  assert.equal(showsNow('/console', 'jake', []), false);
 });

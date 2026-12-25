@@ -51,7 +51,7 @@ public class SealedMessagingService extends MessagingService {
             android.util.Log.w("Noyce", "A notification could not be opened");
         }
         String url = data.getOrDefault("url", "/console");
-        show(title, body, url, data.getOrDefault("tag", "noyce"), message.getMessageId());
+        if (!MainActivity.shows(url)) show(title, body, url, data.getOrDefault("tag", "noyce"), message.getMessageId());
         // Shown first; then what it is about is saved, so it is there when the person opens the app.
         MainActivity.wakePage(WAKE_SECONDS, url);
     }

@@ -75,7 +75,8 @@ export function useTapped(source: Source, embedded: boolean, link: string, does:
       void goTo(desktop, hash);
     };
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
-    const heard = ({ data }: MessageEvent<{ type?: string; url?: string }>) => {
+    const heard = ({ data, ports }: MessageEvent<{ type?: string; url?: string }>) => {
+      if (data?.type === 'noyce:shows') ports[0]?.postMessage((window as { noyceShows?: (url?: string) => boolean }).noyceShows?.(data.url) === true);
       if (data?.type !== 'noyce:push') return;
       window.dispatchEvent(new Event(PUSHED_EVENT));
       // One on screen hears it from the computer; this one may be asleep until it is looked at.

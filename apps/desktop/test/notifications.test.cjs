@@ -30,3 +30,16 @@ test('notification registration repairs only a shortcut targeting this app',()=>
  written=null;links.readShortcutLink=()=>({target:'C:\\Other\\App.exe'});
  assert.equal(repairNotificationShortcut('app.lnk','C:\\App\\Noyce.exe',links),false);assert.equal(written,null);
 });
+
+test('a notification is left out only for the chat the person looks at',async()=>{
+ const {lookingAt}=require('../dist/notifications');const asked=[];
+ const window=(focused,answer)=>({isFocused:()=>focused,webContents:{executeJavaScript:async code=>{asked.push(code);return answer();}}});
+ assert.equal(await lookingAt(window(true,()=>true),'codex:a'),true);
+ assert.deepEqual(asked,['window.noyceShows?.("#/chat/codex%3Aa") === true']);
+ assert.equal(await lookingAt(window(true,()=>false),'codex:a'),false);
+ assert.equal(await lookingAt(window(false,()=>true),'codex:a'),false,'the window is not in front');
+ assert.equal(await lookingAt(window(true,()=>true),''),false,'a notice without a chat is always shown');
+ assert.equal(await lookingAt(null,'codex:a'),false);
+ assert.equal(await lookingAt(window(true,()=>{throw new Error('gone');}),'codex:a'),false);
+ assert.equal(await lookingAt(window(true,()=>new Promise(()=>{})),'codex:a',10),false,'a page that hangs keeps nothing back');
+});

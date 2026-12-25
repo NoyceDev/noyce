@@ -18,7 +18,7 @@ import { cliStatus, installCli } from './cli-path';
 import { keepTypedText } from './typed-text';
 import { trayMood, trayPlayer } from './tray-jake';
 import { formatTrayMenu, formatTrayTooltip, parseJake, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
-import {retainNotification,repairNotificationShortcut} from './notifications';
+import {lookingAt,retainNotification,repairNotificationShortcut} from './notifications';
 import { helperArguments, parseUpdateStatus, startUpdateHelper, verifyStagedInstaller, type DesktopUpdateStatus, type InstallerLaunch } from './updater';
 import { getLoginItemEnabled, setLoginItemEnabled } from './autostart';
 
@@ -715,7 +715,7 @@ async function start(): Promise<void> {
       }
       currentDaemonUrl = nextUrl;
       await refreshTray(nextUrl);
-      for (const notice of await claimNotices(nextUrl, Notification.isSupported())) notify(notice);
+      for (const notice of await claimNotices(nextUrl, Notification.isSupported())) if (!await lookingAt(window, notice.to)) notify(notice);
     } catch {
       currentDaemonUrl = '';
       trayStatus = jakeMood = null;

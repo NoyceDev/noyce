@@ -7472,7 +7472,7 @@ mod tests {
 
     #[tokio::test]
     async fn delta_sync_sessions_and_chat_accept_since_cursor_and_return_deletions() {
-        let _changes = super::CHANGES_IN_TESTS.lock().await;
+        let _changes = crate::changes::tests::alone().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj", None);
@@ -7609,7 +7609,7 @@ mod tests {
 
     #[tokio::test]
     async fn sessions_delta_includes_parent_when_subagent_changes() {
-        let _changes = super::CHANGES_IN_TESTS.lock().await;
+        let _changes = crate::changes::tests::alone().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj-sub", None);
@@ -7668,7 +7668,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_delta_exceeding_limit_returns_full_read_signal() {
-        let _changes = super::CHANGES_IN_TESTS.lock().await;
+        let _changes = crate::changes::tests::alone().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj-cap", None);
@@ -7723,7 +7723,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_delta_forces_full_read_when_older_turn_edited() {
-        let _changes = super::CHANGES_IN_TESTS.lock().await;
+        let _changes = crate::changes::tests::alone().await;
         let mut db_raw = Database::open_in_memory().expect("db");
         let now = chrono::Utc::now();
         let project = Project::from_origin(None, "/tmp/proj-edit", None);
@@ -8293,11 +8293,6 @@ mod stable_identity_tests {
     }
 }
 
-/// One log of changes serves every test of this process. A test that asks what changed since a
-/// moment holds this while it does, and so does the one that announces that every chat changed.
-#[cfg(test)]
-static CHANGES_IN_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 #[cfg(test)]
 mod remote_sharing_tests {
     use super::{CommandOrigin, dispatch, dispatch_with_origin, share_ssh_launch};
@@ -8748,7 +8743,7 @@ mod remote_sharing_tests {
     /// old rows for good.
     #[tokio::test]
     async fn every_chat_notice_sends_the_whole_list() {
-        let _changes = super::CHANGES_IN_TESTS.lock().await;
+        let _changes = crate::changes::tests::alone().await;
         let db = fixture();
         let req = json!({"type":"sessions","page":1,"limit":200,"include_subagents":true});
         let full = remote(&db, req.clone()).await;
