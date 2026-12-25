@@ -140,6 +140,8 @@ export function GitPane({
   const branch = worktreeBranch || gitBranch?.name || '';
   const isDetached = branch === 'HEAD (detached)' || branch === '';
   const hasChanges = checkoutDirty ?? changes.length > 0;
+  // An empty list is a clean checkout only when Git was read: the branch comes with the same answer.
+  const clean = changes.length === 0 && (Boolean(gitBranch) || checkoutDirty === false);
   const hasStaged = changes.some((c) => c.git?.staged);
   const canMove = !worktreeBranch;
 
@@ -614,10 +616,10 @@ export function GitPane({
             <h3 className="ov-label">Changes{changes.length > 0 ? ` · ${changes.length}` : ''}</h3>
           </div>
           {changes.length === 0 ? (
-            branches === null ? <SkRows n={1} icon={false} />
+            clean ? <EmptyState size="inline" title="Working tree clean." />
               : checkoutDirty ? <p className="small faint">This checkout has changes that are not listed yet. Use Refresh to read them again.</p>
-                : branchesFailed ? <p className="small faint">Not known: the checkout could not be read.</p>
-                  : <EmptyState size="inline" title="Working tree clean." />
+                : branches === null ? <SkRows n={1} icon={false} />
+                  : <p className="small faint">Not known: the checkout could not be read.</p>
           ) : (
             <>
               <div className={`git-list${openLines ? ' has-open' : ''}`} role="list">
