@@ -410,7 +410,7 @@ export class LocalSource implements Source {
       }
       if (
         existing
-        || (!['claude', 'claude-code', 'codex', 'antigravity', 'agy', 'opencode', 'generic-cli'].includes(h.agent)
+        || (!['claude', 'claude-code', 'codex', 'antigravity', 'agy', 'acp', 'opencode', 'generic-cli'].includes(h.agent)
           && !h.agent.startsWith('generic-cli:'))
       ) continue;
       // Once the agent has written its own history the chat is already listed: keep one row,

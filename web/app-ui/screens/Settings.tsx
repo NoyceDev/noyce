@@ -33,6 +33,7 @@ import { ago, bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { AskButton, Confirm, useUndo } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
+import { InstallButton } from '../ui/AgentInstall';
 import { checkRank, checkStatus, codeSegments, limitsRow, limitsStatus, placeLines, stepAction, stepState, type LimitsOverviewRow, type LimitsSource, type SetupStep } from '../ui/setup-steps';
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
 import { describeShellUpdate, runShellUpdate } from '../ui/shell-update';
@@ -761,7 +762,11 @@ function Agents({ api }: { api: DesktopApi }) {
                 ) : action.kind === 'link' ? (
                   <a className="btn outline" data-external href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${p.name}, opens in your browser`}>Open download page <Icon name="external" size={14} /></a>
                 ) : (
-                  <span className={`status ${state.tone}`}>{state.label}</span>
+                  <>
+                    <span className={`status ${state.tone}`}>{state.label}</span>
+                    {s.id === 'installed' && action.kind === 'command' && <InstallButton agent={p.provider} name={p.name} command={action.command} kind={s.missing ? 'reinstall' : 'install'} onChanged={status.reload} />}
+                    {s.update && <InstallButton agent={p.provider} name={p.name} command={s.update} kind="update" onChanged={status.reload} />}
+                  </>
                 )}
               </Row>
             );

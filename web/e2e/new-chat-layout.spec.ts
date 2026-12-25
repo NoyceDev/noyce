@@ -228,7 +228,7 @@ test('the agent menu names the agents not installed here, with their install com
   await expect(menu.getByText('npm install -g @openai/codex')).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: /^Copy the .*Codex install command$/ })).toBeVisible();
   // The same next step as the setup card, which describes Refresh.
-  await expect(menu.getByRole('menuitem', { name: 'Refresh' })).toHaveAccessibleDescription('Run an install command in a terminal, then refresh.');
+  await expect(menu.getByRole('menuitem', { name: 'Refresh' })).toHaveAccessibleDescription('Select Install to run a command from here, or run it in a terminal, then refresh.');
 });
 
 for (const [width, height] of [[1440, 900], [390, 844]] as const) {
@@ -244,7 +244,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
     const copies = menu.getByRole('menuitem', { name: /^Copy the .* install command$/ });
     await expect(copies.first()).toBeVisible();
     const refresh = menu.getByRole('menuitem', { name: 'Refresh' });
-    // Down from More agents reaches each Copy, then Refresh, then Limits.
+    // Down from More agents reaches each Copy and its Install, then Refresh, then Limits.
     await more.focus();
     const reached: string[] = [];
     for (let i = 0; i < 8; i++) {
@@ -253,7 +253,8 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
     }
     const names = await copies.evaluateAll((all) => all.map((b) => b.getAttribute('aria-label') ?? ''));
     expect(names.length).toBeGreaterThan(0);
-    expect(reached.slice(0, names.length + 1)).toEqual([...names, 'Refresh']);
+    const buttons = names.flatMap((name) => [name, name.replace(/^Copy the (.*) install command$/, 'Install $1')]);
+    expect(reached.slice(0, buttons.length + 1)).toEqual([...buttons, 'Refresh']);
     // Nothing in the panel is cut off: each command sits on one line with its Copy, inside the
     // popup (on a phone, the sheet), which scrolls.
     const m = await box(page.locator('.menu.agent-menu'));
@@ -329,7 +330,7 @@ for (const width of [1440, 390]) {
     await expect(card).toBeVisible({ timeout: 30000 });
     await expect(card).toContainText('No agent CLI found on this computer. Install Claude Code, Codex, Antigravity or OpenCode.');
     // The step after an install is said in the same words as under More agents in the Agent menu.
-    await expect(card).toContainText('Run an install command in a terminal, then refresh.');
+    await expect(card).toContainText('Select Install to run a command from here, or run it in a terminal, then refresh.');
     await expect(card.getByText('npm install -g @openai/codex')).toBeVisible();
     await expect(page.locator('#composer-input')).toHaveCount(0);
     await expect(optionsButton(page)).toHaveCount(0);
