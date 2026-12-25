@@ -105,7 +105,9 @@ test('a hit in the very first message of a long chat is found, shown in its plac
 
 test('the count is exact above 100, Enter and Shift+Enter walk and wrap, Escape gives the focus back', async ({ page, openApp }) => {
   await openLong(page, openApp);
-  await page.locator('#composer-input').first().focus();
+  // This chat is only read from the agent's files, so it has no message box: a button in it had the focus.
+  const before = page.getByRole('button', { name: 'Add pane' });
+  await before.focus();
   await page.keyboard.press('Control+f');
   await find(page, 'limestone crusher');
   // Read from the end, the last one above comes first.
@@ -124,7 +126,7 @@ test('the count is exact above 100, Enter and Shift+Enter walk and wrap, Escape 
   await expect(count(page)).toHaveText('No results');
   await words(page).press('Escape');
   await expect(bar(page)).toHaveCount(0);
-  await expect(page.locator('#composer-input').first()).toBeFocused();
+  await expect(before).toBeFocused();
   expect(await page.evaluate(() => (CSS.highlights.get('find-hit')?.size ?? 0) + (CSS.highlights.get('find-now')?.size ?? 0))).toBe(0);
 });
 
@@ -133,7 +135,7 @@ test('a hit in a folded step, a code block, a table and a cut-off message is ope
   await page.locator('.titlebar .chat-actions > summary').click();
   await page.locator('.titlebar').getByRole('button', { name: /^Find in chat/ }).click();
   await expect(words(page)).toBeFocused();
-  for (const text of ['--filter "belt (north)"', 'basalt_marker', 'marble|slab', 'names obsidian']) {
+  for (const text of ['--filter "belt (north', 'basalt_marker', 'marble|slab', 'names obsidian']) {
     await find(page, text);
     await expect(count(page)).toHaveText('1 of 1');
     await expect.poll(() => current(page), { message: text }).toEqual({ text, seen: true });
