@@ -1620,11 +1620,11 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
     }
     let response = match ctx.kind {
         Kind::Codex => codex_app_server::parse_server_request(message)
-            .map(|request| (request.tool.clone(), request.summary.clone(), request)),
+            .map(|request| (request.summary.clone(), request)),
         Kind::Acp => None,
     };
-    if let Some((tool, summary, request)) = response {
-        term.emit(&format!("\r\n[WAIT] approval needed: {tool} {summary}\r\n"));
+    if let Some((summary, request)) = response {
+        term.emit(&format!("\r\n[WAIT] approval needed: {summary}\r\n"));
         let outcome = match endpoint {
             Some((port, token)) => {
                 let ask = codex_app_server::request_daemon_approval(
@@ -1663,10 +1663,7 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
             } else {
                 "skipped permission prompt (Skip all)"
             };
-            term.emit(&format!(
-                "\r\n[ALLOW] {why}: {} {}\r\n",
-                request.tool, request.summary
-            ));
+            term.emit(&format!("\r\n[ALLOW] {why}: {}\r\n", request.summary));
             wire.send(&acp_approvals::build_permission_response(
                 &request,
                 AcpApprovalOutcome::Allow,
@@ -1675,8 +1672,8 @@ async fn answer_server_request<W: AsyncWrite + Unpin>(
             return Ok(false);
         }
         term.emit(&format!(
-            "\r\n[WAIT] approval needed: {} {}\r\n",
-            request.tool, request.summary
+            "\r\n[WAIT] approval needed: {}\r\n",
+            request.summary
         ));
         let outcome = match endpoint {
             Some((port, token)) => {
