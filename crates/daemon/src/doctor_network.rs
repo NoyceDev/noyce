@@ -98,6 +98,8 @@ pub struct Setup {
     pub usage_backup: bool,
     /// Sign-in sync is on, or still withdrawing this computer's key after it was turned off.
     pub sign_in_sync: bool,
+    /// This computer has Jake's key or asked for it, with `NOYCE_JAKE_ACCOUNT=1` set.
+    pub jake_devices: bool,
     /// Exact Claude limits are enabled.
     pub claude_limits: bool,
     /// Exact Codex limits are enabled.
@@ -157,6 +159,7 @@ pub fn read_setup(home: &Path, db: Option<&Database>) -> Setup {
         desktop_summary: signed_in && toggles.account_sync_enabled,
         usage_backup: signed_in && toggles.usage_history_sync_enabled,
         sign_in_sync: signed_in && crate::credential_sync::enabled_in(home),
+        jake_devices: signed_in && crate::jake::devices::used_in(home),
         claude_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "claude"),
         codex_limits: crate::vendor_limits::enabled_in(&home.join("vendor-limits.json"), "codex"),
         gitlab: home.join("gitlab-forge.json").exists() || signed_in_to(db, Provider::Gitlab),
@@ -309,6 +312,12 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             &[&supabase],
             "The agent sign-ins you chose, sealed on this computer for the hosts you approved, every two minutes. Your account stores only ciphertext it cannot open. After you turn it off, on until this computer's key is withdrawn from your account.",
             Use::from(setup.sign_in_sync),
+        ),
+        entry(
+            "Jake's devices",
+            &[&supabase],
+            "Which of your devices may read Jake: their names and public keys, and Jake's key sealed for each of them and for your recovery code, looked at every 30 seconds. Your account stores only ciphertext it cannot open. Off unless Noyce was started with NOYCE_JAKE_ACCOUNT=1 and this computer has Jake's key or asked for it.",
+            Use::from(setup.jake_devices),
         ),
         entry(
             "Remote relay",
@@ -584,6 +593,16 @@ mod tests {
         }
         assert_eq!(state(&on, "Usage history backup"), Use::Off);
         assert_eq!(state(&on, "Sign-in sync"), Use::Off);
+        // Jake's devices reach the account only where this computer takes part in them.
+        assert_eq!(state(&on, "Jake's devices"), Use::Off);
+        let with_jake = Setup {
+            jake_devices: true,
+            ..Setup::default()
+        };
+        assert_eq!(
+            state(&destinations(&endpoints(), &with_jake), "Jake's devices"),
+            Use::On
+        );
     }
 
     #[test]
