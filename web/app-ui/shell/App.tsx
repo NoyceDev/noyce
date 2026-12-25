@@ -1241,7 +1241,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
         <button type="button" className="tab" aria-current={tab === 'hosts' ? 'page' : undefined} onClick={() => { setSettingsOpen(false); setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); go('hosts'); }}><Icon name="computer" size={21} />Hosts</button>
         <button type="button" className="tab" aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => { setSidebarOpen(false); setPanelOpen(false); setActivityOpen(false); setSettingsOpen(true); }}><Icon name="settings" size={21} />Settings</button>
       </nav>
-      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenJake={() => { closeSettings(); go('jake'); }} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
+      {settingsOpen && <Settings source={source} onClose={closeSettings} initial={settingsInitial} onOpenJake={() => { closeSettings(); go('jake'); }} onOpenInsights={() => { closeSettings(); go('insights'); }} onOpenJira={() => { closeSettings(); setTasksProvider('jira'); go('tasks'); }} onSwitchComputer={switchComputer} onLaunched={(id) => { closeSettings(); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} />}
       <ProjectTrustHost source={source} chats={chats} />
       {setupBackend && setup.open && !settingsOpen && (
         <SetupWizard backend={setupBackend} source={source} state={setup.state ?? freshSetupState()} onChange={setup.update} saveError={setup.saveError}

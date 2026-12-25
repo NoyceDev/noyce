@@ -1230,6 +1230,8 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
           source={source}
           mention={mention}
           draftKey={conversationKey(chat)}
+          // Up arrow: the person's own messages. A chat Jake started opens with Jake's words, not theirs.
+          history={(win.apart ? loaded : messages)?.filter((m) => !(chat.byJake && !more && m === firstAsk))}
           switchOff={chat.canSwitchModel === false ? `${agentName(chat.agent)} chats keep the agent and model they started with. To use another, start a new chat.` : undefined}
           sessionId={chat.id}
           canSchedule

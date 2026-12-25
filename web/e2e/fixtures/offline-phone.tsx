@@ -89,6 +89,10 @@ class MockAccountSource implements Source {
     get desktopName() { return source.host.name; },
     get desktopId() { return source.host.id; },
     get switchOffer() { return source.offer; },
+    // Asked for in the address: with a second computer the console shows its switchers.
+    hosts: new URLSearchParams(window.location.search).has('computers')
+      ? [SCOPE.desktopId, 'vm'].map((id) => ({ id, name: id === 'vm' ? 'flex-pilot-vcn' : 'Dev Desktop', lastSeenAt: '', online: true, remoteEnabled: true }))
+      : undefined,
     keepWaiting: () => this.setOffer(null),
     selectHost: (id: string) => {
       this.host = id === SCOPE.desktopId ? { id, name: 'Dev Desktop' } : { id, name: 'flex-pilot-vcn' };
@@ -225,6 +229,8 @@ class MockAccountSource implements Source {
       }
       throw new Error('Not opened yet');
     }
+    // This desktop has no sign-in sync, which Settings asks for under Account.
+    if (request.type === 'credential_sync') throw new Error('Unknown command');
     return { type: String(request.type || 'ok') };
   }
 }

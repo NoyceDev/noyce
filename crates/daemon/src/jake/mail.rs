@@ -307,8 +307,14 @@ pub(super) fn is_personal(mail: &mail_parser::Message<'_>) -> bool {
     let from = first(mail.from()).unwrap_or_default();
     // Mail that cannot be delivered goes back to a machine, or to nobody, when a machine sent it.
     let back = has("Return-Path").map(|it| it.trim_matches(['<', '>']).to_owned());
+    // Some name the machine in the address, others only in its domain.
+    let bounces = back.as_deref().is_some_and(|it| {
+        let mut words = it.split(|it: char| !it.is_alphanumeric());
+        words.any(|it| it == "bounce" || it == "bounces")
+    });
     let others = [first(mail.reply_to()), back];
-    from_a_person(&from, bulk) && others.iter().flatten().all(|it| from_a_person(it, false))
+    from_a_person(&from, bulk || bounces)
+        && others.iter().flatten().all(|it| from_a_person(it, false))
 }
 
 fn one(name: Option<&str>, address: Option<&str>) -> String {

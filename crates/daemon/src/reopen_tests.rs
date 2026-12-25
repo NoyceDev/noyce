@@ -134,7 +134,7 @@ async fn a_lost_worker_is_offered_and_a_paused_one_is_not() {
         lose(id, "codex");
     }
     crate::automation::end_exited_hosts(&db).await;
-    assert_eq!(offered(&db).await, [lost.clone()], "{lost_plan}");
+    assert_eq!(offered(&db).await, [lost.as_str()], "{lost_plan}");
 }
 
 #[tokio::test]
