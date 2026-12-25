@@ -1,5 +1,5 @@
 {
-  "about": "A new device joins, and a phone asks a computer: made by crates/core/src/jake/join.rs and keyring.rs. The devices, the account and the key are those of vault-v1.json. The new device is the second one.",
+  "about": "A new device joins, and a phone asks a computer: made by crates/core/src/jake/join.rs, keyring.rs, vault.rs and roster.rs. The devices, the account and the key are those of vault-v1.json; `ids` are the ids made from their keys, which the list, the closing list and the note use. The new device is the second one.",
   "random": "0b30557a9fc4e90e33587da2c7ec1136",
   "code": "BGNTZ-49EKR-X27CH-P9XA1",
   "tag": "fc9c77a6dca17c48df4eff91da24bd91eedc9391d2c9a650963f59cb7316692d",
@@ -24,7 +24,28 @@
     "version": 1,
     "format": 1,
     "salt": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
-    "content": "{\"devices\":[{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"kind\":\"computer\",\"name\":\"Desk\",\"key\":\"a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209\"},{\"id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"kind\":\"phone\",\"name\":\"Phone\",\"key\":\"ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59\"}],\"floor\":2,\"recovery\":[]}",
-    "sealed": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0cff47fb3c250a7395d872d4a312253b358d741452dbdbeddb54c9f6b66106915c33ba737974dc0c5a411e316f1d1e76924cac6c8ab455d5961275aeb6fe2369355a26858b6f28c670bce838ffab1edf3763f03854355da0df0e12cf2e54f08e0345a7cd1f01c1884c572635705df7a38a4e3cbabf3686537bb2ea4180a05a445c2a1239a59bbc1c8cb899e8d0c2aca3a12c76c4ec8e5f84f93adf5441505a80c48102fa8370af4e71078d41da6bff637ffd2873ea62fa515afbd737cc4a259015934336cf661cb9ca57f12c4106ff5fb7ca371baa635859ad20842cf84605236f416487bcc4c0e15e4352b93e4303e8e6450474053ca96311f9379c63772d94a1ee1fe496d34c621320a95068b29727d4ac4aa45dfb849b9075e4cb97ffefa0926806919bba48e3e604cd3f61c2286dec34950cdac81727e5f40ce50f9e1b0d9cc43e36502b884291334bf9433d963a77ff2514334f196e3c3d"
+    "content": "{\"devices\":[{\"id\":\"4947c348cfc1d0b3b10f05a19c6f732a\",\"kind\":\"computer\",\"name\":\"Desk\",\"key\":\"a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209\"},{\"id\":\"514fb27771ff63e88a552d798dbbf8fc\",\"kind\":\"phone\",\"name\":\"Phone\",\"key\":\"ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59\"}],\"floor\":2,\"recovery\":[],\"saved\":false}",
+    "sealed": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0cff47fb3c250a7395d872d4a312253b358d741407838ebbd9069cafb46604c15962b9217a248d0b0b151e61371f4971c41eff6c8ab455d5961275aeb6fe2369355a26858b6f28c670bce838ffab1edf3763f03854355da0df0e12cf2e54f08e0345a7cd1f01c1884c572635705df7a38a4e3cbabf3686537bb2ea4180a05a445c2a1239a59bbc1c8cb899e8d0c2aca3a12c76c4ec8e5f84f93adf5441505a80c48102fa8370af19225189418a3eaa362cf92c27bb65a00b59ac8067ca1f7eca1393433295621db9ca57f12c4106ff5fb7ca371baa635859ad20842cf84605236f416487bcc4c0e15e4352b93e4303e8e6450474053ca96311f9379c63772d94a1ee1fe496d34c621320a95068b29727d4ac4aa45dfb849b9075e4cb97ffefa0926806919bba48e3e604cd3f61c2286dec34950cdac81727e5f40ce50f9e1b0d9cc43e36502b88429162acf64486fdcafb2814ae51f37263f339692a2e37eec343d7a763c08b1a37"
+  },
+  "ids": [
+    "4947c348cfc1d0b3b10f05a19c6f732a",
+    "514fb27771ff63e88a552d798dbbf8fc"
+  ],
+  "closed": {
+    "name": "024ee1689354947c7462fa474d19cc71b549d00e655c89722a8035b622cb0363",
+    "version": 1,
+    "format": 1,
+    "salt": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+    "content": "{\"devices\":[{\"id\":\"4947c348cfc1d0b3b10f05a19c6f732a\",\"kind\":\"computer\",\"name\":\"Desk\",\"key\":\"a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209\"},{\"id\":\"514fb27771ff63e88a552d798dbbf8fc\",\"kind\":\"phone\",\"name\":\"Phone\",\"key\":\"ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59\"}],\"floor\":2,\"recovery\":[],\"saved\":false}",
+    "sealed": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d1d22334e3c84dadad59df3c44f27122396bb4b02c05d6df998e489dff54694463875d5e36db528cfd74391d0983c4a00b4349557d0469efcf8786ab2f45f2ffee2dcc6cad0283765c0ee8705e718d95c5790cf6d2d637c30d872341cf05ce31a0dfae49bf4f4af03c58bbc12b60856efa110c45944335fb78aa50433c1f85feeee084dd28fa7ea0717b672449eaad5b0b0ef0938a827f71c46a2bf49ad85270ee9fa1746e331f272b76b89ddc79455f608b107a1bb6821f1c99da53c6c819c6aa565dd6e00e04bfcf8a92762fe08ef19530d23844fb375707a2bb7150d76404e4f8b6d1e52fb4dfbf2bde2a61a7f01eb75a35287415030efcdec6173aad54cf13556c31c3b1e2b6b3b5aab64086f0ba7a4ff3ec771bcdfbd53cfbc10466ecc62100ff23048181e7b9840607ee378f37f6c7b221ebd1b78c0b1f7e59214eb98b9b70e911792aef9d53e78ab661ce8ca0b807aed5ce8236d5e4b1e3798debfd6a0db57e6a9368ad6"
+  },
+  "write_proof": {
+    "proof": "1cccfcc82dd3e4419802c8a52fc15d0a0ce7a3bc87fff27abbb40cf8db51810e",
+    "kept": "416f6371da0efec855109e6b471869a5e05f73d9e9ec6c406110987c9a36705b"
+  },
+  "note": {
+    "salt": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+    "content": "{\"4947c348cfc1d0b3b10f05a19c6f732a\":{\"key\":\"a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209\",\"kind\":\"computer\",\"name\":\"Desk\",\"first_seen\":1800000000},\"514fb27771ff63e88a552d798dbbf8fc\":{\"key\":\"ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59\",\"kind\":\"phone\",\"name\":\"Phone\",\"first_seen\":1800000001}}",
+    "sealed": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e1f150ec926d15aa718836a698b0015064b497416bcde6e1a6f15c52e3b21afa72a495df0e5799eaf85c4cafc9827945155114a5bfbde1df3d3e14abde07d64d510d4ff3f1f9d2d68375a56f48a68c4dd58086add962f82d0b53f40f12592b0096bdff37655789cf141c77df897194d318a7dc533003f7dfd0e43aeafe903fe03fae763eb1b7051037f436406a94b839460da187267a687488feefcd06d4d7ce292fa9bf95f6e8fbaf20334be0bc5eacb2f77fff9d0abe8e7226aae7ff82ab419d0fb7589e10ad8f4a94c65a8a712baba0bdc45a0d2dba9d611ec97989baf1612f8f2f9a079b10e5767747344c368d9cb633a0b49595ac7c9455814f60b656f6afecfa87609c15fb0f690bc0be95ae2e8477ee434d09b5a0249434b33e726185b4e1d6e7941f7a204cdfc643613984e3d453de41e00edc316112c2e4a058d3379cbe357ab66ac881c8297e3d803acdc60f6f1c3f9a0cbf298a4e234"
   }
 }

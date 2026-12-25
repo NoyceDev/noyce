@@ -494,17 +494,17 @@ mod tests {
         }
     }
 
-    /// The browser's code opens the same list in `web/test/jake-device.test.mjs`, to learn which
-    /// devices a newer key may come from.
+    /// The browser's code opens the same list and the same closing list in
+    /// `web/test/jake-device.test.mjs`: the closing list says which devices the next key may come
+    /// from.
     #[test]
     fn the_checked_in_list_is_what_is_sealed_today() {
         use crate::jake::roster::{self, Member, Roster};
         let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
         let file = read(include_str!("../../../../fixtures/jake/join-v1.json"));
         let vault = read(include_str!("../../../../fixtures/jake/vault-v1.json"));
-        let word = |key: &str| file["list"][key].as_str().unwrap().to_owned();
         let member = |at: usize, kind: &str, name: &str| Member {
-            id: vault["devices"][at]["id"].as_str().unwrap().to_owned(),
+            id: file["ids"][at].as_str().unwrap().to_owned(),
             kind: kind.to_owned(),
             name: name.to_owned(),
             key: vault["devices"][at]["public"].as_str().unwrap().to_owned(),
@@ -513,26 +513,37 @@ mod tests {
             devices: vec![member(0, "computer", "Desk"), member(1, "phone", "Phone")],
             floor: 2,
             recovery: Vec::new(),
+            saved: false,
         };
         let written = list.written();
-        assert_eq!(String::from_utf8(written.clone()).unwrap(), word("content"));
         assert_eq!(Roster::read(&written), Ok(list));
         let key = first().next([5; 32]).unwrap();
-        let (item, _) = key
-            .write_item(
-                ACCOUNT,
-                roster::NAME,
-                None,
-                roster::FORMAT,
-                [12; 16],
-                Some(written.as_slice()),
-            )
-            .unwrap();
-        assert_eq!((item.name, item.version), (word("name"), 1));
-        assert_eq!(
-            crate::remote_crypto::encode_hex(&item.sealed),
-            word("sealed")
-        );
+        // The list and the closing list are two items: neither passes for the other.
+        for (of, name, salt) in [
+            ("list", roster::NAME, [12; 16]),
+            ("closed", roster::CLOSED, [13; 16]),
+        ] {
+            let word = |key: &str| file[of][key].as_str().unwrap().to_owned();
+            assert_eq!(String::from_utf8(written.clone()).unwrap(), word("content"));
+            let (item, _) = key
+                .write_item(
+                    ACCOUNT,
+                    name,
+                    None,
+                    roster::FORMAT,
+                    salt,
+                    Some(written.as_slice()),
+                )
+                .unwrap();
+            assert_eq!((item.name, item.version), (word("name"), 1), "{of}");
+            assert_eq!(
+                crate::remote_crypto::encode_hex(&item.sealed),
+                word("sealed"),
+                "{of}"
+            );
+        }
+        assert_ne!(file["list"]["name"], file["closed"]["name"]);
+        assert_ne!(file["list"]["sealed"], file["closed"]["sealed"]);
     }
 
     #[test]

@@ -29,6 +29,8 @@ use crate::remote_crypto::{PeerRole, RemoteChannel, RemoteKeyPair, decode_hex, e
 pub const MAX_ITEM: usize = 256 * 1024;
 /// Largest message waiting for him.
 pub const MAX_MESSAGE: usize = 64 * 1024;
+/// Largest note from one device to another: what it knows of 32 devices.
+pub const MAX_NOTE: usize = 24 * 1024;
 /// What sealing adds: the salt and the tag.
 pub const OVERHEAD: usize = SALT + 16;
 const SALT: usize = 16;
@@ -248,6 +250,16 @@ pub(super) fn unlock(secret: &[u8], place: &str, sealed: &[u8]) -> Result<Vec<u8
         .map_err(|_| VaultError::Unauthenticated)
 }
 
+/// The id of the device with this public key. It is made from the key, so no other key can ever
+/// stand under an id: a device that makes a new key is a new device.
+#[must_use]
+pub fn device_id(public: [u8; 32]) -> String {
+    let place = format!("noyce-jake-device-v1|{}", encode_hex(&public));
+    let mut id = encode_hex(&Sha256::digest(place));
+    id.truncate(32);
+    id
+}
+
 impl TrustedDevice {
     /// A device the person approved here, or one from this device's own record of such approvals.
     /// Never call it with a key that was only read from the server.
@@ -302,6 +314,52 @@ impl Device {
             id: self.id.clone(),
             public: RemoteKeyPair::from_private(*self.private).public_key(),
         }
+    }
+
+    /// The room of one note from device to device.
+    fn note_room(&self, sender: &str, recipient: &str, salt: &[u8]) -> String {
+        let place = format!(
+            "{}|{sender}|{recipient}|{}",
+            self.account,
+            encode_hex(salt)
+        );
+        format!("noyce-jake-note-v1|{}", encode_hex(&Sha256::digest(place)))
+    }
+
+    /// Seals a note for one device with this device's own key: what it knows of the others, for
+    /// the device it lets in. Only that device opens it, and it knows who wrote it.
+    ///
+    /// # Errors
+    /// [`VaultError::TooLarge`] over [`MAX_NOTE`] bytes, [`VaultError::Invalid`] when the keys
+    /// cannot be used.
+    pub fn seal_note(
+        &self,
+        to: &TrustedDevice,
+        salt: [u8; SALT],
+        content: &[u8],
+    ) -> Result<Vec<u8>, VaultError> {
+        if content.len() > MAX_NOTE {
+            return Err(VaultError::TooLarge);
+        }
+        let room = self.note_room(&self.id, &to.id, &salt);
+        let sealed = seal_in(&room, *self.private, to.public, content)
+            .ok()
+            .and_then(|it| decode_hex(&it).ok())
+            .ok_or(VaultError::Invalid)?;
+        Ok([salt.as_slice(), &sealed].concat())
+    }
+
+    /// Opens a note that `from` sealed for this device.
+    ///
+    /// # Errors
+    /// [`VaultError::Unauthenticated`] when that device did not seal exactly this for this one.
+    pub fn open_note(&self, from: &TrustedDevice, sealed: &[u8]) -> Result<Vec<u8>, VaultError> {
+        let (salt, content) = sealed
+            .split_at_checked(SALT)
+            .ok_or(VaultError::Unauthenticated)?;
+        let room = self.note_room(&from.id, &self.id, salt);
+        open_in(&room, *self.private, from.public, encode_hex(content))
+            .map_err(|_| VaultError::Unauthenticated)
     }
 
     /// The room of one envelope. Hashed, because the browser's side of Remote takes names of up to
@@ -459,6 +517,30 @@ impl JakeKey {
     #[must_use]
     pub fn generation(&self) -> i64 {
         self.generation
+    }
+
+    /// What a device with this key shows the account before it changes anything of Jake's. It is
+    /// made from the secret of this generation, the account and the generation, so a device that
+    /// was removed cannot make the one after, and it says nothing about the key. It goes only into
+    /// the body of a request: never into a log, an address or an error.
+    ///
+    /// # Errors
+    /// [`VaultError::Invalid`] for a malformed account.
+    pub fn proof(&self, account: &str) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        let account = account_id(account)?;
+        derive(
+            &self.secret,
+            &format!("noyce-jake-proof-v1|{account}|{}", self.generation),
+        )
+    }
+
+    /// What the account keeps of [`JakeKey::proof`]: its SHA-256. Whoever starts a generation
+    /// hands it over with the first keys.
+    ///
+    /// # Errors
+    /// [`VaultError::Invalid`] for a malformed account.
+    pub fn proof_kept(&self, account: &str) -> Result<[u8; 32], VaultError> {
+        Ok(Sha256::digest(self.proof(account)?.as_slice()).into())
     }
 
     pub(super) fn text(&self) -> Zeroizing<String> {
@@ -1319,6 +1401,128 @@ mod tests {
             "sealed differently:\n{}",
             serde_json::to_string_pretty(&now).unwrap()
         );
+    }
+
+    #[test]
+    fn a_device_s_id_is_made_from_its_key_and_from_nothing_else() {
+        let public = |private: u8| device(LAPTOP, private).as_trusted().public;
+        let id = device_id(public(1));
+        assert_eq!(id.len(), 32);
+        assert!(
+            id.bytes()
+                .all(|it| it.is_ascii_digit() || (b'a'..=b'f').contains(&it))
+        );
+        assert_eq!(id, device_id(public(1)));
+        assert_ne!(id, device_id(public(2)));
+        // It is an id the account takes.
+        assert!(Device::new(ACCOUNT, &id, [1; 32]).is_ok());
+    }
+
+    #[test]
+    fn a_note_opens_for_the_device_it_was_sealed_for_and_from_nobody_else() {
+        let (laptop, phone, other) = (device(LAPTOP, 1), device(PHONE, 2), device(ID, 3));
+        let to = phone.as_trusted();
+        let sealed = laptop.seal_note(&to, [9; 16], b"what I know").unwrap();
+        assert_eq!(
+            phone.open_note(&laptop.as_trusted(), &sealed).unwrap(),
+            b"what I know"
+        );
+        assert!(!sealed.windows(4).any(|it| it == b"know"));
+        let refused: Result<Vec<u8>, VaultError> = Err(VaultError::Unauthenticated);
+        // Another reader, another sender, the reader as its own sender, another account.
+        assert_eq!(other.open_note(&laptop.as_trusted(), &sealed), refused);
+        assert_eq!(phone.open_note(&other.as_trusted(), &sealed), refused);
+        assert_eq!(phone.open_note(&to, &sealed), refused);
+        // The same key under another id did not write it.
+        let renamed = device(ID, 1).as_trusted();
+        assert_eq!(phone.open_note(&renamed, &sealed), refused);
+        let elsewhere = Device::new(OTHER, PHONE, [2; 32]).unwrap();
+        assert_eq!(elsewhere.open_note(&laptop.as_trusted(), &sealed), refused);
+        // Jake's key sealed for the same device is no note, and a note is no key.
+        let as_key = laptop.seal_key(&key(), &to, [9; 16]).unwrap();
+        assert_eq!(
+            phone.open_note(&laptop.as_trusted(), &as_key.sealed),
+            refused
+        );
+        let as_note = SealedKey {
+            sealed: sealed.clone(),
+            ..as_key
+        };
+        assert!(phone.open_key(&[laptop.as_trusted()], &as_note).is_err());
+        for broken in damaged(&sealed) {
+            assert_eq!(phone.open_note(&laptop.as_trusted(), &broken), refused);
+        }
+        // As much as a device knows of 32 others, and not more.
+        assert!(laptop.seal_note(&to, [9; 16], &vec![0; MAX_NOTE]).is_ok());
+        assert_eq!(
+            laptop.seal_note(&to, [9; 16], &vec![0; MAX_NOTE + 1]),
+            Err(VaultError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn the_proof_of_a_key_is_made_from_its_secret_the_account_and_the_generation() {
+        let first = key();
+        let proof = first.proof(ACCOUNT).unwrap();
+        assert_eq!(*proof, *first.proof(ACCOUNT).unwrap());
+        // Another account, the next generation, another secret: another proof each time.
+        assert_ne!(*proof, *first.proof(OTHER).unwrap());
+        assert_ne!(*proof, *first.next([7; 32]).unwrap().proof(ACCOUNT).unwrap());
+        assert_ne!(
+            *proof,
+            *JakeKey::first([6; 32], [8; 32]).proof(ACCOUNT).unwrap()
+        );
+        // The names key never changes with a removal, so nothing of the proof comes from it.
+        assert_eq!(
+            *proof,
+            *JakeKey::first([7; 32], [9; 32]).proof(ACCOUNT).unwrap()
+        );
+        // The account keeps a hash of it, which is neither the proof nor the secret.
+        let kept = first.proof_kept(ACCOUNT).unwrap();
+        assert_eq!(kept, <[u8; 32]>::from(Sha256::digest(proof.as_slice())));
+        assert!(kept != *proof && kept != [7; 32] && *proof != [7; 32]);
+        assert!(first.proof("no account").is_err());
+    }
+
+    /// The browser's code and the database make and check the same values
+    /// (`web/test/jake-device.test.mjs`, `supabase/tests/jake_account.test.mjs`).
+    #[test]
+    fn the_checked_in_ids_proof_and_note_are_what_is_made_today() {
+        let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        let file = read(include_str!("../../../../fixtures/jake/join-v1.json"));
+        let word = |value: &Value| value.as_str().unwrap().to_owned();
+        let pair = |private: u8| {
+            let public = device(ID, private).as_trusted().public;
+            Device::new(ACCOUNT, &device_id(public), [private; 32]).unwrap()
+        };
+        let (laptop, phone) = (pair(1), pair(2));
+        assert_eq!(laptop.as_trusted().id(), word(&file["ids"][0]));
+        assert_eq!(phone.as_trusted().id(), word(&file["ids"][1]));
+        let key = JakeKey::first([7; 32], [8; 32]).next([5; 32]).unwrap();
+        assert_eq!(
+            encode_hex(key.proof(ACCOUNT).unwrap().as_slice()),
+            word(&file["write_proof"]["proof"])
+        );
+        assert_eq!(
+            encode_hex(&key.proof_kept(ACCOUNT).unwrap()),
+            word(&file["write_proof"]["kept"])
+        );
+        // The note was sealed by the browser's code: this side opens it, and seals the same bytes.
+        let content = word(&file["note"]["content"]);
+        let sealed = decode_hex(&word(&file["note"]["sealed"])).unwrap();
+        assert_eq!(
+            phone.open_note(&laptop.as_trusted(), &sealed).unwrap(),
+            content.as_bytes()
+        );
+        assert_eq!(
+            laptop.seal_note(&phone.as_trusted(), [14; 16], content.as_bytes()),
+            Ok(sealed)
+        );
+        // It is what a device hands the one it lets in, and that one takes it.
+        let mut known = crate::jake::roster::Memory::default();
+        assert_eq!(known.inherit(content.as_bytes()), Ok(()));
+        let desk = known.get(&word(&file["ids"][0])).unwrap();
+        assert_eq!((desk.name.as_str(), desk.first_seen), ("Desk", 1_800_000_000));
     }
 
     #[test]
