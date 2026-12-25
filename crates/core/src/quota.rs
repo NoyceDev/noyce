@@ -675,9 +675,16 @@ pub const LIMIT_MARKERS: &[&str] = &[
     "too many requests",
 ];
 
+/// `text` as [`LIMIT_MARKERS`] are written: lowercase, with a plain apostrophe (Codex 0.179
+/// writes "You\u{2019}ve hit your usage limit" with a curly one).
+#[must_use]
+pub fn limit_words(text: &str) -> String {
+    text.to_ascii_lowercase().replace('\u{2019}', "'")
+}
+
 fn has_limit_marker(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    LIMIT_MARKERS.iter().any(|marker| lower.contains(marker))
+    let words = limit_words(line);
+    LIMIT_MARKERS.iter().any(|marker| words.contains(marker))
 }
 
 /// Recognizes an explicit provider rejection without guessing quota from generic errors.
@@ -704,10 +711,42 @@ pub fn live_terminal_limit<S: AsRef<str>>(lines: &[S]) -> Option<String> {
     let at = lines
         .iter()
         .rposition(|line| has_limit_marker(line.as_ref()))?;
-    lines[at + 1..]
+    // Codex marks its own notices with a square and wraps a long one over several rows, up to
+    // the next empty one. The reset time is often in the last of them.
+    let wrapped = if lines[at].as_ref().trim_start().starts_with('\u{25a0}') {
+        lines[at + 1..]
+            .iter()
+            .take_while(|line| {
+                let line = line.as_ref().trim();
+                !line.is_empty() && !screen_furniture(line)
+            })
+            .count()
+    } else {
+        0
+    };
+    let end = at + 1 + wrapped;
+    // Below the last input line is only the agent's footer, whatever it says there.
+    let footer = lines[end..]
+        .iter()
+        .rposition(|line| is_input_line(line.as_ref()))
+        .map_or(lines.len(), |input| end + input);
+    lines[end..footer]
         .iter()
         .all(|line| screen_furniture(line.as_ref()))
-        .then(|| limit_message(lines[at].as_ref()))
+        .then(|| {
+            let rows: Vec<&str> = lines[at..end]
+                .iter()
+                .map(|line| line.as_ref().trim())
+                .collect();
+            limit_message(&rows.join(" "))
+        })
+}
+
+/// The line an agent's terminal takes input on, with or without a placeholder.
+fn is_input_line(line: &str) -> bool {
+    ["\u{276f}", "\u{203a}", ">"]
+        .iter()
+        .any(|prompt| line.trim_start().starts_with(prompt))
 }
 
 /// A line an agent's terminal draws around its output rather than as output.
@@ -716,8 +755,7 @@ fn screen_furniture(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     let after_cursor = line.trim_start_matches(['\u{276f}', '\u{203a}', '>', ' ']);
     line.is_empty()
-        // The input line, with or without a placeholder.
-        || ["\u{276f}", "\u{203a}", ">"].iter().any(|prompt| line.starts_with(prompt))
+        || is_input_line(line)
         || line == "$"
         // Borders and dividers.
         || line.chars().all(|c| matches!(c, '\u{2500}'..='\u{257f}' | '-' | '=' | '_' | '|' | ' '))
@@ -756,6 +794,29 @@ mod terminal_limit_tests {
             live_terminal_limit(&codex).as_deref(),
             Some("Limit reached. \u{25a0} You've hit your usage limit. Try again at 3:45 PM.")
         );
+        // Codex 0.179.0 at 80 columns: a curly apostrophe, and the notice over three rows.
+        let wrapped = [
+            "\u{25a0} You\u{2019}ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro),",
+            "visit https://chatgpt.com/settings/usage to purchase more credits or try again",
+            "at 9:28 PM.",
+            "",
+            "\u{2500}\u{2500}\u{2500}\u{2500}",
+            "\u{203a} Ask Codex to do anything",
+            "\u{2500}\u{2500}\u{2500}\u{2500}",
+            "  gpt-5.5 default \u{b7} /work \u{b7} Fix the tests",
+        ];
+        let message = live_terminal_limit(&wrapped).expect("limit");
+        assert!(message.ends_with("try again at 9:28 PM."), "{message}");
+        // The person went on and got an answer: the old notice is history.
+        let answered = [
+            "\u{25a0} You\u{2019}ve hit your usage limit. Try again at 9:28 PM.",
+            "",
+            "\u{203a} go on",
+            "\u{2022} Done, the tests pass.",
+            "\u{203a} Ask Codex to do anything",
+            "  gpt-5.5 default \u{b7} /work",
+        ];
+        assert_eq!(live_terminal_limit(&answered), None);
         // Claude: the limit, then its menu.
         let claude = [
             "You've hit your limit \u{b7} resets 11pm",

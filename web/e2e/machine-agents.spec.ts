@@ -92,6 +92,29 @@ test('a machine opens a full shell, and Run in terminal types a command into it'
   await expect.poll(() => sent.some((s) => s.type === 'ssh_machine_terminal_close' && s.target_id === 't1')).toBe(true);
 });
 
+test('an install or update on a machine asks with the exact command first', async ({ page, openApp }) => {
+  const typed: string[] = [];
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON();
+    if (body.type === 'ssh_machine_terminal') return route.fulfill({ json: { type: 'ssh_machine_terminal', target_id: 't1', terminal_id: 'machine-terminal-0123456789abcdef' } });
+    if (body.type === 'terminal_input') { typed.push(body.text); return route.fulfill({ json: { type: 'terminal_input_ack', session_id: body.session_id } }); }
+    return route.fallback();
+  });
+  await machines(page, openApp, setup.map((row) => (row.cli === 'claude' ? { ...row, update: row.install } : row)));
+  const list = page.getByRole('list', { name: 'Agents on devbox' });
+  await list.getByRole('button', { name: 'Run the Goose reinstall command in a terminal on devbox' }).click();
+  const ask = page.locator('.modal.confirm');
+  await expect(ask).toContainText('Reinstall Goose?');
+  await expect(ask).toContainText('on devbox');
+  await expect(ask.locator('code')).toHaveText('curl goose | bash');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(ask).toHaveCount(0);
+  expect(typed).toEqual([]);
+  await list.getByRole('button', { name: 'Update Claude Code on devbox' }).click();
+  await ask.getByRole('button', { name: 'Update', exact: true }).click();
+  await expect.poll(() => typed).toEqual(['curl -fsSL https://claude.ai/install.sh | bash\r']);
+});
+
 test('a machine offers its terminal before any check', async ({ page, openApp }) => {
   await page.route('**/api/v1/command', (route) => {
     if (route.request().postDataJSON().type !== 'ssh_targets') return route.fallback();

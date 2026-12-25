@@ -9,6 +9,8 @@ test('a typed #/settings link opens Settings on a 375 px phone', async ({ page, 
 for (const width of [375, 400]) {
   test(`Insights tables fit a ${width} px phone`, async ({ page, openApp }) => {
     await page.setViewportSize({ width, height: 812 });
+    // The fixture chats are older than 30 days.
+    await page.addInitScript(() => localStorage.setItem('noyce-app-range', 'all'));
     await openApp('#/insights');
     await expect(page.getByRole('heading', { name: 'By agent' })).toBeVisible();
     const over = await page.evaluate(() => {

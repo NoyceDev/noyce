@@ -8,6 +8,7 @@ import type { Chat } from '../data/source';
 import { conversationKey } from '../data/snapshot-chats';
 import { COMPOSER_HANDOFF, type ComposerHandoff } from './annotate';
 import { areaIn, areaName, areaQuote, cropSize, fileQuote, moveArea, rowRange, cellRange, type Area, type FilePick, type Point, type Size } from './send-to-agent';
+import { selectedText } from './rich-draw';
 import { layerOf, SelectionBar, SelectionToolbar, type Picked } from './SelectionToolbar';
 import { toolbarPosition } from './side-chat';
 
@@ -83,7 +84,7 @@ export function readFile(root: HTMLElement | null, file: { path: string; languag
     pick.language = diff && !columns ? 'diff' : file.language ?? '';
     if (diff && side(counted[0]) === 'old') pick.note = 'before the change';
   } else {
-    pick.text = selection.toString();
+    pick.text = selectedText(selection);
     // The innermost blocks count: a list spans all its items, and only some are selected.
     const blocks = new Set([...root.querySelectorAll<HTMLElement>('[data-lines]')].filter((block) => range.intersectsNode(block)));
     for (const block of [...blocks]) { const outer = block.parentElement?.closest<HTMLElement>('[data-lines]'); if (outer) blocks.delete(outer); }

@@ -128,6 +128,30 @@ pub(crate) enum WorkerAction {
         session_id: Option<String>,
         #[arg(long, default_value_t = 2)]
         max_concurrency: usize,
+        /// Spending limit in US dollars: at the limit nothing new starts.
+        #[arg(long, value_name = "USD")]
+        budget: Option<f64>,
+    },
+    /// Change the spending limit of a plan. Run the plan again if it was paused at the old one.
+    Limit {
+        #[arg(long)]
+        plan: String,
+        /// The new limit in US dollars.
+        #[arg(long, value_name = "USD", required_unless_present = "none")]
+        usd: Option<f64>,
+        /// Take the limit away.
+        #[arg(long, conflicts_with = "usd")]
+        none: bool,
+    },
+    /// Take the next step with a finished worker: run its checks, open its pull request, merge.
+    Step {
+        /// Its plan; leave it out for a one-task worker.
+        #[arg(long)]
+        plan: Option<String>,
+        #[arg(long)]
+        worker: String,
+        #[arg(value_parser = ["checks", "pr", "merge"])]
+        step: String,
     },
     /// Run or resume an orchestration plan.
     Run {
@@ -507,6 +531,7 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 effort,
                 session_id,
                 max_concurrency,
+                budget,
             } => {
                 let mut worker = json!({
                     "id": "w1",
@@ -529,8 +554,19 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 if let Some(sid) = session_id.as_deref().filter(|s| !s.trim().is_empty()) {
                     payload["session_id"] = json!(sid);
                 }
+                if let Some(limit) = budget {
+                    payload["budget_usd"] = json!(limit);
+                }
                 (payload, false)
             }
+            WorkerAction::Limit { plan, usd, .. } => (
+                json!({"type": "orchestration_budget", "plan_id": plan, "budget_usd": usd}),
+                true,
+            ),
+            WorkerAction::Step { plan, worker, step } => (
+                json!({"type": "workers_step", "plan_id": plan, "worker_id": worker, "step": step}),
+                step != "checks",
+            ),
             WorkerAction::Run { plan } => {
                 (json!({"type": "orchestration_run", "plan_id": plan}), true)
             }
@@ -775,8 +811,14 @@ fn name_chat(payload: &mut Value, chat: Option<&str>) {
     };
     match payload["type"].as_str() {
         Some(
-            "workers_message" | "workers_read" | "workers_stop" | "workers_pause"
-            | "workers_resume" | "orchestration_add",
+            "workers_message"
+            | "workers_read"
+            | "workers_stop"
+            | "workers_pause"
+            | "workers_resume"
+            | "workers_step"
+            | "orchestration_add"
+            | "orchestration_budget",
         ) => {
             payload["lead_id"] = json!(chat);
         }
@@ -1217,6 +1259,31 @@ mod tests {
             pause,
             json!({"type": "workers_pause", "plan_id": "p", "worker_id": null, "now": true, "lead_id": "lead-1"})
         );
+        let (checks, confirm) = build(&["step", "--worker", "one", "checks"]).expect("checks");
+        assert!(!confirm);
+        assert_eq!(
+            checks,
+            json!({"type": "workers_step", "plan_id": null, "worker_id": "one", "step": "checks"})
+        );
+        let (mut merge, confirm) =
+            build(&["step", "--plan", "p", "--worker", "w1", "merge"]).expect("merge");
+        assert!(confirm, "merging asks for --yes");
+        name_chat(&mut merge, Some("lead-1"));
+        assert_eq!(
+            merge["lead_id"], "lead-1",
+            "an agent does not pass as the person"
+        );
+        assert!(build(&["step", "--worker", "w1", "deploy"]).is_err());
+        let (mut limit, confirm) = build(&["limit", "--plan", "p", "--usd", "5"]).expect("limit");
+        assert!(confirm);
+        name_chat(&mut limit, Some("lead-1"));
+        assert_eq!(
+            limit,
+            json!({"type": "orchestration_budget", "plan_id": "p", "budget_usd": 5.0, "lead_id": "lead-1"})
+        );
+        let (none, _) = build(&["limit", "--plan", "p", "--none"]).expect("no limit");
+        assert_eq!(none["budget_usd"], Value::Null);
+        assert!(build(&["limit", "--plan", "p"]).is_err());
         let (mut resume, _) = build(&["resume"]).expect("all of this chat");
         name_chat(&mut resume, Some("lead-1"));
         assert_eq!(resume["type"], "workers_resume");

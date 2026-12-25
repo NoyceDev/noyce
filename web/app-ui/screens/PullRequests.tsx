@@ -1,0 +1,199 @@
+import { useEffect, useRef, useState } from 'react';
+import type { Project, Source } from '../data/source';
+import { type PullRequest, type PullRequestPage, type State, type Whose, STATES, WHOSE, badges, isWhose, matching, numberOf, problems, projectsOf } from '../data/pull-requests';
+import { BrandIcon } from '../ui/BrandIcon';
+import { ago } from '../ui/format';
+import { Icon } from '../ui/Icon';
+import { EmptyState, StatusBadge } from '../ui/Primitives';
+import { Select, SelectOption } from '../ui/Select';
+import { explainServiceError } from '../ui/service-error';
+import { LoadError, SkRows } from '../ui/Skeleton';
+
+/**
+ * Pull requests: the open ones of every project. The desktop answers at once with what it read
+ * last and reads the hosts behind that, only when this page asks. Merging and reviewing stay in a
+ * chat's pull request tab, with the confirmations there.
+ */
+
+const SHOWN = 50;
+/** While the desktop reads, and between looks. The desktop itself keeps to once a minute per host. */
+const SOON = 1500;
+const MINUTE = 60_000;
+
+const HOSTS = { github: 'GitHub', gitlab: 'GitLab', bitbucket: 'Bitbucket' } as const;
+
+function age(iso: string) {
+  const short = ago(iso);
+  return short === 'now' ? 'just now' : short && `${short} ago`;
+}
+
+function Row({ pr, onOpenChat, onOpenTab, onStart }: {
+  pr: PullRequest;
+  onOpenChat: (id: string) => void;
+  onOpenTab: (chat: string, number: number) => void;
+  onStart: (pr: PullRequest) => void;
+}) {
+  const name = `${pr.repo} ${numberOf(pr)}`;
+  const chat = pr.chat_id;
+  const project = pr.projects[0]?.name;
+  return (
+    <li className="pulls-row">
+      <div className="pulls-what">
+        <a className="pulls-title" href={pr.url} target="_blank" rel="noopener noreferrer" title={`Open on ${HOSTS[pr.provider]}`}>
+          {pr.title || name}<Icon name="external" size={12} /><span className="sr-only"> (opens on {HOSTS[pr.provider]})</span>
+        </a>
+        <p className="pulls-meta">
+          <span className="pulls-repo"><BrandIcon brand={pr.provider} size={13} /><span className="ellipsis" title={project && project !== pr.repo ? `Project ${project}` : undefined}>{pr.repo}</span> {numberOf(pr)}</span>
+          {project && !pr.repo.toLowerCase().endsWith(`/${project.toLowerCase()}`) && <span>{project}</span>}
+          <span>{pr.mine ? 'You' : pr.author || 'Unknown author'}</span>
+          {pr.updated_at && <span title={pr.created_at ? `Opened ${new Date(pr.created_at).toLocaleString()}` : undefined}>Changed {age(pr.updated_at)}</span>}
+        </p>
+        <p className="pulls-badges">
+          {pr.review_requested && <StatusBadge tone="warn">Your review</StatusBadge>}
+          {badges(pr).map(([tone, text]) => <StatusBadge key={text} tone={tone}>{text}</StatusBadge>)}
+        </p>
+      </div>
+      <div className="pulls-actions">
+        {chat ? (
+          <>
+            <button type="button" className="btn sm outline" aria-label={`Open the chat of ${name}`} onClick={() => onOpenChat(chat)}>Open chat</button>
+            <button type="button" className="btn sm outline" aria-label={`Open ${name} in a tab of its chat`} onClick={() => onOpenTab(chat, pr.number)}>Open tab</button>
+          </>
+        ) : pr.chat_hidden ? <span className="faint small">Its chat is not shown on your phone.</span> : (
+          <button type="button" className="btn sm outline" aria-label={`Start a chat on ${name}`} disabled={!pr.projects.length} onClick={() => onStart(pr)}>Start a chat</button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+export function PullRequests({ source, onOpenChat, onOpenTab, onStart, onOpenSettings }: {
+  source: Source;
+  onOpenChat: (id: string) => void;
+  /** Opens a pull request's tab in the chat it came from. */
+  onOpenTab: (chat: string, number: number) => void;
+  /** Opens New chat in the project with a first message about it. */
+  onStart: (pr: PullRequest, project: Project) => void;
+  onOpenSettings: (section: 'GitHub' | 'GitLab' | 'Bitbucket') => void;
+}) {
+  const [page, setPage] = useState<PullRequestPage | null>(null);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [whose, setWhose] = useState<Whose>('all');
+  const [project, setProject] = useState('');
+  const [state, setState] = useState<State>('');
+  const [query, setQuery] = useState('');
+  const [count, setCount] = useState(SHOWN);
+  const [asked, setAsked] = useState(0);
+  const refresh = useRef(false);
+
+  useEffect(() => {
+    let stopped = false;
+    let timer = 0;
+    let ticket = 0;
+    const look = async () => {
+      window.clearTimeout(timer);
+      // Nothing is read for a page nobody sees.
+      if (document.hidden) return;
+      const mine = ++ticket;
+      const pressed = refresh.current;
+      refresh.current = false;
+      let next = MINUTE;
+      try {
+        const reply = await source.command({ type: 'pull_requests', ...(pressed ? { refresh: true } : {}) }, 'pull_requests', 20000);
+        if (stopped || mine !== ticket) return;
+        if (!Array.isArray(reply.pull_requests)) throw new Error(typeof reply.message === 'string' ? reply.message : 'Your computer did not list pull requests. Update Noyce there.');
+        const read = reply as unknown as PullRequestPage;
+        setPage(read);
+        setError('');
+        if (read.reading) next = SOON;
+        if (pressed) {
+          const wait = Math.min(...read.hosts.map((host) => host.next_read_in));
+          setNote(read.reading || !Number.isFinite(wait) ? '' : `This is up to date. The next read is possible in ${wait < 90 ? `${wait} seconds` : `${Math.round(wait / 60)} minutes`}.`);
+        }
+      } catch (cause) {
+        if (stopped || mine !== ticket) return;
+        setError(explainServiceError(cause, 'Your computer', 'It did not answer.').text);
+      }
+      timer = window.setTimeout(() => { setNote(''); void look(); }, next);
+    };
+    const onVisible = () => { if (!document.hidden) void look(); };
+    document.addEventListener('visibilitychange', onVisible);
+    void look();
+    return () => { stopped = true; window.clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
+  }, [source, asked]);
+
+  const again = () => { refresh.current = true; setNote(''); setAsked((n) => n + 1); };
+  const all = page?.pull_requests ?? [];
+  const projects = projectsOf(all);
+  const found = matching(all, { project: projects.some((p) => p.id === project) ? project : '', state, query });
+  const shown = found.filter((pr) => isWhose(pr, whose));
+  const missing = page ? problems(page) : [];
+  const filtered = whose !== 'all' || project !== '' || state !== '' || query.trim() !== '';
+  const clear = () => { setWhose('all'); setProject(''); setState(''); setQuery(''); };
+  const read = page?.hosts.map((host) => host.read_at).filter((at): at is string => !!at).sort()[0];
+  // Before the first answer of any host, an empty list says nothing yet.
+  const waiting = page === null || (page.reading && all.length === 0);
+  const answered = page?.hosts.some((host) => host.read_at && !host.error);
+  const nothing: Parameters<typeof EmptyState>[0] | null = filtered && all.length > 0
+    ? { title: 'No pull requests match', action: <button type="button" className="btn outline" onClick={clear}>Clear filters</button> }
+    : answered ? { title: 'No open pull requests', reason: 'They show here when you, a chat or someone else opens one in your projects.' }
+      : missing.length > 0 ? null
+        : { title: 'No projects yet', reason: 'Pull requests come from the repositories of your projects. A folder becomes a project with its first chat.', action: <a className="btn primary" href="#/home">New chat</a> };
+  const start = (pr: PullRequest) => { const at = pr.projects[0]; if (at) onStart(pr, { ...at, archived: false }); };
+
+  return (
+    <main className="panel page" aria-labelledby="pulls-title">
+      <div className="page-inner pulls-page">
+        <div className="page-head">
+          <div><h1 id="pulls-title">Pull requests</h1>
+            <p className="set-desc">The open ones of all your projects on GitHub, GitLab and Bitbucket.</p></div>
+          <button type="button" className="btn outline" onClick={again}><Icon name="refresh" size={14} />Refresh</button>
+        </div>
+
+        <div className="pulls-filters">
+          <div className="pulls-whose" role="group" aria-label="Whose">
+            {WHOSE.map(([id, label]) => (
+              <button key={id} type="button" className="pill-btn" aria-pressed={whose === id} onClick={() => { setWhose(id); setCount(SHOWN); }}>
+                {label}{page && !waiting ? <span className="pulls-count"> {found.filter((pr) => isWhose(pr, id)).length}</span> : null}
+              </button>
+            ))}
+          </div>
+          <input type="search" className="input grow" aria-label="Search pull requests" placeholder="Search title, repository, author or branch" value={query} onChange={(e) => { setQuery(e.target.value); setCount(SHOWN); }} />
+          <Select aria-label="Project" value={projects.some((p) => p.id === project) ? project : ''} onValueChange={(id) => { setProject(id); setCount(SHOWN); }}>
+            <SelectOption value="">All projects</SelectOption>
+            {projects.map((p) => <SelectOption key={p.id} value={p.id}>{p.name}</SelectOption>)}
+          </Select>
+          <Select aria-label="State" value={state} onValueChange={(id) => { setState(id as State); setCount(SHOWN); }}>
+            {STATES.map(([id, label]) => <SelectOption key={id} value={id}>{label}</SelectOption>)}
+          </Select>
+        </div>
+
+        <p className="pulls-when faint small" role="status">
+          {page && (note || (page.reading ? 'Reading your projects...' : read ? `Read ${age(read)}.` : ''))}
+        </p>
+
+        {error && (page ? <p role="alert" className="error small">{error} Showing what was read last.</p> : <LoadError what="your pull requests" reason={error} onRetry={again} />)}
+
+        {missing.length > 0 && (
+          <ul className="pulls-missing" aria-label="Not shown">
+            {missing.map(({ key, text, settings }) => (
+              <li key={key}><span>{text}</span>
+                {settings && <button type="button" className="btn sm outline" onClick={() => onOpenSettings(settings)}>{settings} settings</button>}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {waiting && !error && <SkRows n={6} icon={false} />}
+        {!waiting && shown.length === 0 && nothing && <EmptyState {...nothing} />}
+        {shown.length > 0 && (
+          <ul className="pulls-list" aria-label="Open pull requests">
+            {shown.slice(0, count).map((pr) => <Row key={pr.url} pr={pr} onOpenChat={onOpenChat} onOpenTab={onOpenTab} onStart={start} />)}
+          </ul>
+        )}
+        {shown.length > count && <button type="button" className="btn outline" onClick={() => setCount((n) => n + SHOWN)}>Show more</button>}
+      </div>
+    </main>
+  );
+}

@@ -3,6 +3,8 @@
 import { supabase } from '../../lib/supabase';
 import { disableDeviceNotifications } from '../../lib/notifications';
 import { forgetAllDevices } from '../../lib/remote-device';
+import { clearOutbox } from './outbox';
+import { clearAllOfflineHistory } from './offline-history';
 
 const PAGE = 1000;
 /** A table that was never created holds nothing to export. */
@@ -106,6 +108,8 @@ export async function deleteAccount(email: string): Promise<DeleteResult> {
   await disableDeviceNotifications({ localOnly: true, timeoutMs: 3000 }).catch(() => false);
   await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
   await forgetAllDevices().catch(() => undefined);
+  await clearOutbox();
+  await clearAllOfflineHistory().catch(() => undefined);
   clearNoyceStorage();
   return { ok: true };
 }

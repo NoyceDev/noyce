@@ -5,7 +5,7 @@ import test from 'node:test';
 import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
-const { mergeTail, pendingArrived, UNSEEN_AFTER_MS, unseenStatus } = await import(new URL('../app-ui/data/chat-tail.ts', import.meta.url));
+const { mergeTail, pendingArrived, takenFromQueue, UNSEEN_AFTER_MS, unseenStatus } = await import(new URL('../app-ui/data/chat-tail.ts', import.meta.url));
 
 const msg = (id, role = 'assistant', text = id, at = '2026-12-06T10:00:00Z') => ({ id, role, text, tool: null, at });
 
@@ -99,4 +99,26 @@ test('legitimate newly sent message with no reply after it stays pending and tri
   const afterTimeout = unseenStatus(history, [followUp], arrived, 'idle', sendMs + UNSEEN_AFTER_MS);
   assert.equal(afterTimeout.unseen, followUp);
   assert.equal(afterTimeout.dueMs, 0);
+});
+
+test('a message that waited in the queue is known however late the phone hears of it', () => {
+  // It went out ten minutes ago, the agent has answered since, and the phone comes back only now.
+  const began = Date.parse('2026-12-06T10:00:00Z');
+  const seen = { last: 'a1', at: began };
+  const saved = [msg('u0', 'user', 'continue'), msg('a1'), msg('u1', 'user', 'continue', '2026-12-06T10:00:20Z'), msg('a2')];
+  assert.equal(takenFromQueue(saved, 'continue', seen, 0), null);
+  // The page was read anew and no longer holds what the chat ended with then.
+  assert.equal(takenFromQueue(saved.slice(2), 'continue', seen, 0), null);
+  // Not there yet: it is shown, and goes when its copy comes, also one from long ago or with other words.
+  const mark = takenFromQueue(saved.slice(0, 2), 'continue', seen, 0);
+  assert.deepEqual(mark, { last: 'a1', ahead: 0, since: began });
+  const shown = msg('local-1', 'user', 'continue', '2026-12-06T10:12:00Z');
+  assert.equal(pendingArrived(saved.slice(0, 2), shown, mark), false, 'the earlier "continue" is another one');
+  assert.equal(pendingArrived(saved, shown, mark), true);
+  assert.equal(pendingArrived(saved.slice(2), shown, mark), true);
+  // One of yours that came in between is not it.
+  const between = [...saved.slice(0, 2), msg('u2', 'user', 'stop that')];
+  const second = takenFromQueue(between, 'continue', seen, 0);
+  assert.equal(pendingArrived(between, shown, second), false);
+  assert.equal(pendingArrived([...between, msg('u3', 'user', '<w>continue</w> and more')], shown, second), true);
 });

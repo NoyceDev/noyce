@@ -193,7 +193,7 @@ test.describe('after a day with him', () => {
     await expect(page.getByText('Checked by a second agent')).toBeVisible();
     await page.getByRole('button', { name: 'Send it' }).click();
     await expect.poll(() => asked).toMatchObject({ op: 'approve', task: 't1', seen: { o1: PR } });
-    await expect(page.getByRole('alert')).toContainText('Have another look');
+    await expect(page.getByRole('alert').filter({ hasText: 'Have another look' })).toBeVisible();
   });
 
   test('behind his name are reminders, lists and what he knows', async ({ page }) => {

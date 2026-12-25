@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -126,14 +127,31 @@ for (const output of outputs) {
     console.log(`WROTE ${path.relative(root, output.destination)} (${normalized.length} bytes)`);
   }
 }
-// pdf.js comes ready to use; Noyce serves the package's own files, unchanged.
-const pdfjs = path.join(root, 'web/node_modules/pdfjs-dist');
-for (const [from, to] of [['legacy/build/pdf.min.mjs', 'pdf.min.mjs'], ['legacy/build/pdf.worker.min.mjs', 'pdf.worker.min.mjs'], ['LICENSE', 'PDFJS-LICENSE.txt']]) {
-  const text = (await readFile(path.join(pdfjs, from), 'utf8')).replace(/\r\n/g, '\n');
+// pdf.js, KaTeX and Mermaid come ready to use; Noyce serves them from /vendor, and the console loads
+// each only when a file or a reply needs it.
+const lf = async (file) => (await readFile(path.join(root, file), 'utf8')).replace(/\r\n/g, '\n');
+const pdfjs = 'web/node_modules/pdfjs-dist';
+const katex = 'web/node_modules/katex';
+const mermaid = 'web/node_modules/mermaid';
+const vendor = [
+  ['pdf.min.mjs', await lf(`${pdfjs}/legacy/build/pdf.min.mjs`)],
+  ['pdf.worker.min.mjs', await lf(`${pdfjs}/legacy/build/pdf.worker.min.mjs`)],
+  ['PDFJS-LICENSE.txt', await lf(`${pdfjs}/LICENSE`)],
+  ['katex.min.js', await lf(`${katex}/dist/katex.min.js`)],
+  // The fonts go into the style sheet, so a formula needs no further files (woff2 only).
+  ['katex.min.css', (await lf(`${katex}/dist/katex.min.css`)).replace(/src:url\(fonts\/([\w-]+)\.woff2\) format\("woff2"\)[^;}]*/g,
+    (_, name) => `src:url(data:font/woff2;base64,${readFileSync(path.join(root, katex, 'dist/fonts', `${name}.woff2`)).toString('base64')}) format("woff2")`)],
+  ['KATEX-LICENSE.txt', await lf(`${katex}/LICENSE`)],
+  // Mermaid runs in a worker: its own file, then Noyce's few lines that take a diagram and answer.
+  ['mermaid-worker.js', `${(await lf(`${mermaid}/dist/mermaid.min.js`)).trimEnd()}\n${await lf('scripts/mermaid-worker-shim.js')}`],
+  ['MERMAID-LICENSE.txt', `${await lf(`${mermaid}/LICENSE`)}\n${await lf(`${mermaid}/THIRD_PARTY_NOTICES`)}\n${await lf('web/node_modules/@mermaid-js/core/THIRD_PARTY_NOTICES')}`],
+];
+assert.doesNotMatch(vendor.find(([name]) => name === 'katex.min.css')[1], /url\(fonts\//, 'Every KaTeX font must be inside the style sheet');
+for (const [to, text] of vendor) {
   const destination = path.join(root, 'web/public/vendor', to);
   if (process.argv.includes('--check')) assert.equal((await readFile(destination, 'utf8')).replace(/\r\n/g, '\n'), text, `Stale ${path.relative(root, destination)}; run node scripts/build-local-console.mjs`);
   else await writeFile(destination, text, 'utf8');
 }
 if (process.argv.includes('--check')) {
-  console.log('PASS: local console, Monaco worker and pdf.js files match their sources');
+  console.log('PASS: local console, Monaco worker and vendor files match their sources');
 }
