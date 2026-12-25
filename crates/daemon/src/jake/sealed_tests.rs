@@ -2,8 +2,8 @@
 //! that is only signed in does not.
 
 use super::sealed::{
-    self, DOMAIN, HELD, IDLE, NEEDS_KEY, NOT_HERE, NOT_HIS, OF_ONE, Readers, Sessions, WINDOW,
-    held_as, load_readers, open_as_phone, seal_as_phone, test_keys, vouch, vouched_of,
+    self, DOMAIN, HELD, IDLE, NEEDS_KEY, NOT_HERE, NOT_HIS, OF_ONE, Readers, Sessions, Vouched,
+    WINDOW, held_as, load_readers, open_as_phone, seal_as_phone, test_keys, vouch, vouched_of,
 };
 use crate::remote::{CommandOrigin, dispatch_with_origin};
 use noyce_core::file_preview::encode_base64;
@@ -420,32 +420,46 @@ async fn a_notification_of_jake_is_sealed_only_with_a_key_that_came_under_his_ke
         key: key.to_owned(),
         ..open.clone()
     };
+    // What a phone sends to hand a key over, as this computer keeps it: the sealed request.
+    let came = |with: (&str, &Keyring), count: u64, key: &str| {
+        let made_for = with.1.generation();
+        let hand = json!({"type": "jake", "op": "push_key", "key": key, "generation": made_for});
+        let at = number("00112233445566778899aabbccddeeff", count);
+        Vouched::of(&seal_as_phone(with, &at, &hand), made_for)
+    };
     // Both gave this computer a push key as every paired phone does, in the open. Whoever
     // answers in a computer's place gets that key too, so nothing of Jake is sealed with it.
     let keys = vec![phone.clone(), tablet.clone()];
-    assert!(vouched_of(&Readers::new(), 1, &keys).is_empty());
+    let sealed_with = |ring: &Keyring| vouched_of(&load_readers(&path), &owner, ring, &keys);
+    assert!(vouched_of(&Readers::new(), &owner, &ring, &keys).is_empty());
     // The phone handed a key of its own over sealed with his key: his words are sealed with
     // that one, under the name the account's server knows the phone by.
     let own = "5".repeat(64);
-    vouch(&path, 1, "phone", &own);
-    let sealed_for = vouched_of(&load_readers(&path), 1, &keys);
+    vouch(&path, "phone", came(mine, 1, &own));
+    let sealed_for = sealed_with(&ring);
     assert_eq!(sealed_for, [his(&phone, &own)]);
     assert!(sealed_for.iter().all(|it| !keys.contains(it)));
+    // It is kept as it came, sealed with his key. The file shows no key, and a computer that
+    // has his key no more, or another one, opens nothing of what it kept.
+    assert!(!std::fs::read_to_string(&path).expect("file").contains(&own));
+    let stranger = Keyring::new(JakeKey::first([1; 32], [2; 32]));
+    assert!(sealed_with(&stranger).is_empty());
     // A phone that handed over the very key every computer gets is given no words.
-    vouch(&path, 1, "tablet", &tablet.key);
-    assert_eq!(vouched_of(&load_readers(&path), 1, &keys), sealed_for);
+    vouch(&path, "tablet", came(mine, 2, &tablet.key));
+    assert_eq!(sealed_with(&ring), sealed_for);
     // A phone this computer has no address for gets nothing.
     let only_tablet = std::slice::from_ref(&tablet);
-    assert!(vouched_of(&load_readers(&path), 1, only_tablet).is_empty());
+    assert!(vouched_of(&load_readers(&path), &owner, &ring, only_tablet).is_empty());
     // A removal starts the next key: what came under the key of before seals nothing any
     // more, and is not kept either. Every device that had that key had this one too.
-    assert!(vouched_of(&load_readers(&path), 2, &keys).is_empty());
+    let (_, after) = test_keys(2);
+    assert!(sealed_with(&after).is_empty());
     let next = "6".repeat(64);
-    vouch(&path, 2, "tablet", &next);
-    let after = vouched_of(&load_readers(&path), 2, &keys);
-    assert_eq!(after, [his(&tablet, &next)]);
-    let written = std::fs::read_to_string(&path).expect("file");
-    assert!(written.contains(&next) && !written.contains(&own));
+    vouch(&path, "tablet", came((owner.as_str(), &after), 3, &next));
+    assert_eq!(sealed_with(&after), [his(&tablet, &next)]);
+    assert_eq!(load_readers(&path).len(), 1);
+    // And a computer that is still at the key of before reads nothing that came under the next.
+    assert!(sealed_with(&ring).is_empty());
 
     let asked = async {
         let session = opened(&db, "phone").await;

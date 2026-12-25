@@ -25,9 +25,7 @@ use super::devices::{self, Asked};
 use super::house::Seat;
 use crate::remote::{CommandOrigin, dispatch_with_origin};
 use chrono::Utc;
-#[cfg(test)]
-use noyce_core::jake::keyring::Keyring;
-use noyce_core::jake::keyring::{Exchange, Side};
+use noyce_core::jake::keyring::{Exchange, Keyring, Side};
 use noyce_store::{Database, PushKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -286,13 +284,69 @@ static LOOKED: AtomicI64 = AtomicI64::new(0);
 /// The key a phone opens Jake's words in a notification with. It is a key of the phone's own for
 /// this, made for one generation of his key, and it comes only inside a request sealed with that
 /// key: the key a phone gives for every chat's notifications goes to whatever answers as a
-/// computer, so his words are never sealed for that one. It cannot be printed.
+/// computer, so his words are never sealed for that one. It is kept as it came, inside that
+/// request: a computer that has his key no more, however that came, opens none of what it kept,
+/// and nobody who reads its disk does. It cannot be printed.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Vouched {
     /// Jake's generation it was handed over under.
     generation: i64,
-    /// The key, in hex.
-    secret: String,
+    /// The number this computer gave out for the request.
+    computer: String,
+    /// The number the phone made for it.
+    phone: String,
+    /// The request, as the phone sealed it with his key.
+    sealed: String,
+}
+
+impl Vouched {
+    /// What is kept of a sealed request that handed a key over under `generation`.
+    pub(super) fn of(request: &Value, generation: i64) -> Self {
+        let word = |key: &str| request[key].as_str().unwrap_or_default().to_owned();
+        Self {
+            generation,
+            computer: word("computer"),
+            phone: word("phone"),
+            sealed: word("sealed"),
+        }
+    }
+
+    /// The key inside, for a computer whose newest key of his is the one it came under.
+    fn key(&self, owner: &str, ring: &Keyring) -> Option<String> {
+        let with = Exchange {
+            computer: self.computer.clone(),
+            phone: self.phone.clone(),
+        };
+        let inner = unsealed(owner, ring, self.generation, &with, &self.sealed)?;
+        handed(&inner, self.generation).map(str::to_owned)
+    }
+}
+
+/// What is inside a request that a phone sealed with Jake's newest key, of `generation`, for the
+/// numbers of `with`. Nothing for anything else.
+fn unsealed(
+    owner: &str,
+    ring: &Keyring,
+    generation: i64,
+    with: &Exchange,
+    sealed: &str,
+) -> Option<Value> {
+    let sealed = crate::plugins::decode_base64(sealed)?;
+    let inside = ring
+        .open_exchange(owner, generation, Side::Phone, with, &sealed)
+        .ok()?;
+    let his = inside.strip_prefix(DOMAIN)?;
+    serde_json::from_slice(his).ok()
+}
+
+/// The key for his words that an opened request hands over: one the phone made for the key of
+/// his of `generation`. One made for a key of before went to every device that had that key.
+fn handed(inner: &Value, generation: i64) -> Option<&str> {
+    let key = inner["key"].as_str()?;
+    let his = inner["type"] == "jake"
+        && inner["op"] == "push_key"
+        && inner["generation"].as_i64() == Some(generation);
+    (his && crate::account_devices::is_hex(key, 64)).then_some(key)
 }
 
 /// By the device Remote knows the phone as.
@@ -309,19 +363,12 @@ pub(super) fn load_readers(path: &Path) -> Readers {
         .unwrap_or_default()
 }
 
-/// Keeps the key `device` handed over under Jake's `generation`, in a file only its owner reads.
-pub(super) fn vouch(path: &Path, generation: i64, device: &str, key: &str) {
+/// Keeps what `device` handed over under his key, in a file only its owner reads.
+pub(super) fn vouch(path: &Path, device: &str, came: Vouched) {
     let mut all = load_readers(path);
-    let vouched = Vouched {
-        generation,
-        secret: key.to_owned(),
-    };
-    if all.get(device) == Some(&vouched) {
-        return;
-    }
     // What came under a key of before seals nothing any more.
-    all.retain(|_, it| it.generation >= generation);
-    all.insert(device.to_owned(), vouched);
+    all.retain(|_, it| it.generation >= came.generation);
+    all.insert(device.to_owned(), came);
     // Not saved means his words wait for the phone's next connection.
     let saved = serde_json::to_vec(&all)
         .ok()
@@ -332,16 +379,21 @@ pub(super) fn vouch(path: &Path, generation: i64, device: &str, key: &str) {
 }
 
 /// What Jake's words are sealed with, for each phone of `keys` that handed a key over sealed with
-/// his key of `generation`: that key, under the name the account's server knows the phone's
-/// notifications by. The key of `keys` itself came in the open and may be anybody's, so a phone
-/// that handed over that very one gets no words.
-pub(super) fn vouched_of(all: &Readers, generation: i64, keys: &[PushKey]) -> Vec<PushKey> {
+/// the newest key of his in `ring`: that key, under the name the account's server knows the
+/// phone's notifications by. The key of `keys` itself came in the open and may be anybody's, so a
+/// phone that handed over that very one gets no words.
+pub(super) fn vouched_of(
+    all: &Readers,
+    owner: &str,
+    ring: &Keyring,
+    keys: &[PushKey],
+) -> Vec<PushKey> {
     let his = |open: &PushKey| {
-        let own = all.get(&open.device)?;
-        (own.generation == generation && own.secret != open.key).then(|| PushKey {
+        let own = all.get(&open.device)?.key(owner, ring)?;
+        (own != open.key).then(|| PushKey {
             device: open.device.clone(),
             kid: open.kid.clone(),
-            key: own.secret.clone(),
+            key: own,
         })
     };
     keys.iter().filter_map(his).collect()
@@ -356,7 +408,7 @@ pub(crate) fn push_keys(keys: &[PushKey]) -> Vec<PushKey> {
         Held::Stopped => Vec::new(),
         Held::Keys(seated) => {
             let readers = load_readers(&readers_path());
-            vouched_of(&readers, seated.ring.generation(), keys)
+            vouched_of(&readers, &seated.owner, &seated.ring, keys)
         }
     }
 }
@@ -472,15 +524,7 @@ async fn sealed(
     if !known {
         return refusal(NO_SESSION, generation);
     }
-    let inside = crate::plugins::decode_base64(word("sealed")).and_then(|sealed| {
-        ring.open_exchange(owner, asked, Side::Phone, &with, &sealed)
-            .ok()
-    });
-    let inner = inside
-        .as_deref()
-        .and_then(|inside| inside.strip_prefix(DOMAIN))
-        .and_then(|inside| serde_json::from_slice::<Value>(inside).ok());
-    let Some(inner) = inner else {
+    let Some(inner) = unsealed(owner, ring, asked, &with, word("sealed")) else {
         return refusal(NEEDS_KEY, generation);
     };
     // Only now: what did not open uses up no number, and what opened is answered once.
@@ -490,7 +534,7 @@ async fn sealed(
     if !fresh {
         return refusal(NO_SESSION, generation);
     }
-    let reply = answer(db, inner, device, generation).await;
+    let reply = answer(db, inner, device, generation, request).await;
     let mut salt = [0; 16];
     let sealed = getrandom::fill(&mut salt).ok().and_then(|()| {
         let content = [DOMAIN, reply.to_string().as_bytes()].concat();
@@ -505,21 +549,24 @@ async fn sealed(
     }
 }
 
-/// Answers what was inside a sealed request.
-async fn answer(db: &Arc<Mutex<Database>>, inner: Value, device: &str, generation: i64) -> Value {
+/// Answers what was inside the sealed request `came`.
+async fn answer(
+    db: &Arc<Mutex<Database>>,
+    inner: Value,
+    device: &str,
+    generation: i64,
+    came: &Value,
+) -> Value {
     if !covers(&inner) {
         return json!({"type": "error", "request_type": inner["type"], "message": NOT_HIS});
     }
     if inner["type"] == "jake" && inner["op"] == "push_key" {
         // This phone's key for his words in a notification. It is taken only here, and only
-        // when the phone made it for the key of his this request was sealed with: one made for
-        // a key of before went to every device that had that key.
-        let key = inner["key"].as_str().unwrap_or_default();
-        let made_for = inner["generation"].as_i64() == Some(generation);
-        if !made_for || !crate::account_devices::is_hex(key, 64) {
+        // when the phone made it for the key of his this request was sealed with.
+        if handed(&inner, generation).is_none() {
             return json!({"type": "error", "request_type": "jake", "message": NO_PUSH_KEY});
         }
-        vouch(&readers_path(), generation, device, key);
+        vouch(&readers_path(), device, Vouched::of(came, generation));
         return json!({"type": "jake"});
     }
     let work = Box::pin(dispatch_with_origin(db, inner, CommandOrigin::Remote));
