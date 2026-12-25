@@ -38,6 +38,7 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - A phone that waits for your computer to accept it says so, instead of "not connected".
 - An agent in WSL can name its own folders when it makes a worktree, a worker plan or a scheduled task.
 - "Restart to update" did nothing in the first half minute after the download.
+- Quitting Noyce could leave its background service running, and quitting twice in a row could leave Noyce itself open without a window.
 - Errors in bots, workers and chat tools say what to do next.
 - Signing in or out on the phone or the website could leave an empty page until you loaded it again.
 - On a phone, a question taller than the screen hid its buttons, so a first chat in a project could not be started.

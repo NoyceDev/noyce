@@ -43,12 +43,12 @@ export function childRunning<T extends { pid?: number; exitCode: number | null; 
  * Starts the daemon and waits until `read` finds it answering, or the deadline passes. A running
  * daemon keeps its lock, so a copy started next to it only prints "already active" and exits.
  * Starting regardless means a stale daemon.json whose PID now belongs to another process cannot
- * keep Noyce from opening.
+ * keep Noyce from opening. `spawnDaemon` starts nothing and returns null once Noyce quits; that ends the wait.
  */
-export async function startDaemon(spawnDaemon: () => { exitedEarly: () => boolean }, read: () => Promise<string | null>, deadlineMs = 40_000, intervalMs = 250): Promise<string | null> {
+export async function startDaemon(spawnDaemon: () => { exitedEarly: () => boolean } | null, read: () => Promise<string | null>, deadlineMs = 40_000, intervalMs = 250): Promise<string | null> {
   let spawned = spawnDaemon();
   let retried = false;
-  for (const deadline = Date.now() + deadlineMs; Date.now() < deadline;) {
+  for (const deadline = Date.now() + deadlineMs; spawned && Date.now() < deadline;) {
     await new Promise(resolve => setTimeout(resolve, intervalMs));
     const url = await read();
     if (url) return url;

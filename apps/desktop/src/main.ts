@@ -88,7 +88,9 @@ async function offerCliOnce(parent: BrowserWindow): Promise<void> {
   }
 }
 
-function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean } {
+function spawnDaemonBinary(): { child: ChildProcess; exitedEarly: () => boolean } | null {
+  // The regular look at the daemon goes on while Noyce quits, and would bring back the one just stopped.
+  if (quitting) return null;
   const binary = noyceBinary();
   let exited = false;
   const child = spawn(binary, ['daemon'], {
@@ -119,6 +121,7 @@ async function connectDaemon(): Promise<string> {
   if (running) return running;
   const url = await startDaemon(spawnDaemonBinary, () => readDaemon(dataHome()));
   if (url) return url;
+  if (quitting) throw new Error('Noyce is quitting.');
   desktopLog('the local daemon did not start or answer its health check in time');
   throw new Error('The local daemon could not be started. Check the installation and try again.');
 }
@@ -645,7 +648,7 @@ async function start(): Promise<void> {
     tray = null;
   }
   await current.loadURL(url);
-  if(!process.argv.includes('--background')) showWindow();
+  if(!updateCheck && !process.argv.includes('--background')) showWindow();
   setTimeout(() => { void offerCliOnce(current); }, 4000);
   if (!tray) {
     void dialog.showMessageBox(current, { type: 'info', message: 'System tray unavailable', detail: 'Keep this window open to use Noyce. Closing it quits the desktop shell; the daemon keeps running.' });
@@ -732,6 +735,8 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
       return;
     }
     quitting = true;
+    // Asked to quit once more, such as by a second Cmd+Q, there is no window left to hide.
+    exitInstallChecked = true;
     for (const profile of browserProfiles.values()) {
       try {
         const s = session.fromPartition(profile.partition);
@@ -751,6 +756,7 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
     if (!tray) app.quit();
   });
   app.whenReady().then(start).catch(() => {
+    if (quitting) return;
     // Nobody is there to read it: the update helper puts the old version back.
     if (updateCheck) { app.exit(1); return; }
     dialog.showErrorBox('Noyce could not start', 'Check that the local daemon is installed and try again.');
