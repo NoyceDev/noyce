@@ -1,7 +1,7 @@
 // Projects as folders with their chats nested, newest first. Scratch, temp and per-agent
 // folders stay hidden until asked for.
 import { BrandIcon } from '../ui/BrandIcon';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { ChatActions } from '../ui/ChatActions';
@@ -16,11 +16,13 @@ import { JakeFace, JakeMark } from '../ui/jake/JakeFace';
 import { openProjectTrust } from '../ui/ProjectTrust';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePref } from '../ui/prefs';
+import { useTicking } from '../ui/steady';
 import { usePopoverFocus } from '../ui/popover-focus';
 import { onMenuKey } from '../ui/roving';
 import { badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
 import { shouldShowInSidebar, workerChatTitle } from '../ui/workers';
 import { chatMachine, chatMachineLine, isRemoteChat } from '../data/machines';
+import type { MachineInventory } from '../data/machines';
 import { useMachines } from '../data/use-machines';
 import { trustFolder } from '../data/new-chat-place';
 
@@ -47,8 +49,44 @@ function parentFolder(p?: Project): string {
   return parent.replace(/^(?:[A-Za-z]:|\\\\[^\\]+\\[^\\]+)?[\\/](?:Users|home)[\\/][^\\/]+/i, '~');
 }
 
+/** One chat. Drawn again only when something it shows changed, its age and its dot included. */
+const ChatRow = memo(function ChatRow({ chat: c, current, machines, conflict: cf, hit, source, onOpen, onChanged }: {
+  chat: Chat;
+  current: boolean;
+  machines: MachineInventory | null;
+  conflict?: ConflictEntry;
+  /** What was said in it that matches the search. */
+  hit?: string;
+  source: Source;
+  onOpen: (id: string) => void;
+  onChanged: (id: string, action: string) => Promise<unknown>;
+}) {
+  const dot = useTicking(() => dotState(c));
+  const when = useTicking(() => ago(c.lastAt));
+  const where = chatMachine(c, machines);
+  const line = where ? chatMachineLine(where) : null;
+  return (
+    <div className="chat-row-wrap"><button type="button" className="chat-row" data-machine={where ? 'remote' : undefined} aria-current={current ? 'page' : undefined} onClick={() => onOpen(c.id)}>
+      <span className={`dot ${dot}`} aria-label={dot === 'none' ? undefined : dot === 'running' ? 'Running' : 'Needs you'} />
+      {c.byJake && <span className="by-jake" title="Started by Jake"><JakeMark size={15} /><span className="sr-only">Started by Jake</span></span>}
+      <span className="title">{workerChatTitle(c)}</span>
+      {source.kind === 'local' && c.remoteExposed && <span className="remote-chat-badge" title="Shared with Remote"><Icon name="cloud" size={13} /><span className="sr-only">Remote</span></span>}
+      {cf && <span className="cf-badge" title={badgeTitle(cf)}>{badgeLabel(cf)}</span>}
+      {c.hibernated && <span className="hibernated-badge" title="Hibernated: paused to save memory"><Icon name="moon" size={12} /><span className="sr-only">Hibernated</span></span>}
+      <span className="when">{when}</span>
+      {where && line && (
+        <span className="chat-machine" data-disconnected={where.disconnected || undefined} title={line.title}>
+          <Icon name={where.disconnected ? 'wifi-off' : 'server'} size={12} /><span className="ellipsis">{line.text}</span>
+        </span>
+      )}
+      {hit && <span className="hit">{hit}</span>}
+    </button>
+      <ChatActions chat={c} source={source} onChanged={onChanged} />
+    </div>
+  );
+});
 
-export function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts, jakeWaits = false, jakeMood = 'watching', jakeOutfit, jakeLine }:  {
+export const Sidebar = memo(function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, conflicts, jakeWaits = false, jakeMood = 'watching', jakeOutfit, jakeLine }:  {
   /** True when the sidebar shows icons only; the nav rows then need a tooltip for their name. */
   collapsed?: boolean;
   /** Predicted merge conflicts by worktree session id. */
@@ -255,29 +293,11 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
                   </div>
                 )}
               </div>
-              {isOpen && list.map((c) => {
-                const where = chatMachine(c, machines);
-                const line = where ? chatMachineLine(where) : null;
-                return (
-                <div className="chat-row-wrap" key={c.id}><button type="button" className="chat-row" data-machine={where ? 'remote' : undefined} aria-current={chatId === c.id || (chatId && chatId === c.hostedId) ? 'page' : undefined} onClick={() => onOpenChat(c.id)}>
-                  <span className={`dot ${dotState(c)}`} aria-label={dotState(c) === 'none' ? undefined : dotState(c) === 'running' ? 'Running' : 'Needs you'} />
-                  {c.byJake && <span className="by-jake" title="Started by Jake"><JakeMark size={15} /><span className="sr-only">Started by Jake</span></span>}
-                  <span className="title">{workerChatTitle(c)}</span>
-                  {source.kind === 'local' && c.remoteExposed && <span className="remote-chat-badge" title="Shared with Remote"><Icon name="cloud" size={13} /><span className="sr-only">Remote</span></span>}
-                  {(() => { const cf = conflicts?.get(c.id) ?? (c.hostedId ? conflicts?.get(c.hostedId) : undefined); return cf ? <span className="cf-badge" title={badgeTitle(cf)}>{badgeLabel(cf)}</span> : null; })()}
-                  {c.hibernated && <span className="hibernated-badge" title="Hibernated: paused to save memory"><Icon name="moon" size={12} /><span className="sr-only">Hibernated</span></span>}
-                  <span className="when">{ago(c.lastAt)}</span>
-                  {where && line && (
-                    <span className="chat-machine" data-disconnected={where.disconnected || undefined} title={line.title}>
-                      <Icon name={where.disconnected ? 'wifi-off' : 'server'} size={12} /><span className="ellipsis">{line.text}</span>
-                    </span>
-                  )}
-                  {found.get(c.id) && <span className="hit">{found.get(c.id)}</span>}
-                </button>
-                  <ChatActions chat={c} source={source} onChanged={onChanged} />
-                </div>
-                );
-              })}
+              {isOpen && list.map((c) => (
+                <ChatRow key={c.id} chat={c} current={chatId === c.id || Boolean(chatId && chatId === c.hostedId)} machines={machines}
+                  conflict={conflicts?.get(c.id) ?? (c.hostedId ? conflicts?.get(c.hostedId) : undefined)} hit={found.get(c.id)}
+                  source={source} onOpen={onOpenChat} onChanged={onChanged} />
+              ))}
               {isOpen && g.chats.length > PER_PROJECT && !expanded[g.key] && (
                 <button type="button" className="hidden-note" style={{ paddingLeft: 40 }} onClick={() => setExpanded({ ...expanded, [g.key]: true })}>
                   Show {g.chats.length - PER_PROJECT} more
@@ -316,4 +336,4 @@ export function Sidebar({ collapsed = false, chats, projects, searchContent, wid
       )}
     </nav>
   );
-}
+});

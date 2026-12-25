@@ -8,12 +8,14 @@ import { LiveActivityPill } from '../ui/LiveActivityPill';
 // run-out switch inline, and the overview panel on the right.
 import { dotState } from '../data/activity';
 import { addPaneChoices, chatPaneChoices } from './addPaneChoices';
+import { keepSame } from '../data/keep-same';
 import { keepRecent, recentMessages } from '../data/recent-chats';
+import { useSteady, useTicking } from '../ui/steady';
 import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from './paneSwap';
 import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { chatMatches, conversationKey } from '../data/snapshot-chats';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useViewportMenu } from '../ui/use-viewport-menu';
 import { limitsForOrigin, limitsOriginOfWorkspace, originOfWorkspace } from '../data/limits-origin';
@@ -158,20 +160,28 @@ function describeStep(messages: Message[]): string | null {
  * A thin rail of ticks along the chat's right edge, one per message you sent. Hover shows the
  * message, a click scrolls to it, and the tick for the part you are reading is lit.
  */
-function AskRail({ scroller, asks }: { scroller: React.RefObject<HTMLDivElement | null>; asks: Message[] }) {
+function AskRail({ scroller, messages }: { scroller: React.RefObject<HTMLDivElement | null>; messages: Message[] | null }) {
+  const asks = useMemo(() => (messages || []).filter((m) => m.role === 'user' && ownWords(m.text).trim()).map((m) => (splitSideContext(m.text) ? { ...m, text: ownWords(m.text) } : m)), [messages]);
   const [current, setCurrent] = useState<string | null>(null);
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
+    let frame = 0;
     const update = () => {
+      frame = 0;
       const top = el.getBoundingClientRect().top + 80;
       let seen: string | null = null;
-      el.querySelectorAll<HTMLElement>('[data-ask]').forEach((n) => { if (n.getBoundingClientRect().top <= top) seen = n.dataset.ask || null; });
+      for (const n of el.querySelectorAll<HTMLElement>('[data-ask]')) {
+        if (n.getBoundingClientRect().top > top) break;
+        seen = n.dataset.ask || null;
+      }
       setCurrent(seen ?? asks[0]?.id ?? null);
     };
     update();
-    el.addEventListener('scroll', update, { passive: true });
-    return () => el.removeEventListener('scroll', update);
+    // A scroll can report many times before the next frame; one look per frame is enough.
+    const onScroll = () => { frame ||= requestAnimationFrame(update); };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => { el.removeEventListener('scroll', onScroll); cancelAnimationFrame(frame); };
   }, [scroller, asks]);
   if (asks.length < 2) return null;
   return (
@@ -349,9 +359,17 @@ type OpenImages = {
   buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined;
 };
 
-/** One entry of the transcript: your message, a reply, a thought or a group of tool steps. */
-function MessageRow({ b, ...props }: { b: Block } & Omit<Parameters<typeof MessageBody>[0], 'b'>) {
+/**
+ * One entry of the transcript: your message, a reply, a thought or a group of tool steps. Drawn
+ * again only when something about it changed, so everything passed to it has to stay the same.
+ */
+const MessageRow = memo(function MessageRow({ b, ...props }: { b: Block } & Omit<Parameters<typeof MessageBody>[0], 'b'>) {
   return <MessageBoundary source={props.source} text={b.kind === 'tools' ? '' : b.m.text}><MessageBody b={b} {...props} /></MessageBoundary>;
+});
+
+/** When a message was sent; it moves on by itself. */
+function Sent({ at }: { at: string }) {
+  return <span title={new Date(at).toLocaleString()}>{useTicking(() => stamp(at))}</span>;
 }
 
 function MessageBody({ source, chatId, b, focusEventId, handoff, tapped, his, picture, onOpen, onImageLoaded, buildGallery, onToast }: OpenImages & {
@@ -389,7 +407,7 @@ function MessageBody({ source, chatId, b, focusEventId, handoff, tapped, his, pi
       <ReplyMarkdown text={b.m.text} picture={picture} />
       <div className="reply-meta">
         <CopyButton text={b.m.text} label="Copy reply" />
-        <span title={new Date(b.m.at).toLocaleString()}>{stamp(b.m.at)}</span>
+        <Sent at={b.m.at} />
         <MessageMarks source={source} chatId={chatId} eventId={b.m.id} onToast={onToast} />
       </div>
     </div>
@@ -654,7 +672,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
       if (sel && !sel.isCollapsed && scroller.current?.contains(sel.anchorNode)) { heldLatest.current = m; finish(null); return; }
       heldLatest.current = null;
       shownNow.current = m;
-      setLatest(m);
+      setLatest((now) => keepSame(now, m));
       if (!pagedOlder.current && !partial) setMore(m.length >= CHAT_PAGE || Boolean(source.hasMoreOfflineMessages?.(chat.id)));
       finish(null);
     }).catch((e: Error) => {
@@ -802,12 +820,14 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   }, [focusEventId, latest, older, more, fresh, loadOlder, onFocused]);
 
   const groupKeys = useRef(new Map<string, string>());
-  const view = useMemo(() => blocks(messages || [], groupKeys.current), [messages]);
+  const drawn = useRef<Block[]>([]);
+  // Memoised rows compare what they get by identity: an entry nothing happened to stays the same one.
+  const view = useMemo(() => (drawn.current = keepSame(drawn.current, blocks(messages || [], groupKeys.current))), [messages]);
   const chatImageSlots = useMemo(() => collectChatImageSlots(messages || []), [messages]);
   const loadedImages = useRef(new Map<string, { name: string; dataUrl: string }>());
   useEffect(() => { loadedImages.current.clear(); }, [chat.id]);
   const onImageLoaded = useCallback((key: string, entry: { name: string; dataUrl: string }) => { cacheBounded(loadedImages.current, key, entry, 32); }, []);
-  const buildGallery = useCallback((clickedKey: string, scope: 'reply' | 'chat') => buildChatGallery(chatImageSlots, loadedImages.current, clickedKey, scope), [chatImageSlots]);
+  const buildGallery = useSteady((clickedKey: string, scope: 'reply' | 'chat') => buildChatGallery(chatImageSlots, loadedImages.current, clickedKey, scope));
   const emptyNow = messages !== null && messages.length === 0;
   noMessages.current = emptyNow;
   // A chat that cannot be sent to stays that way when a network wobble reloads its row without the flag.
@@ -968,7 +988,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   const setupShown = Boolean(setup) && !(approvals.length > 0 && (setup?.blocker === 'permission' || setup?.blocker === 'setup'));
   // What says why Send is off: the offline banner, or the setup step.
   const blockedId = useId();
-  const openPreview = onOpenPreview;
+  const openPreview = useSteady(onOpenPreview);
   const pluginPrompts = usePluginContributions(source).commands;
   const openBrowser = onOpenBrowser;
   const openTerminal = () => onOpenTerminal();
@@ -979,7 +999,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         onSide={(text) => (onAskSideChat ? onAskSideChat(text) : setToast('Side chats open beside a chat. Open this chat in the workspace, then try again.'))}
         onNotice={setToast} />
       <SideChatBanner source={source} chat={chat} messages={messages} onOpenChat={onOpenChat} />
-      <AskRail scroller={scroller} asks={(messages || []).filter((m) => m.role === 'user' && ownWords(m.text).trim()).map((m) => (splitSideContext(m.text) ? { ...m, text: ownWords(m.text) } : m))} />
+      <AskRail scroller={scroller} messages={messages} />
       {fileChoice && (
         <div className="file-choice" role="group" aria-label={`Files named ${fileChoice.name}`}>
           <p className="meta">More than one file is named {fileChoice.name}. Open:</p>
