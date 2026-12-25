@@ -517,6 +517,103 @@ async fn checks_that_fail_again_on_the_same_commit_are_told_again() {
     }
 }
 
+/// The pull requests whose failed checks still are in the brief.
+async fn red(db: &Mutex<Database>) -> Vec<String> {
+    let items = db.lock().await.jake_brief_items(false).unwrap();
+    let red = items.into_iter().filter(|it| it.kind == BriefKind::CiRed);
+    let mut red: Vec<String> = red.map(|it| it.event.external_id).collect();
+    red.sort();
+    red
+}
+
+/// Failed checks as an earlier version of Noyce left them.
+async fn left_behind(db: &Mutex<Database>, id: &str, repo: &str, title: &str) {
+    let at = chrono::Utc::now() - chrono::Duration::days(2);
+    let mut event = super::watch::event(EventSource::Ci, EventKind::ChecksFailed, id, title, at);
+    event.repo = Some(repo.into());
+    // Two events of one pull request are never of the same moment.
+    event.updated_at += chrono::Duration::seconds(title.len().try_into().unwrap());
+    let db = db.lock().await;
+    let event = db.jake_insert_event(&event).unwrap().unwrap();
+    db.jake_add_brief_item(event, BriefKind::CiRed, None, at)
+        .unwrap();
+}
+
+async fn learn(db: &Arc<Mutex<Database>>, source: EventSource, polled: Polled) {
+    let settings = settings(&[source, EventSource::Ci]);
+    save(db, source, settings, move |seen| {
+        super::watch::news(seen, source, polled)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failed_checks_go_away_when_they_pass_or_the_pull_request_is_closed() {
+    let (fake, url) = serve().await;
+    let settings = settings(&[EventSource::Github, EventSource::Ci]);
+    let db = database(&settings);
+    left_behind(&db, "acme/shop#7", "acme/shop", "Merged long ago").await;
+    left_behind(&db, "acme/shop#88", "acme/shop", "Old title").await;
+    left_behind(&db, "acme/shop#88", "acme/shop", "Newer title").await;
+    left_behind(&db, "web/cart!7", "gitlab.com/web/cart", "On GitLab").await;
+    left_behind(
+        &db,
+        "acme/shop#7",
+        "bitbucket.org/acme/shop",
+        "On Bitbucket",
+    )
+    .await;
+    let others = ["acme/shop#7", "web/cart!7"];
+    let look = async |pulls: &[Value], change: fn(&mut Value)| {
+        let mut answer = github_answer(&[], &[], pulls);
+        answer["data"]["viewer"]["pullRequests"]["pageInfo"] = json!({ "hasNextPage": false });
+        change(&mut answer);
+        fake.answers(answer);
+        let polled = github::ask(&url, "t", &settings).await.unwrap();
+        learn(&db, EventSource::Github, polled).await;
+        red(&db).await
+    };
+    let all = [others[0], others[0], "acme/shop#88", others[1]];
+    let partly = |it: &mut Value| it["errors"] = json!([{ "message": "timeout" }]);
+    assert_eq!(look(&[], partly).await.len(), 4, "one pull request, once");
+    let cut = |it: &mut Value| {
+        it["data"]["viewer"]["pullRequests"]["pageInfo"]["hasNextPage"] = json!(true);
+    };
+    assert_eq!(look(&[], cut).await, all, "there are more");
+    let same = |_: &mut Value| {};
+    let failing = [others[0], "acme/shop#88", others[1]];
+    assert_eq!(look(&[pull("PENDING")], same).await, failing, "undecided");
+    assert_eq!(look(&[pull("FAILURE")], same).await, failing, "told once");
+    assert_eq!(look(&[pull("PENDING")], same).await, failing);
+    assert_eq!(look(&[pull("SUCCESS")], same).await, others);
+    assert_eq!(look(&[pull("FAILURE")], same).await, failing);
+    assert_eq!(look(&[], partly).await, failing);
+    assert_eq!(look(&[], same).await, others, "merged or closed");
+}
+
+#[tokio::test]
+async fn failed_checks_go_away_on_gitlab_too() {
+    let (fake, url) = serve().await;
+    let settings = settings(&[EventSource::Ci]);
+    let db = database(&settings);
+    let on = "https://gitlab.com/web/cart/-/merge_requests/88";
+    let look = async |status: Option<&str>, more: bool| {
+        let open = status.map(|it| gitlab_item(on, json!({ "headPipeline": { "status": it } })));
+        fake.answers(json!({ "data": { "currentUser": { "username": "sam",
+            "authoredMergeRequests": { "pageInfo": { "hasNextPage": more }, "nodes": open.into_iter().collect::<Vec<_>>() } } } }));
+        let polled = gitlab::ask(&url, "t", &settings, &[]).await.unwrap();
+        learn(&db, EventSource::Gitlab, polled).await;
+        red(&db).await
+    };
+    assert_eq!(look(Some("FAILED"), false).await, ["web/cart!88"]);
+    assert_eq!(look(Some("RUNNING"), false).await, ["web/cart!88"]);
+    assert_eq!(look(None, true).await, ["web/cart!88"]);
+    assert!(look(None, false).await.is_empty());
+    assert_eq!(look(Some("FAILED"), false).await, ["web/cart!88"]);
+    assert!(look(Some("SUCCESS"), false).await.is_empty());
+}
+
 fn gitlab_item(url: &str, more: Value) -> Value {
     let mut item = json!({ "iid": url.rsplit('/').next(), "title": "Fix cart", "webUrl": url,
         "updatedAt": "2026-12-22T05:00:00Z" });
@@ -905,6 +1002,7 @@ async fn bitbucket_answers_reviews_and_pipelines_and_one_closed_project_hides_no
     let all = settings(&[EventSource::Bitbucket, EventSource::Ci]);
     let polled = bitbucket::ask(&url, &config, &all, &repos).await.unwrap();
     assert!(polled.partial, "what the closed one showed is kept");
+    assert_eq!(polled.listed, ["checks:acme/shop#"]);
     let states: Vec<_> = polled
         .states
         .iter()
@@ -931,6 +1029,20 @@ async fn bitbucket_answers_reviews_and_pipelines_and_one_closed_project_hides_no
         .await
         .unwrap();
     assert_eq!(polled.states.len(), 1);
+    assert!(polled.listed.is_empty(), "checks were not asked for");
+
+    // Pull request 5 is open and its pipeline runs, 4 was merged, and one project says nothing.
+    let db = database(&all);
+    for (id, repo) in [
+        ("acme/shop#4", "acme/shop"),
+        ("acme/shop#5", "acme/shop"),
+        ("acme/gone#1", "acme/gone"),
+    ] {
+        left_behind(&db, id, &format!("bitbucket.org/{repo}"), "Cart").await;
+    }
+    let polled = bitbucket::ask(&url, &config, &all, &repos).await.unwrap();
+    learn(&db, EventSource::Bitbucket, polled).await;
+    assert_eq!(red(&db).await, ["acme/gone#1", "acme/shop#5"]);
 }
 
 #[tokio::test]

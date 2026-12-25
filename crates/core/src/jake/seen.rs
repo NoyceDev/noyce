@@ -25,6 +25,9 @@ pub struct Seen {
     /// Keys the source itself named this time, as opposed to kept ones.
     #[serde(skip)]
     named: BTreeSet<String>,
+    /// Beginnings of the keys of which the source listed everything this time.
+    #[serde(skip)]
+    listed: Vec<String>,
 }
 
 /// Something with a state, such as the checks of a pull request.
@@ -111,6 +114,17 @@ impl Seen {
         self.named.contains(key)
     }
 
+    /// Says of which keys the next answer lists everything, by how they begin.
+    pub fn lists(&mut self, beginnings: Vec<String>) {
+        self.listed = beginnings;
+    }
+
+    /// Whether the source listed everything of this kind just now, and this was not in it.
+    #[must_use]
+    pub fn gone(&self, key: &str) -> bool {
+        !self.named.contains(key) && self.listed.iter().any(|it| key.starts_with(it))
+    }
+
     /// Events for everything whose state changed since last time. What is not in `now` is
     /// forgotten, unless the answer was not `complete`.
     pub fn states(&mut self, now: Vec<StateNow>, complete: bool) -> Vec<JakeEvent> {
@@ -119,16 +133,17 @@ impl Seen {
         let mut news = Vec::new();
         for item in now {
             let known = before.remove(&item.key);
+            self.named.insert(item.key.clone());
             let Some(state) = item.state.map(str::to_owned).or_else(|| known.clone()) else {
                 continue;
             };
             if known.as_ref() != Some(&state) {
                 news.push(item.event);
             }
-            self.named.insert(item.key.clone());
             self.states.insert(item.key, state);
         }
         if !complete {
+            before.retain(|key, _| !self.gone(key));
             self.states.append(&mut before);
         }
         news
@@ -222,6 +237,27 @@ mod tests {
         for _ in 0..3 {
             assert!(poll(&mut seen, &[("B", 1)], false).is_empty());
         }
+    }
+
+    #[test]
+    fn only_a_whole_list_says_that_something_is_gone() {
+        let mut seen = Seen::default();
+        let now = |key: &str, state| StateNow {
+            key: key.into(),
+            state,
+            event: ticket(key, 1),
+        };
+        let both = ["checks:a#1", "checks:b#1"].map(|key| now(key, Some("failed")));
+        seen.states(both.to_vec(), true);
+        // One project did not answer.
+        seen.lists(vec!["checks:a#".into()]);
+        seen.states(Vec::new(), false);
+        assert!(seen.gone("checks:a#1") && !seen.gone("checks:b#1"));
+        assert_eq!(seen.state("checks:a#1"), None);
+        assert_eq!(seen.state("checks:b#1"), Some("failed"));
+        // Open, and its first checks still run.
+        seen.states(vec![now("checks:a#2", None)], false);
+        assert!(!seen.gone("checks:a#2"));
     }
 
     #[test]
