@@ -438,6 +438,7 @@ fn save_plans(db: &Database, plans: &[OrchestrationPlan]) -> Result<(), String> 
                 continue;
             };
             worker.told = worker.told.max(before.told);
+            let news = worker.news();
             crate::lead::tell(
                 db,
                 &lead,
@@ -445,7 +446,7 @@ fn save_plans(db: &Database, plans: &[OrchestrationPlan]) -> Result<(), String> 
                 &format!("{} of plan {} ({})", worker.id, plan.id, worker.agent),
                 &mut worker.told,
                 before.news().as_ref(),
-                worker.news().as_ref(),
+                news.as_ref(),
             );
         }
     }
