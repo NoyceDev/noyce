@@ -1165,7 +1165,7 @@ fn agent_choices_use_installs_found_before_the_read() {
     assert_eq!(choices[1]["origin"], "wsl:Ubuntu");
 }
 
-fn seed_tray_session(
+pub(crate) fn seed_tray_session(
     db: &mut Database,
     id: &str,
     agent: noyce_core::AgentId,
