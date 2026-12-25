@@ -9,6 +9,10 @@
 //! so a crash leaves both as they were. From that and from what is here follows what has to be
 //! written: nothing else has to be noted when something of his changes.
 //!
+//! An item with no other place on this computer can be a sign-in. It is kept as the sealed bytes the
+//! account has and opened only in memory, and so is what waits to be left for him: copies of the
+//! database are made, and nothing in them may open a service.
+//!
 //! An item is `{"name","value","by"}`, format [`FORMAT`]. `by` is the device that wrote it.
 //! Files and unfinished code are never in the account, only what they are called and who has them.
 
@@ -59,6 +63,9 @@ const OWN_SETTINGS: [&str; 7] = [
     "max_worktrees",
     "user_active_secs",
 ];
+
+/// Worked out for a phone and written along with a row (`phone.rs`). Not from a newer Noyce.
+const FOR_PHONES: [&str; 3] = ["shown", "said", "rows"];
 
 /// Jake's storage in the account, as far as items and messages go.
 pub(super) trait Storage: Send + Sync {
@@ -304,7 +311,7 @@ pub(super) struct Account {
     kept: Mutex<Kept>,
     /// A copy of the one in `kept`, to be read while something is being written.
     mark: StdMutex<Mark>,
-    /// The values that have no other place here, for [`read`].
+    /// The values that have no other place here, opened, as they are in the account.
     held: StdMutex<BTreeMap<String, Value>>,
 }
 
@@ -355,15 +362,23 @@ impl Account {
             // This one may know what an older one could only keep.
             mark.position = 0;
             let unknown = |it: &&JakeItem| {
-                it.more.is_some() || it.value.is_some() && !matches!(Place::of(&it.name), Place::Held)
+                it.more.is_some() || it.sealed.is_some() && !matches!(Place::of(&it.name), Place::Held)
             };
             let again = kept.items.values().filter(unknown);
             kept.again = again.map(|it| it.hashed.clone()).collect();
         }
         self.marked(&mut kept, mark.clone());
-        let held = kept.items.values().filter_map(held_value).collect();
-        *self.held() = held;
         Ok(mark)
+    }
+
+    /// Opens what is kept sealed here. What needs a key this computer does not have any more is
+    /// read from the account again once it is sealed with the newest one.
+    pub(super) async fn unlock(&self, seat: &Seated) {
+        let kept = self.kept.lock().await;
+        let held = |it: &&JakeItem| matches!(Place::of(&it.name), Place::Held);
+        let opened = kept.items.values().filter(held);
+        let opened = opened.filter_map(|it| Some((it.name.clone(), opened(seat, it)?)));
+        *self.held() = opened.collect();
     }
 
     pub(super) fn mark(&self) -> Mark {
@@ -494,7 +509,7 @@ impl Account {
         let news = gone.into_iter().map(|it| Opened {
             known: JakeItem {
                 print: None,
-                value: None,
+                sealed: None,
                 more: None,
                 ..it
             },
@@ -525,39 +540,50 @@ impl Account {
     ) -> Result<(), Trouble> {
         let learn = kept.mark.mine;
         let mut rows = Vec::new();
-        let mut done: Vec<JakeItem> = Vec::new();
+        // With the values that are kept in memory.
+        let mut done: Vec<(JakeItem, Option<Value>)> = Vec::new();
         for mut it in news {
             let name = it.known.name.clone();
             let place = Place::of(&name);
-            if learn || it.own || !it.known.seen.understood {
-                if matches!(place, Place::Held) {
-                    it.known.value = it.value.map(|it| it.to_string());
-                    all.names.push(name.clone());
+            // The bytes stay only of what has no other place here.
+            let sealed = it.known.sealed.take();
+            if let Place::Held = place {
+                let file = name.strip_prefix("file/").filter(|_| it.value.is_none());
+                // Written by the computer he is on. That something is missing proves nothing.
+                let old = kept.items.get(&name).map(|old| &old.seen);
+                let told = !learn && old != Some(&it.known.seen);
+                if let Some(file) = file.and_then(super::hop::own_file).filter(|_| told) {
+                    let _ = tokio::fs::remove_file(file).await;
                 }
+                all.names.push(name);
+                it.known.sealed = sealed.filter(|_| it.value.is_some());
+                done.push((it.known, it.value));
+                continue;
+            }
+            if learn || it.own || !it.known.seen.understood {
                 it.known.more = kept.items.get(&name).and_then(|it| it.more.clone());
-                done.push(it.known);
+                done.push((it.known, None));
                 continue;
             }
             all.names.push(name.clone());
             let value = it.value.map(at_home);
             match place {
-                Place::Held => it.known.value = value.map(|it| it.to_string()),
+                Place::Held => {}
                 Place::Rows => {
                     rows.push((it.known, value));
                     continue;
                 }
                 Place::Accounts => {
                     let carried = value.unwrap_or_else(|| json!({"accounts": []}));
-                    if let Err(error) = accounts::settle(&self.db, carried.clone()).await {
+                    if let Err(error) = accounts::settle(&self.db, carried).await {
                         // A computer without a place for passwords runs him without them.
                         tracing::warn!("Jake's accounts could not be kept here: {error}");
-                        it.known.value = Some(carried.to_string());
+                        it.known.sealed = sealed;
                     }
                 }
                 Place::Memory => {
                     let file = name.trim_start_matches("memory/").to_owned();
                     let text = value.map(|it| it.as_str().unwrap_or_default().to_owned());
-                    let again = text.clone();
                     let kept = tokio::task::spawn_blocking(move || match text {
                         Some(text) => memory::change(&file, |_| Ok((Some(text), ()))),
                         None => {
@@ -568,11 +594,11 @@ impl Account {
                     // A name this system cannot have is one memory less here, and not a deletion.
                     if let Err(error) = kept.await.map_err(|it| it.to_string())? {
                         tracing::warn!("a memory of Jake's could not be kept here: {error}");
-                        it.known.value = again.map(|it| json!(it).to_string());
+                        it.known.sealed = sealed;
                     }
                 }
             }
-            done.push(it.known);
+            done.push((it.known, None));
         }
         let mut mark = kept.mark.clone();
         mark.position = mark.position.max(position);
@@ -582,9 +608,9 @@ impl Account {
             db.atomically(|db| {
                 for (mut known, value) in rows {
                     known.more = put(db, &known.name, value)?;
-                    done.push(known);
+                    done.push((known, None));
                 }
-                for known in &done {
+                for (known, _) in &done {
                     db.jake_keep_item(known)?;
                 }
                 db.conn_execute_pref(MARK, &text)?;
@@ -592,17 +618,24 @@ impl Account {
             })
         })
         .await?;
-        let mut held = self.held();
-        for known in done {
-            // Its name was not known until now.
-            kept.items.retain(|_, it| it.hashed != known.hashed);
-            held.remove(&known.name);
-            held.extend(held_value(&known));
-            kept.items.insert(known.name.clone(), known);
-        }
-        drop(held);
+        // Its name may not have been known until now.
+        kept.items
+            .retain(|_, it| !done.iter().any(|(known, _)| known.hashed == it.hashed));
+        self.remember(kept, done);
         self.marked(kept, mark);
         Ok(())
+    }
+
+    /// The same in memory as on the disk.
+    fn remember(&self, kept: &mut Kept, done: Vec<(JakeItem, Option<Value>)>) {
+        let mut held = self.held();
+        for (known, value) in done {
+            match value {
+                Some(value) => held.insert(known.name.clone(), value),
+                None => held.remove(&known.name),
+            };
+            kept.items.insert(known.name.clone(), known);
+        }
     }
 
     /// Writes the next part of what changed here. `hurry`: also what can wait. `only` names the
@@ -624,7 +657,7 @@ impl Account {
         if !only.is_empty() {
             here.retain(|it, _| only.contains(it));
         }
-        let mut todo = changed_here(seat, &kept, &mut here, only.is_empty());
+        let mut todo = changed_here(seat, &kept, &self.held(), &mut here, only.is_empty());
         let waits = |it: &Todo| it.name.starts_with("row/jake_cursor/");
         if !hurry && todo.iter().all(waits) {
             // Where he left off with a service. Noted with the next change of something else.
@@ -661,16 +694,20 @@ impl Account {
                 "format": item.format, "deleted": item.deleted, "sealed": hex(&item.sealed),
                 "inbox": inbox.filter(|_| call.is_empty()),
             }));
-            done.push(JakeItem {
+            let place = Place::of(&it.name);
+            let value = content.as_deref().filter(|_| matches!(place, Place::Held));
+            // Also what this computer could not put in its place.
+            let keep = value.is_some() || known.is_some_and(|it| it.sealed.is_some());
+            let known = JakeItem {
                 hashed: item.name,
                 seen,
                 print: it.print,
-                value: matches!(Place::of(&it.name), Place::Held)
-                    .then(|| content_value(content.as_deref()))
-                    .flatten(),
+                sealed: (keep && content.is_some()).then_some(item.sealed),
+                format: FORMAT,
                 more: known.and_then(|it| it.more.clone()),
                 name: it.name,
-            });
+            };
+            done.push((known, value.and_then(content_value)));
         }
         if call.is_empty() {
             return Ok(Pushed::default());
@@ -694,7 +731,7 @@ impl Account {
     async fn wrote(
         &self,
         kept: &mut Kept,
-        done: Vec<JakeItem>,
+        done: Vec<(JakeItem, Option<Value>)>,
         last: Option<i64>,
         many: i64,
     ) -> Result<(), Trouble> {
@@ -704,7 +741,7 @@ impl Account {
             mark.position += many;
         }
         let text = said_mark(&mark)?;
-        let keep = done.clone();
+        let keep: Vec<JakeItem> = done.iter().map(|it| it.0.clone()).collect();
         store(&self.db, move |db| {
             db.atomically(|db| {
                 keep.iter().try_for_each(|it| db.jake_keep_item(it))?;
@@ -712,9 +749,7 @@ impl Account {
             })
         })
         .await?;
-        for known in done {
-            kept.items.insert(known.name.clone(), known);
-        }
+        self.remember(kept, done);
         self.marked(kept, mark);
         Ok(())
     }
@@ -731,11 +766,10 @@ impl Account {
             return Err(format!("{name} is not written this way.").into());
         }
         let mut kept = self.kept.lock().await;
+        let value = value.map(portable);
         let known = kept.items.get(name);
-        let text = value.as_ref().map(Value::to_string);
-        if known.is_some_and(|it| it.value == text && it.seen.generation == seat.ring.generation())
-            || known.is_none() && text.is_none()
-        {
+        let same = self.held().get(name) == value.as_ref();
+        if same && known.is_none_or(|it| it.seen.generation == seat.ring.generation()) {
             return Ok(());
         }
         let content = value.as_ref().map(|it| said(name, it, &seat.me));
@@ -758,6 +792,7 @@ impl Account {
                 "format": item.format, "deleted": item.deleted, "sealed": hex(&item.sealed),
             }],
         });
+        let sealed = value.is_some().then_some(item.sealed);
         let within = Duration::from_secs(20);
         let last = self
             .storage
@@ -767,18 +802,14 @@ impl Account {
             name: name.to_owned(),
             hashed: item.name,
             seen,
-            print: text.as_deref().map(short_print),
-            value: text,
+            print: value.as_ref().map(|it| short_print(&it.to_string())),
+            sealed,
+            format: FORMAT,
             more: None,
         };
-        self.wrote(&mut kept, vec![done], last.as_i64(), 1).await?;
+        let done = vec![(done, value)];
+        self.wrote(&mut kept, done, last.as_i64(), 1).await?;
         drop(kept);
-        let mut held = self.held();
-        match value {
-            Some(value) => held.insert(name.to_owned(), value),
-            None => held.remove(name),
-        };
-        drop(held);
         self.tell(&[name.to_owned()]);
         Ok(())
     }
@@ -810,7 +841,7 @@ impl Account {
     }
 
     pub(super) fn read(&self, name: &str) -> Option<Value> {
-        self.held().get(name).cloned()
+        self.held().get(name).cloned().map(at_home)
     }
 
     fn tell(&self, names: &[String]) {
@@ -908,9 +939,14 @@ impl Account {
         Ok((all, newer))
     }
 
-    /// Leaves something for the computer that has him. Kept here until the account has it.
-    pub(super) async fn leave(&self, id: &str, content: Value) -> Result<(), String> {
-        let new = json!({"id": id, "content": content});
+    /// Leaves something for the computer that has him. Kept here, sealed, until the account has it.
+    pub(super) async fn leave(
+        &self,
+        seat: &Seated,
+        id: &str,
+        content: &Value,
+    ) -> Result<(), String> {
+        let new = json!(seal(seat, id, content.to_string().as_bytes())?);
         store(&self.db, move |db| {
             db.atomically(|db| {
                 let mut all = leaving(db)?;
@@ -933,28 +969,26 @@ impl Account {
     pub(super) async fn send(&self, seat: &Seated) -> Result<(), Trouble> {
         for it in store(&self.db, leaving).await? {
             let id = it["id"].as_str().unwrap_or_default().to_owned();
-            let content = it["content"].to_string();
-            let key = seat.ring.newest();
-            let sealed = key.seal_message(
-                &seat.owner,
-                &id,
-                &seat.me,
-                FORMAT,
-                salt()?,
-                content.as_bytes(),
-            );
-            match sealed {
-                Ok(message) => {
-                    let with = json!({
-                        "p_proof": bytea(&seat.proof), "p_device": seat.me, "p_id": id,
-                        "p_generation": message.generation, "p_format": message.format,
-                        "p_sealed": bytea(&hex(&message.sealed)),
-                    });
-                    let within = Duration::from_secs(20);
-                    self.storage.call("noyce_jake_send", with, within).await?;
+            let mut message = Leaving::deserialize(it).map_err(|error| error.to_string())?;
+            if message.generation != seat.ring.generation() || message.from != seat.me {
+                // Jake has a newer key since.
+                let was = message.sealed();
+                let was = was.as_ref().zip(seat.ring.key(message.generation).ok());
+                let content =
+                    was.and_then(|(it, key)| key.open_message(&seat.owner, it, FORMAT).ok());
+                match content {
+                    Some(content) => message = seal(seat, &id, &content)?,
+                    None => tracing::warn!("a message for Jake cannot be sent any more"),
                 }
-                // Nothing makes it fit later.
-                Err(error) => tracing::warn!("a message for Jake could not be sealed: {error}"),
+            }
+            if message.generation == seat.ring.generation() {
+                let with = json!({
+                    "p_proof": bytea(&seat.proof), "p_device": seat.me, "p_id": id,
+                    "p_generation": message.generation, "p_format": message.format,
+                    "p_sealed": bytea(&message.sealed),
+                });
+                let within = Duration::from_secs(20);
+                self.storage.call("noyce_jake_send", with, within).await?;
             }
             store(&self.db, move |db| {
                 db.atomically(|db| {
@@ -967,6 +1001,42 @@ impl Account {
         }
         Ok(())
     }
+}
+
+/// A message that waits to be left for him.
+#[derive(Serialize, Deserialize)]
+struct Leaving {
+    id: String,
+    from: String,
+    generation: i64,
+    format: u32,
+    /// In hex.
+    sealed: String,
+}
+
+impl Leaving {
+    fn sealed(&self) -> Option<Message> {
+        Some(Message {
+            id: self.id.clone(),
+            from: self.from.clone(),
+            generation: self.generation,
+            format: self.format,
+            sealed: unhex(&self.sealed)?,
+        })
+    }
+}
+
+fn seal(seat: &Seated, id: &str, content: &[u8]) -> Result<Leaving, String> {
+    let key = seat.ring.newest();
+    let sealed = key.seal_message(&seat.owner, id, &seat.me, FORMAT, salt()?, content);
+    let sealed = sealed.map_err(|error| error.to_string())?;
+    Ok(Leaving {
+        id: sealed.id,
+        from: sealed.from,
+        generation: sealed.generation,
+        format: sealed.format,
+        sealed: hex(&sealed.sealed),
+    })
 }
 
 /// What the account says of who has him.
@@ -996,9 +1066,21 @@ fn said_mark(mark: &Mark) -> Result<String, String> {
     serde_json::to_string(mark).map_err(|error| error.to_string())
 }
 
-fn held_value(known: &JakeItem) -> Option<(String, Value)> {
-    let value = serde_json::from_str(known.value.as_deref()?).ok()?;
-    Some((known.name.clone(), value))
+/// The value of an item that is kept sealed here.
+fn opened(seat: &Seated, known: &JakeItem) -> Option<Value> {
+    let item = Item {
+        name: known.hashed.clone(),
+        version: known.seen.version,
+        generation: known.seen.generation,
+        format: known.format,
+        deleted: false,
+        sealed: known.sealed.clone()?,
+    };
+    let read = seat.ring.read_item(&seat.owner, &item, None, FORMAT);
+    match read.ok()? {
+        Read::New { content, .. } => content_value(content.as_deref()?),
+        _ => None,
+    }
 }
 
 fn salt() -> Result<[u8; 16], String> {
@@ -1068,10 +1150,10 @@ fn said(name: &str, value: &Value, by: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-/// The value in the content of an item, as JSON.
-fn content_value(content: Option<&[u8]>) -> Option<String> {
-    let mut content: Value = serde_json::from_slice(content?).ok()?;
-    Some(content["value"].take().to_string())
+/// The value in the content of an item.
+fn content_value(content: &[u8]) -> Option<Value> {
+    let mut content: Value = serde_json::from_slice(content).ok()?;
+    Some(content["value"].take())
 }
 
 /// The content of an item, with its longest texts cut until the account takes it.
@@ -1134,7 +1216,8 @@ fn open(
             hashed: item.name.clone(),
             seen,
             print,
-            value: None,
+            sealed: Some(item.sealed.clone()),
+            format: item.format,
             more: None,
         };
         let unnamed = || format!("?{}", item.name);
@@ -1206,6 +1289,7 @@ struct Todo {
 fn changed_here(
     seat: &Seated,
     kept: &Kept,
+    held: &BTreeMap<String, Value>,
     here: &mut BTreeMap<String, (String, Local)>,
     all: bool,
 ) -> Vec<Todo> {
@@ -1214,7 +1298,6 @@ fn changed_here(
     let mut gone = Vec::new();
     for known in kept.items.values().filter(|_| all) {
         let old = known.seen.generation < now;
-        let deleted = || known.print.is_none() && known.value.is_none();
         if !known.seen.understood
             || known.name.starts_with('?')
             || kept.stuck.contains(&known.hashed)
@@ -1222,23 +1305,34 @@ fn changed_here(
         {
             continue;
         }
-        let mut value = held_value(known).map(|it| it.1);
-        // A file that was here and is not any more. One on another computer is not known of.
-        let file = known.name.starts_with("file/")
-            && value.as_ref().is_some_and(|it| it["device"] == *seat.me);
-        if file {
-            value = None;
-        }
-        let value = value.map(Local::Ready);
-        // Sealed again with the newest key: a device that was removed has the older ones.
-        if old && (value.is_some() || deleted()) || value.is_none() && !deleted() {
-            let print = known.print.clone().filter(|_| value.is_some());
-            gone.push(Todo {
-                name: known.name.clone(),
-                value,
-                print,
-            });
-        }
+        let file = known.name.starts_with("file/");
+        let value = if known.sealed.is_some() {
+            if !old && !file {
+                continue;
+            }
+            let value = held.get(&known.name).cloned();
+            let Some(value) = value.or_else(|| opened(seat, known)) else {
+                // Whoever has its key seals it again.
+                continue;
+            };
+            // A file that was here and is not any more. One on another computer is not known of.
+            let gone = file && value["device"] == *seat.me;
+            if !old && !gone {
+                continue;
+            }
+            (!gone).then_some(value)
+        } else if known.print.is_none() && !old {
+            // Deleted already.
+            continue;
+        } else {
+            None
+        };
+        // Also sealed again with the newest key: a device that was removed has the older ones.
+        gone.push(Todo {
+            name: known.name.clone(),
+            print: known.print.clone().filter(|_| value.is_some()),
+            value: value.map(Local::Ready),
+        });
     }
     let new = std::mem::take(here).into_iter();
     for (name, (mut print, mut value)) in new {
@@ -1248,7 +1342,9 @@ fn changed_here(
         {
             // From a newer Noyce, which wants it back.
             let more: Map<String, Value> = serde_json::from_str(more).unwrap_or_default();
-            value.extend(more);
+            for (key, it) in more {
+                value.entry(key).or_insert(it);
+            }
             print = short_print(&json!(value).to_string());
         }
         let same = known.is_some_and(|it| {
@@ -1284,7 +1380,9 @@ fn collect(db: &Database, me: &str) -> Result<BTreeMap<String, (String, Local)>,
         let print = short_print(&value.to_string());
         all.insert(short(name), (print, Local::Ready(value)));
     };
-    for (key, row) in db.jake_rows()? {
+    let rows = db.jake_rows()?;
+    // What a phone cannot work out goes into the rows here, before they are named and sealed.
+    for (key, row) in rows {
         add(format!("row/{key}"), row);
     }
     let settings = db.jake_settings()?;
@@ -1346,7 +1444,15 @@ fn file_type(name: &str) -> &'static str {
 /// Answers what this Noyce does not know, to be handed back.
 fn put(db: &Database, name: &str, value: Option<Value>) -> Result<Option<String>, Error> {
     let more = match (name.split_once('/'), value) {
-        (Some(("row", key)), Some(Value::Object(row))) => db.jake_put_row(key, &row)?,
+        (Some(("row", key)), Some(Value::Object(row))) => {
+            // A message that waited is kept under another id than on the computer it was written
+            // on, where it was shown until now.
+            let late = key.strip_prefix("jake_message/late-");
+            if let Some((_, id)) = late.and_then(|it| it.split_once('-')) {
+                db.jake_drop_row(&format!("jake_message/{id}"))?;
+            }
+            db.jake_put_row(key, &row)?
+        }
         (Some(("row", key)), _) => {
             // The key of a row whose name was too long is only in the row.
             if db.jake_drop_row(key)? == 0 && name.contains('~') {
@@ -1391,6 +1497,8 @@ fn put(db: &Database, name: &str, value: Option<Value>) -> Result<Option<String>
         }
         (None, None) => Map::new(),
     };
+    let mut more = more;
+    more.retain(|key, _| !FOR_PHONES.contains(&key.as_str()));
     Ok((!more.is_empty()).then(|| json!(more).to_string()))
 }
 
@@ -1476,9 +1584,6 @@ pub(super) async fn clear(db: &Arc<Mutex<Database>>) -> Result<(), String> {
         for (name, _) in memory::all() {
             memory::remove(&name);
         }
-        for (name, _) in files() {
-            let _ = std::fs::remove_file(chat::folder().join(name));
-        }
     });
     memories.await.map_err(|error| error.to_string())?;
     store(db, |db| {
@@ -1500,6 +1605,32 @@ pub(super) async fn clear(db: &Arc<Mutex<Database>>) -> Result<(), String> {
         })
     })
     .await
+}
+
+/// Takes the files sent to Jake out of his folder: into the folder `to`, or away.
+pub(super) async fn move_files(to: Option<PathBuf>) {
+    let moved = tokio::task::spawn_blocking(move || {
+        let all = files();
+        if let Some(to) = to.as_ref().filter(|_| !all.is_empty()) {
+            std::fs::create_dir_all(to)?;
+        }
+        for (name, _) in all {
+            let from = chat::folder().join(&name);
+            match &to {
+                Some(to) => std::fs::rename(from, to.join(name))?,
+                None => std::fs::remove_file(from)?,
+            }
+        }
+        Ok::<_, std::io::Error>(())
+    });
+    if let Ok(Err(error)) = moved.await {
+        tracing::warn!("Jake's files could not be taken out of his folder: {error}");
+    }
+}
+
+/// Whether a setting belongs to a computer and not to the person.
+pub(super) fn is_own(setting: &str) -> bool {
+    OWN_SETTINGS.contains(&setting) && !matches!(setting, "machines" | "stay")
 }
 
 // What the other parts of Noyce use.
@@ -1533,6 +1664,17 @@ pub(crate) fn follow(prefix: &'static str) -> Arc<Notify> {
 /// far as this computer has heard. After [`write`] it is what was written.
 pub(crate) fn read(name: &str) -> Option<Value> {
     super::house::house()?.account.read(name)
+}
+
+/// All such items whose name starts with `prefix`.
+pub(super) fn names(prefix: &str) -> Vec<(String, Value)> {
+    let Some(house) = super::house::house() else {
+        return Vec::new();
+    };
+    let held = house.account.held();
+    let held = held.iter().filter(|it| it.0.starts_with(prefix));
+    held.map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }
 
 /// Writes such an item, or deletes it with `null`. `Ok` only once the account has it under the

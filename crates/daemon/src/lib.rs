@@ -50,6 +50,12 @@ pub async fn shutdown_device_streams() {
     device::scrcpy::shutdown_all().await;
 }
 
+/// Writes Jake's last changes and gives him back, so another computer has him within seconds; call
+/// before the daemon exits.
+pub async fn rest_jake() {
+    jake::rest().await;
+}
+
 /// Stops any active headless Chromium worker and closes its contexts; call before the daemon exits.
 pub async fn shutdown_headless_browser() {
     browser_headless::shutdown().await;

@@ -463,6 +463,13 @@ impl Outbox {
             }
             self.go(item, OutboxState::Approved, OutboxState::Publishing)
                 .await?;
+            // The account knows before anybody outside does. Whoever takes over finds it there and
+            // never sends it a second time.
+            if let Err(why) = super::hop::about_to_send(&task.id, &item.id).await {
+                self.go(item, OutboxState::Publishing, OutboxState::Approved)
+                    .await?;
+                return Err(why);
+            }
             let sent = match item.kind {
                 TrustedAction::PrReady => self.pull_request(task, item, false).await.map(Some),
                 TrustedAction::IssueComment | TrustedAction::PrComment => {

@@ -39,7 +39,16 @@ let trayStatusTooltip = 'Noyce';
 /** Closes every open question when Noyce quits. */
 const leaving = new AbortController();
 
+let rested = false;
+
+/** Tells Jake that this computer stops or sleeps: his last changes are written and another computer can have him at once. Without another one it is done immediately. */
+async function restJake(): Promise<void> {
+  if (currentDaemonUrl) await daemonRequest(currentDaemonUrl, 'POST', '/api/v1/command', 8000, { type: 'jake', op: 'rest' }).catch(() => undefined);
+}
+
 function stopDaemon(): void {
+  // Windows gives the daemon no time of its own to say goodbye, so quitting asks for it first.
+  if (process.platform === 'win32' && !rested) return;
   // An exited child's PID may belong to another process by now; taskkill /T would stop its whole tree.
   if (!childRunning(spawnedDaemon)) { desktopLog('quitting: this app has no daemon of its own to stop'); return; }
   try {
@@ -740,6 +749,7 @@ async function start(): Promise<void> {
   };
   powerMonitor.on('lock-screen', () => syncLockState(true));
   powerMonitor.on('unlock-screen', () => syncLockState(false));
+  powerMonitor.on('suspend', () => void restJake());
 }
 
 // The data folder keeps its Gnomcode-era name so the browser profile, sign-ins and UI state
@@ -779,6 +789,12 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
       return;
     }
     quitting = true;
+    if (process.platform === 'win32' && !rested) {
+      event.preventDefault();
+      window?.hide();
+      void restJake().finally(() => { rested = true; app.quit(); });
+      return;
+    }
     // Asked to quit once more, such as by a second Cmd+Q, there is no window left to hide.
     exitInstallChecked = true;
     for (const partition of [CONSOLE_PARTITION, ...[...browserProfiles.values()].map(profile => profile.partition)]) {

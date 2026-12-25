@@ -37,8 +37,11 @@ pub struct JakeItem {
     pub seen: Seen,
     /// Of the value the account has. `None` when it is deleted there, or not understood here.
     pub print: Option<String>,
-    /// The value as JSON, of an item that has no other place on this computer.
-    pub value: Option<String>,
+    /// The item as the account has it, sealed, when it has no other place on this computer. It is
+    /// opened only in memory: a sign-in can be among them, and copies of the database are made.
+    pub sealed: Option<Vec<u8>>,
+    /// How its content is written.
+    pub format: u32,
     /// What a newer Noyce wrote into it and this one does not know, as a JSON object. It goes
     /// back into the next version, so two versions of Noyce together lose nothing.
     pub more: Option<String>,
@@ -52,7 +55,8 @@ pub(crate) fn migrate_v34(conn: &Connection) -> Result<(), Error> {
              hashed TEXT NOT NULL UNIQUE,
              seen TEXT NOT NULL,
              print TEXT,
-             value TEXT,
+             sealed BLOB,
+             format INTEGER NOT NULL,
              more TEXT
          );
          INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (34, datetime('now'));",
@@ -156,7 +160,7 @@ impl Database {
     pub fn jake_items(&self) -> Result<Vec<JakeItem>, Error> {
         let mut query = self
             .conn
-            .prepare("SELECT name, hashed, seen, print, value, more FROM jake_item")?;
+            .prepare("SELECT name, hashed, seen, print, sealed, format, more FROM jake_item")?;
         let mut rows = query.query([])?;
         let mut all = Vec::new();
         while let Some(row) = rows.next()? {
@@ -165,8 +169,9 @@ impl Database {
                 hashed: row.get(1)?,
                 seen: serde_json::from_str(&row.get::<_, String>(2)?)?,
                 print: row.get(3)?,
-                value: row.get(4)?,
-                more: row.get(5)?,
+                sealed: row.get(4)?,
+                format: row.get(5)?,
+                more: row.get(6)?,
             });
         }
         Ok(all)
@@ -182,14 +187,15 @@ impl Database {
             [&item.hashed, &item.name],
         )?;
         self.conn.execute(
-            "INSERT OR REPLACE INTO jake_item(name, hashed, seen, print, value, more)
-             VALUES (?1,?2,?3,?4,?5,?6)",
+            "INSERT OR REPLACE INTO jake_item(name, hashed, seen, print, sealed, format, more)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
             rusqlite::params![
                 item.name,
                 item.hashed,
                 serde_json::to_string(&item.seen)?,
                 item.print,
-                item.value,
+                item.sealed,
+                item.format,
                 item.more,
             ],
         )?;
@@ -312,7 +318,8 @@ mod tests {
                 understood: true,
             },
             print: None,
-            value: None,
+            sealed: None,
+            format: 1,
             more: None,
         };
         // Its name was not known at first.

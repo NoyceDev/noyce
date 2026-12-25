@@ -15,11 +15,12 @@ use super::account::{Account, Mark, Seated, Storage, Told, Trouble, at_home};
 use crate::automation::store;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
-use noyce_core::jake::home::{Epoch, Freed, LEASE, LOOK, RENEW, Turn, may_take, turn};
+use noyce_core::jake::home::{Epoch, Freed, LEASE, LOOK, QUIET, RENEW, Turn, may_take, turn};
 use noyce_core::jake::vault::MAX_MESSAGE;
 use noyce_core::jake::{JakeMachine, JakeSettings};
 use noyce_store::Database;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
@@ -36,11 +37,12 @@ const RESTS: i64 = 20;
 /// A better computer asks again for him after this long.
 const WISH_AGAIN: i64 = 600;
 /// Changes nobody announced are looked for this often.
-const LOOK_HERE: i64 = 10;
+const LOOK_HERE: i64 = 60;
 /// More than this many to write, and the settings show how far it is.
 const MANY: usize = 50;
-/// How long the last changes may take when this computer stops.
+/// How long the last changes may take when this computer stops, and how long the work before them.
 const LAST_WORDS: Duration = Duration::from_secs(3);
+const LAST_WORK: Duration = Duration::from_millis(1_500);
 
 /// A time that neither a changed clock nor sleep makes younger than it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,15 +72,18 @@ impl Moment {
 }
 
 /// What this computer is to Jake's key.
+#[derive(Clone)]
 pub(super) enum Seat {
-    /// Nobody is signed in here. `others` when he could live on other computers.
-    SignedOut { others: bool },
-    /// Signed in, without his key.
+    /// Nobody is signed in here.
+    SignedOut,
+    /// Signed in, and never one of his devices.
     Without,
+    /// Signed in to another account than the one it had his key in.
+    Other,
     /// The person took this computer out of his devices.
     Removed,
-    /// It cannot follow to his newest key.
-    Cannot { others: bool },
+    /// It does not have his newest key, or not yet.
+    Cannot,
     In(Arc<Seated>),
 }
 
@@ -97,14 +102,19 @@ pub(super) trait World: Send + Sync {
     fn set_up(&self) -> BoxFuture<'_, ()>;
     /// Whether he is between two things.
     fn idle(&self) -> BoxFuture<'_, bool>;
-    /// He is about to begin here. `first`: he just moved into the account.
+    /// He has everything and is about to begin here. `first`: he just moved into the account.
     fn arrive(&self, first: bool) -> BoxFuture<'_, ()>;
+    /// He is here from now on: what waits for an answer gets one.
+    fn begin(&self);
+    /// Stops the agent that speaks as him here.
+    fn end(&self) -> BoxFuture<'_, ()>;
     /// Saves the work of his tasks and gives it to `to`, or to every computer that answers.
     fn pack<'a>(&'a self, to: Option<&'a str>) -> BoxFuture<'a, Result<(), String>>;
-    /// A message the person left for him.
-    fn say<'a>(&'a self, message: &'a Value) -> BoxFuture<'a, Result<(), String>>;
+    /// A message the person left for him. `far`: from a phone or a browser. Answers the id it is
+    /// kept under here.
+    fn say<'a>(&'a self, message: &'a Value, far: bool) -> BoxFuture<'a, Result<String, String>>;
     /// A request one of his devices left for him.
-    fn ask<'a>(&'a self, from: &'a str, request: Value) -> BoxFuture<'a, ()>;
+    fn ask(&self, from: String, request: Value, far: bool) -> BoxFuture<'_, ()>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -148,9 +158,10 @@ struct State {
     epoch: Option<Epoch>,
     /// When the last word that was answered was sent.
     renewed: Option<Moment>,
-    /// When the account was asked last, and whether it answered.
+    /// When the account was asked last, whether it answered, and when it did.
     asked: Option<Moment>,
     failed: bool,
+    heard: Option<Moment>,
     /// The account has no storage for him.
     missing: bool,
     told: Told,
@@ -170,6 +181,8 @@ struct State {
     choose: bool,
     /// What he ran here has to end, though he may be here again.
     ends: bool,
+    /// He was told that he is here.
+    begun: bool,
     /// The person's order, and whether he stays on the first.
     order: Vec<JakeMachine>,
     stay: bool,
@@ -234,17 +247,23 @@ impl State {
             Role::Unknown if self.alone => ROUND,
             Role::Unknown | Role::Standby => LOOK,
             Role::Arriving | Role::Holder if self.alone => {
-                // Only a device with his key can leave something or let another one in.
+                // Only a device with his key can leave something or let another one in. The
+                // recovery code can too, but not today.
                 let others = self.seat.as_ref().is_some_and(|it| it.devices.len() > 1);
-                if !others {
-                    return false;
-                }
-                ROUND
+                if others { ROUND } else { NOT_THERE }
             }
             Role::Arriving | Role::Holder if self.failed => LOOK,
             Role::Arriving | Role::Holder => RENEW,
         };
         asked.waited(now).num_seconds() >= every
+    }
+
+    /// Whether another computer has him and was heard of lately.
+    fn is_held(&self) -> bool {
+        let me = self.seat.as_ref().map(|it| it.me.as_str());
+        let holder = self.told.holder.as_deref().filter(|it| Some(*it) != me);
+        let lately = self.told.age_ms.is_some_and(|it| it < LEASE * 1_000);
+        holder.is_some() && !self.told.released && lately
     }
 }
 
@@ -267,6 +286,7 @@ const SIGNED_OUT: &str =
 const LEFT_BEHIND: &str =
     "Jake got a new key that did not reach this computer. Settings > Jake shows how to add it again.";
 const COPY: &str = "Jake lives in your account now. Add this computer in Settings > Jake to go on with him here.";
+const MOVING: &str = "Jake is on his way to another computer. That takes less than a minute.";
 const OLDER: &str = "Your account answered with an older state of Jake than this computer has seen. Nothing was changed here.";
 const WRONG: &str = "Something of Jake's in your account was not written by one of your devices. This computer kept what it had.";
 const NEWER: &str =
@@ -304,6 +324,16 @@ impl House {
 
     pub(super) fn here(&self) -> bool {
         self.state().here(self.world.now())
+    }
+
+    /// Waits a moment until this computer has looked once whether he is here.
+    pub(super) async fn known(&self) {
+        for _ in 0..30 {
+            if self.state().ticked.is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     pub(super) fn standing(&self) -> Standing {
@@ -369,13 +399,32 @@ impl House {
         state.seat.clone().filter(|_| in_it)
     }
 
-    /// Who has him, when it is another computer, and what is wrong when nobody knows.
+    /// Who has him, when it is another computer that was heard of lately, and what the person
+    /// should know when nobody has him or it is not known.
     pub(super) fn elsewhere(&self) -> (Option<JakeMachine>, Option<String>) {
         let state = self.state();
-        let me = state.seat.as_ref().map(|it| it.me.as_str());
-        let on = state.told.holder.as_deref().filter(|it| Some(*it) != me);
+        let on = state.told.holder.as_deref().filter(|_| state.is_held());
         let on = on.and_then(|on| state.order.iter().find(|it| it.id == on));
-        (on.cloned(), state.trouble.clone())
+        let why = || match state.order.first() {
+            Some(first) if state.stay && state.told.holder.is_some() => format!(
+                "Jake stays on {} and goes on when it is on again. What you write waits for him.",
+                first.name
+            ),
+            _ => MOVING.to_owned(),
+        };
+        let why = state.trouble.clone().or_else(|| on.is_none().then(why));
+        (on.cloned(), why)
+    }
+
+    /// Whether this computer can say where he should be, because no other one has him.
+    pub(super) fn may_be_told(&self) -> bool {
+        let state = self.state();
+        state.role == Role::Standby && !state.is_held()
+    }
+
+    /// The newest epoch this computer knows of.
+    pub(super) fn epoch(&self) -> i64 {
+        self.state().told.epoch
     }
 
     /// What the settings show: `me`, `on`, `arriving`, `list`, `trouble`, and what the person has
@@ -390,9 +439,15 @@ impl House {
         let progress = state
             .progress
             .map(|(done, of)| json!({"done": done, "of": of}));
+        // Which Jake the person keeps, or whether they go on with the copy that is here.
+        let choose = if state.choose {
+            Some("which")
+        } else {
+            (state.role == Role::Away && self.world.is_copy()).then_some("copy")
+        };
         json!({
-            "account": !matches!(state.role, Role::Off) || state.choose,
-            "choose": state.choose,
+            "account": !matches!(state.role, Role::Off | Role::Away),
+            "choose": choose,
             "progress": progress,
             "me": me,
             "on": on,
@@ -418,6 +473,7 @@ impl House {
             tracing::warn!("Jake's place in the account could not be read: {error}");
             return;
         }
+        self.greet();
         let (epoch, alone) = {
             let mut state = self.state();
             if !state.is_due(now) {
@@ -426,16 +482,37 @@ impl House {
             state.asked = Some(now);
             (state.epoch.as_ref().map(Epoch::number), state.alone)
         };
+        // From before the question: what is written meanwhile is not in the answer.
+        let mark = self.account.mark();
         let answer = match epoch {
             Some(epoch) if !alone => self.account.beat(&seat, epoch).await,
             _ => self.account.home(&seat).await,
         };
+        if self.state().epoch.as_ref().map(Epoch::number) != epoch {
+            // He was given back or lost while this was asked, so the answer is old.
+            return;
+        }
         let before = self.shown();
         match answer {
-            Ok(told) => self.heard(&seat, now, told).await,
+            Ok(told) => self.heard(&seat, now, told, mark).await,
             Err(why) => self.refused(&why, now),
         }
         self.show(&before);
+        self.greet();
+    }
+
+    /// Tells the rest of Noyce once that he is here.
+    fn greet(&self) {
+        let now = self.world.now();
+        let begins = {
+            let mut state = self.state();
+            let here = state.here(now);
+            let was = std::mem::replace(&mut state.begun, here);
+            here && !was
+        };
+        if begins {
+            self.world.begin();
+        }
     }
 
     fn show(&self, before: &Value) {
@@ -476,6 +553,7 @@ impl House {
         if mark.owner != seat.owner || !self.account.fits(seat).await {
             self.account.forget(&seat.owner, &seat.me).await?;
         }
+        self.account.unlock(seat).await;
         let alone = seat.alone();
         let me = seat.me.clone();
         self.account
@@ -493,9 +571,14 @@ impl House {
         if state.seat.is_none() && !self.account.mark().follows {
             state.joined = Some(now);
         }
+        if state.role == Role::Away {
+            state.trouble = None;
+        }
         state.alone = alone;
         state.seat = Some(Arc::clone(seat));
         state.asked = None;
+        // A new key: everything is sealed again with it.
+        state.changed = true;
         if matches!(state.role, Role::Off | Role::Away) && !state.choose {
             state.role = Role::Unknown;
         }
@@ -536,16 +619,20 @@ impl House {
     async fn apart(&self, seat: Seat, now: Moment) {
         let mark = self.account.mark();
         let before = self.shown();
+        // He goes on elsewhere, and two of him would remind twice and work on the same tickets.
+        let elsewhere = mark.follows && mark.others;
         let (role, trouble) = match seat {
-            Seat::SignedOut { others: true } => (Role::Away, Some(SIGNED_OUT)),
-            Seat::Cannot { others: true } => (Role::Away, Some(LEFT_BEHIND)),
-            // One that was taken off, or left, forgets all that is his: he goes on elsewhere, and
-            // two of him would remind twice and work on the same tickets.
-            Seat::Removed | Seat::Without if mark.follows && mark.others => {
+            Seat::SignedOut if elsewhere => (Role::Away, Some(SIGNED_OUT)),
+            // Its keys are gone, which says nothing about what the person wants.
+            Seat::Cannot | Seat::Without if elsewhere => (Role::Away, Some(LEFT_BEHIND)),
+            // One that was taken off, or left, forgets all that is his.
+            Seat::Removed | Seat::Other if elsewhere => {
                 let _one = self.moving.lock().await;
                 self.state().role = Role::Away;
+                self.world.end().await;
                 let gone = async {
                     super::account::clear(&self.db).await?;
+                    super::account::move_files(None).await;
                     self.account.forget("", "").await
                 };
                 if let Err(error) = gone.await {
@@ -570,35 +657,41 @@ impl House {
             state.ticked = Some(now);
             if new {
                 state.asked = None;
+                state.changed = true;
             }
             new
         };
-        if role == Role::Off {
-            let left = async {
-                if new {
-                    self.account.set_mark(|mark| mark.follows = false).await?;
-                    self.mirror(None).await?;
-                }
-                Ok::<_, String>(())
-            };
-            if let Err(error) = left.await {
-                tracing::warn!("{error}");
-            }
+        self.greet();
+        if role == Role::Off
+            && new
+            && let Err(error) = self.stay_apart().await
+        {
+            tracing::warn!("{error}");
+        }
+        if role == Role::Off && matches!(seat, Seat::Without | Seat::Other) {
             let due = {
                 let mut state = self.state();
-                let due = state
-                    .asked
-                    .is_none_or(|it| it.waited(now).num_seconds() >= NOT_THERE);
-                if due {
-                    state.asked = Some(now);
+                let long = |it: Moment| it.waited(now).num_seconds() >= NOT_THERE;
+                // Asked again after a while, and the first time as soon as they met him.
+                state.asked.map_or(state.changed, long) && {
+                    state.changed = false;
+                    true
                 }
-                due
             };
-            if due && matches!(seat, Seat::Without) && self.is_met().await {
-                self.world.set_up().await;
+            if due {
+                let met = self.is_met().await;
+                self.state().asked = met.then_some(now);
+                if met {
+                    self.world.set_up().await;
+                }
             }
         }
         self.show(&before);
+    }
+
+    async fn stay_apart(&self) -> Result<(), String> {
+        self.account.set_mark(|mark| mark.follows = false).await?;
+        self.mirror(None).await
     }
 
     async fn is_met(&self) -> bool {
@@ -608,6 +701,10 @@ impl House {
 
     /// Whether there is something here that the person would miss.
     async fn has_own(&self) -> bool {
+        let known = tokio::task::spawn_blocking(super::memory::all).await;
+        if known.is_ok_and(|it| it.iter().any(|(_, text)| !text.trim().is_empty())) {
+            return true;
+        }
         let rows = store(&self.db, |db| Ok((db.jake_settings()?.met, db.jake_rows()?))).await;
         rows.is_ok_and(|(met, rows)| {
             met && rows.iter().any(|(key, row)| {
@@ -621,15 +718,23 @@ impl House {
     }
 
     /// The account said who has him.
-    async fn heard(&self, seat: &Seated, sent: Moment, told: Told) {
+    async fn heard(&self, seat: &Seated, sent: Moment, told: Told, mark: Mark) {
         let list = told.roster_version.unwrap_or_default();
         if told.generation != seat.ring.generation() || list > seat.roster_version {
             self.world.follow_key();
         }
-        let mark = self.account.mark();
         let theirs = told.position > mark.position;
         if !mark.follows && !mark.mine {
-            let choose = theirs && self.has_own().await;
+            let mut choose = theirs && self.has_own().await;
+            if choose && self.world.is_copy() {
+                // It was his copy before, so there is nothing to choose.
+                if let Err(error) = self.make_room().await {
+                    tracing::warn!("Jake's copy could not make room for him: {error}");
+                    return;
+                }
+                self.world.no_copy();
+                choose = false;
+            }
             if choose || !theirs && told.position == 0 && !self.is_met().await {
                 // The person says which one they keep, or there is no Jake yet at all.
                 let mut state = self.state();
@@ -640,7 +745,7 @@ impl House {
                 return;
             }
         }
-        if told.position < mark.position && mark.version == env!("CARGO_PKG_VERSION") {
+        if told.position < mark.position {
             self.state().trouble = Some(OLDER.to_owned());
             return;
         }
@@ -648,9 +753,10 @@ impl House {
         let go = {
             let mut state = self.state();
             state.failed = false;
+            state.heard = Some(sent);
             state.missing = false;
             state.choose = false;
-            if state.trouble.as_deref() == Some(UNREACHED) {
+            if matches!(state.trouble.as_deref(), Some(UNREACHED | OLDER)) {
                 state.trouble = None;
             }
             if state.role == Role::Off {
@@ -727,10 +833,35 @@ impl House {
         may_take(&state.order, &seat.me, state.stay, freed, since, now.at)
     }
 
+    /// This computer had a copy of him: what is here makes room for what the account has. His
+    /// files are the same ones.
+    async fn make_room(&self) -> Result<(), String> {
+        let _one = self.moving.lock().await;
+        self.room().await.map(drop)
+    }
+
+    /// Keeps what is his here in a file and takes it out. Answers where that file is.
+    async fn room(&self) -> Result<PathBuf, String> {
+        let kept = super::account::set_aside(&self.db).await?;
+        // Until all of the other one is here, this computer has none.
+        {
+            let mut state = self.state();
+            state.role = Role::Standby;
+            state.ends = true;
+        }
+        self.world.end().await;
+        super::account::clear(&self.db).await?;
+        Ok(kept)
+    }
+
     async fn take(&self, seat: &Seated, last: i64) {
         // Counted from before the request: the database cannot have begun later.
         let sent = self.world.now();
         match self.account.take(seat, last).await {
+            // This computer began to stop meanwhile.
+            Ok(epoch) if self.state().rests.is_some() => {
+                let _ = self.account.release(seat, epoch).await;
+            }
             Ok(epoch) => {
                 let mut state = self.state();
                 state.epoch = Some(Epoch::taken(epoch));
@@ -754,7 +885,7 @@ impl House {
             let on = state.told.holder.as_deref().and_then(place);
             let better = place(&seat.me)
                 .zip(on)
-                .is_some_and(|(mine, theirs)| mine < theirs);
+                .is_some_and(|(mine, theirs)| mine < theirs && (mine == 0 || !state.stay));
             let ready = mark.follows && mark.position >= state.told.position && better;
             let asked = state.wished.is_some_and(|(epoch, at)| {
                 epoch == state.told.epoch && at.waited(now).num_seconds() < WISH_AGAIN
@@ -807,7 +938,8 @@ impl House {
                 if state.role == Role::Holder && state.turn(now) == Turn::Stop {
                     state.lose();
                 }
-                if !state.alone {
+                let long = |it: Moment| it.passed(now).num_seconds() >= QUIET;
+                if !state.alone && state.heard.is_none_or(long) {
                     state.trouble = Some(UNREACHED.to_owned());
                 }
             }
@@ -830,6 +962,13 @@ impl House {
             state.role
         };
         let shown = self.shown();
+        {
+            // What went wrong the last time is said again when it still does.
+            let mut state = self.state();
+            if state.failures > 0 && state.trouble.as_deref() != Some(UNREACHED) {
+                state.trouble = None;
+            }
+        }
         let done = match before {
             Role::Arriving => self.arrive().await,
             Role::Holder => self.look_after(now).await,
@@ -841,6 +980,7 @@ impl House {
             Err(why) => self.stopped(&why, now),
         }
         self.show(&shown);
+        self.greet();
     }
 
     fn stopped(&self, why: &Trouble, now: Moment) {
@@ -882,10 +1022,15 @@ impl House {
         let swept = self.state().told.swept;
         let pulled = self.account.pull(seat, swept).await?;
         let mark = self.account.mark();
-        if pulled.names.iter().any(|it| it == "computers") {
+        let order = pulled.names.iter().any(|it| it == "computers");
+        if order {
             self.mirror(Some(seat)).await?;
         }
         let mut state = self.state();
+        if order {
+            // It may be the better one only now.
+            state.wished = None;
+        }
         if pulled.wrong {
             state.trouble = Some(WRONG.to_owned());
         } else if pulled.newer {
@@ -984,16 +1129,15 @@ impl House {
             if self.account.mark().mine {
                 self.account.set_mark(|mark| mark.mine = false).await?;
             }
-            let mut state = self.state();
-            if state.trouble.as_deref() == Some(&Trouble::Full.to_string()) {
-                state.trouble = None;
-            }
         }
         let wanted = self.state().wanted.clone();
         if let Some(to) = wanted
             && self.world.idle().await
         {
-            self.give(&seat, epoch, Some(&to)).await?;
+            let given = self.give(&seat, epoch, Some(&to)).await;
+            // It asks again later. Until then he goes on here.
+            self.state().wanted = None;
+            given?;
         }
         Ok(())
     }
@@ -1038,14 +1182,20 @@ impl House {
     async fn receive(&self, seat: &Seated, epoch: i64) -> Result<(), Trouble> {
         let (all, newer) = self.account.waiting(seat, epoch).await?;
         for it in all {
+            let from = seat.devices.iter().find(|device| device.id == it.from);
+            let far = from.is_none_or(|device| device.kind != "computer");
             match it.content["kind"].as_str() {
                 Some("say") => {
                     let message = at_home(it.content);
-                    if let Err(error) = self.world.say(&message).await {
-                        tracing::warn!("a message for Jake could not be taken: {error}");
-                    }
-                    let id = message["id"].as_str().unwrap_or_default();
-                    let name = [format!("row/jake_message/{id}")];
+                    let name = match self.world.say(&message, far).await {
+                        Ok(id) => [format!("row/jake_message/{id}")],
+                        Err(error) => {
+                            // It will not be better the next time.
+                            tracing::warn!("a message for Jake could not be taken: {error}");
+                            self.account.taken(seat, epoch, &it.id).await?;
+                            continue;
+                        }
+                    };
                     // The message and that it was taken are written as one.
                     let taken = self.account.push(seat, epoch, true, &name, Some(&it.id));
                     match taken.await {
@@ -1059,8 +1209,8 @@ impl House {
                 }
                 Some("do") if self.account.taken(seat, epoch, &it.id).await? => {
                     let mut content = it.content;
-                    self.asked(seat, epoch, &it.from, content["request"].take())
-                        .await?;
+                    let request = content["request"].take();
+                    self.asked(seat, epoch, it.from, request, far).await?;
                 }
                 Some("do") => {}
                 _ => {
@@ -1081,18 +1231,19 @@ impl House {
         &self,
         seat: &Seated,
         epoch: i64,
-        from: &str,
+        from: String,
         request: Value,
+        far: bool,
     ) -> Result<(), Trouble> {
         match request["type"].as_str() {
             Some("jake_home") => {
                 let mut state = self.state();
                 let place = |id: &str| state.order.iter().position(|it| it.id == id);
-                let better = place(from)
+                let better = place(&from)
                     .zip(place(&seat.me))
                     .is_some_and(|(theirs, mine)| theirs < mine);
                 if better || request["mine"] == true && from != seat.me {
-                    state.wanted = Some(from.to_owned());
+                    state.wanted = Some(from);
                 }
             }
             // How his computers reach each other over Remote.
@@ -1101,7 +1252,7 @@ impl House {
                 let desktop = Some(request["desktop"].clone()).filter(Value::is_string);
                 self.account.write(seat, epoch, &name, desktop).await?;
             }
-            _ => self.world.ask(from, request).await,
+            _ => self.world.ask(from, request, far).await,
         }
         Ok(())
     }
@@ -1110,6 +1261,9 @@ impl House {
     /// without, this computer stops and has no time left.
     async fn give(&self, seat: &Seated, epoch: i64, to: Option<&str>) -> Result<(), Trouble> {
         self.state().leaving = true;
+        if to.is_none() && tokio::time::timeout(LAST_WORK, self.world.pack(None)).await.is_err() {
+            tracing::debug!("the newest work of Jake's tasks stays here");
+        }
         let last = async {
             if to.is_some() {
                 self.world.pack(to).await?;
@@ -1145,11 +1299,22 @@ impl House {
         let Ok(_one) = tokio::time::timeout(LAST_WORDS, self.moving.lock()).await else {
             return;
         };
-        let holds = self.state().holds();
-        if let Some((seat, epoch)) = holds
-            && let Err(why) = self.give(&seat, epoch, None).await
-        {
-            tracing::warn!("Jake was not given back: {why}");
+        let (holds, alone) = {
+            let state = self.state();
+            (state.holds(), state.alone)
+        };
+        let Some((seat, epoch)) = holds else { return };
+        let done = if alone {
+            // Nobody else takes him, and without a connection he could not be taken back.
+            self.state().rests = None;
+            let last = self.write_all(&seat, epoch, true);
+            let last = tokio::time::timeout(LAST_WORDS, last).await;
+            last.unwrap_or(Err(Trouble::Away))
+        } else {
+            self.give(&seat, epoch, None).await
+        };
+        if let Err(why) = done {
+            tracing::warn!("Jake's last changes or his leaving did not get through: {why}");
         }
     }
 
@@ -1220,13 +1385,14 @@ impl House {
 
     /// Leaves something for the computer that has him. It is kept here until the account has it.
     pub(super) async fn leave(&self, id: &str, content: Value) -> Result<(), String> {
-        if self.state().seat.is_none() {
-            return Err("This computer is not one of Jake's.".to_owned());
-        }
+        let seat = self.seat().ok_or_else(|| {
+            let why = self.state().trouble.clone();
+            why.unwrap_or_else(|| "This computer is not one of Jake's.".to_owned())
+        })?;
         if content.to_string().len() > MAX_MESSAGE {
             return Err("That is too long to wait for Jake. Send it in parts.".to_owned());
         }
-        self.account.leave(id, content).await?;
+        self.account.leave(&seat, id, &content).await?;
         self.state().sends = true;
         self.wake.notify_one();
         Ok(())
@@ -1253,14 +1419,8 @@ impl House {
                 .await
                 .map_err(|why| why.to_string())?;
         } else {
-            super::account::set_aside(&self.db).await?;
-            // Until all of the other one is here, this computer has none.
-            {
-                let mut state = self.state();
-                state.role = Role::Standby;
-                state.ends = true;
-            }
-            super::account::clear(&self.db).await?;
+            let kept = self.room().await?;
+            super::account::move_files(Some(kept.with_extension("files"))).await;
         }
         self.account.set_mark(|mark| mark.mine = this).await?;
         let mut state = self.state();
@@ -1273,7 +1433,7 @@ impl House {
     }
 
     /// The person changed the order or whether he stays.
-    pub(super) async fn reorder(&self, settings: &JakeSettings) {
+    pub(super) fn reorder(&self, settings: &JakeSettings) {
         let mut state = self.state();
         state.order.clone_from(&settings.machines);
         state.stay = settings.stay;
@@ -1309,16 +1469,14 @@ pub(crate) async fn stop() {
 }
 
 /// Keeps him in the account for as long as Noyce runs.
-pub(super) async fn serve(db: Arc<Mutex<Database>>, storage: Arc<dyn Storage>, world: Arc<dyn World>) {
-    let house = match House::new(db, storage, world).await {
-        Ok(house) => Arc::new(house),
-        Err(error) => {
-            tracing::error!("Jake's place in the account could not be read: {error}");
-            return;
-        }
-    };
+pub(super) async fn start(
+    db: &Arc<Mutex<Database>>,
+    storage: Arc<dyn Storage>,
+    world: Arc<dyn World>,
+) -> Result<(), String> {
+    let house = Arc::new(House::new(db.clone(), storage, world).await?);
     if HOUSE.set(Arc::clone(&house)).is_err() {
-        return;
+        return Ok(());
     }
     let looks = Arc::clone(&house);
     tokio::spawn(async move {
@@ -1329,25 +1487,27 @@ pub(super) async fn serve(db: Arc<Mutex<Database>>, storage: Arc<dyn Storage>, w
             looks.tick().await;
         }
     });
-    let mut news = crate::changes::subscribe();
-    let mut ticker = tokio::time::interval(Duration::from_secs(1));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            _ = ticker.tick() => {}
-            () = house.wake.notified() => {}
-        }
+    tokio::spawn(async move {
+        let mut news = crate::changes::subscribe();
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            match news.try_recv() {
-                Ok(change) if !change.topics.contains(&"jake") => {}
-                Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
-                    house.touched();
-                }
-                Err(_) => break,
+            tokio::select! {
+                _ = ticker.tick() => {}
+                () = house.wake.notified() => {}
             }
+            loop {
+                use tokio::sync::broadcast::error::TryRecvError;
+                match news.try_recv() {
+                    Ok(change) if !change.topics.contains(&"jake") => {}
+                    Ok(_) | Err(TryRecvError::Lagged(_)) => house.touched(),
+                    Err(_) => break,
+                }
+            }
+            house.carry().await;
         }
-        house.carry().await;
-    }
+    });
+    Ok(())
 }
 
 #[cfg(test)]
