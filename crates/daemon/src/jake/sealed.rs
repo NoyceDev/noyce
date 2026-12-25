@@ -25,7 +25,9 @@ use super::devices::{self, Asked};
 use super::house::Seat;
 use crate::remote::{CommandOrigin, dispatch_with_origin};
 use chrono::Utc;
-use noyce_core::jake::keyring::{Exchange, Keyring, Side};
+#[cfg(test)]
+use noyce_core::jake::keyring::Keyring;
+use noyce_core::jake::keyring::{Exchange, Side};
 use noyce_store::{Database, PushKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -363,7 +365,7 @@ pub(super) fn covers(inner: &Value) -> bool {
         "jake" => !matches!(inner["op"].as_str(), Some("open" | "sealed")),
         "approvals" | "approval" | "activity_feed" | "notices" | "push_key" => true,
         "upload_attachment" | "repo_file" | "read_document" | "read_media" => {
-            inner["session_id"] == super::HERE
+            inner["session_id"] == super::chat::HERE
         }
         _ => false,
     }
