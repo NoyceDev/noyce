@@ -720,6 +720,7 @@ impl Database {
             "DELETE FROM automation_notice WHERE created_at<?1",
             [cutoff],
         )?;
+        crate::receipt::expire(&self.conn, Utc::now().timestamp())?;
         crate::jake::expire(&self.conn, Utc::now() - chrono::Duration::days(30))
     }
 

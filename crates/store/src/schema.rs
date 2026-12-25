@@ -524,6 +524,7 @@ impl Database {
         crate::jake::migrate_v28(&mut self.conn)?;
         crate::automation::migrate_v29(&mut self.conn)?;
         crate::jake::migrate_v30(&mut self.conn)?;
+        crate::receipt::migrate_v32(&mut self.conn)?;
         self.load_price_list()?;
         // Chats Noyce hosted before their Codex threads were read as terminal sessions were
         // stored as IDE chats and asked to be resumed: put back every one Noyce owns.
