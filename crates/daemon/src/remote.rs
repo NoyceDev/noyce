@@ -3170,16 +3170,84 @@ pub(crate) fn needs_conversation_binding_sync(
     if missing_launch {
         return true;
     }
-    session_bindings(sessions, hosted)
-        .into_iter()
-        .any(|(session, record)| {
-            db.conversation_target(&record.session_id)
-                .ok()
-                .flatten()
-                .and_then(|(_, native, _)| native)
-                .as_deref()
-                != Some(session.id.as_str())
+    let bindings = session_bindings(sessions, hosted);
+    bindings
+        .iter()
+        .any(|(session, record)| saved_native(db, record).as_deref() != Some(session.id.as_str()))
+        || !folder_bindings(db, sessions, hosted, &bindings).is_empty()
+}
+
+/// The native session a host is already tied to.
+fn saved_native(db: &Database, record: &noyce_pty::SessionRecord) -> Option<String> {
+    let target = db.conversation_target(&record.session_id).ok().flatten();
+    target.and_then(|(_, native, _)| native)
+}
+
+/// Pairs for the hosts that project and time leave open, by the folder each transcript names.
+/// Agents that start together in worktrees of one repository look the same to
+/// [`session_bindings`]; the folder each runs in tells them apart.
+fn folder_bindings<'s, 'h>(
+    db: &Database,
+    sessions: &'s [Session],
+    hosted: &'h [noyce_pty::SessionRecord],
+    bound: &[(&Session, &noyce_pty::SessionRecord)],
+) -> Vec<(&'s Session, &'h noyce_pty::SessionRecord)> {
+    let folder = |record: &noyce_pty::SessionRecord| {
+        let path = record.repo_path.replace('\\', "/");
+        path.trim_end_matches('/').to_lowercase()
+    };
+    let open = hosted.iter().filter(|record| {
+        record.native_id.is_none()
+            && !bound.iter().any(|(_, it)| it.session_id == record.session_id)
+            // Two of one agent in one folder cannot be told apart by it.
+            && !hosted.iter().any(|other| {
+                other.session_id != record.session_id
+                    && noyce_core::canonical_agent(&other.agent)
+                        == noyce_core::canonical_agent(&record.agent)
+                    && folder(other) == folder(record)
+            })
+            && saved_native(db, record).is_none()
+    });
+    let pair = |record: &'h noyce_pty::SessionRecord| {
+        let started = chrono::DateTime::parse_from_rfc3339(&record.started_at).ok()?;
+        let fits = |it: &&'s Session| {
+            it.agent.as_str() == noyce_core::canonical_agent(&record.agent)
+                && it.parent_session_id.is_none()
+                && !matches!(
+                    it.surface,
+                    noyce_core::Surface::DesktopApp | noyce_core::Surface::Ide
+                )
+                && started_with(record, it.started_at)
+                && !bound.iter().any(|(session, _)| session.id == it.id)
+                // Not one of another conversation.
+                && db.conversation_id(&it.id).is_ok_and(|root| root == it.id)
+        };
+        let near: Vec<&Session> = sessions.iter().filter(fits).collect();
+        if near.is_empty() {
+            return None;
+        }
+        let since = started.to_utc() - chrono::Duration::seconds(5);
+        let since = since.format("%Y-%m-%dT%H:%M:%S").to_string();
+        let there = db.sessions_started_in_folder(&record.repo_path, &since);
+        let there = there.ok()?;
+        let mut found = near.into_iter().filter(|it| there.contains(&it.id));
+        let only = found.next()?;
+        found.next().is_none().then_some((only, record))
+    };
+    open.filter_map(pair).collect()
+}
+
+/// Whether a transcript that begins `at` can be the one of this launch.
+fn started_with(record: &noyce_pty::SessionRecord, at: chrono::DateTime<chrono::Utc>) -> bool {
+    // Agents start their transcript at the first message, which can come long after the
+    // launch (a trust prompt, a person who waits): measure from that too.
+    let anchors = [Some(&record.started_at), record.first_input_at.as_ref()];
+    anchors.into_iter().flatten().any(|anchor| {
+        chrono::DateTime::parse_from_rfc3339(anchor).is_ok_and(|anchor| {
+            let delta = at.signed_duration_since(anchor);
+            delta >= chrono::Duration::seconds(-5) && delta <= chrono::Duration::minutes(5)
         })
+    })
 }
 
 type SharedBuild = Arc<tokio::sync::OnceCell<Value>>;
@@ -3241,7 +3309,9 @@ pub(crate) fn sync_conversation_bindings(
             )?;
         }
     }
-    for (session, record) in session_bindings(sessions, hosted) {
+    let bindings = session_bindings(sessions, hosted);
+    let by_folder = folder_bindings(db, sessions, hosted, &bindings);
+    for (session, record) in bindings.into_iter().chain(by_folder) {
         db.bind_conversation_host(&record.session_id, &session.id)?;
     }
     Ok(())
@@ -4520,17 +4590,6 @@ pub(crate) fn session_bindings<'s, 'h>(
                 None,
             );
             let started = chrono::DateTime::parse_from_rfc3339(&record.started_at).ok()?;
-            // Agents start their transcript at the first message, which can come long after the
-            // launch (a trust prompt, a person who waits): measure from that too.
-            let first_input = record
-                .first_input_at
-                .as_deref()
-                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
-            let near = |anchor: chrono::DateTime<chrono::FixedOffset>,
-                        at: chrono::DateTime<chrono::Utc>| {
-                let delta = at.signed_duration_since(anchor);
-                delta >= chrono::Duration::seconds(-5) && delta <= chrono::Duration::minutes(5)
-            };
             let matching: Vec<&'s Session> = sessions
                 .iter()
                 .filter(|candidate| {
@@ -4549,9 +4608,7 @@ pub(crate) fn session_bindings<'s, 'h>(
                         && (attachments_project.id == candidate.project_id
                             || ((project.id == candidate.project_id
                                 || workspace_project.id == candidate.project_id)
-                                && (near(started, candidate.started_at)
-                                    || first_input
-                                        .is_some_and(|first| near(first, candidate.started_at)))))
+                                && started_with(record, candidate.started_at)))
                 })
                 .collect();
             pick_unique_binding_candidate(&matching, &started).map(|candidate| (candidate, record))
@@ -6526,6 +6583,133 @@ mod tests {
             let typed_into = late_host(host_agent, "host", &folder, launched, Some(typed));
             let matched = session_bindings(&sessions, std::slice::from_ref(&typed_into));
             assert_eq!(matched.len(), 1, "{host_agent}");
+        }
+    }
+
+    /// Two workers that start together, each in its own worktree of one repository, are the same
+    /// project at the same time. Each chat stays one row, and hidden like its worker.
+    #[test]
+    fn workers_started_together_in_worktrees_of_one_repository_are_tied_by_folder() {
+        for (host_agent, agent) in [
+            ("claude-code", noyce_core::AgentId::ClaudeCode),
+            ("codex", noyce_core::AgentId::Codex),
+            ("agy", noyce_core::AgentId::Antigravity),
+        ] {
+            let home = tempfile::tempdir().expect("home");
+            let mut db = Database::open_in_memory().expect("database");
+            let origin = "https://github.com/acme/shop.git";
+            let now = chrono::Utc::now();
+            let (mut hosted, mut sessions, mut folders) = (Vec::new(), Vec::new(), Vec::new());
+            for at in 0..2 {
+                let folder = home.path().join(format!("host-{at}")).join("shop");
+                std::fs::create_dir_all(folder.join(".git")).expect("git");
+                let config = format!("[remote \"origin\"]\n\turl = {origin}\n");
+                std::fs::write(folder.join(".git/config"), config).expect("config");
+                let folder = folder.to_string_lossy().into_owned();
+                let started = now + chrono::Duration::seconds(4 * at);
+                // As a launch on Windows into WSL writes it, with a separator at the end.
+                let launched = format!("{folder}{}", std::path::MAIN_SEPARATOR);
+                hosted.push(late_host(
+                    host_agent,
+                    &format!("host-{at}"),
+                    &launched,
+                    started,
+                    Some(started + chrono::Duration::seconds(2)),
+                ));
+                let mut session = late_session(
+                    agent,
+                    &format!("{}:native-{at}", agent.as_str()),
+                    &folder,
+                    started + chrono::Duration::seconds(4),
+                );
+                session.project_id = Project::from_origin(Some(origin), &folder, None).id;
+                sessions.push(session);
+                folders.push(folder);
+            }
+            let project = Project::from_origin(Some(origin), &folders[0], None);
+            let checkpoint = noyce_store::SourceCheckpoint {
+                file_path: "test".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: String::new(),
+                last_ingested_at: now,
+            };
+            db.commit_batch(&[project], &sessions, &[], &[], &[], &checkpoint)
+                .expect("commit");
+            assert!(session_bindings(&sessions, &hosted).is_empty(), "alike");
+            // Until a transcript names its folder nothing is guessed.
+            sync_conversation_bindings(&db, &sessions, &hosted).expect("sync");
+            assert!(!needs_conversation_binding_sync(&db, &sessions, &hosted));
+            for (session, folder) in sessions.iter().zip(&folders) {
+                db.record_session_cwd(&session.id, folder).expect("folder");
+            }
+            assert!(needs_conversation_binding_sync(&db, &sessions, &hosted));
+            let worker = |at: usize| {
+                json!({ "id": format!("w{at}"), "label": format!("Part {at}"), "agent": host_agent,
+                    "prompt": "Work", "session_id": format!("host-{at}"), "status": "running" })
+            };
+            let plan = json!([{ "id": "p", "title": "Fixes", "state": "running",
+                "repo_path": folders[0], "max_concurrency": 2,
+                "workers": [worker(0), worker(1)] }]);
+            db.conn_execute_pref(crate::orchestration::PLANS_KEY, &plan.to_string())
+                .expect("plan");
+            sync_conversation_bindings(&db, &sessions, &hosted).expect("sync");
+            assert!(!needs_conversation_binding_sync(&db, &sessions, &hosted));
+            for at in 0..2 {
+                let native = &sessions[at].id;
+                assert_eq!(db.conversation_id(native).unwrap(), format!("host-{at}"));
+                assert!(crate::workers::lookup_session_state(&db, &format!("host-{at}")).is_some());
+            }
+            let rows = conversation_sessions(&db, &sessions, &hosted).expect("rows");
+            assert_eq!(rows.len(), 2, "{host_agent}: {rows:?}");
+            assert!(rows.iter().all(|row| row["is_worker"] == true), "{rows:?}");
+            let live: Vec<String> = sessions.iter().map(|it| it.id.clone()).collect();
+            let tray = crate::workers::tray_session_counts_with_hosts(&db, &live, &hosted);
+            assert_eq!(tray.expect("tray").ongoing_count, 0, "{host_agent}");
+        }
+    }
+
+    /// A daemon on Windows writes a WSL folder as a share path, for the host and the transcript
+    /// alike; only the separators and the end differ.
+    #[test]
+    fn a_folder_is_the_same_however_it_is_written() {
+        for (launched, told) in [
+            (
+                "\\\\wsl.localhost\\Ubuntu\\home\\me\\shop\\",
+                "\\\\wsl.localhost\\Ubuntu\\home\\me\\shop",
+            ),
+            ("C:\\Users\\me\\shop", "c:/Users/me/shop"),
+            ("/home/me/shop/", "/home/me/shop"),
+        ] {
+            let mut db = Database::open_in_memory().expect("database");
+            let now = chrono::Utc::now();
+            let hosted = [late_host("claude-code", "host", launched, now, None)];
+            // Another project by its id, so that only the folder can say it.
+            let mut session =
+                late_session(noyce_core::AgentId::ClaudeCode, "claude-code:n", "/x", now);
+            let project = Project::from_origin(None, "/x", None);
+            session.project_id.clone_from(&project.id);
+            let checkpoint = noyce_store::SourceCheckpoint {
+                file_path: "test".into(),
+                last_read_offset: 0,
+                file_size: 0,
+                fingerprint: String::new(),
+                last_ingested_at: now,
+            };
+            let sessions = [session];
+            db.commit_batch(&[project], &sessions, &[], &[], &[], &checkpoint)
+                .expect("commit");
+            db.record_session_cwd("claude-code:n", told).expect("cwd");
+            // Two hosts in the folder would be a guess.
+            let twins = [
+                hosted[0].clone(),
+                late_host("claude-code", "twin", told, now, None),
+            ];
+            sync_conversation_bindings(&db, &sessions, &twins).expect("sync");
+            let bound = |db: &Database| db.conversation_id("claude-code:n").expect("id");
+            assert_eq!(bound(&db), "claude-code:n", "{told}");
+            sync_conversation_bindings(&db, &sessions, &hosted).expect("sync");
+            assert_eq!(bound(&db), "host", "{told}");
         }
     }
 

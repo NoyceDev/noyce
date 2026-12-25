@@ -1556,8 +1556,11 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map_or_else(|| format!("w{}", i + 1), ToOwned::to_owned);
+                // The only worker of a plan is the plan.
+                let unnamed = if raw_workers.len() == 1 { title } else { &id };
+                let label = w.get("label").and_then(Value::as_str).map(str::trim);
                 let label = crate::tasks::sanitize_task_text(
-                    w.get("label").and_then(Value::as_str).unwrap_or(&id),
+                    label.filter(|it| !it.is_empty()).unwrap_or(unnamed),
                     64,
                 );
                 let agent = w
@@ -1883,6 +1886,26 @@ mod tests {
         assert_eq!(done["plan"]["state"], "partial_failed");
         assert_eq!(done["plan"]["workers"][1]["output_summary"], "xDone");
         assert_eq!(done["plan"]["workers"][2]["status"], "skipped");
+    }
+
+    #[tokio::test]
+    async fn the_only_worker_of_a_plan_is_called_like_the_plan() {
+        let db = test_db();
+        let labels = async |workers: Value| {
+            let request = json!({ "type": "orchestration_create", "title": "Launch fixes",
+                "repo_path": "/srv/app", "workers": workers });
+            let made = remote_command(&db, &request).await;
+            let made = made["plan"]["workers"].as_array().unwrap().clone();
+            made.iter()
+                .map(|it| it["label"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let worker = |id: &str| json!({ "id": id, "agent": "codex", "prompt": "Work" });
+        assert_eq!(labels(json!([worker("w1")])).await, ["Launch fixes"]);
+        assert_eq!(labels(json!([worker("a"), worker("b")])).await, ["a", "b"]);
+        let mut named = worker("w1");
+        named["label"] = json!("Tests");
+        assert_eq!(labels(json!([named])).await, ["Tests"]);
     }
 
     #[tokio::test]
