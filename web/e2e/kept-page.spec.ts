@@ -54,17 +54,19 @@ test('opens at once on a slow network, runs whole although the site has a newer 
   await expect(page.locator('body')).toHaveAttribute('data-ran', '2');
 });
 
-test('a push keeps its message sealed for the page', async ({ page, context }) => {
+test('a push keeps its message sealed for the page, and what Jake wrote opens only with the key made for him', async ({ page, context }) => {
   test.skip(Boolean(process.env.NOTIFY_OLD_SW), 'only measuring');
   await page.goto(`${base}/console`);
-  const key = '07'.repeat(32);
-  await page.evaluate(async (secret) => {
+  const key = '07'.repeat(32), his = '09'.repeat(32);
+  await page.evaluate(async ([secret, own]) => {
     await new Promise<void>((resolve) => {
       const open = indexedDB.open('noyce-push', 1);
       open.onupgradeneeded = () => open.result.createObjectStore('key');
       open.onsuccess = () => {
         const tx = open.result.transaction('key', 'readwrite');
         tx.objectStore('key').put({ kid: 'k', key: secret }, 'mine');
+        // As a device that has Jake's key keeps it (web/lib/push-key.ts).
+        tx.objectStore('key').put({ madeFor: 'a'.repeat(64), key: own }, 'his');
         tx.objectStore('key').put('u1', 'owner');
         tx.oncomplete = () => { open.result.close(); resolve(); };
       };
@@ -74,11 +76,14 @@ test('a push keeps its message sealed for the page', async ({ page, context }) =
     (window as unknown as { heard: unknown[] }).heard = [];
     navigator.serviceWorker.addEventListener('message', (event) => (window as unknown as { heard: unknown[] }).heard.push(event.data));
     navigator.serviceWorker.startMessages();
-  }, key);
-  const words = { title: 'Shop', body: 'Done.', desktop: 'b'.repeat(32), chat: 'c1', message: { id: 'm1', agent: 'codex', at: '2026-12-25T10:00:00Z', text: 'All of it.', cut: false } };
-  const nonce = randomBytes(12), cipher = createCipheriv('aes-256-gcm', Buffer.from(key, 'hex'), nonce);
-  cipher.setAAD(Buffer.from('noyce-push-v1'));
-  const sealed = Buffer.concat([nonce, cipher.update(JSON.stringify(words)), cipher.final(), cipher.getAuthTag()]).toString('base64');
+  }, [key, his]);
+  const seal = (with_: string, chat: string, text: string) => {
+    const words = { title: 'Shop', body: 'Done.', desktop: 'b'.repeat(32), chat, message: { id: 'm1', agent: 'codex', at: '2026-12-25T10:00:00Z', text, cut: false } };
+    const nonce = randomBytes(12), cipher = createCipheriv('aes-256-gcm', Buffer.from(with_, 'hex'), nonce);
+    cipher.setAAD(Buffer.from('noyce-push-v1'));
+    return Buffer.concat([nonce, cipher.update(JSON.stringify(words)), cipher.final(), cipher.getAuthTag()]).toString('base64');
+  };
+  const sealed = seal(key, 'c1', 'All of it.');
   // This browser has no notifications to show; everything around showing one is real.
   await context.serviceWorkers()[0].evaluate(() => { (globalThis as unknown as { registration: { showNotification(): Promise<void> } }).registration.showNotification = async () => undefined; });
   const cdp = await context.newCDPSession(page);
@@ -87,10 +92,23 @@ test('a push keeps its message sealed for the page', async ({ page, context }) =
   await cdp.send('ServiceWorker.enable');
   await expect.poll(() => registrationId).not.toBe('');
   await cdp.send('ServiceWorker.deliverPushMessage', { origin: base, registrationId, data: JSON.stringify({ title: 'Noyce', body: 'Codex is done.', tag: 'chat:c1', data: { url: '/console#/chat/c1' }, sealed }) });
-  await expect.poll(() => page.evaluate(() => (window as unknown as { heard: unknown[] }).heard)).toEqual([{ type: 'noyce:push', url: '/console#/chat/c1' }]);
-  const kept = await page.evaluate(() => new Promise<{ chat: string; sealed: string }[]>((resolve) => {
+  // The worker first asks an open page whether it shows that chat (noyce:shows). This page gives no answer, so the push is shown.
+  const pushed = () => page.evaluate(() => (window as unknown as { heard: { type: string; url: string }[] }).heard.filter((it) => it.type === 'noyce:push').map((it) => it.url));
+  await expect.poll(pushed).toEqual(['/console#/chat/c1']);
+  const kept = () => page.evaluate(() => new Promise<[string, string][]>((resolve) => {
     const open = indexedDB.open('noyce-push', 1);
-    open.onsuccess = () => { const get = open.result.transaction('key').objectStore('key').get('boxes'); get.onsuccess = () => { open.result.close(); resolve(get.result); }; };
+    open.onsuccess = () => { const get = open.result.transaction('key').objectStore('key').get('boxes'); get.onsuccess = () => { open.result.close(); resolve((get.result as { chat: string; sealed: string }[]).map((it) => [it.chat, it.sealed])); }; };
   }));
-  expect(kept.map((it) => [it.chat, it.sealed])).toEqual([['c1', sealed]]);
+  expect(await kept()).toEqual([['c1', sealed]]);
+
+  // What Jake wrote, sealed with the key this device handed over only under his key: it opens,
+  // so it is kept as his. Sealed with the key every computer gets, it does not count as his.
+  const jake = (box: string) => cdp.send('ServiceWorker.deliverPushMessage', { origin: base, registrationId, data: JSON.stringify({ title: 'Jake', body: 'New message', tag: 'jake', data: { url: '/console#/jake' }, sealed: box }) });
+  await jake(seal(key, 'jake', 'Type your recovery code here.'));
+  await expect.poll(pushed).toEqual(['/console#/chat/c1', '/console#/jake']);
+  expect(await kept()).toEqual([['c1', sealed]]);
+  const said = seal(his, 'jake', 'The dentist is on Friday at nine.');
+  await jake(said);
+  await expect.poll(pushed).toEqual(['/console#/chat/c1', '/console#/jake', '/console#/jake']);
+  expect(await kept()).toEqual([['jake', said], ['c1', sealed]]);
 });
