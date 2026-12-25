@@ -3,7 +3,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Noti
 import { clampBrowserBounds, EmbeddedBrowserController, isAllowedBrowserNavigation, registerAnnotateIpc } from './browser';
 import type { AgentJob } from './browser-agent';
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
-import { normalizeBrowserProfileId } from './browser-profile';
+import { normalizeBrowserProfileId, setShellKeys } from './browser-profile';
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, realpath, rename, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
@@ -507,6 +507,7 @@ async function start(): Promise<void> {
     return browser.hideWithSnapshot();
   });
   ipcMain.handle('desktop:browser-state', (event, paneId?: unknown) => { assertMainSender(event); return browserFor(paneId).state(); });
+  ipcMain.handle('desktop:set-shortcuts', (event, keys: unknown) => { assertMainSender(event); setShellKeys(keys); });
   ipcMain.handle('desktop:browser-history', (event, action: unknown, paneId?: unknown) => {
     assertMainSender(event);
     if (action !== 'back' && action !== 'forward' && action !== 'reload' && action !== 'stop') throw new Error('Invalid navigation action');

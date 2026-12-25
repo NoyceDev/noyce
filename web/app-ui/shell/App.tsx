@@ -19,7 +19,8 @@ import { Icon, Mark } from '../ui/Icon';
 import { LoadingState, SkChat } from '../ui/Skeleton';
 import { EmptyState } from '../ui/Primitives';
 import { Search, type WorkspaceBridge } from './Search';
-import { shortcutAction, type PaletteMode } from './quick-open';
+import { type PaletteMode } from './quick-open';
+import { ariaKeys, inBrackets, keyLabel, keysOf, RUN_SHORTCUT, shellKeys, shortcutFor, type ShortcutId, useOverrides } from '../ui/shortcuts';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { stepOf, useStepChat } from '../data/step-chat';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
@@ -660,25 +661,37 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
   useDataChanged(source, ['profiles', 'devices', 'settings'], loadProfilesAndRemote);
 
   useEffect(() => {
-    // Ctrl+P is Quick open everywhere in the app. Taken first (capture on window) and stopped, so the
-    // browser's Print dialog and the browser pane's own Ctrl+P never run as well.
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
-        e.preventDefault();
-        e.stopPropagation();
-        setProfileMenuOpen((v) => !v);
-        return;
-      }
-      const next = shortcutAction(e);
-      if (next) {
-        e.preventDefault();
-        e.stopPropagation();
-        setSearchMode(next);
-      }
+    // Quick open and the other keys of the whole app (shortcuts.ts). Taken first (capture on window)
+    // and stopped, so the browser's Print dialog and the browser pane's own keys never run as well.
+    const run = (action: PaletteMode | 'profiles') => {
+      if (action === 'profiles') setProfileMenuOpen((v) => !v);
+      else setSearchMode(action);
     };
+    const onKey = (e: KeyboardEvent) => {
+      const action = shortcutFor(e, ['search', 'quick-open', 'commands', 'profiles']);
+      if (!action) return;
+      e.preventDefault();
+      e.stopPropagation();
+      run(action);
+    };
+    // A page in the desktop's browser pane had the keyboard: the shell names the action instead.
+    const onAsked = (event: Event) => {
+      const action = (event as CustomEvent<ShortcutId>).detail;
+      if (action === 'search' || action === 'quick-open' || action === 'commands') run(action);
+    };
+    window.addEventListener(RUN_SHORTCUT, onAsked);
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener(RUN_SHORTCUT, onAsked);
+    };
   }, []);
+  // The desktop shell reads the keys of a page in the browser pane, so it has to know the person's.
+  const shortcutKeys = useOverrides();
+  useEffect(() => {
+    const bridge = (window as unknown as { noyceDesktop?: { setShortcuts?: (keys: ReturnType<typeof shellKeys>) => Promise<void> } }).noyceDesktop;
+    void bridge?.setShortcuts?.(shellKeys(shortcutKeys)).catch(() => undefined);
+  }, [shortcutKeys]);
   const [projects, setProjects] = useState<Project[]>([]);
   // Until each list was read once, an empty one is not known to be empty.
   const [projectsRead, setProjectsRead] = useState<'no' | 'yes' | 'failed'>('no');
@@ -993,7 +1006,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
         {!settingsOpen && <button type="button" ref={sidebarToggleRef} data-back={phoneOverviewOpen || backToChats || undefined} className="icon-btn sidebar-toggle" style={{ marginLeft: 12 }} aria-label={sidebarLabel} title={isPhone ? sidebarLabel : sidebarOpen ? 'Unpin sidebar: it opens when you point at it' : 'Pin sidebar open'} aria-expanded={phoneOverviewOpen ? undefined : sidebarOpen} aria-controls={phoneOverviewOpen ? undefined : 'app-sidebar-shell'} aria-pressed={phoneOverviewOpen || backToChats ? undefined : sidebarOpen} onClick={toggleSidebar}><Icon name={phoneOverviewOpen || backToChats ? 'back' : 'sidebar'} size={18} /><span className="sr-only">{sidebarLabel}</span></button>}
         <button type="button" className="icon-btn history-button" style={settingsOpen ? { marginLeft: 12 } : undefined} aria-label={settingsOpen ? 'Close settings' : 'Back'} onClick={() => (settingsOpen ? closeSettings() : embedded ? go('home') : window.history.back())}><Icon name="back" size={18} /></button>
         {!embedded && !settingsOpen && <button type="button" className="icon-btn history-button" aria-label="Forward" onClick={() => window.history.forward()}><Icon name="forward" size={18} /></button>}
-        <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
+        <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts={[keysOf('search', shortcutKeys), keysOf('quick-open', shortcutKeys)].filter(Boolean).map((keys) => ariaKeys(keys)).join(' ') || undefined} title={`Quick open${inBrackets(keysOf('quick-open', shortcutKeys))}`} onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
         {route.view === 'jake' && !settingsOpen && <div className="titlebar-jake" ref={setJakeBar} />}
         {current && !away && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} onFind={() => openFind(current.id)} phoneItems={(close) => <>
@@ -1100,6 +1113,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
             { id: 'nav-automations', title: 'Automations', detail: 'Navigation', action: () => go('automations') },
             { id: 'nav-browser', title: 'Open browser', detail: 'Navigation', action: () => go('browser') },
             { id: 'nav-profiles', title: 'Manage profiles', detail: 'Settings', action: () => { setSettingsInitial('Profiles'); setSettingsOpen(true); } },
+            { id: 'nav-keys', title: 'Keyboard shortcuts', detail: 'Settings', action: () => openSettings('Keyboard') },
             ...profiles.map((p) => ({
               id: `profile-${p.id}`,
               title: `Switch profile: ${p.name}`,

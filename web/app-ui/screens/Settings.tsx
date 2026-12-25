@@ -42,6 +42,7 @@ import { useShellUpdate } from '../ui/UpdateNotice';
 import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
 import { Appearance } from './AppearanceSettings';
+import { KeyboardSettings } from './KeyboardSettings';
 import { PluginsPanel } from './PluginsSettings';
 import { WorkersSettings } from './WorkersSettings';
 import { MachinesSettings } from './MachinesSettings';
@@ -69,7 +70,7 @@ import { Toast } from '../ui/Toast';
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
 /** Every settings page, in the groups the nav shows. A page belongs to exactly one group. */
 const GROUPS = [
-  { name: 'General', sections: ['General', 'Jake', 'Profiles', 'Appearance', 'Notifications'] },
+  { name: 'General', sections: ['General', 'Jake', 'Profiles', 'Appearance', 'Keyboard', 'Notifications'] },
   { name: 'Agents', sections: ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
   { name: 'Integrations', sections: ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify'] },
   { name: 'Phone and account', sections: ['Devices and phone', 'Account', 'Security'] },
@@ -80,7 +81,7 @@ export type SettingsSection = (typeof GROUPS)[number]['sections'][number];
 type Section = SettingsSection;
 const SECTIONS: readonly Section[] = GROUPS.flatMap((g) => g.sections);
 /** What the website and phone can change; the rest is set on the desktop itself. */
-const ACCOUNT_SECTIONS: Section[] = ['Account', 'Jake', 'Profiles', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'About'];
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Jake', 'Profiles', 'Devices and phone', 'Appearance', 'Keyboard', 'Notifications', 'Quick actions', 'Security', 'GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'About'];
 /** Integrations the phone shows read-only (whether connected, and Agent tools); they are connected on the desktop. */
 const PHONE_INTEGRATIONS: Partial<Record<Section, AgentToolProvider>> = { GitHub: 'github', GitLab: 'gitlab', Bitbucket: 'bitbucket', Jira: 'jira', Linear: 'linear', Slack: 'slack' };
 /** Words each page answers to in the settings search, besides its own and its group's name. */
@@ -89,6 +90,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Jake: 'assistant tickets linear github jira ci watch start automatically trust without asking merge deploy claude code token cap alert phone',
   Profiles: 'profile workspace identity color rules repo folder isolate shared copy wizard unlink credentials browser partition',
   Appearance: 'theme mode light dark system high contrast font text size preset background foreground hex accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
+  Keyboard: 'shortcuts shortcut keys keybindings hotkeys bindings ctrl cmd command search quick open find reset',
   Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce jake quiet hours stay connected background battery status bar live update',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop suggested messages suggestion next message tab grey',
   Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees sign-in sync credentials login token copy',
@@ -436,7 +438,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
             <p className="set-desc">{integrations[section] === 'Connected' ? `${section} is connected on your desktop.` : integrations[section] === 'Not connected' ? `${section} is not connected on your desktop.` : `Could not read whether ${section} is connected on your desktop.`} To sign in or change it, open Noyce on your desktop, then Settings, {section}.</p>
             <AgentToolsRow source={source} provider={PHONE_INTEGRATIONS[section]!} name={section} />
           </>}
-          {(remote && PHONE_INTEGRATIONS[section]) || ['Security', 'Jake', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
+          {(remote && PHONE_INTEGRATIONS[section]) || ['Security', 'Jake', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' && section !== 'Keyboard' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
@@ -449,6 +451,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
               {section === 'Devices and phone' && api && <Devices api={api} source={source} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance source={source} />}
+              {section === 'Keyboard' && <KeyboardSettings />}
               {section === 'GitHub' && api && <><ConnectionSignIn api={api} provider="github" name="GitHub" remote={remote} /><AgentToolsRow source={source} provider="github" name="GitHub" /></>}
               {section === 'GitHub' && <ConnectionNote name="GitHub CLI" how={<>Without a sign-in here, Noyce uses the GitHub CLI&apos;s own login. Run <code>gh auth login</code> in a terminal on the computer or WSL distro the project lives in.</>} used="Used by the Tasks list, pull request panes and merging." />}
               {section === 'Linear' && api && <><ConnectionSignIn api={api} provider="linear" name="Linear" remote={remote} onChange={(on) => { if (on) setLinearConnected(true); }} /><AgentToolsRow source={source} provider="linear" name="Linear" /><AdvancedArea label="Use an API key instead" open={remote || pasted.Linear}><LinearSettings api={api} onKeyChanged={setLinearConnected} /></AdvancedArea></>}

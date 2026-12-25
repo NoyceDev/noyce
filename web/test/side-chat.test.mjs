@@ -1,4 +1,4 @@
-// Quote and Ask in side chat: the quote text, where it goes in the box, the shortcuts, where the
+// Quote and Ask in side chat: the quote text, where it goes in the box, where the
 // toolbar sits, when Quote is not offered, and the words shown when a side chat cannot start.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +9,7 @@ const require=createRequire(import.meta.url), ts=require('typescript');
 const source=ts.transpileModule(readFileSync(new URL('../app-ui/ui/side-chat.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const module={exports:{}};
 vm.runInNewContext(source,{module,exports:module.exports,Math,Error,Date});
-const {quoteMarkdown,insertQuote,selectionShortcut,shortcutHint,toolbarPosition,quoteBlocked,watchOnly,sideChatError,sideChatTitle,provisionalSideChat,sideChatRequests,isMacLike,splitSideContext,ownWords}=module.exports;
+const {quoteMarkdown,insertQuote,toolbarPosition,quoteBlocked,watchOnly,sideChatError,sideChatTitle,provisionalSideChat,sideChatRequests,isMacLike,splitSideContext,ownWords}=module.exports;
 
 test('quotes every line with > and ends with a blank line',()=>{
   assert.equal(quoteMarkdown('one line'),'> one line\n\n');
@@ -31,23 +31,6 @@ test('a quote goes at the cursor, keeps what was typed, and leaves the cursor af
   assert.deepEqual({...insertQuote('my question',q,{start:0,end:0})},{text:'> picked\n\nmy question',caret:10});
   // A selected range in the box is replaced.
   assert.equal(insertQuote('keep DROP keep',q,{start:5,end:9}).text,'keep\n\n> picked\n\nkeep');
-});
-
-test('Ctrl+L quotes and Ctrl+Shift+L asks in a side chat; Cmd on a Mac',()=>{
-  const k=(o)=>({key:'l',ctrlKey:false,metaKey:false,shiftKey:false,altKey:false,...o});
-  assert.equal(selectionShortcut(k({ctrlKey:true}),false),'quote');
-  assert.equal(selectionShortcut(k({ctrlKey:true,shiftKey:true,key:'L'}),false),'side');
-  assert.equal(selectionShortcut(k({metaKey:true}),true),'quote');
-  assert.equal(selectionShortcut(k({metaKey:true,shiftKey:true}),true),'side');
-  assert.equal(selectionShortcut(k({ctrlKey:true}),true),null);
-  assert.equal(selectionShortcut(k({metaKey:true}),false),null);
-  assert.equal(selectionShortcut(k({ctrlKey:true,altKey:true}),false),null);
-  assert.equal(selectionShortcut(k({ctrlKey:true,key:'k'}),false),null);
-  assert.equal(selectionShortcut(k({ctrlKey:true,key:'ł',code:'KeyL'}),false),'quote');
-  assert.deepEqual({...shortcutHint('quote',false)},{label:'Ctrl+L',aria:'Control+L'});
-  assert.deepEqual({...shortcutHint('side',true)},{label:'Cmd+Shift+L',aria:'Meta+Shift+L'});
-  assert.equal(isMacLike('MacIntel'),true);
-  assert.equal(isMacLike('Win32'),false);
 });
 
 test('the toolbar sits above the selection and stays inside the viewport',()=>{
@@ -146,4 +129,10 @@ test('a message Noyce typed into Claude Code matches its pending bubble',()=>{
   const two='<pasted_content id="a">x</pasted_content> and <pasted_content id="b">y</pasted_content>';
   assert.equal(unwrapWholePaste(two),two);
   assert.equal(unwrapWholePaste('<pasted_content id="a">open'),'<pasted_content id="a">open');
+});
+
+test('a Mac or iPhone is told from the rest',()=>{
+  assert.equal(isMacLike('MacIntel'),true);
+  assert.equal(isMacLike('iPhone'),true);
+  assert.equal(isMacLike('Win32'),false);
 });

@@ -18,7 +18,8 @@ import { GrowingReply } from '../ui/GrowingReply';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { type CSSProperties, memo, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Shown, useChatWindow } from '../ui/chat-window';
-import { FindInChat, findShortcut, onOpenFind, openFind, ringMessage } from '../ui/FindInChat';
+import { FindInChat, onOpenFind, openFind, ringMessage } from '../ui/FindInChat';
+import { inBrackets, keysOf, shortcutFor } from '../ui/shortcuts';
 import { createPortal } from 'react-dom';
 import { useViewportMenu } from '../ui/use-viewport-menu';
 import { limitsForOrigin, limitsOriginOfWorkspace, originOfWorkspace } from '../data/limits-origin';
@@ -1049,6 +1050,13 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
   const pluginPrompts = usePluginContributions(source).commands;
   const openBrowser = onOpenBrowser;
   const openTerminal = () => onOpenTerminal();
+  // A picture or diagram opened from a reply is selected from into this chat.
+  const selections: AgentTarget = {
+    blocked: quoteBlocked(watchOnly ? { ...chat, managed: false } : chat, isRemoteChat(chat)),
+    notice: setToast,
+    add: (text, files) => { if (!putInChat(chat, text, files)) setToast('The message box is not open, so the selection has nowhere to go. Reopen the chat and try again.'); },
+  };
+
   return (
     <>
       <SelectionToolbar scroller={scroller} quoteBlocked={quoteBlocked(watchOnly ? { ...chat, managed: false } : chat, isRemoteChat(chat))}
@@ -1069,6 +1077,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
         </div>
       )}
       <FindInChat key={`find-${conversationKey(chat)}`} source={source} chat={chat} win={win} loaded={loaded} scroller={scroller} offline={isOffline} />
+      <SendToAgent.Provider value={selections}>
       <div className="chat-scroll" ref={scroller} onScroll={(e) => {
         const el = e.currentTarget;
         atBottom.current = win.follows(el);
@@ -1150,7 +1159,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
           <WaitingMessages source={source} chats={[chat.id, chat.hostedId, ...(chat.aliasIds ?? [])]} bubble={waitingBubble} onToast={setToast}
             onSent={(id, text, queued) => (queued ? queuedNow(chat.id, id, text) : sentNow(text))} />
         </div>
-      </div>
+      </div></SendToAgent.Provider>
       <ToLatest scroller={scroller} following={atBottom} onLeave={win.apart ? win.leave : undefined} />
 
       {visibleScope && <Confirm title="Allow this command for the agent session?"
@@ -1400,7 +1409,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitche
           <b className="ellipsis">{title}</b>
           <span className="faint ellipsis">{agent} · {chatStateLabel(chat)}{chat.managed === false ? ` · runs in ${chat.surface || 'another app'}` : ''}</span>
         </span>
-        <button type="button" className="icon-btn" aria-label={`Find in chat: ${title}`} title={`Find in chat (${findShortcut()})`} onClick={() => openFind(chat.id)}><Icon name="search" size={15} /></button>
+        <button type="button" className="icon-btn" aria-label={`Find in chat: ${title}`} title={`Find in chat${inBrackets(keysOf('find'))}`} onClick={() => openFind(chat.id)}><Icon name="search" size={15} /></button>
         <ExportChatMenu source={source} chat={chat} onToast={conv.setToast} />
         <button type="button" className="btn sm chat-pane-open" aria-label="Open as main chat" title="Open as main chat" onClick={onOpenMain}><Icon name="open" size={15} /><span className="chat-pane-open-label">Open as main chat</span></button>
         <button type="button" className="icon-btn" aria-label={`Close chat pane: ${title}`} title="Close pane. The agent keeps running." onClick={onClose}><Icon name="close" size={16} /></button>
@@ -2056,7 +2065,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   useEffect(() => onOpenFind((id) => { if (id === chat.id) showChat.current(); }), [chat.id]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'g') {
+      if (shortcutFor(e, ['git'])) {
         e.preventDefault();
         openGitRef.current();
       } else if (e.key === 'Escape' && replacePickerOpen) {
@@ -2117,8 +2126,9 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       },
       commands: [
         // Annotate lives in the browser pane, on the desktop only.
-        ...(desktopBrowser()?.setAnnotate && browserViews.some((view) => !view.hidden) ? [{ id: 'browser-annotate', title: 'Annotate page in Browser', detail: 'Browser', action: () => window.dispatchEvent(new Event(ANNOTATE_TOGGLE)) }] : []),
-        { id: 'chat-find', title: 'Find in chat', detail: `This chat, from its first message (${findShortcut()})`, action: () => openFind(chat.id) },
+        ...(desktopBrowser()?.setAnnotate && browserViews.some((view) => !view.hidden) ? [{ id: 'browser-annotate', title: 'Annotate page in Browser', detail: 'Browser', shortcut: 'annotate' as const, action: () => window.dispatchEvent(new Event(ANNOTATE_TOGGLE)) }] : []),
+        { id: 'chat-git', title: 'Open Git pane', detail: 'This chat', shortcut: 'git' as const, action: () => openGitRef.current() },
+        { id: 'chat-find', title: 'Find in chat', detail: 'This chat, from its first message', shortcut: 'find' as const, action: () => openFind(chat.id) },
         { id: 'agent-graph', title: 'Agent graph', detail: 'This chat, its handoffs, subagents and workers', action: () => openGraphPane(chat.id) },
         { id: 'agent-graph-all', title: 'Agent graph: all active chats', detail: 'Every chat that is working, waiting or recent', action: () => openGraphPane('all') },
         { id: 'device-open-pane', title: 'Device: Open pane', detail: 'Android and iOS device control', action: openDevicePane },
@@ -2334,8 +2344,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       </section>
 
       {workersPaneOpen && (
-        <WorkersPane source={source} chat={chat} position={splitPanes.positions.workers} layoutControl={<PaneDragHandle pane="workers" />}
-          onClose={() => closePane('workers')} onOpenChat={openWorkerChat} />
+        <SendToAgent.Provider value={agentTarget(chat)}><WorkersPane source={source} chat={chat} position={splitPanes.positions.workers} layoutControl={<PaneDragHandle pane="workers" />}
+          onClose={() => closePane('workers')} onOpenChat={openWorkerChat} /></SendToAgent.Provider>
       )}
 
       {spotifyPaneOpen && (

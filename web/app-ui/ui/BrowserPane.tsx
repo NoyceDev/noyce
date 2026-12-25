@@ -9,6 +9,7 @@ import { Icon } from './Icon';
 import { useViewportMenu } from './use-viewport-menu';
 import { usePopoverFocus } from './popover-focus';
 import { onMenuKey } from './roving';
+import { RUN_SHORTCUT, shortcutFor } from './shortcuts';
 import { createPortal } from 'react-dom';
 import { EmptyState } from './Primitives';
 import { LoadError, SkRows, SlowNotice, useSlowLoading } from './Skeleton';
@@ -616,8 +617,8 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       else if (event.kind === 'find') { setFindOpen(true); window.setTimeout(() => findInput.current?.select(), 0); }
       else if (event.kind === 'annotate') annotateToggle.current();
       else if (event.kind === 'shortcut') shortcutRef.current(event.action);
-      // The page had the keyboard: hand the shortcut to the app's own palette handler.
-      else if (event.kind === 'palette') window.dispatchEvent(new KeyboardEvent('keydown', { key: event.mode === 'search' ? 'k' : 'p', ctrlKey: true, shiftKey: event.mode === 'commands', bubbles: true, cancelable: true }));
+      // The page had the keyboard: hand the action to the app's own palette handler.
+      else if (event.kind === 'palette') window.dispatchEvent(new CustomEvent(RUN_SHORTCUT, { detail: event.mode }));
       else { setNote(event.message); setNoteInfo(event.tone === 'info'); }
     }
   });
@@ -863,6 +864,7 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       if (started.current && bridge) { event.preventDefault(); void act(() => bridge.history('reload', nativeId)); }
       return;
     }
+    if (chat && shortcutFor(event.nativeEvent, ['annotate'])) { event.preventDefault(); annotateToggle.current(); return; }
     if (event.altKey && !(event.ctrlKey || event.metaKey)) {
       if (event.key === 'ArrowLeft' && bridge && navigation.canGoBack) { event.preventDefault(); void act(() => bridge.history('back', nativeId)); }
       else if (event.key === 'ArrowRight' && bridge && navigation.canGoForward) { event.preventDefault(); void act(() => bridge.history('forward', nativeId)); }
@@ -870,7 +872,6 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const keyName = event.key.toLowerCase();
-    if (keyName === 'a' && event.shiftKey && chat) { event.preventDefault(); annotateToggle.current(); return; }
     if (keyName === 'r' && bridge && started.current) { event.preventDefault(); void act(() => bridge.history('reload', nativeId)); }
     else if (keyName === 'f') { event.preventDefault(); openFind(); }
     else if (keyName === '=' || keyName === '+') { event.preventDefault(); zoom('in'); }

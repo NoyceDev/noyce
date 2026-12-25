@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Change, Chat, GitBranch, Source } from '../data/source';
 import { Icon } from '../ui/Icon';
+import { keyLabel, keysOf, useOverrides } from '../ui/shortcuts';
 import { ProjectTrustBadge } from '../ui/ProjectTrust';
 import { JiraPicker } from './JiraPicker';
 import { ExportChatMenu } from '../ui/ExportChat';
@@ -46,6 +47,7 @@ export function SessionToolbar({
   /** The agent runs on this SSH host: the Git pane and Sync work on local folders, so they are hidden. */
   remoteHost?: string;
 }) {
+  const gitKeys = keysOf('git', useOverrides());
   const [busy, setBusy] = useState(false);
   const [jiraLinked, setJiraLink] = useState<JiraSessionLink | null>(null);
   const [jiraPickerOpen, setJiraPickerOpen] = useState(false);
@@ -96,7 +98,7 @@ export function SessionToolbar({
           className="btn sm st-git-btn"
           aria-pressed={gitPaneOpen}
           aria-label={`Git: ${branch || 'no branch'}${remoteHost ? ` on ${remoteHost}` : ''}${isDirty ? ', uncommitted changes' : ''}${stashCount > 0 ? `, ${stashCount} stash${stashCount === 1 ? '' : 'es'}` : ''}`}
-          title={`Open Git pane (${branch || 'No branch'}${remoteHost ? ` on ${remoteHost}` : ''}) · Ctrl+Shift+G`}
+          title={`Open Git pane (${branch || 'No branch'}${remoteHost ? ` on ${remoteHost}` : ''})${gitKeys ? ` · ${keyLabel(gitKeys)}` : ''}`}
           onClick={onOpenGit}
         >
           <Icon name="branch" size={13} />
