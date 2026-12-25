@@ -568,7 +568,7 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Commands::Launch { agent, repo, model } => cmd_launch(&agent, repo, model).await,
-        Commands::Stop { session_id } => cmd_stop(&session_id).await,
+        Commands::Stop { session_id } => cmd_stop(&session_id, &db_path).await,
         Commands::Attach { session_id } => cmd_attach(&session_id).await,
         Commands::Models => cmd_models().await,
         Commands::Switch { session_id, model } => cmd_switch(&session_id, &model, &db_path).await,
@@ -2152,9 +2152,16 @@ async fn cmd_launch(agent: &str, repo: Option<PathBuf>, model: Option<String>) -
     Ok(())
 }
 
-async fn cmd_stop(session_id: &str) -> Result<()> {
+async fn cmd_stop(session_id: &str, db_path: &Path) -> Result<()> {
     println!("[WAIT] Stopping session {}...", session_id);
-    noyce_pty::stop_session(session_id).await?;
+    // A chat whose agent was started again runs in a terminal host with a name of its own.
+    let host = if noyce_pty::load_session_record(session_id).is_ok() {
+        None
+    } else {
+        noyce_store::Database::open(db_path)?.conversation_target(session_id)?
+    };
+    let host = host.map_or_else(|| session_id.to_owned(), |(host, _, _)| host);
+    noyce_pty::stop_session(&host).await?;
     println!("[IDLE] Session {} stopped", session_id);
     Ok(())
 }

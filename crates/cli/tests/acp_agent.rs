@@ -44,14 +44,22 @@ struct Running<'a> {
     chat: String,
 }
 
+impl Running<'_> {
+    /// `noyce stop` with the chat's own id.
+    fn stop(&self) -> bool {
+        common::noyce(self.home)
+            .args(["stop", &self.chat])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         if !self.chat.is_empty() {
-            let _ = common::noyce(self.home)
-                .args(["stop", &self.chat])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let _ = self.stop();
         }
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
@@ -237,4 +245,13 @@ async fn an_acp_agent_added_as_a_command_is_a_chat_with_approvals_that_goes_on()
     let shown = api.turn(&chat, "Make it again", 2).await;
     assert!(shown.contains("Make it again"), "{shown}");
     assert!(!shown.contains("An old answer."), "{shown}");
+
+    // It runs in a second host now; Stop with the chat's id still reaches it.
+    assert!(running.stop(), "the agent goes on after Stop");
+    let left = std::fs::read_dir(home.path().join(".noyce/sessions"))
+        .expect("sessions")
+        .flatten()
+        .filter(|file| file.path().extension().is_some_and(|ext| ext == "json"))
+        .count();
+    assert_eq!(left, 0, "a host is left");
 }
