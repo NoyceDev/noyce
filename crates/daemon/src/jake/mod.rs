@@ -71,7 +71,9 @@ mod tools_tests;
 pub(crate) use accounts::hosts;
 pub(crate) use chat::{HERE, folder, wrote_meanwhile};
 pub(crate) use chats::late;
-pub(crate) use control::{NOT_ON_PHONE, command};
+#[cfg(test)]
+pub(crate) use control::NOT_ON_PHONE;
+pub(crate) use control::command;
 pub(crate) use engine::{new_worktree, working};
 pub(crate) use hop::{answer, rest};
 pub(crate) use outbox::CARD;

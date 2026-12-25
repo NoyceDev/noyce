@@ -417,7 +417,10 @@ async fn a_notification_of_jake_is_sealed_only_for_a_phone_that_showed_his_key()
     assert!(vouched_of(&Readers::new(), 1, &keys).is_empty());
     // The phone handed its key over sealed with his.
     vouch(&path, 1, &phone);
-    assert_eq!(vouched_of(&load_readers(&path), 1, &keys), [phone.clone()]);
+    assert_eq!(
+        vouched_of(&load_readers(&path), 1, &keys),
+        std::slice::from_ref(&phone)
+    );
     // A key that came for the same phone under the same name any other way is not that key.
     let swapped = push_key("phone", "a", "9");
     assert!(vouched_of(&load_readers(&path), 1, &[swapped]).is_empty());
@@ -440,7 +443,7 @@ async fn a_notification_of_jake_is_sealed_only_for_a_phone_that_showed_his_key()
         let inside = open_as_phone(mine, &at, &reply).expect("opens");
         assert_eq!(inside["type"], "push_key", "{inside}");
         let kept = db.lock().await.push_keys().expect("keys");
-        assert_eq!(kept, [phone.clone()]);
+        assert_eq!(kept, std::slice::from_ref(&phone));
     };
     HELD.scope(held_as(&owner, Some(&ring)), asked).await;
 }
