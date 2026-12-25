@@ -234,7 +234,10 @@ export function DiffView({
   const lastUsed = useRef(false);
   const keyHandler = useRef<(e: KeyboardEvent | React.KeyboardEvent) => void>(() => undefined);
 
+  // Review comments sit on the folder's changes, not on what one turn changed.
+  const turn = change.turn?.id;
   useEffect(() => {
+    if (turn) return undefined;
     let alive = true;
     void source.command({ type: 'review_drafts', session_id: sessionId }, 'review_drafts').then((reply) => {
       if (!alive) return;
@@ -244,7 +247,7 @@ export function DiffView({
       if (alive) setError('Could not load review comments. ' + cause.message + ' Reopen the diff to retry.');
     });
     return () => { alive = false; };
-  }, [source, sessionId]);
+  }, [source, sessionId, turn]);
 
   useEffect(() => { if (draftAnchor) editor.current?.showModal(); }, [draftAnchor]);
   useEffect(() => { if (sendOpen) sendSheet.current?.showModal(); }, [sendOpen]);
@@ -400,9 +403,10 @@ export function DiffView({
     if (full?.key === fullKey && full.state !== 'error') return;
     if (unchangedNote) { setFull({ key: fullKey, state: 'too-large', message: unchangedNote }); return; }
     setFull({ key: fullKey, state: 'loading' });
-    const request: Record<string, unknown> = { type: 'session_changes', session_id: sessionId, path: live.file, context: WHOLE_FILE_CONTEXT };
+    const type = turn ? 'turn_diff' : 'session_changes';
+    const request: Record<string, unknown> = { type, session_id: live.turn?.chat ?? sessionId, turn, path: live.file, context: WHOLE_FILE_CONTEXT };
     if (live.git?.oldPath) request.old_path = live.git.oldPath;
-    source.command(request, 'session_changes', 30000).then((reply) => {
+    source.command(request, type, 30000).then((reply) => {
       const patch = extractFilePatch(typeof reply.diff === 'string' ? reply.diff : '', live.file);
       const hunks = patch.match(/^@@ /gm)?.length ?? 0;
       const first = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(patch);
@@ -419,7 +423,7 @@ export function DiffView({
     }).catch((cause: Error) => {
       setFull({ key: fullKey, state: 'error', message: 'Could not load the rest of the file. ' + (cause.message || 'Noyce did not answer.') + ' Select a fold to try again.' });
     });
-  }, [full, fullKey, live.file, live.git?.oldPath, sessionId, source, unchangedNote]);
+  }, [full, fullKey, live.file, live.git?.oldPath, live.turn?.chat, sessionId, source, turn, unchangedNote]);
 
   const fullHere = full?.key === fullKey ? full : null;
   const needsFull = shortRows.length > 0 && !fullRows

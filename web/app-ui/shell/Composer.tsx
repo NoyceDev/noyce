@@ -713,6 +713,13 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         detail.result = Promise.resolve(true);
         return;
       }
+      if (detail.mode === 'replace') {
+        detail.was = text;
+        put(detail.text);
+        area.current?.focus();
+        detail.result = Promise.resolve(true);
+        return;
+      }
       if (detail.mode === 'fill') {
         put(text.trim() ? `${text.trimEnd()}\n\n${detail.text}` : detail.text);
         addFiles(detail.files);
