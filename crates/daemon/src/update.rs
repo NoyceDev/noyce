@@ -98,7 +98,7 @@ fn current_install() -> Option<Install> {
 }
 
 /// Without the `\\?\` Windows puts before a resolved path, which setup and cmd do not take.
-fn plain(path: PathBuf) -> PathBuf {
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
     path.to_str()
         .and_then(|text| text.strip_prefix(r"\\?\"))
         .filter(|text| text.as_bytes().get(1) == Some(&b':'))

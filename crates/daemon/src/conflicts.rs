@@ -461,14 +461,17 @@ pub(crate) async fn refresh(root: &Path) -> Report {
     report
 }
 
-/// Branches that no longer merge into their base, by the latest report.
-pub(crate) async fn unmergeable_branches() -> Vec<String> {
+/// Whether each worktree's branch no longer merges into its base, by the latest report; `None`
+/// for a branch that could not be checked, and for all of them before the first report.
+pub(crate) async fn base_conflicts() -> Option<Vec<(String, Option<bool>)>> {
     let latest = LATEST.lock().await;
-    let items = latest.iter().flat_map(|report| &report.items);
-    items
-        .filter(|entry| entry.collisions.iter().any(|it| it.with == "base"))
-        .map(|entry| entry.branch.clone())
-        .collect()
+    Some(latest.as_ref()?.items.iter().map(base_conflict).collect())
+}
+
+fn base_conflict(entry: &Entry) -> (String, Option<bool>) {
+    let conflict = entry.collisions.iter().any(|it| it.with == "base");
+    let known = entry.error.is_none().then_some(conflict);
+    (entry.branch.clone(), known)
 }
 
 async fn latest_or_refresh(root: &Path, force: bool) -> Report {
@@ -865,6 +868,7 @@ mod tests {
         let e = &report.items[0];
         assert_eq!(e.uncommitted, "included");
         assert_eq!(e.status, "conflicts");
+        assert_eq!(base_conflict(e), (e.branch.clone(), Some(true)));
         assert_eq!(
             sh(Path::new(&a.path), &["diff", "--cached", "--name-only"]),
             staged_before
@@ -883,6 +887,7 @@ mod tests {
         let e = report.items[0].error.as_ref().expect("error");
         assert!(e.why.contains("main") && !e.recovery.is_empty());
         assert_eq!(report.items[0].status, "error");
+        assert_eq!(base_conflict(&report.items[0]).1, None, "not known");
     }
 
     #[tokio::test]

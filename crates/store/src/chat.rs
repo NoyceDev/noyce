@@ -301,6 +301,7 @@ impl Database {
             "ce.role IN ('user', 'assistant', 'tool')".to_owned(),
             "coalesce(ce.status, '') <> 'thinking'".to_owned(),
             "NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id)".to_owned(),
+            crate::chat_cut::NOT_REPEATED.to_owned(),
         ];
         let mut bind_values: Vec<rusqlite::types::Value> = vec![fts_query.into()];
 

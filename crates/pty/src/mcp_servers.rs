@@ -406,7 +406,7 @@ pub enum Route {
     Claude,
     /// Codex `-c` overrides.
     Codex,
-    /// ACP `session/new` (Antigravity in protocol mode).
+    /// ACP `session/new` (Antigravity in protocol mode, and every agent that speaks ACP).
     Acp,
     /// Antigravity in a terminal: Noyce's own entries in Antigravity's MCP list, which it reads
     /// when it starts (it has no per-launch option and does not expand `${VAR}` references).
@@ -425,7 +425,7 @@ pub const AGY_FILE_NOTE: &str = "Written to Antigravity's own MCP list, which An
 pub const AGY_OWNED_KEY: &str = "noyceManaged";
 
 /// Why other agents get nothing.
-pub const OTHER_AGENTS: &str = "Noyce can't add MCP servers to this agent. It adds them to Claude Code, Codex and Antigravity chats; add servers to other agents in their own settings.";
+pub const OTHER_AGENTS: &str = "Noyce can't add MCP servers to this agent. It adds them to Claude Code, Codex and Antigravity chats and to agents that speak ACP; add servers to other agents in their own settings.";
 
 /// The route for `agent` launched in a terminal (`protocol` false) or in protocol mode.
 #[must_use]
@@ -433,6 +433,7 @@ pub fn route(agent: &str, protocol: bool) -> Route {
     match noyce_core::canonical_agent(agent) {
         "claude-code" => Route::Claude,
         "codex" => Route::Codex,
+        "acp" => Route::Acp,
         "antigravity" if protocol => Route::Acp,
         "antigravity" => Route::AgyFile,
         _ => Route::None(OTHER_AGENTS),

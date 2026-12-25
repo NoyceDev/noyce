@@ -728,6 +728,18 @@ pub fn parse_step_response_time(metadata: &[u8]) -> Option<(String, i64)> {
     Some((response, seconds))
 }
 
+/// The text of a step in which Antigravity writes a message (`20.1` of `steps.step_payload`), as
+/// far as it is written. Its thinking (`20.3`) is never read.
+#[must_use]
+pub fn parse_step_text(payload: &[u8]) -> Option<&str> {
+    std::str::from_utf8(wire_bytes(wire_bytes(payload, 20)?, 1)?).ok()
+}
+
+/// `steps.step_type` of a message the model writes.
+pub const STEP_MESSAGE: i64 = 15;
+/// `steps.status` of a step that is finished.
+pub const STEP_DONE: i64 = 3;
+
 /// Dedup key of a model call's usage record; transcripts use `<id>:<step>` for the same data.
 #[must_use]
 pub fn generation_dedup_key(conversation: &str, idx: i64) -> String {
@@ -1192,4 +1204,22 @@ pub fn parse_quota_pool_members(value: &Value) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod step_text_tests {
+    use super::parse_step_text;
+
+    /// The shape of `steps.step_payload` in Antigravity CLI 1.6.4: type, status, then the answer
+    /// (`20`) with its text (`1`) and its thinking (`3`).
+    #[test]
+    fn only_the_text_of_a_message_is_read() {
+        let payload = b"\x08\x0f\x20\x08\xa2\x01\x0c\x0a\x03One\x1a\x05think";
+        assert_eq!(parse_step_text(payload), Some("One"));
+        let thinking = b"\x08\x0f\x20\x08\xa2\x01\x07\x1a\x05think";
+        assert_eq!(parse_step_text(thinking), None);
+        // Cut off in the middle, or something else.
+        assert_eq!(parse_step_text(&payload[..12]), None);
+        assert_eq!(parse_step_text(b"hello"), None);
+    }
 }

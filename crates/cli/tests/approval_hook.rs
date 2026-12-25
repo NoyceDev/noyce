@@ -345,12 +345,68 @@ fn a_suggested_message_goes_to_the_host_of_its_chat() {
     assert_ne!(named, suggestion);
     run("chat-1", &named);
     run("chat-1", suggestion);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !host.is_finished() {
+        assert!(std::time::Instant::now() < deadline, "nothing was sent");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let seen = host.join().expect("host");
     assert!(seen[0].starts_with("POST /suggestion "), "{}", seen[0]);
     assert!(seen[0].contains("Bearer h0st"));
     assert!(seen[0].ends_with(r#"{"text":"now add cherries at the end"}"#));
     // The host is gone: still silent.
     run("chat-1", suggestion);
+}
+
+/// A piece of the reply Claude Code is writing goes to the host of its chat, nothing is printed,
+/// and nothing of it is kept on disk.
+#[test]
+fn a_piece_of_the_reply_goes_to_the_host_of_its_chat() {
+    let home = tempfile::tempdir().expect("home");
+    let (port, host) = fake_daemon(vec!["{}"]);
+    let sessions = home.path().join("sessions");
+    std::fs::create_dir_all(&sessions).expect("sessions");
+    std::fs::write(
+        sessions.join("chat-1.json"),
+        serde_json::json!({
+            "session_id": "chat-1", "agent": "claude", "repo_path": "/work", "model": null,
+            "host_pid": 1, "child_pid": 1, "port": port, "token": "h0st", "started_at": "x"
+        })
+        .to_string(),
+    )
+    .expect("record");
+    let recorded =
+        include_str!("../../../fixtures/claude-code/v2.1.358/message-display-hooks.jsonl");
+    let pieces: Vec<&str> = recorded.lines().collect();
+    let run = |piece: &str| {
+        let mut child = common::noyce(home.path())
+            .args(["hook", "--launch"])
+            .env("NOYCE_HOME", home.path())
+            .env("NOYCE_HOST_SESSION_ID", "chat-1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(piece.as_bytes()).expect("write");
+        drop(stdin);
+        let output = child.wait_with_output().expect("output");
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    };
+    let piece = pieces[2];
+    run(piece);
+    let seen = host.join().expect("host");
+    assert!(seen[0].starts_with("POST /writing "), "{}", seen[0]);
+    let body = seen[0].split_once("\r\n\r\n").expect("body").1;
+    let body: serde_json::Value = serde_json::from_str(body).expect("json");
+    let sent: serde_json::Value = serde_json::from_str(piece).expect("json");
+    assert_eq!(body["delta"], sent["delta"]);
+    assert_eq!(
+        (&body["index"], &body["last"]),
+        (&sent["index"], &sent["final"])
+    );
 }
 
 #[test]

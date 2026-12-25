@@ -32,14 +32,20 @@ import { deviceNotificationsOn, disableDeviceNotifications, getNotificationPermi
 import { ago, bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { AskButton, Confirm, useUndo } from '../ui/Confirm';
+import { TidySettings } from './TidySettings';
+import { TurnFilesSetting } from './TurnFilesSetting';
 import { CopyButton } from '../ui/Copy';
+import { InstallButton } from '../ui/AgentInstall';
 import { checkRank, checkStatus, codeSegments, limitsRow, limitsStatus, placeLines, stepAction, stepState, type LimitsOverviewRow, type LimitsSource, type SetupStep } from '../ui/setup-steps';
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
 import { describeShellUpdate, runShellUpdate } from '../ui/shell-update';
 import { useShellUpdate } from '../ui/UpdateNotice';
+import { ChatCopiesRows, GoBackConfirm, useChatCopies } from '../ui/ChatCopies';
+import { findCopy } from '../ui/chat-copies';
 import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
 import { Appearance } from './AppearanceSettings';
+import { KeyboardSettings } from './KeyboardSettings';
 import { PluginsPanel } from './PluginsSettings';
 import { WorkersSettings } from './WorkersSettings';
 import { MachinesSettings } from './MachinesSettings';
@@ -67,7 +73,7 @@ import { Toast } from '../ui/Toast';
 const PRIVACY_EMAIL = 'privacy@noyce.dev';
 /** Every settings page, in the groups the nav shows. A page belongs to exactly one group. */
 const GROUPS = [
-  { name: 'General', sections: ['General', 'Jake', 'Profiles', 'Appearance', 'Notifications'] },
+  { name: 'General', sections: ['General', 'Jake', 'Profiles', 'Appearance', 'Keyboard', 'Notifications'] },
   { name: 'Agents', sections: ['Agents', 'Machines', 'Agent habits', 'Quick actions', 'MCP servers', 'Plugins'] },
   { name: 'Integrations', sections: ['GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'Spotify'] },
   { name: 'Phone and account', sections: ['Devices and phone', 'Account', 'Security'] },
@@ -78,15 +84,16 @@ export type SettingsSection = (typeof GROUPS)[number]['sections'][number];
 type Section = SettingsSection;
 const SECTIONS: readonly Section[] = GROUPS.flatMap((g) => g.sections);
 /** What the website and phone can change; the rest is set on the desktop itself. */
-const ACCOUNT_SECTIONS: Section[] = ['Account', 'Jake', 'Profiles', 'Devices and phone', 'Appearance', 'Notifications', 'Quick actions', 'Security', 'GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'About'];
+const ACCOUNT_SECTIONS: Section[] = ['Account', 'Jake', 'Profiles', 'Devices and phone', 'Appearance', 'Keyboard', 'Notifications', 'Quick actions', 'Security', 'GitHub', 'GitLab', 'Bitbucket', 'Jira', 'Linear', 'Slack', 'Discord', 'About'];
 /** Integrations the phone shows read-only (whether connected, and Agent tools); they are connected on the desktop. */
 const PHONE_INTEGRATIONS: Partial<Record<Section, AgentToolProvider>> = { GitHub: 'github', GitLab: 'gitlab', Bitbucket: 'bitbucket', Jira: 'jira', Linear: 'linear', Slack: 'slack' };
 /** Words each page answers to in the settings search, besides its own and its group's name. */
 const SECTION_TERMS: Record<Section, string> = {
-  General: 'phone model models limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary brief size long chats switching agents ai summary tokens',
+  General: 'phone model models limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary brief size long chats switching agents ai summary tokens tidy chat list archive finished chats remove merged worktrees delete old worktrees review disk space changes per turn keep files git edit from here go back undo',
   Jake: 'assistant tickets linear github jira ci watch start automatically trust without asking merge deploy claude code token cap alert phone',
   Profiles: 'profile workspace identity color rules repo folder isolate shared copy wizard unlink credentials browser partition',
   Appearance: 'theme mode light dark system high contrast font text size preset background foreground hex accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
+  Keyboard: 'shortcuts shortcut keys keybindings hotkeys bindings ctrl cmd command search quick open find reset',
   Notifications: 'phone mobile desktop alerts error stopped budget reset approvals needs you finished limit push this device send a test only chats started in noyce jake quiet hours stay connected background battery status bar live update',
   Agents: 'setup install sign in hook exact limits noyce tools web search browser pane control devices android ios simulator phone tap swipe click type scroll claude token long-lived setup-token login expired signed out keep signed in bots schedules unattended wsl project trust trusted folders terminal agents cli profiles workers thresholds stop suggested messages suggestion next message tab grey',
   Machines: 'ssh remote server host computer machine runs on vm devbox test rename port forward tunnel tmux worktrees sign-in sync credentials login token copy',
@@ -108,7 +115,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Advanced: 'plans model prices price subscription export usage csv re-read agent logs chat attachments data',
   Diagnostics: 'doctor checks problems handoff evals',
   'Report a problem': 'bug feedback logs support',
-  About: 'release notes docs documentation licence license source code github version updates update automatically check for updates timing latency remote',
+  About: 'release notes docs documentation licence license source code github version updates update automatically check for updates timing latency remote copy copies of chats backup go back restore older version disk space',
 };
 /** The pages that match a search, in nav order; an empty query matches every page. */
 function matchSections(query: string, sections: readonly Section[]): Set<Section> {
@@ -309,7 +316,7 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   return { value, setValue, error, loadReason, saved, save, reload: load };
 }
 
-export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onOpenInsights, onOpenJake }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void; onOpenInsights?: () => void; onOpenJake?: () => void }) {
+export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onOpenInsights, onOpenJake, onSwitchComputer }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void; onOpenInsights?: () => void; onOpenJake?: () => void; onSwitchComputer?: (id: string) => void }) {
   const sections = source.kind === 'account' ? ACCOUNT_SECTIONS : SECTIONS.filter((s) => s !== 'Security');
   const first = initial && sections.includes(initial) ? initial : sections[0];
   // On a phone the list is its own screen; a section opens from it with Back.
@@ -413,7 +420,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
             )}
             <button type="button" className="icon-btn set-close" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button>
           </div>
-          {section === 'Account' && source.account && <AccountWeb source={source} />}
+          {section === 'Account' && source.account && <AccountWeb source={source} onSwitchComputer={onSwitchComputer} />}
           {section === 'Profiles' && <ProfilesSettings source={source} />}
           {section === 'Notifications' && source.kind === 'account' && <><DevicePush /><StayConnected /></>}
           {section === 'Security' && (source.kind === 'account' ? (
@@ -434,7 +441,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
             <p className="set-desc">{integrations[section] === 'Connected' ? `${section} is connected on your desktop.` : integrations[section] === 'Not connected' ? `${section} is not connected on your desktop.` : `Could not read whether ${section} is connected on your desktop.`} To sign in or change it, open Noyce on your desktop, then Settings, {section}.</p>
             <AgentToolsRow source={source} provider={PHONE_INTEGRATIONS[section]!} name={section} />
           </>}
-          {(remote && PHONE_INTEGRATIONS[section]) || ['Security', 'Jake', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' ? (
+          {(remote && PHONE_INTEGRATIONS[section]) || ['Security', 'Jake', 'Profiles', 'Quick actions', 'Notifications', 'Plugins', 'Discord', 'Machines'].includes(section) || (section === 'Account' && source.account) || (section === 'Devices and phone' && source.kind === 'account') || (section === 'About' && source.kind === 'account') ? null : !api && section !== 'Appearance' && section !== 'Keyboard' ? (
             <p className="set-desc">Open Noyce on your desktop, or connect to it, to change this.</p>
           ) : (
             <>
@@ -447,6 +454,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
               {section === 'Devices and phone' && api && <Devices api={api} source={source} onOpenAccount={() => setSection('Account')} />}
               {section === 'Account' && api && <Account api={api} />}
               {section === 'Appearance' && <Appearance source={source} />}
+              {section === 'Keyboard' && <KeyboardSettings />}
               {section === 'GitHub' && api && <><ConnectionSignIn api={api} provider="github" name="GitHub" remote={remote} /><AgentToolsRow source={source} provider="github" name="GitHub" /></>}
               {section === 'GitHub' && <ConnectionNote name="GitHub CLI" how={<>Without a sign-in here, Noyce uses the GitHub CLI&apos;s own login. Run <code>gh auth login</code> in a terminal on the computer or WSL distro the project lives in.</>} used="Used by the Tasks list, pull request panes and merging." />}
               {section === 'Linear' && api && <><ConnectionSignIn api={api} provider="linear" name="Linear" remote={remote} onChange={(on) => { if (on) setLinearConnected(true); }} /><AgentToolsRow source={source} provider="linear" name="Linear" /><AdvancedArea label="Use an API key instead" open={remote || pasted.Linear}><LinearSettings api={api} onKeyChanged={setLinearConnected} /></AdvancedArea></>}
@@ -465,13 +473,14 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
   );
 }
 
-function AccountWeb({ source }: { source: Source }) {
+function AccountWeb({ source, onSwitchComputer }: { source: Source; onSwitchComputer?: (id: string) => void }) {
   const [email, setEmail] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<{ error?: string; fallback?: boolean }>({});
   const toast = useTransientNotice();
   const [, say] = toast;
   const [confirming, setConfirming] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [typed, setTyped] = useState('');
   const [deleted, setDeleted] = useState(false);
   const link = source.connection;
@@ -509,11 +518,14 @@ function AccountWeb({ source }: { source: Source }) {
       <div className="set-row"><div className="grow"><div>Not signed in</div><div className="set-desc">Sign in with the account you use in Noyce on your desktop.</div></div><a className="btn primary" href="/auth">Sign in</a></div>
     </Group>
   );
+  const unsent = source.outbox?.items.length ?? 0;
+  const signOut = async () => { setBusy(true); try { await source.account?.signOut(); } finally { window.location.assign('/auth'); } };
   return (
     <>
+      {leaving && <Confirm title={unsent === 1 ? 'Sign out and drop a waiting message?' : `Sign out and drop ${unsent} waiting messages?`} body="They were written while your computer could not be reached and have not been sent. Signing out removes them from this device." action="Sign out" onCancel={() => setLeaving(false)} onConfirm={signOut} />}
       <Group title="Signed in">
         <div className="set-row"><div className="grow"><div className="ellipsis">{email}</div></div>
-          <button type="button" className="btn outline" disabled={busy} onClick={async () => { setBusy(true); try { await source.account?.signOut(); } finally { window.location.assign('/auth'); } }}>Sign out</button>
+          <button type="button" className="btn outline" disabled={busy} onClick={() => { if (unsent) setLeaving(true); else void signOut(); }}>Sign out</button>
         </div>
       </Group>
       {link && <Group title="Your computers">
@@ -534,7 +546,7 @@ function AccountWeb({ source }: { source: Source }) {
             {host.id === link.desktopId ? (
               <span className="badge icon-badge" title="This is the computer your phone uses now"><Icon name="check" size={13} /><span className="sr-only">Active</span></span>
             ) : (
-              <button type="button" className="btn outline" disabled={!host.remoteEnabled} onClick={() => link.selectHost?.(host.id)}>Switch</button>
+              <button type="button" className="btn outline" disabled={!host.remoteEnabled} onClick={() => onSwitchComputer?.(host.id)}>Switch</button>
             )}
           </div>
         ))}
@@ -674,6 +686,8 @@ function General({ api }: { api: DesktopApi }) {
           {loginError && <p className="error small" role="alert">{loginError}</p>}
         </Group>
       )}
+      <TidySettings api={api} />
+      <TurnFilesSetting api={api} />
       <AdvancedArea>
         <Group title="Session hibernation">
           <Row title="Auto-hibernate idle sessions" desc="Stops idle agents to free memory. Working sessions, pending approvals and queued messages are never stopped. Send or clear a draft before you step away.">
@@ -761,7 +775,11 @@ function Agents({ api }: { api: DesktopApi }) {
                 ) : action.kind === 'link' ? (
                   <a className="btn outline" data-external href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${p.name}, opens in your browser`}>Open download page <Icon name="external" size={14} /></a>
                 ) : (
-                  <span className={`status ${state.tone}`}>{state.label}</span>
+                  <>
+                    <span className={`status ${state.tone}`}>{state.label}</span>
+                    {s.id === 'installed' && action.kind === 'command' && <InstallButton agent={p.provider} name={p.name} command={action.command} kind={s.missing ? 'reinstall' : 'install'} onChanged={status.reload} />}
+                    {s.update && <InstallButton agent={p.provider} name={p.name} command={s.update} kind="update" onChanged={status.reload} />}
+                  </>
                 )}
               </Row>
             );
@@ -1623,6 +1641,8 @@ function About({ api }: { api: DesktopApi }) {
   const toast = useTransientNotice();
   const [, say] = toast;
   const u = useSetting<UpdateStatus>(api, 'update/status');
+  const kept = useChatCopies(api);
+  const [askBack, setAskBack] = useState(false);
   const bridge = (window as { noyceDesktop?: { restartToUpdate?: () => void } }).noyceDesktop;
   const [checking, setChecking] = useState(false);
   const checkNow = async () => {
@@ -1635,16 +1655,17 @@ function About({ api }: { api: DesktopApi }) {
   const shown = describeUpdate(status, Boolean(bridge?.restartToUpdate));
   const auto = autoUpdateCopy(status.method);
   // Going back downloads the earlier version; running the package manager takes as long as it takes.
-  const work = async (what: 'back' | 'run') => {
+  const work = async (what: 'back' | 'run', copy: string | null = null) => {
     setWorking(what);
     setProblem(''); say('');
     try {
-      const done = await api.post<UpdateStatus & { updated?: string }>(`update/${what}`, {}, 20 * 60_000);
+      const done = await api.post<UpdateStatus & { updated?: string }>(`update/${what}`, copy ? { copy } : {}, 20 * 60_000);
       if (what === 'back') u.setValue(done); else say(done.updated || 'Noyce is updated.');
     } catch (e) {
       setProblem(e instanceof Error ? e.message : 'Noyce did not answer. Try again.');
     } finally { setWorking(''); }
   };
+  const fits = findCopy(kept.status, kept.status?.back ?? null);
   const checkButton = <button type="button" className="btn outline" disabled={checking} onClick={() => void checkNow()}>{checking ? 'Checking...' : 'Check now'}</button>;
   return (
     <Group>
@@ -1676,12 +1697,14 @@ function About({ api }: { api: DesktopApi }) {
       <Toast of={toast} />
       {status.back_to && status.state !== 'ready' && (
         <Row title={`Go back to Noyce ${status.back_to}`} desc="If something stopped working in this version. Your chats and settings stay, and Noyce waits for the next version before it updates again.">
-          <button type="button" className="btn outline" disabled={working !== ''} onClick={() => void work('back')}>{working === 'back' ? 'Downloading...' : 'Go back'}</button>
+          <button type="button" className="btn outline" disabled={working !== ''} onClick={() => (fits ? setAskBack(true) : void work('back'))}>{working === 'back' ? 'Downloading...' : 'Go back'}</button>
+          {askBack && fits && <GoBackConfirm version={status.back_to} copy={fits} onCancel={() => setAskBack(false)} onConfirm={(copy) => { setAskBack(false); void work('back', copy); }} />}
         </Row>
       )}
       <Row title={auto.title} desc={auto.desc}>
         <Switch label={auto.title} on={Boolean(status.auto_update_enabled)} onChange={(on) => u.save(() => api.post('settings/update', { enabled: on }))} />
       </Row>
+      <ChatCopiesRows api={api} />
       <Row title="Links" desc="Release notes, documentation, the licence and the source code.">
         <span className="row-actions about-links">
           {ABOUT_LINKS.map(([label, href]) => <a key={label} className="btn outline" data-external href={href} target="_blank" rel="noopener noreferrer" aria-label={`${label}, opens in your browser`}>{label}</a>)}

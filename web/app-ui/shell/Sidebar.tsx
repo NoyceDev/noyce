@@ -4,6 +4,7 @@ import { BrandIcon } from '../ui/BrandIcon';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
+import { useStillInCopies } from '../ui/ChatCopies';
 import { ChatActions } from '../ui/ChatActions';
 import type { DeleteChatOptions, Source } from '../data/source';
 import { emptyChatListText } from '../ui/link-status';
@@ -22,6 +23,7 @@ import { usePopoverFocus } from '../ui/popover-focus';
 import { onMenuKey } from '../ui/roving';
 import { badgeLabel, badgeTitle, type ConflictEntry } from '../ui/conflicts';
 import { shouldShowInSidebar, workerChatTitle } from '../ui/workers';
+import { backAt, byPlace, isSnoozed } from '../ui/chat-place';
 import { chatMachine, chatMachineLine, isRemoteChat } from '../data/machines';
 import type { MachineInventory } from '../data/machines';
 import { useMachines } from '../data/use-machines';
@@ -60,7 +62,7 @@ const ChatRow = memo(function ChatRow({ chat: c, current, machines, conflict: cf
   hit?: string;
   source: Source;
   onOpen: (id: string) => void;
-  onChanged: (id: string, action: string) => Promise<unknown>;
+  onChanged: (id: string, action: string, until?: string) => Promise<unknown>;
 }) {
   const dot = useTicking(() => dotState(c));
   const when = useTicking(() => ago(c.lastAt));
@@ -71,10 +73,11 @@ const ChatRow = memo(function ChatRow({ chat: c, current, machines, conflict: cf
       <span className={`dot ${dot}`} aria-label={dot === 'none' ? undefined : dot === 'running' ? 'Running' : 'Needs you'} />
       {c.byJake && <span className="by-jake" title="Started by Jake"><JakeMark size={15} /><span className="sr-only">Started by Jake</span></span>}
       <span className="title">{workerChatTitle(c)}</span>
+      {c.pinned && <span className="pinned-badge" title="Pinned"><Icon name="pin" size={13} /><span className="sr-only">Pinned</span></span>}
       {source.kind === 'local' && c.remoteExposed && <span className="remote-chat-badge" title="Shared with Remote"><Icon name="cloud" size={13} /><span className="sr-only">Remote</span></span>}
       {cf && <span className="cf-badge" title={badgeTitle(cf)}>{badgeLabel(cf)}</span>}
       {c.hibernated && <span className="hibernated-badge" title="Hibernated: paused to save memory"><Icon name="moon" size={12} /><span className="sr-only">Hibernated</span></span>}
-      <span className="when">{when}</span>
+      <span className="when">{!c.archived && isSnoozed(c) ? backAt(c.snoozedUntil!) : when}</span>
       {where && line && (
         <span className="chat-machine" data-disconnected={where.disconnected || undefined} title={line.title}>
           <Icon name={where.disconnected ? 'wifi-off' : 'server'} size={12} /><span className="ellipsis">{line.text}</span>
@@ -102,7 +105,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
   source: Source;
   /** Why the chat list could not be read. */
   chatsError?: string;
-  onChanged: (id: string, action: string) => Promise<unknown>;
+  onChanged: (id: string, action: string, until?: string) => Promise<unknown>;
   /** Finds chats by what was said in them (the desktop searches its local history). */
   searchContent?: (query: string) => Promise<{ id: string; snippet: string }[]>;
   width: number;
@@ -117,6 +120,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
   onDeleteChats: (chats: Chat[], options?: DeleteChatOptions) => void;
 }) {
   const [archivedChats, setArchivedChats] = useState(false);
+  const [snoozedChats, setSnoozedChats] = useState(false);
   const [showTemp, setShowTemp] = usePref('show-temp-folders', false);
   const [showArchived, setShowArchived] = usePref('show-archived-projects', false);
   const [showWorkers, setShowWorkers] = usePref('show-worker-chats', false);
@@ -136,6 +140,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Group | null>(null);
   const [deleteEverywhere, setDeleteEverywhere] = useState(false);
+  const inCopies = useStillInCopies(source, confirm && confirm.chats.map((c) => c.id));
   useEffect(() => {
     if (!menuFor) return;
     const close = (e: Event) => {
@@ -169,11 +174,16 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
   const anyRemote = useMemo(() => (chats || []).some((c) => isRemoteChat(c)), [chats]);
   const { inventory: machines } = useMachines(source, { enabled: anyRemote, pollMs: anyRemote ? 15000 : undefined });
 
-  const { groups, hiddenTemp, hiddenArchived } = useMemo(() => {
+  const { groups, hiddenTemp, hiddenArchived, snoozed } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const map = new Map<string, Group>();
+    let snoozed = 0;
     for (const c of chats || []) {
       if (!shouldShowInSidebar(c, { archivedChats, showWorkers })) continue;
+      if (!archivedChats && isSnoozed(c)) {
+        snoozed += 1;
+        if (!snoozedChats) continue;
+      } else if (snoozedChats) continue;
       if (agentFilter !== 'all' && c.agent !== agentFilter) continue;
       if (stateFilter !== 'all' && c.state !== stateFilter) continue;
       if (q && !`${workerChatTitle(c)} ${c.project}`.toLowerCase().includes(q) && !found.has(c.id)) continue;
@@ -187,7 +197,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       map.set(key, g);
     }
     const all = [...map.values()].sort((a, b) => (sort === 'name' ? a.project.localeCompare(b.project) : b.latest - a.latest));
-    for (const g of all) g.chats.sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0));
+    for (const g of all) g.chats.sort(byPlace);
     const isTemp = (g: Group) => isHiddenProject(g.project);
     const isArchived = (g: Group) => Boolean(g.owner?.archived);
     const shown = all.filter((g) => (showTemp || !isTemp(g)) && (showArchived || !isArchived(g)));
@@ -209,8 +219,9 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       }),
       hiddenTemp: showTemp ? 0 : all.filter(isTemp).length,
       hiddenArchived: showArchived ? 0 : all.filter((g) => !isTemp(g) && isArchived(g)).length,
+      snoozed,
     };
-  }, [chats, archivedChats, showTemp, showArchived, showWorkers, ownerOf, agentFilter, stateFilter, query, sort, found]);
+  }, [chats, archivedChats, snoozedChats, showTemp, showArchived, showWorkers, ownerOf, agentFilter, stateFilter, query, sort, found]);
   useEffect(() => setProjectLimit(PROJECT_PAGE), [agentFilter, stateFilter, query, sort]);
   useEffect(() => {
     if (!filterOpen) return;
@@ -218,6 +229,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
     window.addEventListener('pointerdown', close); window.addEventListener('keydown', close);
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, [filterOpen]);
+  const listed = groups.filter((g, i) => i < projectLimit || g.chats.some((c) => c.pinned));
   const nav = useRef<HTMLElement>(null);
   usePopoverFocus(filterOpen, () => nav.current?.querySelector<HTMLElement>('.filter-menu'));
   usePopoverFocus(menuFor, () => nav.current?.querySelector<HTMLElement>('.folder-menu[role="menu"]'));
@@ -227,18 +239,19 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       <button type="button" className="nav-row" title={collapsed ? "New chat" : undefined} aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
-      <button type="button" className="nav-row" title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-description={jakeLine} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeFace mood={jakeMood} outfit={jakeOutfit} size={18} close /></span><span className="nav-label">Jake</span></button>
+      <button type="button" className="nav-row" data-tab title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-description={jakeLine} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeFace mood={jakeMood} outfit={jakeOutfit} size={18} close /></span><span className="nav-label">Jake</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="running" size={18} /><span className="nav-label">Running</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
+      <button type="button" className="nav-row" data-tab title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
+      <button type="button" className="nav-row" title={collapsed ? "Pull requests" : undefined} aria-label="Pull requests" aria-current={view === 'pulls' ? 'page' : undefined} onClick={() => onNavigate('pulls')}><Icon name="pull" size={18} /><span className="nav-label">Pull requests</span></button>
 
       <div className="sidebar-tree-wrap">
       <div className="section-head">
-        <span>{archivedChats ? 'Archived chats' : 'Projects'}</span>
-        <button type="button" className="btn" aria-pressed={archivedChats} onClick={() => setArchivedChats(!archivedChats)}>
-          {archivedChats ? 'Active chats' : 'Archived'}
+        <span>{archivedChats ? 'Archived chats' : snoozedChats ? 'Snoozed chats' : 'Projects'}</span>
+        <button type="button" className="btn" aria-pressed={archivedChats || snoozedChats} onClick={() => { setArchivedChats(!archivedChats && !snoozedChats); setSnoozedChats(false); }}>
+          {archivedChats || snoozedChats ? 'Active chats' : 'Archived'}
         </button>
         <button type="button" className="icon-btn filter-btn" data-on={filtering || undefined} aria-label="Filter and sort chats" aria-haspopup="dialog" aria-expanded={filterOpen} onClick={() => setFilterOpen((v) => !v)}>
           <Icon name="filter" size={15} />
@@ -267,12 +280,17 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
           ? <EmptyState size="inline" title="No chats match." reason={searchFailed ? 'Messages could not be searched, only titles.' : undefined}
             action={<button type="button" className="btn sm" onClick={clearFilters}>Clear filters</button>} />
           : archivedChats ? <EmptyState size="inline" title="No archived chats." />
+            : snoozedChats ? <EmptyState size="inline" title="No snoozed chats." />
+            : snoozed > 0 ? <EmptyState size="inline" title="Your chats are snoozed." />
             : hiddenTemp + hiddenArchived > 0 ? <EmptyState size="inline" title="Your chats are in hidden folders." />
               : <EmptyState size="inline" title={emptyChatListText(sharing?.unshared ?? 0, sharing?.failed)}
                 action={sharing?.failed && <button type="button" className="btn sm outline" onClick={() => announceChange(source, ['chats'])}>Try again</button>} />)}
-        {groups.slice(0, projectLimit).map((g, i) => {
-          const isOpen = open[g.key] ?? (filtering || i < 3);
-          const list = expanded[g.key] ? g.chats : g.chats.slice(0, PER_PROJECT);
+        {listed.map((g, i) => {
+          // A pinned chat is always in sight: its project is shown, open, with all its pins.
+          const pins = g.chats.filter((c) => c.pinned).length;
+          const first = Math.max(PER_PROJECT, pins);
+          const isOpen = open[g.key] ?? (filtering || i < 3 || pins > 0);
+          const list = expanded[g.key] ? g.chats : g.chats.slice(0, first);
           const owner = g.owner;
           const name = g.at ? `${g.project} ${g.at}` : g.project;
           return (
@@ -307,16 +325,19 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
                   conflict={conflicts?.get(c.id) ?? (c.hostedId ? conflicts?.get(c.hostedId) : undefined)} hit={found.get(c.id)}
                   source={source} onOpen={onOpenChat} onChanged={onChanged} />
               ))}
-              {isOpen && g.chats.length > PER_PROJECT && !expanded[g.key] && (
+              {isOpen && g.chats.length > first && !expanded[g.key] && (
                 <button type="button" className="hidden-note" style={{ paddingLeft: 40 }} onClick={() => setExpanded({ ...expanded, [g.key]: true })}>
-                  Show {g.chats.length - PER_PROJECT} more
+                  Show {g.chats.length - first} more
                 </button>
               )}
             </div>
           );
         })}
-        {groups.length > projectLimit && (
-          <button type="button" className="hidden-note" onClick={() => setProjectLimit((n) => n + PROJECT_PAGE)}>Show {Math.min(PROJECT_PAGE, groups.length - projectLimit)} more projects</button>
+        {groups.length > listed.length && (
+          <button type="button" className="hidden-note" onClick={() => setProjectLimit((n) => n + PROJECT_PAGE)}>Show {Math.min(PROJECT_PAGE, groups.length - listed.length)} more projects</button>
+        )}
+        {snoozed > 0 && !snoozedChats && (
+          <button type="button" className="hidden-note" onClick={() => setSnoozedChats(true)}>{snoozed} snoozed {snoozed === 1 ? 'chat' : 'chats'}</button>
         )}
         {(hiddenTemp > 0 || hiddenArchived > 0) && (
           <button type="button" className="hidden-note" onClick={() => setFilterOpen(true)}>
@@ -326,13 +347,13 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       </div>
       </div>
 
-      <button type="button" className="nav-row" title={collapsed ? "Settings" : undefined} aria-label="Settings" style={{ height: 40 }} onClick={onSettings}><Icon name="settings" size={18} /><span className="nav-label">Settings</span></button>
+      <button type="button" className="nav-row" data-tab title={collapsed ? "Settings" : undefined} aria-label="Settings" style={{ height: 40 }} onClick={onSettings}><Icon name="settings" size={18} /><span className="nav-label">Settings</span></button>
       {confirm && (
         <Confirm
           title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}${confirm.at ? ` ${confirm.at}` : ''}?`}
-          body={deleteEverywhere
+          body={(deleteEverywhere
             ? `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', any running agent is stopped first,' : ''} and the agents' local history files on this computer are deleted. Your usage totals, repository files and worktrees stay in place.`
-            : `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', and any agent still running is stopped first' : ''}. Your usage totals stay the same. The agents keep their own history, and your repository files and worktrees stay in place.`}
+            : `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', and any agent still running is stopped first' : ''}. Your usage totals stay the same. The agents keep their own history, and your repository files and worktrees stay in place.`) + inCopies}
           action={deleteEverywhere ? 'Delete everywhere' : 'Delete chats'}
           onCancel={() => { setConfirm(null); setDeleteEverywhere(false); }}
           onConfirm={() => { onDeleteChats(confirm.chats, deleteEverywhere ? { deleteEverywhere: true } : undefined); setConfirm(null); setDeleteEverywhere(false); }}

@@ -1,0 +1,12 @@
+{"noyce":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"noyce","version":"2.5.2"}}}}
+{"agent":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true}},"agentInfo":{"name":"example-agent","version":"1.0.0"},"authMethods":[]}}}
+{"noyce":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[]}}}
+{"agent":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-question"}}}
+{"person":{"say":"ASK me"}}
+{"noyce":{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-question","prompt":[{"type":"text","text":"ASK me"}]}}}
+{"agent":{"jsonrpc":"2.0","id":6,"method":"elicitation/create","params":{"sessionId":"sess-question","mode":"form","message":"Which color?","requestedSchema":{"type":"object","properties":{"color":{"type":"string","enum":["Red","Blue"]}},"required":["color"]}}}}
+{"person":{"card":"allow","answers":[{"question_id":"color","values":["Blue"]}]}}
+{"noyce":{"jsonrpc":"2.0","id":6,"result":{"action":"accept","content":{"color":"Blue"}}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-question","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello from "}}}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-question","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"the agent."}}}}}
+{"agent":{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}}

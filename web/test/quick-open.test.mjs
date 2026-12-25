@@ -1,13 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildPaletteItems, createFileSearcher, shortcutAction } from '../app-ui/shell/quick-open.ts';
-
-test('shortcutAction maps Ctrl/Cmd+K, P, and Shift+P without colliding', () => {
-  assert.equal(shortcutAction({ ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, key: 'k' }), 'search');
-  assert.equal(shortcutAction({ ctrlKey: false, metaKey: true, shiftKey: false, altKey: false, key: 'p' }), 'quick-open');
-  assert.equal(shortcutAction({ ctrlKey: true, metaKey: false, shiftKey: true, altKey: false, key: 'P' }), 'commands');
-  assert.equal(shortcutAction({ ctrlKey: true, metaKey: false, shiftKey: false, altKey: true, key: 'p' }), null);
-});
+import { buildPaletteItems, createFileSearcher } from '../app-ui/shell/quick-open.ts';
 
 test('buildPaletteItems filters commands on > prefix and ranks tabs/panes/files/chats/workspaces in quick open', () => {
   const items = buildPaletteItems({

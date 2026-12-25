@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// What an agent finished a turn with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedMessage {
+    /// Its event in the chat.
+    pub id: String,
+    /// The agent that wrote it.
+    pub agent: String,
+    /// All of it.
+    pub text: String,
+    /// When.
+    pub at: DateTime<Utc>,
+}
+
 /// Enriched session item for UI list with project name and clean state.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionListItem {
@@ -190,25 +203,46 @@ impl Database {
     /// # Errors
     /// Returns [`Error`] if the query fails.
     pub fn finished_answer(&self, id: &str, since: DateTime<Utc>) -> Result<Option<String>, Error> {
+        Ok(self.finished_message(id, since)?.map(|it| it.text))
+    }
+
+    /// [`Self::finished_answer`] with what a phone needs to show it as the message it is.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn finished_message(
+        &self,
+        id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Option<FinishedMessage>, Error> {
         let root = self.conversation_id(id)?;
-        let last: Option<(String, String, DateTime<Utc>)> = self
+        let last: Option<(String, FinishedMessage)> = self
             .conn
             .query_row(
-                "SELECT session_id, content, created_at FROM chat_event
+                "SELECT session_id, event_id, content, created_at,
+                    (SELECT agent FROM session WHERE id=session_id) FROM chat_event
                  WHERE role='assistant' AND trim(content) <> '' AND session_id IN (
                     SELECT native_id FROM conversation_member WHERE conversation_id=?1
                     UNION SELECT ?2)
                  ORDER BY created_at DESC, turn_index DESC LIMIT 1",
                 [root.as_str(), id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    let message = FinishedMessage {
+                        id: row.get(1)?,
+                        text: row.get(2)?,
+                        at: row.get(3)?,
+                        agent: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    };
+                    Ok((row.get(0)?, message))
+                },
             )
             .optional()?;
-        let Some((session, text, _)) = last.filter(|(_, _, at)| *at > since) else {
+        let Some((session, message)) = last.filter(|(_, it)| it.at > since) else {
             return Ok(None);
         };
         // While it works, its newest message is only what it said on the way.
         let idle = self.session_state(&session)? == Some(SessionState::Idle);
-        Ok(idle.then_some(text))
+        Ok(idle.then_some(message))
     }
 
     /// Reads the last observed activity for incremental parsing.
@@ -641,9 +675,9 @@ impl Database {
         )
     }
 
-    /// Like [`Self::list_sessions_filtered_at`], and after that page up to `own` more chats that
-    /// were started in Noyce, newest first. Agents run elsewhere can add any number of sessions;
-    /// without this they push the person's own chats off the end of the list.
+    /// Like [`Self::list_sessions_filtered_at`], and after that page every pinned chat and up to
+    /// `own` more chats that were started in Noyce, newest first. Agents run elsewhere can add any
+    /// number of sessions; without this they push the person's own chats off the end of the list.
     ///
     /// # Errors
     /// Returns an error on SQLite failure.
@@ -659,16 +693,14 @@ impl Database {
         limit: usize,
         own: usize,
     ) -> Result<(Vec<SessionListItem>, usize), Error> {
-        let own_rows = if own == 0 {
-            String::new()
-        } else {
-            format!(
-                "UNION ALL SELECT * FROM (SELECT * FROM matching m WHERE m.id NOT IN (SELECT id FROM newest)
-                    AND m.id IN (SELECT native_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL
-                        UNION ALL SELECT host_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL)
-                    ORDER BY m.last_event_at DESC LIMIT {own})"
-            )
-        };
+        // Without a pinned chat the query is the plain one.
+        let has_pins = own > 0
+            && self
+                .conn
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM conversation_presentation WHERE pinned = 1)",
+                )?
+                .query_row([], |row| row.get(0))?;
         let cutoff = (now
             - chrono::Duration::milliseconds(noyce_core::presence::RECENT_ACTIVITY_GRACE_MS))
         .to_rfc3339();
@@ -730,23 +762,53 @@ impl Database {
             rusqlite::params_from_iter(count_params),
             |row| row.get(0),
         )?;
-        let mut stmt = self.conn.prepare(
-            &format!(r#"
-            WITH matching AS MATERIALIZED (
+        let matching = |from: &str| {
+            format!(
+                r#"
                 SELECT s.*, p.name AS project_name,
                     CASE WHEN ({child_page} OR {hosted_tool_page} OR s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))) THEN 1 ELSE 0 END AS active_rank
-                FROM session s JOIN project p ON s.project_id = p.id
+                FROM {from} p ON s.project_id = p.id
                 WHERE (?4 IS NULL OR s.project_id = ?4) AND s.surface <> 'cloud' AND s.parent_session_id IS NULL AND s.id NOT GLOB 'codex:ctc_*' AND s.id NOT GLOB 'codex:ctco_*' AND s.id NOT GLOB 'codex:fc_*' AND s.id NOT GLOB 'codex:call_*' AND s.id NOT GLOB 'codex:rs_*' AND s.id NOT GLOB 'codex:msg_*' AND NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id) AND (?1 = 'all' OR s.agent = ?1)
                   AND (?2 = 'all'
                     OR (?2 = 'ended' AND s.state = 'ended')
                    OR (?2 = 'awaiting_approval' AND s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7))
                    OR (?2 = 'ongoing' AND ({child_page} OR {hosted_tool_page} OR (s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))) OR (s.state = 'idle' AND julianday(s.last_event_at) >= julianday(?3))))
                    OR (?2 = 'active' AND ({child_page} OR {hosted_tool_page} OR s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))))
-                    OR (?2 = 'idle' AND s.state = 'idle'))
+                    OR (?2 = 'idle' AND s.state = 'idle'))"#
+            )
+        };
+        // Pinned chats are read by their ids, and left out of the person's own chats by the lookup
+        // every row has there anyway, so they never cause another pass over all chats. CROSS JOIN
+        // makes SQLite start from the pins; left to choose, it walks through every chat.
+        let by_pin = matching("pinned k CROSS JOIN session s ON s.id = k.id CROSS JOIN project");
+        let matching = matching("session s JOIN project");
+        let (pinned, pinned_rows, or_pinned) = if has_pins {
+            (
+                format!("pinned AS MATERIALIZED ({}),", crate::tidy::PINNED_SESSIONS),
+                format!("UNION ALL {by_pin} AND s.id NOT IN (SELECT id FROM newest)"),
+                "UNION ALL SELECT id FROM pinned",
+            )
+        } else {
+            (String::new(), String::new(), "")
+        };
+        let own_rows = if own == 0 {
+            String::new()
+        } else {
+            format!(
+                "UNION ALL SELECT * FROM (SELECT * FROM matching m WHERE m.id NOT IN (SELECT id FROM newest {or_pinned})
+                    AND m.id IN (SELECT native_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL
+                        UNION ALL SELECT host_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL)
+                    ORDER BY m.last_event_at DESC LIMIT {own})"
+            )
+        };
+        let mut stmt = self.conn.prepare(
+            &format!(r#"
+            WITH matching AS MATERIALIZED (
+                {matching}
             ), newest AS (
                 SELECT * FROM matching ORDER BY active_rank DESC, last_event_at DESC LIMIT ?5 OFFSET ?6
-            ), page AS MATERIALIZED (
-                SELECT * FROM newest {own_rows}
+            ), {pinned} page AS MATERIALIZED (
+                SELECT * FROM newest {pinned_rows} {own_rows}
             ), sums AS (
                 -- Added up before the join: grouping the joined rows sorts every wide chat row once per usage record.
                 SELECT session_id, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,

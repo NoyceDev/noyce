@@ -2,6 +2,7 @@
 //!
 //! See `docs/SPEC.md` §3.6–§3.9 for the data model and invariants.
 
+pub mod acp;
 pub mod agent_cli;
 pub mod agent_habits;
 pub mod always_on;
@@ -44,13 +45,16 @@ pub mod remote_crypto;
 pub mod routing;
 pub mod rules;
 pub mod running;
+pub mod screen_reply;
 pub mod slash_commands;
 pub mod spotify;
 pub mod subagent;
 pub mod suggestion;
+pub mod tidy;
 pub mod update;
 pub mod worker_lifecycle;
 pub mod worktree_recipe;
+pub mod writing;
 pub mod wsl;
 
 use chrono::{DateTime, Utc};
@@ -102,6 +106,8 @@ pub enum AgentId {
     OpenCode,
     /// Generic argv-based CLI session.
     GenericCli,
+    /// Any agent that speaks the Agent Client Protocol, run through it (see [`acp`]).
+    Acp,
 }
 
 impl AgentId {
@@ -114,6 +120,7 @@ impl AgentId {
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
             Self::GenericCli => "generic-cli",
+            Self::Acp => "acp",
         }
     }
 
@@ -126,6 +133,7 @@ impl AgentId {
             "antigravity" => Some(Self::Antigravity),
             "opencode" => Some(Self::OpenCode),
             "generic-cli" => Some(Self::GenericCli),
+            "acp" => Some(Self::Acp),
             _ => None,
         }
     }
@@ -571,6 +579,9 @@ pub struct FeatureToggles {
     /// Show the next message an agent suggests in Noyce's empty message box (on by default). Off
     /// also keeps the agent from writing one in chats Noyce starts.
     pub suggested_messages_enabled: bool,
+    /// Keep the files of a Git project before and after each turn, in the project's own
+    /// repository (on by default). Off also removes what was kept.
+    pub turn_pictures_enabled: bool,
 }
 
 impl Default for FeatureToggles {
@@ -585,6 +596,7 @@ impl Default for FeatureToggles {
             agent_browser_control_enabled: true,
             agent_device_control_enabled: true,
             suggested_messages_enabled: true,
+            turn_pictures_enabled: true,
         }
     }
 }

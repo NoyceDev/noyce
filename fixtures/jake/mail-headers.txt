@@ -1,0 +1,149 @@
+Headers of mails, in the forms that common mail services and automated senders use.
+Every name, address, id and domain here is made up. "machine" waits for no answer, "person" may.
+
+=== machine: a package registry through Amazon SES
+Return-Path: <0100019b5a3c7d2e-4f1a6b7c-1111-4222-8333-444455556666-000000@amazonses.com>
+From: registry <support@registry.example>
+To: sam@acme.example
+Message-ID: <0100019b5a3c7d2e-4f1a6b7c-1111-4222-8333-444455556666-000000@email.amazonses.com>
+Date: Thu, 24 Dec 2026 09:12:44 +0000
+Feedback-ID: ::1.us-east-1.AbCdEfGh1234567890=:AmazonSES
+X-SES-Outgoing: 2026.12.24-54.240.0.1
+Subject: Successfully published cart@1.4.0
+
+=== machine: a code host about a pull request
+Return-Path: <noreply@codehost.example>
+From: Kim Lee <notifications@codehost.example>
+Reply-To: acme/shop <reply+AABBCCDDEEFF00112233445566778899@reply.codehost.example>
+To: acme/shop <shop@noreply.codehost.example>
+Cc: Sam <sam@acme.example>, Mention <mention@noreply.codehost.example>
+Message-ID: <acme/shop/pull/12/c1000001@codehost.example>
+List-ID: acme/shop <shop.acme.codehost.example>
+List-Archive: <https://codehost.example/acme/shop>
+List-Post: <mailto:reply+AABBCCDDEEFF00112233445566778899@reply.codehost.example>
+List-Unsubscribe: <mailto:unsub+AABBCCDDEEFF00112233445566778899@reply.codehost.example>
+X-Auto-Response-Suppress: All
+Precedence: list
+Subject: Re: [acme/shop] Keep the cart (PR #12)
+
+=== machine: a picture network with suggestions
+Return-Path: <bounce+b1c2d3.4e5f6a-sam=acme.example@discover.pictures.example>
+From: Pictures <recommendations@discover.pictures.example>
+Reply-To: Pictures <no-reply@pictures.example>
+To: sam@acme.example
+List-Unsubscribe: <https://www.pictures.example/email/remove/abc>, <mailto:unsubscribe@pictures.example>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+Feedback-ID: 12345:recs:pictures
+Subject: 18 desks you might like
+
+=== machine: a receipt from a payment service, no list headers
+Return-Path: <bounces+1234567-ab12-sam=acme.example@mail.payments.example>
+From: "Lee Books" <receipts+acct_1AbCdEfGhIjKlMnO@payments.example>
+Reply-To: Lee Books <hello@leebooks.example>
+To: sam@acme.example
+X-SG-EID: u001.AbCdEfGhIjKlMnOp
+Subject: Your receipt from Lee Books #1234-5678
+
+=== machine: a shop whose bounces go to a domain of their own
+Return-Path: <202612240912449a8b7c6d5e4f3a2b1c0d-C1AB2CD3EF4GH5@bounces.bigshop.example>
+From: "bigshop.example" <auto-confirm@bigshop.example>
+To: sam@acme.example
+Message-ID: <0100019b5a3c0000-1111aaaa@email.bigshop.example>
+Bounces-to: 202612240912449a8b7c6d5e4f3a2b1c0d-C1AB2CD3EF4GH5@bounces.bigshop.example
+Subject: Ordered: "Desk lamp"
+
+=== machine: a work network, bounces in the domain only
+Return-Path: <s-2q3w4e5r6t7y8u9i0o@bounce.worknet.example>
+From: Kim Lee via Worknet <messages@worknet.example>
+To: Sam Lee <sam@acme.example>
+X-Worknet-Class: INMAIL
+Subject: Kim sent you a message
+
+=== machine: a security alert of an account
+Return-Path: <3AbCdEfGhIjKlMnOpQrStUv@account.bounces.accounts.example>
+From: Accounts <no-reply@accounts.example>
+To: sam@acme.example
+X-Notifications: 1a2b3c4d5e6f
+Feedback-ID: 127:account-notifier
+Subject: Security alert
+
+=== machine: a newsletter from a mailing service
+Return-Path: <bounce-mc.us1_1234567.8901234-abcdef0123@mail1.sea1.mailer.example>
+From: =?utf-8?Q?Lee=20Books?= <hello@leebooks.example>
+Reply-To: =?utf-8?Q?Lee=20Books?= <hello@leebooks.example>
+To: <sam@acme.example>
+Feedback-ID: 1234567:1234567.8901234:us1:mc
+List-ID: 0123456789abcdefmc list <0123456789abcdef.8901234.list-id.mailer.example>
+List-Unsubscribe: <https://leebooks.example/unsubscribe?u=1>, <mailto:unsubscribe-mc.us1@unsubscribe.mailer.example>
+Subject: Five books for the holidays
+
+=== machine: a mail that could not be delivered
+Return-Path: <>
+From: Mail Delivery Subsystem <mailer-daemon@mail.example>
+To: sam@acme.example
+Auto-Submitted: auto-replied
+X-Failed-Recipients: kim@old.example
+Subject: Delivery Status Notification (Failure)
+
+=== machine: an answer while somebody is away
+Return-Path: <>
+From: Kim Lee <kim.lee@office.example>
+To: Sam Lee <sam@acme.example>
+Auto-Submitted: auto-generated
+X-Auto-Response-Suppress: All
+X-MS-Exchange-Inbox-Rules-Loop: kim.lee@office.example
+Subject: Automatic reply: The cart
+
+=== machine: a job of a server
+Return-Path: <root@build1.acme.example>
+From: "(Cron Daemon)" <root@build1.acme.example>
+To: sam@acme.example
+Auto-Submitted: auto-generated
+X-Cron-Env: <SHELL=/bin/sh>
+Subject: Cron <root@build1> /usr/local/bin/backup
+
+=== person: from a web mail
+Return-Path: <kim.lee@webmail.example>
+MIME-Version: 1.0
+From: Kim Lee <kim.lee@webmail.example>
+Date: Thu, 24 Dec 2026 10:02:11 +0100
+Message-ID: <CAAbCdEfGhIjKlMnOpQrStUvWxYz0123456789@mail.webmail.example>
+Subject: Lunch on Friday?
+To: Sam Lee <sam@acme.example>
+
+=== person: from an office with Exchange
+Return-Path: <kim.lee@office.example>
+From: "Lee, Kim" <kim.lee@office.example>
+To: "Lee, Sam" <sam@acme.example>
+Thread-Topic: The cart
+Thread-Index: AQHbAbCdEfGh0123456789==
+Message-ID: <AM0PR01MB0001AABBCC@AM0PR01MB0001.eurprd01.prod.office.example>
+Accept-Language: en-GB
+X-MS-Has-Attach: yes
+X-MS-TNEF-Correlator:
+X-MS-Exchange-MessageSentRepresentingType: 1
+Subject: The cart
+
+=== person: from a phone, answered to another address
+Return-Path: <kim@phone.example>
+From: Kim <kim@phone.example>
+Reply-To: Kim at home <kim@home.example>
+To: sam@acme.example
+Mime-Version: 1.0 (1.0)
+X-Mailer: iPhone Mail (23A100)
+Subject: Re: Keys
+
+=== person: forwarded by a mail address of a school
+Return-Path: <SRS0=aB1c=X2=webmail.example=kim.lee@alumni.example>
+From: Kim Lee <kim.lee@webmail.example>
+To: sam@alumni.example
+Received-SPF: pass
+Subject: Reunion
+
+=== person: a shop's own staff wrote back
+Return-Path: <support@leebooks.example>
+From: Lee Books <support@leebooks.example>
+To: sam@acme.example
+In-Reply-To: <CAAbCdEf@mail.webmail.example>
+User-Agent: Mozilla Thunderbird
+Subject: Re: Is the atlas in stock?
