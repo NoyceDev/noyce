@@ -240,12 +240,16 @@ async fn a_removed_device_loses_jake_at_once_also_on_an_open_link() {
     let (owner, before) = test_keys(1);
     let (_, after) = test_keys(2);
     let old = (owner.as_str(), &before);
+    // An older key ends every session of its device, and sessions are kept for the whole
+    // program: these two devices are this test's own, so it ends nobody else's beside it.
+    const GONE: &str = "phone that was removed";
+    const STAYS: &str = "tablet that stayed";
     // The phone has his key and an open session, and reads him.
     let session = HELD
         .scope(held_as(&owner, Some(&before)), async {
-            let session = opened(&db, "phone").await;
+            let session = opened(&db, GONE).await;
             let at = number(&session, 1);
-            let reply = sealed::command(&db, seal_as_phone(old, &at, &thread()), "phone").await;
+            let reply = sealed::command(&db, seal_as_phone(old, &at, &thread()), GONE).await;
             assert!(open_as_phone(old, &at, &reply).is_some());
             session
         })
@@ -254,29 +258,29 @@ async fn a_removed_device_loses_jake_at_once_also_on_an_open_link() {
     // sign-in to the account and its open link.
     let removed = async {
         let at = number(&session, 2);
-        let reply = sealed::command(&db, seal_as_phone(old, &at, &thread()), "phone").await;
+        let reply = sealed::command(&db, seal_as_phone(old, &at, &thread()), GONE).await;
         assert_eq!(reply["code"], "jake_key_behind", "{reply}");
         assert!(reply["messages"].is_null() && !reply.to_string().contains("dentist"));
         // Its session ended with that. Naming the new generation does not make its key the new
         // one, in a new session either.
         let mut lied = seal_as_phone(old, &number(&session, 3), &thread());
         lied["generation"] = json!(2);
-        let reply = sealed::command(&db, lied, "phone").await;
+        let reply = sealed::command(&db, lied, GONE).await;
         assert_eq!(reply["code"], "jake_session", "{reply}");
-        let again = opened(&db, "phone").await;
+        let again = opened(&db, GONE).await;
         let mut lied = seal_as_phone(old, &number(&again, 1), &thread());
         lied["generation"] = json!(2);
-        let reply = sealed::command(&db, lied, "phone").await;
+        let reply = sealed::command(&db, lied, GONE).await;
         assert_eq!(reply["code"], "jake_key_needed", "{reply}");
         // And as a device that is only signed in it gets what every such device gets.
-        let reply = sealed::command(&db, thread(), "phone").await;
+        let reply = sealed::command(&db, thread(), GONE).await;
         assert_eq!(reply["message"], NEEDS_KEY);
 
         // A device that stayed got the next key, and reads on.
         let new = (owner.as_str(), &after);
-        let session = opened(&db, "tablet").await;
+        let session = opened(&db, STAYS).await;
         let at = number(&session, 1);
-        let reply = sealed::command(&db, seal_as_phone(new, &at, &thread()), "tablet").await;
+        let reply = sealed::command(&db, seal_as_phone(new, &at, &thread()), STAYS).await;
         let read = open_as_phone(new, &at, &reply).expect("opens");
         assert_eq!(read["messages"][0]["text"], TOLD);
     };
@@ -285,10 +289,10 @@ async fn a_removed_device_loses_jake_at_once_also_on_an_open_link() {
     // A device with a newer key than this computer has is told that the computer is the one
     // that cannot read him: it has to follow first.
     let behind = async {
-        let session = opened(&db, "tablet").await;
+        let session = opened(&db, STAYS).await;
         let new = (owner.as_str(), &after);
         let ask = seal_as_phone(new, &number(&session, 1), &thread());
-        let reply = sealed::command(&db, ask, "tablet").await;
+        let reply = sealed::command(&db, ask, STAYS).await;
         assert_eq!(reply["code"], "jake_closed", "{reply}");
     };
     HELD.scope(held_as(&owner, Some(&before)), behind).await;
