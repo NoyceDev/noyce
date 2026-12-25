@@ -3842,9 +3842,10 @@ mod tests {
             format!("\x1b[200~{CONTINUE_AFTER_RESET}\x1b[201~\x1b[F\r").as_bytes(),
         );
         let latest = || async {
-            db.lock().await.automation_notices().expect("notices")[0]
-                .message
-                .clone()
+            let notices = db.lock().await.automation_notices().expect("notices");
+            notices
+                .first()
+                .map_or_else(String::new, |it| it.message.clone())
         };
         // The message goes out beside the loop, which does not wait for the chat's prompt.
         for _ in 0..100 {
