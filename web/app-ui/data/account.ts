@@ -534,9 +534,12 @@ export class AccountSource implements Source {
     return this.persistChat(scope, chat.id, hasMore, () => offlineChatStore.saveChat(scope, chat, msgs, hasMore, nextCursor, maxTurn, maxSeq));
   }
 
-  private mapMessages(reply: Reply): Message[] {
+  /** `sorted`: the computer sent the events in the order of the chat. */
+  private mapMessages(reply: Reply, sorted = false): Message[] {
     const events = ((reply.events as { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; turn_index: number; status?: string | null; seq?: number }[]) || []).slice();
-    if (events.length > 0 && events.every((e) => typeof e.seq === 'number')) {
+    if (sorted) {
+      // Nothing to do.
+    } else if (events.length > 0 && events.every((e) => typeof e.seq === 'number')) {
       events.sort((a, b) => (a.seq as number) - (b.seq as number));
     } else {
       events.sort((a, b) => a.turn_index - b.turn_index);
@@ -624,6 +627,13 @@ export class AccountSource implements Source {
 
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
     return this.loadMessages(chatId, before, limit, true);
+  }
+
+  async messagesAround(chatId: string, id: string, lead: number, limit: number): Promise<Message[]> {
+    const reply = await this.link.request({ type: 'chat', session_id: chatId, from: id, lead, limit }, 'chat', (r) => r.session_id === chatId);
+    // A computer with an older Noyce does not know `from` and sends the newest messages.
+    if (reply.from !== id) throw new Error('Update Noyce on your computer to open older messages from a search.');
+    return this.mapMessages(reply, true);
   }
 
   private async loadMessages(chatId: string, before: string | undefined, limit: number, allowDelta: boolean): Promise<Message[]> {

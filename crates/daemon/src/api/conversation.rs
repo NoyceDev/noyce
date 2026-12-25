@@ -183,6 +183,10 @@ pub struct ChatQuery {
     pub limit: Option<usize>,
     /// Return events older than this event ID.
     pub before: Option<String>,
+    /// Return this event and those after it instead of the newest ones.
+    pub from: Option<String>,
+    /// With `from`: how many events before it to return as well.
+    pub lead: Option<usize>,
 }
 
 fn clean_chat_events(
@@ -204,6 +208,18 @@ pub(super) async fn chat_get_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
+    if let Some(from) = query.from {
+        let (lead, limit) = (query.lead.unwrap_or(0), query.limit.unwrap_or(200));
+        return crate::reads::read(&state.db, move |db| {
+            let rows = crate::remote::conversation_chat_around(db, &id, &from, lead, limit)?;
+            let events = rows.into_iter().map(|(_, event)| event).collect();
+            Ok::<_, noyce_store::Error>(clean_chat_events(db, &id, events))
+        })
+        .await
+        .and_then(Result::ok)
+        .map(Json)
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR);
+    }
     let requested_for_read = id.clone();
     let before_for_read = query.before.clone();
     let fast = crate::reads::read(&state.db, move |db| {

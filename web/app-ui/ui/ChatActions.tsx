@@ -4,6 +4,7 @@ import { Confirm } from './Confirm';
 import { Icon } from './Icon';
 import { useBusy } from './busy';
 import { drafts } from './drafts';
+import { findShortcut } from './FindInChat';
 
 type Action = 'rename' | 'archive' | 'restore' | 'delete' | 'hibernate' | 'wake';
 
@@ -12,10 +13,12 @@ const BUSY_LABEL: Record<Action, string> = {
   rename: 'Saving...', archive: 'Archiving...', restore: 'Restoring...', delete: 'Deleting...', hibernate: 'Hibernating...', wake: 'Waking...',
 };
 
-export function ChatActions({ chat, source, onChanged, phoneItems }: {
+export function ChatActions({ chat, source, onChanged, onFind, phoneItems }: {
   chat: Chat;
   source: Source;
   onChanged: (id: string, action: Action) => Promise<unknown>;
+  /** Opens Find in chat; only for the chat on screen. */
+  onFind?: () => void;
   /**
    * Controls the phone header has no room for. They show only in the phone sheet, above the chat
    * actions; `close` shuts the sheet first so the next thing (a dialog, a sheet) takes focus.
@@ -86,6 +89,7 @@ export function ChatActions({ chat, source, onChanged, phoneItems }: {
         <button type="submit" className="btn" disabled={busy || !title.trim()}>{running === 'rename' ? BUSY_LABEL.rename : 'Save title'}</button>
         <button type="button" className="btn" onClick={close}>Cancel</button>
       </form> : <>
+        {onFind && <button type="button" className="menu-item" onClick={() => { close(); onFind(); }}><span className="grow">Find in chat</span><span className="sub small keys">{findShortcut()}</span></button>}
         <button type="button" className="menu-item" disabled={busy}
           onClick={() => { setTitle(chat.title); setRenaming(true); }}>Rename</button>
         {source.desktop && chat.managed !== false && (

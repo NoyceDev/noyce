@@ -82,6 +82,7 @@ export default function Page() {
           <li>{"Ctrl+K (Cmd+K) opens the same list under the name Search chats."}</li>
           <li>{"Ctrl+Shift+P (Cmd+Shift+P) opens the Command palette. Type > in Quick open to switch to commands. Layout commands include Reset layout, Undo layout, Maximize Overview and Dock Overview left."}</li>
           <li>{"The Messages tab searches the text of every chat on this computer."}</li>
+          <li>{"Ctrl+F (Cmd+F) in a chat opens Find in chat, also in the chat's three-dot menu and on a phone. It searches the whole conversation, not only the messages on screen: what you and the agents said and the steps they took, whichever agent or model wrote them. Enter goes to the next result, Shift+Enter to the previous one, and Esc closes it. While your computer is away, a phone searches only the messages saved on it and says so. The browser and file panes keep their own find."}</li>
           <li>{"With text selected in a chat's history, Ctrl+L (Cmd+L) quotes it into the message box and Ctrl+Shift+L (Cmd+Shift+L) asks about it in a side chat. In the web console these replace the browser's own Ctrl+L only while chat text is selected. See Quote and ask in side chat on the message box page."}</li>
         </ul>
         <p>{"File search covers the whole repository from the root. After you type a folder path such as src/, it lists only that folder's direct children."}</p>
