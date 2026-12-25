@@ -15,6 +15,8 @@ import { ago, reason } from '../ui/format';
 import { XTermView } from '../screens/ChatTools';
 
 import { announceSshAttached, loadMachines, machineName, machineStatus, REMOTE_AGENTS, SERVICE_KIND_LABEL, STATUS_TEXT, targetLabel, type AlwaysOnPlan, type AlwaysOnSignInSyncInfo, type AlwaysOnStatus, type RemoteState, type AgentSetupRow, type AgentSetupState, type SshCheck, type SshTarget, type SshTunnel } from '../data/machines';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 export { REMOTE_AGENTS, isRemoteChat, machineName, targetLabel } from '../data/machines';
 export type { SshCheck, SshTarget } from '../data/machines';
@@ -260,7 +262,8 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
   const [draft, setDraft] = useState<TargetDraft>(EMPTY_DRAFT);
   const [editing, setEditing] = useState<{ id: string; draft: TargetDraft } | null>(null);
   const [error, setError] = useState('');
-  const [output, setOutput] = useState('');
+  const toast = useTransientNotice();
+  const [, setOutput] = toast;
   const [open, setOpen] = useState<{ id: string; kind: 'agents' | 'worktrees' } | null>(null);
   const [agents, setAgents] = useState<RunningAgent[] | null>(null);
   const [worktrees, setWorktrees] = useState<Worktree[] | null>(null);
@@ -705,7 +708,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
           <button type="button" className="btn sm outline" onClick={() => { void closeTunnel(tun.id); }}>Close</button>
         </div>
       ))}
-      {output && <p className="dev-note" role="status">{output}</p>}
+      <Toast of={toast} />
       {alwaysOnModal && (
         <Confirm
           title={`Set up always-on Remote on ${machineName(alwaysOnModal.target)}?`}

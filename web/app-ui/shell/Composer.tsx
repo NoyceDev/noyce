@@ -18,7 +18,8 @@ import { commandFor, commandsRecovery, filterSlash, planCommand, planShell, shel
 import { mergeProviderCommands, shouldSendSlashOnEnter } from '../ui/slash-commands';
 import { leftWithWindow } from '../ui/status-usage';
 import { usePluginContributions } from '../data/plugins';
-import { useConnectionRevision } from '../ui/live';
+import { type ShowNotice, useConnectionRevision, useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 import { REMOTE_AGENTS } from './RemoteSession';
 import { loadMachines, type Machine } from '../data/machines';
 import { recentFolders, type Target } from '../data/new-chat-place';
@@ -146,10 +147,12 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, repo = null, onRepository, options, optionsLabel = '', switchOff }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, onToast, repo = null, onRepository, options, optionsLabel = '', switchOff }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
+  /** Shows a confirmation where the page shows its own; the composer has one for a page without. */
+  onToast?: ShowNotice;
   limits: ProviderLimits[] | null;
   agent: string;
   /** The chosen model id; null means the agent's default. */
@@ -259,12 +262,15 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // What happened to the last slash command that does not answer in the chat.
   const [commandNotice, setCommandNotice] = useState<{ text: string; terminal: boolean; limits: boolean; reopen?: string } | null>(null);
   const [reopening, setReopening] = useState(false);
+  const ownToast = useTransientNotice();
+  const confirm = onToast ?? ownToast[1];
+  const inTerminal = onOpenTerminal && { label: 'Open agent terminal', run: onOpenTerminal };
   // Moves a protocol chat to the agent's terminal app and runs the command there.
   const reopen = (command: string) => {
     if (!sessionId || reopening) return;
     setReopening(true);
     source.command({ type: 'reopen_in_terminal', session_id: sessionId, text: command }, 'reopen_ack', 60000)
-      .then(() => { put(''); setCommandNotice({ text: `Reopened in the agent's terminal and ran ${command.split(/\s/)[0]} there.`, terminal: Boolean(onOpenTerminal), limits: false }); onOpenTerminal?.(); })
+      .then(() => { put(''); setCommandNotice(null); confirm(`Reopened in the agent's terminal and ran ${command.split(/\s/)[0]} there.`, inTerminal); onOpenTerminal?.(); })
       .catch((e: Error) => setCommandNotice((n) => n && { ...n, text: `${reason(e, 'the desktop did not answer')}`, terminal: Boolean(onOpenTerminal) }))
       .finally(() => setReopening(false));
   };
@@ -383,7 +389,6 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   const [compactReason, setCompactReason] = useState('');
   const [compactConfirm, setCompactConfirm] = useState(false);
   const [compactSending, setCompactSending] = useState(false);
-  const [compactResult, setCompactResult] = useState('');
   const [compactError, setCompactError] = useState('');
   const compactTrigger = useRef<HTMLButtonElement>(null);
   const [controlsRevision, setControlsRevision] = useState(0);
@@ -392,7 +397,6 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   useEffect(() => {
     compactGeneration.current++;
     setCompactConfirm(false);
-    setCompactResult('');
     setCompactError('');
   }, [source, sessionId, agent, connectionRevision]);
   useEffect(() => {
@@ -414,12 +418,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     setCompactConfirm(false);
     if (!sessionId || compactBlocked) return;
     setCompactSending(true);
-    setCompactResult('');
     setCompactError('');
     const generation = compactGeneration.current;
     try {
       await source.command({ type: 'chat_compact', session_id: sessionId }, 'chat_compact_ack', 15000);
-      if (compactGeneration.current === generation) setCompactResult('Compact command sent. Progress and result appear in the agent terminal.');
+      if (compactGeneration.current === generation) confirm('Compact command sent. Progress and result appear in the agent terminal.', inTerminal);
     } catch (cause) {
       if (compactGeneration.current === generation) setCompactError(reason(cause, 'Could not compact context. Try again.'));
     } finally {
@@ -808,7 +811,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       return;
     }
     if (plan.action === 'send-and-open-terminal') {
-      setCommandNotice({ text: plan.notice, terminal: Boolean(onOpenTerminal), limits: false });
+      setCommandNotice(null);
+      confirm(plan.notice, inTerminal);
       onOpenTerminal?.();
     }
     const controller = new AbortController();
@@ -1460,10 +1464,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         </div>
         </>}
       </div>
-      {(compactSending || compactResult) && <div className="small faint" role="status">
-        {compactSending ? 'Sending compact command...' : compactResult}
-        {compactResult && onOpenTerminal && <button type="button" className="btn sm" onClick={onOpenTerminal}>Open agent terminal</button>}
-      </div>}
+      <Toast of={ownToast} />
+      {compactSending && <div className="small faint" role="status">Sending compact command...</div>}
       {compactError && <p className="error small" role="alert">{compactError}</p>}
       {askRemove && <Confirm title={`Remove the profile ${askRemove.label}?`}
         body="Noyce forgets this account's name and folder. The folder itself, its sign-in and its chats stay, so you can add it again."

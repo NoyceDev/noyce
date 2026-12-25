@@ -28,6 +28,8 @@ import { validateAttachmentFiles } from '../shell/sources';
 import type { Preview } from './ChatTools';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { Switch } from './Settings';
+import { useTransientNotice } from '../ui/live';
+import { Toast } from '../ui/Toast';
 
 const TRY = ['What can you do for me?', 'Remind me in 20 minutes to stretch', 'What is running right now?', 'Start a list for today'];
 
@@ -451,19 +453,21 @@ function Memory({ source }: { source: Source }) {
   const [saved, setSaved] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [note, setNote] = useState('');
+  const toast = useTransientNotice();
+  const [, say] = toast;
   useEffect(() => {
     let live = true;
     askJake<{ text: string }>(source, 'memory').then((it) => { if (live) { setSaved(it.text); setText(it.text); } }, (e: Error) => { if (live) setNote(e.message); });
     return () => { live = false; };
   }, [source]);
   const save = async () => {
-    try { const it = await askJake<{ text: string }>(source, 'memory', { text }); setSaved(it.text); setNote('Saved.'); } catch (e) { setNote((e as Error).message); }
+    try { const it = await askJake<{ text: string }>(source, 'memory', { text }); setSaved(it.text); setNote(''); say('Saved.'); } catch (e) { setNote((e as Error).message); }
   };
   return (
     <section className="jake-part">
       <h3>What he knows about you</h3>
       <textarea className="jake-memory" aria-label="What Jake knows about you" value={text} disabled={saved === null} placeholder="Nothing yet. Tell him, or write it here." onChange={(e) => { setText(e.target.value); setNote(''); }} />
-      <div className="jake-memory-foot">{note && <span role="status">{note}</span>}{saved !== null && text !== saved && <button type="button" className="btn sm primary" onClick={() => void save()}>Save</button>}</div>
+      <div className="jake-memory-foot">{note && <span role="alert">{note}</span>}<Toast of={toast} />{saved !== null && text !== saved && <button type="button" className="btn sm primary" onClick={() => void save()}>Save</button>}</div>
     </section>
   );
 }

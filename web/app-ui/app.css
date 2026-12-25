@@ -421,14 +421,13 @@ a.btn { text-decoration: none; cursor: pointer; }
 .confirm-field input { height: var(--h-md); padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--raised); color: var(--text); font: inherit; }
 /* Red reads on the panel in every theme, so the panel's color reads on red. */
 .btn.danger-solid { background: var(--danger); color: var(--panel); font-weight: 500; }
-.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 32px); padding: 10px 16px; border-radius: var(--r-md); background: var(--surface-floating); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); border: 1px solid var(--hairline); box-shadow: var(--shadow-float); animation: toast 4.5s ease-out forwards; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 32px); padding: 10px 16px; border-radius: var(--r-md); background: var(--surface-floating); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); border: 1px solid var(--hairline); box-shadow: var(--shadow-float); }
 .toast.toast-corner { left: auto; right: 20px; bottom: 24px; transform: none; animation: none; display: flex; align-items: center; gap: var(--s2); padding: 8px 10px 8px 12px; max-width: min(360px, calc(100% - 32px)); }
 .toast-corner-body { display: flex; align-items: center; gap: var(--s2); flex: 1; min-width: 0; border: 0; background: transparent; padding: 2px 4px 2px 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .toast-corner-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
 .toast-corner-text strong { font-size: var(--t-small); font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .toast-corner-reason { font-size: var(--t-small); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .toast-corner-close { flex-shrink: 0; }
-@keyframes toast { 0% { opacity: 0; transform: translate(-50%, 8px); } 6%, 85% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; } }
 @media (hover: none) { .folder-actions { opacity: 1; } }
 .chat-row { height: 34px; width: calc(100% - 28px); margin-left: 28px; display: flex; align-items: center; gap: var(--s2); padding: 0 14px 0 12px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); text-align: left; }
 .chat-row:hover { background: var(--hover); color: var(--text); }
@@ -666,11 +665,17 @@ a.btn { text-decoration: none; cursor: pointer; }
   );
 }
 .chat-composer > div { max-width: 780px; margin: 0 auto; }
-/* Floats above the composer so a routine confirmation never pushes the transcript or the box. */
+/* A confirmation floats over the page and goes away by itself; in a chat it sits above the box, so
+   it never pushes the transcript or the box. */
+/* Both classes, so no page's rule for its paragraphs moves or recolours it. */
+.transient-notice.chat-toast { position: fixed; left: 0; right: 0; bottom: 24px; z-index: 90; display: flex; align-items: center; gap: var(--s2); width: fit-content; max-width: min(560px, calc(100% - 32px)); margin: 0 auto; overflow-wrap: anywhere; padding: 6px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-floating); box-shadow: var(--shadow-float); color: var(--text); font-size: var(--t-small); font-weight: 400; text-align: left; }
+.transient-notice.chat-toast.notice { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
+@media (max-width: 760px) { .transient-notice.chat-toast { bottom: calc(76px + env(safe-area-inset-bottom)); } }
+/* A side pane scrolls by itself: what it says stays in its view, by the button that was pressed. */
+[data-pane]:not(.chat) .transient-notice.chat-toast { position: sticky; top: var(--s2); bottom: var(--s2); max-width: 100%; }
 /* Centred by margins, not transform: the shared .notice entrance animation ends on transform: none, which
    would drop a translateX(-50%) and push a warning toast past the pane's right edge. */
-.chat-composer > .chat-toast { position: absolute; left: 0; right: 0; bottom: calc(100% + var(--s2)); z-index: 3; display: flex; align-items: center; width: fit-content; max-width: min(560px, calc(100% - 32px)); margin: 0 auto; overflow-wrap: anywhere; padding: 6px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-floating); box-shadow: var(--shadow-float); color: var(--text); font-size: var(--t-small); }
-.chat-composer > .chat-toast.notice { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
+.chat-composer > .chat-toast { position: absolute; left: 0; right: 0; bottom: calc(100% + var(--s2)); z-index: 3; max-width: min(560px, calc(100% - 32px)); margin: 0 auto; }
 .chat-toast-close { flex: none; width: 24px; height: 24px; margin: -3px -6px -3px var(--s2); color: inherit; }
 @media (pointer: coarse) { .chat-toast-close { width: 44px; height: 44px; margin: -13px -12px -13px 0; } }
 .chat-composer > .composer-notice:not(:empty) { margin-bottom: var(--s2); }
@@ -3185,7 +3190,6 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .bots-card-head { display: flex; align-items: flex-start; gap: var(--s3); }
 .bots-card-head > .switch { margin-top: 4px; }
 .bots-status { margin: 0; font-size: var(--t-small); }
-.bots-status-ok { color: var(--ok); }
 .bots-status-off { color: var(--muted); }
 .bots-status-busy { color: var(--text-2); }
 .bots-status-error { color: var(--danger); }

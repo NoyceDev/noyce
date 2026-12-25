@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Chat, Source } from '../data/source';
 import { when } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import type { ShowNotice } from '../ui/live';
 import { normalizeNativeQueue, type NativeQueueItem, sendAllQueued, sendNowLabel, sendNowReceipt } from '../ui/queue';
 import { LoadError } from '../ui/Skeleton';
 
@@ -17,7 +18,7 @@ const scheduledLater = (q: Queued) => q.due_at * 1000 > Date.now() + 60000;
 /** A Unix time as the value a datetime-local field shows, in this device's time zone. */
 const localInput = (seconds: number) => { const d = new Date(seconds * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 
-export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTaken }: { source: Source; chat: Chat; /** Your newest message in the chat: a new one may be one that waited. */ lastYours?: string; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string) => void; /** The agent took one out of its own queue: the chat has it. */ onTaken: () => void }) {
+export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTaken, onToast }: { source: Source; chat: Chat; /** Your newest message in the chat: a new one may be one that waited. */ lastYours?: string; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string) => void; /** The agent took one out of its own queue: the chat has it. */ onTaken: () => void; onToast: ShowNotice }) {
   const [items, setItems] = useState<Queued[]>([]);
   const [native, setNative] = useState<NativeQueueItem[]>([]);
   const [mode, setMode] = useState(chat.sendNowMode);
@@ -27,7 +28,6 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   const [sendingAll, setSendingAll] = useState(false);
   const [problem, setProblem] = useState('');
   const [note, setNote] = useState('');
-  const [removed, setRemoved] = useState<Queued | null>(null);
   // The message whose Send now found the agent busy with no way to add it without stopping.
   const [offer, setOffer] = useState<string | null>(null);
   // Stop held the queue: nothing goes out until the person writes again or sends a message.
@@ -91,7 +91,6 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   }, [tapped]);
 
   const run = (type: string, id: string, more: Record<string, unknown> = {}, done?: () => void) => {
-    setRemoved(null);
     setProblem('');
     setNote('');
     source.command({ type, session_id: chat.id, id, ...more }, `${type}_ack`).then((r) => {
@@ -100,7 +99,8 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
       done?.();
       if (type === 'send_now') {
         const receipt = sendNowReceipt(r);
-        setNote(receipt.text);
+        // What did not go through yet stays next to the button that answers it.
+        if (receipt.needsInterrupt || receipt.uncertain) setNote(receipt.text); else onToast(receipt.text);
         setOffer(receipt.needsInterrupt ? id : null);
       } else if (type === 'cancel_schedule' || type === 'dismiss_message') {
         setItems((list) => list.filter((it) => it.id !== id));
@@ -113,11 +113,10 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   };
   // Undo only for a message that can be put back whole: its secrets kept, and one the queue takes.
   const whole = (q: Queued) => !q.text.includes('[REDACTED') && !q.text.startsWith('/') && q.text.length <= 4000;
-  const remove = (q: Queued) => run('cancel_schedule', q.id, {}, () => setRemoved(whole(q) ? q : null));
   const putBack = (q: Queued) => {
-    setRemoved(null);
     run('schedule', crypto.randomUUID(), { text: q.text, due_at: Math.max(q.due_at, Math.floor(Date.now() / 1000) + 5) });
   };
+  const remove = (q: Queued) => run('cancel_schedule', q.id, {}, () => onToast('Message removed.', whole(q) ? { label: 'Undo', run: () => putBack(q) } : undefined));
   const sendAll = () => {
     setProblem('');
     setNote('');
@@ -130,7 +129,7 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
 
   const waiting = items.filter(waits).length;
   const sendNow = sendNowLabel(mode);
-  if (!some && !note && !problem && !removed) return null;
+  if (!some && !note && !problem) return null;
   return (
     <div ref={box} className="queued-list" role="group" aria-label="Queued messages">
       {failed && <LoadError what="queued messages" reason="the desktop did not answer" onRetry={load} compact />}
@@ -172,7 +171,6 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
           </div>
         );
       })}
-      {removed && <p className="queued-note" role="status">Message removed. <button type="button" className="link-btn" onClick={() => putBack(removed)}>Undo</button></p>}
       {(problem || note) && <p className="queued-note" role={problem ? 'alert' : 'status'}>{problem || note}</p>}
     </div>
   );

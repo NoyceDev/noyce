@@ -36,6 +36,8 @@ import { Icon } from './Icon';
 import { FileSelection } from './SendToAgent';
 import { usePref } from './prefs';
 import { Select, SelectOption } from './Select';
+import { useTransientNotice } from './live';
+import { Toast } from './Toast';
 
 interface DraftAnchor {
   side: DiffSide;
@@ -209,7 +211,8 @@ export function DiffView({
   const [sending, setSending] = useState(false);
   /** Comments the agent already got whose sent state could not be saved yet; Send then retries only the save. */
   const [unsavedSent, setUnsavedSent] = useState<DiffComment[] | null>(null);
-  const [notice, setNotice] = useState('');
+  const toast = useTransientNotice();
+  const [, setNotice] = toast;
   const [saving, setSaving] = useState(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
@@ -869,7 +872,7 @@ export function DiffView({
       )}
 
       {error && !draftAnchor && !sendOpen && <p className="diff-feedback-bar" role="alert">{error}</p>}
-      {notice && !error && <p className="diff-feedback-bar small" role="status">{notice}</p>}
+      <Toast of={toast} />
 
       {draftAnchor && createPortal(
         <dialog ref={editor} className="modal flow-sheet review-comment-sheet" aria-labelledby="review-comment-title" onCancel={(e) => { e.preventDefault(); if (!saving) cancelDraft(); }}

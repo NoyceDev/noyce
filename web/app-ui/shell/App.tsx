@@ -15,7 +15,7 @@ import { Icon, Mark } from '../ui/Icon';
 import { LoadingState, SkChat } from '../ui/Skeleton';
 import { Search, type WorkspaceBridge } from './Search';
 import { shortcutAction, type PaletteMode } from './quick-open';
-import { useRefreshOnReturn } from '../ui/live';
+import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { stepOf, useStepChat } from '../data/step-chat';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
 import { useBusy } from '../ui/busy';
@@ -73,6 +73,7 @@ import { phoneChatsText, REMOTE_ON_LOCK, REMOTE_SWITCH, remoteToggleError } from
 import { usePref } from '../ui/prefs';
 import { limitsOriginOfWorkspace } from '../data/limits-origin';
 import { usePopoverFocus } from '../ui/popover-focus';
+import { Toast, toastIsProblem } from '../ui/Toast';
 
 function DesktopRemotePill({
   source,
@@ -655,7 +656,8 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     window.addEventListener('hashchange', apply);
     return () => window.removeEventListener('hashchange', apply);
   }, [embedded]);
-  const [toast, setToast] = useState('');
+  const notice = useTransientNotice(toastIsProblem);
+  const [, setToast] = notice;
   const [workerAlert, setWorkerAlert] = useState<WorkerAlert | null>(null);
   useEffect(() => {
     const onAlert = (event: Event) => {
@@ -1233,7 +1235,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           </button>
         </div>
       )}
-      {toast &&<div className="toast" role="status" onAnimationEnd={() => setToast('')}>{toast}</div>}
+      <Toast of={notice} />
       <LinkMenu />
     </div>
   );
