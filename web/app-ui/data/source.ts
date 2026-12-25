@@ -632,6 +632,8 @@ export interface Source {
    * gets the same features. Rejects with the desktop's message on an error reply.
    */
   command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply>;
+  /** On a phone or browser: reads Jake from the account while his screen is open. Answers how to stop. */
+  openJake?(): () => void;
   connection?: Connection;
   /** When the desktop last produced the data being shown (ISO time), if known. */
   dataAsOf?(chatId?: string): string | undefined;

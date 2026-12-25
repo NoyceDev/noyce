@@ -2,10 +2,11 @@
 // desktop is reachable; otherwise the last snapshot the desktop published to the account.
 import { supabase } from '../../lib/supabase';
 import { clearWidgets, hasWidgets, publishWidgetSnapshot, type WidgetJake } from '../../lib/widget-bridge';
-import { forgetDevice } from '../../lib/remote-device';
+import { forgetDevice, forgetJake } from '../../lib/remote-device';
 import { removeDevicePushBeforeSignOut } from '../../lib/notifications';
 import { RECONNECT_AFTER_AWAY_MS, RemoteLink } from './remote';
 import { remoteTiming } from './remote-timing';
+import { announceChange } from './changes';
 import { mergeMessagesDelta, mergeSessionsDelta } from './delta-sync';
 import { chatFromRow, limitsFromViews, type RawProvider, type RawSession, type RawWindow } from './local';
 import {
@@ -81,6 +82,8 @@ export class AccountSource implements Source {
         await removeDevicePushBeforeSignOut();
         await forgetDevice(session.user.id, this.link.desktopId || undefined).catch(() => undefined);
       }
+      this.jake = null;
+      await forgetJake().catch(() => undefined);
       await offlineChatStore?.clearAll?.().catch(() => undefined);
       drafts.clearAll();
       writeLastLink(null);
@@ -855,7 +858,28 @@ export class AccountSource implements Source {
     return typeof reply.session_id === 'string' ? reply.session_id : '';
   }
 
+  /** Jake from the account, once his screen was opened. His code is loaded only then. */
+  private jake: Promise<import('./jake-account').JakeAccount | null> | null = null;
+
+  /** Reads him from the account while his screen is open, for when no computer answers. Answers how to stop. */
+  openJake(): () => void {
+    this.jake ??= import('./jake-account').then(({ JakeAccount }) => new JakeAccount({
+      live: () => this.live,
+      host: () => this.link.desktopId ?? '',
+      changed: () => announceChange(this, ['jake']),
+    }), () => { this.jake = null; return null; });
+    let stop: (() => void) | null | undefined;
+    void this.jake.then((it) => { if (stop === undefined) stop = it?.open(); });
+    return () => { stop?.(); stop = null; };
+  }
+
   async command(request: Record<string, unknown>, reply: string, timeoutMs = 30000): Promise<Reply> {
+    const jake = request.type === 'jake' && await this.jake;
+    if (jake) return jake.command(request, () => this.ask(request, reply, timeoutMs));
+    return this.ask(request, reply, timeoutMs);
+  }
+
+  private async ask(request: Record<string, unknown>, reply: string, timeoutMs: number): Promise<Reply> {
     const id = typeof request.session_id === 'string' ? request.session_id : null;
     if (request.type === 'chat_image' && id && typeof request.event_id === 'string' && typeof request.index === 'number') {
       const { event_id, index } = request;

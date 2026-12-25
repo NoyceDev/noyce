@@ -4,7 +4,7 @@ import { sentFrom } from '../ui/touch-keyboard';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  askJake, dayName, dueWords, elsewhere, openTasks, outfitOf, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
+  askJake, dayName, NOT_APPROVED, dueWords, elsewhere, openTasks, outfitOf, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
   type JakeDraft, type JakeListItem, type JakeMessage, type JakeQuote, type JakeReply, type JakeState, type JakeStep, type JakeTask,
 } from '../data/jake';
 import { announceChange, useDataChanged } from '../data/changes';
@@ -55,7 +55,11 @@ const DONE: Record<JakeDraft['state'], string> = {
   draft: 'Not done yet', approved: 'On its way', publishing: 'On its way', published: 'Done', failed: 'Could not be done', discarded: 'Thrown away',
 };
 
+/** Loads him from the account while his screen is open, for when no computer answers. */
+const useAccount = (source: Source) => useEffect(() => source.openJake?.(), [source]);
+
 export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Source; /** Where his name goes. */ bar: HTMLElement | null; onOpenChat: (id: string) => void; onOpenSettings: () => void }) {
+  useAccount(source);
   const { state, error: stateError, setState, load } = useJakeState(source);
   const { messages, typing, doing, loaded, error, say, react, star, back, earlier, load: reload } = useJakeThread(source);
   const asks = useAsks(source, state?.chats);
@@ -170,7 +174,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
   const mood = state?.mood ?? 'watching';
   const here = !source.connection || source.connection.state === 'ready';
   const failed = !loaded && (error || stateError);
-  const line = !here ? (source.connection!.state === 'approving' ? 'waiting: choose Accept in Noyce on your computer' : linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : failed ? 'not available' : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there.name}` : 'online';
+  const line = state?.account ? mood === 'waiting' ? `away \u00b7 ${state.line}` : 'away' : !here ? (source.connection!.state === 'approving' ? 'waiting: choose Accept in Noyce on your computer' : linkTone(source.connection!.state) === 'pending' ? 'connecting' : 'offline') : failed ? 'not available' : typing ? 'typing' : state?.away ? 'offline' : mood === 'waiting' || mood === 'working' ? `online \u00b7 ${state?.line}` : there ? `online on ${there.name}` : 'online';
   const quiet = loaded && !messages.some((it) => it.mine || it.task_id);
   const tries = <div className="jake-replies jake-try">{TRY.map((it) => <button key={it} type="button" className="jake-reply" onClick={() => send(it)}>{it}</button>)}</div>;
   // Cleared: he is there, but he has said nothing, so the words are the page's and not a message.
@@ -188,7 +192,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
         {finding && <Find source={source} onPick={show} onClose={() => setFinding(false)} />}
         <div className="jake-thread" ref={list} tabIndex={0} role="log" aria-label="Messages" onScroll={(e) => scrolled(e.currentTarget)}>
           <div className="jake-column">
-            {failed && <div className="jake-hello"><p>{failed}</p><button type="button" className="btn outline" onClick={() => { void load(); void reload(); }}>Try again</button></div>}
+            {failed && <div className="jake-hello"><p>{failed}</p><button type="button" className="btn outline" onClick={() => { void load(); void reload(); }}>Try again</button>{failed === NOT_APPROVED && <button type="button" className="btn primary" onClick={onOpenSettings}>Jake&rsquo;s settings</button>}</div>}
             {!loaded && !failed && <div className="jake-ghosts" role="status" aria-label="Loading the conversation"><i /><i data-mine /><i /><i /></div>}
             {rowsOf(messages).map((row) => {
               const it = row.message;
@@ -200,6 +204,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
                 <Bubble key={it.id} source={source} row={row} isNew={Boolean(seen.current && !seen.current.has(it.id))} onReply={(m) => answer(quoteOf(m))} onReact={(id, emoji) => void react(id, emoji)} onStar={(id, on) => void star(id, on)} onJump={(id) => show({ id })} onView={view} onNotice={setNotice}>
                   {it.about === 'working' && task?.rows?.length ? <Steps task={task} onOpen={openStep} /> : null}
                   {drafts.map((d) => <Draft key={d.id} draft={d} />)}
+                  {(it.waits || (task?.asked && it.task_id && messages.findLast((m) => m.task_id === it.task_id) === it)) && <p className="jake-waits">{it.waits ? 'Waits for his computer' : 'Your answer waits for his computer'}</p>}
                   {it.error && (
                     <div className="jake-failed">
                       <p role="alert">{it.error}</p>
@@ -228,7 +233,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
         </div>
         {(notice || (loaded && stateError) || state?.away) && <p className="jake-notice" role="alert">{notice || stateError || state?.away}</p>}
         <ToLatest scroller={list} following={atEnd} />
-        <Write onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />
+        <Write kept={state?.account} onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />
       </section>
       {picture && <SendToAgent.Provider value={TO_JAKE}><Lightbox image={picture} onClose={() => setPicture(null)} /></SendToAgent.Provider>}
       {about && <About source={source} state={state} run={run} onTick={tick} busy={busy} onClose={() => setAbout(false)} onCleared={() => { setAbout(false); void reload(); }} onOpenSettings={onOpenSettings} />}
@@ -327,7 +332,7 @@ function Find({ source, onPick, onClose }: { source: Source; onPick: (it: JakeMe
 const JAKE_BOX = 'jake';
 const TO_JAKE: AgentTarget = { blocked: null, add: (text, files) => { putInBox(JAKE_BOX, text, files); }, notice: () => undefined };
 
-function Write({ onSend, onWake, answering, onAnswerNot }: { onSend: (text: string, files: File[]) => void; onWake: () => void; answering: JakeQuote | null; onAnswerNot: () => void }) {
+function Write({ kept, onSend, onWake, answering, onAnswerNot }: { /** Read from the account: no computer has what is written here yet. */ kept?: JakeState['account']; onSend: (text: string, files: File[]) => void; onWake: () => void; answering: JakeQuote | null; onAnswerNot: () => void }) {
   const [text, setText] = useState(() => { try { return sessionStorage.getItem('jake-draft') ?? ''; } catch { return ''; } });
   const [files, setFiles] = useState<File[]>([]);
   const [problem, setProblem] = useState('');
@@ -376,6 +381,7 @@ function Write({ onSend, onWake, answering, onAnswerNot }: { onSend: (text: stri
     <form ref={form} className="jake-write" data-over={over || undefined} onSubmit={(e) => { e.preventDefault(); send(); }}
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }} onDragLeave={() => setOver(false)}
       onDrop={(e) => { e.preventDefault(); setOver(false); add(Array.from(e.dataTransfer.files)); }}>
+      {kept && <p className="jake-kept" role="status">{kept.note ?? 'From your account. What you write waits for his computer.'}</p>}
       {answering && <div className="jake-answering"><Quoted quote={answering} /><button type="button" className="icon-btn" aria-label="Do not reply to this message" onClick={onAnswerNot}><Icon name="close" size={14} /></button></div>}
       {files.length > 0 && <ul className="attachments" aria-label="Attached files">{files.map((f) => <li key={f.name} className="attachment"><AttachmentThumb file={f} /><span className="ellipsis">{f.name}</span><button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((it) => it !== f))}><Icon name="close" size={13} /></button></li>)}</ul>}
       {problem && <p className="jake-error" role="alert">{problem}</p>}
@@ -408,22 +414,23 @@ function About({ source, state, run, onTick, busy, onClose, onCleared, onOpenSet
     return () => document.removeEventListener('keydown', escape);
   }, [onClose]);
   if (!state) return null;
-  const { settings, reminders, usage_today: used } = state;
+  // Without a computer, only what can wait for one is offered.
+  const { settings, reminders, usage_today: used, account: kept } = state;
   const open = openTasks(state.tasks);
   const lists = [...new Set(state.lists.map((it) => it.list))].map((name): [string, JakeListItem[]] => [name, state.lists.filter((it) => it.list === name)]);
   return (
     <aside className="jake-about" id="jake-about" aria-label="About Jake">
       <div className="jake-about-head"><h2 ref={head} tabIndex={-1}>Jake</h2><button type="button" data-back className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></div>
-      <div className="jake-toggle">
+      {!kept && <div className="jake-toggle">
         <span><strong>Take on tickets</strong><span>{settings.enabled ? settings.paused ? 'Paused. He starts nothing new.' : 'He watches the sources you chose.' : 'Off. You can still text him.'}</span></span>
         <Switch label="Take on tickets" on={settings.enabled} disabled={busy === 'enabled'} onChange={(enabled) => void run('enabled', 'settings', { settings: { enabled } })} />
-      </div>
-      {settings.enabled && <button type="button" className="btn outline" disabled={busy === 'paused'} onClick={() => void run('paused', 'settings', { settings: { paused: !settings.paused } })}>{settings.paused ? 'Go on' : 'Pause'}</button>}
+      </div>}
+      {!kept && settings.enabled && <button type="button" className="btn outline" disabled={busy === 'paused'} onClick={() => void run('paused', 'settings', { settings: { paused: !settings.paused } })}>{settings.paused ? 'Go on' : 'Pause'}</button>}
       <Part title="Working on" none="Nothing at the moment." empty={open.length === 0}>
         {open.map((it) => (
           <li key={it.task.id}>
-            <span className="jake-item"><strong>{taskName(it)}</strong><span>{taskWords(it)}</span></span>
-            {['queued', 'running', 'waiting'].includes(it.task.status) && <button type="button" className="icon-btn" disabled={busy === it.task.id} aria-label={`Stop ${taskName(it)}`} title="Stop" onClick={() => void run(it.task.id, 'cancel', { task: it.task.id })}><Icon name="stop" size={14} /></button>}
+            <span className="jake-item"><strong>{taskName(it)}</strong><span>{it.asked ? 'Your answer waits for his computer' : taskWords(it)}</span></span>
+            {['queued', 'running', 'waiting'].includes(it.task.status) && !it.asked && <button type="button" className="icon-btn" disabled={busy === it.task.id} aria-label={`Stop ${taskName(it)}`} title="Stop" onClick={() => void run(it.task.id, 'cancel', { task: it.task.id })}><Icon name="stop" size={14} /></button>}
           </li>
         ))}
       </Part>
@@ -445,11 +452,11 @@ function About({ source, state, run, onTick, busy, onClose, onCleared, onOpenSet
           ))}
         </Part>
       ))}
-      <Memory source={source} />
-      <p className="jake-used">{used.input_tokens + used.output_tokens === 0 ? 'No tokens used today.' : `Used today: ${compact(used.input_tokens + used.output_tokens)} tokens${used.cost_usd === null ? ', cost not known' : `, about ${money(used.cost_usd, 'exact')} at API prices`}.`}</p>
+      <Memory source={source} fixed={Boolean(kept)} />
+      {used && <p className="jake-used">{used.input_tokens + used.output_tokens === 0 ? 'No tokens used today.' : `Used today: ${compact(used.input_tokens + used.output_tokens)} tokens${used.cost_usd === null ? ', cost not known' : `, about ${money(used.cost_usd, 'exact')} at API prices`}.`}</p>}
       <div className="jake-about-foot">
         <button type="button" className="btn outline" onClick={onOpenSettings}><Icon name="settings" size={15} />Jake&rsquo;s settings</button>
-        <ClearChat source={source} className="btn outline" onDone={onCleared} />
+        {!kept && <ClearChat source={source} className="btn outline" onDone={onCleared} />}
       </div>
     </aside>
   );
@@ -460,7 +467,7 @@ function Part({ title, none, empty, children }: { title: string; none?: ReactNod
 }
 
 /** What he remembers about the person: a text of theirs, to read and change. */
-function Memory({ source }: { source: Source }) {
+function Memory({ source, fixed }: { source: Source; /** Only to read. */ fixed: boolean }) {
   const [saved, setSaved] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [note, setNote] = useState('');
@@ -470,14 +477,14 @@ function Memory({ source }: { source: Source }) {
     let live = true;
     askJake<{ text: string }>(source, 'memory').then((it) => { if (live) { setSaved(it.text); setText(it.text); } }, (e: Error) => { if (live) setNote(e.message); });
     return () => { live = false; };
-  }, [source]);
+  }, [source, fixed]);
   const save = async () => {
     try { const it = await askJake<{ text: string }>(source, 'memory', { text }); setSaved(it.text); setNote(''); say('Saved.'); } catch (e) { setNote((e as Error).message); }
   };
   return (
     <section className="jake-part">
       <h3>What he knows about you</h3>
-      <textarea className="jake-memory" aria-label="What Jake knows about you" value={text} disabled={saved === null} placeholder={saved === null ? undefined : 'Nothing yet. Tell him, or write it here.'} onChange={(e) => { setText(e.target.value); setNote(''); }} />
+      <textarea className="jake-memory" aria-label="What Jake knows about you" value={text} disabled={saved === null} readOnly={fixed} placeholder={saved === null ? undefined : fixed ? 'Nothing yet.' : 'Nothing yet. Tell him, or write it here.'} onChange={(e) => { setText(e.target.value); setNote(''); }} />
       <div className="jake-memory-foot">{note && <span role="alert">{note}</span>}<Toast of={toast} />{saved !== null && text !== saved && <button type="button" className="btn sm primary" onClick={() => void save()}>Save</button>}</div>
     </section>
   );
