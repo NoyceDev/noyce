@@ -30,7 +30,7 @@ pub(super) fn on_its_own(name: &str) -> bool {
         return true;
     }
     let home = tempfile::tempdir().unwrap();
-    let done = std::process::Command::new(std::env::current_exe().unwrap())
+    let done = noyce_platform::executables::background_command(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env(CHILD, "1")
         .env("NOYCE_HOME", home.path())

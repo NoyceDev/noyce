@@ -183,6 +183,7 @@ async fn every_machine_has_its_own_room() {
             source_id: format!("step-{nth}"),
             repo: repo.to_string_lossy().into_owned(),
             agent: "codex".into(),
+            prompt: "Go on.".into(),
             machine_id: busy.map(str::to_owned),
             ..runs::RunRequest::default()
         };

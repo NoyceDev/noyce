@@ -291,9 +291,10 @@ fn his_code_names_no_address_but_the_services_he_works_with() {
     ];
     let mail = include_str!("../../../core/src/jake/day.rs");
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/jake");
-    for file in std::fs::read_dir(folder).unwrap() {
+    let files = [folder.clone(), folder.join("house")].map(|it| std::fs::read_dir(it).unwrap());
+    for file in files.into_iter().flatten() {
         let path = file.unwrap().path();
-        if path.to_string_lossy().ends_with("tests.rs") {
+        if path.is_dir() || path.to_string_lossy().ends_with("tests.rs") {
             continue;
         }
         let code = std::fs::read_to_string(&path).unwrap();
