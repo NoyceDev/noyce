@@ -2292,9 +2292,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let folder = crate::workspace_files::session_workspace(db, session).await;
     let (workspace, (profile_id, profile_name)) = {
         let guard = db.lock().await;
-        match crate::workspace_files::resolve_session_workspace(&guard, session) {
+        match folder {
             Ok(path) => {
                 let resolved_profile = requested_profile_id
                     .and_then(|pid| {

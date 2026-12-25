@@ -212,6 +212,8 @@ fn kept_values<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
+    use tower::ServiceExt as _;
 
     fn file_database() -> (tempfile::TempDir, PathBuf, Arc<Mutex<Database>>) {
         let dir = tempfile::tempdir().expect("dir");
@@ -318,17 +320,11 @@ mod tests {
     #[tokio::test]
     async fn console_list_reads_answer_while_the_shared_lock_is_held() {
         use axum::body::Body;
-        use axum::http::{Request, StatusCode};
-        use tower::ServiceExt as _;
+        use axum::http::Request;
 
         let (_dir, path, shared) = file_database();
         register(&shared, path);
-        let app = crate::api::build_router(crate::api::AppState {
-            db: Arc::clone(&shared),
-            bearer_token: "reads-test".to_owned(),
-            orchestrator: None,
-            remote: Arc::new(crate::remote::RemoteManager::new()),
-        });
+        let app = console(&shared);
         let held = Arc::clone(&shared).lock_owned().await;
         for uri in [
             "/api/v1/sessions?page=1&limit=100&include_subagents=true",
@@ -360,6 +356,105 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK, "{uri}");
         }
         drop(held);
+    }
+
+    fn console(shared: &Arc<Mutex<Database>>) -> axum::Router {
+        crate::api::build_router(crate::api::AppState {
+            db: Arc::clone(shared),
+            bearer_token: "reads-test".to_owned(),
+            orchestrator: None,
+            remote: Arc::new(crate::remote::RemoteManager::new()),
+        })
+    }
+
+    async fn ask(app: axum::Router, method: &str, uri: &str, body: &str) -> StatusCode {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Host", "127.0.0.1:41738")
+            .header("Authorization", "Bearer reads-test")
+            .header("Content-Type", "application/json")
+            .body(axum::body::Body::from(body.to_owned()))
+            .expect("request");
+        app.oneshot(request).await.expect("response").status()
+    }
+
+    /// A chat whose folder is on a disk that takes seconds to answer (WSL, a network drive): what
+    /// asks that disk must hold up neither the shared lock nor the approvals an agent waits for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_slow_disk_holds_up_neither_the_shared_lock_nor_approvals() {
+        use std::time::{Duration, Instant};
+        const SOON: Duration = Duration::from_secs(1);
+        let (dir, path, shared) = file_database();
+        register(&shared, path);
+        // See `workspace_files::is_folder`: a folder of this name answers after two seconds.
+        let folder = dir.path().join("slow-disk");
+        std::fs::create_dir(&folder).expect("folder");
+        shared
+            .lock()
+            .await
+            .save_conversation_launch(
+                "codex:slow-disk",
+                "codex",
+                folder.to_str().expect("path"),
+                None,
+            )
+            .expect("launch");
+        let app = console(&shared);
+        let waiting = crate::approvals::global()
+            .create("codex", "codex:slow-disk", "Bash", "ls", 60)
+            .expect("approval");
+        let decision = format!("/api/v1/approvals/{}/decision", waiting.id);
+        for (method, uri, body) in [
+            ("GET", "/api/v1/sessions/codex:slow-disk/artifacts", ""),
+            ("GET", "/api/v1/sessions/codex:slow-disk/changes", ""),
+            (
+                "POST",
+                "/api/v1/approvals",
+                r#"{"agent":"codex","session_id":"codex:slow-disk","tool":"Bash","summary":"ls"}"#,
+            ),
+            (
+                "POST",
+                decision.as_str(),
+                r#"{"decision":"allow","scope":"project"}"#,
+            ),
+        ] {
+            let (router, uri_owned, body) = (app.clone(), uri.to_owned(), body.to_owned());
+            let slow = tokio::spawn(async move { ask(router, method, &uri_owned, &body).await });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let began = Instant::now();
+            assert_eq!(
+                ask(app.clone(), "GET", "/api/v1/approvals", "").await,
+                StatusCode::OK
+            );
+            assert!(began.elapsed() < SOON, "{uri} held up the approvals");
+            let began = Instant::now();
+            drop(shared.lock().await);
+            assert!(began.elapsed() < SOON, "{uri} held the shared lock");
+            assert!(!slow.is_finished(), "{uri} did not ask the slow disk");
+            let status = slow.await.expect("answered");
+            assert!(status.is_success(), "{uri}: {status}");
+        }
+        for item in crate::approvals::global().pending() {
+            if item.session_id == "codex:slow-disk" {
+                crate::approvals::global().cancel(&item.id);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn approvals_do_not_queue_with_the_heavy_reads() {
+        let (_dir, path, shared) = file_database();
+        register(&shared, path);
+        let every_slot = u32::try_from(MAX_READS).expect("slots");
+        let taken = READ_SLOTS.acquire_many(every_slot).await.expect("slots");
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            ask(console(&shared), "GET", "/api/v1/approvals", ""),
+        )
+        .await;
+        drop(taken);
+        assert_eq!(answer.expect("approvals waited"), StatusCode::OK);
     }
 
     #[tokio::test]

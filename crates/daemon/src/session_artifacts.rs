@@ -1,7 +1,7 @@
 //! Read-only previews of files linked by the assistant in a conversation.
 
 use crate::api::{AppState, validate_auth};
-use crate::workspace_files::resolve_session_workspace;
+use crate::workspace_files::session_workspace;
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -66,81 +66,78 @@ struct ReferencedFile {
     relative: String,
 }
 
-fn referenced_workspace_files(
-    db: &Database,
-    session_id: &str,
-    workspace: &Path,
-) -> Result<Vec<ReferencedFile>, &'static str> {
-    let roots = noyce_platform::agent_document_roots();
-    referenced_files_with_roots(db, session_id, workspace, &roots)
+/// The links agents wrote in a conversation, oldest first and each once. Looking at the files they
+/// name takes long on a slow disk, so that happens after this, without a database connection.
+fn linked_paths(db: &Database, session_id: &str) -> Result<Vec<String>, &'static str> {
+    let events = db
+        .conversation_chat(session_id, Some(5000), None)
+        .map_err(|_| "Could not read conversation file links")?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(events
+        .iter()
+        .filter(|event| event.role == noyce_core::ChatRole::Assistant)
+        .flat_map(|event| noyce_core::file_preview::linked_file_paths(&event.content))
+        .filter(|path| seen.insert(path.clone()))
+        .collect())
 }
 
-fn referenced_files_with_roots(
-    db: &Database,
-    session_id: &str,
+fn referenced_files(
+    links: &[String],
     workspace: &Path,
     roots: &[std::path::PathBuf],
 ) -> Result<Vec<ReferencedFile>, &'static str> {
     let root = workspace
         .canonicalize()
         .map_err(|_| "Workspace folder is unavailable")?;
-    let events = db
-        .conversation_chat(session_id, Some(5000), None)
-        .map_err(|_| "Could not read conversation file links")?;
     let mut paths: Vec<ReferencedFile> = Vec::new();
     let document_roots: Vec<_> = roots
         .iter()
         .cloned()
         .filter_map(|path| path.canonicalize().ok())
         .collect();
-    for event in events {
-        if event.role != noyce_core::ChatRole::Assistant {
+    for raw in links {
+        let candidate = if raw.starts_with("file:") {
+            let Ok(url) = reqwest::Url::parse(raw) else {
+                continue;
+            };
+            let Ok(path) = url.to_file_path() else {
+                continue;
+            };
+            path
+        } else {
+            root.join(raw)
+        };
+        let Ok(file) = candidate.canonicalize() else {
             continue;
+        };
+        let allowed = if file.starts_with(&root) {
+            Some(&root)
+        } else {
+            document_roots
+                .iter()
+                .find(|allowed| file.starts_with(allowed))
+        };
+        let Some(allowed) = allowed else {
+            continue;
+        };
+        let Ok(relative) = file.strip_prefix(allowed) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let path = if allowed == &root {
+            relative.clone()
+        } else {
+            raw.clone()
+        };
+        if file.is_file() && !paths.iter().any(|item| item.path == path) {
+            paths.push(ReferencedFile {
+                path,
+                root: allowed.clone(),
+                relative,
+            });
         }
-        for raw in noyce_core::file_preview::linked_file_paths(&event.content) {
-            let candidate = if raw.starts_with("file:") {
-                let Ok(url) = reqwest::Url::parse(&raw) else {
-                    continue;
-                };
-                let Ok(path) = url.to_file_path() else {
-                    continue;
-                };
-                path
-            } else {
-                root.join(&raw)
-            };
-            let Ok(file) = candidate.canonicalize() else {
-                continue;
-            };
-            let allowed = if file.starts_with(&root) {
-                Some(&root)
-            } else {
-                document_roots
-                    .iter()
-                    .find(|allowed| file.starts_with(allowed))
-            };
-            let Some(allowed) = allowed else {
-                continue;
-            };
-            let Ok(relative) = file.strip_prefix(allowed) else {
-                continue;
-            };
-            let relative = relative.to_string_lossy().replace('\\', "/");
-            let path = if allowed == &root {
-                relative.clone()
-            } else {
-                raw
-            };
-            if file.is_file() && !paths.iter().any(|item| item.path == path) {
-                paths.push(ReferencedFile {
-                    path,
-                    root: allowed.clone(),
-                    relative,
-                });
-            }
-            if paths.len() >= MAX_ARTIFACTS {
-                return Ok(paths);
-            }
+        if paths.len() >= MAX_ARTIFACTS {
+            return Ok(paths);
         }
     }
     Ok(paths)
@@ -190,28 +187,26 @@ async fn session_artifacts(
     let workspace = crate::working_folder::shown(db, session_id)
         .await
         .map_err(|message| (StatusCode::NOT_FOUND, message))?;
-    let db = Arc::clone(db);
+    // Documents written before the agent moved to a worktree of its own.
+    let opened = session_workspace(db, session_id).await.ok();
     let id = session_id.to_owned();
+    let failed = |message| (StatusCode::INTERNAL_SERVER_ERROR, message);
+    let links = crate::reads::read(db, move |db| linked_paths(db, &id))
+        .await
+        .unwrap_or(Err("Could not read conversation file links"))
+        .map_err(failed)?;
     tokio::task::spawn_blocking(move || {
-        let references = {
-            let guard = db.blocking_lock();
-            let read = |folder: &Path| {
-                referenced_workspace_files(&guard, &id, folder)
-                    .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message))
-            };
-            let mut found = read(&workspace)?;
-            // Documents written before the agent moved to a worktree of its own.
-            if let Ok(opened) = resolve_session_workspace(&guard, &id)
-                && opened != workspace
-            {
-                for file in read(&opened)? {
-                    if found.len() < MAX_ARTIFACTS && !found.iter().any(|f| f.path == file.path) {
-                        found.push(file);
-                    }
+        let roots = noyce_platform::agent_document_roots();
+        let mut references = referenced_files(&links, &workspace, &roots).map_err(failed)?;
+        if let Some(opened) = opened.filter(|opened| *opened != workspace) {
+            for file in referenced_files(&links, &opened, &roots).map_err(failed)? {
+                if references.len() < MAX_ARTIFACTS
+                    && !references.iter().any(|f| f.path == file.path)
+                {
+                    references.push(file);
                 }
             }
-            found
-        };
+        }
         Ok(preview_references(references))
     })
     .await
@@ -249,7 +244,9 @@ pub(crate) async fn sources_command(db: &Arc<Mutex<Database>>, request: &Value) 
     let (db, id) = (Arc::clone(db), session_id.to_owned());
     let read = tokio::task::spawn_blocking(move || {
         let mut files: Vec<String> = Vec::new();
-        for text in db.blocking_lock().conversation_messages_with_files(&id)? {
+        let texts =
+            crate::reads::read_blocking(&db, |db| db.conversation_messages_with_files(&id))?;
+        for text in texts {
             for path in noyce_core::file_preview::attached_files(&text) {
                 // Its document is in the list too.
                 if noyce_core::file_preview::is_made(path) {
@@ -350,13 +347,9 @@ mod tests {
                     created_at: chrono::Utc::now(),
                 })
                 .expect("event");
-            let paths = referenced_files_with_roots(
-                &guard,
-                &id,
-                repo.path(),
-                &[agent_docs.path().to_path_buf()],
-            )
-            .expect("linked files");
+            let links = linked_paths(&guard, &id).expect("links");
+            let paths = referenced_files(&links, repo.path(), &[agent_docs.path().to_path_buf()])
+                .expect("linked files");
             assert_eq!(paths.len(), 2);
             assert_eq!(paths[0].path, "localdocs/handoff.md");
             assert_eq!(paths[1].path, plan_url.as_str());
