@@ -421,6 +421,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
             </>
           ) : <p className="set-desc">Your desktop is protected by your computer's sign-in. App lock is available in the phone app and website.</p>)}
           {section === 'Devices and phone' && source.kind === 'account' && <AccountDevices source={source} />}
+          {section === 'About' && source.kind === 'account' && <RemoteAbout />}
           {section === 'Jake' && <JakeSettings source={source} onMeet={() => onOpenJake?.()} connected={integrations} onOpen={setSection} />}
           {section === 'Quick actions' && <QuickActions source={source} />}
           {section === 'Machines' && <MachinesSettings source={source} />}
@@ -454,7 +455,6 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
               {section === 'Diagnostics' && api && <Diagnostics api={api} />}
               {section === 'Report a problem' && api && <ReportProblem api={api} />}
               {section === 'About' && api && <About api={api} />}
-              {section === 'About' && source.kind === 'account' && <RemoteAbout />}
             </>
           )}
         </div></SearchQueryContext.Provider>}

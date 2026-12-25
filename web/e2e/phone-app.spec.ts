@@ -82,6 +82,8 @@ async function openPhone(page: Page, published = false): Promise<void> {
     Object.defineProperty(Notification, 'permission', { get: () => (it.allowed ? 'granted' : 'denied') });
     Notification.requestPermission = async () => (it.allowed ? 'granted' : 'denied');
   }, OWNER);
+  // The console of this checkout, also when the desktop was built before its last change.
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
   await page.goto(`${desk.base}/console`);
   await expect(page.locator('.app')).toBeVisible();
   await expect.poll(() => page.evaluate(() => 'noyceWake' in window)).toBe(true);
@@ -143,4 +145,25 @@ test('Stay connected is off until it is chosen, and says what it costs', async (
 
   await choice.getByRole('radio', { name: 'Off' }).click();
   await expect.poll(async () => (await phone(page)).told.at(-1)).toBe(null);
+});
+
+for (const away of [false, true]) test(`no Settings page is empty on the phone${away ? ' while its computer is away' : ''}`, async ({ page }) => {
+  await openPhone(page);
+  if (away) cloud.cut(true);
+  try {
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings' }).click();
+    const settings = page.getByRole('dialog');
+    const names = await settings.getByRole('navigation', { name: 'Settings sections' }).locator('.set-nav-group:not(.set-mobile-insights) .nav-row .grow').allInnerTexts();
+    expect(names).toContain('About');
+    for (const name of names) {
+      await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name, exact: false }).filter({ has: page.getByText(name, { exact: true }) }).click();
+      await expect(settings.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+      // What the page says below its title. A page that never gets further than loading is empty too.
+      const says = () => settings.locator('.set-body').evaluate((body) => [...body.children].filter((it) => !it.matches('.set-head')).map((it) => (it as HTMLElement).innerText.trim()).join(''));
+      await expect.soft.poll(says, { message: `${name} is empty`, timeout: 10_000 }).not.toBe('');
+      await settings.getByRole('button', { name: 'Back to settings' }).click();
+    }
+  } finally {
+    if (away) cloud.cut(false);
+  }
 });
