@@ -1572,8 +1572,11 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
                 tracing::warn!("scheduled delivery outcome could not be saved");
             }
         }
-        let accepted = "Scheduled message accepted by the agent terminal.".to_owned();
-        notice(db,&notice_key,&conversation,if result.is_ok(){accepted.as_str()}else{"Scheduled delivery could not be confirmed. Check the agent terminal before retrying; it will not be replayed."}).await;
+        // One that went out is in the chat, and its answer notifies. Only trouble is news.
+        if result.is_err() {
+            let trouble = "Scheduled delivery could not be confirmed. Check the agent terminal before retrying; it will not be replayed.";
+            notice(db, &notice_key, &conversation, trouble).await;
+        }
     }
 }
 
@@ -3618,6 +3621,14 @@ mod tests {
         assert_eq!(
             first, b"\x1b[200~first\x1b[201~\x1b[F\r",
             "only the first queued message starts a turn"
+        );
+        assert!(
+            db.lock()
+                .await
+                .automation_notices()
+                .expect("notices")
+                .is_empty(),
+            "a message that went out is no news"
         );
         db.lock()
             .await
