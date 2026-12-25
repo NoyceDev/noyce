@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { POSTGRES } from './images.mjs';
+import { POSTGRES, SIGN_INS } from './images.mjs';
 
 const DB = `noyce-jake-home-${randomBytes(4).toString('hex')}`;
 const PASSWORD = randomBytes(12).toString('hex');
@@ -57,7 +57,8 @@ const open = [];
 function session() { const it = new Session(); open.push(it); return it; }
 async function signedIn(account) {
   const it = session();
-  await it.run(`set statement_timeout='15s'; set idle_in_transaction_session_timeout='15s'; set role authenticated; set request.jwt.claim.sub='${account}'; set request.jwt.claims='{"sub":"${account}","role":"authenticated"}';`);
+  const signIn = randomUUID();
+  await it.run(`insert into auth.sessions(id,user_id) values ('${signIn}','${account}'); set statement_timeout='15s'; set idle_in_transaction_session_timeout='15s'; set role authenticated; set request.jwt.claim.sub='${account}'; set request.jwt.claims='{"sub":"${account}","role":"authenticated","session_id":"${signIn}"}';`);
   return it;
 }
 
@@ -108,6 +109,7 @@ before(async () => {
   docker(['run', '-d', '--rm', '--memory', '1g', '--name', DB, '-e', `POSTGRES_PASSWORD=${PASSWORD}`, POSTGRES]);
   // It restarts once while it sets itself up; only the final server listens on TCP.
   await until('Postgres', () => docker(['exec', DB, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
+  docker(['exec', '-i', '-e', `PGPASSWORD=${PASSWORD}`, DB, 'psql', '-Xq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'supabase_admin', 'postgres'], SIGN_INS);
   for (const file of readdirSync(FOLDER).filter((it) => it.endsWith('.sql')).sort()) psql(readFileSync(new URL(file, FOLDER)));
   admin = session();
 }, { timeout: 180_000 });
