@@ -362,6 +362,8 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         | "prompt"
         | "switch"
         | "resume_session"
+        | "reopen_chats"
+        | "reopen_dismiss"
         | "resume"
         | "interrupt"
         | "end_approval_session"

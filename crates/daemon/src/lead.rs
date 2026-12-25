@@ -189,6 +189,11 @@ pub(crate) fn state_in(db: &Database, chat: &str) -> Option<String> {
     crate::workers::state_in(db, chat).or_else(|| crate::orchestration::state_in(db, chat))
 }
 
+/// The worker in `chat`, whoever started it: for what the person asks for themselves.
+pub(crate) fn worker_in(db: &Database, chat: &str) -> Option<Mine> {
+    crate::workers::worker_in(db, chat).or_else(|| crate::orchestration::worker_in(db, chat))
+}
+
 /// The workers `caller` names, all of them its own: one, every one of a plan, or all it started.
 pub(crate) fn mine(
     db: &Database,

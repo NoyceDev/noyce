@@ -4690,6 +4690,7 @@ exec /bin/sh -c "$cmd"
             resumed: false,
             resume_error: None,
             exit_code: code,
+            at_start: false,
         };
         use noyce_pty::ExitReason::{Exited, HostLost, Stopped};
         let later = "2026-12-04T10:05:00+00:00";

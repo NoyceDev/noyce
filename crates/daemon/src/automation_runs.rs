@@ -2816,6 +2816,7 @@ mod tests {
                 at: chrono::Utc::now().to_rfc3339(),
                 resumed: false,
                 resume_error: None,
+                at_start: false,
             },
         );
         finish_unreadable_exit(&mut ok_run);

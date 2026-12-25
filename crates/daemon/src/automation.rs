@@ -1088,7 +1088,7 @@ pub(crate) async fn claim_desktop_notices(
 /// Ends sessions whose Noyce host process exited (SPEC 3.7). Fails open: a listing error, an
 /// unreadable host record, a host the fresh process check still finds running, or a store error
 /// ends nothing.
-async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
+pub(crate) async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
     if !noyce_pty::sessions_dir().is_dir() {
         return;
     }
@@ -1101,9 +1101,14 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
         .into_iter()
         .filter(|lost| lost.agent != "terminal");
     let headless = crate::byovm::is_headless_mode();
+    // The first look after Noyce started finds what went away while it was not running.
+    static LOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let at_start = !LOOKED.swap(true, std::sync::atomic::Ordering::Relaxed);
     for (index, lost) in lost.enumerate() {
         if headless {
             record_interrupted_headless_host(db, &lost).await;
+        } else if at_start && crate::reopen::keep(db, &lost.session_id).await {
+            // Reopening them all uses memory and maybe the limit, so the person is asked.
         } else {
             auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
         }
@@ -1199,6 +1204,7 @@ async fn record_interrupted_headless_host_with(
         at: chrono::Utc::now().to_rfc3339(),
         resumed: false,
         resume_error: Some("Interrupted by host restart. Use Resume to continue safely.".into()),
+        at_start: false,
     };
     let sid = session_id.to_owned();
     let ag = noyce_core::canonical_agent(agent).to_owned();
@@ -1246,6 +1252,7 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
         at: chrono::Utc::now().to_rfc3339(),
         resumed: false,
         resume_error: None,
+        at_start: false,
     });
     if noyce_core::env::var_os("AUTO_RESUME").is_some_and(|v| v == "0") {
         info.resume_error = Some("Automatic restart is turned off (NOYCE_AUTO_RESUME=0).".into());

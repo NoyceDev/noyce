@@ -26,7 +26,7 @@ const ASK: &str = "Pause now. End the step you are in, stop everything you start
 const GO_ON: &str = "Go on with your task. Read .noyce/worker/STATE.md first, if it is there: it says what is done and what is next. The task itself is in .noyce/worker/TASK.md.";
 
 /// Agents are started again one after another: ten at once would take the whole computer.
-static WAKING: Mutex<()> = Mutex::const_new(());
+pub(crate) static WAKING: Mutex<()> = Mutex::const_new(());
 
 /// A worker on its way to a pause, or paused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,7 +319,7 @@ async fn note(db: &Arc<Mutex<Database>>, worker: &Mine, why: &str) {
 }
 
 /// Starts the agent of `worker` again, with the access and the model it had and never more.
-async fn wake_worker(
+pub(crate) async fn wake_worker(
     db: &Arc<Mutex<Database>>,
     worker: &Mine,
     chat: &str,

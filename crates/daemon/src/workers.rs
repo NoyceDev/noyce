@@ -420,33 +420,40 @@ pub(crate) fn mine(db: &Database, caller: &str) -> Vec<crate::lead::Mine> {
     load_all(db)
         .into_iter()
         .filter(|worker| crate::lead::same_chat(db, &worker.lead_id, caller))
-        .map(|worker| {
-            let merge = worker.steps[step_index("merge")].state;
-            crate::lead::Mine {
-                closed: if worker.retried_as.is_some() {
-                    Some("It was started again as a new worker. Write to that one.")
-                } else if merge == StepState::Passed || merge == StepState::Running {
-                    Some("Its pull request is merged or being merged, so its work is done. Start a new worker.")
-                } else if worker.archived {
-                    Some("It was discarded, so its worktree is gone. Start a new worker.")
-                } else if worker.state == WorkerState::Stopped {
-                    Some("It was stopped. Retry starts it again.")
-                } else if matches!(worker.state, WorkerState::Pausing | WorkerState::Paused) {
-                    Some(PAUSED)
-                } else {
-                    None
-                },
-                plan_id: None,
-                state: crate::lead::name_of(worker.state),
-                model: worker.model,
-                cwd: worker.worktree.cwd,
-                running: worker.state.active(),
-                agent: worker.agent,
-                session_id: Some(worker.session_id).filter(|id| !id.is_empty()),
-                id: worker.id,
-            }
-        })
+        .map(as_mine)
         .collect()
+}
+
+fn as_mine(worker: Worker) -> crate::lead::Mine {
+    let merge = worker.steps[step_index("merge")].state;
+    crate::lead::Mine {
+        closed: if worker.retried_as.is_some() {
+            Some("It was started again as a new worker. Write to that one.")
+        } else if merge == StepState::Passed || merge == StepState::Running {
+            Some("Its pull request is merged or being merged, so its work is done. Start a new worker.")
+        } else if worker.archived {
+            Some("It was discarded, so its worktree is gone. Start a new worker.")
+        } else if worker.state == WorkerState::Stopped {
+            Some("It was stopped. Retry starts it again.")
+        } else if matches!(worker.state, WorkerState::Pausing | WorkerState::Paused) {
+            Some(PAUSED)
+        } else {
+            None
+        },
+        plan_id: None,
+        state: crate::lead::name_of(worker.state),
+        model: worker.model,
+        cwd: worker.worktree.cwd,
+        running: worker.state.active(),
+        agent: worker.agent,
+        session_id: Some(worker.session_id).filter(|id| !id.is_empty()),
+        id: worker.id,
+    }
+}
+
+/// The one-task worker in `chat`, whoever started it.
+pub(crate) fn worker_in(db: &Database, chat: &str) -> Option<crate::lead::Mine> {
+    in_chat(db, chat).map(as_mine)
 }
 
 /// Why a paused worker takes no message.

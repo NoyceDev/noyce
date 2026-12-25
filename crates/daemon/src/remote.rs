@@ -2699,6 +2699,9 @@ async fn dispatch_request(
             Some(reply) => reply,
             None => crate::pr_review::remote_command(db, &request).await,
         },
+        Some("reopen_list" | "reopen_chats" | "reopen_dismiss") => {
+            crate::reopen::command(db, &request).await
+        }
         Some(
             "workers_list"
             | "workers_message"
@@ -4812,6 +4815,7 @@ mod tests {
             at: "2026-12-02T10:00:00Z".into(),
             resumed: false,
             resume_error: None,
+            at_start: false,
         };
         let mut asked = None;
         let exit = agent_exit_info(&db, "exit-chat", &[], |host| {

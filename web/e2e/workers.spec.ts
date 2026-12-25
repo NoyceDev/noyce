@@ -91,6 +91,18 @@ async function mockWorkers(page: Page, seen: Seen, singles = workersFixture()) {
       plans = [{ ...plan, state: 'cancelled', workers: plan.workers.map((w) => ({ ...w, status: w.status === 'running' ? 'cancelled' : w.status })) }];
       return json({ type: 'orchestration_ack', plan: plans[0] });
     }
+    if (type === 'workers_pause' || type === 'workers_resume') {
+      const [state, note] = type === 'workers_resume' ? ['running', null]
+        : req?.now ? ['paused', 'Paused. 42 files are not committed; they are still in its folder.'] : ['pausing', null];
+      const mine = (id: unknown) => !req?.worker_id || req.worker_id === id;
+      const told: unknown[] = [];
+      plans = plans.map((plan) => ({ ...plan, workers: (plan.workers as Record<string, unknown>[]).map((w) => {
+        if (!mine(w.id) || !w.session_id) return w;
+        told.push({ plan_id: plan.id, worker_id: w.id, state, message: state === 'running' ? 'It goes on where it stopped.' : 'It ends its step, commits and notes what is next.' });
+        return { ...w, status: state, pause: state === 'running' ? null : { note } };
+      }) }));
+      return json({ type, workers: told });
+    }
     if (type === 'workers_message') {
       const ids = req?.worker_id ? [String(req.worker_id)] : ['w1', 'w2'];
       return json({ type, messages: ids.map((id) => ({ worker_id: id, delivery: 'queued', message: 'It is busy and gets the message as soon as it is free.' })) });
@@ -333,6 +345,49 @@ test.describe('Workers', () => {
       await expect(plan).toContainText('Worker 1 was stopped, and this worker waits for it.');
       await expect(plan.getByRole('button', { name: 'Retry Parser' })).toBeVisible();
       await expect(plan.getByRole('button', { name: 'Message Parser' })).toHaveCount(0);
+    });
+  }
+
+  for (const phone of [false, true]) {
+    test(`${phone ? 'phone' : 'desktop'}: pause a worker, do not wait, and resume all`, async ({ page, openApp }, testInfo) => {
+      if (phone) await page.setViewportSize({ width: 390, height: 844 });
+      const seen: Seen = [];
+      const mock = await mockWorkers(page, seen, []);
+      const { pane } = await openWorkers(page, openApp, phone);
+      const lead = String(seen.find((r) => r.type === 'workers_list')?.lead_id);
+      mock.updatePlans((list) => steered(list, lead));
+      await pane.getByRole('button', { name: /^Refresh/ }).click();
+      const plan = pane.getByRole('article', { name: 'Plan Export work' });
+      const asked = (type: string) => seen.filter((r) => r.type === type);
+
+      await plan.getByRole('button', { name: /^Parser: Working/ }).click();
+      await plan.getByRole('button', { name: 'Pause Parser', exact: true }).click();
+      await expect.poll(() => asked('workers_pause')).toHaveLength(1);
+      expect(asked('workers_pause')[0]).toMatchObject({ lead_id: lead, plan_id: 'plan-1', worker_id: 'w1' });
+      await expect(plan).toContainText('Pausing: ending its step');
+      await expect(plan.getByRole('button', { name: 'Message Parser' })).toHaveCount(0);
+
+      // Do not wait: what is not committed is said, and it is not a failure.
+      await plan.getByRole('button', { name: 'Pause Parser now' }).click();
+      await expect.poll(() => asked('workers_pause')[1]).toMatchObject({ worker_id: 'w1', now: true });
+      await expect(plan).toContainText('Paused. 42 files are not committed; they are still in its folder.');
+      await expect(plan.getByRole('button', { name: 'Retry Parser' })).toHaveCount(0);
+      await expect(plan.locator('.wk-plan-head')).toContainText('1 paused');
+      if (phone) {
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        expect((await plan.getByRole('button', { name: 'Resume Parser' }).boundingBox())?.height).toBeGreaterThanOrEqual(44);
+      }
+      const axe = await new AxeBuilder({ page }).include('.wk-plan').analyze();
+      expect(axe.violations).toEqual([]);
+      await page.screenshot({ path: testInfo.outputPath('workers-paused.png') });
+
+      // Every worker of the chat.
+      await pane.getByRole('button', { name: 'Resume all workers' }).click();
+      await expect.poll(() => asked('workers_resume')).toHaveLength(1);
+      expect(asked('workers_resume')[0].plan_id).toBeUndefined();
+      await expect(pane).toContainText('2 of 2 workers go on.');
+      await pane.getByRole('button', { name: 'Pause all workers', exact: true }).click();
+      await expect(plan.getByRole('button', { name: 'Pause all now of Export work' })).toBeVisible();
     });
   }
 

@@ -862,6 +862,20 @@ pub(crate) fn mine(db: &Database, caller: &str, plan_id: Option<&str>) -> Vec<cr
         .collect()
 }
 
+/// The plan worker in `chat`, whoever started it.
+pub(crate) fn worker_in(db: &Database, chat: &str) -> Option<crate::lead::Mine> {
+    load_plans(db)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(workers_of)
+        .find(|worker| {
+            worker
+                .session_id
+                .as_deref()
+                .is_some_and(|session| crate::lead::same_chat(db, session, chat))
+        })
+}
+
 fn workers_of(plan: OrchestrationPlan) -> Vec<crate::lead::Mine> {
     let gone = if plan.archived {
         Some("Its plan was cleaned up, so its worktree is gone. Start a new worker.")
