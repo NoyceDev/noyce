@@ -89,15 +89,17 @@ pub(super) async fn report_handler(
     let query_range = range.to_owned();
     let from = params.from.clone();
     let to = params.to.clone();
-    let (report, user_profile) = crate::reads::read(&state.db, move |db| {
-        Ok::<_, noyce_store::Error>((
-            db.generate_usage_report_timeline(&query_range, from.as_deref(), to.as_deref())?,
-            db.get_user_profile()?,
-        ))
+    let key = format!("report {range} {from:?} {to:?}");
+    let report = crate::reads::kept(&state.db, key, move |db| {
+        db.generate_usage_report_timeline(&query_range, from.as_deref(), to.as_deref())
     })
     .await
     .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_profile = crate::reads::read(&state.db, |db| db.get_user_profile())
+        .await
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let roi = report_roi(&report, &user_profile, range);
     Ok(Json(
@@ -110,7 +112,7 @@ pub(super) async fn activity_heatmap_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let heatmap = crate::reads::read(&state.db, |db| {
+    let heatmap = crate::reads::kept(&state.db, "heatmap".to_owned(), |db| {
         db.activity_heatmap(chrono::Utc::now().date_naive())
     })
     .await

@@ -23,6 +23,7 @@ pub(super) async fn custom_pricing_post_handler(
     let mut db = state.db.lock().await;
     db.set_custom_model_pricing(&pricing)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    crate::reads::forget_totals(&state.db);
     let pricings = db
         .get_custom_model_pricings()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -43,6 +44,7 @@ pub(super) async fn custom_pricing_delete_handler(
     let mut db = state.db.lock().await;
     db.delete_custom_model_pricing(&query.pattern)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    crate::reads::forget_totals(&state.db);
     let pricings = db
         .get_custom_model_pricings()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

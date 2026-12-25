@@ -250,6 +250,11 @@ pub fn process_start_time(pid: u32) -> Option<u64> {
     if let Some(answer) = windows_process_start_time(pid) {
         return answer;
     }
+    // On Linux it lists every process and thread for one PID.
+    #[cfg(target_os = "linux")]
+    if let Some(answer) = linux_process_start_time(pid) {
+        return answer;
+    }
     let mut system = sysinfo::System::new();
     system.refresh_processes(
         sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
@@ -260,6 +265,50 @@ pub fn process_start_time(pid: u32) -> Option<u64> {
         .process(sysinfo::Pid::from_u32(pid))
         .filter(|process| process.status() != sysinfo::ProcessStatus::Zombie)
         .map(sysinfo::Process::start_time)
+}
+
+/// Start time of one process from its own `/proc` entry. The outer `None` means `/proc` would
+/// not say: ask sysinfo instead.
+#[cfg(target_os = "linux")]
+fn linux_process_start_time(pid: u32) -> Option<Option<u64>> {
+    // The kernel reports these times in hundredths of a second (`USER_HZ`) on every
+    // architecture Noyce is built for.
+    const TICKS_PER_SECOND: u64 = 100;
+    let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        // Only when `/proc` is there does a missing entry mean the process is gone.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Path::new("/proc/self/stat").exists().then_some(None);
+        }
+        // The process ended while its entry was being read.
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Some(None),
+        Err(_) => return None,
+    };
+    let (ended, ticks) = linux_stat_state(&stat)?;
+    if ended {
+        return Some(None);
+    }
+    let system = std::fs::read_to_string("/proc/stat").ok()?;
+    let boot: u64 = system
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Some(boot + ticks / TICKS_PER_SECOND))
+}
+
+/// Whether a `/proc/<pid>/stat` line is of an ended process, and its start in ticks after boot.
+/// The name (field 2) is in brackets and may itself hold spaces and brackets.
+#[cfg(target_os = "linux")]
+fn linux_stat_state(stat: &[u8]) -> Option<(bool, u64)> {
+    let name_end = stat.iter().rposition(|byte| *byte == b')')?;
+    let mut fields = std::str::from_utf8(&stat[name_end + 1..])
+        .ok()?
+        .split_ascii_whitespace();
+    let ended = matches!(fields.next()?, "Z" | "X" | "x");
+    // Field 22; the state is field 3.
+    Some((ended, fields.nth(18)?.parse().ok()?))
 }
 
 /// Start time of one process straight from Windows, without a snapshot of every process. The
@@ -1682,6 +1731,58 @@ mod tests {
             Some(expected)
         );
         assert_eq!(super::windows_process_start_time(0xFFFF_FFF0), Some(None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_start_time_matches_sysinfo_without_listing_every_process() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep");
+        let pid = child.id();
+        let mut system = sysinfo::System::new();
+        let id = sysinfo::Pid::from_u32(pid);
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[id]), true);
+        let expected = system.process(id).map(sysinfo::Process::start_time);
+        let direct = super::linux_process_start_time(pid).expect("/proc answers");
+        // The kernel works the boot time out again from the clock, so it may move by a second.
+        assert!(
+            direct.expect("alive").abs_diff(expected.expect("listed")) <= 2,
+            "{direct:?} {expected:?}"
+        );
+        child.kill().expect("kill");
+        let stat = format!("/proc/{pid}/stat");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !std::fs::read_to_string(&stat).is_ok_and(|text| text.contains(") Z "))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            super::linux_process_start_time(pid),
+            Some(None),
+            "ended, not yet reaped"
+        );
+        child.wait().expect("reap");
+        assert_eq!(super::linux_process_start_time(pid), Some(None), "gone");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_name_with_brackets_and_spaces_does_not_shift_the_fields() {
+        let rest = "1 1 1 0 -1 4194304 1 0 0 0 5 6 0 0 20 0 3 0 4242 100 7";
+        let stat = |name: &str, state: &str| format!("77 ({name}) {state} {rest}\n").into_bytes();
+        assert_eq!(
+            super::linux_stat_state(&stat("a) Z 1 (b", "S")),
+            Some((false, 4242))
+        );
+        assert_eq!(
+            super::linux_stat_state(&stat("sh", "Z")),
+            Some((true, 4242))
+        );
+        assert_eq!(super::linux_stat_state(b"77 (sh) S 1"), None);
+        assert_eq!(super::linux_stat_state(b""), None);
     }
 
     #[cfg(target_os = "linux")]
