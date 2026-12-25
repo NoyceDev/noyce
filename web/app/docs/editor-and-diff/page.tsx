@@ -26,7 +26,7 @@ export default function Page() {
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(howto).replace(/</g, "\\u003c") }} />
       <section>
         <h2>{"How do I open a file?"}</h2>
-        <p>{"Select it in Overview > Files, select a file link in an agent's reply, or press Ctrl+P (Cmd+P) and type its name. Each file opens in its own pane. Markdown files have Source and Preview views. HTML files show as a page with their scripts off, and PDF files as pages you can zoom."}</p>
+        <p>{"Select it in Overview > Files, select a file link in an agent's reply, or press Ctrl+P (Cmd+P) and type its name. Each file opens in its own pane. Markdown files have Source and Preview views. HTML files show as a page with their scripts off, and PDF files as pages you can zoom, or as their text. Word, PowerPoint and Excel files show their text, slides with speaker notes, and sheets as a grid with formulas and comments."}</p>
       </section>
       <section>
         <h2>{"How do I edit and save?"}</h2>
