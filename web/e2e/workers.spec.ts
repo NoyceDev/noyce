@@ -473,7 +473,8 @@ test.describe('Workers', () => {
       await plan.getByRole('button', { name: 'Merge: Parser' }).click();
       await expect.poll(() => asked('workers_step')[1]).toMatchObject({ step: 'merge' });
 
-      await plan.getByRole('button', { name: 'Change the spending limit of Export work' }).click();
+      expect((await new AxeBuilder({ page }).include('.wk-pane').analyze()).violations).toEqual([]);
+      await plan.getByRole('button', { name: 'Change limit: Export work' }).click();
       const field = plan.getByRole('textbox', { name: 'Spending limit in US dollars' });
       await expect(field).toBeFocused();
       await field.fill('0');

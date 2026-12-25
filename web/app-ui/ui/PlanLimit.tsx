@@ -36,7 +36,7 @@ export function PlanLimit({ plan, busy, onChange }: { plan: Plan; busy: boolean;
     return (
       <div className="wk-spend">
         <p className="wk-hint" role={planNearLimit(plan) ? 'status' : undefined}>{spend || 'No spending limit'}</p>
-        {onChange && <button type="button" className="btn sm ghost" aria-label={`${plan.budget_usd == null ? 'Set' : 'Change'} the spending limit of ${plan.title}`} disabled={busy}
+        {onChange && <button type="button" className="btn sm ghost" aria-label={`${plan.budget_usd == null ? 'Set limit' : 'Change limit'}: ${plan.title}`} disabled={busy}
           onClick={() => setText(plan.budget_usd == null ? '' : String(plan.budget_usd))}>{plan.budget_usd == null ? 'Set limit' : 'Change limit'}</button>}
       </div>
     );
