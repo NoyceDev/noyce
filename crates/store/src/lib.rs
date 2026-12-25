@@ -22,6 +22,7 @@ mod automation;
 mod browser;
 pub use browser::{Bookmark, BrowserVisit};
 
+mod chat_cut;
 mod conversation;
 
 mod chat;
@@ -53,6 +54,7 @@ mod worktree_ports;
 pub use activity::{ActivityFeedRow, ActivitySessionRow};
 pub use automation::{AutomationNotice, JAKE, PendingPushNotice, PushKey, ScheduledMessage};
 
+pub use chat_cut::{ChatCut, GoBack, ShownMessage};
 pub use conversation::{ConversationLaunch, SharedChats};
 
 pub use ingest::*;

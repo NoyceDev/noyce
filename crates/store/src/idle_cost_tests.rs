@@ -228,6 +228,10 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
         "browser history; the person clears it in the browser pane",
     ),
     (
+        "chat_cut",
+        "one row each time the person went back in a chat; removed with the chat",
+    ),
+    (
         "chat_event",
         "chat history the person keeps; pruned by the chat retention setting",
     ),

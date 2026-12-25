@@ -76,7 +76,8 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<TurnFiles> {
     })
 }
 
-/// Applies schema v34: the pictures of the files at each turn. Turns made before have none.
+/// Applies schema v34: the pictures of the files at each turn, and the places a person went back
+/// to. Turns made before have none.
 pub(crate) fn migrate_v34(conn: &mut Connection) -> Result<(), Error> {
     let step = conn.savepoint()?;
     step.execute_batch(
@@ -104,6 +105,7 @@ pub(crate) fn migrate_v34(conn: &mut Connection) -> Result<(), Error> {
         CREATE INDEX IF NOT EXISTS idx_turn_files_chat ON turn_files(conversation_id, started_at);
         CREATE INDEX IF NOT EXISTS idx_turn_files_open ON turn_files(id) WHERE ended_at IS NULL;",
     )?;
+    crate::chat_cut::create(&step)?;
     step.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (34, datetime('now'))",
         [],
@@ -319,23 +321,35 @@ impl Database {
         )?)
     }
 
-    /// Chats of this computer whose agent works right now, each once. Subagents work for the chat
-    /// that started them and are left out.
+    /// Chats of this computer whose own agent works right now, each once.
     ///
     /// # Errors
     /// Returns [`Error`] if the store cannot be read.
     pub fn working_chats(&self) -> Result<Vec<String>, Error> {
+        self.chats_at_work("AND parent_session_id IS NULL")
+    }
+
+    /// Like [`Self::working_chats`], and those whose subagents still work.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the store cannot be read.
+    pub fn chats_with_work(&self) -> Result<Vec<String>, Error> {
+        self.chats_at_work("")
+    }
+
+    fn chats_at_work(&self, which: &str) -> Result<Vec<String>, Error> {
         let sessions = self
             .conn
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT id FROM session WHERE state IN ('thinking','tool','awaiting_approval')
-                   AND surface <> 'cloud' AND parent_session_id IS NULL",
-            )?
+                   AND surface <> 'cloud' {which}"
+            ))?
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         let mut chats = Vec::new();
         for session in sessions {
-            let chat = self.conversation_id(&session)?;
+            // A subagent works for the chat that started it.
+            let chat = self.ledger_conversation_for_session(&session)?;
             if !chats.contains(&chat) {
                 chats.push(chat);
             }
@@ -410,7 +424,7 @@ mod tests {
         drop(Database::open(&path).unwrap());
         Connection::open(&path)
             .unwrap()
-            .execute_batch("DROP TABLE turn_files; DELETE FROM schema_migrations WHERE version=34;")
+            .execute_batch("DROP TABLE turn_files; DROP TABLE chat_cut; DELETE FROM schema_migrations WHERE version=34;")
             .unwrap();
         let mut db = Database::open(&path).unwrap();
         let kept = turn("t", "chat", 5);
@@ -523,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn only_chats_whose_agent_works_are_listed_and_subagents_count_for_none() {
+    fn a_subagent_works_for_the_chat_that_started_it() {
         let db = Database::open_in_memory().unwrap();
         for session in ["codex:busy", "codex:idle", "codex:helper"] {
             message(&db, session, session, ChatRole::User);
@@ -535,5 +549,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(db.working_chats().unwrap(), ["codex:busy"]);
+        db.conn
+            .execute_batch("UPDATE session SET state='idle' WHERE id='codex:busy'")
+            .unwrap();
+        assert!(db.working_chats().unwrap().is_empty());
+        assert_eq!(db.chats_with_work().unwrap(), ["codex:busy"]);
     }
 }
