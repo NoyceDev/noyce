@@ -8,7 +8,7 @@ const {
   plansForChat, shouldShowInSidebar, stateBadge, stepBadge, workerChatTitle, workersRowStatus,
   planNeedsUserCount, workerAttentionTransitions, workerNeedsUser, workersNeedsUserCount,
   canMessagePlanWorker, canMessageWorker, canSteerPlan, canStopPlanWorker, lastMessageLabel, receiptsText,
-  pauseChoice, pauseText, planBadge,
+  pauseChoice, pauseText, planBadge, stepActions, planSpendText, parseLimit, turnText,
 } = await import('../app-ui/ui/workers.ts');
 
 const step = (name, state) => ({ name, state, detail: '' });
@@ -64,7 +64,7 @@ test('the pipeline offers each step only when the one before it is done', () => 
 });
 
 const node = (id, status, over = {}) => ({ id, label: `Worker ${id.slice(1)}`, agent: 'claude-code', prompt: 'Do it', depends_on: [], status, dispatched: status !== 'pending', ...over });
-const plan = (workers, over = {}) => ({ id: 'p1', title: 'Plan', repo_path: 'C:\\code\\shop', max_concurrency: 2, spent_usd: 0, state: 'running', workers, ...over });
+const plan = (workers, over = {}) => ({ id: 'p1', title: 'Plan', repo_path: 'C:\\code\\shop', max_concurrency: 2, state: 'running', workers, ...over });
 
 test('the Workers row counts one-task workers and plan workers together, in plain words', () => {
   assert.equal(workersRowStatus([], []), 'None yet');
@@ -313,4 +313,36 @@ test('what became of a pause or a resume is said in plain words', () => {
   assert.deepEqual(pauseText('resume', [row('running', 'It goes on.'), row('paused', 'The limit is used up.')]), { ok: false, text: '1 of 2 workers go on. The limit is used up.' });
   assert.equal(pauseText('resume', [row('paused', 'It is being started. Its status shows when it is at work.')]).ok, true);
   assert.equal(pauseText('pause', []).ok, true);
+});
+
+test('a worker that is being started counts as at work', () => {
+  const p = plan([node('w1', 'starting'), node('w2', 'pending')], { lead_id: 'lead' });
+  assert.equal(planWorkerState(p, p.workers[0]), 'Starting');
+  assert.equal(workersRowStatus([], [p]), 'Running 1');
+});
+
+test('a merge that was skipped is still the person\'s to take', () => {
+  assert.deepEqual(stepActions([step('checks', 'skipped'), step('pr', 'passed'), step('merge', 'skipped')]).map((a) => a.step), ['checks', 'merge']);
+});
+
+test('what a plan used is an estimate, and an unknown cost is never zero', () => {
+  const spend = (usd, unreported = 0, trust = 'estimated') => ({ usd, unreported, trust, level: 'below' });
+  assert.equal(planSpendText({ spend: spend(1.2), budget_usd: 5 }), 'Used ~$1.20 of $5.00');
+  assert.equal(planSpendText({ spend: spend(1.2) }), 'Used ~$1.20');
+  assert.equal(planSpendText({ spend: spend(1.2, 1, 'unknown'), budget_usd: 5 }), 'Used at least ~$1.20 of $5.00. The cost of 1 worker is not fully reported');
+  assert.equal(planSpendText({ spend: spend(null, 2, 'unknown'), budget_usd: 5 }), 'Cost not reported, limit $5.00');
+  assert.equal(planSpendText({ spend: spend(null, 0, 'unknown'), budget_usd: 5 }), 'Spending limit $5.00');
+  assert.equal(planSpendText({ spend: spend(null, 0, 'unknown') }), '');
+});
+
+test('a spending limit is an amount above zero, or empty for none', () => {
+  assert.equal(parseLimit(' '), null);
+  assert.equal(parseLimit('$2.50'), 2.5);
+  assert.equal(parseLimit('2,50'), 2.5);
+  for (const bad of ['0', '-1', 'five', '0.001', 'Infinity']) assert.equal(parseLimit(bad), undefined, bad);
+});
+
+test('a heavy command of another chat stays unnamed', () => {
+  assert.equal(turnText({ id: 'a', state: 'running', command: 'cargo test', worker: 'Fix login', seconds: 190 }), 'cargo test (Fix login), 3 min');
+  assert.equal(turnText({ id: 'b', state: 'waiting', command: null, worker: null, seconds: 5 }), 'A command of another chat, less than a minute');
 });

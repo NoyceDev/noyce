@@ -12,6 +12,13 @@ const OLD: &str = "
     DROP TABLE jake_reaction; DROP TABLE jake_star;
     ALTER TABLE automation_notice DROP COLUMN title;
     DROP INDEX idx_usage_session_totals;
+    DROP TABLE action_receipt;
+    DROP INDEX idx_presentation_pinned; DROP INDEX idx_presentation_snoozed; DROP INDEX idx_presentation_tidied;
+    ALTER TABLE conversation_presentation DROP COLUMN pinned;
+    ALTER TABLE conversation_presentation DROP COLUMN snoozed_until;
+    ALTER TABLE conversation_presentation DROP COLUMN snooze_waited;
+    ALTER TABLE conversation_presentation DROP COLUMN kept_at;
+    ALTER TABLE conversation_presentation DROP COLUMN tidied_at;
     DELETE FROM schema_migrations WHERE version >= 25;
     INSERT INTO schema_migrations(version, applied_at) VALUES (1001, 'repaired'), (1002, 'repaired');
     INSERT INTO project(id,canonical_key,repo_root,name) VALUES ('p','k','/repo','repo');

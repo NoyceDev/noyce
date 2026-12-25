@@ -123,6 +123,8 @@ pub(crate) fn chat_visible_to_remote(db: &Database, conversation_or_session_id: 
 pub(crate) const NOT_SHARED: &str = "This chat is not shown on your phone. In Noyce on your computer, open the chat and turn on Show on phone in its Overview, or show all your chats in Settings > Devices and phone.";
 /// Said to a phone that tries to turn Remote access on or off.
 pub(crate) const TOGGLE_FROM_REMOTE: &str = "Remote access can only be turned on or off on the computer. In Noyce there, use Settings > Devices and phone > Use this desktop from your phone.";
+/// Said to a phone that asks for a turn in this computer's queue of heavy commands.
+const TURN_FROM_REMOTE: &str = "Only commands on the computer take turns there.";
 /// Said to a phone that tries to share a chat.
 pub(crate) const SHARE_FROM_REMOTE: &str = "Chats can only be shared from Noyce on the computer. Open the chat there and turn on Show on phone in its Overview.";
 
@@ -139,7 +141,8 @@ pub(crate) const CHAT_FIELDS: [&str; 5] = [
 ];
 
 fn refusal(kind: &str, message: &str) -> Value {
-    json!({"type": "error", "request_type": kind, "message": message})
+    let code = (message == NOT_SHARED).then_some("not_shared");
+    json!({"type": "error", "request_type": kind, "message": message, "code": code})
 }
 
 /// Why a request from a paired phone or browser must not run, or `None` when it may.
@@ -165,8 +168,15 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
     {
         return Some(refusal(kind, SHARE_FROM_REMOTE));
     }
+    if matches!(kind, "turn_take" | "turn_free") {
+        return Some(refusal(kind, TURN_FROM_REMOTE));
+    }
     if crate::byovm::is_headless_mode() {
         return None;
+    }
+    // Without a chat it would name the commands of every chat.
+    if kind == "turns_list" && request["lead_id"].as_str().is_none_or(str::is_empty) {
+        return Some(refusal(kind, NOT_SHARED));
     }
     // Writing agent sign-ins is a request the person makes at the computer; a VM has no screen.
     if kind == "credential_sync" && request.get("action").is_some() {
@@ -234,6 +244,18 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
             Some(ids) => named.extend(ids.iter().filter_map(Value::as_str).map(str::to_owned)),
             None => return Some(refusal(kind, NOT_SHARED)),
         },
+        // A worker answers to the chat that started it.
+        "workers_step" | "workers_retry" | "workers_stop" | "workers_discard" => {
+            let plan = request.get("plan_id").and_then(Value::as_str);
+            if let Some(id) = item.or(request.get("worker_id").and_then(Value::as_str)) {
+                named.extend(crate::workers::lead_of_worker(db, plan, id));
+            }
+        }
+        "orchestration_budget" => {
+            if let Some(plan) = request.get("plan_id").and_then(Value::as_str) {
+                named.extend(crate::orchestration::lead_of_plan(db, plan));
+            }
+        }
         "cancel_schedule" if named.is_empty() => {
             if let Some(id) = item
                 && let Ok(Some(conversation)) = db.scheduled_message_conversation(id)
@@ -818,6 +840,11 @@ pub(crate) fn filter_remote_reply(db: &Database, reply: &mut Value) {
         Some("approvals" | "activity_feed") => ("items", "session_id"),
         Some("running" | "reopen_list") => ("chats", "session_id"),
         Some("notices") => ("notices", "conversation_id"),
+        // The pull request belongs to a project the phone lists; only its chat may be kept off.
+        Some("pull_requests") => {
+            crate::pull_requests::hide_chats(reply, |chat| chat_visible_to_remote(db, chat));
+            return;
+        }
         _ => return,
     };
     let jake = db.jake_settings().is_ok_and(|jake| jake.on_phone);
@@ -847,7 +874,7 @@ fn from_jake(item: &Value) -> bool {
 pub(crate) fn needs_remote_filter(kind: &str) -> bool {
     matches!(
         kind,
-        "approvals" | "activity_feed" | "running" | "notices" | "reopen_list"
+        "approvals" | "activity_feed" | "running" | "notices" | "reopen_list" | "pull_requests"
     )
 }
 
@@ -1001,9 +1028,16 @@ mod tests {
             "workers_resume",
             "workers_stop",
             "orchestration_add",
+            "turns_list",
         ] {
             let reply = remote_refusal(&db, &json!({"type": kind, "lead_id": "private-lead"}));
             assert_eq!(reply.expect("refused")["message"], NOT_SHARED, "{kind}");
+        }
+        for kind in ["turns_list", "turn_take", "turn_free"] {
+            assert!(
+                remote_refusal(&db, &json!({"type": kind})).is_some(),
+                "{kind}"
+            );
         }
         db.set_conversation_remote_exposed("shared-lead", true)
             .expect("share");
@@ -1014,6 +1048,26 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn a_worker_named_by_its_id_answers_to_its_lead_chat_too() {
+        let db = crate::lead::tests::memory();
+        crate::lead::tests::know(&*db.lock().await, "private-lead");
+        let (plan, _) = crate::lead::tests::plan_worker(&db, "private-lead", "codex").await;
+        let guard = db.lock().await;
+        for request in [
+            json!({"type": "workers_step", "id": format!("{plan}:w1"), "step": "merge"}),
+            json!({"type": "workers_step", "plan_id": plan, "worker_id": "w1", "step": "merge"}),
+        ] {
+            let reply = remote_refusal(&guard, &request).expect("refused");
+            assert_eq!(reply["message"], NOT_SHARED);
+        }
+        guard
+            .set_conversation_remote_exposed("private-lead", true)
+            .expect("share");
+        let request = json!({"type": "workers_step", "id": format!("{plan}:w1"), "step": "merge"});
+        assert!(remote_refusal(&guard, &request).is_none());
     }
 
     #[test]

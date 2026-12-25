@@ -106,6 +106,22 @@ impl Term {
         }
         let _ = self.tx.send(bytes);
     }
+
+    /// Adds to the message being written (`None`: nothing is being written any more).
+    fn wrote(&self, piece: Option<(&str, &str)>) {
+        let Ok(mut output) = self.scrollback.lock() else {
+            return;
+        };
+        match piece {
+            Some((message, delta)) => output.writing.add(noyce_core::writing::Piece {
+                message: message.to_owned(),
+                index: None,
+                delta: delta.to_owned(),
+                last: false,
+            }),
+            None => output.writing.clear(),
+        }
+    }
 }
 
 /// Minimal line editor over raw terminal bytes: typed text echoes and submits on Enter; a
@@ -956,6 +972,7 @@ where
                     .await?
                 }
             };
+            term.wrote(None);
             turn_request = Some(id);
             busy = true;
             busy_flag.store(true, Ordering::Relaxed);
@@ -1079,6 +1096,8 @@ fn render_notification(
         (Kind::Codex, "item/agentMessage/delta") => {
             if let Some(delta) = params.get("delta").and_then(Value::as_str) {
                 term.emit(delta);
+                let id = params.get("itemId").and_then(Value::as_str);
+                term.wrote(Some((id.unwrap_or("reply"), delta)));
             }
         }
         (Kind::Codex, "item/started") => {
@@ -1119,9 +1138,13 @@ fn render_notification(
                 Some("agent_message_chunk") => {
                     if let Some(text) = update.pointer("/content/text").and_then(Value::as_str) {
                         term.emit(text);
+                        let id = update.get("messageId").and_then(Value::as_str);
+                        term.wrote(Some((id.unwrap_or("reply"), text)));
                     }
                 }
                 Some("tool_call") => {
+                    // What follows a step is another message.
+                    term.wrote(None);
                     let title = update
                         .get("title")
                         .or_else(|| update.get("name"))
@@ -2107,6 +2130,53 @@ mod tests {
         assert_eq!(next["method"], "turn/start");
         assert_eq!(next["params"]["input"][0]["text"], "next");
         driver.abort();
+    }
+
+    /// Both protocols feed the same growing message; a step ends it.
+    #[test]
+    fn text_deltas_make_the_message_being_written() {
+        let mut busy = true;
+        let codex = term();
+        for (item, delta) in [("a", "One. Tw"), ("a", "o. Three"), ("b", "Next. ")] {
+            let params = json!({"threadId": "t", "turnId": "u", "itemId": item, "delta": delta});
+            let method = "item/agentMessage/delta";
+            render_notification(Kind::Codex, &codex, method, Some(&params), &mut busy);
+            let output = codex.scrollback.lock().expect("lock");
+            let shown = output.writing.text().to_owned();
+            assert_eq!(
+                shown,
+                if item == "b" {
+                    "Next."
+                } else if delta == "One. Tw" {
+                    "One."
+                } else {
+                    "One. Two."
+                }
+            );
+        }
+        let acp = term();
+        let update = |update: Value| json!({"sessionId": "s", "update": update});
+        let chunk = |text: &str| {
+            update(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+            )
+        };
+        let mut hear = |params: Value| {
+            render_notification(Kind::Acp, &acp, "session/update", Some(&params), &mut busy);
+            acp.scrollback
+                .lock()
+                .expect("lock")
+                .writing
+                .text()
+                .to_owned()
+        };
+        assert_eq!(hear(chunk("One. ")), "One.");
+        assert_eq!(hear(chunk("Two. ")), "One. Two.");
+        assert_eq!(
+            hear(update(json!({"sessionUpdate": "tool_call", "title": "ls"}))),
+            ""
+        );
+        assert_eq!(hear(chunk("After. ")), "After.");
     }
 
     #[test]

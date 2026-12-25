@@ -860,7 +860,7 @@ fn slack_kind(
 }
 
 /// What the agent wrote before this is not what it finished with.
-const JUST_NOW: chrono::Duration = chrono::Duration::minutes(10);
+pub(crate) const JUST_NOW: chrono::Duration = chrono::Duration::minutes(10);
 
 async fn record_batch_notice(
     db: &Arc<Mutex<Database>>,
@@ -1042,6 +1042,7 @@ pub(crate) async fn tick(db: &Arc<Mutex<Database>>, previous: &mut Observations)
     resume_due(db).await;
     crate::attachments::prune_if_due().await;
     crate::retention::prune_if_due(db).await;
+    crate::tidy::tick(db).await;
     // A running desktop app collects notices itself (`claim_desktop_notices`); the system's own
     // helper shows them only when none has asked recently. Without a helper (Windows) they wait
     // for a desktop app until they expire.

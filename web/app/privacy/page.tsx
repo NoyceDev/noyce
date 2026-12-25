@@ -103,8 +103,8 @@ export default function Page() {
           conversation. The website sends a fixed message such as &ldquo;Claude Code needs your approval&rdquo; through
           your device&apos;s push service: Google Firebase Cloud Messaging on Android, or the push service of your
           browser (Google, Apple, Mozilla or Microsoft). That message has no chat text, tool output or file
-          paths; its link includes the conversation&apos;s identifier. A device you use with Remote can show more: the
-          chat&apos;s name and the start of what the agent said, or what Jake wrote to you. Your computer encrypts those
+          paths; its link includes the conversation&apos;s identifier and the id of the computer it is on. A device you use with Remote can show more: the
+          chat&apos;s name and what the agent said, or what Jake wrote to you. Your computer encrypts those
           words with a key only it and that device have, so neither our service nor the push service can read them. Delivery records are deleted after a day.
           Turn notifications off in Settings, or sign out on that device, to remove its push address.
         </p>
@@ -136,7 +136,7 @@ export default function Page() {
       <section>
         <h2>Integrations you connect</h2>
         <ul>
-          <li><strong>GitHub:</strong> Noyce uses your Sign in with GitHub, or your own <code>gh</code> command and its sign-in, for repositories, pull requests and tasks.</li>
+          <li><strong>GitHub:</strong> Noyce uses your Sign in with GitHub, or your own <code>gh</code> command and its sign-in, for repositories, pull requests and tasks. While the Pull requests page is open, it asks GitHub, GitLab and Bitbucket for the open pull requests of your projects, at most once a minute.</li>
           <li><strong>GitLab, Bitbucket and Jira:</strong> your sign-in, or a token you enter, is kept on your computer and sent only to that service. With Jira automation on, Noyce comments on the linked issue when a pull request opens or merges, and can move the issue to another status.</li>
           <li><strong>Linear:</strong> your sign-in, or a personal API key you enter, is kept on your computer and sent only to Linear.</li>
           <li><strong>Agent tools:</strong> agents in chats Noyce starts can read GitHub, GitLab, Bitbucket, Linear and Jira through these sign-ins, and never see the token. Before an agent writes, such as posting a comment, Noyce asks you and shows the account, the target and the exact text, unless you set that service to Allow under Agent tools.</li>

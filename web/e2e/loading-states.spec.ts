@@ -9,6 +9,8 @@ test('insights shows a shaped skeleton while loading, then the reason and a styl
     attempt += 1;
     return attempt === 1 ? fail(route, 'database busy') : route.continue();
   });
+  // The fixture chats are older than 30 days.
+  await page.addInitScript(() => localStorage.setItem('noyce-app-range', 'all'));
   await openApp('#/insights');
   await expect(page.locator('.insights-main .sk-insights')).toBeVisible();
   const alert = page.locator('.insights-main .load-error[role="alert"]');

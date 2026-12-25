@@ -74,7 +74,7 @@ Pick a repository from GitHub, GitLab or Bitbucket, or paste a clone address. No
 
 <h3>Workers</h3>
 
-Hand parts of a job to other agents. Each worker runs in its own worktree, and Noyce starts the next ones as earlier ones finish. The main chat hears when a worker finishes, fails or needs you. From the chat, the Workers pane or `noyce worker` you can write to a worker, stop one, add one to a plan, or pause them all and go on later, also after a restart.
+Hand parts of a job to other agents. Each worker runs in its own worktree, and Noyce starts the next ones as earlier ones finish. The main chat hears when a worker finishes, fails or needs you. From the chat, the Workers pane or `noyce worker` you can write to a worker, stop one, add one to a plan, or pause them all and go on later, also after a restart. When a worker finishes, Noyce runs your checks; opening its pull request and merging it stay your step unless you turn on automatic merging for the chat. A plan can have a spending limit: you are told at 80 percent, and at the limit nothing new starts. Builds and long tests of workers take turns with `noyce turn -- <command>`, so they do not slow each other down.
 
 <a href="https://noyce.dev/docs">Learn more</a>
 
@@ -106,7 +106,7 @@ Open a changed file, comment on a line and send the review to the agent. Comment
 
 <h3>Pull requests</h3>
 
-See the state of a pull request, its checks and review threads, and send failing checks to the agent without leaving Noyce. Works with GitHub, GitLab and Bitbucket.
+See the state of a pull request, its checks and review threads, and send failing checks to the agent without leaving Noyce. One page lists the open pull requests of all your projects, with the ones waiting for your review. Works with GitHub, GitLab and Bitbucket.
 
 <a href="https://noyce.dev/docs">Learn more</a>
 
@@ -315,6 +315,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 
 - **Tasks.** GitHub issues, Linear and Jira on one page. Filter to what is assigned to you, then start a chat or a worktree for an issue, on this computer or an SSH machine, or send it to a chat already working.
 - **Worktrees.** Every agent can run in its own worktree, with its branch shown in the chat header.
+- **A tidy chat list.** Pin a chat to the top of its project, or snooze it until later; it comes back at its time, or sooner when it needs you. If you turn it on in Settings, finished chats are archived after some days, and Noyce offers to remove worktrees that are merged and clean. You can also review every old worktree and delete the ones you choose, merged or not.
 - **Compare.** Send one request to two agents, each in its own worktree, and keep the answer you prefer.
 - **Side chat.** Select text in a reply and ask a question in a side chat without disturbing the main one.
 - **Select to agent.** Select text in any open file, or drag over part of a picture or PDF page, and send it with the file's name and lines.
@@ -324,7 +325,9 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **The `noyce` CLI.** Script worktrees, sessions, workers, schedules and the browser.
 - **Question cards and plan mode.** Answer a Claude Code or Codex question on a card, on the desktop or your phone. A Plan mode toggle appears for agents that have one.
 - **Every slash command.** Type `/` to list the agent's own commands. Commands that need the agent's own screen open in its terminal, with an Open in terminal button.
+- **Replies while they are written.** In a chat Noyce runs, the reply of Claude Code, Codex or Antigravity appears sentence by sentence while the agent writes it, on the computer and on a phone the chat is shared with. The finished message from the agent's own log takes its place. The text in between is kept in memory only.
 - **Suggested messages.** When Claude Code has finished, the next message it suggests shows in grey in the empty message box. Tab puts it in the box to edit. It is never sent by itself, and one switch in Settings > Agents turns it off.
+- **Earlier messages and large pastes.** Up arrow on the first line of the message box brings back what you sent before in that chat, newest first, with its pictures where they still exist; Down goes forward again to what you had half-written. The new-chat box does the same for what was sent from it for that project. A paste of 32 KB or more is attached as a text file, and "Put it in the message" puts it back as words.
 - **Thinking effort and compact.** Pick Claude Code's thinking effort per chat, and compact a long context with one button.
 - **Long-chat handoff.** When a long chat moves to another agent, it goes as a brief: what is still open, what was decided, which files changed, which tests fail and the latest conversation. Read and edit it first, say what to do next, or have the outgoing agent add a summary.
 - **Chat state.** Overview shows the open requests, tasks, tests, decisions and changed files Noyce found in a chat. Tick them off, correct them, or mark a message yourself.
@@ -347,5 +350,6 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Sign-ins per environment.** This computer and each WSL distro keep their own Claude sign-in (unless you turn on sign-in sync for that distro) and their own long-lived token. Bots and schedules check the agent is signed in before they start and say how to fix it if not.
 - **Sign-in sync.** Off until you turn it on under Settings > Machines. Keeps the Claude Code, Codex and OpenCode sign-ins you pick the same on your SSH machines, your WSL distros and the other computers running Noyce that you approve by typing their 20-digit code. Between computers they travel end-to-end encrypted through your account. A Codex or Claude Code sign-in renewed on an SSH machine or in WSL comes back only for the same account; OpenCode renewals there are never taken back. A renewal on this computer always goes there.
 - **MCP tool approvals for Codex.** In Codex protocol chats, Codex's request to run an MCP tool shows as an approval card on the desktop and phone.
-- **Offline chats on the phone.** The phone keeps an encrypted copy of your 30 most recent chats, readable while the desktop is off.
+- **Offline chats on the phone.** The phone keeps an encrypted copy of your 30 most recent chats, readable while the desktop is off. A message you write meanwhile waits on the phone, encrypted, and goes out once, in order, when the desktop is back. Change or remove it until then; after a day it asks first. Messages to Jake wait too, but a late one never approves anything.
+- **Nothing happens twice.** When an answer is lost, a message, new chat, merge, push or pull request asked for again gets the first result, also after Noyce restarted.
 - **Media player.** See what is playing and control it from the status bar. Connect Spotify for its queue, devices and library.

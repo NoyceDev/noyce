@@ -135,16 +135,22 @@ impl Database {
         Ok(())
     }
 
-    /// Hides a chat in the default view while keeping its history.
+    /// Hides a chat in the default view while keeping its history. A chat put back counts as
+    /// used now, so automatic archiving leaves it alone for as long as a used one.
     ///
     /// # Errors
     /// Returns an error if the database cannot be updated.
     pub fn archive_chat(&self, id: &str, archived: bool) -> Result<(), Error> {
         let root = self.conversation_id(id)?;
         self.conn.execute(
-            "INSERT INTO conversation_presentation(id,archived) VALUES (?1,?2)
-             ON CONFLICT(id) DO UPDATE SET archived=excluded.archived",
-            params![root, archived],
+            "INSERT INTO conversation_presentation(id,archived,kept_at) VALUES (?1,?2,?3)
+             ON CONFLICT(id) DO UPDATE SET archived=excluded.archived, tidied_at=NULL,
+                kept_at=COALESCE(excluded.kept_at, kept_at)",
+            params![
+                root,
+                archived,
+                (!archived).then(|| chrono::Utc::now().to_rfc3339())
+            ],
         )?;
         Ok(())
     }
