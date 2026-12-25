@@ -1,10 +1,15 @@
 //! Jake's devices in the account: the rows `devices.rs` reads and the functions it calls
 //! (`supabase/migrations/20261225180000_jake_in_the_account.sql` and `20261225210000_jake_devices.sql`).
 //! Nothing that comes back from here is trusted. It says where to look; the keys decide.
+//!
+//! Everything that changes something is one function of the account and one call here, so no
+//! change can be left half done. Each asks for the proof of Jake's current key, except listing a
+//! device that waits, the first key of an account, and start over. The proof travels only in the
+//! body of such a call.
 
 use crate::sync::CloudAuth;
 use noyce_core::jake::roster;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -50,20 +55,79 @@ pub(crate) struct RosterRow {
     pub sealed: Vec<u8>,
 }
 
+/// The closing list of a key generation: who stayed, sealed with the key that ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClosedRow {
+    pub format: u32,
+    pub sealed: Vec<u8>,
+}
+
 /// The account's own row for Jake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AccountRow {
     /// The key generation the account calls current.
     pub generation: i64,
     pub roster: Option<RosterRow>,
-    /// The last list of the generation before the current one.
-    pub farewell: Option<RosterRow>,
+}
+
+/// A sealed list to write, in hex: the version after the one before it, or a closing list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Listing {
+    pub version: i64,
+    pub format: u32,
+    pub sealed: String,
+}
+
+/// The first key of an account that has none (`noyce_jake_first`). Sealed values are hex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct First {
+    pub sender: String,
+    pub generation: i64,
+    /// Who the key is sealed for: this device and the recovery code.
+    pub sealed: BTreeMap<String, String>,
+    /// SHA-256 of the proof of this key.
+    pub next: String,
+    pub roster: Listing,
+}
+
+/// One step that changes who has a key of generations in use (`noyce_jake_seal`): the keys, the
+/// list that names them, and for a new device its answer and what this device knows of the
+/// others. Sealed values are hex.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Sealing {
+    pub sender: String,
+    /// Generation, then who it is for.
+    pub keys: BTreeMap<i64, BTreeMap<String, String>>,
+    pub roster: Listing,
+    /// The device that is let in.
+    pub device: Option<String>,
+    pub answer: Option<String>,
+    pub memory: Option<String>,
+}
+
+/// A removal (`noyce_jake_remove`): the next key for those who stay, every other device gone,
+/// the closing list of the key that ends and the first list of the new one. Sealed values are hex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Removal {
+    pub sender: String,
+    pub generation: i64,
+    /// Who stays, and the recovery code.
+    pub sealed: BTreeMap<String, String>,
+    /// The keys of generations before it that are still read, for the new recovery code.
+    pub older: BTreeMap<i64, String>,
+    /// SHA-256 of the proof of the new key.
+    pub next: String,
+    pub closed: Listing,
+    pub roster: Listing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CloudError {
     /// The account has no storage for Jake (the migration is not applied), or no row yet.
     NotSetUp,
+    /// The account did not take the proof: this device does not have the current key. Another
+    /// device started the next one, or Jake was started over.
+    Unproven,
     /// The database said no, with its one word: `wrong_version`, `old_generation`,
     /// `already_sealed`, `unknown_device` and so on.
     Refused(String),
@@ -72,54 +136,40 @@ pub(crate) enum CloudError {
     Failed,
 }
 
-/// Jake's storage in the account, as far as devices and keys go.
+/// Jake's storage in the account, as far as devices and keys go. `proof` is the hex of what a
+/// device with the current key shows the account.
 pub(crate) trait Cloud {
     /// The account's row, or `None` before any device was listed.
     async fn account(&self) -> Result<Option<AccountRow>, CloudError>;
     async fn devices(&self) -> Result<Vec<DeviceRow>, CloudError>;
-    /// Lists a device. `tag` is set for one that waits with a code.
+    /// The closing list of a key generation, once the next one was started.
+    async fn closed(&self, generation: i64) -> Result<Option<ClosedRow>, CloudError>;
+    /// What the device that let `id` in handed it, sealed for it.
+    async fn memory(&self, id: &str) -> Result<Option<Vec<u8>>, CloudError>;
+    /// Lists a device that waits. `tag` is set for one that waits with a code. A row that is
+    /// there stays as it is, and that is refused with `23505`.
     async fn list(&self, row: &DeviceRow) -> Result<(), CloudError>;
-    /// Removes a device's row and, with it, the keys sealed for it. No new key is started.
-    async fn unlist(&self, id: &str) -> Result<(), CloudError>;
-    /// Leaves the answer for a waiting device.
-    async fn answer(
-        &self,
-        id: &str,
-        answer: &str,
-        by: &str,
-        generation: i64,
-    ) -> Result<(), CloudError>;
     /// The sealed keys for one device, or for [`RECOVERY`].
     async fn keys(&self, recipient: &str) -> Result<Vec<KeyRow>, CloudError>;
     /// Whether any key was ever sealed in this account and is still there.
     async fn has_keys(&self) -> Result<bool, CloudError>;
-    async fn put_keys(
+    async fn first(&self, call: &First) -> Result<(), CloudError>;
+    async fn seal(&self, proof: &str, call: &Sealing) -> Result<(), CloudError>;
+    /// Writes the list as the version after the one before it. With `leave` that device's row
+    /// goes in the same step.
+    async fn put_roster(
         &self,
-        sender: &str,
-        generation: i64,
-        start: bool,
-        sealed: &BTreeMap<String, Vec<u8>>,
+        proof: &str,
+        list: &Listing,
+        leave: Option<&str>,
     ) -> Result<(), CloudError>;
-    /// Writes the list as the version after `previous`.
-    async fn put_roster(&self, previous: i64, row: &RosterRow) -> Result<(), CloudError>;
-    /// Starts `generation` with `sealed` for those who stay, removes `device` and writes `roster`
-    /// as the next version of the list, in one step. `older` are the keys of generations before
-    /// it, sealed for the new recovery code.
-    async fn remove(
-        &self,
-        sender: &str,
-        device: &str,
-        generation: i64,
-        sealed: &BTreeMap<String, Vec<u8>>,
-        older: &BTreeMap<i64, Vec<u8>>,
-        roster: &RosterRow,
-    ) -> Result<(), CloudError>;
+    async fn remove(&self, proof: &str, call: &Removal) -> Result<(), CloudError>;
     async fn start_over(&self) -> Result<(), CloudError>;
     /// Whether an item is still sealed with a key older than `generation`.
     async fn stale_items(&self, generation: i64) -> Result<bool, CloudError>;
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -133,6 +183,11 @@ pub(super) fn unhex(text: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
         .collect()
+}
+
+/// Hex as the Data API reads a `bytea`.
+fn bytea(hex: &str) -> String {
+    format!("\\x{hex}")
 }
 
 /// The account's Data API, with the signed-in person's token. Row-level security limits every row
@@ -155,8 +210,8 @@ impl Rest<'_> {
         format!("{table}?user_id=eq.{}{query}", self.auth.user_id)
     }
 
-    /// Sends it. The functions answer with one word and PT404, PT409 or PT413, which the Data API
-    /// turns into that status.
+    /// Sends it. The functions answer with one word and PT403, PT404, PT409 or PT413, which the
+    /// Data API turns into that status. Nothing of what was sent is kept or logged.
     async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, CloudError> {
         let response = request.send().await.map_err(|_| CloudError::Failed)?;
         let status = response.status();
@@ -167,10 +222,12 @@ impl Rest<'_> {
         let word = |key: &str| said[key].as_str().unwrap_or_default().to_owned();
         Err(match (status.as_u16(), word("code").as_str()) {
             (_, "PT404") if word("message") == "not_set_up" => CloudError::NotSetUp,
+            (_, "PT403") => CloudError::Unproven,
             (_, "PT404" | "PT409") => CloudError::Refused(word("message")),
             (_, "PT413") | (413, _) => CloudError::Full,
-            // A table, function or column the account does not have yet.
-            (404, _) | (_, "42703" | "PGRST204") => CloudError::NotSetUp,
+            // A table, function or column the account does not have yet, or does not let be
+            // called: an account from before this step, or from after it.
+            (404, _) | (_, "42703" | "42501" | "PGRST204") => CloudError::NotSetUp,
             // A key for a device that is not listed, or a device that is listed already.
             (409, code) => CloudError::Refused(code.to_owned()),
             _ => CloudError::Failed,
@@ -195,42 +252,30 @@ impl Rest<'_> {
     }
 }
 
-fn sealed_map(sealed: &BTreeMap<String, Vec<u8>>) -> Value {
-    sealed
-        .iter()
-        .map(|(to, bytes)| (to.clone(), Value::String(hex(bytes))))
-        .collect::<serde_json::Map<_, _>>()
-        .into()
-}
-
 impl Cloud for Rest<'_> {
     async fn account(&self) -> Result<Option<AccountRow>, CloudError> {
         let rows = self
             .rows(&self.table(
                 "noyce_jake_holder",
-                "&select=generation,roster,roster_version,roster_generation,roster_format,farewell,farewell_version,farewell_generation,farewell_format",
+                "&select=generation,roster,roster_version,roster_generation,roster_format",
             ))
             .await?;
         let Some(row) = rows.first() else {
             return Ok(None);
         };
         let number = |key: &str| row[key].as_i64().ok_or(CloudError::Failed);
-        let list = |name: &str| -> Result<Option<RosterRow>, CloudError> {
-            let Some(sealed) = row[name].as_str() else {
-                return Ok(None);
-            };
-            Ok(Some(RosterRow {
-                version: number(&format!("{name}_version"))?,
-                generation: number(&format!("{name}_generation"))?,
-                format: u32::try_from(number(&format!("{name}_format"))?)
-                    .map_err(|_| CloudError::Failed)?,
+        let roster = match row["roster"].as_str() {
+            None => None,
+            Some(sealed) => Some(RosterRow {
+                version: number("roster_version")?,
+                generation: number("roster_generation")?,
+                format: u32::try_from(number("roster_format")?).map_err(|_| CloudError::Failed)?,
                 sealed: unhex(sealed).ok_or(CloudError::Failed)?,
-            }))
+            }),
         };
         Ok(Some(AccountRow {
             generation: number("generation")?,
-            roster: list("roster")?,
-            farewell: list("farewell")?,
+            roster,
         }))
     }
 
@@ -247,43 +292,35 @@ impl Cloud for Rest<'_> {
             .collect())
     }
 
-    async fn list(&self, row: &DeviceRow) -> Result<(), CloudError> {
-        let mut body = json!({"user_id": self.auth.user_id, "id": row.id, "kind": row.kind, "name": row.name, "public_key": row.public_key});
-        if let Some(tag) = &row.tag {
-            body["tag"] = json!(tag);
+    async fn closed(&self, generation: i64) -> Result<Option<ClosedRow>, CloudError> {
+        let query = format!("&generation=eq.{generation}&select=format,sealed");
+        let rows = self.rows(&self.table("noyce_jake_closed", &query)).await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let format = row["format"].as_i64().and_then(|it| u32::try_from(it).ok());
+        let sealed = row["sealed"].as_str().and_then(unhex);
+        match (format, sealed) {
+            (Some(format), Some(sealed)) => Ok(Some(ClosedRow { format, sealed })),
+            _ => Err(CloudError::Failed),
         }
-        Self::send(
-            self.call(reqwest::Method::POST, "noyce_jake_devices")
-                .header("Prefer", "return=minimal")
-                .json(&body),
-        )
-        .await
-        .map(drop)
     }
 
-    async fn unlist(&self, id: &str) -> Result<(), CloudError> {
-        let path = self.table("noyce_jake_devices", &format!("&id=eq.{id}"));
-        Self::send(self.call(reqwest::Method::DELETE, &path))
-            .await
-            .map(drop)
+    async fn memory(&self, id: &str) -> Result<Option<Vec<u8>>, CloudError> {
+        let query = format!("&id=eq.{id}&select=memory");
+        let rows = self.rows(&self.table("noyce_jake_devices", &query)).await?;
+        Ok(rows
+            .first()
+            .and_then(|row| row["memory"].as_str())
+            .and_then(unhex))
     }
 
-    async fn answer(
-        &self,
-        id: &str,
-        answer: &str,
-        by: &str,
-        generation: i64,
-    ) -> Result<(), CloudError> {
-        let path = self.table("noyce_jake_devices", &format!("&id=eq.{id}"));
-        let body = json!({"answer": answer, "answered_by": by, "answered_generation": generation, "state": "approved"});
-        Self::send(
-            self.call(reqwest::Method::PATCH, &path)
-                .header("Prefer", "return=minimal")
-                .json(&body),
+    async fn list(&self, row: &DeviceRow) -> Result<(), CloudError> {
+        self.rpc(
+            "noyce_jake_list",
+            json!({"p_id": row.id, "p_kind": row.kind, "p_name": row.name, "p_public_key": row.public_key, "p_tag": row.tag}),
         )
         .await
-        .map(drop)
     }
 
     async fn keys(&self, recipient: &str) -> Result<Vec<KeyRow>, CloudError> {
@@ -309,48 +346,65 @@ impl Cloud for Rest<'_> {
         Ok(!self.rows(&path).await?.is_empty())
     }
 
-    async fn put_keys(
-        &self,
-        sender: &str,
-        generation: i64,
-        start: bool,
-        sealed: &BTreeMap<String, Vec<u8>>,
-    ) -> Result<(), CloudError> {
+    async fn first(&self, call: &First) -> Result<(), CloudError> {
         self.rpc(
-            "noyce_jake_put_keys",
-            json!({"p_sender": sender, "p_generation": generation, "p_start": start, "p_sealed": sealed_map(sealed)}),
+            "noyce_jake_first",
+            json!({
+                "p_sender": call.sender, "p_generation": call.generation, "p_sealed": call.sealed,
+                "p_next": bytea(&call.next), "p_format": call.roster.format,
+                "p_roster": bytea(&call.roster.sealed),
+            }),
         )
         .await
     }
 
-    async fn put_roster(&self, previous: i64, row: &RosterRow) -> Result<(), CloudError> {
+    async fn seal(&self, proof: &str, call: &Sealing) -> Result<(), CloudError> {
+        let keys: serde_json::Map<String, Value> = call
+            .keys
+            .iter()
+            .map(|(generation, sealed)| (generation.to_string(), json!(sealed)))
+            .collect();
+        self.rpc(
+            "noyce_jake_seal",
+            json!({
+                "p_proof": bytea(proof), "p_sender": call.sender, "p_sealed": keys,
+                "p_previous": call.roster.version - 1, "p_format": call.roster.format,
+                "p_roster": bytea(&call.roster.sealed), "p_device": call.device,
+                "p_answer": call.answer, "p_memory": call.memory.as_deref().map(bytea),
+            }),
+        )
+        .await
+    }
+
+    async fn put_roster(
+        &self,
+        proof: &str,
+        list: &Listing,
+        leave: Option<&str>,
+    ) -> Result<(), CloudError> {
         self.rpc(
             "noyce_jake_put_roster",
-            json!({"p_previous": previous, "p_generation": row.generation, "p_format": row.format, "p_sealed": format!("\\x{}", hex(&row.sealed))}),
+            json!({
+                "p_proof": bytea(proof), "p_previous": list.version - 1, "p_format": list.format,
+                "p_sealed": bytea(&list.sealed), "p_leave": leave,
+            }),
         )
         .await
     }
 
-    async fn remove(
-        &self,
-        sender: &str,
-        device: &str,
-        generation: i64,
-        sealed: &BTreeMap<String, Vec<u8>>,
-        older: &BTreeMap<i64, Vec<u8>>,
-        roster: &RosterRow,
-    ) -> Result<(), CloudError> {
-        let older: serde_json::Map<String, Value> = older
+    async fn remove(&self, proof: &str, call: &Removal) -> Result<(), CloudError> {
+        let older: serde_json::Map<String, Value> = call
+            .older
             .iter()
-            .map(|(generation, bytes)| (generation.to_string(), Value::String(hex(bytes))))
+            .map(|(generation, sealed)| (generation.to_string(), json!(sealed)))
             .collect();
         self.rpc(
             "noyce_jake_remove",
             json!({
-                "p_sender": sender, "p_device": device, "p_generation": generation,
-                "p_sealed": sealed_map(sealed), "p_recovery": older,
-                "p_previous": roster.version - 1, "p_format": roster.format,
-                "p_roster": format!("\\x{}", hex(&roster.sealed)),
+                "p_proof": bytea(proof), "p_sender": call.sender, "p_generation": call.generation,
+                "p_sealed": call.sealed, "p_recovery": older, "p_next": bytea(&call.next),
+                "p_format": call.roster.format, "p_closed": bytea(&call.closed.sealed),
+                "p_roster": bytea(&call.roster.sealed),
             }),
         )
         .await
@@ -381,7 +435,29 @@ mod tests {
         assert_eq!(unhex("\\x0"), None);
         assert_eq!(unhex("\\xzz"), None);
         assert_eq!(hex(&[0, 255, 16]), "00ff10");
-        let sealed = BTreeMap::from([("recovery".to_owned(), vec![1, 2])]);
-        assert_eq!(sealed_map(&sealed), json!({"recovery": "0102"}));
+        assert_eq!(bytea("00ff"), "\\x00ff");
+    }
+
+    #[test]
+    fn what_is_still_owed_is_kept_as_it_is_sent() {
+        let call = Removal {
+            sender: "a".repeat(32),
+            generation: 2,
+            sealed: BTreeMap::from([(RECOVERY.to_owned(), "0102".to_owned())]),
+            older: BTreeMap::from([(1, "03".to_owned())]),
+            next: "00".repeat(32),
+            closed: Listing {
+                version: 1,
+                format: 1,
+                sealed: "04".to_owned(),
+            },
+            roster: Listing {
+                version: 1,
+                format: 1,
+                sealed: "05".to_owned(),
+            },
+        };
+        let kept = serde_json::to_string(&call).unwrap();
+        assert_eq!(serde_json::from_str::<Removal>(&kept).unwrap(), call);
     }
 }
