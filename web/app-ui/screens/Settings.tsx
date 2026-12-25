@@ -37,6 +37,8 @@ import { checkRank, checkStatus, codeSegments, limitsRow, limitsStatus, placeLin
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
 import { describeShellUpdate, runShellUpdate } from '../ui/shell-update';
 import { useShellUpdate } from '../ui/UpdateNotice';
+import { ChatCopiesRows, GoBackConfirm, useChatCopies } from '../ui/ChatCopies';
+import { findCopy } from '../ui/chat-copies';
 import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
 import { Appearance } from './AppearanceSettings';
@@ -108,7 +110,7 @@ const SECTION_TERMS: Record<Section, string> = {
   Advanced: 'plans model prices price subscription export usage csv re-read agent logs chat attachments data',
   Diagnostics: 'doctor checks problems handoff evals',
   'Report a problem': 'bug feedback logs support',
-  About: 'release notes docs documentation licence license source code github version updates update automatically check for updates timing latency remote',
+  About: 'release notes docs documentation licence license source code github version updates update automatically check for updates timing latency remote copy copies of chats backup go back restore older version disk space',
 };
 /** The pages that match a search, in nav order; an empty query matches every page. */
 function matchSections(query: string, sections: readonly Section[]): Set<Section> {
@@ -1623,6 +1625,8 @@ function About({ api }: { api: DesktopApi }) {
   const toast = useTransientNotice();
   const [, say] = toast;
   const u = useSetting<UpdateStatus>(api, 'update/status');
+  const kept = useChatCopies(api);
+  const [askBack, setAskBack] = useState(false);
   const bridge = (window as { noyceDesktop?: { restartToUpdate?: () => void } }).noyceDesktop;
   const [checking, setChecking] = useState(false);
   const checkNow = async () => {
@@ -1635,16 +1639,17 @@ function About({ api }: { api: DesktopApi }) {
   const shown = describeUpdate(status, Boolean(bridge?.restartToUpdate));
   const auto = autoUpdateCopy(status.method);
   // Going back downloads the earlier version; running the package manager takes as long as it takes.
-  const work = async (what: 'back' | 'run') => {
+  const work = async (what: 'back' | 'run', copy: string | null = null) => {
     setWorking(what);
     setProblem(''); say('');
     try {
-      const done = await api.post<UpdateStatus & { updated?: string }>(`update/${what}`, {}, 20 * 60_000);
+      const done = await api.post<UpdateStatus & { updated?: string }>(`update/${what}`, copy ? { copy } : {}, 20 * 60_000);
       if (what === 'back') u.setValue(done); else say(done.updated || 'Noyce is updated.');
     } catch (e) {
       setProblem(e instanceof Error ? e.message : 'Noyce did not answer. Try again.');
     } finally { setWorking(''); }
   };
+  const fits = findCopy(kept.status, kept.status?.back ?? null);
   const checkButton = <button type="button" className="btn outline" disabled={checking} onClick={() => void checkNow()}>{checking ? 'Checking...' : 'Check now'}</button>;
   return (
     <Group>
@@ -1676,12 +1681,14 @@ function About({ api }: { api: DesktopApi }) {
       <Toast of={toast} />
       {status.back_to && status.state !== 'ready' && (
         <Row title={`Go back to Noyce ${status.back_to}`} desc="If something stopped working in this version. Your chats and settings stay, and Noyce waits for the next version before it updates again.">
-          <button type="button" className="btn outline" disabled={working !== ''} onClick={() => void work('back')}>{working === 'back' ? 'Downloading...' : 'Go back'}</button>
+          <button type="button" className="btn outline" disabled={working !== ''} onClick={() => (fits ? setAskBack(true) : void work('back'))}>{working === 'back' ? 'Downloading...' : 'Go back'}</button>
+          {askBack && fits && <GoBackConfirm version={status.back_to} copy={fits} onCancel={() => setAskBack(false)} onConfirm={(copy) => { setAskBack(false); void work('back', copy); }} />}
         </Row>
       )}
       <Row title={auto.title} desc={auto.desc}>
         <Switch label={auto.title} on={Boolean(status.auto_update_enabled)} onChange={(on) => u.save(() => api.post('settings/update', { enabled: on }))} />
       </Row>
+      <ChatCopiesRows api={api} />
       <Row title="Links" desc="Release notes, documentation, the licence and the source code.">
         <span className="row-actions about-links">
           {ABOUT_LINKS.map(([label, href]) => <a key={label} className="btn outline" data-external href={href} target="_blank" rel="noopener noreferrer" aria-label={`${label}, opens in your browser`}>{label}</a>)}
