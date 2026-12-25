@@ -1,6 +1,7 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
 import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type DeleteChatOptions, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
+import { doOnce } from './once';
 
 function token(): string {
   try {
@@ -568,7 +569,8 @@ export class LocalSource implements Source {
   }
 
   async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string> {
-    const data = await send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', {
+    const data = await doOnce({
+      type: 'launch',
       agent,
       repo_path: folder,
       model,
@@ -576,7 +578,7 @@ export class LocalSource implements Source {
       ...(options?.worktree && options?.branch ? { worktree_branch: options.branch } : {}),
       effort: options?.effort,
       ...(options?.profileId ? { profile_id: options.profileId } : {}),
-    });
+    }, (request) => send<{ session_id?: string; id?: string }>('/api/v1/sessions/launch', 'POST', request));
     return data.session_id || data.id || '';
   }
 
@@ -647,8 +649,11 @@ export class LocalSource implements Source {
   }
 
   async command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply> {
-    const answer = await send<Reply>('/api/v1/command', 'POST', request, timeoutMs);
-    if (answer.type === 'error') throw new CommandError(answer);
+    const answer = await doOnce(request, async (asked) => {
+      const got = await send<Reply>('/api/v1/command', 'POST', asked, timeoutMs);
+      if (got.type === 'error') throw new CommandError(got);
+      return got;
+    });
     if (answer.type !== reply) throw new Error('Your desktop answered unexpectedly. Update Noyce.');
     return answer;
   }

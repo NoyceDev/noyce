@@ -477,6 +477,7 @@ export interface DesktopApi {
 
 import type { HostCapabilities, PairedHost, SwitchOffer } from './host-selection';
 import type { Place } from './new-chat-place';
+import type { Outbox } from './outbox';
 export type { HostCapabilities, PairedHost, SwitchOffer };
 
 /** How the account source reaches the desktop; absent for the local source. */
@@ -527,7 +528,12 @@ export function commandReply(cause: unknown): Reply | null {
 
 /** True when the desktop refused because the agent is mid-turn (code `busy`), which the turn's end settles. */
 export function isBusyRefusal(cause: unknown): boolean {
-  return (commandReply(cause)?.code ?? (cause as { code?: unknown } | null)?.code) === 'busy';
+  return errorCode(cause) === 'busy';
+}
+
+/** The code the computer gave with a refusal, over the link or over HTTP; '' without one. */
+export function errorCode(cause: unknown): string {
+  return String(commandReply(cause)?.code ?? (cause as { code?: unknown } | null)?.code ?? '');
 }
 
 export interface MessageSearchFilters {
@@ -591,6 +597,7 @@ export interface Source {
   /** Returns the actual delivery receipt so queued work is not shown as already sent. */
   /** `id` makes a retry idempotent: the computer answers a repeated id instead of delivering twice. */
   /** `shell` marks `text` as a `!` shell command: the computer asks the agent to run it under its own sandbox and approvals. */
+  /** Status `waiting`: the computer cannot be reached, and the message waits in `outbox`. */
   sendWithReceipt?(chatId: string, text: string, id?: string, shell?: boolean): Promise<Reply>;
   interrupt(chatId: string): Promise<void>;
   /** Moves the conversation to another model, carrying it over. */
@@ -633,6 +640,8 @@ export interface Source {
    */
   command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply>;
   connection?: Connection;
+  /** Messages that wait on this device until the computer can be reached. */
+  outbox?: Pick<Outbox, 'items' | 'sending' | 'editing' | 'onChange' | 'needs' | 'agree' | 'hold' | 'remove' | 'restore' | 'send'>;
   /** When the desktop last produced the data being shown (ISO time), if known. */
   dataAsOf?(chatId?: string): string | undefined;
   /** True when an offline-cached chat has older messages on the desktop that were not saved locally. */

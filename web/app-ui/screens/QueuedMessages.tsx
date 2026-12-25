@@ -147,7 +147,7 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
       ))}
       {items.map((q) => {
         const timed = scheduledLater(q);
-        if (editing === q.id) return <Edit key={q.id} q={q} timed={timed} onCancel={() => setEditing(null)} onSave={(text, due_at) => run('update_schedule', q.id, { text, ...(due_at ? { due_at } : {}) })} />;
+        if (editing === q.id) return <EditQueued key={q.id} q={q} timed={timed} onCancel={() => setEditing(null)} onSave={(text, due_at) => run('update_schedule', q.id, { text, ...(due_at ? { due_at } : {}) })} />;
         return (
           <div key={q.id} className="bubble-wrap queued" data-open={tapped === q.id || offer === q.id || unsure(q) || undefined}>
             <div className="queued-text" onClick={(e) => { if (!(e.target as HTMLElement).closest('button, a')) setTapped((id) => (id === q.id ? null : q.id)); }}>{bubble(q.text)}</div>
@@ -176,7 +176,8 @@ export function QueuedMessages({ source, chat, lastYours, bubble, onSent, onTake
   );
 }
 
-function Edit({ q, timed, onCancel, onSave }: { q: Queued; timed: boolean; onCancel: () => void; onSave: (text: string, due_at?: number) => void }) {
+/** The words of a message that waits, being changed. */
+export function EditQueued({ q, timed, onCancel, onSave }: { q: Queued; timed: boolean; onCancel: () => void; onSave: (text: string, due_at?: number) => void }) {
   const [text, setText] = useState(q.text);
   const [at, setAt] = useState(timed ? localInput(q.due_at) : '');
   const field = useRef<HTMLTextAreaElement>(null);

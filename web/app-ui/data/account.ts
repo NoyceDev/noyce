@@ -21,6 +21,9 @@ import { attachmentPreviewKind, browserDraws } from '../shell/sources';
 import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { drafts } from '../ui/drafts';
+import type { HostCapabilities } from './host-selection';
+import { doOnce } from './once';
+import { clearOutbox, Outbox } from './outbox';
 import { mergeSnapshotChats } from './snapshot-chats';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
@@ -67,6 +70,18 @@ function writeLastLink(scope: OfflineScope | null): void {
   } catch { /* localStorage unavailable */ }
 }
 
+/** The conversation with Jake, among the chats a message can wait for. */
+const JAKE = 'jake';
+
+/** Whether the Noyce there tells Jake that a message waited. Remembered, for while it is away. */
+function jakeTakesLate(desktopId: string | undefined, now: HostCapabilities | null): boolean {
+  const key = `noyce-jake-late:${desktopId}`;
+  try {
+    if (now) localStorage.setItem(key, String(now.features.jake_late === true));
+    return localStorage.getItem(key) === 'true';
+  } catch { return now?.features.jake_late === true; }
+}
+
 export class AccountSource implements Source {
   readonly kind = 'account' as const;
   readonly link: RemoteLink;
@@ -82,6 +97,7 @@ export class AccountSource implements Source {
         await forgetDevice(session.user.id, this.link.desktopId || undefined).catch(() => undefined);
       }
       await offlineChatStore?.clearAll?.().catch(() => undefined);
+      await clearOutbox();
       drafts.clearAll();
       writeLastLink(null);
       this.widgetJake = null;
@@ -195,9 +211,26 @@ export class AccountSource implements Source {
     return this.unsharedCount === null ? null : { unshared: this.unsharedCount };
   }
 
+  /** Messages written while the computer cannot be reached; see data/outbox.ts. */
+  readonly outbox: Outbox;
+
   constructor(link = new RemoteLink()) {
     this.link = link;
     this.connection = link;
+    this.outbox = new Outbox({
+      scope: () => this.resolveScopeSync(),
+      // A yes to Jake counts only when it goes out as it is written: while the link comes back the
+      // request itself waits those few seconds, as every one does.
+      ready: (chatId) => this.live || (chatId === JAKE && ['connecting', 'finding'].includes(this.link.state)),
+      receipts: () => this.link.capabilities?.features.receipts === true,
+      keeps: (chatId) => chatId !== JAKE || jakeTakesLate(this.resolveScopeSync()?.desktopId, this.link.capabilities),
+      deliver: ({ id, chatId, text, at, replyTo }) => (chatId === JAKE
+        ? this.link.request({ type: 'jake', op: 'say_late', id, text, written: new Date(at).toISOString(), ...(replyTo ? { reply_to: replyTo } : {}) }, 'jake')
+        : this.deliver(chatId, text, id)),
+    });
+    const waiting = () => { jakeTakesLate(this.link.desktopId, this.link.capabilities ?? null); void this.outbox.reload(); if (this.live) void this.outbox.flush(); };
+    this.link.onChange(waiting);
+    waiting();
     this.link.start();
   }
 
@@ -742,7 +775,13 @@ export class AccountSource implements Source {
     await this.sendWithReceipt(chatId, text);
   }
 
+  /** With an id a message can wait for the computer (`waiting`). A shell command never runs later than asked. */
   async sendWithReceipt(chatId: string, text: string, id?: string, shell?: boolean): Promise<Reply> {
+    if (!id || shell) return this.deliver(chatId, text, id, shell);
+    return this.outbox.send(chatId, text, id, { title: this.liveChats?.find((it) => it.id === chatId)?.title });
+  }
+
+  private deliver(chatId: string, text: string, id?: string, shell?: boolean): Promise<Reply> {
     return this.link.request({ type: 'prompt', session_id: chatId, text, id: id || crypto.randomUUID(), queue_if_busy: true, ...(shell ? { shell: true } : {}) }, 'prompt_ack');
   }
 
@@ -842,7 +881,7 @@ export class AccountSource implements Source {
   }
 
   async launch(agent: Agent, folder: string, model?: string, options?: { worktree?: boolean; branch?: string; effort?: string; profileId?: string }): Promise<string> {
-    const reply = await this.link.request({
+    const reply = await doOnce({
       type: 'launch',
       agent,
       repo_path: folder,
@@ -851,7 +890,7 @@ export class AccountSource implements Source {
       ...(options?.worktree && options?.branch ? { worktree_branch: options.branch } : {}),
       effort: options?.effort,
       ...(options?.profileId ? { profile_id: options.profileId } : {}),
-    }, 'launch_ack', undefined, 60000);
+    }, (request) => this.link.request(request, 'launch_ack', undefined, 60000));
     return typeof reply.session_id === 'string' ? reply.session_id : '';
   }
 
@@ -888,7 +927,7 @@ export class AccountSource implements Source {
       const saved = scope && await offlineChatStore.getAttachment(scope, id, ARTIFACT_IMAGES_KEY).catch(() => null);
       return { type: 'artifacts', session_id: id, artifacts: saved && saved.content ? JSON.parse(saved.content) : [] };
     }
-    const res = (await this.link.request(request, reply, id ? (r) => r.session_id === undefined || r.session_id === id : undefined, timeoutMs)) as Reply;
+    const res = (await doOnce(request, (asked) => this.link.request(asked, reply, id ? (r) => r.session_id === undefined || r.session_id === id : undefined, timeoutMs))) as Reply;
     if (this.live && isOfflineHistoryEnabled() && id) {
       if (request.type === 'artifacts' && Array.isArray(res.artifacts)) {
         const rows: string[] = [];
