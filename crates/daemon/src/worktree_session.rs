@@ -502,9 +502,7 @@ pub(crate) async fn create_from(
             let commit = commit_of(&top, &format!("{}^{{commit}}", base.commit)).await?;
             (commit, base.branch.to_owned())
         }
-        None => {
-            (commit_of(&top, "HEAD").await?, checked_out(&top).await?)
-        }
+        None => (commit_of(&top, "HEAD").await?, checked_out(&top).await?),
     };
     let branch = match branch.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => {
@@ -2901,17 +2899,26 @@ mod tests {
         ));
         for (ran, says) in [
             (out(Some(1), "The system is out of memory"), "out of memory"),
-            (out(Some(128), "fatal: unable to read HEAD"), "unable to read"),
+            (
+                out(Some(128), "fatal: unable to read HEAD"),
+                "unable to read",
+            ),
             (out(Some(-1), ""), "command failed"),
             (out(None, ""), "did not answer"),
             (Err(WorktreeError::NoAnswer("too slow".into())), "too slow"),
         ] {
             assert!(!settled(&ran, NO_BRANCH), "asked once more: {says}");
             let error = detached(ran).to_string();
-            assert!(error.contains(says) && !error.contains("detached"), "{error}");
+            assert!(
+                error.contains(says) && !error.contains("detached"),
+                "{error}"
+            );
         }
         let top = |ran| answer(ran, FATAL, WorktreeError::NotGit).unwrap_err();
-        assert!(settled(&out(Some(128), "fatal: not a git repository"), FATAL));
+        assert!(settled(
+            &out(Some(128), "fatal: not a git repository"),
+            FATAL
+        ));
         assert!(matches!(
             top(out(Some(128), "fatal: not a git repository")),
             WorktreeError::NotGit
