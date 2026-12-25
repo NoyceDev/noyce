@@ -1529,6 +1529,9 @@ span.diff-ln { cursor: default; }
 @keyframes gc-pop { from { opacity: 0; transform: translateY(4px) scale(0.98); } to { opacity: 1; transform: none; } }
 /* Not "both": a kept end state holds a transform, and a menu inside could not be fixed to the window. */
 .bubble, .reply, .tool-line, .inline-ask, .notice, .working { animation: gc-fade-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+/* A reply that was already there while it grew does not arrive a second time. */
+.chat-scroll[data-grew] .reply, .reply.growing { animation: none; }
+.reply.growing .reply-meta { visibility: hidden; }
 .page-inner, .home .hero, .chat-column { animation: gc-fade 220ms ease-out both; }
 .overview, .diff-pane, .term-pane { animation: gc-slide-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .menu, .modal, .search { animation: gc-pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
