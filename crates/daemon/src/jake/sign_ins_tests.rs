@@ -14,8 +14,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
-use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 const GITHUB: &str = "connection/github";
 /// A new sign-in holds an hour and a renewed one eight, so this is due once.
@@ -38,6 +37,7 @@ struct Side {
     /// Writes that still arrive before this computer stops in the middle of one.
     stops_after: AtomicI64,
     writes: AtomicUsize,
+    stuck: Arc<Notify>,
 }
 
 impl Account for Side {
@@ -50,7 +50,7 @@ impl Account for Side {
     fn write<'a>(&'a self, name: &'a str, value: Value) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             if self.stops_after.fetch_sub(1, Ordering::SeqCst) == 0 {
-                std::future::pending::<()>().await;
+                stop(&self.stuck).await;
             }
             if self.offline.load(Ordering::SeqCst) {
                 return Err("offline".to_owned());
@@ -91,6 +91,8 @@ enum Mood {
 struct Service {
     good: Arc<StdMutex<HashSet<String>>>,
     asked: Arc<AtomicUsize>,
+    /// Rung when something goes no further, so a test can switch the computer off right there.
+    stuck: Arc<Notify>,
     mood: Arc<StdMutex<Mood>>,
     endpoints: Arc<StdMutex<Option<Endpoints>>>,
 }
@@ -99,6 +101,11 @@ static NEXT: LazyLock<AtomicUsize> = LazyLock::new(AtomicUsize::default);
 
 fn next() -> usize {
     NEXT.fetch_add(1, Ordering::SeqCst)
+}
+
+async fn stop(stuck: &Notify) {
+    stuck.notify_one();
+    std::future::pending::<()>().await;
 }
 
 impl Service {
@@ -114,6 +121,7 @@ impl Service {
         let it = Self {
             good: Arc::default(),
             asked: Arc::default(),
+            stuck: Arc::default(),
             mood: Arc::new(StdMutex::new(Mood::Fine)),
             endpoints: Arc::default(),
         };
@@ -137,7 +145,7 @@ impl Service {
                     it.asked.fetch_add(1, Ordering::SeqCst);
                     let mood = *it.mood.lock().unwrap();
                     if mood == Mood::Silent {
-                        std::future::pending::<()>().await;
+                        stop(&it.stuck).await;
                     }
                     let old = body["refresh_token"].as_str().unwrap().to_owned();
                     if !it.good.lock().unwrap().remove(&old) {
@@ -146,7 +154,7 @@ impl Service {
                     }
                     let new = it.tokens(old.split('/').next().unwrap(), 28800);
                     if mood == Mood::Lost {
-                        std::future::pending::<()>().await;
+                        stop(&it.stuck).await;
                     }
                     (StatusCode::OK, Json(new))
                 }),
@@ -212,6 +220,7 @@ impl Computer {
             offline: AtomicBool::new(false),
             stops_after: AtomicI64::new(-1),
             writes: AtomicUsize::new(0),
+            stuck: service.stuck.clone(),
         });
         register(&name, side.clone());
         Self {
@@ -270,8 +279,10 @@ impl Computer {
 
     /// Looks, and is switched off in the middle of it.
     async fn dies_looking(&self, within: i64) {
-        let looked = tokio::time::timeout(Duration::from_millis(700), self.look(within)).await;
-        assert!(looked.is_err(), "it was not stopped in the middle");
+        tokio::select! {
+            () = self.look(within) => panic!("it was not stopped in the middle"),
+            () = self.service.stuck.notified() => {}
+        }
     }
 
     async fn record(&self) -> Option<Connection> {
