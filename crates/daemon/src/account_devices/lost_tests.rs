@@ -1,7 +1,7 @@
 use super::*;
 use noyce_core::jake::keyring::Keyring;
 use noyce_core::jake::vault::{Device, JakeKey, device_id};
-use noyce_core::remote_crypto::{RemoteKeyPair, encode_hex};
+use noyce_core::remote_crypto::RemoteKeyPair;
 
 const OWNER: &str = "10000000-0000-4000-8000-00000000000a";
 
@@ -336,7 +336,7 @@ fn jake(step: i64, of: &[&Device], sure: &[&Device]) {
     devices.extend(of.iter().map(|it| named(it)));
     let ring = Keyring::new(JakeKey::first([7; 32], [8; 32]));
     let state = json!({
-        "owner": OWNER, "id": me.as_trusted().id(), "private": encode_hex(&[21; 32]),
+        "owner": OWNER, "id": me.as_trusted().id(), "private": "15".repeat(32),
         "keys": *ring.stored(), "known": known,
         "members": {"devices": devices, "floor": 1, "recovery": []},
         "lost": {"step": step, "jake_devices": []},

@@ -190,10 +190,10 @@ async fn the_lost_device_cannot_take_a_computer_s_keys_away() {
     let mut it = house().await;
     lose(&it.cloud, &[&it.laptop.id]);
     look(&it.cloud, &mut it.laptop).await;
-    let (_, ring) = ready(&it.laptop).expect("the lost one has the key");
+    let (_, keys) = ready(&it.laptop).expect("the lost one has the key");
     let without = it.laptop.members.without(&it.desk.id);
-    let (list, _) = seal_roster(&it.laptop, &ring, &without).expect("list");
-    let shown = proof(&it.laptop, &ring).expect("proof");
+    let (list, _) = seal_roster(&it.laptop, &keys, &without).expect("list");
+    let shown = proof(&it.laptop, &keys).expect("proof");
     it.cloud
         .put_roster(&shown, &list, None)
         .await
