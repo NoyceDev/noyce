@@ -39,12 +39,15 @@ mod pricing;
 mod profiles;
 mod projects;
 mod quota;
+mod receipt;
 mod relay;
 mod report;
 mod rules;
 mod schema;
 mod sessions;
 mod settings;
+mod spend;
+mod tidy;
 mod trajectory;
 mod usage_sync;
 mod worktree_ports;
@@ -59,12 +62,15 @@ pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, Outbo
 pub use jake_chat::{JakeChat, ListItem, Reminder, Turn};
 pub use pricing::*;
 pub use projects::*;
+pub use receipt::Receipt;
 pub use relay::*;
 pub use report::*;
 pub use rules::*;
 pub use sessions::*;
 pub use settings::PendingHandoff;
 pub use settings::*;
+pub use spend::ChatSpend;
+pub use tidy::{ChatPlace, SnoozedChat};
 pub use trajectory::{
     NewestStep, TrajectoryRows, newest_step, read_trajectory, trajectory_max_generation,
 };

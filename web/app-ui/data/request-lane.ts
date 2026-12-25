@@ -25,13 +25,13 @@ const READ_ONLY = new Set([
   'plugin_list', 'plugin_contributions', 'android_devices', 'ios_simulators', 'device_binding', 'device_readiness', 'local_ports',
   'git_log', 'git_commit_diff', 'git_file_diff', 'git_conflict_details', 'git_force_push_preview', 'pr_review_view', 'pr_review_diff',
   'pr_review_check_log', 'repo_sources', 'repo_list', 'repo_branches', 'repo_prep_status', 'ssh_sessions', 'ssh_worktrees',
-  'worktree_setup_status', 'integrations', 'agent_tool_policy', 'workers_read', 'reopen_list',
+  'worktree_setup_status', 'integrations', 'agent_tool_policy', 'workers_read', 'reopen_list', 'turns_list',
 ]);
 
 /** Reads the person is waiting on (a chat, the agent picker, the / menu): never queued behind bulk reads. */
 const INTERACTIVE = new Set(['chat', 'host_capabilities', 'approvals', 'sessions', 'models', 'agent_commands', 'workspaces']);
 
-const BULK = new Set(['insights', 'provider_usage', 'agent_graph', 'repo_files', 'artifacts', 'chat_sources', 'changes', 'git_stashes', 'git_branches', 'conflicts', 'workers_list', 'workers_of', 'workers_settings', 'schedules', 'review_drafts', 'quick_actions', 'notification_settings', 'generic_clis', 'ssh_targets', 'wsl_distros', 'worktree_ports', 'profiles']);
+const BULK = new Set(['insights', 'provider_usage', 'agent_graph', 'repo_files', 'artifacts', 'chat_sources', 'changes', 'git_stashes', 'git_branches', 'conflicts', 'workers_list', 'turns_list', 'workers_of', 'workers_settings', 'schedules', 'review_drafts', 'quick_actions', 'notification_settings', 'generic_clis', 'ssh_targets', 'wsl_distros', 'worktree_ports', 'profiles']);
 
 /** Which lane a request type belongs to. Anything that changes something or is typed is interactive. */
 export function requestPriority(type: unknown): number {

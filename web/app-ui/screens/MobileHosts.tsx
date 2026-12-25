@@ -72,9 +72,9 @@ export function MobileHosts({
 
         {hosts.length === 0 ? (
           <EmptyState
-            title={source.kind === 'local' ? 'Your other computers show on your phone' : 'No computers yet'}
+            title={source.kind === 'local' ? 'This computer' : 'No computers yet'}
             reason={source.kind === 'local'
-              ? 'Open Noyce on your phone, or in a browser signed in to your account, to switch between them.'
+              ? 'Manage whether this desktop accepts Remote connections when unattended or locked.'
               : 'In Noyce on your computer, sign in with this account and turn on Remote in Settings > Devices and phone.'}
           />
         ) : (

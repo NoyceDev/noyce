@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import test from 'node:test';
-import { OfflineChatStore } from '../app-ui/data/offline-history.ts';
+import { register } from 'node:module';
 import { mergeMessagesDelta, mergeSessionsDelta } from '../app-ui/data/delta-sync.ts';
+
+register('./ts-resolve-hook.mjs', import.meta.url);
+const { OfflineChatStore } = await import(new URL('../app-ui/data/offline-history.ts', import.meta.url));
 
 function memoryIdb() {
   const stores = new Map();

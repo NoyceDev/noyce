@@ -18,7 +18,9 @@ for (const [what, existing] of Object.entries(statuses)) {
       await openApp();
       await page.locator('.chat-row').first().click();
       const overview = page.getByRole('complementary', { name: 'Overview' });
-      if (!await overview.isVisible()) await page.getByRole('button', { name: /^Show overview$/i }).click();
+      const show = page.getByRole('button', { name: /^Show overview$/i });
+      await expect(overview.or(show).first()).toBeVisible();
+      if (!await overview.isVisible()) await show.click();
       const row = overview.locator('.pr-ov-row');
       await expect(row).toBeVisible();
       if (existing) await expect(row).toContainText('1234567');
