@@ -109,6 +109,12 @@ async fn commands_and_noyces_own_checks_share_the_queue() {
         remote_command(&db, &take("gone", "ended")).await["go"],
         true
     );
+    // The next one goes at once, not only when the holder has been silent for a while.
+    assert_eq!(
+        remote_command(&db, &take("next", "ended")).await["go"],
+        true
+    );
+    let _ = remote_command(&db, &json!({"type": "turn_free", "id": "next"})).await;
     let checks = place(&db, &chat, "cargo test").await;
     let waits = remote_command(&db, &take("one", "other")).await;
     assert_eq!(waits["go"], false, "{waits}");
