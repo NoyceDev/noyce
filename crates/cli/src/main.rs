@@ -699,11 +699,7 @@ fn cmd_hook(launch: bool) -> Result<()> {
             return Ok(());
         }
         Some("MessageDisplay") => {
-            // Nobody has the chat open. Where there is a shell, it has looked already.
-            let read = std::env::var(noyce_pty::agent_tools::SESSION_ENV).is_ok_and(|id| {
-                noyce_pty::agent_tools::reading_marker(&noyce_home(), &id).exists()
-            });
-            if read && let Some(piece) = noyce_core::writing::from_claude_hook(&payload) {
+            if let Some(piece) = noyce_core::writing::from_claude_hook(&payload) {
                 tell_host("/writing", &serde_json::json!(piece));
             }
             return Ok(());

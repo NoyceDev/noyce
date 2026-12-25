@@ -1046,11 +1046,78 @@ pub fn hook_settings_path(home: &Path, session_id: &str) -> std::path::PathBuf {
     home.join("agent-hooks").join(format!("{session_id}.json"))
 }
 
-/// The empty file that is there while a screen reads what the chat's agent is writing. Without it
-/// nobody has the chat open, and the hook that hears the reply does nothing.
+/// The empty file that is there while a screen reads what the chat's agent in WSL is writing.
+/// Without it nobody has the chat open, and the hook that hears the reply does nothing.
 #[must_use]
 pub fn reading_marker(home: &Path, session_id: &str) -> std::path::PathBuf {
     hook_settings_path(home, session_id).with_extension("read")
+}
+
+/// Variable with the token of the hook that hears the reply. It opens nothing else of the host:
+/// every program the agent runs sees it.
+pub const REPLY_TOKEN_ENV: &str = "NOYCE_REPLY_TOKEN";
+
+/// Path on the host that takes what the hook heard.
+pub(crate) const REPLY_HOOK_PATH: &str = "/reply-hook";
+
+/// The first Claude Code with a hook for the reply. One before it stops at its start, until the
+/// person presses Enter, to say that it does not know this hook.
+const TELLS_REPLY: [u32; 3] = [2, 1, 152];
+
+/// How long a launch waits to hear Claude Code's version.
+const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether the Claude Code that `version` (`2.1.358 (Claude Code)`) names has the hook.
+fn version_tells_reply(version: &str) -> bool {
+    let mut parts = version
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .map(str::parse::<u32>);
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch))) => [major, minor, patch] >= TELLS_REPLY,
+        _ => false,
+    }
+}
+
+/// Whether the Claude Code a launch in `repo` starts tells the reply it is writing. One that does
+/// not say its version in time counts as too old: its replies then show when they are finished.
+pub(crate) async fn tells_reply(repo: &Path) -> bool {
+    let command = if let Some((distro, cwd)) = crate::wsl::target(repo) {
+        let asked = crate::LaunchCommand {
+            executable: "claude".to_owned(),
+            arguments: vec!["--version".to_owned()],
+        };
+        let Ok(asked) = crate::wsl::wrap_with_env(&distro, &cwd, &asked, &[]) else {
+            return false;
+        };
+        let mut command = noyce_platform::executables::background_command(asked.executable);
+        command.args(asked.arguments);
+        command
+    } else {
+        let mut command = noyce_platform::executables::background_agent_command("claude");
+        command.arg("--version");
+        command
+    };
+    let answer = tokio::process::Command::from(command)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    matches!(
+        tokio::time::timeout(VERSION_WAIT, answer).await,
+        Ok(Ok(output)) if version_tells_reply(&String::from_utf8_lossy(&output.stdout))
+    )
+}
+
+/// How the reply gets from Claude Code to the host of its chat.
+#[derive(Debug, Clone)]
+pub enum ReplyHook {
+    /// Claude Code sends it to the host's port itself; no program is started.
+    Http(u16),
+    /// From WSL the port of a host on Windows is out of reach: a shell starts Noyce, only while
+    /// the marker at this path is there.
+    Shell(String),
 }
 
 /// Runs the program in `$2` as the hook only while the marker in `$1` is there. Claude calls it for
@@ -1059,16 +1126,15 @@ const WHILE_READ: &str = r#"[ -e "$1" ] || exit 0; exec "$2" hook "$3""#;
 
 /// Claude settings holding Noyce's `PermissionRequest` hook running `command`, plus its limits
 /// `status_line` when there is one and, with `suggestions`, the hook that hears the message Claude
-/// suggests next. One more hears the reply while Claude writes it; it runs beside Claude (`async`),
-/// which never waits for it, and versions before 2.1.152 skip it. With `marker` (where the agent has
-/// a shell) it starts Noyce only while that file is there. Passed with `--settings` for one
-/// launch; the person's own Claude settings are never written.
+/// suggests next. `reply` adds the one that hears the reply while Claude writes it: Claude waits at
+/// most 50 ms for a host that does not answer, and never for a shell (`async`). Passed with
+/// `--settings` for one launch; the person's own Claude settings are never written.
 #[must_use]
 pub fn hook_settings(
     command: &str,
     status_line: Option<&str>,
     suggestions: bool,
-    marker: Option<&str>,
+    reply: Option<&ReplyHook>,
 ) -> Value {
     let mut settings = json!({"hooks": {"PermissionRequest": [{"hooks": [{
         "type": "command",
@@ -1077,21 +1143,27 @@ pub fn hook_settings(
         "timeout": noyce_core::approval::HOOK_TIMEOUT_SECS,
         "onFailure": "continue",
     }]}]}});
-    let (program, args) = marker.map_or_else(
-        || (command, json!(["hook", LAUNCH_HOOK_ARG])),
-        |marker| {
-            let args = json!(["-c", WHILE_READ, "noyce", marker, command, LAUNCH_HOOK_ARG]);
-            ("/bin/sh", args)
-        },
-    );
-    settings["hooks"]["MessageDisplay"] = json!([{"hooks": [{
-        "type": "command",
-        "command": program,
-        "args": args,
-        "timeout": 5,
-        "async": true,
-        "onFailure": "continue",
-    }]}]);
+    if let Some(reply) = reply {
+        let hook = match reply {
+            ReplyHook::Http(port) => json!({
+                "type": "http",
+                "url": format!("http://127.0.0.1:{port}{REPLY_HOOK_PATH}"),
+                "headers": {"Authorization": format!("Bearer ${REPLY_TOKEN_ENV}")},
+                "allowedEnvVars": [REPLY_TOKEN_ENV],
+                "timeout": 0.05,
+                "onFailure": "continue",
+            }),
+            ReplyHook::Shell(marker) => json!({
+                "type": "command",
+                "command": "/bin/sh",
+                "args": ["-c", WHILE_READ, "noyce", marker, command, LAUNCH_HOOK_ARG],
+                "timeout": 5,
+                "async": true,
+                "onFailure": "continue",
+            }),
+        };
+        settings["hooks"]["MessageDisplay"] = json!([{"hooks": [hook]}]);
+    }
     if suggestions {
         settings["hooks"]["SubagentStop"] = json!([{"hooks": [{
             "type": "command",
@@ -1200,7 +1272,8 @@ pub(crate) fn set_across_wsl(env: &mut Vec<(String, String)>, name: &str, value:
 }
 
 /// Writes the per-launch Claude settings holding Noyce's approval hook for `session_id`, and the
-/// one for suggested messages with `suggestions`.
+/// one for suggested messages with `suggestions`. `reply_port` is the host's port when this Claude
+/// Code [tells its reply](tells_reply).
 /// Returns whether the launch carries the hook: false (fail open, Claude asks in its terminal)
 /// for other agents or when the program path or the file cannot be had.
 pub(crate) fn prepare_approval_hook(
@@ -1208,6 +1281,7 @@ pub(crate) fn prepare_approval_hook(
     repo: &Path,
     agent: &str,
     suggestions: bool,
+    reply_port: Option<u16>,
 ) -> bool {
     let path = hook_settings_path(&noyce_platform::noyce_home(), session_id);
     let _ = std::fs::remove_file(&path);
@@ -1225,13 +1299,14 @@ pub(crate) fn prepare_approval_hook(
     }
     let marker = reading_marker(&noyce_platform::noyce_home(), session_id);
     let _ = std::fs::remove_file(&marker);
-    let marker = marker.to_string_lossy();
-    // Windows has no shell of its own; there the hook itself looks for the marker first.
-    let marker = if server.wsl {
-        noyce_platform::wsl::windows_to_wsl_path(&marker)
-    } else {
-        cfg!(unix).then(|| marker.into_owned())
-    };
+    let reply = reply_port.and_then(|port| {
+        if server.wsl {
+            noyce_platform::wsl::windows_to_wsl_path(&marker.to_string_lossy())
+                .map(ReplyHook::Shell)
+        } else {
+            Some(ReplyHook::Http(port))
+        }
+    });
     let written = path
         .parent()
         .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
@@ -1241,7 +1316,7 @@ pub(crate) fn prepare_approval_hook(
                 &server.command,
                 launch_status_line(repo, &server.command).as_deref(),
                 suggestions,
-                marker.as_deref(),
+                reply.as_ref(),
             )
             .to_string()
             .as_bytes(),
@@ -1750,7 +1825,8 @@ mod tests {
         let runnable = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(&program, runnable).expect("runnable");
         let program = program.to_string_lossy();
-        let settings = hook_settings(&program, None, false, Some(&marker.to_string_lossy()));
+        let reply = ReplyHook::Shell(marker.to_string_lossy().into_owned());
+        let settings = hook_settings(&program, None, false, Some(&reply));
         let hook = &settings["hooks"]["MessageDisplay"][0]["hooks"][0];
         assert_eq!(hook["async"], true);
         let args: Vec<&str> = hook["args"]
@@ -1778,15 +1854,40 @@ mod tests {
     }
 
     #[test]
+    fn only_a_claude_that_knows_the_hook_for_the_reply_gets_it() {
+        for (version, tells) in [
+            ("2.1.358 (Claude Code)\n", true),
+            ("2.1.152 (Claude Code)", true),
+            ("2.1.150 (Claude Code)", false),
+            ("1.9.999", false),
+            ("3.0.0", true),
+            ("", false),
+            ("claude: not found", false),
+        ] {
+            assert_eq!(version_tells_reply(version), tells, "{version}");
+        }
+    }
+
+    #[test]
     fn launch_hook_settings_hold_only_the_marked_hooks() {
         let settings = hook_settings(r"C:\N\noyce-hook.exe", None, false, None);
+        assert_eq!(settings["hooks"].as_object().expect("hooks").len(), 1);
+        let reply = ReplyHook::Http(41738);
+        let settings = hook_settings(r"C:\N\noyce-hook.exe", None, false, Some(&reply));
         assert!(settings.get("statusLine").is_none());
         let hooks = settings["hooks"].as_object().expect("hooks");
         assert_eq!(hooks.len(), 2);
-        // Claude must not wait for the one that hears the reply: it would hold up its own screen.
+        // Claude waits for the one that hears the reply before it draws: 50 ms at the most. The
+        // file names the variable, never the token.
         let writing = &settings["hooks"]["MessageDisplay"][0]["hooks"][0];
-        assert_eq!(writing["async"], true);
-        assert_eq!(writing["args"], json!(["hook", LAUNCH_HOOK_ARG]));
+        assert_eq!(writing["type"], "http");
+        assert_eq!(writing["url"], "http://127.0.0.1:41738/reply-hook");
+        assert_eq!(writing["timeout"], 0.05);
+        assert_eq!(
+            writing["headers"]["Authorization"],
+            "Bearer $NOYCE_REPLY_TOKEN"
+        );
+        assert_eq!(writing["allowedEnvVars"], json!([REPLY_TOKEN_ENV]));
         let handler = &settings["hooks"]["PermissionRequest"][0]["hooks"][0];
         assert_eq!(handler["command"], r"C:\N\noyce-hook.exe");
         assert_eq!(handler["args"], json!(["hook", LAUNCH_HOOK_ARG]));
@@ -1802,7 +1903,7 @@ mod tests {
     #[test]
     fn suggested_messages_have_their_own_launch_hook() {
         let settings = hook_settings("/opt/noyce/noyce-hook", None, true, None);
-        assert_eq!(settings["hooks"].as_object().expect("hooks").len(), 3);
+        assert_eq!(settings["hooks"].as_object().expect("hooks").len(), 2);
         let handler = &settings["hooks"]["SubagentStop"][0]["hooks"][0];
         assert_eq!(handler["command"], "/opt/noyce/noyce-hook");
         assert_eq!(handler["args"], json!(["hook", LAUNCH_HOOK_ARG]));

@@ -1,16 +1,16 @@
 //! The message the hosted agent is writing: heard from Claude Code's hook, read from Codex's
 //! screen or taken from the protocol, and given to whoever asks for something newer.
 
-use crate::agent_tools::reading_marker;
-use crate::{Error, HostState, SessionRecord, authorize_loopback, host_client};
-use axum::Json;
+use crate::agent_tools::{REPLY_HOOK_PATH, reading_marker};
+use crate::{Error, HostState, Scrollback, SessionRecord, authorize_loopback, host_client};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
 use noyce_core::screen_reply::{Ink, Row, Run, ScreenReply, Seen};
 use noyce_core::writing::{Piece, Writing};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Shortest time between two readings of the screen.
@@ -124,16 +124,8 @@ pub(crate) struct After {
     wait_ms: Option<u64>,
 }
 
-/// Takes a piece of the message from the agent's own launch hook (`noyce hook --launch`).
-pub(crate) async fn post_handler(
-    headers: HeaderMap,
-    State(state): State<Arc<HostState>>,
-    Json(piece): Json<Piece>,
-) -> StatusCode {
-    if let Err(status) = authorize_loopback(&headers, &state.token) {
-        return status;
-    }
-    match state.scrollback.lock() {
+fn hear(scrollback: &Mutex<Scrollback>, piece: Piece) -> StatusCode {
+    match scrollback.lock() {
         Ok(mut output) => {
             output.writing.add(piece);
             StatusCode::OK
@@ -142,8 +134,40 @@ pub(crate) async fn post_handler(
     }
 }
 
-/// Lets the hook of this chat speak while someone reads it: it looks for the marker file, and
-/// without one it ends before it starts Noyce.
+/// Takes the pieces Claude Code sends itself. `token` is good for nothing else: it is in the
+/// environment of every program the agent runs, where the host's own token must not be.
+pub(crate) fn reply_hook(token: String, scrollback: Arc<Mutex<Scrollback>>) -> Router {
+    Router::new()
+        .route(REPLY_HOOK_PATH, axum::routing::post(reply_hook_handler))
+        .with_state((token, scrollback))
+}
+
+async fn reply_hook_handler(
+    headers: HeaderMap,
+    State((token, scrollback)): State<(String, Arc<Mutex<Scrollback>>)>,
+    Json(payload): Json<serde_json::Value>,
+) -> StatusCode {
+    if let Err(status) = authorize_loopback(&headers, &token) {
+        return status;
+    }
+    noyce_core::writing::from_claude_hook(&payload)
+        .map_or(StatusCode::OK, |piece| hear(&scrollback, piece))
+}
+
+/// Takes a piece of the message from the launch hook of an agent in WSL (`noyce hook --launch`).
+pub(crate) async fn post_handler(
+    headers: HeaderMap,
+    State(state): State<Arc<HostState>>,
+    Json(piece): Json<Piece>,
+) -> StatusCode {
+    if let Err(status) = authorize_loopback(&headers, &state.token) {
+        return status;
+    }
+    hear(&state.scrollback, piece)
+}
+
+/// Lets the hook of this chat in WSL speak while someone reads it: it looks for the marker file,
+/// and without one it ends before it starts Noyce.
 fn note_reader(state: &Arc<HostState>) {
     let marker = reading_marker(&noyce_platform::noyce_home(), &state.session_id);
     {
@@ -180,7 +204,7 @@ pub(crate) async fn get_handler(
     if let Err(status) = authorize_loopback(&headers, &state.token) {
         return status.into_response();
     }
-    if state.agent.starts_with("claude") {
+    if cfg!(windows) && state.agent.starts_with("claude") {
         note_reader(&state);
     }
     let wait = Duration::from_millis(query.wait_ms.unwrap_or(0)).min(LONGEST_WAIT);
@@ -242,12 +266,11 @@ pub async fn written(record: &SessionRecord, after: u64, wait: Duration) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SCROLLBACK_BYTES, Scrollback};
-    use std::sync::Mutex;
+    use crate::SCROLLBACK_BYTES;
     use std::sync::atomic::AtomicBool;
 
-    /// Pieces go in with the host's token only, a reader makes the hook speak, a reader waits for something newer, and text that
-    /// nobody finished is gone after a while.
+    /// Pieces go in with the host's token only, a reader on Windows makes the hook in WSL speak, a
+    /// reader waits for something newer, and text that nobody finished is gone after a while.
     #[tokio::test]
     async fn a_reader_gets_the_newest_text_and_waits_for_more() {
         let (input_tx, _input_rx) = std::sync::mpsc::channel();
@@ -301,8 +324,8 @@ mod tests {
         std::fs::create_dir_all(marker.parent().expect("parent")).expect("folder");
         assert!(!marker.exists());
         assert_eq!(read(&headers, None, None).await, Some(Written::default()));
-        assert!(marker.exists());
-        std::fs::remove_file(&marker).expect("remove");
+        assert_eq!(marker.exists(), cfg!(windows));
+        let _ = std::fs::remove_file(&marker);
         assert_eq!(hear(&headers, 0, "One. ").await, StatusCode::OK);
         let first = read(&headers, Some(0), Some(2_000)).await.expect("first");
         assert_eq!(first.text, "One.");
@@ -323,6 +346,37 @@ mod tests {
         let left = read(&headers, None, None).await.expect("left");
         assert_eq!(left.text, "");
         assert!(left.at > second.at);
+    }
+
+    /// What Claude Code 2.1.358 sent is the reply, with the token of this hook only.
+    #[tokio::test]
+    async fn claude_sends_its_reply_to_the_host_itself() {
+        let recorded =
+            include_str!("../../../fixtures/claude-code/v2.1.358/message-display-hooks.jsonl");
+        let scrollback = Arc::new(Mutex::new(Scrollback::new(SCROLLBACK_BYTES)));
+        let send = |token: &str, piece: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("host", "127.0.0.1:41738".parse().expect("host"));
+            headers.insert(
+                "authorization",
+                format!("Bearer {token}").parse().expect("token"),
+            );
+            let state = State(("reply".to_owned(), Arc::clone(&scrollback)));
+            let payload = serde_json::from_str(piece).expect("json");
+            reply_hook_handler(headers, state, Json(payload))
+        };
+        let first = recorded.lines().next().expect("piece");
+        assert_eq!(send("other", first).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(scrollback.lock().expect("lock").writing.at(), 0);
+        let mut whole = String::new();
+        for piece in recorded.lines() {
+            assert_eq!(send("reply", piece).await, StatusCode::OK);
+            let piece: serde_json::Value = serde_json::from_str(piece).expect("json");
+            whole.push_str(piece["delta"].as_str().expect("delta"));
+        }
+        let output = scrollback.lock().expect("lock");
+        assert!(!whole.trim().is_empty());
+        assert_eq!(output.writing.text().trim(), whole.trim());
     }
 
     /// Codex 0.179 in a real 24x80 terminal, drawing a step and a long reply from a scripted model.

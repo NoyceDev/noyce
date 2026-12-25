@@ -13,7 +13,7 @@ export async function standIns(): Promise<string> {
     await writeFile(path.join(bin, name), `#!${process.execPath}\nif (process.argv.includes('--version')) { console.log('${name === 'claude' ? '2.1.358 (Claude Code)' : 'codex-cli 0.179.0'}'); process.exit(0); }\nif (!process.stdin.isTTY) process.exit(1);\nprocess.stdin.setRawMode(true); process.stdin.resume();\nconst fs = require('node:fs');\nconst loop = Boolean(process.env.GROWING_LOOP);\n${body}\n`);
     await chmod(path.join(bin, name), 0o755);
   };
-  // Runs the hook Noyce passed for this launch, once for each recorded piece.
+  // Calls the hook Noyce passed for this launch, once for each recorded piece.
   await program('claude', `
 const at = process.argv.indexOf('--settings');
 const given = at < 0 ? '{}' : process.argv[at + 1];
@@ -23,8 +23,9 @@ let n = 0;
 setTimeout(() => { const timer = setInterval(() => {
   const piece = pieces[n % pieces.length];
   piece.message_id = 'message-' + Math.floor(n / pieces.length);
-  const child = require('node:child_process').spawn(hook.command, hook.args, { stdio: ['pipe', 'ignore', 'ignore'] });
-  child.stdin.end(JSON.stringify(piece));
+  const headers = { 'Content-Type': 'application/json' };
+  for (const [name, value] of Object.entries(hook.headers)) headers[name] = value.replace(/\\$(\\w+)/g, (_, key) => hook.allowedEnvVars.includes(key) ? process.env[key] || '' : '');
+  fetch(hook.url, { method: 'POST', headers, body: JSON.stringify(piece), signal: AbortSignal.timeout(hook.timeout * 1000) }).catch(() => {});
   n += 1;
   if (n === pieces.length && !loop) clearInterval(timer);
 }, 250); }, 1500);`);
