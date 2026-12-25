@@ -177,3 +177,23 @@ test('sign-in sync tables are owner-only, ciphertext-shaped, revoke on host remo
   assert.match(body,/delete from public\.noyce_credential_hosts where user_id = me;/);
   assert.match(body,/revoke all on function public\.delete_my_account\(\) from public, anon;/);
 });
+
+test('what is stored of Jake is owner-only, written through functions and leaves with the account',()=>{
+  const read=(name)=>readFileSync(new URL(`../../supabase/migrations/${name}`,import.meta.url),'utf8');
+  const sql=read('20261225180000_jake_in_the_account.sql');
+  const tables=[...sql.matchAll(/create table if not exists public\.(\w+)/g)].map(m=>m[1]);
+  assert.deepEqual([...tables].sort(),['noyce_jake_devices','noyce_jake_holder','noyce_jake_inbox','noyce_jake_items','noyce_jake_keys']);
+  const body=(text)=>text.slice(text.indexOf('create or replace function public.delete_my_account()'));
+  for(const table of tables){
+    assert.match(sql,new RegExp(`alter table public\\.${table} enable row level security;`));
+    assert.match(body(sql),new RegExp(`delete from public\\.${table} where user_id = me;`));
+  }
+  // Devices are the only table a signed-in device writes to directly, and never their keys.
+  assert.deepEqual(sql.match(/grant (insert|update|delete|all)[^;]*;/g),['grant insert (user_id,id,kind,name,public_key), update (name,state), delete on public.noyce_jake_devices to authenticated;']);
+  // Deleting the account still clears everything it cleared before.
+  const cleared=(text)=>body(text).match(/delete from (public|auth)\.\w+ where \w+ = me;/g);
+  for(const line of cleared(read('20261218120000_credential_sync.sql')))assert.ok(cleared(sql).includes(line),line);
+  // Files stay on the device they were sent from.
+  assert.doesNotMatch(sql,/storage\.(buckets|objects)/);
+  assert.match(body(sql),/revoke all on function public\.delete_my_account\(\) from public, anon;/);
+});
