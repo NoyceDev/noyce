@@ -413,6 +413,8 @@ export interface Change {
   state?: 'changed' | 'new' | 'deleted' | 'renamed';
   /** Git's view of the file, as a git client shows it. */
   git?: { state: string; staged: boolean; unstaged: boolean; oldPath?: string; binary: boolean };
+  /** Set for what one turn of a chat changed, which is not what the folder holds now. */
+  turn?: { id: string; chat: string; note: string; changes: Change[] };
 }
 
 /** The checked-out branch of a chat's folder. */

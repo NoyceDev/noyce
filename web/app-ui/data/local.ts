@@ -116,6 +116,23 @@ export function patchesByFile(diff: string): Map<string, string> {
   return out;
 }
 
+/** A message as the daemon stores it. */
+export type RawEvent = { event_id: string; role: string; content: string; tool_name: string | null; created_at: string; status?: string | null; seq?: number };
+
+export function messageFromEvent(e: RawEvent): Message {
+  return {
+    id: e.event_id,
+    // A thought is stored as a system event marked "thinking"; it is shown, as the agent's reasoning.
+    role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'],
+    text: e.content || '',
+    tool: e.tool_name,
+    at: e.created_at,
+    thought: e.status === 'thinking' || undefined,
+    fromLead: (e.role === 'user' && e.status === 'from_lead') || undefined,
+    ...(typeof e.seq === 'number' ? { seq: e.seq } : {}),
+  };
+}
+
 type RawFile = { path: string; old_path?: string | null; state: string; staged: boolean; unstaged: boolean; added: number; removed: number; binary: boolean; counted?: boolean };
 
 /** The daemon's git file list (state, staged, counts) joined with each file's hunks. */
@@ -467,18 +484,7 @@ export class LocalSource implements Source {
   }
 
   private async readChat(chatId: string, query: string): Promise<Message[]> {
-    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string; status?: string | null; seq?: number }[]>(`/api/v1/sessions/${enc(chatId)}/chat?${query}`);
-    return data.map((e) => ({
-      id: e.event_id,
-      // A thought is stored as a system event marked "thinking"; it is shown, as the agent's reasoning.
-      role: (e.status === 'thinking' ? 'assistant' : ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'system') as Message['role'],
-      text: e.content || '',
-      tool: e.tool_name,
-      at: e.created_at,
-      thought: e.status === 'thinking' || undefined,
-      fromLead: (e.role === 'user' && e.status === 'from_lead') || undefined,
-      ...(typeof e.seq === 'number' ? { seq: e.seq } : {}),
-    }));
+    return (await get<RawEvent[]>(`/api/v1/sessions/${enc(chatId)}/chat?${query}`)).map(messageFromEvent);
   }
 
   async send(chatId: string, text: string): Promise<void> {

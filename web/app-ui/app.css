@@ -4220,6 +4220,49 @@ html[data-resizing='true'] body { user-select: none; }
 .message-marks { opacity: 0; pointer-events: none; transition: opacity 120ms ease-out; }
 [data-tapped] .message-marks, .message-marks[open], .message-marks:has(:focus-visible) { opacity: 1; pointer-events: auto; }
 @media (hover: hover) { :is(.bubble-wrap, .reply):hover .message-marks { opacity: 1; pointer-events: auto; } }
+/* Edit from here: left of the bookmark; in a narrow chat under the message you tap, with its name. */
+.edit-from { position: absolute; top: 2px; right: calc(100% + 8px + var(--control-height)); opacity: 0; pointer-events: none; transition: opacity 120ms ease-out; }
+.edit-from-label { display: none; }
+.edit-from:focus-visible, [data-tapped] > .edit-from { opacity: 1; pointer-events: auto; }
+@media (hover: hover) { .bubble-wrap:hover > .edit-from { opacity: 1; pointer-events: auto; } }
+@container (max-width: 560px) {
+  .bubble-wrap > .edit-from:not(:focus-visible) { opacity: 0; pointer-events: none; }
+  .bubble-wrap > .edit-from:focus-visible, .bubble-wrap[data-tapped] > .edit-from { position: static; opacity: 1; pointer-events: auto; width: auto; min-height: 44px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; font-size: var(--t-small); }
+  .edit-from-label { display: inline; }
+}
+/* What a finished turn changed, and where the chat went back. */
+.turn-files { align-self: flex-start; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: -8px 0 0; padding: 4px 8px 4px 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font-size: var(--t-small); text-align: left; white-space: normal; }
+button.turn-files { min-height: 32px; cursor: pointer; }
+button.turn-files:hover { color: var(--text); }
+button.turn-files:hover > span:first-of-type { text-decoration: underline; text-underline-offset: 2px; }
+.turn-files .diff-stat { display: inline; }
+.earlier { display: grid; gap: var(--s3); min-width: 0; }
+.earlier-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px var(--s3); }
+.earlier-open { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font-size: var(--t-small); text-align: left; white-space: normal; cursor: pointer; }
+.earlier-open:hover { color: var(--text); background: var(--hover); }
+.earlier-body { display: flex; flex-direction: column; gap: 20px; min-width: 0; padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--raised); }
+.earlier-body > .btn { align-self: center; }
+.earlier-body p { margin: 0; }
+/* Over the message box while a message is edited. */
+.chat-composer > .edit-bar { margin-bottom: var(--s2); }
+.edit-bar { display: grid; gap: var(--s2); padding: var(--s2) var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--raised); color: var(--text-2); font-size: var(--t-small); overflow-wrap: anywhere; }
+.edit-bar p { margin: 0; }
+.edit-bar-head { display: flex; align-items: center; gap: var(--s2); }
+.edit-bar-head > svg { flex: none; }
+.edit-bar fieldset { display: flex; flex-wrap: wrap; gap: 0 var(--s4); margin: 0; padding: 0; border: 0; min-width: 0; }
+.edit-bar label { display: flex; align-items: flex-start; gap: var(--s2); min-width: 0; padding: 6px 0; cursor: pointer; }
+.edit-bar label[data-off] { cursor: default; color: var(--muted); }
+.edit-bar input { flex: none; margin: 2px 0 0; accent-color: var(--accent); }
+.edit-bar-why { display: block; }
+.back-files { max-height: min(40vh, 320px); overflow: auto; margin: 0; padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--raised); list-style: none; font-size: var(--t-small); }
+.back-files li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--s3); padding: 3px 0; overflow-wrap: anywhere; }
+.back-files code { min-width: 0; padding: 0; background: none; color: var(--text); font: calc(12.5px * var(--text-scale, 1))/1.5 var(--mono); }
+.modal.confirm .small { margin: 0; }
+@media (pointer: coarse), (max-width: 760px) {
+  button.turn-files, .earlier-open, .edit-bar label { min-height: 44px; }
+  .edit-bar label { align-items: center; }
+  .edit-bar input { margin: 0; width: 20px; height: 20px; }
+}
 .state-body { padding-inline: 10px; font-size: calc(13px * var(--text-scale, 1)); }
 .state-body p { margin: 0; }
 .state-part { display: grid; gap: 4px; }

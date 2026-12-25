@@ -4,6 +4,10 @@ Files browses the workspace as a folder outline and opens a file in its own edit
 
 Changes lists Git status and diffs. Artifacts lists local files explicitly linked in assistant replies. Documents referenced by the conversation can appear even when Git ignores them or has no pending change. This covers Claude Code, Codex and Antigravity. In addition to the workspace, referenced documents can be read from provider-owned plan and artifact output folders. Configuration and credential roots are not exposed. Reads are on demand and are not added to account sync.
 
+Under a finished turn, "3 files changed" opens the diff of that turn alone. It shows everything that changed in the folder while the agent worked, the person's own edits included, and says when another chat was at work there too. It is only to read: line comments go on the folder's changes.
+
+"Edit from here" on one of your messages puts its words in the message box. On sending, the chat goes on from before that message: only the chat, or the chat and the files its turns changed since then. The files are listed first, and nothing changes before you confirm; "Undo the files" beside "Earlier version of this chat" brings them back. Noyce never undoes a commit or moves a branch. It keeps these pictures of the files in the repository's own `.git` folder, not in Noyce's database, and removes them after 30 days, after 100 turns of a chat, and with the chat. Git frees the space when it next cleans up the repository. Settings, General, Changes per turn turns this off for every project, and removes what was kept after you confirm.
+
 Review Changes keeps its changed-file list when a combined diff exceeds the 1 MiB preview limit. Select a file to load its diff separately. An individual file over that limit shows a clear limit message; review the full diff in your editor. Staging, committing and branch changes happen in the Git pane, not in the Changes list.
 
 ## Project trust

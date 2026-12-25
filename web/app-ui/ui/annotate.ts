@@ -25,10 +25,14 @@ export const ANNOTATE_TOGGLE = 'noyce:browser-annotate';
 export type ComposerHandoff = {
   /** The message box's draft key: the chat's hosted id, or its id. */
   key: string;
-  /** `quote` puts a Markdown quote, and any pictures, at the box's cursor (Quote in the selection toolbar). */
-  mode: 'send' | 'fill' | 'quote';
+  /**
+   * `quote` puts a Markdown quote, and any pictures, at the box's cursor (Quote in the selection toolbar).
+   * `replace` puts the text in place of what is typed, which it hands back in `was`.
+   */
+  mode: 'send' | 'fill' | 'quote' | 'replace';
   text: string;
   files: File[];
+  was?: string;
   /** Set by the message box that took the handoff; resolves true once sent (or placed in the box). */
   result?: Promise<boolean>;
 };

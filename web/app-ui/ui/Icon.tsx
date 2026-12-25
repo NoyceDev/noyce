@@ -72,6 +72,7 @@ const PATHS: Record<string, string> = {
   plan: 'M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M12 6.5h8M12 12.5h8M12 18.5h8',
   bug: 'M8 10a4 4 0 0 1 8 0v5a4 4 0 0 1-8 0zM8 10h8M12 10v9M9.5 6.8L7.5 4M14.5 6.8l2-2.8M8 13H4M20 13h-4M8 10.5L5 8M16 10.5L19 8M8.3 16.5L5 19M15.7 16.5L19 19',
   bookmark: 'M7 4h10v16l-5-4-5 4z',
+  pencil: 'M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19zM13.5 7l3.5 3.5',
   // A pushpin: keeps a pane on one chat.
   pin: 'M9 3h6M10 3v6l-3 4h10l-3-4V3M12 13v8',
   'media-play': 'M8 5v14l11-7z',

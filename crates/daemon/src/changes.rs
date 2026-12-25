@@ -382,6 +382,8 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         | "resume_on_reset"
         | "side_chat_link"
         | "chat_state_mark"
+        | "go_back"
+        | "go_back_undo"
         | "chat_queue_add"
         | "chat_queue_update"
         | "chat_queue_delete" => CHATS,

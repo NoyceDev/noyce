@@ -22,6 +22,7 @@ mod automation;
 mod browser;
 pub use browser::{Bookmark, BrowserVisit};
 
+mod chat_cut;
 mod conversation;
 mod copies;
 
@@ -50,12 +51,14 @@ mod settings;
 mod spend;
 mod tidy;
 mod trajectory;
+mod turn_files;
 mod usage_sync;
 mod worktree_ports;
 
 pub use activity::{ActivityFeedRow, ActivitySessionRow};
 pub use automation::{AutomationNotice, JAKE, PendingPushNotice, PushKey, ScheduledMessage};
 
+pub use chat_cut::{ChatCut, GoBack, ShownMessage, Span};
 pub use conversation::{ConversationLaunch, SharedChats};
 pub use copies::{Copies, CopyKind, DatabaseCopy, DatabaseNow, measure_free_space_with};
 pub use schema::SCHEMA_VERSION;
@@ -77,6 +80,7 @@ pub use tidy::{ChatPlace, SnoozedChat};
 pub use trajectory::{
     NewestStep, TrajectoryRows, newest_step, read_trajectory, trajectory_max_generation,
 };
+pub use turn_files::TurnFiles;
 pub use usage_sync::{CloudSessionMeta, CloudUsageRecord, UsageSyncWatermark};
 pub use worktree_ports::{PortRange, WorktreePorts};
 

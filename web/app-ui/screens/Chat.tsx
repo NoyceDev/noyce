@@ -16,7 +16,7 @@ import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { chatMatches, conversationKey } from '../data/snapshot-chats';
 import { GrowingReply } from '../ui/GrowingReply';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
-import { type CSSProperties, memo, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, Fragment, memo, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Shown, useChatWindow } from '../ui/chat-window';
 import { FindInChat, onOpenFind, openFind, ringMessage } from '../ui/FindInChat';
 import { inBrackets, keysOf, shortcutFor } from '../ui/shortcuts';
@@ -104,6 +104,7 @@ import { WorktreeSetupPanel } from '../shell/WorktreeSetupPanel';
 import type { WorkspaceBridge } from '../shell/Search';
 import { changesFromFiles, changesFromStatus, diffStats } from '../data/local';
 import { sendNowReceipt } from '../ui/queue';
+import { EditFrom, EditFromHere, useGoBack } from '../ui/GoBack';
 import { QueuedMessages } from './QueuedMessages';
 import { WaitingMessages } from './WaitingMessages';
 import { buildChatGallery, cacheBounded, collectChatImageSlots, type ImageGallery } from '../data/image-gallery';
@@ -276,6 +277,7 @@ function UserMessage({ source, chatId, m, his, tapped, onOpen, onImageLoaded, bu
       {body.trim() && <ClampedBubble text={body} />}
       {files.length > 0 && <Attachments source={source} chat={{ id: chatId }} files={files} onOpen={onOpen} />}
       <MessageMarks source={source} chatId={chatId} eventId={m.id} onToast={onToast} />
+      {!his && <EditFromHere message={m} />}
     </div>
   );
 }
@@ -852,13 +854,27 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     }).catch((e: Error) => { if (id === chat.id) setError(`Could not load older messages: ${reason(e, 'no answer')}. Scroll up again to retry.`); }).finally(() => { loadingOlder.current = false; });
   }, [messages, more, source, chat.id, apart, win]);
 
+  /** The person went back in this chat, here or on another device: what came after `id` is not in it now. */
+  const cutAfter = useSteady((id: string | null) => {
+    const kept = (loaded ?? []).slice(0, (loaded ?? []).findIndex((m) => m.id === id) + 1);
+    heldLatest.current = null;
+    pagedOlder.current = false;
+    shownNow.current = kept;
+    setOlder([]);
+    setLatest(kept);
+    win.leave();
+    load();
+  });
+  /** Opens the earlier version of the chat that has a message; set by the view. */
+  const earlier = useRef<((event: string) => Promise<boolean>) | null>(null);
+
   const ready = latest !== null;
   // Jump to a message found in search, reading only the messages around it when it is not loaded.
   useEffect(() => {
     if (!focusEventId || !ready) return;
-    void win.show(focusEventId).then((el) => {
+    void win.show(focusEventId).then(async (el) => {
       if (el) ringMessage(el);
-      else if (el === null) setError('Could not find that message in this chat. It may have been removed. Open the chat and scroll up to look for it.');
+      else if (el === null && !await earlier.current?.(focusEventId)) setError('Could not find that message in this chat. It may have been removed. Open the chat and scroll up to look for it.');
     }, (e: Error) => setError(`Could not open that message: ${reason(e, 'no answer')}.`)).finally(() => onFocused?.());
   }, [focusEventId, ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -963,7 +979,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     notice, setup, suggestion, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act, switchStatus,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState,
-    onImageLoaded, buildGallery, unseen, fresh,
+    onImageLoaded, buildGallery, unseen, fresh, cutAfter, earlier,
   };
 }
 
@@ -973,13 +989,15 @@ type ConversationState = ReturnType<typeof useConversation>;
  * The transcript and composer of one chat, used by the main chat and by chat panes. Files,
  * links and terminals it opens go to the workspace through the callbacks.
  */
-function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
+function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, onOpenChange, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
   conv: ConversationState;
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
   onChanged?: () => void;
   onOpenPreview: (p: Preview) => void;
+  /** Opens one file of what a turn changed. */
+  onOpenChange?: (change: Change) => void;
   onOpenBrowser: (url?: string) => void;
   onOpenTerminal: () => void;
   /** Ask in side chat from the selection toolbar, with the selected text. */
@@ -995,7 +1013,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
     onImageLoaded, buildGallery,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act, switchStatus,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
-    unseen, fresh,
+    unseen, fresh, cutAfter, earlier,
   } = conv;
   // Said only when the computer takes its time: a copy from last time is on screen meanwhile.
   const catchingUp = useSlowLoading(messages !== null && !fresh && !loadError, 1000);
@@ -1055,6 +1073,16 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
   const pluginPrompts = usePluginContributions(source).commands;
   const openBrowser = onOpenBrowser;
   const openTerminal = () => onOpenTerminal();
+  const back = useGoBack({
+    source, chat, messages, view, whole: { start: !more, end: !win.apart },
+    offered: !watchOnly && !isRemoteChat(chat) && chat.agent !== 'generic-cli' && !linkDown,
+    cutAfter, onChange: onOpenChange, onError: setError, onToast: setToast,
+  });
+  earlier.current = back.show;
+  const drawEarlier = (list: Message[]) => blocks(list).map((b) => (
+    <MessageRow key={b.key} source={source} chatId={chat.id} b={b} handoff={null} tapped={b.kind === 'message' && tapped === b.m.id}
+      his={false} picture={picture} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} onToast={setToast} />
+  ));
   // A picture or diagram opened from a reply is selected from into this chat.
   const selections: AgentTarget = {
     blocked: quoteBlocked(watchOnly ? { ...chat, managed: false } : chat, isRemoteChat(chat)),
@@ -1095,15 +1123,20 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
           {more && messages !== null && linkDown && <p className="older-note" role="status">Earlier messages are on your desktop.</p>}
           {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={() => load()}>Retry</button></p>}
           {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <EmptyState size="fill" title="No messages yet" reason={isRemoteChat(chat) ? 'This agent runs in its terminal on another machine: its replies show in the agent terminal, and you can type there.' : watchOnly ? 'Its messages show here as the agent works.' : 'Say what you want to build.'} />}
+          <EditFrom.Provider value={back.start}>
           <Shown.Provider value={win.shown}>
-          {view.map((b) => (
-            <MessageRow key={b.key} source={source} chatId={chat.id} b={b}
+          {back.under('', drawEarlier)}
+          {view.map((b) => (<Fragment key={b.key}>
+            <MessageRow source={source} chatId={chat.id} b={b}
               handoff={b.kind === 'message' && b.m.id === continuedAt ? handoff : null}
               tapped={b.kind === 'message' && tapped === b.m.id}
               his={b.kind === 'message' && Boolean(chat.byJake) && !more && b.m === firstAsk}
               picture={picture} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} onToast={setToast} />
-          ))}
+            {back.under(b.key, drawEarlier)}
+          </Fragment>))}
+          {back.other(drawEarlier)}
           </Shown.Provider>
+          </EditFrom.Provider>
           {win.apart && <p className="older-note">Newer messages load as you scroll down.</p>}
 
           {messages !== null && fresh && !win.apart && !watchOnly && !isRemoteChat(chat) && <GrowingReply key={`growing-${conversationKey(chat)}`} source={source} chat={chat} messages={messages} active={(chat.state === 'running' || sentAt !== null) && !settled && !isOffline} scroller={scroller} following={atBottom} />}
@@ -1246,6 +1279,9 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
             </>}
           </div>
         ) : (
+        <>
+        {back.bar}
+        {back.dialog}
         <Composer
           source={source}
           mention={mention}
@@ -1284,7 +1320,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
           onStop={() => void act(() => source.interrupt(chat.id), 'interrupt').finally(reloadSetup)}
           stopping={busy.busy('interrupt')}
           onPreviewFile={(file) => { void previewLocalFile(file).then(openPreview).catch((e: Error) => setError(e.message)); }}
-          onSend={(text, { files, dueAt, signal, shell, sendNow }) => {
+          onSend={back.send((text, { files, dueAt, signal, shell, sendNow }) => {
             if (!shell && /^\/btw(?:\s|$)/i.test(text)) {
               const question = text.slice(4).trim();
               if (!question || files.length || dueAt || !onAskSideChat) {
@@ -1345,8 +1381,9 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
                 load(true);
               }
             });
-          }}
+          })}
         />
+        </>
         )}
       </div>
       {pendingHandoff && (
@@ -1386,7 +1423,7 @@ function chatStateLabel(item: ChatT, short = false): string {
  * two agents can be watched and answered side by side. Closing the pane only hides it; the
  * agent keeps running.
  */
-function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitchedSession, onOpenMain, onClose, onOpenPreview, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
+function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitchedSession, onOpenMain, onClose, onOpenPreview, onOpenChange, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
   paneId: WorkspacePane;
   source: Source;
   chat: ChatT;
@@ -1397,6 +1434,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitche
   onOpenMain: () => void;
   onClose: () => void;
   onOpenPreview: (p: Preview) => void;
+  onOpenChange?: (change: Change) => void;
   onOpenBrowser: (url?: string) => void;
   onOpenTerminal: () => void;
   onAskSideChat?: (text: string, question?: string) => Promise<boolean>;
@@ -1420,7 +1458,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitche
         <button type="button" className="icon-btn" aria-label={`Close chat pane: ${title}`} title="Close pane. The agent keeps running." onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       <Conversation conv={conv} source={source} chat={chat} limits={limits} onChanged={onChanged}
-        onOpenPreview={onOpenPreview} onOpenBrowser={onOpenBrowser} onOpenTerminal={onOpenTerminal} onAskSideChat={onAskSideChat} onOpenChat={onOpenChat} />
+        onOpenPreview={onOpenPreview} onOpenChange={onOpenChange} onOpenBrowser={onOpenBrowser} onOpenTerminal={onOpenTerminal} onAskSideChat={onAskSideChat} onOpenChat={onOpenChat} />
     </section>
   );
 }
@@ -2152,13 +2190,15 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   });
   /** Loads the diff of one file whose changes were listed without it, then opens it. */
   const openPendingChange = (c: Change) => {
-    source.command({ type: 'session_changes', session_id: chat.id, path: c.file }, 'session_changes', 30000)
+    const type = c.turn ? 'turn_diff' : 'session_changes';
+    source.command({ type, session_id: c.turn?.chat ?? chat.id, turn: c.turn?.id, path: c.file }, type, 30000)
       .then((r) => {
         const loaded = diffStats(typeof r.diff === 'string' ? r.diff : '')[0];
-        setOpenDiff(loaded ?? { ...c, patch: typeof r.message === 'string' && r.message ? r.message : c.state === 'new' ? 'A new file. Open it from Files to read it.' : 'This change is too large to show here.', pending: false });
+        setOpenDiff(loaded ? { ...loaded, turn: c.turn } : { ...c, patch: typeof r.message === 'string' && r.message ? r.message : c.state === 'new' ? 'A new file. Open it from Files to read it.' : 'This change is too large to show here.', pending: false });
       })
       .catch((e: Error) => setToast(e.message));
   };
+  const openChange = (c: Change) => (c.pending ? openPendingChange(c) : setOpenDiff(c));
 
   // Activity's Open diff: open this chat's first changed file in the diff pane.
   const diffRequestSeen = useRef<number | null>(null);
@@ -2344,7 +2384,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           onToast={setToast}
         />
         <Conversation conv={conv} source={source} chat={chat} limits={limits} onChanged={onChanged}
-          onOpenPreview={openPreview} onOpenBrowser={openBrowser} onOpenTerminal={() => openTerminal()}
+          onOpenPreview={openPreview} onOpenChange={openChange} onOpenBrowser={openBrowser} onOpenTerminal={() => openTerminal()}
           onAskSideChat={(text, question) => sideChats.ask(chat, text, question)} onOpenChat={(target) => (findChat(target) ? openChatPane(target) : onOpenChat(target))} />
       </section>
 
@@ -2411,7 +2451,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         const diffTarget = targetChatFor('diff');
         const tools = {
           terminal: terminal && <TerminalPane key={terminal} source={source} chat={targetChatFor('terminal')} onClose={() => setTerminalKind(null)} layoutControl={<><PaneDragHandle pane="terminal" />{pinControl('terminal')}{toolControl}</>} />,
-          diff: openDiff && <DiffView key={diffTarget.id} source={source} sessionId={diffTarget.id} change={openDiff} changes={sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} width={diffWidth} onClose={() => setOpenDiff(null)} targets={reviewTargetList} chatTitle={diffTarget.title || diffTarget.project}
+          diff: openDiff && <DiffView key={openDiff.turn ? `turn ${openDiff.turn.id}` : diffTarget.id} readOnlyReason={openDiff.turn?.note} source={source} sessionId={diffTarget.id} change={openDiff} changes={openDiff.turn?.changes ?? sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} width={diffWidth} onClose={() => setOpenDiff(null)} targets={reviewTargetList} chatTitle={diffTarget.title || diffTarget.project}
             onSendFeedback={(feedback, id, targetId) => act(() => deliverReview(targetId, feedback, id))} newChat={reviewNewChat} reviewNote={reviewNote}
             layoutControl={<><PaneDragHandle pane="diff" />{pinControl('diff')}{toolControl}</>} />,
         };
@@ -2473,7 +2513,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           }}
           onOpenMain={() => openAsMain(id, other)} onClose={() => closeChatPane(id)}
           // Files from another chat open read-only here: saving would write into this chat's folder.
-          onOpenPreview={(p) => openPreview({ ...p, inRepo: false })} onOpenBrowser={openBrowser}
+          onOpenPreview={(p) => openPreview({ ...p, inRepo: false })} onOpenChange={openChange} onOpenBrowser={openBrowser}
           onOpenTerminal={() => attachTerminal(other.hostedId || other.id, other, false)}
           onAskSideChat={(text, question) => sideChats.ask(other, text, question)}
           onOpenChat={(target) => (target === chat.id || target === chat.hostedId ? activatePane('chat') : findChat(target) ? openChatPane(target) : onOpenChat(target))} />;

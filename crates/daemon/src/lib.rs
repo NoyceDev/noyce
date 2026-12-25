@@ -6,6 +6,7 @@
 mod account_devices;
 mod accounts;
 mod agent_commands;
+mod agent_copy;
 mod agent_graph;
 mod agent_habits;
 mod agent_ready;
@@ -66,11 +67,13 @@ mod discord_settings;
 pub mod doctor;
 pub mod documents;
 pub mod features;
+mod file_picture;
 mod folders;
 pub(crate) mod forge;
 mod git_actions;
 mod git_exclude;
 mod github_bot;
+mod go_back;
 mod handoff_brief;
 pub mod handoff_eval;
 pub mod hibernation;
@@ -139,6 +142,7 @@ pub mod sync;
 mod tasks;
 mod tidy;
 mod tidy_review;
+mod turn_files;
 mod turns;
 mod unique_id;
 pub mod update;
@@ -330,6 +334,12 @@ pub fn agent_for_model(model: &str, requested_agent: Option<&str>) -> Option<&'s
 /// True in that child, where the test body runs; the parent only checks that the child passed.
 #[cfg(test)]
 pub(crate) fn isolated_home(test: &str) -> bool {
+    isolated_with(test, &[])
+}
+
+/// [`isolated_home`] with variables of its own, such as a PATH to stand-in agents.
+#[cfg(test)]
+pub(crate) fn isolated_with(test: &str, env: &[(&str, &std::ffi::OsStr)]) -> bool {
     const CHILD: &str = "NOYCE_ISOLATED_HOME_TEST";
     if std::env::var_os(CHILD).is_some() {
         return true;
@@ -339,6 +349,7 @@ pub(crate) fn isolated_home(test: &str) -> bool {
         .args(["--exact", test, "--nocapture"])
         .env(CHILD, "1")
         .env("NOYCE_HOME", home.path())
+        .envs(env.iter().copied())
         .output()
         .expect("isolated test process");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1120,6 +1131,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         (prompt, false)
     };
     let worker_watches = orchestration::prompt_watch(db, &record.session_id).await;
+    turn_files::begin(db, id);
     noyce_pty::send_prompt(&record, &prompt)
         .await
         .map_err(|error| match error {
@@ -1937,6 +1949,7 @@ impl DaemonOrchestrator {
                 messages,
                 bot_inbound::serve(db.clone()),
                 running::serve(db.clone()),
+                turn_files::serve(db.clone()),
                 jake::serve(db.clone())
             );
         })

@@ -143,7 +143,15 @@ type Read = Box<dyn Fn(&Database)>;
 fn repeated_reads_stay_cheap_on_a_heavy_database() {
     let (_dir, db) = heavy_database();
     db.purge_quota_snapshots_older_than(2).expect("retention");
-    let checks: [(&str, u64, Read); 5] = [
+    let checks: [(&str, u64, Read); 6] = [
+        (
+            "chats at work and turns that go on",
+            50,
+            Box::new(|db| {
+                db.working_chats().expect("chats");
+                db.open_turn_files().expect("turns");
+            }),
+        ),
         (
             "latest quota (with the Antigravity cross-check)",
             100,
@@ -227,6 +235,10 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
     (
         "browser_visit",
         "browser history; the person clears it in the browser pane",
+    ),
+    (
+        "chat_cut",
+        "one row each time the person went back in a chat; removed with the chat",
     ),
     (
         "chat_event",
@@ -323,6 +335,10 @@ const TABLE_GROWTH: &[(&str, &str)] = &[
         "one row per agent session: the usage history reports show",
     ),
     ("source_file", "one checkpoint per agent log file read"),
+    (
+        "turn_files",
+        "one row per turn; the newest 100 of a chat, for 30 days, removed with the chat",
+    ),
     (
         "usage_record",
         "one row per model response: the usage history reports show, read through indexes",

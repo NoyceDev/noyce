@@ -515,7 +515,8 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         browser_waiting  chat_copies chat_image chat_find message_being_written conflict_notify \
           dictation_transcribe folder_place  \
          lsp_cancel lsp_diagnostics pr_loop_draft pull_request_chat review_drafts  \
-        switch_target";
+        switch_target \
+        chat_turns turn_diff chat_version go_back_look go_back go_back_undo";
     let answers = include_str!("../remote.rs");
     // Of a line in a comparison, of the link to a phone, of a piece of a document, and an answer.
     const NO_COMMANDS: [&str; 10] = [
