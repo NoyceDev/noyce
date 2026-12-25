@@ -25,6 +25,8 @@ export type LostView = {
   owed?: { name: string; message: string } | null;
   /** Lost devices that still have Jake's key, as far as this device can tell. */
   jake_left?: { id: string; name: string }[];
+  /** A lost device was, or may have been, among Jake's: it could read the sign-ins the computers share. */
+  read_jake?: boolean;
   asking?: LostWaiting[];
   /** After the step: whether the account has it. */
   done?: boolean;
@@ -158,7 +160,7 @@ async function phoneView(): Promise<LostView> {
     }
   }
   return {
-    ...more, set_up: true, offline: false, step: marker.step, name: marker.name, at: marker.at, computers, asking,
+    ...more, set_up: true, offline: false, step: marker.step, name: marker.name, at: marker.at, computers, asking, read_jake: marker.jake_devices.length > 0,
     jake_left: (jake?.members ?? []).filter((it) => marker.jake_devices.includes(it.id)).map(({ id, name }) => ({ id, name })),
   };
 }

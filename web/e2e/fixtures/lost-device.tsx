@@ -21,6 +21,7 @@ let jakes = [me, laptop, phone];
 let down = start === 'down';
 let left = start === 'after' ? [{ id: laptop.id, name: laptop.name }] : [];
 let step = start === 'after' ? 1 : 0;
+let readJake = start === 'after';
 let owed: { name: string; message: string } | null = null;
 let asking = start === 'after' ? [{ computer: id('e'), computer_name: 'tower', id: id('f'), name: 'Phone 0f0f', code: 'CDXHP-WZ2BM' }] : [];
 Object.assign(window, { __back: () => { down = false; } });
@@ -32,7 +33,7 @@ const view = () => ({
     { id: id('2'), name: laptop.name, last_seen_at: new Date(Date.now() - 7_200_000).toISOString() },
     ...(start === 'twins' ? [{ id: id('3'), name: 'desktop', last_seen_at: new Date(Date.now() - 86_400_000).toISOString() }] : []),
   ],
-  owed, jake_left: left, asking,
+  owed, jake_left: left, asking, read_jake: readJake,
 });
 const jake = (more: Record<string, unknown> = {}) => ({ type: 'jake_devices', on: true, asked: 'here', state: 'ready', me: me.id, devices: jakes, recovery: 'saved', note: null, ...more });
 
@@ -44,7 +45,7 @@ const source = {
       sent.push(body);
       if (body.type === 'vouch') { asking = []; return view(); }
       if (down) { owed = { name: String(body.name), message: 'Your account could not be reached. This is done as soon as it can be.' }; return { ...view(), done: false }; }
-      owed = null; step += 1;
+      owed = null; step += 1; readJake ||= Boolean(body.jake);
       left = jakes.filter((it) => it.id === body.jake).map(({ id: its, name }) => ({ id: its, name }));
       return { ...view(), done: true };
     },
