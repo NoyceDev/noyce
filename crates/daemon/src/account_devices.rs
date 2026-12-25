@@ -449,60 +449,16 @@ impl AccountDevices {
         let mut state = self.state.lock().await;
         switch_owner(&mut state, &auth.user_id).await?;
         let desktop = state.desktop.clone();
-        // Register only once: heartbeat writes must never undo account-side revocation.
-        client.post(format!("{}/rest/v1/spawnt_desktops?on_conflict=user_id,id",auth.base_url))
-            .header("apikey",&auth.public_key).bearer_auth(&auth.access_token)
-            .header("Prefer","resolution=ignore-duplicates,return=minimal")
-            .json(&json!({"user_id":auth.user_id,"id":desktop,"name":format!("Desktop {}",&desktop[28..]),"remote_enabled":false}))
-            .send().await.map_err(|_|RemoteError::Relay)?.error_for_status().map_err(|_|RemoteError::Relay)?;
         // `accepting` tells phones whether this computer's Remote switch lets them in right now, so
         // a phone shows where to turn it on instead of retrying a pairing for good.
         let accepting =
             state.account_access && crate::remote_scope::effective_enabled(&*db.lock().await);
         let mut heartbeat = heartbeat_body(state.account_access, accepting);
         heartbeat["name"] = json!(heartbeat_name(state.account_access, &desktop));
-        let patch = |body: &Value| {
-            client
-                .patch(format!(
-                    "{}/rest/v1/spawnt_desktops?user_id=eq.{}&id=eq.{desktop}",
-                    auth.base_url, auth.user_id
-                ))
-                .header("apikey", &auth.public_key)
-                .bearer_auth(&auth.access_token)
-                .json(body)
-                .send()
+        state.remote_enabled = match beat(client, auth, &desktop, &heartbeat).await {
+            Some(enabled) => enabled,
+            None => register(client, auth, &desktop, heartbeat).await?,
         };
-        let sent = patch(&heartbeat).await.map_err(|_| RemoteError::Relay)?;
-        if sent.status() == reqwest::StatusCode::BAD_REQUEST {
-            // An account directory without the `accepting` column refuses the field: keep the
-            // heartbeat itself working there.
-            if let Some(fields) = heartbeat.as_object_mut() {
-                fields.remove("accepting");
-            }
-            patch(&heartbeat)
-                .await
-                .map_err(|_| RemoteError::Relay)?
-                .error_for_status()
-                .map_err(|_| RemoteError::Relay)?;
-        } else {
-            sent.error_for_status().map_err(|_| RemoteError::Relay)?;
-        }
-        let hosts = client
-            .get(format!(
-                "{}/rest/v1/spawnt_desktops?user_id=eq.{}&id=eq.{desktop}&select=remote_enabled",
-                auth.base_url, auth.user_id
-            ))
-            .header("apikey", &auth.public_key)
-            .bearer_auth(&auth.access_token)
-            .send()
-            .await
-            .map_err(|_| RemoteError::Relay)?
-            .error_for_status()
-            .map_err(|_| RemoteError::Relay)?
-            .json::<Vec<Value>>()
-            .await
-            .map_err(|_| RemoteError::Relay)?;
-        state.remote_enabled = hosts.len() == 1 && hosts[0]["remote_enabled"] == true;
         if !state.account_access || !state.remote_enabled {
             for room in state.rooms.values() {
                 room.suspend().await;
@@ -693,6 +649,90 @@ fn desktop_name(desktop: &str) -> String {
         "" | "local" => format!("Desktop {}", desktop.get(28..).unwrap_or(desktop)),
         name => name.to_owned(),
     }
+}
+
+/// Says that this computer is on, and answers whether Remote is on for it in the account: one
+/// request, because it is made every few seconds. `None` when the account does not list this
+/// computer yet, or does not answer this way.
+async fn beat(
+    client: &reqwest::Client,
+    auth: &CloudAuth,
+    desktop: &str,
+    heartbeat: &Value,
+) -> Option<bool> {
+    let rows = client
+        .patch(format!(
+            "{}/rest/v1/spawnt_desktops?user_id=eq.{}&id=eq.{desktop}&select=remote_enabled",
+            auth.base_url, auth.user_id
+        ))
+        .header("apikey", &auth.public_key)
+        .bearer_auth(&auth.access_token)
+        .header("Prefer", "return=representation")
+        .json(heartbeat)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let rows = rows.json::<Vec<Value>>().await.ok()?;
+    rows.first()?["remote_enabled"].as_bool()
+}
+
+/// The same step by step, for a computer that may not be in the account's list yet.
+async fn register(
+    client: &reqwest::Client,
+    auth: &CloudAuth,
+    desktop: &str,
+    mut heartbeat: Value,
+) -> Result<bool, RemoteError> {
+    // Register only once: heartbeat writes must never undo account-side revocation.
+    client.post(format!("{}/rest/v1/spawnt_desktops?on_conflict=user_id,id",auth.base_url))
+        .header("apikey",&auth.public_key).bearer_auth(&auth.access_token)
+        .header("Prefer","resolution=ignore-duplicates,return=minimal")
+        .json(&json!({"user_id":auth.user_id,"id":desktop,"name":format!("Desktop {}",&desktop[28..]),"remote_enabled":false}))
+        .send().await.map_err(|_|RemoteError::Relay)?.error_for_status().map_err(|_|RemoteError::Relay)?;
+    let patch = |body: &Value| {
+        client
+            .patch(format!(
+                "{}/rest/v1/spawnt_desktops?user_id=eq.{}&id=eq.{desktop}",
+                auth.base_url, auth.user_id
+            ))
+            .header("apikey", &auth.public_key)
+            .bearer_auth(&auth.access_token)
+            .json(body)
+            .send()
+    };
+    let sent = patch(&heartbeat).await.map_err(|_| RemoteError::Relay)?;
+    if sent.status() == reqwest::StatusCode::BAD_REQUEST {
+        // An account directory without the `accepting` column refuses the field: keep the
+        // heartbeat itself working there.
+        if let Some(fields) = heartbeat.as_object_mut() {
+            fields.remove("accepting");
+        }
+        patch(&heartbeat)
+            .await
+            .map_err(|_| RemoteError::Relay)?
+            .error_for_status()
+            .map_err(|_| RemoteError::Relay)?;
+    } else {
+        sent.error_for_status().map_err(|_| RemoteError::Relay)?;
+    }
+    let hosts = client
+        .get(format!(
+            "{}/rest/v1/spawnt_desktops?user_id=eq.{}&id=eq.{desktop}&select=remote_enabled",
+            auth.base_url, auth.user_id
+        ))
+        .header("apikey", &auth.public_key)
+        .bearer_auth(&auth.access_token)
+        .send()
+        .await
+        .map_err(|_| RemoteError::Relay)?
+        .error_for_status()
+        .map_err(|_| RemoteError::Relay)?
+        .json::<Vec<Value>>()
+        .await
+        .map_err(|_| RemoteError::Relay)?;
+    Ok(hosts.len() == 1 && hosts[0]["remote_enabled"] == true)
 }
 
 /// The directory heartbeat: when this computer was last seen, and whether its own Remote switch

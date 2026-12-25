@@ -744,6 +744,15 @@ async fn push_snapshot(
     })
     .await??;
     snapshot["remote_offer"] = Value::Null;
+    // It can be hundreds of kilobytes, and most minutes nothing in it changed.
+    let print = (format!("{user_id}/{desktop}"), snapshot_print(&snapshot));
+    let mut last = LAST_SNAPSHOT.lock().await;
+    if let Some((sent, at)) = &*last
+        && *sent == print
+        && at.elapsed() < SNAPSHOT_AGAIN
+    {
+        return Ok(true);
+    }
     client
         .patch(format!(
             "{base_url}/rest/v1/spawnt_desktops?user_id=eq.{user_id}&id=eq.{desktop}"
@@ -757,7 +766,37 @@ async fn push_snapshot(
         .send()
         .await?
         .error_for_status()?;
+    *last = Some((print, tokio::time::Instant::now()));
     Ok(true)
+}
+
+/// An unchanged snapshot is sent again after this long, so it never looks abandoned.
+const SNAPSHOT_AGAIN: Duration = Duration::from_secs(600);
+type SentSnapshot = ((String, u64), tokio::time::Instant);
+/// Whose snapshot was sent last, what was in it, and when.
+static LAST_SNAPSHOT: Mutex<Option<SentSnapshot>> = Mutex::const_new(None);
+
+/// What is in a snapshot, without the time it was made and what is only worked out from that time.
+fn snapshot_print(snapshot: &Value) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    for (key, value) in snapshot.as_object().into_iter().flatten() {
+        match (key.as_str(), value) {
+            ("generated_at", _) => {}
+            ("quota", Value::Array(limits)) => {
+                for limit in limits {
+                    let mut limit = limit.clone();
+                    if let Some(pace) = limit["pace"].as_object_mut() {
+                        pace.remove("delta_pct");
+                        pace.remove("pace_remaining_pct");
+                    }
+                    limit.to_string().hash(&mut hasher);
+                }
+            }
+            _ => (key, value.to_string()).hash(&mut hasher),
+        }
+    }
+    hasher.finish()
 }
 
 const USAGE_SYNC_BATCH: usize = 500;
@@ -1489,6 +1528,21 @@ mod tests {
         assert_eq!(saved["access_token"], "account");
         assert_eq!(saved["user"]["id"], "user-1");
         assert!(!saved.to_string().contains("must-not-copy"));
+    }
+
+    #[test]
+    fn a_snapshot_counts_as_the_same_when_only_the_time_went_on() {
+        let made = |at: &str, pace: f64, left: i64, title: &str| {
+            snapshot_print(&json!({
+                "generated_at": at,
+                "quota": [{"remaining_pct": left, "pace": {"delta_pct": pace, "pace_remaining_pct": pace, "verdict": "behind"}}],
+                "sessions": [{"title": title}],
+            }))
+        };
+        let first = made("10:00", 1.0, 40, "a");
+        assert_eq!(first, made("10:01", 1.5, 40, "a"));
+        assert_ne!(first, made("10:01", 1.5, 39, "a"), "a limit moved");
+        assert_ne!(first, made("10:01", 1.5, 40, "b"), "a chat changed");
     }
 
     #[test]
