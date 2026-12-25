@@ -240,7 +240,7 @@ pub fn agent_display_name(raw: &str) -> String {
     match id.as_str() {
         "anthropic" => "Claude Code".to_owned(),
         "openai" => "Codex".to_owned(),
-        "" => "Agent".to_owned(),
+        "" | "acp" => "Agent".to_owned(),
         other => sanitize_plain_text(other, 32),
     }
 }
@@ -252,6 +252,7 @@ const fn agent_id_display(agent: AgentId) -> &'static str {
         AgentId::Antigravity => "Antigravity",
         AgentId::OpenCode => "OpenCode",
         AgentId::GenericCli => "Generic CLI",
+        AgentId::Acp => "Agent",
     }
 }
 
