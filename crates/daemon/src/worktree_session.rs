@@ -2115,7 +2115,7 @@ pub(crate) async fn git_pr_status_for_profile(
     Ok(PrStatus {
         forge,
         branch,
-        remote,
+        remote: remote.map(|it| noyce_core::origin::remote_without_login(&it)),
         dirty,
         existing_pr,
         approvals,

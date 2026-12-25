@@ -33,6 +33,7 @@ pub mod ledger;
 pub mod media;
 pub mod model_display;
 pub mod notifications;
+pub mod origin;
 pub mod place;
 pub mod presence;
 pub mod pricing;
@@ -215,9 +216,10 @@ impl SessionState {
 /// Logical project grouping sessions across clones and git worktrees (SPEC §3.6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
-    /// Deterministic SHA-256 hex prefix (16 chars) of `canonical_key`.
+    /// Deterministic SHA-256 hex prefix (16 chars) of the normalized Git remote or folder path.
     pub id: String,
-    /// Normalized Git remote (`host/owner/repo`) or normalized folder path.
+    /// Normalized Git remote (`host/owner/repo`) or normalized folder path. A login in the remote
+    /// is left out, and the id follows (`host/owner/repo#id`): see [`Self::address`].
     pub canonical_key: String,
     /// Most recently observed working directory path on disk.
     pub repo_root: String,
@@ -241,22 +243,21 @@ impl Project {
         git_branch: Option<&str>,
     ) -> Self {
         let path = project_path::from_path(repo_root);
-        let (canonical_key, name) = match git_remote
-            .map(normalize_git_remote)
-            .filter(|s| !s.is_empty())
+        let (id, canonical_key, name) = match git_remote
+            .map(origin::id_and_key)
+            .filter(|(_, key)| !key.is_empty())
         {
-            Some(key) => {
-                let name = key
+            Some((id, key)) => {
+                let name = origin::parts(&key)
+                    .0
                     .rsplit('/')
                     .find(|seg| !seg.is_empty())
                     .unwrap_or("unknown")
                     .to_owned();
-                (key, name)
+                (id, key, name)
             }
-            None => (path.key, path.name),
+            None => (short_sha256_hex(&path.key), path.key, path.name),
         };
-
-        let id = short_sha256_hex(&canonical_key);
 
         Self {
             id,
@@ -264,6 +265,15 @@ impl Project {
             repo_root: path.repo_root,
             name,
             git_branch: git_branch.map(str::to_owned),
+        }
+    }
+
+    /// The key as an address (`host/owner/repo`), the same for every clone of a repository.
+    #[must_use]
+    pub fn address(&self) -> &str {
+        match origin::parts(&self.canonical_key) {
+            (address, Some(id)) if id == self.id => address,
+            _ => &self.canonical_key,
         }
     }
 

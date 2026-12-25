@@ -640,16 +640,16 @@ fn address(project: &Project) -> Option<String> {
         return None;
     }
     // Only these do not mind that the key is in small letters.
-    let host = project.canonical_key.split('/').next()?;
+    let host = project.address().split('/').next()?;
     ["github.com", "gitlab.com", "bitbucket.org"]
         .contains(&host)
-        .then(|| format!("https://{}", project.canonical_key))
+        .then(|| format!("https://{}", project.address()))
 }
 
-/// What a project is called in the list. The key it has here keeps a user name or token that is in
-/// its address, so the address counts too.
+/// What a project is called in the list. The folder can have another address by now than the one
+/// it is known by here, so both count.
 fn keys(project: &Project) -> impl Iterator<Item = String> + use<> {
-    let both = [Some(project.canonical_key.clone()), address(project)];
+    let both = [Some(project.address().to_owned()), address(project)];
     both.into_iter().flatten().map(|it| repo_key(&it))
 }
 

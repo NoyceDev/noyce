@@ -140,6 +140,49 @@ impl Database {
         Ok(())
     }
 
+    /// Takes the user names, passwords and tokens out of the project keys that older versions
+    /// stored. The ids stay. Runs whenever the database is opened, and mostly finds nothing.
+    pub(crate) fn forget_logins(&self) -> Result<(), Error> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, canonical_key, name FROM project
+             WHERE instr(canonical_key, '@') > 0 AND id NOT LIKE 'cloud:%'",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut clean = Vec::new();
+        for row in rows {
+            let (id, old, name) = row?;
+            if let Some(key) = noyce_core::origin::key_without_login(&id, &old) {
+                clean.push((id, old, key, name));
+            }
+        }
+        if clean.is_empty() {
+            return Ok(());
+        }
+        // What is replaced is overwritten in the file, not only given free.
+        self.conn.pragma_update(None, "secure_delete", "ON")?;
+        for (id, old, key, name) in clean {
+            // Without an owner and a repository the host was the name, with the login.
+            let host = old.rsplit('/').next() == Some(&*name) && name.contains('@');
+            let name = if host {
+                name.rsplit('@').next().unwrap_or_default().to_owned()
+            } else {
+                name
+            };
+            self.conn.execute(
+                "UPDATE project SET canonical_key = ?2, name = ?3 WHERE id = ?1",
+                params![id, key, name],
+            )?;
+        }
+        self.conn.pragma_update(None, "secure_delete", "OFF")?;
+        Ok(())
+    }
+
     /// Every stored project, so derived identity can be recomputed.
     ///
     /// # Errors
@@ -797,6 +840,97 @@ mod tests {
         assert_eq!(place("wsl-dollar"), wsl("Debian"));
         assert_eq!(place("linux"), Some(Place::Local));
         assert_eq!(place("scratch"), None);
+    }
+
+    #[test]
+    fn a_login_in_a_stored_address_is_taken_out_and_both_clones_go_on() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("state.db");
+        let of = |remote| Project::from_origin(Some(remote), "/code/shop", None);
+        let clean = of("https://github.com/acme/shop.git");
+        let secret = of("https://me:tok-SECRET@github.com/acme/shop.git");
+        let host = of("https://tok-SECRET@git.example.com");
+        {
+            let db = Database::open(&file).expect("db");
+            // As older versions stored them.
+            for (id, key, name) in [
+                (&*clean.id, "github.com/acme/shop", "shop"),
+                (&*secret.id, "me/tok-secret@github.com/acme/shop", "my shop"),
+                (
+                    &*host.id,
+                    "tok-secret@git.example.com",
+                    "tok-secret@git.example.com",
+                ),
+                ("folder", "/home/me/@acme/shop", "shop"),
+                ("cloud:1", "cloud/a@b", "a@b"),
+            ] {
+                db.conn
+                    .execute(
+                        "INSERT INTO project(id,canonical_key,repo_root,name) VALUES (?1,?2,'/code/shop',?3)",
+                        rusqlite::params![id, key, name],
+                    )
+                    .expect("row");
+            }
+        }
+        let mut db = Database::open(&file).expect("again");
+        let stored = |db: &Database| {
+            let all = db.list_projects().expect("projects");
+            let mut all: Vec<_> = all
+                .into_iter()
+                .map(|it| (it.id, it.canonical_key, it.name))
+                .collect();
+            all.sort();
+            all
+        };
+        let row =
+            |id: &str, key: &str, name: &str| (id.to_owned(), key.to_owned(), name.to_owned());
+        let mut wanted = vec![
+            row(&clean.id, "github.com/acme/shop", "shop"),
+            row(&secret.id, &secret.canonical_key, "my shop"),
+            row(&host.id, &host.canonical_key, "git.example.com"),
+            row("folder", "/home/me/@acme/shop", "shop"),
+            row("cloud:1", "cloud/a@b", "a@b"),
+        ];
+        wanted.sort();
+        assert_eq!(stored(&db), wanted);
+
+        // New chats in both clones are stored, each with its project.
+        let session = |project: &Project| noyce_core::Session {
+            id: format!("codex:{}", project.id),
+            agent: noyce_core::AgentId::Codex,
+            surface: noyce_core::Surface::Cli,
+            project_id: project.id.clone(),
+            parent_session_id: None,
+            model: None,
+            title: None,
+            state: noyce_core::SessionState::Idle,
+            pid: None,
+            started_at: chrono::Utc::now(),
+            last_event_at: chrono::Utc::now(),
+        };
+        let checkpoint = crate::SourceCheckpoint {
+            file_path: "fixture".into(),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "fixture".into(),
+            last_ingested_at: chrono::Utc::now(),
+        };
+        let both = [clean.clone(), secret.clone()];
+        let sessions = [session(&clean), session(&secret)];
+        db.commit_batch(&both, &sessions, &[], &[], &[], &checkpoint)
+            .expect("both are stored");
+        assert_eq!(db.recent_projects(9).expect("recent").len(), 2);
+        assert_eq!(stored(&db), wanted);
+        drop(db);
+        drop(Database::open(&file).expect("a third time"));
+        for entry in std::fs::read_dir(dir.path()).expect("files").flatten() {
+            if let Ok(bytes) = std::fs::read(entry.path()) {
+                let found = bytes
+                    .windows(10)
+                    .any(|it| it.eq_ignore_ascii_case(b"tok-secret"));
+                assert!(!found, "{:?} still has it", entry.path());
+            }
+        }
     }
 
     #[test]

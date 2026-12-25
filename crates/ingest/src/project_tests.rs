@@ -342,3 +342,49 @@ fn a_chat_on_an_ssh_machine_keeps_its_project_whatever_the_host_is_called() {
         BTreeMap::from([("api".into(), 1), ("app".into(), 1), ("ubuntu".into(), 1)])
     );
 }
+
+/// The key of a project has no token in it, but it still is a project of its own.
+#[test]
+fn clones_with_and_without_a_token_keep_their_projects() {
+    let dir = tempfile::Builder::new()
+        .prefix("token")
+        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .expect("dir");
+    let clone = |name: &str, remote: &str| {
+        let folder = dir.path().join(name);
+        std::fs::create_dir_all(folder.join(".git")).expect("git dir");
+        let config = format!("[remote \"origin\"]\n\turl = {remote}\n");
+        std::fs::write(folder.join(".git/config"), config).expect("git config");
+        // As an agent's log names it: by its folder.
+        super::resolve_project(&Project::from_origin(None, &folder.to_string_lossy(), None))
+    };
+    let clean = clone("clean", "https://github.com/acme/shop.git");
+    let secret = clone("secret", "https://me:tok-1@github.com/acme/shop.git");
+    assert_ne!(clean.id, secret.id);
+    assert_eq!(clean.address(), secret.address());
+    assert!(!secret.canonical_key.contains("tok-1"));
+
+    let mut db = Database::open_in_memory().expect("db");
+    for project in [&clean, &secret] {
+        db.remember_project(project).expect("project");
+    }
+    reproject_all(&mut db).expect("recompute");
+    let mut ids: Vec<_> = db
+        .list_projects()
+        .expect("all")
+        .into_iter()
+        .map(|it| it.id)
+        .collect();
+    let mut wanted = vec![clean.id.clone(), secret.id.clone()];
+    ids.sort();
+    wanted.sort();
+    assert_eq!(ids, wanted, "no project moves");
+
+    // With a new token its chats stay together, as before.
+    let renewed = clone("secret", "https://me:tok-2@github.com/acme/shop.git");
+    assert_ne!(renewed.id, secret.id);
+    assert_eq!(super::resolve_project(&secret).id, renewed.id);
+    // Without the folder it stays what it is.
+    std::fs::remove_dir_all(dir.path().join("secret")).expect("remove");
+    assert_eq!(super::resolve_project(&secret).id, secret.id);
+}
