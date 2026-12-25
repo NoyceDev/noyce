@@ -124,7 +124,7 @@ pub fn newest(
 /// How long to wait after a project could not be copied `fails` times in a row.
 #[must_use]
 pub fn copy_again_after(fails: u32) -> Duration {
-    Duration::minutes(10 * (1 << fails.saturating_sub(1).min(7)))
+    Duration::minutes(10 * (1 << fails.saturating_sub(1).min(5)))
 }
 
 #[cfg(test)]
@@ -227,6 +227,6 @@ mod tests {
     fn what_fails_is_tried_less_and_less() {
         let minutes = |fails| copy_again_after(fails).num_minutes();
         assert_eq!((minutes(1), minutes(2), minutes(3)), (10, 20, 40));
-        assert_eq!((minutes(8), minutes(u32::MAX)), (1280, 1280));
+        assert_eq!((minutes(6), minutes(u32::MAX)), (320, 320));
     }
 }
