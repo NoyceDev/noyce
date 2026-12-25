@@ -107,7 +107,8 @@ async fn answer(
                 Some(Elsewhere::Reply(mut reply)) => {
                     // Which computer this is, is said here.
                     if reply.get("machines").is_some() {
-                        let settings = crate::automation::store(db, Database::jake_settings).await?;
+                        let settings =
+                            crate::automation::store(db, Database::jake_settings).await?;
                         reply["machines"] = super::hop::shown(&settings);
                     }
                     return Ok(reply);
@@ -120,7 +121,10 @@ async fn answer(
     }
     if let Some(why) = looks {
         // This computer has a copy, which is read here. What was left for him shows once he did it.
-        let reads = matches!(op.as_str(), "seen" | "wake" | "search" | "copies" | "memory");
+        let reads = matches!(
+            op.as_str(),
+            "seen" | "wake" | "search" | "copies" | "memory"
+        );
         if op == "say_late" {
             return Ok(json!({"type": "jake", "status": "sent"}));
         }

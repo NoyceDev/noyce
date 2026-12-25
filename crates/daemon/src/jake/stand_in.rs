@@ -36,7 +36,11 @@ pub(super) fn on_its_own(name: &str) -> bool {
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&done.stdout);
-    assert!(said.contains("1 passed"), "{name}: {said}{}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        said.contains("1 passed"),
+        "{name}: {said}{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     false
 }
 
@@ -60,7 +64,12 @@ pub(super) fn seat(me: u8, devices: u8, phones: u8, generation: u8) -> Seated {
     let ring = ring(generation);
     let member = |number: u8| Member {
         id: id(number),
-        kind: if number > devices - phones { "phone" } else { "computer" }.to_owned(),
+        kind: if number > devices - phones {
+            "phone"
+        } else {
+            "computer"
+        }
+        .to_owned(),
         name: format!("Device {number}"),
         key: hex(&[number; 32]),
     };
@@ -151,9 +160,15 @@ impl Cloud {
         let kept = self.kept();
         let ring = ring(kept.generation);
         let read = |item: &Item| match ring.read_item(OWNER, item, None, 9) {
-            Ok(Read::New { content: Some(content), .. }) => {
+            Ok(Read::New {
+                content: Some(content),
+                ..
+            }) => {
                 let mut content: Value = serde_json::from_slice(&content).unwrap();
-                Some((content["name"].as_str().unwrap().to_owned(), content["value"].take()))
+                Some((
+                    content["name"].as_str().unwrap().to_owned(),
+                    content["value"].take(),
+                ))
             }
             _ => None,
         };
@@ -207,7 +222,8 @@ impl Kept {
     }
 
     fn lately(&self) -> bool {
-        self.renewed.is_some_and(|it| self.now - it < Span::seconds(30))
+        self.renewed
+            .is_some_and(|it| self.now - it < Span::seconds(30))
     }
 
     fn told(&self) -> Value {
@@ -398,7 +414,13 @@ impl Line {
         if dies == Some(true) {
             self.die().await;
         }
-        if self.loses.lock().unwrap().take_if(|it| *it == name).is_some() {
+        if self
+            .loses
+            .lock()
+            .unwrap()
+            .take_if(|it| *it == name)
+            .is_some()
+        {
             return Err(CloudError::Failed);
         }
         done
@@ -413,11 +435,17 @@ impl Storage for Line {
         _: Duration,
     ) -> BoxFuture<'a, Result<Value, CloudError>> {
         let items = with["p_items"].as_array().into_iter().flatten();
-        let items = items.map(|it| it["name"].as_str().unwrap().to_owned()).collect();
+        let items = items
+            .map(|it| it["name"].as_str().unwrap().to_owned())
+            .collect();
         Box::pin(self.ask(name, items, move |kept| kept.run(name, &with)))
     }
 
-    fn items(&self, after: i64, most: usize) -> BoxFuture<'_, Result<Vec<(i64, Item)>, CloudError>> {
+    fn items(
+        &self,
+        after: i64,
+        most: usize,
+    ) -> BoxFuture<'_, Result<Vec<(i64, Item)>, CloudError>> {
         Box::pin(self.ask("items", Vec::new(), move |kept| {
             let mut all = kept.items.clone();
             all.retain(|it| it.0 > after);
@@ -456,7 +484,12 @@ impl Here {
 
     /// How often it was told to do this.
     pub(super) fn count(&self, what: &str) -> usize {
-        self.did.lock().unwrap().iter().filter(|it| *it == what).count()
+        self.did
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|it| *it == what)
+            .count()
     }
 }
 
@@ -520,13 +553,19 @@ impl World for Here {
             let (id, text) = (word("id"), word("text"));
             self.note(format!("say {id}"));
             let name = id.clone();
-            store(&self.db, move |db| db.jake_add_message(&id, &text, Utc::now())).await?;
+            store(&self.db, move |db| {
+                db.jake_add_message(&id, &text, Utc::now())
+            })
+            .await?;
             Ok(name)
         })
     }
 
     fn ask(&self, from: String, request: Value, far: bool) -> BoxFuture<'_, ()> {
-        self.note(format!("ask {} {from} {far}", request["op"].as_str().unwrap_or_default()));
+        self.note(format!(
+            "ask {} {from} {far}",
+            request["op"].as_str().unwrap_or_default()
+        ));
         Box::pin(async {})
     }
 }
@@ -588,7 +627,8 @@ impl Computer {
     }
 
     pub(super) async fn hears(&self, text: &str) {
-        self.change(|db| db.jake_add_message(text, text, Utc::now()).unwrap()).await;
+        self.change(|db| db.jake_add_message(text, text, Utc::now()).unwrap())
+            .await;
     }
 
     pub(super) async fn knows(&self, text: &str) -> bool {

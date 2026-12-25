@@ -283,9 +283,9 @@ pub(crate) struct House {
 const UNREACHED: &str = "Noyce cannot ask which computer Jake is on. Check the connection.";
 const SIGNED_OUT: &str =
     "Jake is on your other computers. Sign in to Noyce here to go on with him.";
-const LEFT_BEHIND: &str =
-    "Jake got a new key that did not reach this computer. Settings > Jake shows how to add it again.";
-const COPY: &str = "Jake lives in your account now. Add this computer in Settings > Jake to go on with him here.";
+const LEFT_BEHIND: &str = "Jake got a new key that did not reach this computer. Settings > Jake shows how to add it again.";
+const COPY: &str =
+    "Jake lives in your account now. Add this computer in Settings > Jake to go on with him here.";
 const MOVING: &str = "Jake is on his way to another computer. That takes less than a minute.";
 const OLDER: &str = "Your account answered with an older state of Jake than this computer has seen. Nothing was changed here.";
 const WRONG: &str = "Something of Jake's in your account was not written by one of your devices. This computer kept what it had.";
@@ -540,10 +540,7 @@ impl House {
                     state.asked = None;
                 }
             }
-            let new = !state
-                .seat
-                .as_ref()
-                .is_some_and(|it| Arc::ptr_eq(it, seat));
+            let new = !state.seat.as_ref().is_some_and(|it| Arc::ptr_eq(it, seat));
             new || matches!(state.role, Role::Away)
         };
         if !new {
@@ -593,7 +590,11 @@ impl House {
             let settings = db.jake_settings()?;
             let mut next = settings.clone();
             let known = |id: &str| there.iter().find(|it| it.id == id).cloned();
-            next.machines = settings.machines.iter().filter_map(|it| known(&it.id)).collect();
+            next.machines = settings
+                .machines
+                .iter()
+                .filter_map(|it| known(&it.id))
+                .collect();
             for it in there {
                 if next.machines.iter().all(|known| known.id != it.id) {
                     next.machines.push(it);
@@ -705,7 +706,10 @@ impl House {
         if known.is_ok_and(|it| it.iter().any(|(_, text)| !text.trim().is_empty())) {
             return true;
         }
-        let rows = store(&self.db, |db| Ok((db.jake_settings()?.met, db.jake_rows()?))).await;
+        let rows = store(&self.db, |db| {
+            Ok((db.jake_settings()?.met, db.jake_rows()?))
+        })
+        .await;
         rows.is_ok_and(|(met, rows)| {
             met && rows.iter().any(|(key, row)| {
                 let theirs = key.starts_with("jake_message/") && row["about"].is_null();
@@ -1261,7 +1265,11 @@ impl House {
     /// without, this computer stops and has no time left.
     async fn give(&self, seat: &Seated, epoch: i64, to: Option<&str>) -> Result<(), Trouble> {
         self.state().leaving = true;
-        if to.is_none() && tokio::time::timeout(LAST_WORK, self.world.pack(None)).await.is_err() {
+        if to.is_none()
+            && tokio::time::timeout(LAST_WORK, self.world.pack(None))
+                .await
+                .is_err()
+        {
             tracing::debug!("the newest work of Jake's tasks stays here");
         }
         let last = async {

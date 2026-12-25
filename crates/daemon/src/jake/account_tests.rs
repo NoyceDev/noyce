@@ -72,7 +72,8 @@ impl Side {
     }
 
     async fn hears(&self, text: &str) {
-        self.with(|db| db.jake_add_message(text, text, Utc::now()).unwrap()).await;
+        self.with(|db| db.jake_add_message(text, text, Utc::now()).unwrap())
+            .await;
     }
 
     async fn rows(&self) -> BTreeMap<String, Value> {
@@ -85,7 +86,8 @@ fn on_disk(file: &Path) -> Vec<u8> {
     let name = file.file_name().unwrap().to_str().unwrap();
     let all = std::fs::read_dir(file.parent().unwrap()).unwrap().flatten();
     let its = all.filter(|it| it.file_name().to_str().unwrap().starts_with(name));
-    its.flat_map(|it| std::fs::read(it.path()).unwrap()).collect()
+    its.flat_map(|it| std::fs::read(it.path()).unwrap())
+        .collect()
 }
 
 fn has(bytes: &[u8], text: &str) -> bool {
@@ -94,7 +96,9 @@ fn has(bytes: &[u8], text: &str) -> bool {
 
 #[tokio::test]
 async fn all_of_him_is_on_the_next_computer_and_the_account_can_read_none_of_it() {
-    if !on_its_own("jake::account::tests::all_of_him_is_on_the_next_computer_and_the_account_can_read_none_of_it") {
+    if !on_its_own(
+        "jake::account::tests::all_of_him_is_on_the_next_computer_and_the_account_can_read_none_of_it",
+    ) {
         return;
     }
     let cloud = Cloud::new(3, 1);
@@ -124,7 +128,10 @@ async fn all_of_him_is_on_the_next_computer_and_the_account_can_read_none_of_it(
     assert_eq!((said.len(), &*said[0].text), (1, "Blue it is."));
     let settings = two.with(|db| db.jake_settings().unwrap()).await;
     assert_eq!(settings.keep_days, Some(30));
-    assert_eq!(settings.concurrency, before, "how much he may use is said to each computer");
+    assert_eq!(
+        settings.concurrency, before,
+        "how much he may use is said to each computer"
+    );
     assert_eq!(cloud.read()["memory/me"], "Likes blue.");
 
     // Nothing changed, so nothing is written, by either of them and also after a start.
@@ -133,7 +140,8 @@ async fn all_of_him_is_on_the_next_computer_and_the_account_can_read_none_of_it(
     assert_eq!(two.push().await, Ok(0), "the copy is exact");
 
     // What is deleted on one is gone on the other.
-    two.with(|db| db.jake_drop_row("jake_list_item/1").unwrap()).await;
+    two.with(|db| db.jake_drop_row("jake_list_item/1").unwrap())
+        .await;
     assert_eq!(two.push().await, Ok(1));
     assert!(!cloud.read().contains_key("row/jake_list_item/1"));
 }
@@ -154,14 +162,23 @@ async fn a_sign_in_is_never_readable_on_the_disk() {
     one.hears("in the file, as a check of this test").await;
     one.push().await.unwrap();
     let name = "connection/github";
-    one.account.write(&one.seat, 1, name, Some(value.clone())).await.unwrap();
+    one.account
+        .write(&one.seat, 1, name, Some(value.clone()))
+        .await
+        .unwrap();
     two.pull().await;
     let request = json!({"kind": "do", "request": {"type": "jake_sign_in", "tokens": value}});
-    two.account.leave(&two.seat, &id(7), &request).await.unwrap();
+    two.account
+        .leave(&two.seat, &id(7), &request)
+        .await
+        .unwrap();
     let clean = || {
         for name in ["one.db", "two.db"] {
             let bytes = on_disk(&file(name));
-            assert!(has(&bytes, "as a check of this test"), "it reads what is there");
+            assert!(
+                has(&bytes, "as a check of this test"),
+                "it reads what is there"
+            );
             assert!(TOKENS.iter().all(|it| !has(&bytes, it)), "{name}");
         }
     };
@@ -197,7 +214,14 @@ async fn a_newer_and_an_older_noyce_together_lose_nothing() {
     cloud.write("settings", Some(&json!({"met": true, "garden": true})), 1);
     let pulled = one.pull().await;
     assert!(pulled.newer && !pulled.wrong);
-    let newer = cloud.kept().items.iter().find(|it| it.1.format == 2).unwrap().1.clone();
+    let newer = cloud
+        .kept()
+        .items
+        .iter()
+        .find(|it| it.1.format == 2)
+        .unwrap()
+        .1
+        .clone();
 
     // This one changes the message and the settings, also after a start.
     let one = one.again().await;
@@ -211,16 +235,30 @@ async fn a_newer_and_an_older_noyce_together_lose_nothing() {
     .await;
     assert_eq!(one.push().await, Ok(2));
     let now = cloud.read();
-    assert_eq!((&now[name]["mood"], &now[name]["error"]), (&json!("sunny"), &json!("later")));
-    assert!(now[name]["shown"].is_null(), "worked out anew by whoever writes the row");
-    assert_eq!((&now["settings"]["garden"], &now["settings"]["keep_days"]), (&json!(true), &json!(3)));
+    assert_eq!(
+        (&now[name]["mood"], &now[name]["error"]),
+        (&json!("sunny"), &json!("later"))
+    );
+    assert!(
+        now[name]["shown"].is_null(),
+        "worked out anew by whoever writes the row"
+    );
+    assert_eq!(
+        (&now["settings"]["garden"], &now["settings"]["keep_days"]),
+        (&json!(true), &json!(3))
+    );
     assert_eq!(now["row/jake_garden/1"], json!({"plant": "fern"}));
-    assert!(cloud.kept().items.iter().any(|it| it.1 == newer), "it is as it was");
+    assert!(
+        cloud.kept().items.iter().any(|it| it.1 == newer),
+        "it is as it was"
+    );
 }
 
 #[tokio::test]
 async fn what_none_of_the_persons_devices_wrote_changes_nothing_here() {
-    if !on_its_own("jake::account::tests::what_none_of_the_persons_devices_wrote_changes_nothing_here") {
+    if !on_its_own(
+        "jake::account::tests::what_none_of_the_persons_devices_wrote_changes_nothing_here",
+    ) {
         return;
     }
     let cloud = Cloud::new(3, 1);
@@ -229,7 +267,8 @@ async fn what_none_of_the_persons_devices_wrote_changes_nothing_here() {
     one.hears("m2").await;
     one.push().await.unwrap();
     let first = cloud.kept().items.clone();
-    one.with(|db| db.jake_message_failed("m1", "changed").unwrap()).await;
+    one.with(|db| db.jake_message_failed("m1", "changed").unwrap())
+        .await;
     one.push().await.unwrap();
     two.pull().await;
     let before = two.rows().await;
@@ -241,7 +280,11 @@ async fn what_none_of_the_persons_devices_wrote_changes_nothing_here() {
         let mut kept = cloud.kept();
         kept.position += 1;
         let at = kept.position;
-        let of = kept.items.iter_mut().find(|it| it.1.name == names[0]).unwrap();
+        let of = kept
+            .items
+            .iter_mut()
+            .find(|it| it.1.name == names[0])
+            .unwrap();
         change(&mut of.1);
         of.0 = at;
     };
@@ -249,27 +292,57 @@ async fn what_none_of_the_persons_devices_wrote_changes_nothing_here() {
         let found = first.iter().find(|it| it.1.name == *name);
         found.unwrap().1.clone()
     };
-    let now = cloud.kept().items.iter().find(|it| it.1.name == names[0]).unwrap().1.clone();
+    let now = cloud
+        .kept()
+        .items
+        .iter()
+        .find(|it| it.1.name == names[0])
+        .unwrap()
+        .1
+        .clone();
     let lies: [(&str, Box<dyn Fn(&mut Item)>); 5] = [
-        ("an older version again", Box::new(|it| *it = good(&names[0]))),
-        ("an older one under a new number", Box::new(|it| {
-            *it = Item { version: 9, ..good(&names[0]) };
-        })),
-        ("another message in its place", Box::new(|it| {
-            it.sealed = good(&names[1]).sealed;
-            it.version = 9;
-        })),
-        ("something of its own", Box::new(|it| {
-            it.sealed = vec![7; 80];
-            it.version = 9;
-        })),
-        ("that it was deleted", Box::new(|it| {
-            it.deleted = true;
-            it.version = 9;
-        })),
+        (
+            "an older version again",
+            Box::new(|it| *it = good(&names[0])),
+        ),
+        (
+            "an older one under a new number",
+            Box::new(|it| {
+                *it = Item {
+                    version: 9,
+                    ..good(&names[0])
+                };
+            }),
+        ),
+        (
+            "another message in its place",
+            Box::new(|it| {
+                it.sealed = good(&names[1]).sealed;
+                it.version = 9;
+            }),
+        ),
+        (
+            "something of its own",
+            Box::new(|it| {
+                it.sealed = vec![7; 80];
+                it.version = 9;
+            }),
+        ),
+        (
+            "that it was deleted",
+            Box::new(|it| {
+                it.deleted = true;
+                it.version = 9;
+            }),
+        ),
     ];
     for (what, change) in &lies {
-        let two = Side { account: Account::new(two.db.clone(), two.line.clone()), db: two.db.clone(), line: two.line.clone(), seat: seat(2, 3, 1, 1) };
+        let two = Side {
+            account: Account::new(two.db.clone(), two.line.clone()),
+            db: two.db.clone(),
+            line: two.line.clone(),
+            seat: seat(2, 3, 1, 1),
+        };
         two.account.load().await.unwrap();
         lie(change);
         assert!(two.pull().await.wrong, "{what} is noticed");
@@ -289,22 +362,38 @@ async fn an_answer_that_was_lost_makes_no_second_version() {
     one.hears("m1").await;
     *one.line.loses.lock().unwrap() = Some("noyce_jake_put_all");
     assert_eq!(one.push().await, Err(Trouble::Away));
-    one.with(|db| db.jake_message_failed("m1", "since").unwrap()).await;
+    one.with(|db| db.jake_message_failed("m1", "since").unwrap())
+        .await;
     assert_eq!(one.push().await, Err(Trouble::Behind));
     let pulled = one.pull().await;
     assert!(!pulled.wrong);
     let row = &one.rows().await["jake_message/m1"];
-    assert_eq!(row["error"], "since", "what is here is newer than its own write");
+    assert_eq!(
+        row["error"], "since",
+        "what is here is newer than its own write"
+    );
     assert_eq!(one.push().await, Ok(1), "only what changed since");
     assert_eq!(cloud.read()["row/jake_message/m1"]["error"], "since");
     let kept = cloud.kept();
-    let versions = |name: &str| kept.items.iter().find(|it| it.1.name == hashed(name)).unwrap().1.version;
-    assert_eq!((versions("row/jake_message/m1"), versions("settings")), (2, 1));
+    let versions = |name: &str| {
+        kept.items
+            .iter()
+            .find(|it| it.1.name == hashed(name))
+            .unwrap()
+            .1
+            .version
+    };
+    assert_eq!(
+        (versions("row/jake_message/m1"), versions("settings")),
+        (2, 1)
+    );
 }
 
 #[tokio::test]
 async fn a_text_that_is_too_long_is_cut_and_says_so_and_the_rest_arrives() {
-    if !on_its_own("jake::account::tests::a_text_that_is_too_long_is_cut_and_says_so_and_the_rest_arrives") {
+    if !on_its_own(
+        "jake::account::tests::a_text_that_is_too_long_is_cut_and_says_so_and_the_rest_arrives",
+    ) {
         return;
     }
     let cloud = Cloud::new(3, 1);
@@ -314,20 +403,35 @@ async fn a_text_that_is_too_long_is_cut_and_says_so_and_the_rest_arrives() {
         db.jake_add_message("long", &long, Utc::now()).unwrap();
         db.jake_add_message("short", "Hi", Utc::now()).unwrap();
         // A name that is too long for an item.
-        db.jake_add_message(&"n".repeat(400), "Hi", Utc::now()).unwrap();
+        db.jake_add_message(&"n".repeat(400), "Hi", Utc::now())
+            .unwrap();
     })
     .await;
     one.push().await.unwrap();
     assert_eq!(one.push().await, Ok(0), "cut once, not again and again");
-    assert!(cloud.kept().items.iter().all(|it| it.1.sealed.len() <= MAX_ITEM + 64));
+    assert!(
+        cloud
+            .kept()
+            .items
+            .iter()
+            .all(|it| it.1.sealed.len() <= MAX_ITEM + 64)
+    );
     two.pull().await;
     let rows = two.rows().await;
     let text = rows["jake_message/long"]["text"].as_str().unwrap();
-    assert!(text.ends_with(CUT) && text.len() > 100_000 && long.starts_with(&text[..text.len() - CUT.len()]));
+    assert!(
+        text.ends_with(CUT)
+            && text.len() > 100_000
+            && long.starts_with(&text[..text.len() - CUT.len()])
+    );
     assert_eq!(rows["jake_message/short"]["text"], "Hi");
     assert!(rows.contains_key(&format!("jake_message/{}", "n".repeat(400))));
     // It is deleted by the name it has here.
-    one.with(|db| db.jake_drop_row(&format!("jake_message/{}", "n".repeat(400))).unwrap()).await;
+    one.with(|db| {
+        db.jake_drop_row(&format!("jake_message/{}", "n".repeat(400)))
+            .unwrap()
+    })
+    .await;
     one.push().await.unwrap();
     two.pull().await;
     assert_eq!(two.rows().await.len(), 2);
@@ -335,7 +439,9 @@ async fn a_text_that_is_too_long_is_cut_and_says_so_and_the_rest_arrives() {
 
 #[tokio::test]
 async fn a_computer_that_was_off_for_long_learns_of_deletions_that_were_cleared_away() {
-    if !on_its_own("jake::account::tests::a_computer_that_was_off_for_long_learns_of_deletions_that_were_cleared_away") {
+    if !on_its_own(
+        "jake::account::tests::a_computer_that_was_off_for_long_learns_of_deletions_that_were_cleared_away",
+    ) {
         return;
     }
     let cloud = Cloud::new(3, 1);
@@ -345,7 +451,8 @@ async fn a_computer_that_was_off_for_long_learns_of_deletions_that_were_cleared_
     }
     one.push().await.unwrap();
     two.pull().await;
-    one.with(|db| db.jake_drop_row("jake_message/m2").unwrap()).await;
+    one.with(|db| db.jake_drop_row("jake_message/m2").unwrap())
+        .await;
     one.hears("m4").await;
     one.push().await.unwrap();
     {
@@ -356,15 +463,25 @@ async fn a_computer_that_was_off_for_long_learns_of_deletions_that_were_cleared_
     }
     two.pull().await;
     let there: Vec<String> = two.rows().await.into_keys().collect();
-    assert_eq!(there, ["jake_message/m1", "jake_message/m3", "jake_message/m4"]);
+    assert_eq!(
+        there,
+        ["jake_message/m1", "jake_message/m3", "jake_message/m4"]
+    );
     // Nobody can prove such a deletion, so what it took is kept in a file.
-    let home = std::fs::read_dir(noyce_platform::noyce_home()).unwrap().flatten();
-    let copy = home.map(|it| it.path()).find(|it| it.to_string_lossy().contains("jake-before-"));
+    let home = std::fs::read_dir(noyce_platform::noyce_home())
+        .unwrap()
+        .flatten();
+    let copy = home
+        .map(|it| it.path())
+        .find(|it| it.to_string_lossy().contains("jake-before-"));
     let copy: Value = serde_json::from_slice(&std::fs::read(copy.unwrap()).unwrap()).unwrap();
     assert_eq!(copy["row/jake_message/m2"]["text"], "m2");
     // The same message once more starts as a new one.
     one.hears("m2").await;
-    one.account.pull(&one.seat, cloud.kept().swept).await.unwrap();
+    one.account
+        .pull(&one.seat, cloud.kept().swept)
+        .await
+        .unwrap();
     one.push().await.unwrap();
     two.pull().await;
     assert!(two.rows().await.contains_key("jake_message/m2"));
@@ -381,9 +498,15 @@ async fn with_a_new_key_everything_is_sealed_again() {
     one.hears("m1").await;
     one.push().await.unwrap();
     let name = "connection/github";
-    one.account.write(&one.seat, 1, name, Some(json!("token"))).await.unwrap();
+    one.account
+        .write(&one.seat, 1, name, Some(json!("token")))
+        .await
+        .unwrap();
     two.pull().await;
-    two.account.leave(&two.seat, &id(7), &json!({"kind": "say"})).await.unwrap();
+    two.account
+        .leave(&two.seat, &id(7), &json!({"kind": "say"}))
+        .await
+        .unwrap();
     cloud.kept().generation = 2;
     assert_eq!(one.push().await, Ok(0), "it does not know yet");
     one.hears("m2").await;
@@ -399,7 +522,10 @@ async fn with_a_new_key_everything_is_sealed_again() {
     assert_eq!(old, Err(Trouble::Key));
     assert_eq!(two.rows().await.len(), 1);
     // With the new one it goes on, and what waited to be left is sealed with it.
-    let two = Side { seat: seat(2, 3, 1, 2), ..two };
+    let two = Side {
+        seat: seat(2, 3, 1, 2),
+        ..two
+    };
     two.pull().await;
     assert_eq!(two.rows().await.len(), 2);
     two.account.send(&two.seat).await.unwrap();
@@ -431,7 +557,9 @@ async fn only_what_an_approved_device_left_is_read() {
 
 #[tokio::test]
 async fn of_a_file_only_its_name_and_where_it_is_go_to_the_account() {
-    if !on_its_own("jake::account::tests::of_a_file_only_its_name_and_where_it_is_go_to_the_account") {
+    if !on_its_own(
+        "jake::account::tests::of_a_file_only_its_name_and_where_it_is_go_to_the_account",
+    ) {
         return;
     }
     let cloud = Cloud::new(3, 1);
@@ -440,7 +568,8 @@ async fn of_a_file_only_its_name_and_where_it_is_go_to_the_account() {
     let file = chat::folder().join("plan.png");
     std::fs::write(&file, "what is in the picture").unwrap();
     let text = format!("Look: {}", file.display());
-    one.with(|db| db.jake_add_message("m1", &text, Utc::now()).unwrap()).await;
+    one.with(|db| db.jake_add_message("m1", &text, Utc::now()).unwrap())
+        .await;
     one.push().await.unwrap();
     let there = cloud.read();
     let about = json!({"name": "plan.png", "type": "image/png", "size": 22, "device": id(1)});
@@ -479,15 +608,25 @@ async fn an_item_is_written_once_and_whoever_follows_it_is_told() {
     assert!(told(&his).await);
     assert_eq!(two.account.read(name), Some(json!({"a": 1})));
     // The account did not take it: then it is not so here either.
-    one.line.cut.store(true, std::sync::atomic::Ordering::Relaxed);
+    one.line
+        .cut
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(write(Some(json!({"a": 2}))).await, Err(Trouble::Away));
     assert_eq!(one.account.read(name), Some(json!({"a": 1})));
-    one.line.cut.store(false, std::sync::atomic::Ordering::Relaxed);
+    one.line
+        .cut
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     write(None).await.unwrap();
     two.pull().await;
-    assert_eq!((one.account.read(name), two.account.read(name)), (None, None));
+    assert_eq!(
+        (one.account.read(name), two.account.read(name)),
+        (None, None)
+    );
     // Rows have a table, and are never written this way.
-    let row = one.account.write(&one.seat, 1, "row/jake_message/1", Some(json!({}))).await;
+    let row = one
+        .account
+        .write(&one.seat, 1, "row/jake_message/1", Some(json!({})))
+        .await;
     assert!(matches!(row, Err(Trouble::Here(_))));
     assert_eq!(OWNER, one.seat.owner);
 }

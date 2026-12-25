@@ -672,8 +672,10 @@ pub(super) async fn elsewhere(
     }
     let (on, why) = house.elsewhere();
     let op = request["op"].as_str().unwrap_or("state");
-    let reads = matches!(op, "state" | "thread" | "search" | "copies" | "seen" | "wake")
-        || op == "memory" && request["text"].is_null();
+    let reads = matches!(
+        op,
+        "state" | "thread" | "search" | "copies" | "seen" | "wake"
+    ) || op == "memory" && request["text"].is_null();
     if reads {
         return Some(Elsewhere::Look(why));
     }
@@ -916,7 +918,9 @@ impl World for Noyce {
     fn pack<'a>(&'a self, to: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             save_work(&self.db).await?;
-            let seat = house().and_then(|it| it.seat()).ok_or("Jake is not here.")?;
+            let seat = house()
+                .and_then(|it| it.seat())
+                .ok_or("Jake is not here.")?;
             let work = !work::packs().is_empty();
             let mut done = Ok(());
             for machine in seat.computers().filter(|it| it.id != seat.me) {

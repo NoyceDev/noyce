@@ -318,11 +318,7 @@ impl Device {
 
     /// The room of one note from device to device.
     fn note_room(&self, sender: &str, recipient: &str, salt: &[u8]) -> String {
-        let place = format!(
-            "{}|{sender}|{recipient}|{}",
-            self.account,
-            encode_hex(salt)
-        );
+        let place = format!("{}|{sender}|{recipient}|{}", self.account, encode_hex(salt));
         format!("noyce-jake-note-v1|{}", encode_hex(&Sha256::digest(place)))
     }
 
@@ -1480,7 +1476,10 @@ mod tests {
         assert_eq!(*proof, *first.proof(ACCOUNT).unwrap());
         // Another account, the next generation, another secret: another proof each time.
         assert_ne!(*proof, *first.proof(OTHER).unwrap());
-        assert_ne!(*proof, *first.next([7; 32]).unwrap().proof(ACCOUNT).unwrap());
+        assert_ne!(
+            *proof,
+            *first.next([7; 32]).unwrap().proof(ACCOUNT).unwrap()
+        );
         assert_ne!(
             *proof,
             *JakeKey::first([6; 32], [8; 32]).proof(ACCOUNT).unwrap()
@@ -1535,7 +1534,10 @@ mod tests {
         let mut known = crate::jake::roster::Memory::default();
         assert_eq!(known.inherit(content.as_bytes()), Ok(()));
         let desk = known.get(&word(&file["ids"][0])).unwrap();
-        assert_eq!((desk.name.as_str(), desk.first_seen), ("Desk", 1_800_000_000));
+        assert_eq!(
+            (desk.name.as_str(), desk.first_seen),
+            ("Desk", 1_800_000_000)
+        );
     }
 
     #[test]

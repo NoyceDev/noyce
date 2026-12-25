@@ -364,9 +364,7 @@ impl Memory {
                 }
             })
             .collect();
-        all.sort_by(|a, b| {
-            (b.since, b.first_seen, &a.id).cmp(&(a.since, a.first_seen, &b.id))
-        });
+        all.sort_by(|a, b| (b.since, b.first_seen, &a.id).cmp(&(a.since, a.first_seen, &b.id)));
         all
     }
 }
@@ -500,7 +498,13 @@ mod tests {
         // Seen again, it is the same note from the same day.
         memory.take(&swapped, 300);
         assert_eq!(
-            memory.get(&phone().id).unwrap().renamed.as_ref().unwrap().since,
+            memory
+                .get(&phone().id)
+                .unwrap()
+                .renamed
+                .as_ref()
+                .unwrap()
+                .since,
             200
         );
         // The list as it was takes the note away, and first seen stays.
@@ -561,7 +565,11 @@ mod tests {
         list = list.with(lost.clone()).unwrap();
         memory.take(&list, 200);
         // Two more appear in one list, at the moment the lost one could still write it.
-        list = list.with(late.clone()).unwrap().with(plant.clone()).unwrap();
+        list = list
+            .with(late.clone())
+            .unwrap()
+            .with(plant.clone())
+            .unwrap();
         memory.take(&list, 300);
         let asked = memory.staying(&list, &lost.id, &old.id);
         let shown: Vec<(&str, bool)> = asked.iter().map(|it| (it.id.as_str(), it.since)).collect();
@@ -569,7 +577,11 @@ mod tests {
         marked.sort_unstable();
         assert_eq!(
             shown,
-            [(marked[0], true), (marked[1], true), (old.id.as_str(), false)]
+            [
+                (marked[0], true),
+                (marked[1], true),
+                (old.id.as_str(), false)
+            ]
         );
         // A device that came late saw all of them at once: it marks every other one.
         let mut young = Memory::default();

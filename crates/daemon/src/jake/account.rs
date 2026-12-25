@@ -77,7 +77,8 @@ pub(super) trait Storage: Send + Sync {
         within: Duration,
     ) -> BoxFuture<'a, Result<Value, CloudError>>;
     /// The next items written after a position, each with its own.
-    fn items(&self, after: i64, most: usize) -> BoxFuture<'_, Result<Vec<(i64, Item)>, CloudError>>;
+    fn items(&self, after: i64, most: usize)
+    -> BoxFuture<'_, Result<Vec<(i64, Item)>, CloudError>>;
     /// The messages that wait, the oldest first.
     fn waiting(&self) -> BoxFuture<'_, Result<Vec<Message>, CloudError>>;
 }
@@ -102,7 +103,11 @@ impl Storage for Live {
         })
     }
 
-    fn items(&self, after: i64, most: usize) -> BoxFuture<'_, Result<Vec<(i64, Item)>, CloudError>> {
+    fn items(
+        &self,
+        after: i64,
+        most: usize,
+    ) -> BoxFuture<'_, Result<Vec<(i64, Item)>, CloudError>> {
         Box::pin(async move {
             let auth = link::auth(&self.0).await.map_err(|_| CloudError::Failed)?;
             let rest = Rest {
@@ -236,7 +241,9 @@ impl std::fmt::Display for Trouble {
             Self::Key => "This computer is getting Jake's new key. Try again in a moment.",
             Self::NotSetUp => "Your account is not ready for Jake yet.",
             Self::Behind => "Something of Jake's changed at the same moment. Try again.",
-            Self::Full => "Your account has no room for more of Jake. Delete old messages or lists.",
+            Self::Full => {
+                "Your account has no room for more of Jake. Delete old messages or lists."
+            }
             Self::Away => "Noyce cannot reach your account. Check the connection.",
             Self::Here(why) => why,
         })
@@ -362,7 +369,8 @@ impl Account {
             // This one may know what an older one could only keep.
             mark.position = 0;
             let unknown = |it: &&JakeItem| {
-                it.more.is_some() || it.sealed.is_some() && !matches!(Place::of(&it.name), Place::Held)
+                it.more.is_some()
+                    || it.sealed.is_some() && !matches!(Place::of(&it.name), Place::Held)
             };
             let again = kept.items.values().filter(unknown);
             kept.again = again.map(|it| it.hashed.clone()).collect();
@@ -397,7 +405,9 @@ impl Account {
     pub(super) async fn fits(&self, seat: &Seated) -> bool {
         let kept = self.kept.lock().await;
         let known = kept.items.values().find(|it| !it.name.starts_with('?'));
-        known.is_none_or(|it| seat.ring.newest().item_name(&it.name).ok().as_ref() == Some(&it.hashed))
+        known.is_none_or(|it| {
+            seat.ring.newest().item_name(&it.name).ok().as_ref() == Some(&it.hashed)
+        })
     }
 
     /// Changes how far this computer is.
@@ -887,12 +897,7 @@ impl Account {
     }
 
     /// Takes a waiting message that becomes no item. True for the one call that took it.
-    pub(super) async fn taken(
-        &self,
-        seat: &Seated,
-        epoch: i64,
-        id: &str,
-    ) -> Result<bool, Trouble> {
+    pub(super) async fn taken(&self, seat: &Seated, epoch: i64, id: &str) -> Result<bool, Trouble> {
         let with = json!({"p_proof": bytea(&seat.proof), "p_epoch": epoch, "p_id": id});
         let within = Duration::from_secs(10);
         let taken = self.storage.call("noyce_jake_taken", with, within).await?;
@@ -1512,7 +1517,10 @@ fn sort(machines: &mut [JakeMachine], order: &[String]) {
 
 /// The person's settings from the account with what belongs to this computer, and what this
 /// Noyce does not know of them.
-fn settled(here: &JakeSettings, theirs: Value) -> Result<(JakeSettings, Map<String, Value>), Error> {
+fn settled(
+    here: &JakeSettings,
+    theirs: Value,
+) -> Result<(JakeSettings, Map<String, Value>), Error> {
     let mut all = json!(here);
     let mut more = Map::new();
     let theirs = match theirs {
