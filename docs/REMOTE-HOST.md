@@ -71,7 +71,7 @@ When you used **Remove a device everywhere** for a lost phone or computer, the h
 noyce host let-in <code>
 ```
 
-A phone or computer that has Jake's newest key can also say yes, in Settings under **Lost a device?**, so you do not have to log in to the host for that.
+A phone or computer that reads Jake can also say yes, in Settings under **Lost a device?**, so you do not have to log in to the host for that. It counts when the host reads Jake too and knew that device before the loss; otherwise let the device in at the host.
 
 A host that cannot reach your account closes Remote after 60 minutes, and after 15 minutes once a device was removed as lost, because it cannot know whether another one was. It opens again by itself when the account answers.
 
