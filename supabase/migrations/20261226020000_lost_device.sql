@@ -64,9 +64,7 @@ create table if not exists public.noyce_lost (
   -- Lost devices among Jake's, the last one first: a bag holds a laptop and a phone. One is still to
   -- be taken off while his list names it.
   jake_devices text[] not null default '{}'
-    check (cardinality(jake_devices) <= 32 and array_to_string(jake_devices, ',') ~ '^([0-9a-f]{32}(,|$))*$'),
-  -- A yes counts only with a key of Jake's after this generation: the lost device has this one.
-  jake_after bigint not null default 0 check (jake_after >= 0)
+    check (cardinality(jake_devices) <= 32 and array_to_string(jake_devices, ',') ~ '^([0-9a-f]{32}(,|$))*$')
 );
 alter table public.noyce_lost enable row level security;
 drop policy if exists lost_owner on public.noyce_lost;
@@ -76,10 +74,11 @@ revoke all on public.noyce_lost from anon, authenticated;
 grant select on public.noyce_lost to authenticated;
 comment on table public.noyce_lost is 'That the person removed a lost device, when, and what they called it. Read only; written by noyce_lost_device.';
 
--- The yes of a device that has Jake's key, made for this one request. A computer checks it with
--- its own copy of the key, so anybody may write here.
+-- The yes of one of Jake's devices, made for this one request, with a mark for each of his
+-- computers (31 at most). A computer checks with its own key which device made it, so anybody may
+-- write here.
 alter table public.spawnt_device_requests add column if not exists vouch jsonb
-  check (vouch is null or pg_column_size(vouch) <= 1000);
+  check (vouch is null or pg_column_size(vouch) <= 4000);
 
 -- Every rule of every Noyce table also asks whether the sign-in still exists. It walks what is
 -- there, so rules from earlier files are not repeated here and one of them cannot be forgotten.
@@ -189,7 +188,7 @@ begin
   return jsonb_build_object(
     'step', coalesce(was.step, 0), 'at', was.at, 'press', was.press, 'name', was.name,
     'desktops', to_jsonb(coalesce(was.desktops, '{}'::text[])),
-    'jake_devices', to_jsonb(coalesce(was.jake_devices, '{}'::text[])), 'jake_after', coalesce(was.jake_after, 0),
+    'jake_devices', to_jsonb(coalesce(was.jake_devices, '{}'::text[])),
     'sessions', (
       select coalesce(jsonb_agg(jsonb_build_object(
         'since', floor(extract(epoch from s.created_at))::bigint,
@@ -215,7 +214,6 @@ as $$
 declare
   me uuid := public.noyce_signed_in();
   mine text := current_setting('request.jwt.claims', true)::jsonb ->> 'session_id';
-  known bigint := 0;
 begin
   -- One at a time for an account. Who waited here may have been signed out by the one before.
   perform pg_advisory_xact_lock(hashtextextended('noyce_lost|' || me::text, 0));
@@ -234,16 +232,12 @@ begin
   -- A phone that is still the person's saves its address again when it connects.
   delete from public.gnomcode_push_subscription where user_id = me;
 
-  if p_jake is not null then
-    select h.generation into known from public.noyce_jake_holder h where h.user_id = me;
-  end if;
-  insert into public.noyce_lost as l (user_id,step,press,name,desktops,jake_devices,jake_after)
-    values (me, 1, p_press, p_name, array_remove(array[p_desktop], null), array_remove(array[p_jake], null), coalesce(known, 0))
+  insert into public.noyce_lost as l (user_id,step,press,name,desktops,jake_devices)
+    values (me, 1, p_press, p_name, array_remove(array[p_desktop], null), array_remove(array[p_jake], null))
   on conflict (user_id) do update set
     step = l.step + 1, at = now(), press = excluded.press, name = excluded.name,
     desktops = (excluded.desktops || l.desktops)[1:32],
-    jake_devices = (excluded.jake_devices || l.jake_devices)[1:32],
-    jake_after = greatest(l.jake_after, excluded.jake_after);
+    jake_devices = (excluded.jake_devices || l.jake_devices)[1:32];
   return public.noyce_lost_state();
 end;
 $$;

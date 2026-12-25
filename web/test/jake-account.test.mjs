@@ -3,6 +3,7 @@
 import test, { after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
+import { createHash } from 'node:crypto';
 import { account, fixture, key, open, phone, proofOf, seal } from './jake-standin.mjs';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
@@ -14,7 +15,7 @@ delete globalThis.BroadcastChannel;
 const { JakeAccount, NotSetUp } = await import('../app-ui/data/jake-account.ts');
 const { NOT_APPROVED } = await import('../app-ui/data/jake.ts');
 const { CommandError } = await import('../app-ui/data/source.ts');
-const { itemName, NOT_HIS, OLDER_COPY } = await import('../lib/jake-vault.mjs');
+const { itemName, NOT_HIS, OLDER_COPY, sumOf } = await import('../lib/jake-vault.mjs');
 
 const { supabase } = await import('../lib/supabase.ts');
 after(() => supabase.auth.stopAutoRefresh());
@@ -28,14 +29,20 @@ const settle = async (ready) => { for (let i = 0; i < 200 && !await ready(); i +
 function server() {
   const it = { rows: new Map(), position: 0, swept: 0, generation: 2, inbox: new Map(), asked: [], fails: null, none: false };
   const asks = (what) => { it.asked.push(what); if (it.fails) throw it.fails; };
-  it.put = async (name, value, { with_ = key, format = 1, deleted = false } = {}) => {
+  it.put = async (name, value, { with_ = key, format = 1, deleted = false, all } = {}) => {
     const hashed = await itemName(with_, name), version = (it.rows.get(hashed)?.version ?? 0) + 1;
     const place = `noyce-jake-item-v1|${account}|${with_.generation}|${format}|${hashed}|${version}|${deleted ? 1 : 0}`;
-    const row = { name: hashed, version, generation: with_.generation, format, position: ++it.position, deleted, sealed: seal(with_.secret, place, deleted ? '' : JSON.stringify({ name, value })) };
+    const row = { name: hashed, version, generation: with_.generation, format, position: ++it.position, deleted, sealed: seal(with_.secret, place, deleted ? '' : JSON.stringify({ name, value, all })) };
     it.rows.set(hashed, row);
     return row;
   };
   it.say = (id, text) => it.put(`said/${id}`, { text, at });
+  /** What the computer that writes says of all of it, with every change. */
+  it.all = async () => {
+    const name = await itemName(key, 'all');
+    const there = [...it.rows.values()].filter((row) => !row.deleted && row.name !== name);
+    return it.put('all', await sumOf(there.map((row) => createHash('sha256').update(row.sealed, 'hex').digest('hex'))));
+  };
   it.cloud = {
     holder: async () => { asks('holder'); return it.none ? null : { generation: it.generation, position: it.position, swept: it.swept }; },
     items: async (which, most) => {
@@ -145,9 +152,52 @@ test('what was deleted goes, also when the account has cleared the deletion away
   there.rows.delete(gone.name);
   there.swept = gone.position;
   await there.say('s4', 'Message 4');
+  await there.all();
   await one.jake.sync();
   assert.deepEqual(await one.texts(), ['Message 3', 'Message 4']);
   assert.deepEqual(await phoneOf(there, { shelf: one.shelf }).texts(), ['Message 3', 'Message 4']);
+  // The name again: it counts from one there.
+  await there.say('s2', 'Message 2 again');
+  await there.all();
+  await one.jake.sync();
+  assert.deepEqual([await one.texts(), await one.note()], [['Message 2 again', 'Message 3', 'Message 4'], null]);
+});
+
+test('an account that leaves things out takes nothing from this device', async () => {
+  const there = server();
+  for (const n of [1, 2, 3]) await there.say(`s${n}`, `Message ${n}`);
+  await there.all();
+  const one = phoneOf(there);
+  await one.jake.sync();
+  const all = ['Message 1', 'Message 2', 'Message 3'];
+  assert.deepEqual([await one.texts(), await one.note()], [all, null]);
+  const honest = new Map(there.rows);
+  for (const out of [['said/s1', 'said/s2'], ['said/s1', 'said/s2', 'said/s3', 'all'], ['all', 'said/s3']]) {
+    there.rows = new Map(honest);
+    for (const name of out) there.rows.delete(await itemName(key, name));
+    there.swept = ++there.position;
+    await one.jake.sync();
+    assert.deepEqual([await one.texts(), await one.note()], [all, OLDER_COPY], out.join());
+    assert.deepEqual(await phoneOf(there, { shelf: one.shelf }).texts(), all);
+  }
+  // It shows a new message without what goes with it, and then says there never was one.
+  there.rows = new Map(honest);
+  const { version } = there.rows.get(await itemName(key, 'all'));
+  const row = await there.put('said/s4', { text: 'Message 4', at }, { all: version + 1 });
+  const two = phoneOf(there);
+  await two.jake.sync();
+  there.rows.delete(row.name);
+  there.swept = ++there.position;
+  await two.jake.sync();
+  assert.deepEqual([await two.texts(), await two.note()], [[...all, 'Message 4'], OLDER_COPY]);
+  // The computer that has him writes it again, and this device goes along.
+  there.rows = new Map(honest);
+  there.rows.delete(await itemName(key, 'said/s1'));
+  await there.say('s1', 'Message 1, changed');
+  await there.all();
+  const again = phoneOf(there, { shelf: one.shelf });
+  await again.jake.sync();
+  assert.deepEqual([await again.texts(), await again.note()], [['Message 1, changed', 'Message 2', 'Message 3'], null]);
 });
 
 test('a server that rolls back, swaps or forges is noticed, and this device keeps what it had', async () => {

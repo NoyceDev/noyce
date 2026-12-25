@@ -82,6 +82,7 @@ pub(super) fn seat(me: u8, devices: u8, phones: u8, generation: u8) -> Seated {
         ring,
         devices: (1..=devices).map(member).collect(),
         roster_version: i64::from(devices),
+        alone_since: None,
     }
 }
 
@@ -480,6 +481,8 @@ pub(super) struct Here {
     pub copy: AtomicBool,
     pub busy: AtomicBool,
     pub owner: StdMutex<String>,
+    /// Nothing new can be kept here.
+    pub full: AtomicBool,
     /// The profile whose sign-ins it shares, in the tests of those.
     pub profile: StdMutex<Option<String>>,
     /// What it was told to do.
@@ -569,6 +572,9 @@ impl World for Here {
         Box::pin(async move {
             let word = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
             let (id, text) = (word("id"), word("text"));
+            if self.full.load(Ordering::Relaxed) {
+                return Err("The disk is full.".to_owned());
+            }
             self.note(format!("say {id}"));
             let name = id.clone();
             store(&self.db, move |db| {
@@ -628,6 +634,7 @@ impl Computer {
             copy: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             owner: StdMutex::new(OWNER.to_owned()),
+            full: AtomicBool::new(false),
             profile: StdMutex::default(),
             did: StdMutex::default(),
         });

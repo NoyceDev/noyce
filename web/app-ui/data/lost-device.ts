@@ -35,16 +35,16 @@ export type LostView = {
 export type LostPress = { name: string; desktop?: string; jake?: string };
 
 /**
- * In the place of Jake's id for the lost device, when it is not known whether it reads him. The
- * key it may have then counts as lost: nobody is let in with it.
+ * In the place of Jake's id for the lost device, when it is not known whether it reads him. It may
+ * be any of them then, so no computer takes the yes of one before the person said there whose it is.
  */
 export const MAY_READ_JAKE = '0'.repeat(32);
 const LATER = 'Your account could not be reached. This is done as soon as it can be, also when you close this. Until then the lost device keeps its access.';
 const GONE = 'That device is not waiting any more, or it shows another code now.';
-const NO_YES = 'This device cannot say yes: it does not have Jake\u2019s newest key. Say yes at the computer itself.';
+const NO_YES = 'The yes of this device does not count: it does not read Jake, or it was reported lost. Say yes at the computer itself.';
 const NOT_YET = 'Your account does not have this step yet. Update Noyce, or sign out on the other device.';
 
-type Marker = { step: number; at: string | null; name: string | null; desktops: string[]; jake_devices: string[]; jake_after: number };
+type Marker = { step: number; at: string | null; name: string | null; desktops: string[]; jake_devices: string[] };
 type Cloud = typeof supabase;
 type Failed = { code?: string; message?: string } | null;
 
@@ -59,7 +59,7 @@ function read({ data, error }: { data: unknown; error: Failed }): Marker | 'none
   if (error?.code === 'PT401' || error?.message === 'signed_out') return 'ended';
   const it = data as Marker | null;
   if (error || typeof it?.step !== 'number') throw new Error(LATER);
-  return { ...it, desktops: it.desktops ?? [], jake_devices: it.jake_devices ?? [], jake_after: Number(it.jake_after ?? 0) };
+  return { ...it, desktops: it.desktops ?? [], jake_devices: it.jake_devices ?? [] };
 }
 
 // The press that is still owed, and the computers that were reported lost, for while the account
@@ -111,38 +111,37 @@ export function finishLost(cloud: Cloud, owner: string): Promise<boolean> {
 }
 
 /**
- * What this device has of Jake, as of now. He gets a new key when the lost device is taken off
- * him, and nobody may have opened his devices here since: without this look the phone would not
- * say what is left to do, and its yes would not count.
+ * What this device has of Jake, as of now. Nobody may have opened his devices here since the loss:
+ * without this look the phone would not say what is left to do, and its yes would miss a computer.
  */
 const newestJake = async (owner: string) => { await ownKey(true).catch(() => null); return keptJake(owner); };
 
-const mayVouch = (jake: JakeKept | null, marker: Marker) => {
-  const newest = jake?.keys.at(-1);
-  return newest && newest.generation > marker.jake_after ? newest : null;
-};
+/** This device as it says yes, or null when it is not one of Jake's, or was reported lost itself. */
+const mayVouch = (jake: JakeKept | null, marker: Marker) => (jake?.keys.length && !marker.jake_devices.includes(jake.id)
+  ? { local: jake.pair, me: jake.id, members: jake.members ?? [] } : null);
 
 /**
- * What a request of this device at a computer needs. With Jake's key it writes its own yes, so
- * nobody has to walk there. Otherwise the person says yes at the computer, comparing this code.
- * `anew`: it has no key to ask with any more and starts over. Its own key is the only one it says
- * yes for: the one in the account may have been put there by somebody else. Null when no device
- * was ever lost, or the account does not say.
+ * What a request of this device at a computer needs. As one of Jake's devices it writes its own yes
+ * (`own`), and where that computer knew it before the loss nobody has to walk there. Otherwise the
+ * person says yes at the computer, comparing this code. `anew`: it has no key to ask with any more
+ * and starts over. Its own key is the only one it says yes for: the one in the account may have been
+ * put there by somebody else. Null when no device was ever lost, or the account does not say.
  */
-export async function lostEntry(cloud: Cloud, owner: string, computer: string, request: string, publicKey?: string, jake = newestJake): Promise<{ code: string } | 'own' | 'anew' | null> {
+export async function lostEntry(cloud: Cloud, owner: string, computer: string, request: string, publicKey?: string, jake = newestJake): Promise<{ code: string; own: boolean } | 'anew' | null> {
   const marker = await lostMarker(cloud).catch(() => null);
   if (!marker || typeof marker !== 'object' || marker.step < 1) return null;
   if (!publicKey) {
     await cloud.from('spawnt_device_requests').delete().eq('user_id', owner).eq('desktop_id', computer).eq('id', request);
     return 'anew';
   }
-  const key = mayVouch(await jake(owner).catch(() => null), marker);
-  if (key) {
-    const yes = await vouch(key, { account: owner, step: marker.step, computer, request, publicKey });
+  const mine = mayVouch(await jake(owner).catch(() => null), marker);
+  let own = false;
+  if (mine) {
+    const yes = await vouch(mine, { account: owner, step: marker.step, computer, request, publicKey });
     const { error } = await cloud.from('spawnt_device_requests').update({ vouch: yes }).eq('user_id', owner).eq('desktop_id', computer).eq('id', request);
-    if (!error) return 'own';
+    own = !error;
   }
-  return { code: await deviceCode(publicKey) };
+  return { code: await deviceCode(publicKey), own };
 }
 
 const signedIn = async () => (await supabase.auth.getSession().catch(() => null))?.data.session?.user.id;
@@ -206,15 +205,15 @@ export async function letInFrom(source: Source, it: LostWaiting): Promise<LostVi
   if (!far(source)) return source.desktop!.post<LostView>('remote/lost', { type: 'vouch', computer: it.computer, device_id: it.id, code: it.code });
   const owner = await signedIn();
   const marker = owner ? await lostMarker(supabase) : null;
-  const key = owner && marker && typeof marker === 'object' ? mayVouch(await newestJake(owner), marker) : null;
-  if (!owner || !key || !marker || typeof marker !== 'object') throw new Error(NO_YES);
+  const mine = owner && marker && typeof marker === 'object' ? mayVouch(await newestJake(owner), marker) : null;
+  if (!owner || !mine || !marker || typeof marker !== 'object') throw new Error(NO_YES);
   const rows = () => supabase.from('spawnt_device_requests');
   const { data, error } = await rows().select('public_key,revoked').eq('user_id', owner).eq('desktop_id', it.computer).eq('id', it.id).maybeSingle();
   if (error) throw new Error(LATER);
   const publicKey = data?.public_key as string | undefined;
   // The yes is for the key whose code the person saw, not for whatever stands in the account now.
   if (!publicKey || data?.revoked || await deviceCode(publicKey) !== it.code) throw new Error(GONE);
-  const yes = await vouch(key, { account: owner, step: marker.step, computer: it.computer, request: it.id, publicKey });
+  const yes = await vouch(mine, { account: owner, step: marker.step, computer: it.computer, request: it.id, publicKey });
   const wrote = await rows().update({ vouch: yes }).eq('user_id', owner).eq('desktop_id', it.computer).eq('id', it.id).eq('public_key', publicKey);
   if (wrote.error) throw new Error(LATER);
   return phoneView();

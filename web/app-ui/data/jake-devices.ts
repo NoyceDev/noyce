@@ -37,6 +37,8 @@ export type JakeDevicesView = {
   alone_since?: number | null;
   until?: string; wrong?: string | null; code?: string; qr?: string | null;
   account_has_jake?: boolean;
+  /** The device that made a key this computer did not take, after a lost device. The person says whether that was them. */
+  asks?: { id: string; name: string; kind: string; lost: boolean; first_seen?: number | null } | null;
   device?: { id: string; name: string; kind: string }; approved?: string; recovery_code?: string;
   /** A removal that was asked for without saying who stays: nothing is removed, this is the question. */
   confirm?: JakeConfirm;
@@ -80,7 +82,7 @@ const fresh = async (owner: string, known: Kept['known'] = {}): Promise<Kept> =>
   return { offer: { owner_id: owner }, id: await deviceId(pair.publicHex), pair, keys: [], known };
 };
 /** What this phone or browser keeps of Jake, when it was let in to the account that is signed in. */
-export type JakeKept = Pick<Kept, 'keys' | 'members'>;
+export type JakeKept = Pick<Kept, 'id' | 'pair' | 'keys' | 'members'>;
 export async function keptJake(owner: string): Promise<JakeKept | null> {
   const it = await store<Kept | undefined>('readonly', (all) => all.get('jake'));
   return it?.offer.owner_id === owner && !it.cannot ? it : null;

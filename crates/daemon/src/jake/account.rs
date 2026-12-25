@@ -24,7 +24,7 @@ use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use noyce_core::jake::keyring::Keyring;
 use noyce_core::jake::roster::Member;
-use noyce_core::jake::vault::{Item, MAX_ITEM, Message, Read, VaultError, missed};
+use noyce_core::jake::vault::{Item, MAX_ITEM, Message, Read, Seen, VaultError, missed};
 use noyce_core::jake::{JakeMachine, JakeSettings, QUIET, SAID, thread};
 use noyce_store::{Database, Error, JakeItem};
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,10 @@ const MARK: &str = "jake_account";
 const LEAVING: &str = "jake_leaving";
 /// The pref with values the account has to get and may not have yet, sealed, by their names.
 const SAFE: &str = "jake_safe";
+/// The item that says what all the others are: a hash over the last version of each. It is written
+/// with every change, so whoever reads everything can tell whether the account left something out.
+/// Its format stays 1 for good, because an older Noyce has to go on writing it.
+const ALL: &str = "all";
 /// Settings that belong to a computer and not to the person. `machines` and `stay` travel as the
 /// item `computers`.
 const OWN_SETTINGS: [&str; 7] = [
@@ -174,6 +178,9 @@ pub(super) struct Seated {
     pub devices: Vec<Member>,
     /// Of the list of devices this computer has read.
     pub roster_version: i64,
+    /// When it got his key without another device, in seconds: it is the first one, or came back
+    /// with the recovery code.
+    pub alone_since: Option<i64>,
 }
 
 impl Seated {
@@ -274,6 +281,12 @@ pub(super) struct Mark {
     /// What is here is his copy from when he went on at other computers, and it is new to the
     /// account. Until the person says which Jake they keep, it does not run.
     pub old_copy: bool,
+    /// The account left something out that nothing proves deleted. Once he is here everything is
+    /// read again, and what is missing is written again.
+    pub doubt: bool,
+    /// The newest version of [`ALL`] that something known here was written with. An older one
+    /// says nothing about what is missing.
+    pub all: i64,
 }
 
 impl Mark {
@@ -293,9 +306,23 @@ struct Kept {
     again: HashSet<String>,
     /// The account refused a change as made without knowing its last one.
     behind: bool,
+    /// Items that count from a lower version than was seen here, by what the account calls them,
+    /// with the hash of each. One of his devices wrote them. Whether they are the last ones is
+    /// decided once everything new was read.
+    older: BTreeMap<String, (String, Item)>,
+    /// What the account did not have when all of it was read, by what it calls them. It counts
+    /// from one again when it is written.
+    lost: HashSet<String>,
 }
 
 impl Kept {
+    /// The version of [`ALL`] that the next change is written with.
+    fn next(&self) -> i64 {
+        let all = self.items.get(ALL);
+        let all = all.filter(|it| !self.lost.contains(&it.hashed));
+        all.map_or(0, |it| it.seen.version) + 1
+    }
+
     fn called(&self, hashed: &str) -> Option<&JakeItem> {
         // Few are asked for at a time, and never while something waits.
         self.items.values().find(|it| it.hashed == hashed)
@@ -311,6 +338,8 @@ pub(super) struct Pulled {
     pub wrong: bool,
     /// A newer Noyce wrote something this one cannot read.
     pub newer: bool,
+    /// The account left something out that nothing proves deleted. It stays here.
+    pub missing: bool,
 }
 
 /// What one call wrote, and how much is left.
@@ -325,6 +354,16 @@ pub(super) struct Waited {
     pub id: String,
     pub from: String,
     pub content: Value,
+}
+
+/// What waits for him in the account.
+#[derive(Default)]
+pub(super) struct Waiting {
+    pub all: Vec<Waited>,
+    /// So many a newer Noyce wrote. They stay until this one is updated.
+    pub newer: usize,
+    /// So many could not be read or kept here. They stay, and the person hears of it.
+    pub unread: usize,
 }
 
 /// Jake's items in the account and what this computer knows of them.
@@ -456,7 +495,7 @@ impl Account {
         let text = said_mark(&mark)?;
         store(&self.db, move |db| {
             db.atomically(|db| {
-                db.jake_forget_item(None)?;
+                db.jake_forget_items()?;
                 db.conn_execute_pref(LEAVING, "[]")?;
                 db.conn_execute_pref(SAFE, "{}")?;
                 db.conn_execute_pref(MARK, &text)
@@ -472,11 +511,16 @@ impl Account {
     /// Reads what is new in the account up to now and makes what is here the same. With
     /// `mine` in the mark only notes what is there: the person keeps what is here.
     ///
-    /// `swept` is up to where the account cleared deletions away.
-    pub(super) async fn pull(&self, seat: &Seated, mut swept: i64) -> Result<Pulled, Trouble> {
+    /// `swept` is up to where the account cleared deletions away. `holds`: he is on this computer.
+    pub(super) async fn pull(
+        &self,
+        seat: &Seated,
+        mut swept: i64,
+        holds: bool,
+    ) -> Result<Pulled, Trouble> {
         let mut kept = self.kept.lock().await;
         let mut all = Pulled::default();
-        let mut whole = kept.mark.position > 0 && missed(kept.mark.position, swept);
+        let mut whole = missed(kept.mark.position, swept) || holds && kept.mark.doubt;
         loop {
             let began = kept.mark.position;
             let first = if whole { 0 } else { began };
@@ -495,15 +539,11 @@ impl Account {
                     break;
                 };
                 there.extend(page.iter().map(|it| it.1.name.clone()));
-                let news = open(seat, &mut kept, page, &mut all)?;
+                let news = open(seat, &mut kept, page, &mut all, false)?;
                 self.take_in(&mut kept, news, last, &mut all).await?;
                 at = last;
             }
             kept.again.clear();
-            if whole {
-                self.drop_missing(&mut kept, &there, swept, &mut all)
-                    .await?;
-            }
             // With nothing new to read, it is a deletion the account has cleared away since: the
             // name is known here and starts again there.
             let cleared = std::mem::take(&mut kept.behind) && at == first && !whole;
@@ -511,19 +551,19 @@ impl Account {
                 whole = true;
                 continue;
             }
-            if at == first && !whole {
+            if at == first && !whole && kept.older.is_empty() {
                 break;
             }
             // Something may have been cleared away while it was read.
-            let now = self.home(seat).await?.swept;
-            if now == swept {
-                break;
+            let told = self.home(seat).await?;
+            if told.swept != swept && (whole || began == 0 || missed(began, told.swept)) {
+                (whole, swept) = (true, told.swept);
+                continue;
             }
-            whole = whole || began == 0 || missed(began, now);
-            swept = now;
-            if !whole {
-                break;
-            }
+            let there = whole.then_some(&there);
+            self.settle(seat, &mut kept, there, swept.min(told.position), &mut all)
+                .await?;
+            break;
         }
         if !all.names.is_empty() {
             self.tell(&all.names);
@@ -531,43 +571,82 @@ impl Account {
         Ok(all)
     }
 
-    /// Deletes here what the account does not have any more, after all of it was read. Nothing
-    /// proves these deletions, so what was here is set aside first.
-    async fn drop_missing(
+    /// Decides about what counts from one again and, when all of it was read (`there`), about what
+    /// the account does not have any more. Neither is believed on its word alone: only when what
+    /// the computer that wrote last said of all of it, sealed, is what was read.
+    async fn settle(
         &self,
+        seat: &Seated,
         kept: &mut Kept,
-        there: &HashSet<String>,
-        swept: i64,
+        there: Option<&HashSet<String>>,
+        position: i64,
         all: &mut Pulled,
     ) -> Result<(), Trouble> {
-        let gone = kept.items.values().filter(|it| !there.contains(&it.hashed));
-        let gone: Vec<JakeItem> = gone.cloned().collect();
-        if gone.iter().any(|it| it.print.is_some()) && !kept.mark.mine {
-            set_aside(&self.db).await?;
+        if there.is_none() && kept.older.is_empty() {
+            return Ok(());
         }
-        let names: Vec<String> = gone.iter().map(|it| it.name.clone()).collect();
-        let news = gone.into_iter().map(|it| Opened {
-            known: JakeItem {
-                print: None,
-                sealed: None,
-                more: None,
-                ..it
-            },
-            value: None,
-            own: false,
-        });
-        self.take_in(kept, news.collect(), swept, all).await?;
-        // The account starts to count again when one of them comes back.
-        for name in &names {
-            kept.items.remove(name);
+        let proven = self.proven(kept, there);
+        let mut news = Vec::new();
+        if proven {
+            let older = std::mem::take(&mut kept.older);
+            kept.stuck.retain(|it| !older.contains_key(it));
+            let older = older.into_values().map(|it| (0, it.1)).collect();
+            news = open(seat, kept, older, all, true)?;
+        } else if !kept.older.is_empty() {
+            tracing::warn!("the account has an older version of something of Jake's");
+            all.wrong = true;
+            kept.stuck.extend(kept.older.keys().cloned());
         }
-        let forget = |db: &Database| {
-            names
-                .iter()
-                .try_for_each(|name| db.jake_forget_item(Some(name)))
-        };
-        forget(&*self.db.lock().await).map_err(|error| error.to_string())?;
+        let mut lost = None;
+        if let Some(there) = there {
+            let gone = kept.items.values().filter(|it| !there.contains(&it.hashed));
+            let gone: Vec<JakeItem> = gone.cloned().collect();
+            lost = Some(gone.iter().map(|it| it.hashed.clone()).collect());
+            all.missing = !proven && gone.iter().any(lives);
+            kept.mark.doubt = all.missing;
+            let gone = gone.into_iter().filter(|it| proven || !lives(it));
+            news.extend(gone.map(|it| Opened {
+                // What was deleted before may have been written again here since.
+                own: !lives(&it),
+                value: None,
+                known: JakeItem {
+                    print: None,
+                    sealed: None,
+                    more: None,
+                    seen: Seen {
+                        // Nothing is left there to seal with a newer key.
+                        generation: seat.ring.generation(),
+                        ..it.seen
+                    },
+                    ..it
+                },
+            }));
+        }
+        self.take_in(kept, news, position, all).await?;
+        if let Some(lost) = lost {
+            kept.lost = lost;
+        }
         Ok(())
+    }
+
+    /// Whether what is known of the account, or all that is `there`, is what the computer that
+    /// wrote last said it is.
+    fn proven(&self, kept: &Kept, there: Option<&HashSet<String>>) -> bool {
+        let there = |it: &str| there.is_none_or(|there| there.contains(it));
+        let older = |it: &str| kept.older.contains_key(it);
+        let Some(all) = kept.items.get(ALL) else {
+            return false;
+        };
+        if older(&all.hashed) || !there(&all.hashed) || all.seen.version < kept.mark.all {
+            return false;
+        }
+        let known = kept.items.values().filter(|it| lives(it) && it.name != ALL);
+        let known = known.filter(|it| there(&it.hashed) && !older(&it.hashed));
+        let older = kept.older.values().filter(|it| !it.1.deleted);
+        let is = sum(known
+            .map(|it| &*it.seen.digest)
+            .chain(older.map(|it| &*it.0)));
+        self.held().get(ALL) == Some(&json!(is))
     }
 
     /// Makes what is here the same as `news` and remembers it, in one step.
@@ -589,9 +668,7 @@ impl Account {
             let sealed = it.known.sealed.take();
             if let Place::Held = place {
                 let file = name.strip_prefix("file/").filter(|_| it.value.is_none());
-                // Written by the computer he is on. That something is missing proves nothing.
-                let old = kept.items.get(&name).map(|old| &old.seen);
-                let told = !learn && old != Some(&it.known.seen);
+                let told = !learn && !it.own;
                 if let Some(file) = file.and_then(super::hop::own_file).filter(|_| told) {
                     let _ = tokio::fs::remove_file(file).await;
                 }
@@ -674,6 +751,7 @@ impl Account {
                 Some(value) => held.insert(known.name.clone(), value),
                 None => held.remove(&known.name),
             };
+            kept.lost.remove(&known.hashed);
             kept.items.insert(known.name.clone(), known);
         }
     }
@@ -708,6 +786,7 @@ impl Account {
         todo.sort_by_key(|it| (waits(it), it.value.is_none(), !is_first(&it.name)));
         let count = todo.len();
         let (mut call, mut done, mut size) = (Vec::new(), Vec::new(), 0);
+        let with = kept.next();
         for it in todo {
             if call.len() == AT_ONCE || size >= SIZE_AT_ONCE {
                 break;
@@ -718,22 +797,10 @@ impl Account {
                 Some(Local::Accounts) => Some(accounts::carry(&self.db).await?),
                 None => None,
             };
-            let content = value.map(|value| fit(&it.name, value, &seat.me));
-            let sealed = seat.ring.write_item(
-                &seat.owner,
-                &it.name,
-                known.map(|it| &it.seen),
-                FORMAT,
-                salt()?,
-                content.as_deref(),
-            );
-            let (item, seen) = sealed.map_err(|error| error.to_string())?;
+            let content = value.map(|value| fit(&it.name, value, &seat.me, with));
+            let (item, seen) = next(seat, &kept, &it.name, content.as_deref())?;
             size += item.sealed.len();
-            call.push(json!({
-                "name": item.name, "previous": item.version - 1, "generation": item.generation,
-                "format": item.format, "deleted": item.deleted, "sealed": hex(&item.sealed),
-                "inbox": inbox.filter(|_| call.is_empty()),
-            }));
+            call.push(written(&item, inbox.filter(|_| call.is_empty())));
             let place = Place::of(&it.name);
             let value = content.as_deref().filter(|_| matches!(place, Place::Held));
             // Also what this computer could not put in its place.
@@ -753,14 +820,14 @@ impl Account {
             return Ok(Pushed::default());
         }
         let wrote = call.len();
-        let many = i64::try_from(call.len()).unwrap_or(i64::MAX);
+        add_all(seat, &kept, &mut call, &mut done)?;
         let with = json!({"p_proof": bytea(&seat.proof), "p_epoch": epoch, "p_items": call});
         let within = Duration::from_secs(30);
         let last = self.storage.call("noyce_jake_put_all", with, within).await;
         let last = last.map_err(Trouble::from).inspect_err(|why| {
             kept.behind = *why == Trouble::Behind && inbox.is_none();
         })?;
-        self.wrote(&mut kept, done, last.as_i64(), many).await?;
+        self.wrote(&mut kept, done, last.as_i64()).await?;
         Ok(Pushed {
             wrote,
             left: count - wrote,
@@ -773,9 +840,9 @@ impl Account {
         kept: &mut Kept,
         done: Vec<(JakeItem, Option<Value>)>,
         last: Option<i64>,
-        many: i64,
     ) -> Result<(), Trouble> {
         let mut mark = kept.mark.clone();
+        let many = i64::try_from(done.len()).unwrap_or(i64::MAX);
         // Only this computer writes, so nothing of another one can be between.
         if last == Some(mark.position + many) {
             mark.position += many;
@@ -812,43 +879,29 @@ impl Account {
         if same && known.is_none_or(|it| it.seen.generation == seat.ring.generation()) {
             return Ok(());
         }
-        let content = value.as_ref().map(|it| said(name, it, &seat.me));
+        let content = value
+            .as_ref()
+            .map(|it| said(name, it, &seat.me, kept.next()));
         if content.as_ref().is_some_and(|it| it.len() > MAX_ITEM) {
             return Err(format!("{name} is too large for the account.").into());
         }
-        let sealed = seat.ring.write_item(
-            &seat.owner,
-            name,
-            known.map(|it| &it.seen),
-            FORMAT,
-            salt()?,
-            content.as_deref(),
-        );
-        let (item, seen) = sealed.map_err(|error| error.to_string())?;
-        let call = json!({
-            "p_proof": bytea(&seat.proof), "p_epoch": epoch,
-            "p_items": [{
-                "name": item.name, "previous": item.version - 1, "generation": item.generation,
-                "format": item.format, "deleted": item.deleted, "sealed": hex(&item.sealed),
-            }],
-        });
-        let sealed = value.is_some().then_some(item.sealed);
-        let within = Duration::from_secs(20);
-        let last = self
-            .storage
-            .call("noyce_jake_put_all", call, within)
-            .await?;
-        let done = JakeItem {
+        let (item, seen) = next(seat, &kept, name, content.as_deref())?;
+        let mut call = vec![written(&item, None)];
+        let known = JakeItem {
             name: name.to_owned(),
             hashed: item.name,
             seen,
             print: value.as_ref().map(|it| short_print(&it.to_string())),
-            sealed,
+            sealed: value.is_some().then_some(item.sealed),
             format: FORMAT,
             more: None,
         };
-        let done = vec![(done, value)];
-        self.wrote(&mut kept, done, last.as_i64(), 1).await?;
+        let mut done = vec![(known, value)];
+        add_all(seat, &kept, &mut call, &mut done)?;
+        let with = json!({"p_proof": bytea(&seat.proof), "p_epoch": epoch, "p_items": call});
+        let within = Duration::from_secs(20);
+        let last = self.storage.call("noyce_jake_put_all", with, within).await;
+        self.wrote(&mut kept, done, last?.as_i64()).await?;
         drop(kept);
         self.tell(&[name.to_owned()]);
         Ok(())
@@ -934,33 +987,32 @@ impl Account {
         Ok(taken == Value::Bool(true))
     }
 
-    /// The messages that wait and can be opened. What no approved device wrote is thrown away;
-    /// what a newer Noyce wrote waits for an update, and is counted.
-    pub(super) async fn waiting(
-        &self,
-        seat: &Seated,
-        epoch: i64,
-    ) -> Result<(Vec<Waited>, usize), Trouble> {
-        let (mut all, mut newer) = (Vec::new(), 0);
+    /// The messages that wait and can be opened. Only what no approved device wrote is thrown away.
+    pub(super) async fn waiting(&self, seat: &Seated, epoch: i64) -> Result<Waiting, Trouble> {
+        let mut waits = Waiting::default();
         for it in self.storage.waiting().await? {
             let known = seat.devices.iter().any(|device| device.id == it.from);
-            let key = match seat.ring.key(it.generation) {
+            let content = match seat.ring.key(it.generation) {
                 // Its key is on the way here.
                 Err(VaultError::OtherGeneration(of)) if of > seat.ring.generation() => {
                     return Err(Trouble::Key);
                 }
-                key => key.ok().filter(|_| known),
-            };
-            let content = match key.map(|key| key.open_message(&seat.owner, &it, FORMAT)) {
-                Some(Err(VaultError::NewerFormat)) => {
-                    newer += 1;
+                // A device that was removed has that key too, so this may not be from who it says.
+                Err(_) if known => {
+                    waits.unread += 1;
                     continue;
                 }
-                Some(Ok(content)) => serde_json::from_slice(&content).ok(),
-                Some(Err(_)) | None => None,
+                Ok(key) if known => match key.open_message(&seat.owner, &it, FORMAT) {
+                    Err(VaultError::NewerFormat) => {
+                        waits.newer += 1;
+                        continue;
+                    }
+                    content => content.ok(),
+                },
+                _ => None,
             };
-            match content {
-                Some(content) => all.push(Waited {
+            match content.and_then(|it| serde_json::from_slice(&it).ok()) {
+                Some(content) => waits.all.push(Waited {
                     id: it.id,
                     from: it.from,
                     content,
@@ -971,7 +1023,7 @@ impl Account {
                 }
             }
         }
-        Ok((all, newer))
+        Ok(waits)
     }
 
     /// Leaves something for the computer that has him. Kept here, sealed, until the account has it.
@@ -1037,20 +1089,25 @@ impl Account {
         all.is_ok_and(|it| !it.is_empty())
     }
 
-    /// Sends what waits here to the account.
-    pub(super) async fn send(&self, seat: &Seated) -> Result<(), Trouble> {
+    /// Sends what waits here to the account. Answers how many cannot be opened here any more.
+    pub(super) async fn send(&self, seat: &Seated) -> Result<usize, Trouble> {
+        let mut lost = 0;
         for it in store(&self.db, leaving).await? {
             let id = it["id"].as_str().unwrap_or_default().to_owned();
             let mut message = Leaving::deserialize(it).map_err(|error| error.to_string())?;
             if message.generation != seat.ring.generation() || message.from != seat.me {
-                // Jake has a newer key since.
+                // Jake has a newer key since, and nothing older may be read by now. This is no
+                // message from elsewhere: it was sealed here.
                 let was = message.sealed();
-                let was = was.as_ref().zip(seat.ring.key(message.generation).ok());
+                let was = was.as_ref().zip(seat.ring.held(message.generation));
                 let content =
                     was.and_then(|(it, key)| key.open_message(&seat.owner, it, FORMAT).ok());
                 match content {
                     Some(content) => message = seal(seat, &id, &content)?,
-                    None => tracing::warn!("a message for Jake cannot be sent any more"),
+                    None => {
+                        tracing::warn!("a message for Jake cannot be sent any more");
+                        lost += 1;
+                    }
                 }
             }
             if message.generation == seat.ring.generation() {
@@ -1071,7 +1128,7 @@ impl Account {
             })
             .await?;
         }
-        Ok(())
+        Ok(lost)
     }
 }
 
@@ -1222,9 +1279,10 @@ fn short(name: String) -> String {
     format!("{}~{}", &name[..end], short_print(&name))
 }
 
-/// The content of an item.
-fn said(name: &str, value: &Value, by: &str) -> Vec<u8> {
-    json!({"name": name, "value": value, "by": by})
+/// The content of an item. `with` is the version of [`ALL`] it is written with: whoever sees the
+/// one and not the other knows that something is held back.
+fn said(name: &str, value: &Value, by: &str, with: i64) -> Vec<u8> {
+    json!({"name": name, "value": value, "by": by, "all": with})
         .to_string()
         .into_bytes()
 }
@@ -1236,7 +1294,7 @@ fn content_value(content: &[u8]) -> Option<Value> {
 }
 
 /// The content of an item, with its longest texts cut until the account takes it.
-fn fit(name: &str, mut value: Value, by: &str) -> Vec<u8> {
+fn fit(name: &str, mut value: Value, by: &str, with: i64) -> Vec<u8> {
     fn longest(value: &mut Value) -> Option<&mut String> {
         match value {
             Value::String(text) => Some(text),
@@ -1249,14 +1307,14 @@ fn fit(name: &str, mut value: Value, by: &str) -> Vec<u8> {
         }
     }
     loop {
-        let content = said(name, &value, by);
+        let content = said(name, &value, by, with);
         let over = content.len().saturating_sub(MAX_ITEM);
         if over == 0 {
             return content;
         }
         let Some(text) = longest(&mut value).filter(|it| it.len() > 2 * CUT.len()) else {
             // Nothing in it is long, so it is many small things. It is said and not kept.
-            return said(name, &json!(CUT.trim()), by);
+            return said(name, &json!(CUT.trim()), by, with);
         };
         // Signs that are written as several bytes count more, so it takes a few rounds.
         let less = (over * text.len() / content.len()).max(64);
@@ -1269,18 +1327,90 @@ fn fit(name: &str, mut value: Value, by: &str) -> Vec<u8> {
     }
 }
 
-/// Opens what the account has. What cannot be opened stays as it is here.
+/// Whether the account has it, and not only the note that it was deleted.
+fn lives(it: &JakeItem) -> bool {
+    it.print.is_some() || it.sealed.is_some() || !it.seen.understood
+}
+
+/// One hash over the hashes of all that is there, in whatever order they come.
+fn sum<'a>(all: impl Iterator<Item = &'a str>) -> String {
+    let mut all: Vec<&str> = all.collect();
+    all.sort_unstable();
+    print(&all.concat())
+}
+
+/// Seals the next version of an item.
+fn next(
+    seat: &Seated,
+    kept: &Kept,
+    name: &str,
+    content: Option<&[u8]>,
+) -> Result<(Item, Seen), String> {
+    let known = kept.items.get(name);
+    let seen = known.filter(|it| !kept.lost.contains(&it.hashed));
+    let seen = seen.map(|it| &it.seen);
+    let item = seat
+        .ring
+        .write_item(&seat.owner, name, seen, FORMAT, salt()?, content);
+    item.map_err(|error| error.to_string())
+}
+
+/// An item as the account takes it.
+fn written(item: &Item, inbox: Option<&str>) -> Value {
+    json!({
+        "name": item.name, "previous": item.version - 1, "generation": item.generation,
+        "format": item.format, "deleted": item.deleted, "sealed": hex(&item.sealed),
+        "inbox": inbox,
+    })
+}
+
+/// Adds what says what all of it is once `done` is there too.
+fn add_all(
+    seat: &Seated,
+    kept: &Kept,
+    call: &mut Vec<Value>,
+    done: &mut Vec<(JakeItem, Option<Value>)>,
+) -> Result<(), String> {
+    let new: HashSet<&str> = done.iter().map(|it| &*it.0.name).collect();
+    let old = kept.items.values().filter(|it| !new.contains(&*it.name));
+    let is = old.chain(done.iter().map(|it| &it.0));
+    let is = is.filter(|it| lives(it) && it.name != ALL);
+    let value = json!(sum(is.map(|it| &*it.seen.digest)));
+    let (item, seen) = next(
+        seat,
+        kept,
+        ALL,
+        Some(&said(ALL, &value, &seat.me, kept.next())),
+    )?;
+    call.push(written(&item, None));
+    let known = JakeItem {
+        name: ALL.to_owned(),
+        hashed: item.name,
+        seen,
+        print: Some(short_print(&value.to_string())),
+        sealed: Some(item.sealed),
+        format: FORMAT,
+        more: None,
+    };
+    done.push((known, Some(value)));
+    Ok(())
+}
+
+/// Opens what the account has. What cannot be opened stays as it is here. `anew`: whatever was
+/// seen of it.
 fn open(
     seat: &Seated,
     kept: &mut Kept,
     page: Vec<(i64, Item)>,
     all: &mut Pulled,
+    anew: bool,
 ) -> Result<Vec<Opened>, Trouble> {
     let mut news = Vec::new();
     for (_, item) in page {
+        kept.older.remove(&item.name);
         let known = kept.called(&item.name);
         let name = known.map(|it| it.name.clone());
-        let seen = known.map(|it| {
+        let seen = known.filter(|_| !anew).map(|it| {
             let mut seen = it.seen.clone();
             seen.understood &= !kept.again.contains(&item.name);
             seen
@@ -1311,6 +1441,8 @@ fn open(
                     kept.stuck.insert(item.name.clone());
                     continue;
                 }
+                let with = content["all"].as_i64().unwrap_or_default();
+                kept.mark.all = kept.mark.all.max(with);
                 let value = content["value"].clone();
                 // It was written here and the answer was lost, or Noyce was closed.
                 let own = kept.mark.follows
@@ -1346,6 +1478,11 @@ fn open(
                 return Err(Trouble::Key);
             }
             Err(error) => {
+                let read = seat.ring.read_item(&seat.owner, &item, None, FORMAT);
+                if let Ok(Read::New { seen, .. } | Read::Newer { seen }) = read {
+                    kept.older.insert(item.name.clone(), (seen.digest, item));
+                    continue;
+                }
                 tracing::warn!("an item of Jake's is not what one of his devices wrote: {error}");
                 all.wrong = true;
                 kept.stuck.insert(item.name.clone());
@@ -1371,11 +1508,16 @@ fn changed_here(
     all: bool,
 ) -> Vec<Todo> {
     let now = seat.ring.generation();
+    // Under an older key, or not in the account although nobody deleted it.
+    let is_old =
+        |it: &JakeItem| it.seen.generation < now || lives(it) && kept.lost.contains(&it.hashed);
     let mut todo = Vec::new();
     let mut gone = Vec::new();
     for known in kept.items.values().filter(|_| all) {
-        let old = known.seen.generation < now;
+        let old = is_old(known);
         if !known.seen.understood
+            // Written with every change.
+            || known.name == ALL
             || known.name.starts_with('?')
             || kept.stuck.contains(&known.hashed)
             || here.contains_key(&known.name)
@@ -1427,9 +1569,9 @@ fn changed_here(
         let same = known.is_some_and(|it| {
             !it.seen.understood
                 || kept.stuck.contains(&it.hashed)
-                || it.print.as_ref() == Some(&print) && it.seen.generation == now
+                || it.print.as_ref() == Some(&print) && !is_old(it)
                 // It is on another computer too, and which one is named does not matter.
-                || name.starts_with("file/") && it.print.is_some() && it.seen.generation == now
+                || name.starts_with("file/") && it.print.is_some() && !is_old(it)
         });
         // A newer Noyce wrote it, and this one cannot know under which name it had it.
         let hashed = || seat.ring.newest().item_name(&name).ok();

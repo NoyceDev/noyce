@@ -1,20 +1,24 @@
 //! I lost a device. From then on a computer lets a device in over Remote only after a yes: at that
-//! computer, where the person compares [`device_code`] with what the device shows, or from a
-//! device that has Jake's key, which writes a [`Vouch`] next to the request.
+//! computer, where the person compares [`device_code`] with what the device shows, or from one of
+//! Jake's devices, which writes a [`Vouch`] next to the request.
 //!
-//! The account stores requests and vouches and can make neither count: a vouch is made with
-//! Jake's key, for one request, one device key, one computer and one lost-device step.
+//! The account stores requests and vouches and can make neither count: a vouch is made for one
+//! request, one device key, one computer and one lost-device step. Jake's key does not make it.
+//! The lost device has that key, and it can make the next one itself. A vouch is a mark from
+//! device to device ([`Device::mark`]), so the computer knows which one said yes, and it takes it
+//! only from a device it is sure of ([`super::roster::Memory::trust`]).
 //!
 //! Phones and browsers make the same values (`web/lib/lost-device.mjs`);
 //! `fixtures/jake/vouch-v1.json` has examples. Pure.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::recovery::letters;
-use super::vault::{JakeKey, VaultError, account_id, random_id};
-use crate::remote_crypto::{RemoteKeyPair, encode_hex};
-use crate::spotify::constant_time_eq;
+use super::vault::{Device, TrustedDevice, VaultError, account_id, random_id};
+use crate::remote_crypto::RemoteKeyPair;
 
 /// How long a computer goes on with the devices it let in when it cannot ask the account whether
 /// one of them was lost since. `step` is how many times a device was reported lost: before the
@@ -40,23 +44,24 @@ pub struct Asking<'a> {
     pub key: &'a str,
 }
 
-/// The yes of a device that has Jake's key.
+/// The yes of one of Jake's devices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Vouch {
-    /// Generation of the key it was made with.
-    pub generation: i64,
-    /// Made from that key and everything in [`Asking`], hex.
-    pub proof: String,
+    /// The device that said it, by its id among Jake's.
+    pub by: String,
+    /// Its mark for each of Jake's computers, by their ids among Jake's: which of them is the one
+    /// that decides, only that one knows.
+    pub marks: BTreeMap<String, String>,
 }
 
 impl Asking<'_> {
-    fn place(&self, generation: i64) -> Result<String, VaultError> {
+    fn place(&self) -> Result<String, VaultError> {
         RemoteKeyPair::parse_public_hex(self.key).map_err(|_| VaultError::Invalid)?;
         if self.step < 1 {
             return Err(VaultError::Invalid);
         }
         Ok(format!(
-            "noyce-remote-vouch-v1|{}|{generation}|{}|{}|{}|{}",
+            "noyce-remote-vouch-v1|{}|{}|{}|{}|{}",
             account_id(self.account)?,
             self.step,
             random_id(self.computer)?,
@@ -65,28 +70,31 @@ impl Asking<'_> {
         ))
     }
 
-    /// Says yes to this device with Jake's newest key.
+    /// Says yes to this device, as `me`, to `computers`.
     ///
     /// # Errors
     /// [`VaultError::Invalid`] for a malformed account, id, step or key.
-    pub fn vouch(&self, key: &JakeKey) -> Result<Vouch, VaultError> {
-        let generation = key.generation();
-        let proof = key.sign(&self.place(generation)?)?;
+    pub fn vouch(&self, me: &Device, computers: &[TrustedDevice]) -> Result<Vouch, VaultError> {
+        let place = self.place()?;
+        let marks = computers
+            .iter()
+            .map(|it| Ok((it.id().to_owned(), me.mark(it, &place)?)))
+            .collect::<Result<_, VaultError>>()?;
         Ok(Vouch {
-            generation,
-            proof: encode_hex(proof.as_slice()),
+            by: me.as_trusted().id().to_owned(),
+            marks,
         })
     }
 
-    /// Whether `vouch` was made with `key` for exactly this device. `after` is the generation the
-    /// lost device had: a yes made with that key or an older one could be its own.
+    /// Whether one of `sure` said yes to exactly this device, to this computer (`me`).
     #[must_use]
-    pub fn vouched(&self, key: &JakeKey, after: i64, vouch: &Vouch) -> bool {
-        vouch.generation > after
-            && self.vouch(key).is_ok_and(|ours| {
-                ours.generation == vouch.generation
-                    && constant_time_eq(ours.proof.as_bytes(), vouch.proof.as_bytes())
-            })
+    pub fn vouched(&self, me: &Device, sure: &[TrustedDevice], vouch: &Vouch) -> bool {
+        let by = sure.iter().find(|it| it.id() == vouch.by);
+        let mark = vouch.marks.get(me.as_trusted().id());
+        match (by, mark, self.place()) {
+            (Some(by), Some(mark), Ok(place)) => me.marked(by, &place, mark),
+            _ => false,
+        }
     }
 }
 
@@ -154,6 +162,8 @@ pub fn agent_words(agent: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jake::vault::device_id;
+    use crate::remote_crypto::encode_hex;
     use serde_json::{Value, json};
 
     const ACCOUNT: &str = "6f1c0d6e-1111-4222-8333-944455556666";
@@ -181,14 +191,19 @@ mod tests {
         assert_eq!(unchecked_limit_seconds(7), 900);
     }
 
+    /// One of Jake's devices.
+    fn jakes(private: u8) -> Device {
+        let key = RemoteKeyPair::from_private([private; 32]).public_key();
+        Device::new(ACCOUNT, &device_id(key), [private; 32]).unwrap()
+    }
+
     #[test]
     fn a_vouch_counts_for_one_device_at_one_computer_after_one_step() {
-        let phone = public(1);
-        let old = JakeKey::first([7; 32], [8; 32]);
-        let key = old.next([5; 32]).unwrap();
+        let (phone, desk, my_phone) = (public(1), jakes(21), jakes(22));
+        let (to, sure) = ([desk.as_trusted()], [my_phone.as_trusted()]);
         let ask = asking(&phone);
-        let yes = ask.vouch(&key).unwrap();
-        assert!(ask.vouched(&key, 1, &yes));
+        let yes = ask.vouch(&my_phone, &to).unwrap();
+        assert!(ask.vouched(&desk, &sure, &yes));
         // For nothing else that differs in one value.
         let (thief, other) = (public(2), DESK.replace('0', "1"));
         for not in [
@@ -207,27 +222,56 @@ mod tests {
                 ..ask
             },
         ] {
-            assert!(!not.vouched(&key, 1, &yes), "{not:?}");
+            assert!(!not.vouched(&desk, &sure, &yes), "{not:?}");
         }
-        // The lost device has the key before this one, and it says yes to itself in vain.
-        let its = ask.vouch(&old).unwrap();
-        assert!(!ask.vouched(&key, 1, &its));
-        assert!(!ask.vouched(
-            &key,
-            1,
-            &Vouch {
-                generation: 2,
-                ..its.clone()
-            }
-        ));
-        // Also while its key is still the newest one, because nobody has removed it from Jake yet.
-        assert!(ask.vouched(&old, 0, &its));
-        assert!(!ask.vouched(&old, 1, &its));
+        // Another computer reads its own mark and no other one.
+        let tower = jakes(23);
+        assert!(!ask.vouched(&tower, &sure, &yes));
+        let moved = Vouch {
+            marks: BTreeMap::from([(
+                tower.as_trusted().id().to_owned(),
+                yes.marks[desk.as_trusted().id()].clone(),
+            )]),
+            ..yes.clone()
+        };
+        assert!(!ask.vouched(&tower, &sure, &moved));
+    }
+
+    #[test]
+    fn the_lost_device_cannot_say_yes_in_another_one_s_name() {
+        let (thief, desk) = (public(2), jakes(21));
+        let (my_phone, lost, planted) = (jakes(22), jakes(31), jakes(32));
+        let sure = [my_phone.as_trusted()];
+        let to = [desk.as_trusted(), my_phone.as_trusted()];
+        let ask = asking(&thief);
+        // It has every key of Jake's there is, and that is not asked about.
+        for by in [&lost, &planted] {
+            let its = ask.vouch(by, &to).unwrap();
+            assert!(!ask.vouched(&desk, &sure, &its));
+            let dressed = Vouch {
+                by: my_phone.as_trusted().id().to_owned(),
+                ..its
+            };
+            assert!(!ask.vouched(&desk, &sure, &dressed));
+        }
+        // Nor can it send the computer's own yes, or one for the phone, back to it.
+        for by in [&desk, &my_phone] {
+            let mut turned = ask.vouch(by, &to).unwrap();
+            turned.by = my_phone.as_trusted().id().to_owned();
+            turned.marks = to
+                .iter()
+                .map(|it| {
+                    let mark = turned.marks[my_phone.as_trusted().id()].clone();
+                    (it.id().to_owned(), mark)
+                })
+                .collect();
+            assert!(!ask.vouched(&desk, &sure, &turned));
+        }
     }
 
     #[test]
     fn a_vouch_is_made_only_for_real_values() {
-        let (key, phone) = (JakeKey::first([7; 32], [8; 32]), public(1));
+        let (me, phone) = (jakes(22), public(1));
         let ask = asking(&phone);
         for not in [
             Asking { step: 0, ..ask },
@@ -242,7 +286,7 @@ mod tests {
                 ..ask
             },
         ] {
-            assert_eq!(not.vouch(&key), Err(VaultError::Invalid), "{not:?}");
+            assert_eq!(not.vouch(&me, &[]), Err(VaultError::Invalid), "{not:?}");
         }
     }
 
@@ -262,14 +306,14 @@ mod tests {
     /// `web/test/lost-device.test.mjs` makes the same values in the browser's code.
     #[test]
     fn the_checked_in_examples_are_what_is_made_today() {
-        let key = JakeKey::first([7; 32], [8; 32]).next([5; 32]).unwrap();
-        let phone = public(1);
-        let yes = asking(&phone).vouch(&key).unwrap();
+        let (phone, me, desk) = (public(1), jakes(22), jakes(21));
+        let yes = asking(&phone).vouch(&me, &[desk.as_trusted()]).unwrap();
         let now = json!({
-            "about": "Made by crates/core/src/jake/lost.rs: the yes of a device with Jake's key, and the code a waiting device shows.",
+            "about": "Made by crates/core/src/jake/lost.rs: the yes of one of Jake's devices, and the code a waiting device shows.",
             "account": ACCOUNT, "step": 3, "computer": DESK, "request": REQUEST,
             "public_key": phone, "code": device_code(&phone),
-            "key": { "generation": 2, "secret": encode_hex(&[5; 32]), "names": encode_hex(&[8; 32]) },
+            "from": { "id": me.as_trusted().id(), "private": encode_hex(&[22; 32]) },
+            "to": { "id": desk.as_trusted().id(), "key": desk.as_trusted().key() },
             "vouch": yes,
         });
         let file: Value =

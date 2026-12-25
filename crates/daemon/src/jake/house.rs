@@ -32,11 +32,15 @@ mod errand;
 
 /// How often the only computer looks for what a phone left, in seconds.
 const ROUND: i64 = 30;
+/// The same without a phone. Only the recovery code can bring in another computer then.
+const ONLY: i64 = 120;
 /// How often an account without storage for him is asked again.
 const NOT_THERE: i64 = 3_600;
 /// A computer that just joined waits this long before it takes him from one that says nothing:
 /// that one may not have heard yet that it is not alone any more.
 const JOINED: i64 = ROUND + 15;
+/// The same for one that came with the recovery code: nobody told the others.
+const BACK: i64 = ONLY + 45;
 /// After he was given back for sleep or at the end, this computer does not take him this long.
 const RESTS: i64 = 20;
 /// A better computer asks again for him after this long.
@@ -277,10 +281,8 @@ impl State {
             Role::Standby if self.is_stirred(now) => LOOK,
             Role::Standby => RENEW,
             Role::Arriving | Role::Holder if self.alone => {
-                // Only a device with his key can leave something or let another one in. The
-                // recovery code can too, but not today.
                 let others = self.seat.as_ref().is_some_and(|it| it.devices.len() > 1);
-                if others { ROUND } else { NOT_THERE }
+                if others { ROUND } else { ONLY }
             }
             Role::Arriving | Role::Holder if self.failed => LOOK,
             Role::Arriving | Role::Holder => RENEW,
@@ -298,6 +300,22 @@ impl State {
             || self.stirred.is_some_and(lately)
             || self.wished.is_some_and(|it| lately(it.1))
             || (told.holder.is_none() || told.released || silent) && !self.waits_for_first()
+    }
+
+    /// Whether this computer came with the recovery code just now, so the one that has him may
+    /// still believe that it is the only one.
+    fn comes_back(&self, now: Moment) -> bool {
+        let since = self.seat.as_ref().and_then(|it| it.alone_since);
+        since.is_some_and(|it| (0..BACK).contains(&(now.at.timestamp() - it)))
+    }
+
+    /// What there is to say about where he is.
+    fn said(&self, now: Moment) -> Option<String> {
+        let waits = self.role == Role::Standby
+            && matches!(self.free, Some((Freed::RanOut, _)))
+            && self.comes_back(now);
+        let trouble = self.trouble.clone();
+        trouble.or_else(|| waits.then(|| COMES_BACK.to_owned()))
     }
 
     /// Whether another computer has him and was heard of lately.
@@ -330,9 +348,13 @@ const CHOOSE: &str = "There is another Jake in your account, and the one here is
 const TAKEN_OFF: &str = "Another of your devices took this computer off Jake. What he had here is still here, and no other device can read it. He does not run here. Settings > Jake shows what you can do.";
 const COPY: &str =
     "Jake lives in your account now. Add this computer in Settings > Jake to go on with him here.";
+const COMES_BACK: &str = "Jake will be here in about three minutes. Another computer may still have him, and it has to hear of this one first.";
 const MOVING: &str = "Jake is on his way to another computer. That takes less than a minute.";
 const OLDER: &str = "Your account answered with an older state of Jake than this computer has seen. Nothing was changed here.";
 const WRONG: &str = "Something of Jake's in your account was not written by one of your devices. This computer kept what it had.";
+const MISSING: &str = "Your account shows an older state of Jake: things this computer has are missing there, and nothing proves that you deleted them. They stay here, and the computer that has him writes them again.";
+const UNREAD: &str = "A message for Jake that waits in your account could not be read or kept here. It stays there. If you miss an answer, write it again.";
+const UNSENT: &str = "Something you left for Jake on this computer can no longer be sent. If you miss an answer, write it again.";
 const NEWER: &str =
     "A newer Noyce wrote something of Jake's that this one cannot read. Update Noyce here.";
 
@@ -460,7 +482,8 @@ impl House {
             ),
             _ => MOVING.to_owned(),
         };
-        let why = state.trouble.clone().or_else(|| on.is_none().then(why));
+        let said = state.said(self.world.now());
+        let why = said.or_else(|| on.is_none().then(why));
         (on.cloned(), why)
     }
 
@@ -506,7 +529,7 @@ impl House {
             "on": on,
             "arriving": state.role == Role::Arriving,
             "list": state.order,
-            "trouble": state.trouble,
+            "trouble": state.said(self.world.now()),
         })
     }
 
@@ -605,9 +628,7 @@ impl House {
             if slept {
                 state.rests = None;
                 state.pause = None;
-                if state.role != Role::Holder || seat.devices.len() > 1 {
-                    state.asked = None;
-                }
+                state.asked = None;
             }
             let new = !state.seat.as_ref().is_some_and(|it| Arc::ptr_eq(it, seat));
             new || state.role == Role::Away && !state.choose
@@ -622,9 +643,12 @@ impl House {
             self.state().lose();
             mark = self.account.mark();
         }
+        let mut unsent = false;
         // One that was taken off comes back as a new one: nothing in the account may take the place
         // of what is here before the person said so.
         if mark.taken_off || mark.owner != seat.owner || !self.account.fits(seat).await {
+            // He was started over, or this computer was taken off, while something waited here.
+            unsent = mark.owner == seat.owner && self.account.is_leaving().await;
             // In the same step, so that what is here never counts as a Jake of its own.
             let old_copy = mark.is_elsewhere();
             self.account.forget(&seat.owner, &seat.me, old_copy).await?;
@@ -649,6 +673,9 @@ impl House {
         }
         if state.role == Role::Away {
             state.trouble = None;
+        }
+        if unsent {
+            state.trouble = Some(UNSENT.to_owned());
         }
         state.alone = alone;
         state.seat = Some(Arc::clone(seat));
@@ -872,7 +899,9 @@ impl House {
                 let waits = choose && mark.old_copy;
                 state.role = if waits { Role::Away } else { Role::Off };
                 state.choose = choose;
-                state.trouble = waits.then(|| CHOOSE.to_owned());
+                if state.trouble.as_deref() != Some(UNSENT) {
+                    state.trouble = waits.then(|| CHOOSE.to_owned());
+                }
                 state.missing = false;
                 return;
             }
@@ -961,7 +990,7 @@ impl House {
         let new = state
             .joined
             .is_some_and(|it| it.waited(now).num_seconds() < JOINED);
-        if freed == Freed::RanOut && new {
+        if freed == Freed::RanOut && (new || state.comes_back(now)) {
             return false;
         }
         let since = now.at - since.waited(now);
@@ -1104,9 +1133,11 @@ impl House {
         };
         let shown = self.shown();
         {
-            // What went wrong the last time is said again when it still does.
+            // What went wrong the last time is said again when it still does. What was lost is
+            // said only once.
             let mut state = self.state();
-            if state.failures > 0 && state.trouble.as_deref() != Some(UNREACHED) {
+            let stays = matches!(state.trouble.as_deref(), Some(UNREACHED | UNSENT));
+            if state.failures > 0 && !stays {
                 state.trouble = None;
             }
         }
@@ -1160,8 +1191,11 @@ impl House {
 
     /// Reads what is new, and says so when something is not right.
     async fn pull(&self, seat: &Seated) -> Result<(), Trouble> {
-        let swept = self.state().told.swept;
-        let pulled = self.account.pull(seat, swept).await?;
+        let (swept, holds) = {
+            let state = self.state();
+            (state.told.swept, state.holds().is_some())
+        };
+        let pulled = self.account.pull(seat, swept, holds).await?;
         let mark = self.account.mark();
         let order = pulled.names.iter().any(|it| it == "computers");
         if order {
@@ -1174,10 +1208,25 @@ impl House {
         }
         if pulled.wrong {
             state.trouble = Some(WRONG.to_owned());
+        } else if pulled.missing {
+            state.trouble = Some(MISSING.to_owned());
         } else if pulled.newer {
             state.trouble = Some(NEWER.to_owned());
+        } else if !mark.doubt && state.trouble.as_deref() == Some(MISSING) {
+            state.trouble = None;
         }
         state.told.position = state.told.position.max(mark.position);
+        Ok(())
+    }
+
+    /// Sends what was left here for him.
+    async fn send(&self, seat: &Seated) -> Result<(), Trouble> {
+        let lost = self.account.send(seat).await?;
+        let mut state = self.state();
+        state.sends = false;
+        if lost > 0 {
+            state.trouble = Some(UNSENT.to_owned());
+        }
         Ok(())
     }
 
@@ -1191,8 +1240,7 @@ impl House {
             (seat, state.told.clone(), state.sends)
         };
         if sends {
-            self.account.send(&seat).await?;
-            self.state().sends = false;
+            self.send(&seat).await?;
         }
         let mark = self.account.mark();
         if mark.mine || self.state().role != Role::Standby {
@@ -1248,9 +1296,8 @@ impl House {
             self.receive(&seat, epoch).await?;
         }
         if sends {
-            self.account.send(&seat).await?;
+            self.send(&seat).await?;
             let mut state = self.state();
-            state.sends = false;
             state.told.waiting = state.told.waiting.max(1);
         }
         let due = {
@@ -1321,8 +1368,8 @@ impl House {
 
     /// Takes in what the person's devices left for him. Each counts once, by its id.
     async fn receive(&self, seat: &Seated, epoch: i64) -> Result<(), Trouble> {
-        let (all, newer) = self.account.waiting(seat, epoch).await?;
-        for it in all {
+        let mut waits = self.account.waiting(seat, epoch).await?;
+        for it in std::mem::take(&mut waits.all) {
             let from = seat.devices.iter().find(|device| device.id == it.from);
             let far = from.is_none_or(|device| device.kind != "computer");
             match it.content["kind"].as_str() {
@@ -1331,9 +1378,8 @@ impl House {
                     let name = match self.world.say(&message, far).await {
                         Ok(id) => [format!("row/jake_message/{id}")],
                         Err(error) => {
-                            // It will not be better the next time.
-                            tracing::warn!("a message for Jake could not be taken: {error}");
-                            self.account.taken(seat, epoch, &it.id).await?;
+                            tracing::warn!("a message for Jake could not be kept: {error}");
+                            waits.unread += 1;
                             continue;
                         }
                     };
@@ -1362,8 +1408,12 @@ impl House {
         let mut state = self.state();
         state.told.waiting = 0;
         state.changed = true;
-        if newer > 0 {
+        if waits.newer > 0 {
             state.trouble = Some(NEWER.to_owned());
+        } else if waits.unread > 0 {
+            state.trouble = Some(UNREAD.to_owned());
+        } else if state.trouble.as_deref() == Some(UNREAD) {
+            state.trouble = None;
         }
         Ok(())
     }
@@ -1586,7 +1636,7 @@ impl House {
         self.account.set_mark(chosen).await?;
         let mut state = self.state();
         state.choose = false;
-        state.trouble = None;
+        state.trouble.take_if(|it| it == CHOOSE);
         state.asked = None;
         state.role = Role::Unknown;
         drop(state);
