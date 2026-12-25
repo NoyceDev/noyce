@@ -278,12 +278,22 @@ pub(super) struct Mark {
     pub mine: bool,
     /// Another device took this computer off, and it gave up what opens the person's services.
     pub taken_off: bool,
+    /// What is here is his copy from when he went on at other computers, and it is new to the
+    /// account. Until the person says which Jake they keep, it does not run.
+    pub old_copy: bool,
     /// The account left something out that nothing proves deleted. Once he is here everything is
     /// read again, and what is missing is written again.
     pub doubt: bool,
     /// The newest version of [`ALL`] that something known here was written with. An older one
     /// says nothing about what is missing.
     pub all: i64,
+}
+
+impl Mark {
+    /// Whether he goes on at another computer, whatever this one can do now.
+    pub(super) fn is_elsewhere(&self) -> bool {
+        self.old_copy || self.follows && self.others
+    }
 }
 
 #[derive(Default)]
@@ -474,11 +484,12 @@ impl Account {
     }
 
     /// Forgets what is known of the account, and nothing of what is his here.
-    pub(super) async fn forget(&self, owner: &str, me: &str) -> Result<(), String> {
+    pub(super) async fn forget(&self, owner: &str, me: &str, old_copy: bool) -> Result<(), String> {
         let mut kept = self.kept.lock().await;
         let mark = Mark {
             owner: owner.to_owned(),
             me: me.to_owned(),
+            old_copy,
             ..Mark::default()
         };
         let text = said_mark(&mark)?;
@@ -741,6 +752,7 @@ impl Account {
                 None => held.remove(&known.name),
             };
             kept.lost.remove(&known.hashed);
+            kept.items.remove(&unnamed(&known.hashed));
             kept.items.insert(known.name.clone(), known);
         }
     }
@@ -1067,7 +1079,8 @@ impl Account {
     pub(super) async fn safe(&self, seat: &Seated, name: &str) -> Option<Value> {
         let kept = store(&self.db, kept_safe).await.ok()?.remove(name)?;
         let message = Leaving::deserialize(kept).ok()?.sealed()?;
-        let key = seat.ring.key(message.generation).ok()?;
+        // Sealed here, so it is also read when no older key is taken from the account any more.
+        let key = seat.ring.held(message.generation)?;
         let content = key.open_message(&seat.owner, &message, FORMAT).ok()?;
         serde_json::from_slice(&content).ok()
     }
@@ -1335,7 +1348,12 @@ fn next(
     name: &str,
     content: Option<&[u8]>,
 ) -> Result<(Item, Seen), String> {
-    let known = kept.items.get(name);
+    // Deleted in the account before its name was known here, and it counts on from there.
+    let unnamed = || {
+        let hashed = seat.ring.newest().item_name(name).ok()?;
+        kept.items.get(&unnamed(&hashed))
+    };
+    let known = kept.items.get(name).or_else(unnamed);
     let seen = known.filter(|it| !kept.lost.contains(&it.hashed));
     let seen = seen.map(|it| &it.seen);
     let item = seat
@@ -1385,6 +1403,11 @@ fn add_all(
     Ok(())
 }
 
+/// What something is kept under here while its name is not known.
+fn unnamed(hashed: &str) -> String {
+    format!("?{hashed}")
+}
+
 /// Opens what the account has. What cannot be opened stays as it is here. `anew`: whatever was
 /// seen of it.
 fn open(
@@ -1416,7 +1439,7 @@ fn open(
             format: item.format,
             more: None,
         };
-        let unnamed = || format!("?{}", item.name);
+        let unnamed = || unnamed(&item.name);
         match read {
             Ok(Read::Same) => {}
             Ok(Read::New {
