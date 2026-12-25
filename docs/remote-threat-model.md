@@ -47,7 +47,7 @@ While the person is signed in, Jake is kept in the Noyce account so that another
 - **Outside effects** (anything others can see) are marked in the account as being sent before they are sent. A computer that takes over and finds a mark checks the service or asks, and never sends by itself.
 - **Sign-ins:** only the holder renews, and writes the new version before using it. A computer that dies in the middle leaves that service to be connected again. Whoever has Jake's key has these sign-ins. Signing out withdraws the shared one everywhere.
 - **Projects:** the holder and the next computer clone recent projects with a remote into Noyce's own folder, never an existing one and without running setup scripts, with a limit on number and size.
-- **Over Remote** what is asked about Jake's devices is sealed with his newest key, and Jake himself answers a phone or browser only when it has that key.
+- **Over Remote** a phone or browser may look at Jake's devices; letting one in, removing one or making a new recovery code is taken from it only sealed with his newest key. **His conversation is not sealed with that key yet:** whether a phone or browser reads it and writes to him through a computer is decided by the switch "On my phone" alone, so with it on every device signed in to the account can.
 - **At rest:** a computer keeps its keys and what it remembers of the other devices in an owner-only file, and passwords and sign-ins in its secret store. A phone or browser keeps its keys in the page's own storage on that device.
 
 What this does not protect against, in plain words:
