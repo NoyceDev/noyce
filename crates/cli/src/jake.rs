@@ -172,7 +172,7 @@ pub(crate) fn devices_text(reply: &Value) -> String {
         let picture = noyce_core::byovm::render_qr_terminal(code, false).unwrap_or_default();
         let _ = writeln!(
             out,
-            "{picture}\n{code}\n\nType or scan this code within ten minutes on a device that has Jake\n(Settings, Jake, Devices, Add a device), or there: noyce jake device add --yes, which asks for it.\nDo not send it to anybody. Whoever has it decides who reads Jake."
+            "{picture}\n{code}\n\nType or scan this code within ten minutes on a device that has Jake\n(Settings, Jake, Computers and phones, Add a device), or there: noyce jake device add --yes, which asks for it.\nDo not send it to anybody. Whoever has it decides who reads Jake."
         );
         if let Some(wrong) = word("wrong") {
             let _ = writeln!(out, "{wrong}");

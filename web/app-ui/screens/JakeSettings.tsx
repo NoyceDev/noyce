@@ -11,7 +11,6 @@ import { LoadingState } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
 import { SkSettings } from '../ui/Skeleton';
 import { JakeComputers } from './JakeComputers';
-import { JakeDevices } from './JakeDevices';
 import { AdvancedArea, Group, Row, Switch } from './Settings';
 
 type Mapping = { source: string; key: string; project_id: string };
@@ -72,7 +71,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       {(error || away) && <p className="error" role="alert">{error || away}</p>}
       <Group>
         <Row title="Take on tickets" desc="Off, he still answers and reminds you."><Switch label="Take on tickets" on={value.enabled} onChange={(enabled) => void set({ enabled })} /></Row>
-        <Row title="On my phone" desc={phone ? 'Changed at your computer.' : 'Text him from paired phones.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
+        <Row title="On my phone" desc={phone ? 'Changed at your computer.' : 'Text him from your phone.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
         <Row title="Thinks with">
           <Select aria-label="Agent he thinks with" value={value.chat_agent ?? ''} onValueChange={(it) => void set({ chat_agent: it || null, chat_model: null })}>
             <SelectOption value="">Whoever has room</SelectOption>
@@ -115,9 +114,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
 
       <Desk source={source} phone={phone} accounts={accounts} onState={take} onRemove={(id) => void ask('disconnect', { id })} />
 
-      <JakeComputers source={source} phone={phone} machines={machines} stay={value.stay} onState={take} />
-
-      <JakeDevices source={source} />
+      <JakeComputers source={source} machines={machines} stay={value.stay} onState={take} />
 
       <Group title="Watches">
         {SOURCES.map(([id, name, desc]) => {
@@ -213,7 +210,7 @@ function Desk({ source, phone, accounts, onState, onRemove }: { source: Source; 
   const page = APP_PASSWORDS[typed.user.split('@')[1]?.trim().toLowerCase() ?? ''];
   return (
     <Group title="Calendar and mail">
-      {accounts.map((it) => <Row key={it.id} title={it.name} desc={has(it)}><Remove name={it.name} ask={{ title: `Remove ${it.name}?`, body: 'Jake stops reading it, and its saved password or link is deleted from this computer. Your mail and calendar themselves do not change.' }} onClick={() => onRemove(it.id)} /></Row>)}
+      {accounts.map((it) => <Row key={it.id} title={it.name} desc={has(it)}><Remove name={it.name} ask={{ title: `Remove ${it.name}?`, body: 'Jake stops reading it, and its saved password or link is deleted everywhere he keeps it. Your mail and calendar themselves do not change.' }} onClick={() => onRemove(it.id)} /></Row>)}
       {adding ? (
         <form className="set-row jake-desk" aria-label={adding === 'mail' ? 'Add mail and calendar' : 'Add a calendar link'} aria-busy={busy} onSubmit={connect}>
           {adding === 'mail' ? <>
