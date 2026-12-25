@@ -113,7 +113,11 @@ const COMMANDS: &[Command] = &[
     ("reveal_file", "session_id! path!", None),
     ("repo_files", "session_id! path recursive", None),
     ("repo_file", "session_id! path!", None),
-    ("read_document", "session_id! path! part from", None),
+    (
+        "read_document",
+        "session_id! path! part from text find",
+        None,
+    ),
     ("artifacts", "session_id!", None),
     ("session_changes", "session_id! path", None),
     ("git_repo_state", "session_id!", None),

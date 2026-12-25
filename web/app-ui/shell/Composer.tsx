@@ -111,7 +111,7 @@ export function AttachmentThumb({ file }: { file: File }) {
     setUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
   }, [file]);
-  if (url) return <img src={url} alt="" className="attach-thumb" />;
+  if (url) return <img src={url} alt="" className="attach-thumb" onError={() => setUrl(null)} />;
   return <Icon name="file" size={14} />;
 }
 

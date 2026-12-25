@@ -10,7 +10,7 @@ export const metadata = pageMetadata(
 export default function Page() {
   return (
     <DocPage
-      path="/docs/composer" updated="2026-12-24"
+      path="/docs/composer" updated="2026-12-25"
       published="2026-12-05"
       title="The Message Box: Models, Effort, Attachments and Send Later"
       answer="The message box at the bottom of every chat is where you choose the agent and model, set thinking effort, attach files, mention project files with @, insert quick actions with /, and schedule a message for later. On the new chat screen it also picks the folder, where the chat runs and the account profile."
@@ -46,8 +46,10 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Attach files"}</h2>
-        <p>{"Select Attach files, paste, or drop files on the box (Drop files to attach). Pasted screenshots are named Image 1.png, Image 2.png and so on, and a second file with a name already in the box gets (2) added, so each one keeps its own preview. Allowed types are PNG, JPG, JPEG, WebP, GIF, TXT, MD, LOG, JSON, CSV, PDF, Word (docx), PowerPoint (pptx) and Excel (xlsx), up to 15 MiB each. Select an attachment to preview it, or its remove button to drop it. Cancel stops an upload in progress."}</p>
+        <p>{"Select Attach files, paste, or drop files on the box (Drop files to attach). Pasted screenshots are named Image 1.png, Image 2.png and so on, and a second file with a name already in the box gets (2) added, so each one keeps its own preview. You can attach pictures, documents, notebooks, spreadsheets, databases and other data files, up to 15 MiB each. Select an attachment to preview it, or its remove button to drop it. Cancel stops an upload in progress."}</p>
         <p>{"Agents cannot open Office files by themselves, so Noyce reads documents on your computer and gives the agent their text beside the file: the words, tables and headings, and also comments, tracked changes, footnotes, speaker notes, formulas, chart numbers, form fields and hidden slides and sheets, which are marked as hidden. What looks like a password or key is left out. Open the file in Noyce to see the same: pages and slides one at a time with their notes, and sheets as a grid. A long file is cut with a note that says so. A file with a password, a damaged one, or one in the format of Office 97 to 2003 says what to do. A scanned PDF has no text to read, and Noyce tells you and the agent."}</p>
+        <p>See <a href="/docs/file-formats">supported file formats</a> for the whole list and what the agent gets from each.</p>
+        <p>{"Pictures agents cannot open, such as SVG, HEIC, TIFF and BMP, and very large ones, get a PNG or JPEG copy beside the original. Of a database or Parquet file the agent gets the columns and first rows, and it has the file for the rest."}</p>
         <p>{"Noyce rejects a file with a reason: NAME is not a supported file type, NAME is empty, NAME exceeds the 15 MiB limit, or NAME is already attached."}</p>
         <p>{"Attachments are saved in Noyce's own folder, never in the project, so they cannot end up in a commit. They are deleted with their chat, or 30 days after you attach them. Settings > Advanced > Chat attachments shows the folder and cleans up attachments older versions left inside projects."}</p>
       </section>

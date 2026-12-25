@@ -19,6 +19,7 @@ pub mod device;
 pub mod document;
 pub mod effort;
 pub mod env;
+pub mod file_formats;
 pub mod file_preview;
 pub mod gitchanges;
 pub mod handoff;

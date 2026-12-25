@@ -39,12 +39,17 @@ mail-parser = { workspace = true }
 lettre = { workspace = true }
 lopdf = { workspace = true }
 flate2 = { workspace = true }
+parquet = { workspace = true }
+image = { workspace = true }
+resvg = { workspace = true }
+encoding_rs = { workspace = true }
+chardetng = { workspace = true }
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
 tokio-rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }
-rusqlite = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [lints]

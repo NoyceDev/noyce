@@ -14,7 +14,8 @@ export const SELECTS = {
   html: 'text',
   other: 'text',
   image: 'area',
-  svg: 'area',
+  // As a picture, or the words in it.
+  svg: 'both',
   pdf: 'both',
   // Pictures inside it open in the picture viewer, which selects areas.
   document: 'text',
@@ -61,6 +62,9 @@ export function cellRange(cells: number[][]): string {
   const [from, to] = [Math.min, Math.max].map((end) => `${columnName(end(...columns))}${end(...rows)}`);
   return from === to ? `cell ${from}` : `cells ${from} to ${to}`;
 }
+
+/** The rows of a database table a selection covers: "rows 2 to 5". */
+export const rowRange = (cells: number[][]): string => range('row', 'rows', Math.min(...cells.map((cell) => cell[1])), Math.max(...cells.map((cell) => cell[1]))).slice(2);
 
 export type Point = { x: number; y: number };
 /** A box in the picture's own pixels. */

@@ -290,7 +290,15 @@ enum Commands {
     #[command(hide = true)]
     ReadDocument {
         file: PathBuf,
-        picture: Option<String>,
+        /// A picture inside it.
+        #[arg(long)]
+        entry: Option<String>,
+        /// The file is a picture: a PNG or JPEG of it.
+        #[arg(long)]
+        shown: bool,
+        /// The same, only when an agent cannot open the file itself.
+        #[arg(long)]
+        copy: bool,
     },
     /// Internal session host process.
     #[command(hide = true)]
@@ -450,8 +458,20 @@ async fn run() -> Result<()> {
                 .await
                 .map_err(Into::into)
         }
-        Commands::ReadDocument { file, picture } => {
-            let read = noyce_daemon::documents::extract(&file, picture.as_deref())?;
+        Commands::ReadDocument {
+            file,
+            entry,
+            shown,
+            copy,
+        } => {
+            use noyce_daemon::documents::{CANNOT, Piece, extract};
+            let piece = match &entry {
+                Some(entry) => Piece::Entry(entry),
+                None if shown => Piece::Shown,
+                None if copy => Piece::Copy,
+                None => Piece::Words,
+            };
+            let read = extract(&file, piece).map_err(|why| anyhow::anyhow!("{CANNOT}{why}"))?;
             std::io::Write::write_all(&mut std::io::stdout(), &read).map_err(Into::into)
         }
         Commands::PtyHost {

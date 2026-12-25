@@ -1680,6 +1680,14 @@ span.diff-ln { cursor: default; }
 .doc-table table { border-collapse: collapse; font-size: var(--t-small); font-variant-numeric: tabular-nums; }
 .doc-table :is(td, th) { min-width: 3em; max-width: 24em; padding: 4px 8px; border: 1px solid var(--line-strong); text-align: left; vertical-align: top; overflow-wrap: break-word; white-space: pre-wrap; }
 .doc-table th { background: var(--raised); color: var(--muted); font-weight: 500; user-select: none; -webkit-user-select: none; }
+.doc-table th :is(b, span) { display: block; }
+.doc-table th b { color: var(--text); font-weight: 600; }
+.doc-code pre { margin: 0 0 0.9em; padding: var(--s3) var(--s4); overflow: auto; max-height: 32em; border-radius: var(--r-md); background: var(--code-bg); color: var(--text-2); font: calc(12.5px * var(--text-scale, 1))/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.doc-code pre code { padding: 0; background: none; font: inherit; }
+.doc-page .doc-code .doc-caption { margin-bottom: 4px; color: var(--muted); font-size: var(--t-small); }
+.doc-page .file-md { padding: 0; overflow: visible; }
+.text-find { flex: 1 1 14em; max-width: 26em; }
+.text-around { position: sticky; right: 8px; margin-left: auto; padding: 0 8px; background: var(--canvas); font: var(--t-small)/1.6 var(--font); }
 .doc-table [data-comment] { box-shadow: inset -3px 3px 0 -1px var(--warn); }
 .doc-formula { color: var(--muted); font-family: var(--mono); }
 .doc-picture button { display: block; max-width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }

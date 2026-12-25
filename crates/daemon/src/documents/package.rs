@@ -15,7 +15,7 @@ const MAX_XML: u64 = 32 * 1024 * 1024;
 /// Most bytes everything read out of one file unpacks to.
 const MAX_UNPACKED: u64 = 192 * 1024 * 1024;
 /// Most elements and texts of one part. Together with [`MAX_XML`] this bounds the memory.
-const MAX_NODES: u32 = 3_000_000;
+pub(super) const MAX_NODES: u32 = 3_000_000;
 /// Most levels anything is followed down.
 pub(super) const MAX_DEPTH: usize = 40;
 

@@ -1,0 +1,14 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# wide.tsv
+
+What Noyce read in this file.
+
+Note: This file is not in UTF-8. Noyce read it as UTF-16LE.
+
+|  | A | B |
+| --- | --- | --- |
+| 1 | day | loaves |
+| 2 | Monday | 12 |

@@ -1,0 +1,183 @@
+[
+  {
+    "group": "Text and code",
+    "name": "Plain text and logs",
+    "extensions": [
+      "txt",
+      "log"
+    ],
+    "kind": "text",
+    "reads": "The text, in any common encoding. A large one is searched and shown in pieces."
+  },
+  {
+    "group": "Text and code",
+    "name": "Markdown",
+    "extensions": [
+      "md"
+    ],
+    "kind": "markdown",
+    "reads": "The text; the viewer draws it."
+  },
+  {
+    "group": "Text and code",
+    "name": "JSON and JSON Lines",
+    "extensions": [
+      "json",
+      "jsonl",
+      "ndjson"
+    ],
+    "kind": "json",
+    "reads": "The text."
+  },
+  {
+    "group": "Text and code",
+    "name": "XML, YAML, TOML and SQL",
+    "extensions": [
+      "xml",
+      "yaml",
+      "yml",
+      "toml",
+      "sql"
+    ],
+    "kind": "code",
+    "reads": "The text, with colors in the viewer."
+  },
+  {
+    "group": "Text and code",
+    "name": "Web pages",
+    "extensions": [
+      "html",
+      "htm"
+    ],
+    "kind": "code",
+    "reads": "The source, and for agents also its headings, lists and tables as text. Nothing in it runs or loads."
+  },
+  {
+    "group": "Documents",
+    "name": "PDF",
+    "extensions": [
+      "pdf"
+    ],
+    "kind": "pdf",
+    "reads": "Pages, bookmarks, form fields and comments."
+  },
+  {
+    "group": "Documents",
+    "name": "Word",
+    "extensions": [
+      "docx"
+    ],
+    "kind": "document",
+    "reads": "Text, tables, pictures, comments, footnotes and tracked changes."
+  },
+  {
+    "group": "Documents",
+    "name": "PowerPoint",
+    "extensions": [
+      "pptx"
+    ],
+    "kind": "document",
+    "reads": "Slides with their notes, tables, charts and pictures."
+  },
+  {
+    "group": "Documents",
+    "name": "Excel",
+    "extensions": [
+      "xlsx"
+    ],
+    "kind": "document",
+    "reads": "Every sheet with values, formulas and comments."
+  },
+  {
+    "group": "Data and notebooks",
+    "name": "Jupyter notebooks",
+    "extensions": [
+      "ipynb"
+    ],
+    "kind": "document",
+    "reads": "Cells in order with their numbers, code, text, tables and plots. Very long outputs are cut."
+  },
+  {
+    "group": "Data and notebooks",
+    "name": "CSV and TSV",
+    "extensions": [
+      "csv",
+      "tsv"
+    ],
+    "kind": "csv",
+    "reads": "A table. The separator and the encoding are found by themselves."
+  },
+  {
+    "group": "Data and notebooks",
+    "name": "SQLite",
+    "extensions": [
+      "db",
+      "sqlite",
+      "sqlite3"
+    ],
+    "kind": "document",
+    "reads": "Tables, their columns and definitions, and the first 200 rows of each. The file is never changed."
+  },
+  {
+    "group": "Data and notebooks",
+    "name": "Parquet",
+    "extensions": [
+      "parquet"
+    ],
+    "kind": "document",
+    "reads": "The columns and the first 200 rows."
+  },
+  {
+    "group": "Pictures",
+    "name": "PNG, JPEG, WebP and GIF",
+    "extensions": [
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "gif"
+    ],
+    "kind": "image",
+    "reads": "The picture. Agents get a smaller copy of a very large one, and one that is turned the right way."
+  },
+  {
+    "group": "Pictures",
+    "name": "SVG",
+    "extensions": [
+      "svg"
+    ],
+    "kind": "svg",
+    "reads": "The drawing, a PNG of it for agents, and the words in it."
+  },
+  {
+    "group": "Pictures",
+    "name": "BMP and ICO",
+    "extensions": [
+      "bmp",
+      "ico"
+    ],
+    "kind": "image",
+    "reads": "The picture, with a PNG or JPEG copy for agents."
+  },
+  {
+    "group": "Pictures",
+    "name": "TIFF",
+    "extensions": [
+      "tif",
+      "tiff"
+    ],
+    "kind": "image",
+    "reads": "The first page, with a PNG or JPEG copy for agents."
+  },
+  {
+    "group": "Pictures",
+    "name": "HEIC, HEIF and AVIF",
+    "extensions": [
+      "heic",
+      "heif",
+      "avif"
+    ],
+    "kind": "image",
+    "reads": "The picture, with a PNG or JPEG copy for agents. The computer's own tools open it: see below the list."
+  }
+]

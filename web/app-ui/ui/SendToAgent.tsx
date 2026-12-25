@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom';
 import type { Chat } from '../data/source';
 import { conversationKey } from '../data/snapshot-chats';
 import { COMPOSER_HANDOFF, type ComposerHandoff } from './annotate';
-import { areaIn, areaName, areaQuote, cropSize, fileQuote, moveArea, cellRange, type Area, type FilePick, type Point, type Size } from './send-to-agent';
+import { areaIn, areaName, areaQuote, cropSize, fileQuote, moveArea, rowRange, cellRange, type Area, type FilePick, type Point, type Size } from './send-to-agent';
 import { layerOf, SelectionBar, SelectionToolbar, type Picked } from './SelectionToolbar';
 import { toolbarPosition } from './side-chat';
 
@@ -94,7 +94,8 @@ export function readFile(root: HTMLElement | null, file: { path: string; languag
     }
     const pages = [range.startContainer, range.endContainer].map((node) => Number(parentElement(node)?.closest<HTMLElement>('[data-page]')?.dataset.page)).filter(Boolean);
     const cells = [...root.querySelectorAll<HTMLElement>('[data-cell]')].filter((cell) => range.intersectsNode(cell)).map((cell) => cell.dataset.cell!.split(':').map(Number));
-    pick.place = [parentElement(range.startContainer)?.closest<HTMLElement>('[data-place]')?.dataset.place, cells.length ? cellRange(cells) : ''].filter(Boolean).join(', ');
+    const part = parentElement(range.startContainer)?.closest<HTMLElement>('[data-place]')?.dataset;
+    pick.place = [part?.place, cells.length ? (part?.kind === 'table' ? rowRange : cellRange)(cells) : ''].filter(Boolean).join(', ');
     if (pages.length) { pick.page = pages[0]; pick.toPage = pages[pages.length - 1]; }
   }
   const text = fileQuote(pick);

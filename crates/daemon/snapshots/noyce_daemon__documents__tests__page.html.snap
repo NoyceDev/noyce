@@ -1,0 +1,27 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# page.html
+
+What Noyce read in this file.
+
+### Bread & more
+
+Fresh every day, see the menu (https://example.com/menu).
+
+- Rye
+   - dark
+- Wheat
+1. First
+
+| Loaf | Price |
+| --- | --- |
+| Rye | 3 pounds |
+
+```
+  mix
+  bake
+```
+
+[Picture: A loaf]

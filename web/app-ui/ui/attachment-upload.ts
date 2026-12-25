@@ -65,8 +65,8 @@ export async function withAttachments(source: Source, chatId: string, text: stri
       signal,
     );
     if (typeof reply.workspace_path !== 'string') throw new Error('The desktop did not confirm the uploaded file. Retry.');
-    // A document comes with a file of its words, for agents that cannot open it.
-    const saved = [reply.workspace_path, ...(typeof reply.text_path === 'string' ? [reply.text_path] : [])];
+    // For agents that cannot open it: a file of its words, or a picture of it.
+    const saved = [reply.workspace_path, reply.picture_path, reply.text_path].filter((path) => typeof path === 'string');
     uploaded.set(file, { source, host, chat: chatId, paths: saved });
     paths.push(...saved);
   }

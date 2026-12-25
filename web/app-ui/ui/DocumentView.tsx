@@ -5,8 +5,10 @@
 
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { reason } from './format';
+import { highlightLines } from './highlight';
 import { Icon } from './Icon';
 import { ImageViewer } from './ImageViewer';
+import { MarkdownView } from './MarkdownView';
 import { Select, SelectOption } from './Select';
 import { columnName } from './send-to-agent';
 import { LoadError, SkRows } from './Skeleton';
@@ -20,14 +22,17 @@ type Block = { asides?: Aside[] } & (
   | { type: 'text'; text: Run[] }
   | { type: 'item'; level: number; ordered: boolean; text: Run[] }
   | { type: 'table'; title: string; rows: Row[] }
+  | { type: 'code'; title: string; language: string; text: string }
+  | { type: 'markdown'; text: string }
   | { type: 'picture'; alt: string; entry: string }
 );
-interface Part { kind: 'text' | 'page' | 'slide' | 'sheet'; name: string; hidden?: boolean; grid?: Row[]; blocks: Block[]; asides?: Aside[]; from: number; total: number }
+interface Column { name: string; holds?: string }
+interface Part { kind: 'text' | 'page' | 'slide' | 'sheet' | 'table'; name: string; hidden?: boolean; columns?: Column[]; /** Rows in the file, when more than Noyce read. */ rows?: number; grid?: Row[]; blocks: Block[]; asides?: Aside[]; from: number; total: number }
 interface Fact { group: string; name: string; value: string }
 interface Doc { notes: string[]; facts: Fact[]; parts: Part[] }
 
-/** Asks the desktop for a piece of the document, or for a picture inside it. */
-export type ReadDocument = (ask: { part?: number; from?: number; picture?: string }) => Promise<{ document?: unknown; picture?: unknown }>;
+/** Asks the desktop for a piece of the document, a picture inside it (`''` is the file itself), or lines of a long text. */
+export type ReadDocument = (ask: { part?: number; from?: number; picture?: string; text?: true; find?: string }) => Promise<{ document?: unknown; picture?: unknown; window?: unknown }>;
 
 const size = (part: Part) => (part.grid?.length || part.blocks.length);
 /** `part` with the rows or blocks that come after what is there. */
@@ -57,17 +62,17 @@ function Beside({ asides, changes = [] }: { asides: Aside[]; changes?: Run[] }) 
   );
 }
 
-/** A sheet with its column letters and row numbers, or a table in a text. */
-function Grid({ rows, sheet = false, title }: { rows: Row[]; sheet?: boolean; title: string }) {
+/** A sheet with its column letters and row numbers, a data table with its column names, or a table in a text. */
+function Grid({ rows, sheet = false, title, names }: { rows: Row[]; sheet?: boolean; title: string; names?: Column[] }) {
   const all = rows.flatMap((row) => row.cells);
-  const last = Math.min(200, Math.max(1, ...all.map((it) => it.column + (sheet ? 0 : it.across ?? 0))));
+  const last = Math.min(200, Math.max(names?.length || 1, ...all.map((it) => it.column + (sheet ? 0 : it.across ?? 0))));
   // Places a merged cell lies over: nothing is drawn there.
   const covered = new Set<string>();
   const columns = Array.from({ length: last }, (_, i) => i + 1);
   return (
     <div className="doc-table" role="region" aria-label={title} tabIndex={0}>
       <table>
-        {sheet && <thead><tr><td />{columns.map((column) => <th key={column} scope="col">{columnName(column)}</th>)}</tr></thead>}
+        {sheet && <thead><tr><td />{columns.map((column) => <th key={column} scope="col">{names ? <><b>{names[column - 1]?.name}</b>{names[column - 1]?.holds && <span>{names[column - 1].holds}</span>}</> : columnName(column)}</th>)}</tr></thead>}
         <tbody>{rows.map((row, at) => {
           const cells = new Map(row.cells.map((cell) => [cell.column, cell]));
           return (
@@ -121,22 +126,28 @@ function Picture({ alt, entry, read, onOpen }: { alt: string; entry: string; rea
   );
 }
 
-function BlockView({ block, read, onOpen }: { block: Block; read: ReadDocument; onOpen: (picture: { src: string; entry: string }) => void }) {
+function BlockView({ block, read, onOpen, onLink }: { block: Block; read: ReadDocument; onLink: (event: React.MouseEvent) => void; onOpen: (picture: { src: string; entry: string }) => void }) {
   let body: ReactNode;
   let asides = block.asides ?? [];
   if (block.type === 'heading') body = <div className="doc-heading" role="heading" aria-level={Math.min(block.level + 1, 6)} data-level={Math.min(block.level, 4)}><Words runs={block.text} /></div>;
   else if (block.type === 'item') body = <div className="doc-item" style={{ marginLeft: `${1.2 + block.level * 1.4}em` }} data-ordered={block.ordered || undefined}><Words runs={block.text} /></div>;
   else if (block.type === 'text') body = <p><Words runs={block.text} /></p>;
-  else if (block.type === 'picture') body = <Picture {...block} read={read} onOpen={onOpen} />;
+  else if (block.type === 'markdown') body = <MarkdownView text={block.text} onLink={onLink} inside />;
+  else if (block.type === 'code') {
+    body = <div className="doc-code">{block.title && <p className="doc-caption">{block.title}</p>}<pre tabIndex={0} role="region" aria-label={block.title || 'Code'}><code dangerouslySetInnerHTML={{ __html: highlightLines(block.text, block.language).join('\n') }} /></pre></div>;
+  } else if (block.type === 'picture') body = <Picture {...block} read={read} onOpen={onOpen} />;
   else {
     asides = block.rows.flatMap((row) => row.cells.flatMap((cell) => cell.asides ?? []));
     body = <>{block.title && <p className="doc-caption">{block.title}</p>}<Grid rows={block.rows} title={block.title || 'Table'} /></>;
   }
-  return <div className="doc-block"><div className="doc-words">{body}</div><Beside asides={asides} changes={'text' in block ? block.text : []} /></div>;
+  return <div className="doc-block"><div className="doc-words">{body}</div><Beside asides={asides} changes={'text' in block && typeof block.text !== 'string' ? block.text : []} /></div>;
 }
 
+/** Without a chat to open them in, links do nothing. */
+const stay = (event: React.MouseEvent) => event.preventDefault();
+
 /** Shows what `read` finds in the file. `tools` go in the bar at the top. */
-export function DocumentView({ path, name, read, tools }: { path: string; name: string; read: ReadDocument; tools?: ReactNode }) {
+export function DocumentView({ path, name, read, tools, onLink = stay }: { path: string; name: string; read: ReadDocument; tools?: ReactNode; onLink?: (event: React.MouseEvent) => void }) {
   const [doc, setDoc] = useState<Doc | null>(null);
   const [at, setAt] = useState(0);
   const [failed, setFailed] = useState('');
@@ -188,7 +199,8 @@ export function DocumentView({ path, name, read, tools }: { path: string; name: 
     );
   }
 
-  const sheet = part.kind === 'sheet';
+  const table = part.kind === 'table';
+  const sheet = part.kind === 'sheet' || table;
   const here = size(part);
   const asides = part.asides ?? [];
   const label = (it: Part) => `${it.name || name}${it.hidden ? ' (hidden)' : ''}`;
@@ -210,7 +222,7 @@ export function DocumentView({ path, name, read, tools }: { path: string; name: 
       </div>}
       <div ref={page} className="doc-page" role="region" aria-label={`${name}, ${label(part)}`} tabIndex={0} data-kind={part.kind}
         data-page={part.kind === 'page' ? at + 1 : undefined}
-        data-place={part.kind === 'slide' ? `slide ${at + 1}` : sheet ? `sheet ${part.name}` : undefined}>
+        data-place={part.kind === 'slide' ? `slide ${at + 1}` : sheet && part.name ? `${part.kind} ${part.name}` : undefined}>
         {doc.notes.map((note) => <p key={note} className="doc-note" role="note">{note}</p>)}
         {at === 0 && groups.map((group) => (
           <details key={group} className="doc-facts"><summary>{group}</summary>
@@ -222,10 +234,12 @@ export function DocumentView({ path, name, read, tools }: { path: string; name: 
         ))}
         {part.hidden && <p className="doc-note">This {what} is hidden in the file.</p>}
         <Beside asides={asides.filter((it) => it.kind === 'header')} />
-        {sheet && Boolean(part.grid?.length) && <Grid rows={part.grid!} sheet title={label(part)} />}
+        {sheet && Boolean(part.grid?.length || part.columns?.length) && <Grid rows={part.grid ?? []} sheet title={label(part)} names={part.columns} />}
+        {part.rows != null && here >= part.total && <p className="faint">Showing the first {part.total.toLocaleString('en')} of {part.rows.toLocaleString('en')} rows. The agent can read the rest from the file.</p>}
+        {table && !part.grid?.length && <p className="faint">This table has no rows.</p>}
         {sheet && <Beside asides={part.grid?.flatMap((row) => row.cells.flatMap((cell) => cell.asides ?? [])) ?? []} />}
-        {part.blocks.map((block, i) => <BlockView key={`${at}-${i}`} block={block} read={read} onOpen={setPicture} />)}
-        {!here && !asides.length && <p className="faint">{busy ? 'Loading...' : `Nothing to read on this ${what === 'text' ? 'page' : what}.`}</p>}
+        {part.blocks.map((block, i) => <BlockView key={`${at}-${i}`} block={block} read={read} onOpen={setPicture} onLink={onLink} />)}
+        {!here && !asides.length && !table && <p className="faint">{busy ? 'Loading...' : `Nothing to read on this ${what === 'text' ? 'page' : what}.`}</p>}
         {failed && <LoadError what="the rest" reason={failed} recovery="Choose Retry." onRetry={() => load({ part: at, from: here })} compact />}
         {here > 0 && here < part.total && <p className="doc-more"><span className="faint">{sheet ? `Showing ${here} of ${part.total} rows that are not empty.` : `Showing the first ${here} of ${part.total} pieces.`}</span> <button type="button" className="btn" disabled={busy} onClick={() => load({ part: at, from: here })}>{busy ? 'Loading...' : 'Show more'}</button></p>}
         <Beside asides={asides.filter((it) => it.kind !== 'header')} />

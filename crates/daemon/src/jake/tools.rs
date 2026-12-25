@@ -272,7 +272,10 @@ async fn sent(args: &Value) -> Result<(PathBuf, PreviewPolicy, Vec<u8>), String>
 async fn read_sent(args: &Value) -> Result<String, String> {
     let (path, policy, bytes) = sent(args).await?;
     let text = match policy.kind {
-        PreviewKind::Image => return Ok("The picture:".to_owned()),
+        PreviewKind::Image => {
+            let picture = crate::documents::picture_for_agents(&path).await;
+            return picture.map(|_| "The picture:".to_owned());
+        }
         PreviewKind::Pdf | PreviewKind::Document => {
             let read = crate::documents::read(&path).await;
             let read = read.and_then(|it| match it.has_words() {
@@ -281,7 +284,8 @@ async fn read_sent(args: &Value) -> Result<String, String> {
             });
             read.map_err(|why| format!("{why} A picture of the page can be read."))?
         }
-        _ => String::from_utf8(bytes).map_err(|_| "That kind of file cannot be read here.")?,
+        PreviewKind::Binary => return Err("That kind of file cannot be read here.".to_owned()),
+        _ => crate::documents::text::decode(&bytes).0,
     };
     let page = args["page"].as_u64().unwrap_or(1).max(1);
     let skip = usize::try_from(page - 1).unwrap_or(usize::MAX);
@@ -302,9 +306,12 @@ async fn picture(tool: &str, args: &Value) -> Option<Value> {
     if tool != "noyce_jake" || word(args, "op") != Some("read") {
         return None;
     }
-    let (_, policy, bytes) = sent(args).await.ok()?;
-    let is = policy.kind == PreviewKind::Image;
-    is.then(|| json!({"data": encode_base64(&bytes), "kind": policy.mime_type}))
+    let (path, policy, _) = sent(args).await.ok()?;
+    if policy.kind != PreviewKind::Image {
+        return None;
+    }
+    let (bytes, kind) = crate::documents::picture_for_agents(&path).await.ok()?;
+    Some(json!({"data": encode_base64(&bytes), "kind": kind}))
 }
 
 /// `noyce_jake`.
