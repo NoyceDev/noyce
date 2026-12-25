@@ -1,3 +1,28 @@
+/** A message the new-chat box sent, so its Up arrow can bring it back. */
+export interface SentStart { text: string; at: number; chat?: string; paths?: string[] }
+
+/** How many messages are kept for each project. */
+const SENT_KEPT = 30;
+
+/** What this window alone remembers for the Up arrow: what it sent, files included, and where each box is in it. */
+export const inWindow = {
+  sent: new Map<string, (SentStart & { files?: File[] })[]>(),
+  walks: new Map<string, unknown>(),
+};
+
+function readSent(key: string): SentStart[] {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(list) ? list.filter((it) => typeof it?.text === 'string') : [];
+  } catch { return []; }
+}
+
+/** Every stored key with one of these prefixes. */
+function keysFrom(...prefixes: string[]): string[] {
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
+  return keys.filter((key): key is string => prefixes.some((prefix) => key?.startsWith(prefix)));
+}
+
 /** Unsent text per conversation, kept on this device: it outlives the message box, a reload and a restart. */
 export const drafts = {
   get: (key: string): string => {
@@ -12,16 +37,37 @@ export const drafts = {
   move: (from: string, to: string, text: string): void => {
     drafts.set(from, '');
     drafts.set(to, text);
+    for (const map of [inWindow.sent, inWindow.walks] as Map<string, unknown>[]) {
+      if (map.has(from)) { map.set(to, map.get(from)); map.delete(from); }
+    }
+  },
+  /** What the new-chat box sent for this project, newest first. Chats keep no list: their messages are one. */
+  sent: (project: string): SentStart[] => readSent(`noyce-sent:${project}`),
+  addSent: (project: string, entry: SentStart): void => {
+    // A message this long is not typed; keeping it would fill the storage drafts need.
+    if (entry.text.length > 32 * 1024) return;
+    const key = `noyce-sent:${project}`;
+    try { localStorage.setItem(key, JSON.stringify([entry, ...readSent(key)].slice(0, SENT_KEPT))); } catch { /* storage unavailable: only this window remembers it */ }
   },
   /** A deleted chat leaves no text behind, under any id it went by. */
   forget: (chat: { id: string; conversationId?: string; aliasIds?: string[] }): void => {
-    for (const key of new Set([chat.id, chat.conversationId, ...(chat.aliasIds ?? [])])) if (key) drafts.set(key, '');
-  },
-  /** Signing out leaves no typed text on this device: unsent messages and unsaved file edits. */
-  clearAll: (): void => {
+    const ids = new Set([chat.id, chat.conversationId, ...(chat.aliasIds ?? [])]);
+    for (const key of ids) if (key) { drafts.set(key, ''); inWindow.sent.delete(key); inWindow.walks.delete(key); }
+    for (const [key, list] of inWindow.sent) inWindow.sent.set(key, list.filter((it) => !it.chat || !ids.has(it.chat)));
     try {
-      const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
-      for (const key of keys) if (key?.startsWith('noyce-draft:') || key?.startsWith('noyce-file-draft:')) localStorage.removeItem(key);
+      for (const key of keysFrom('noyce-sent:')) {
+        const list = readSent(key);
+        const kept = list.filter((it) => !it.chat || !ids.has(it.chat));
+        if (kept.length !== list.length) localStorage.setItem(key, JSON.stringify(kept));
+      }
+    } catch { /* storage unavailable: nothing was kept */ }
+  },
+  /** Signing out leaves no typed text on this device: unsent and sent messages, and unsaved file edits. */
+  clearAll: (): void => {
+    inWindow.sent.clear();
+    inWindow.walks.clear();
+    try {
+      for (const key of keysFrom('noyce-draft:', 'noyce-file-draft:', 'noyce-sent:')) localStorage.removeItem(key);
     } catch { /* storage unavailable: nothing was kept */ }
   },
 };
