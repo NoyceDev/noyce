@@ -383,7 +383,11 @@ mod tests {
                 .contains("Before long work")
         );
         assert!(settings.instructions(None, true, false).is_empty());
-        assert!(settings.instructions(Some("project-a"), false, false).is_empty());
+        assert!(
+            settings
+                .instructions(Some("project-a"), false, false)
+                .is_empty()
+        );
         settings.projects.remove("project-a");
         assert!(!settings.effective(Some("project-a")).check_limits);
     }

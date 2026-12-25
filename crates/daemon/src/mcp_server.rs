@@ -1132,7 +1132,9 @@ async fn worker_tool(
                 };
                 return match singles().await.iter().find(|w| w["worker_id"] == id.trim()) {
                     Some(worker) => tool_ok(worker.clone()),
-                    None => tool_err(&format!("This chat has no one-task worker '{id}'. For a worker of a plan, pass plan_id too.")),
+                    None => tool_err(&format!(
+                        "This chat has no one-task worker '{id}'. For a worker of a plan, pass plan_id too."
+                    )),
                 };
             };
             let reply = run_read(json!({"type": "orchestration_list"})).await;
@@ -2244,7 +2246,11 @@ mod tests {
                 .expect("plan");
             let text = instructions(&shared, Some("host-habits")).await;
             assert!(text.contains("Before long work"));
-            assert_eq!(text.contains("instead of your own subagents"), told, "{chat}");
+            assert_eq!(
+                text.contains("instead of your own subagents"),
+                told,
+                "{chat}"
+            );
         }
         let mut toggles = shared.lock().await.get_feature_toggles().expect("toggles");
         toggles.agent_tools_enabled = false;
@@ -2784,7 +2790,8 @@ mod tests {
             )
         );
         assert!(INSTRUCTIONS.len() < 1800);
-        let habits = noyce_core::agent_habits::HabitSettings::default().instructions(None, true, false);
+        let habits =
+            noyce_core::agent_habits::HabitSettings::default().instructions(None, true, false);
         assert!(habits.len() < 500, "habits text is {} bytes", habits.len());
         for name in [
             "noyce_quota_status",
@@ -3480,7 +3487,10 @@ mod tests {
         )
         .await;
         let plan = &created["structuredContent"];
-        assert_eq!(plan["lead_id"], "lead-1", "an agent cannot name another chat");
+        assert_eq!(
+            plan["lead_id"], "lead-1",
+            "an agent cannot name another chat"
+        );
         let plan_id = plan["plan_id"].as_str().expect("plan");
 
         // Another chat is refused, also when it names the right one in its arguments; so is an
@@ -3492,17 +3502,29 @@ mod tests {
                 let reply = call(&db, Some(&daemon), host, "noyce_worker", args.clone()).await;
                 assert_eq!(reply["isError"], true, "{action} {host:?}: {reply}");
                 let why = reply["content"][0]["text"].as_str().expect("why");
-                assert!(why.contains("Only the chat that started"), "{action}: {why}");
+                assert!(
+                    why.contains("Only the chat that started"),
+                    "{action}: {why}"
+                );
             }
         }
         let mine = |args: Value| call(&db, Some(&daemon), Some("lead-1"), "noyce_worker", args);
         let added = mine(json!({"action": "add", "plan_id": plan_id,
             "workers": [{"agent": "codex", "prompt": "Document it", "depends_on": ["b"]}]}))
         .await;
-        assert_eq!(added["structuredContent"]["workers"][2]["id"], "w3", "{added}");
+        assert_eq!(
+            added["structuredContent"]["workers"][2]["id"], "w3",
+            "{added}"
+        );
         // It has not started, so there is no chat to write to, and it can be taken out.
-        let early = mine(json!({"action": "message", "plan_id": plan_id, "worker_id": "a", "text": "Go on"})).await;
-        assert_eq!(early["structuredContent"]["messages"][0]["delivery"], "failed", "{early}");
+        let early = mine(
+            json!({"action": "message", "plan_id": plan_id, "worker_id": "a", "text": "Go on"}),
+        )
+        .await;
+        assert_eq!(
+            early["structuredContent"]["messages"][0]["delivery"], "failed",
+            "{early}"
+        );
         let stopped = mine(json!({"action": "stop", "plan_id": plan_id, "worker_id": "a"})).await;
         let workers = &stopped["structuredContent"]["workers"];
         assert_eq!(workers[0]["status"], "cancelled", "{stopped}");

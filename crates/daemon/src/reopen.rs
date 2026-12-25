@@ -50,7 +50,9 @@ fn closed(db: &Database, live: &[noyce_pty::SessionRecord]) -> Vec<Closed> {
                 .ok()
                 .flatten()
                 .is_some_and(|(latest, _, _)| latest != host);
-            let archived = db.chat_presentation(&chat).is_ok_and(|(_, archived)| archived);
+            let archived = db
+                .chat_presentation(&chat)
+                .is_ok_and(|(_, archived)| archived);
             if newer
                 || archived
                 || runs(&host)
@@ -173,7 +175,9 @@ pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value) -> Value
             });
         }
     });
-    let done = tokio::time::timeout(crate::lead::ANSWER_WITHIN, work).await.is_ok();
+    let done = tokio::time::timeout(crate::lead::ANSWER_WITHIN, work)
+        .await
+        .is_ok();
     json!({"type": kind, "sessions": sessions, "done": done})
 }
 

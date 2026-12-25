@@ -428,7 +428,7 @@ function PauseButtons({ states, held, target, name, busy, onControl }: { states:
   return (
     <>
       {can.pause && <button type="button" className="btn sm outline" aria-label={say(`Pause${all}`)} title="It ends its step, saves its work and closes, so it uses nothing of your computer." disabled={Boolean(busy)} onClick={() => onControl('pause', target, name)}>{busy === controlKey('pause', target) ? 'Pausing...' : `Pause${all}`}</button>}
-      {can.now && <button type="button" className="btn sm outline" aria-label={say(`Pause${all} now`)} title="Do not wait for the end of the step. Its folder stays as it is." disabled={Boolean(busy)} onClick={() => onControl('pause', target, name, true)}>Pause now</button>}
+      {can.now && <button type="button" className="btn sm outline" aria-label={`Pause now: ${name.replace(/^of /, '') || 'all workers'}`} title="Do not wait for the end of the step. Its folder stays as it is." disabled={Boolean(busy)} onClick={() => onControl('pause', target, name, true)}>Pause now</button>}
       {can.resume && <button type="button" className="btn sm outline" aria-label={say(`Resume${all}`)} title="Go on in the same chat." disabled={Boolean(busy)} onClick={() => onControl('resume', target, name)}>{busy === controlKey('resume', target) ? 'Starting...' : `Resume${all}`}</button>}
     </>
   );
@@ -778,7 +778,6 @@ function PlanWorkerRow({ plan, worker: w, busy, onOpenChat, onRetry, onControl, 
           className="wk-plan-worker-toggle"
           aria-expanded={open}
           aria-controls={detailId}
-          aria-label={`${w.label}: ${state}. ${open ? 'Hide details' : 'Show details'}.`}
           title={open ? 'Hide details' : 'Show details'}
           onClick={() => setOpen((v) => !v)}
         >

@@ -437,7 +437,9 @@ fn as_mine(worker: Worker) -> crate::lead::Mine {
         closed: if worker.retried_as.is_some() {
             Some("It was started again as a new worker. Write to that one.")
         } else if merge == StepState::Passed || merge == StepState::Running {
-            Some("Its pull request is merged or being merged, so its work is done. Start a new worker.")
+            Some(
+                "Its pull request is merged or being merged, so its work is done. Start a new worker.",
+            )
         } else if worker.archived {
             Some("It was discarded, so its worktree is gone. Start a new worker.")
         } else if worker.state == WorkerState::Stopped {
@@ -1420,8 +1422,7 @@ pub(crate) async fn probe_session(session_id: &str) -> Probe {
             tail: Vec::new(),
             busy: None,
             // A record without its process is one Noyce has not looked at since.
-            lost: gone
-                || exit.is_some_and(|e| e.reason == noyce_pty::ExitReason::HostLost),
+            lost: gone || exit.is_some_and(|e| e.reason == noyce_pty::ExitReason::HostLost),
         };
     };
     let screen = noyce_pty::terminal_output(&record, None, None, None)
@@ -2102,8 +2103,8 @@ impl Supervisor {
                 );
             }
             drop(guard);
-            let waiting = Some(attention)
-                .filter(|it| it.needs_user && it.kind.as_deref() != Some("stalled"));
+            let waiting =
+                Some(attention).filter(|it| it.needs_user && it.kind.as_deref() != Some("stalled"));
             if updated.waiting != waiting {
                 self.update(id, |w| w.waiting = waiting).await;
             }
@@ -3038,44 +3039,45 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             let workers_for_read = workers.clone();
             let pending = crate::approvals::global().pending();
             let installs = agent_installs_now().await;
-            let Some((agents, auto_merge, attentions, messages)) = crate::reads::read(db, move |guard| {
-                let settings = load_settings(guard);
-                let attentions = workers_for_read
-                    .iter()
-                    .map(|w| {
-                        let tail = if w.last_line.is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![w.last_line.clone()]
-                        };
-                        derive_attention(
-                            w.state.active(),
-                            w.state == WorkerState::Stalled,
-                            lookup_session_state(guard, &w.session_id),
-                            pending_request_kind(guard, &pending, &w.session_id),
-                            None,
-                            &tail,
-                            &w.agent,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                (
-                    agent_choices(guard, &installs),
-                    settings
-                        .auto_merge_leads
+            let Some((agents, auto_merge, attentions, messages)) =
+                crate::reads::read(db, move |guard| {
+                    let settings = load_settings(guard);
+                    let attentions = workers_for_read
                         .iter()
-                        .any(|l| l == &lead_for_read),
-                    attentions,
-                    crate::lead::last_messages(
-                        guard,
-                        &workers_for_read
+                        .map(|w| {
+                            let tail = if w.last_line.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![w.last_line.clone()]
+                            };
+                            derive_attention(
+                                w.state.active(),
+                                w.state == WorkerState::Stalled,
+                                lookup_session_state(guard, &w.session_id),
+                                pending_request_kind(guard, &pending, &w.session_id),
+                                None,
+                                &tail,
+                                &w.agent,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    (
+                        agent_choices(guard, &installs),
+                        settings
+                            .auto_merge_leads
                             .iter()
-                            .map(|w| w.session_id.as_str())
-                            .collect::<Vec<_>>(),
-                    ),
-                )
-            })
-            .await
+                            .any(|l| l == &lead_for_read),
+                        attentions,
+                        crate::lead::last_messages(
+                            guard,
+                            &workers_for_read
+                                .iter()
+                                .map(|w| w.session_id.as_str())
+                                .collect::<Vec<_>>(),
+                        ),
+                    )
+                })
+                .await
             else {
                 return error("Could not read workers right now. Try again.");
             };

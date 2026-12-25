@@ -572,7 +572,8 @@ pub(crate) fn build_request(cmd: &CtlCommand) -> (Value, bool) {
                 effort,
                 depends_on,
             } => {
-                let mut worker = json!({"agent": agent, "prompt": prompt, "depends_on": depends_on});
+                let mut worker =
+                    json!({"agent": agent, "prompt": prompt, "depends_on": depends_on});
                 for (key, value) in [("label", label), ("model", model), ("effort", effort)] {
                     if let Some(value) = value {
                         worker[key] = json!(value);
@@ -1152,10 +1153,15 @@ mod tests {
             let line = std::iter::once("worker").chain(args.iter().copied());
             Cli::try_parse_from(line).map(|cli| build_request(&CtlCommand::Worker(cli.action)))
         };
-        let (mut message, confirm) =
-            build(&["message", "--plan", "p", "--worker", "w1", "--text", "Go on"]).expect("message");
+        let (mut message, confirm) = build(&[
+            "message", "--plan", "p", "--worker", "w1", "--text", "Go on",
+        ])
+        .expect("message");
         assert!(!confirm);
-        assert!(message.get("lead_id").is_none(), "it says who asks only from the launch");
+        assert!(
+            message.get("lead_id").is_none(),
+            "it says who asks only from the launch"
+        );
         name_chat(&mut message, Some("lead-1"));
         assert_eq!(
             message,
@@ -1163,7 +1169,15 @@ mod tests {
         );
         assert!(build(&["message", "--text", "to whom"]).is_err());
         for args in [
-            &["message", "--worker", "w1", "--text", "x", "--lead-id", "other"][..],
+            &[
+                "message",
+                "--worker",
+                "w1",
+                "--text",
+                "x",
+                "--lead-id",
+                "other",
+            ][..],
             &["read", "--worker", "w1", "--session-id", "other"],
             &["stop", "--worker", "w1", "--session-id", "other"],
         ] {
@@ -1187,7 +1201,15 @@ mod tests {
         assert_eq!(resume["type"], "workers_resume");
         assert_eq!(resume["lead_id"], "lead-1");
         let (mut add, _) = build(&[
-            "add", "--plan", "p", "--agent", "codex", "--prompt", "Test it", "--depends-on", "w1,w2",
+            "add",
+            "--plan",
+            "p",
+            "--agent",
+            "codex",
+            "--prompt",
+            "Test it",
+            "--depends-on",
+            "w1,w2",
         ])
         .expect("add");
         name_chat(&mut add, Some("lead-1"));

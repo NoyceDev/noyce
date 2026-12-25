@@ -122,7 +122,7 @@ pub(crate) struct WorkerNode {
     pub told: u32,
     /// Set while it is pausing or paused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pause: Option<crate::pause::Pause>,
+    pub(crate) pause: Option<crate::pause::Pause>,
 }
 
 impl WorkerNode {
@@ -926,9 +926,8 @@ fn in_chat(db: &Database, chat: &str) -> Option<WorkerNode> {
 
 /// Whether the first task of the plan worker in `chat` is still being handed over.
 pub(crate) fn task_on_its_way(db: &Database, chat: &str) -> bool {
-    in_chat(db, chat).is_some_and(|worker| {
-        worker.status.at_work() && worker.delivery == Some(Delivery::Sending)
-    })
+    in_chat(db, chat)
+        .is_some_and(|worker| worker.status.at_work() && worker.delivery == Some(Delivery::Sending))
 }
 
 /// The state of the plan worker in `chat`.
@@ -1018,7 +1017,10 @@ pub(crate) async fn pause_worker(
         .find(|p| p.id == plan_id)
         .and_then(|p| {
             let worker = p.workers.into_iter().find(|w| w.id == worker_id)?;
-            Some((p.lead_id.unwrap_or_default(), worker.cwd.unwrap_or_default()))
+            Some((
+                p.lead_id.unwrap_or_default(),
+                worker.cwd.unwrap_or_default(),
+            ))
         })
         .ok_or_else(gone)?;
     let asked = crate::pause::Pause::ask(&cwd, message, now);
@@ -1949,14 +1951,13 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
                     let lead = p.lead_id.clone().unwrap_or_default();
                     let plan_id = p.id.clone();
                     p.workers.into_iter().filter_map(move |w| {
-                        (w.status.at_work() && w.delivery == Some(Delivery::Sending))
-                            .then_some((
-                                plan_id.clone(),
-                                w.id,
-                                w.session_id?,
-                                w.cwd.unwrap_or_default(),
-                                lead.clone(),
-                            ))
+                        (w.status.at_work() && w.delivery == Some(Delivery::Sending)).then_some((
+                            plan_id.clone(),
+                            w.id,
+                            w.session_id?,
+                            w.cwd.unwrap_or_default(),
+                            lead.clone(),
+                        ))
                     })
                 })
                 .collect()
@@ -3254,6 +3255,7 @@ mod tests {
             state: PlanState::Cancelled,
             lead_id: Some("lead-1".into()),
             archived: false,
+            hold: false,
             workers: vec![
                 WorkerNode {
                     id: "w1".into(),
@@ -3278,6 +3280,7 @@ mod tests {
                     needs_user_kind: None,
                     needs_user_reason: None,
                     told: 0,
+                    pause: None,
                 },
                 WorkerNode {
                     id: "w2".into(),
@@ -3302,6 +3305,7 @@ mod tests {
                     needs_user_kind: None,
                     needs_user_reason: None,
                     told: 0,
+                    pause: None,
                 },
                 WorkerNode {
                     id: "w3".into(),
@@ -3326,6 +3330,7 @@ mod tests {
                     needs_user_kind: None,
                     needs_user_reason: None,
                     told: 0,
+                    pause: None,
                 },
             ],
         };
@@ -3537,7 +3542,10 @@ mod tests {
         assert_eq!(told(&db, &plan).await, ["a-waiting-trust"]);
         set("a", fake(true, Some(true), "working"));
         step(&db, &sessions).await;
-        assert!(told(&db, &plan).await.is_empty(), "answered before it was read");
+        assert!(
+            told(&db, &plan).await.is_empty(),
+            "answered before it was read"
+        );
         set("b", fake(true, Some(false), "[DONE] end_turn"));
         set("c", fake(true, Some(false), "[ERROR] turn failed"));
         for _ in 0..3 {
@@ -3555,13 +3563,26 @@ mod tests {
     #[tokio::test]
     async fn stopping_one_worker_skips_what_waits_for_it_and_the_rest_goes_on() {
         let db = test_db();
-        let plan = led_plan(&db, &[("a", &[]), ("b", &["a"]), ("c", &["b"]), ("d", &[]), ("e", &["d"])]).await;
+        let plan = led_plan(
+            &db,
+            &[
+                ("a", &[]),
+                ("b", &["a"]),
+                ("c", &["b"]),
+                ("d", &[]),
+                ("e", &["d"]),
+            ],
+        )
+        .await;
         let stop = |id: &str| json!({"type": "workers_stop", "lead_id": "lead-1", "plan_id": plan, "worker_id": id});
         let reply = crate::workers::remote_command(&db, &stop("a")).await;
         assert_eq!(reply["ok"], true, "{reply}");
         let now = plan_of(&db, &plan).await;
         assert_eq!(worker(&now, "a").status, WorkerStatus::Cancelled);
-        assert!(worker(&now, "a").worktree_branch.is_some(), "its branch stays");
+        assert!(
+            worker(&now, "a").worktree_branch.is_some(),
+            "its branch stays"
+        );
         for id in ["b", "c"] {
             assert_eq!(worker(&now, id).status, WorkerStatus::Skipped, "{id}");
         }
@@ -3574,7 +3595,10 @@ mod tests {
         assert_eq!(twice["type"], "error", "{twice}");
         // One that has not started is only taken out.
         let _ = crate::workers::remote_command(&db, &stop("e")).await;
-        assert_eq!(worker(&plan_of(&db, &plan).await, "e").status, WorkerStatus::Cancelled);
+        assert_eq!(
+            worker(&plan_of(&db, &plan).await, "e").status,
+            WorkerStatus::Cancelled
+        );
         // Retry starts a stopped worker again, and what waited for it waits again.
         let again = remote_command(
             &db,
@@ -3595,7 +3619,10 @@ mod tests {
         let add = |lead: &str, workers: Value| json!({"type": "orchestration_add", "lead_id": lead, "plan_id": plan, "workers": workers, "dry_run": true});
         let reply = remote_command(
             &db,
-            &add("lead-1", json!([{"agent": "codex", "prompt": "Test it", "depends_on": ["w1"]}])),
+            &add(
+                "lead-1",
+                json!([{"agent": "codex", "prompt": "Test it", "depends_on": ["w1"]}]),
+            ),
         )
         .await;
         assert_eq!(reply["type"], "orchestration_ack", "{reply}");
@@ -3607,7 +3634,10 @@ mod tests {
             ("lead-1", json!([])),
             ("lead-1", json!([{"prompt": ""}])),
             ("lead-1", json!([{"id": "w1", "prompt": "Same ID"}])),
-            ("lead-1", json!([{"prompt": "Work", "depends_on": ["nobody"]}])),
+            (
+                "lead-1",
+                json!([{"prompt": "Work", "depends_on": ["nobody"]}]),
+            ),
         ] {
             let refused = remote_command(&db, &add(lead, workers.clone())).await;
             assert_eq!(refused["type"], "error", "{lead} {workers}");
@@ -3629,12 +3659,22 @@ mod tests {
         )
         .await;
         assert_eq!(reply["plan"]["state"], "running", "{reply}");
-        assert_eq!(worker(&plan_of(&db, &plan).await, "w3").status, WorkerStatus::Running);
+        assert_eq!(
+            worker(&plan_of(&db, &plan).await, "w3").status,
+            WorkerStatus::Running
+        );
         // Another chat's agent cannot cancel it, its own can.
-        let cancel = |lead: &str| json!({"type": "orchestration_cancel", "plan_id": plan, "lead_id": lead});
-        assert_eq!(remote_command(&db, &cancel("lead-2")).await["type"], "error");
+        let cancel =
+            |lead: &str| json!({"type": "orchestration_cancel", "plan_id": plan, "lead_id": lead});
+        assert_eq!(
+            remote_command(&db, &cancel("lead-2")).await["type"],
+            "error"
+        );
         assert_eq!(plan_of(&db, &plan).await.state, PlanState::Running);
-        assert_eq!(remote_command(&db, &cancel("lead-1")).await["plan"]["state"], "cancelled");
+        assert_eq!(
+            remote_command(&db, &cancel("lead-1")).await["plan"]["state"],
+            "cancelled"
+        );
         let gone = remote_command(&db, &add("lead-1", json!([{"prompt": "Late"}]))).await;
         assert_eq!(gone["type"], "error");
     }
@@ -3646,20 +3686,38 @@ mod tests {
         let sessions: Sessions = Arc::default();
         let set = |id: &str, it: Fake| sessions.lock().unwrap().insert(id.into(), it);
         set("c", fake(true, Some(true), "working"));
-        set("a", Fake { lost: true, ..fake(false, None, "") });
+        set(
+            "a",
+            Fake {
+                lost: true,
+                ..fake(false, None, "")
+            },
+        );
         step(&db, &sessions).await;
-        let host = crate::workers::LiveHost { db: Arc::clone(&db) };
+        let host = crate::workers::LiveHost {
+            db: Arc::clone(&db),
+        };
         settle_pauses(&db, &host, Utc::now()).await;
         step(&db, &sessions).await;
         let now = plan_of(&db, &plan).await;
         assert_eq!(worker(&now, "a").status, WorkerStatus::Paused);
         assert_eq!(worker(&now, "a").error, None);
-        assert_eq!(worker(&now, "b").status, WorkerStatus::Pending, "not skipped");
+        assert_eq!(
+            worker(&now, "b").status,
+            WorkerStatus::Pending,
+            "not skipped"
+        );
         assert_eq!(now.state, PlanState::Running);
         assert_eq!(told(&db, &plan).await, ["a-paused"]);
 
         // The others finish: a plan with a paused worker is not done.
-        set("c", Fake { report: Some("All tests pass".into()), ..fake(true, Some(false), "done") });
+        set(
+            "c",
+            Fake {
+                report: Some("All tests pass".into()),
+                ..fake(true, Some(false), "done")
+            },
+        );
         step(&db, &sessions).await;
         step(&db, &sessions).await;
         let now = plan_of(&db, &plan).await;
@@ -3683,7 +3741,10 @@ mod tests {
         let sessions: Sessions = Arc::default();
         sessions.lock().unwrap().insert(
             "a".into(),
-            Fake { report: Some("All tests pass".into()), ..fake(true, Some(false), "done") },
+            Fake {
+                report: Some("All tests pass".into()),
+                ..fake(true, Some(false), "done")
+            },
         );
         for _ in 0..3 {
             step(&db, &sessions).await;
@@ -3693,6 +3754,9 @@ mod tests {
         assert_eq!(worker(&now, "b").status, WorkerStatus::Pending);
         let run = json!({"type": "orchestration_run", "plan_id": plan, "dry_run": true});
         let _ = remote_command(&db, &run).await;
-        assert_eq!(worker(&plan_of(&db, &plan).await, "b").status, WorkerStatus::Running);
+        assert_eq!(
+            worker(&plan_of(&db, &plan).await, "b").status,
+            WorkerStatus::Running
+        );
     }
 }

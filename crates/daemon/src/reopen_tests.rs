@@ -39,7 +39,13 @@ async fn chats_that_ran_are_offered_once_and_nothing_starts_by_itself() {
         return;
     }
     let db = memory();
-    let agents = ["claude-code", "codex", "antigravity", "opencode", "generic-cli:aider"];
+    let agents = [
+        "claude-code",
+        "codex",
+        "antigravity",
+        "opencode",
+        "generic-cli:aider",
+    ];
     {
         let guard = db.lock().await;
         for agent in agents {
@@ -79,7 +85,10 @@ async fn chats_that_ran_are_offered_once_and_nothing_starts_by_itself() {
     assert_eq!(offered(&db).await, expected);
     for id in &expected {
         let info = noyce_pty::read_exit_info(id).expect("exit");
-        assert!(!info.resumed && info.resume_error.is_none(), "{id}: nobody tried");
+        assert!(
+            !info.resumed && info.resume_error.is_none(),
+            "{id}: nobody tried"
+        );
     }
 
     // Dismissed ones do not come back, also not at the next look.
@@ -133,7 +142,8 @@ async fn a_phone_is_told_only_about_chats_it_shares() {
     let db = Database::open_in_memory().expect("db");
     know(&db, "shared");
     know(&db, "private");
-    db.set_conversation_remote_exposed("shared", true).expect("share");
+    db.set_conversation_remote_exposed("shared", true)
+        .expect("share");
     let mut reply = json!({"type": "reopen_list",
         "chats": [{"session_id": "shared"}, {"session_id": "private"}]});
     assert!(crate::remote_scope::needs_remote_filter("reopen_list"));
@@ -141,8 +151,14 @@ async fn a_phone_is_told_only_about_chats_it_shares() {
     assert_eq!(reply["chats"], json!([{"session_id": "shared"}]));
     for kind in ["reopen_chats", "reopen_dismiss"] {
         let refused = |request: Value| crate::remote_scope::remote_refusal(&db, &request).is_some();
-        assert!(!refused(json!({"type": kind, "sessions": ["shared"]})), "{kind}");
-        assert!(refused(json!({"type": kind, "sessions": ["shared", "private"]})), "{kind}");
+        assert!(
+            !refused(json!({"type": kind, "sessions": ["shared"]})),
+            "{kind}"
+        );
+        assert!(
+            refused(json!({"type": kind, "sessions": ["shared", "private"]})),
+            "{kind}"
+        );
         assert!(refused(json!({"type": kind})), "{kind}: all of them");
     }
 }
