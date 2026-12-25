@@ -699,6 +699,38 @@ impl Database {
         Ok(events)
     }
 
+    /// Reads a conversation forward, in the order the chat shows it: from the event `from` on
+    /// (that one included), or from its very first message. Without `limit` it reads to the end.
+    ///
+    /// # Errors
+    /// Returns an error if history cannot be read.
+    pub fn conversation_chat_forward(
+        &self,
+        id: &str,
+        from: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<(i64, ChatEvent)>, Error> {
+        let root = self.conversation_id(id)?;
+        let mut stmt = self.conn.prepare(r#"
+            WITH members AS (
+                SELECT native_id, host_id, position FROM conversation_member WHERE conversation_id=?1
+                UNION ALL SELECT ?1, ?1, 0 WHERE NOT EXISTS (SELECT 1 FROM conversation_member WHERE conversation_id=?1)
+                UNION ALL SELECT a.native_id, a.native_id, COALESCE((SELECT MAX(position) FROM conversation_member WHERE conversation_id=?1),0) FROM conversation_native_alias a WHERE a.conversation_id=?1
+            ), events AS (
+                SELECT e.rowid AS seq, e.*, m.position AS segment FROM chat_event e JOIN members m ON e.session_id=m.native_id OR e.session_id=m.host_id
+            )
+            SELECT event_id,session_id,segment*1000000000+turn_index,role,content,tool_name,status,created_at,seq
+            FROM events WHERE (?3 IS NULL OR (segment,turn_index,created_at,event_id) >= (SELECT segment,turn_index,created_at,event_id FROM events WHERE event_id=?3))
+            ORDER BY segment,turn_index,created_at,event_id LIMIT ?2
+        "#)?;
+        let limit = limit.map_or(-1, |limit| limit.min(5000) as i64);
+        let rows = stmt.query_map(
+            params![root, limit, from],
+            crate::chat::chat_event_with_seq_from_row,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Error::from)
+    }
+
     /// Sessions a conversation went on from: another agent or session has its place now.
     ///
     /// # Errors
@@ -910,6 +942,39 @@ mod tests {
             status: None,
         })
         .expect("message");
+    }
+
+    /// Finding text in a chat reads all of it, whichever agent wrote a part, in the order shown.
+    #[test]
+    fn a_conversation_reads_forward_through_every_part() {
+        let db = Database::open_in_memory().expect("database");
+        for turn in 0..3 {
+            insert_message(&db, "codex:one", &format!("one-{turn}"), turn);
+            insert_message(&db, "codex:two", &format!("two-{turn}"), turn);
+        }
+        db.save_conversation_launch("host-one", "codex", "/w", None)
+            .expect("launch");
+        db.bind_conversation_host("host-one", "codex:one")
+            .expect("bind");
+        db.continue_conversation("host-one", "host-two")
+            .expect("continue");
+        db.bind_conversation_host("host-two", "codex:two")
+            .expect("bind");
+        let read = |from, limit| -> Vec<String> {
+            db.conversation_chat_forward("host-two", from, limit)
+                .expect("read")
+                .into_iter()
+                .map(|(_, event)| event.event_id)
+                .collect()
+        };
+        let all = ["one-0", "one-1", "one-2", "two-0", "two-1", "two-2"];
+        assert_eq!(read(None, None), all);
+        assert_eq!(read(Some("one-2"), Some(3)), all[2..5]);
+        assert_eq!(read(Some("two-2"), Some(3)), all[5..]);
+        assert!(read(Some("gone"), None).is_empty());
+        // The same order the pages of the chat are read in.
+        let pages: Vec<_> = db.conversation_chat("host-two", None, None).expect("page");
+        assert!(pages.iter().map(|event| &event.event_id).eq(all.iter()));
     }
 
     fn transcript(db: &mut Database, id: &str, model: &str, at: &str) {

@@ -41,6 +41,9 @@ for (const rule of ['fence', 'code_block'] as const) {
     render(tokens, index, options, env, renderer).replace(/^<pre(?=[ >])/, '<pre tabindex="0"') + '</div>';
 }
 
+/** A reply as it is drawn, for the words it shows. */
+export const replyHtml = (text: string): string => md.render(text, { words: true });
+
 export function ReplyMarkdown({ text, thought = false, className, picture }: { text: string; thought?: boolean; className?: string; /** Loads the pictures the text names; without it only their names show. */ picture?: LoadPicture }) {
   const words = !picture;
   const html = useMemo(() => md.render(text, { words }), [text, words]);

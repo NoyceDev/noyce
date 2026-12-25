@@ -29,6 +29,7 @@ pub mod byovm;
 pub(crate) mod changes;
 mod chat_controls;
 mod chat_export;
+mod chat_find;
 mod chat_images;
 mod claude_token;
 mod cloud_worktree;
@@ -1928,6 +1929,7 @@ impl DaemonOrchestrator {
                 let result = report.map(|report| {
                     let records = report.records;
                     live.after_sweep(&ingest_db, report, &hosted);
+                    chat_find::history_read();
                     records
                 });
                 let _ = ingest_db.reconcile_antigravity_projects();

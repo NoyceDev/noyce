@@ -454,7 +454,15 @@ export class LocalSource implements Source {
   }
 
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {
-    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string; status?: string | null; seq?: number }[]>(`/api/v1/sessions/${enc(chatId)}/chat?limit=${limit}${before ? `&before=${enc(before)}` : ''}`);
+    return this.readChat(chatId, `limit=${limit}${before ? `&before=${enc(before)}` : ''}`);
+  }
+
+  async messagesAround(chatId: string, id: string, lead: number, limit: number): Promise<Message[]> {
+    return this.readChat(chatId, `from=${enc(id)}&lead=${lead}&limit=${limit}`);
+  }
+
+  private async readChat(chatId: string, query: string): Promise<Message[]> {
+    const data = await get<{ event_id: string; role: string; content: string; tool_name: string | null; created_at: string; status?: string | null; seq?: number }[]>(`/api/v1/sessions/${enc(chatId)}/chat?${query}`);
     return data.map((e) => ({
       id: e.event_id,
       // A thought is stored as a system event marked "thinking"; it is shown, as the agent's reasoning.

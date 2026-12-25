@@ -11,7 +11,9 @@ import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from 
 import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { chatMatches, conversationKey } from '../data/snapshot-chats';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
-import { Fragment, type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Shown, useChatWindow } from '../ui/chat-window';
+import { FindInChat, findShortcut, onOpenFind, openFind, ringMessage } from '../ui/FindInChat';
+import { Fragment, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useViewportMenu } from '../ui/use-viewport-menu';
 import { limitsForOrigin, limitsOriginOfWorkspace, originOfWorkspace } from '../data/limits-origin';
@@ -131,6 +133,8 @@ function toolLine(steps: Step[]): string {
 /** What the agent called, one line each when opened, with the screenshots its tools returned. */
 function ToolGroup({ source, chatId, steps, images, onOpen, onImageLoaded, buildGallery }: { source: Source; chatId: string; steps: Step[]; images: { id: string; count: number }[]; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
   const [open, setOpen] = useState(false);
+  const shown = useContext(Shown);
+  useEffect(() => { if (shown && steps.some((s) => s.id === shown.id)) setOpen(true); }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="tool-group">
       {steps.length > 0 && (
@@ -140,7 +144,7 @@ function ToolGroup({ source, chatId, steps, images, onOpen, onImageLoaded, build
       )}
       {open && (
         <ul className="tool-steps">
-          {steps.map((s, i) => <li key={i}><b>{s.tool}</b>{s.text && <span className="ellipsis" title={s.text}>{s.text}</span>}</li>)}
+          {steps.map((s, i) => <li key={i} data-event-id={s.id} data-shown={shown?.id === s.id || undefined}><b>{s.tool}</b>{s.text && <span className="ellipsis" title={s.text}>{s.text}</span>}</li>)}
         </ul>
       )}
       {images.length > 0 && <HistoryImages source={source} chatId={chatId} entries={images.map((img) => ({ eventId: img.id, count: img.count }))} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} label={`Screenshot from ${steps[0]?.tool ? steps[0].tool : 'the agent'}`} left compact />}
@@ -216,6 +220,8 @@ function ClampedBubble({ text }: { text: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(false);
+  const shown = useContext(Shown);
+  useEffect(() => { if (shown && box.current?.closest<HTMLElement>('[data-event-id]')?.dataset.eventId === shown.id) setOpen(true); }, [shown]);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -473,6 +479,9 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const loadingOlder = useRef(false);
   const pagedOlder = useRef(false);
   const keepFrom = useRef<number | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const [error, setError] = useState('');
 
   const initialSeed = useRef<ReturnType<typeof seedInitialLaunch> | null>(null);
   if (!initialSeed.current) {
@@ -528,7 +537,13 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     const timer = window.setTimeout(() => setSentAt(null), Math.max(0, sentAt + 120000 - Date.now()));
     return () => window.clearTimeout(timer);
   }, [loaded, sentAt, chat.state]);
-  const messages = useMemo(() => (loaded === null ? null : [...loaded, ...pending.filter((p) => !arrived(p))]), [loaded, pending, arrived]);
+  const conversation = conversationKey(chat);
+  const win = useChatWindow({
+    source, chatId: chat.id, conversation, loaded, scroller, atBottom, keepFrom, onError: setError,
+    join: useCallback((all: Message[], more: boolean) => { pagedOlder.current = true; setOlder(all); setMore(more); }, []),
+  });
+  const { apart } = win;
+  const messages = useMemo(() => (apart ? apart.messages : loaded === null ? null : [...loaded, ...pending.filter((p) => !arrived(p))]), [apart, loaded, pending, arrived]);
   // A sent message the agent's history still does not show after a while, once the agent is idle:
   // the chat says so instead of showing it as sent forever.
   const [unseen, setUnseen] = useState<Message | null>(null);
@@ -544,7 +559,6 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   const [approveScope, setApproveScope] = useState<Approval | null>(null);
   const [endingApprovalSession, setEndingApprovalSession] = useState(false);
   const visibleScope = approveScope && approvals.some((approval) => approval.id === approveScope.id) ? approveScope : null;
-  const [error, setError] = useState('');
   // A refusal because the agent was working ("wait for the current response") is stale once the
   // turn ends; every other problem stays until dismissed.
   const busyError = useRef('');
@@ -553,7 +567,6 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     if (wasRunning.current && chat.state !== 'running' && busyError.current) setError((shown) => (shown === busyError.current ? '' : shown));
     wasRunning.current = chat.state === 'running';
   }, [chat.state]);
-  const scroller = useRef<HTMLDivElement>(null);
 
   const [hostSetup, reloadSetup] = useSetup(source, chat);
   const setup = hostSetup?.nativeTerminal && !hostSetup.blocker && chat.state === 'waiting' && approvals.length === 0
@@ -574,8 +587,6 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     return conn.onChange(() => setLinkState(conn.state));
   }, [source]);
   const isOffline = Boolean(source.connection && linkState !== 'ready');
-
-  const atBottom = useRef(true);
 
   const loadSeq = useRef(0);
   const noMessages = useRef(false);
@@ -643,7 +654,6 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   // Only a different conversation starts blank. Its state changing (a turn ending, or the list
   // read again over a wobbly connection) or its listed id moving from the host to the agent's own
   // session keeps what is on screen, the message just sent included, and only polls differently.
-  const conversation = conversationKey(chat);
   const mountedConversation = useRef(conversation);
   useEffect(() => {
     if (mountedConversation.current === conversation) return;
@@ -724,6 +734,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   }, [messages, chat.id, chat.hostedId]);
 
   const loadOlder = useCallback(() => {
+    if (apart) { win.read(true); return; }
     const first = messages?.[0];
     if (!first || !more || loadingOlder.current || isOffline) return;
     loadingOlder.current = true;
@@ -735,25 +746,20 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
       setOlder((o) => [...page, ...o]);
       setMore(page.length >= CHAT_PAGE);
     }).catch((e: Error) => { if (id === chat.id) setError(`Could not load older messages: ${reason(e, 'no answer')}. Scroll up again to retry.`); }).finally(() => { loadingOlder.current = false; });
-  }, [messages, more, source, chat.id]);
+  }, [messages, more, source, chat.id, apart, win]);
 
-  // Jump to a message found in search: page older history in until it is loaded, then scroll once.
+  const ready = latest !== null;
+  // Jump to a message found in search, reading only the messages around it when it is not loaded.
   useEffect(() => {
-    if (!focusEventId || !latest) return;
-    const target = scroller.current?.querySelector(`[data-event-id="${CSS.escape(focusEventId)}"]`) as HTMLElement | null;
-    if (!target) {
-      if (more) loadOlder();
-      else {
-        setError('Could not find that message in this chat. It may have been removed. Open the chat and scroll up to look for it.');
-        onFocused?.();
-      }
-      return;
-    }
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    target.classList.add('msg-focus');
-    window.setTimeout(() => target.classList.remove('msg-focus'), 2200);
-    onFocused?.();
-  }, [focusEventId, latest, older, more, loadOlder, onFocused]);
+    if (!focusEventId || !ready) return;
+    void win.show(focusEventId).then((el) => {
+      if (el) ringMessage(el);
+      else if (el === null) setError('Could not find that message in this chat. It may have been removed. Open the chat and scroll up to look for it.');
+    }, (e: Error) => setError(`Could not open that message: ${reason(e, 'no answer')}.`)).finally(() => onFocused?.());
+  }, [focusEventId, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // What you send, and the reply to it, are at the end of the chat.
+  useEffect(() => { if (sentAt !== null) win.leave(); }, [sentAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const view = useMemo(() => blocks(messages || []), [messages]);
   const chatImageSlots = useMemo(() => collectChatImageSlots(messages || []), [messages]);
@@ -848,7 +854,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   };
 
   return {
-    messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
+    messages, view, loaded, load, loadOlder, more: apart ? apart.more : more, win, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act, switchStatus,
@@ -863,13 +869,12 @@ type ConversationState = ReturnType<typeof useConversation>;
  * The transcript and composer of one chat, used by the main chat and by chat panes. Files,
  * links and terminals it opens go to the workspace through the callbacks.
  */
-function Conversation({ conv, source, chat, limits, onChanged, focusEventId = null, onOpenPreview, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
+function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, onOpenBrowser, onOpenTerminal, onAskSideChat, onOpenChat }: {
   conv: ConversationState;
   source: Source;
   chat: ChatT;
   limits: ProviderLimits[] | null;
   onChanged?: () => void;
-  focusEventId?: string | null;
   onOpenPreview: (p: Preview) => void;
   onOpenBrowser: (url?: string) => void;
   onOpenTerminal: () => void;
@@ -880,7 +885,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
 }) {
   const [fileChoice, setFileChoice] = useState<{ name: string; paths: string[]; open: (path: string) => void } | null>(null);
   const {
-    messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
+    messages, view, loaded, load, loadOlder, more, win, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
     toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching,
     onImageLoaded, buildGallery,
@@ -941,10 +946,12 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           <button type="button" className="btn ghost sm" aria-label="Close" onClick={() => setFileChoice(null)}><Icon name="close" size={14} /></button>
         </div>
       )}
+      <FindInChat key={`find-${conversationKey(chat)}`} source={source} chat={chat} win={win} loaded={loaded} scroller={scroller} offline={isOffline} />
       <div className="chat-scroll" ref={scroller} onScroll={(e) => {
         const el = e.currentTarget;
-        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        atBottom.current = win.follows(el);
         if (el.scrollTop < 400) loadOlder();
+        if (win.apart && el.scrollHeight - el.scrollTop - el.clientHeight < 400) win.read(false);
       }}>
         <div className="chat-column" onClick={(e) => { tapMessage(e.target as HTMLElement); if ((e.target as HTMLElement).closest?.('.md a')) followLink(e, { source, chat, onOpen: openPreview, onBrowser: openBrowser, onError: setToast, onChoose: (name, paths, open) => setFileChoice({ name, paths, open }) }); }}>
           <LoadingState loading={messages === null} error={messages === null ? loadError : ''} what="the conversation" onRetry={() => load()} skeleton={<SkChat />} />
@@ -952,12 +959,13 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {more && messages !== null && linkDown && <p className="older-note" role="status">Earlier messages are on your desktop.</p>}
           {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={() => load()}>Retry</button></p>}
           {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">{isRemoteChat(chat) ? 'This agent runs in its terminal on another machine: its replies show in the agent terminal, and you can type there.' : 'No messages yet. Say what you want to build.'}</p>}
+          <Shown.Provider value={win.shown}>
           {view.map((b, i) => b.kind === 'tools' ? (
-            <div key={`t${i}`} data-event-id={focusEventId && b.steps.some((s) => s.id === focusEventId) ? focusEventId : undefined}>
+            <div key={`t${i}`}>
               <ToolGroup source={source} chatId={chat.id} steps={b.steps} images={b.images} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} />
             </div>
           ) : b.kind === 'thought' ? (
-            <ReplyMarkdown key={b.m.id} text={b.m.text} thought picture={picture} />
+            <div key={b.m.id} data-event-id={b.m.id}><ReplyMarkdown text={b.m.text} thought picture={picture} /></div>
           ) : b.m.role === 'user' ? (
             <Fragment key={b.m.id}>
             {b.m.id === continuedAt && handoff && <HandoffNotice handoff={handoff} />}
@@ -983,6 +991,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               </div>
             </div>
           ))}
+          </Shown.Provider>
+          {win.apart && <p className="older-note">Newer messages load as you scroll down.</p>}
 
           {(chat.state === 'running' || sentAt !== null) && !settled && approvals.length === 0 && !setup?.blocker && messages !== null && <Working source={source} chat={chat} messages={messages} />}
           {unseen && sentAt === null && (
@@ -1072,6 +1082,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
         }} />}
       {/* Typing in the box means the person has moved on from a problem shown above it. */}
       <div className="chat-composer" onInput={error ? () => setError('') : undefined}>
+        {win.apart && <button type="button" className="btn sm newest-messages" onClick={win.leave}><Icon name="chevronDown" size={14} />Newest messages</button>}
         {/* Both float above the box, so neither moves the transcript; the newer takes the place of the other.
             A problem stays until dismissed, so it can be read in full. */}
         {error && !(toast && noteNewer) ? <p className="chat-toast notice" role="alert"><span className="grow">{error}</span><button type="button" className="icon-btn chat-toast-close" aria-label="Dismiss" onClick={() => setError('')}><Icon name="close" size={14} /></button></p>
@@ -1288,6 +1299,7 @@ function ChatPane({ paneId, source, chat, limits, position, onChanged, onSwitche
           <b className="ellipsis">{title}</b>
           <span className="faint ellipsis">{agent} · {chatStateLabel(chat)}{chat.managed === false ? ` · runs in ${chat.surface || 'another app'}` : ''}</span>
         </span>
+        <button type="button" className="icon-btn" aria-label={`Find in chat: ${title}`} title={`Find in chat (${findShortcut()})`} onClick={() => openFind(chat.id)}><Icon name="search" size={15} /></button>
         <ExportChatMenu source={source} chat={chat} onToast={conv.setToast} />
         <button type="button" className="btn sm chat-pane-open" aria-label="Open as main chat" title="Open as main chat" onClick={onOpenMain}><Icon name="open" size={15} /><span className="chat-pane-open-label">Open as main chat</span></button>
         <button type="button" className="icon-btn" aria-label={`Close chat pane: ${title}`} title="Close pane. The agent keeps running." onClick={onClose}><Icon name="close" size={16} /></button>
@@ -1934,6 +1946,10 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
     return () => { alive = false; };
   }, [source, chat.id, changesTick]);
 
+  // Find in chat, asked for from a menu while another pane or Overview covers the chat.
+  const showChat = useRef(() => {});
+  showChat.current = () => activatePane('chat');
+  useEffect(() => onOpenFind((id) => { if (id === chat.id) showChat.current(); }), [chat.id]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'g') {
@@ -1998,6 +2014,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       commands: [
         // Annotate lives in the browser pane, on the desktop only.
         ...(desktopBrowser()?.setAnnotate && browserViews.some((view) => !view.hidden) ? [{ id: 'browser-annotate', title: 'Annotate page in Browser', detail: 'Browser', action: () => window.dispatchEvent(new Event(ANNOTATE_TOGGLE)) }] : []),
+        { id: 'chat-find', title: 'Find in chat', detail: `This chat, from its first message (${findShortcut()})`, action: () => openFind(chat.id) },
         { id: 'agent-graph', title: 'Agent graph', detail: 'This chat, its handoffs, subagents and workers', action: () => openGraphPane(chat.id) },
         { id: 'agent-graph-all', title: 'Agent graph: all active chats', detail: 'Every chat that is working, waiting or recent', action: () => openGraphPane('all') },
         { id: 'device-open-pane', title: 'Device: Open pane', detail: 'Android and iOS device control', action: openDevicePane },
@@ -2202,7 +2219,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           }}
           onToast={setToast}
         />
-        <Conversation conv={conv} source={source} chat={chat} limits={limits} onChanged={onChanged} focusEventId={focusEventId}
+        <Conversation conv={conv} source={source} chat={chat} limits={limits} onChanged={onChanged}
           onOpenPreview={openPreview} onOpenBrowser={openBrowser} onOpenTerminal={() => openTerminal()}
           onAskSideChat={(text, question) => sideChats.ask(chat, text, question)} onOpenChat={(target) => (findChat(target) ? openChatPane(target) : onOpenChat(target))} />
       </section>

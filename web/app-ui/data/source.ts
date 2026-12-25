@@ -576,6 +576,11 @@ export interface Source {
    * `limit` asks for fewer of the newest events, so a chat already on screen fetches only its end.
    */
   messages(chatId: string, before?: string, limit?: number): Promise<Message[]>;
+  /**
+   * Part of a chat from the event `id` on: that one, up to `lead` before it, and with it `limit` in all after.
+   * Empty when the chat no longer has it.
+   */
+  messagesAround?(chatId: string, id: string, lead: number, limit: number): Promise<Message[]>;
   send(chatId: string, text: string): Promise<void>;
   /** Returns the actual delivery receipt so queued work is not shown as already sent. */
   /** `id` makes a retry idempotent: the computer answers a repeated id instead of delivering twice. */

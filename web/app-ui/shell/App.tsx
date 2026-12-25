@@ -47,6 +47,7 @@ import { conflictIndex, entriesOf, type ConflictEntry } from '../ui/conflicts';
 import { ActivityPane } from './ActivityPane';
 import { activityBadge, activityButtonLabel } from '../ui/activity-feed';
 import { ChatActions } from '../ui/ChatActions';
+import { openFind } from '../ui/FindInChat';
 import { hostSwitchRows } from '../data/host-selection';
 import { projectHere } from '../data/new-chat-place';
 import { useWorkspaceLayout } from '../ui/WorkspaceLayout';
@@ -903,7 +904,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         <button type="button" className="icon-btn bar-secondary" aria-label="Search" aria-keyshortcuts="Control+K Control+P" title="Quick open (Ctrl+P / Ctrl+K)" onClick={() => setSearchMode('search')}><Icon name="search" size={18} /></button>
         {current && <div className="crumb"><span>{current.project}</span><span aria-hidden="true">/</span><b>{current.title}</b></div>}
         {route.view === 'jake' && !settingsOpen && <div className="titlebar-jake" ref={setJakeBar} />}
-        {current && !away && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} phoneItems={(close) => <>
+        {current && !away && route.view === 'chat' && <ChatActions key={current.id} chat={current} source={source} onChanged={chatChanged} onFind={() => openFind(current.id)} phoneItems={(close) => <>
           <button type="button" className="menu-item" onClick={() => { close(); setSearchMode('search'); }}><Icon name="search" size={16} /><span className="grow">Search</span></button>
           {source.connection && (switchRows.length && source.connection.selectHost ? <div role="group" aria-label="Computer">
             <div className="label">Computer</div>

@@ -1488,6 +1488,10 @@ async fn dispatch_request(
         Some("chat_image") => crate::chat_images::remote_command(db, &request).await,
         Some("chat_controls" | "chat_compact") => crate::chat_controls::command(db, &request).await,
         Some("export_chat") => crate::chat_export::remote_command(db, &request).await,
+        Some("chat_find") => crate::chat_find::find(db, &request).await,
+        Some("chat") if request.get("from").is_some_and(Value::is_string) => {
+            crate::chat_find::page(db, &request).await
+        }
         Some("side_chat_plan" | "side_chat_link" | "side_chat_info") => {
             crate::side_chat::remote_command(db, &request).await
         }
@@ -3491,6 +3495,47 @@ fn conversation_chat_with_seq_inner(
     Ok(rows)
 }
 
+/// Every event of a conversation as the chat shows it, from its first message to its last.
+pub(crate) fn whole_conversation(
+    db: &Database,
+    requested: &str,
+) -> Result<Vec<noyce_core::ChatEvent>, noyce_store::Error> {
+    let hosted = noyce_pty::list_active_sessions();
+    let sessions = binding_sessions(db, &[requested], &hosted).unwrap_or_default();
+    let native = conversation_session_id(requested, &sessions, &hosted);
+    let id = resolve_chat_query_id(db, requested, &native, &[], false)?;
+    let mut rows = db.conversation_chat_forward(id, None, None)?;
+    redact_chat_events_with_seq(&mut rows);
+    Ok(noyce_adapters::codex::clean_stored_conversation(
+        noyce_adapters::antigravity::clean_stored_conversation(
+            rows.into_iter().map(|(_, event)| event).collect(),
+        ),
+    ))
+}
+
+/// The `limit` events from the event `from` on, that one included, after up to `lead` earlier ones.
+pub(crate) fn conversation_chat_around(
+    db: &Database,
+    requested: &str,
+    from: &str,
+    lead: usize,
+    limit: usize,
+) -> Result<Vec<(i64, noyce_core::ChatEvent)>, noyce_store::Error> {
+    let hosted = noyce_pty::list_active_sessions();
+    let sessions = binding_sessions(db, &[requested], &hosted).unwrap_or_default();
+    let native = conversation_session_id(requested, &sessions, &hosted);
+    let id = resolve_chat_query_id(db, requested, &native, &[], false)?;
+    let after = db.conversation_chat_forward(id, Some(from), Some(limit))?;
+    let mut rows = if lead == 0 || after.is_empty() {
+        Vec::new()
+    } else {
+        db.conversation_chat_with_seq(id, Some(lead), Some(from))?
+    };
+    rows.extend(after);
+    redact_chat_events_with_seq(&mut rows);
+    Ok(rows)
+}
+
 fn conversation_chat_after_seq_inner(
     db: &Database,
     requested: &str,
@@ -3525,7 +3570,7 @@ fn serialize_events_with_seq(
         .collect()
 }
 
-fn clean_and_serialize_chat_events(
+pub(crate) fn clean_and_serialize_chat_events(
     rows: Vec<(i64, noyce_core::ChatEvent)>,
     floor_seq: Option<i64>,
 ) -> (Vec<Value>, Option<i64>) {
@@ -7941,6 +7986,8 @@ mod remote_sharing_tests {
         let queued = if id == "codex:private" { "q-1" } else { "q-0" };
         vec![
             json!({"type":"chat","session_id":id,"limit":10}),
+            json!({"type":"chat","session_id":id,"from":format!("ev-{id}")}),
+            json!({"type":"chat_find","session_id":id,"query":"deploy"}),
             json!({"type":"prompt","session_id":id,"text":"hello"}),
             json!({"type":"repo_files","session_id":id}),
             json!({"type":"repo_file","session_id":id,"path":"README.md"}),
@@ -7988,7 +8035,13 @@ mod remote_sharing_tests {
             matches!(
                 request["type"].as_str(),
                 Some(
-                    "chat" | "repo_files" | "changes" | "schedules" | "chat_queue_list" | "running"
+                    "chat"
+                        | "chat_find"
+                        | "repo_files"
+                        | "changes"
+                        | "schedules"
+                        | "chat_queue_list"
+                        | "running"
                 )
             )
         }) {
@@ -7999,6 +8052,12 @@ mod remote_sharing_tests {
             let reply = remote(&db, request.clone()).await;
             assert!(!refused(&reply, NOT_SHARED), "{request} -> {reply}");
         }
+        let found = remote(
+            &db,
+            json!({"type":"chat_find","session_id":"codex:shared","query":"DEPLOY notes"}),
+        )
+        .await;
+        assert_eq!(found["total"], 1, "{found}");
         // A subagent of a shared chat is shared with it.
         let helper = remote(
             &db,

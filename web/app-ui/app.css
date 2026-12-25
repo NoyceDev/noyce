@@ -1427,6 +1427,29 @@ span.diff-ln { cursor: default; }
 .search-mark { background: color-mix(in srgb, var(--accent) 26%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; font-weight: 600; }
 .search-more { display: flex; justify-content: center; padding: 10px 6px 6px; }
 .search-error { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: var(--s2); }
+@media (max-width: 760px) { .chat-actions .keys { display: none; } }
+/* Find in chat: a strip above the messages, so it never covers what it found. */
+.find-bar { position: relative; z-index: 6; flex: none; container-type: inline-size; padding: 6px var(--s2) 6px var(--s3); border-bottom: 1px solid var(--line); background: var(--panel); }
+.find-row { display: flex; align-items: center; gap: var(--s1); max-width: 780px; margin: 0 auto; }
+.find-text { flex: 1 1 0; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--panel); color: var(--text); font: inherit; }
+.find-text::placeholder { color: var(--muted); }
+.find-count { flex: none; min-width: 7ch; padding-inline: var(--s1); color: var(--muted); font-size: var(--t-small); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.find-note { max-width: 780px; margin: 4px auto 0; color: var(--text-2); font-size: var(--t-small); }
+@media (max-width: 899px) {
+  .find-text { height: 44px; font-size: max(16px, calc(16px * var(--text-scale, 1))); }
+  .find-row .icon-btn { width: 44px; height: 44px; }
+}
+/* Large text or a narrow pane: the words get a line of their own. */
+@container (max-width: 25em) { .find-row { flex-wrap: wrap; } .find-text { flex-basis: 100%; } .find-count { flex: 1; text-align: left; } }
+::highlight(find-hit) { background-color: color-mix(in srgb, var(--action) 30%, transparent); }
+::highlight(find-now) { background-color: var(--accent); color: var(--on-accent); }
+@media (forced-colors: active) {
+  ::highlight(find-hit) { background-color: Mark; color: MarkText; }
+  ::highlight(find-now) { background-color: Highlight; color: HighlightText; }
+}
+.tool-steps li[data-shown] .ellipsis { white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; }
+.chat-composer > .newest-messages { position: absolute; left: 0; right: 0; bottom: calc(100% + var(--s2)); z-index: 2; width: fit-content; margin: 0 auto; border: 1px solid var(--hairline); background: var(--surface-floating); box-shadow: var(--shadow-float); color: var(--text); }
+.chat-composer > .newest-messages:hover { background: linear-gradient(var(--hover), var(--hover)), var(--surface-floating); }
 .msg-focus { border-radius: var(--r-sm, 8px); box-shadow: 0 0 0 2px var(--accent); transition: box-shadow 300ms ease; }
 @media (max-width: 720px) {
   .search-backdrop { padding: 0; align-items: stretch; }
@@ -1782,6 +1805,9 @@ button.tool-line:hover { color: var(--text-2); }
   .menu-backdrop { background: rgba(0, 0, 0, 0.35); }
   .menu { position: fixed; left: calc(8px + env(safe-area-inset-left)) !important; right: calc(8px + env(safe-area-inset-right)) !important; bottom: calc(8px + env(safe-area-inset-bottom)) !important; top: auto !important; width: auto !important; min-width: 0; max-height: 72dvh; overflow-y: auto; z-index: 21; }
   .menu-head.label { padding: 4px 4px 4px 12px; color: var(--text); font-size: var(--t-body); font-weight: 600; }
+  /* The chat's own menu also opens over Overview (30), which covers the chat on a phone. */
+  .chat-actions > .menu-backdrop { z-index: 31; }
+  .chat-actions > .menu { z-index: 32; }
   .menu-close { display: inline-flex; width: 44px; height: 44px; }
   .menu .limits-pop { position: static; left: auto !important; width: auto !important; margin-top: 8px; box-shadow: none; border-color: var(--line); max-height: none; }
 }
