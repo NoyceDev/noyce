@@ -6,7 +6,8 @@ use super::tools::{one, text, word};
 use crate::automation::store;
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, Utc};
 use noyce_core::jake::{
-    DUE, EventSource, MORNING, Morning, REMINDER, Repeat, TaskStatus, morning, next_due,
+    DUE, EventSource, MORNING, Morning, News, REMINDER, Repeat, TaskStatus, morning,
+    morning_notice, next_due,
 };
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, Error, JAKE, JakeTask, Reminder};
@@ -112,7 +113,7 @@ fn greet<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>, desk: Desk) -> R
     (day.mail, day.unread) = (desk.mail, desk.unread);
     let said = morning(&day);
     db.jake_add_own(&id, MORNING, &said, utc)?;
-    db.automation_notice(&id, JAKE, &said)?;
+    db.automation_notice(&id, JAKE, &morning_notice(&said))?;
     Ok(true)
 }
 
@@ -138,7 +139,12 @@ fn day<Z: chrono::TimeZone>(db: &Database, now: &DateTime<Z>) -> Result<Morning,
     }
     let news = db.jake_brief_items(false)?.into_iter();
     let news = news.filter(|it| utc - it.created_at < chrono::Duration::days(1));
-    day.news = news.map(|it| (it.kind, it.event.title)).collect();
+    let news = news.map(|it| News {
+        kind: it.kind,
+        id: it.event.external_id,
+        title: it.event.title,
+    });
+    day.news = news.collect();
     for it in db.jake_reminders()? {
         let at = it.due_at.with_timezone(&zone).naive_local();
         if at.date() == now.naive_local().date() {
@@ -354,7 +360,9 @@ mod tests {
             "the computer was asleep"
         );
         let said = db.jake_messages(DateTime::UNIX_EPOCH).unwrap();
-        assert_eq!(said[0].text, "Good morning.\n15:00: Call the bank");
+        assert_eq!(said[0].text, "Good morning.\n\n15:00: Call the bank");
+        let told = db.claim_automation_notices().unwrap();
+        assert_eq!(told[0].message, "Good morning.\n15:00: Call the bank");
         assert!(
             db.jake_unanswered().unwrap().is_empty(),
             "no agent reads it"
