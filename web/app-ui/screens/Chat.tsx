@@ -563,6 +563,11 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   // the reading was taken after it: an older `busy: false` describes the turn before this one,
   // and acting on it hid the Working line and the Stop button for a whole poll interval.
   const settled = Boolean(setup?.limitMessage) || (setup?.busy === false && setup.at > (sentAt ?? 0));
+  // The agent's suggested next message, once nothing else waits. A reading from before the last
+  // message was sent still shows the suggestion that message answered.
+  const lastSentAt = useRef(0);
+  if (sentAt !== null) lastSentAt.current = sentAt;
+  const suggestion = setup && sentAt === null && setup.at > lastSentAt.current && chat.state === 'idle' && approvals.length === 0 ? setup.suggestion : '';
   const [toast, setToast, toastFading] = useTransientNotice();
   const mention = useMemo(() => mentionFiles(source, chat.id), [source, chat.id]);
 
@@ -850,7 +855,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
   return {
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
-    toastFading, setup, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
+    toastFading, setup, suggestion, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act, switchStatus,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState,
     onImageLoaded, buildGallery, unseen,
@@ -882,7 +887,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
   const {
     messages, view, loaded, load, loadOlder, more, loadError, scroller, atBottom, approvals, deciding, decide, answer,
     setApproveScope, visibleScope, endingApprovalSession, setEndingApprovalSession, error, setError, toast, setToast,
-    toastFading, setup, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching,
+    toastFading, setup, suggestion, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching,
     onImageLoaded, buildGallery,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act, switchStatus,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
@@ -1158,6 +1163,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           ) : undefined}
           placeholder={linkDown ? 'Offline. You can read, not send.' : 'Reply, @ to mention files, / for commands'}
           running={((chat.state === 'running' && !settled) || Boolean(setup?.busy)) && !setup?.blocker && !setup?.limitMessage}
+          suggestion={suggestion}
           hasQueued={Boolean(chat.queuedCount) && !setup?.blocker && !setup?.limitMessage}
           sendBlocked={Boolean(setup?.blocker) || linkDown}
           sendBlockedBy={linkDown ? 'link-pill' : setup?.blocker && setupShown ? blockedId : undefined}

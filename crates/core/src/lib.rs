@@ -46,6 +46,7 @@ pub mod running;
 pub mod slash_commands;
 pub mod spotify;
 pub mod subagent;
+pub mod suggestion;
 pub mod update;
 pub mod worker_lifecycle;
 pub mod worktree_recipe;
@@ -566,6 +567,9 @@ pub struct FeatureToggles {
     /// Let agents tap, type, install and launch on the device in their own chat (on by default;
     /// ADR 0068). Listing, screenshots, UI tree and logs stay available when this is off.
     pub agent_device_control_enabled: bool,
+    /// Show the next message an agent suggests in Noyce's empty message box (on by default). Off
+    /// also keeps the agent from writing one in chats Noyce starts.
+    pub suggested_messages_enabled: bool,
 }
 
 impl Default for FeatureToggles {
@@ -579,6 +583,7 @@ impl Default for FeatureToggles {
             agent_web_enabled: true,
             agent_browser_control_enabled: true,
             agent_device_control_enabled: true,
+            suggested_messages_enabled: true,
         }
     }
 }
