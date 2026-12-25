@@ -44,6 +44,7 @@ pub mod remote_crypto;
 pub mod routing;
 pub mod rules;
 pub mod running;
+pub mod screen_reply;
 pub mod slash_commands;
 pub mod spotify;
 pub mod subagent;
@@ -51,6 +52,7 @@ pub mod suggestion;
 pub mod update;
 pub mod worker_lifecycle;
 pub mod worktree_recipe;
+pub mod writing;
 pub mod wsl;
 
 use chrono::{DateTime, Utc};
