@@ -1,7 +1,7 @@
 // A phone opens Jake's items and seals messages for him: the same bytes as crates/core/src/jake/vault.rs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { itemName, MAX_MESSAGE, NEWER_KEY, NOT_HIS, OLDER_COPY, openItem, openKept, openMessage, proof, sealMessage, TOO_LONG } from '../lib/jake-vault.mjs';
+import { itemName, MAX_MESSAGE, NEWER_KEY, NOT_HIS, OLDER_COPY, openItem, openKept, openMessage, proof, sealMessage, sumOf, TOO_LONG } from '../lib/jake-vault.mjs';
 import { account, bytes, join, key, seal, vault } from './jake-standin.mjs';
 
 const next = { generation: 3, secret: '11'.repeat(32), names: key.names };
@@ -62,4 +62,9 @@ test('a removed device writes nothing that is read, and reads nothing written la
   await assert.rejects(take(late, undefined, { keys, floor: 3 }), { message: OLDER_COPY });
   await assert.rejects(take(after), { message: NEWER_KEY });
   await assert.rejects(openKept([{ ...key, generation: 3 }], account, after));
+});
+
+test('what all of it is has the same sum as on a computer, in whatever order it comes', async () => {
+  // The same value is in crates/daemon/src/jake/account_tests.rs.
+  assert.equal(await sumOf(['b', 'a']), 'fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603');
 });
