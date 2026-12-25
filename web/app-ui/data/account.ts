@@ -107,7 +107,7 @@ export class AccountSource implements Source {
   private chatCursors = new Map<string, { desktopId: string; cursor: string; lastTurn?: number; lastSeq?: number; messages: Message[] }>();
   /** The account and computer the list, cursor, titles and saved-copy state below belong to. */
   private host: OfflineScope = { owner: '', desktopId: '' };
-  /** Chats on the selected computer that exist but are not shared with Remote; null until it says. */
+  /** Chats on the selected computer that exist but are not shown on phones; null until it says. */
   private unsharedCount: number | null = null;
   /** The last live chat list request failed (timed out or errored), so an empty list says nothing. */
   private chatsFailed = false;
@@ -188,7 +188,7 @@ export class AccountSource implements Source {
     return this.saveFailures.values().next().value;
   }
 
-  /** How many chats on the selected computer are not shared with Remote, once it has said. */
+  /** How many chats on the selected computer are not shown on phones, once it has said. */
   remoteSharing(): { unshared: number; failed?: boolean } | null {
     this.syncHost();
     if (this.chatsFailed) return { unshared: this.unsharedCount ?? 0, failed: true };
