@@ -921,9 +921,10 @@ a.btn { text-decoration: none; cursor: pointer; }
    at the head of a list, or one quiet line in a menu or section. */
 .empty-state { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); padding: var(--s5) 0; color: var(--muted); overflow-wrap: anywhere; }
 .set-card > .empty-state { padding-inline: 18px; }
-.empty-state > h3 { margin: 0; font-size: var(--t-body); font-weight: 600; color: var(--text); }
 .empty-state > p { margin: 0; max-width: 60ch; }
+.empty-state > .empty-title { font-size: var(--t-body); font-weight: 600; color: var(--text); }
 .empty-state > :is(.btn, .row) { margin-top: var(--s2); }
+.empty-state > .btn { max-width: 100%; height: auto; min-height: var(--control-height); white-space: normal; }
 .empty-state[data-size='fill'] { flex: none; box-sizing: border-box; width: 100%; max-width: 480px; margin: auto; padding-inline: var(--s5); align-items: center; text-align: center; text-wrap: balance; }
 .empty-state[data-size='fill'] > svg { color: var(--faint); }
 .empty-state[data-size='fill'] > .row { flex-wrap: wrap; justify-content: center; }
@@ -4438,6 +4439,7 @@ html[data-resizing='true'] body { user-select: none; }
 .heat-scroll { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
 .table-scroll th,
 .table-scroll td { white-space: nowrap; }
+@media (max-width: 760px) { .table-scroll th { white-space: normal; overflow-wrap: break-word; } }
 .heat-scroll { padding-bottom: 4px; }
 
 /* Profile switcher and Settings profile management */
@@ -5041,7 +5043,7 @@ html[data-resizing='true'] body { user-select: none; }
 .jake-try { margin-top: var(--s3); }
 .jake-welcome { display: flex; flex: 1; }
 .jake-welcome > .empty-state { max-width: 560px; padding-inline: 0; }
-.jake-welcome h3 { font-size: calc(20px * var(--text-scale, 1)); }
+.jake-welcome .empty-state > .empty-title { font-size: calc(20px * var(--text-scale, 1)); }
 .jake-welcome .jake-replies { justify-content: center; }
 /* Room for both side by side. */
 @container meet (min-width: 760px) {

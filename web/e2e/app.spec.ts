@@ -1743,6 +1743,8 @@ test.describe('with two agents installed', () => {
 
 test('on a phone, usage comes before limits and the period control stays in view', async ({ page, openApp }) => {
   await page.route('**/api/v1/auth/session', (route) => route.fulfill({ json: { paired: true, email: 'dev@example.com' } }));
+  // The fixture chats are older than 30 days.
+  await page.addInitScript(() => localStorage.setItem('noyce-app-range', 'all'));
   await page.setViewportSize({ width: 320, height: 800 });
   await openApp('#/insights');
   await expect(page.locator('.summary')).toBeVisible();
