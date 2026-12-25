@@ -228,6 +228,47 @@ test('what a removed device said of the sum ends with its key', async () => {
   }
 });
 
+test('what is left under an older key stays, counts, and is never read', async () => {
+  const there = server();
+  for (const n of [1, 2]) await there.say(`s${n}`, `Message ${n}`);
+  await there.put('row/jake_mood/x', { mood: 'new' }, { format: 2 });
+  await there.all();
+  const one = phoneOf(there);
+  await one.jake.sync();
+  assert.match(await one.note(), /newer version of Noyce/);
+  // The next key. Nobody with that Noyce came to seal it again, and nothing older is read now.
+  there.generation = 3;
+  for (const n of [1, 2]) await there.put(`said/s${n}`, { text: `Message ${n}`, at }, { with_: next });
+  // A device that was removed still writes with the key it had.
+  await there.put('said/s9', { text: 'Forged', at });
+  await there.all(next);
+  const late = { ownKey: async () => ({ owner: account, id: phone.id, keys: newest, floor: 3, cannot: false, said: null }) };
+  const both = [phoneOf(there, { shelf: one.shelf, ...late }), phoneOf(there, late)];
+  for (const it of both) {
+    await it.jake.sync();
+    assert.deepEqual(await it.texts(), ['Message 1', 'Message 2']);
+    assert.match(await it.note(), /cannot be read any more/);
+  }
+  // Something else is deleted, and the account has cleared that away: it still fits.
+  there.rows.delete(await itemName(key, 'said/s2'));
+  there.swept = ++there.position;
+  await there.all(next);
+  for (const { shelf } of both) {
+    // Also after a start.
+    const it = phoneOf(there, { shelf, ...late });
+    await it.jake.sync();
+    assert.deepEqual(await it.texts(), ['Message 1']);
+    assert.match(await it.note(), /cannot be read any more/);
+  }
+  // Once it is gone nothing is said of it.
+  for (const name of ['row/jake_mood/x', 'said/s9']) there.rows.delete(await itemName(key, name));
+  there.swept = ++there.position;
+  await there.all(next);
+  const it = phoneOf(there, { shelf: one.shelf, ...late });
+  await it.jake.sync();
+  assert.deepEqual([await it.texts(), await it.note()], [['Message 1'], null]);
+});
+
 test('a server that rolls back, swaps or forges is noticed, and this device keeps what it had', async () => {
   const lies = [
     ['an older copy', async (there, had) => { there.rows.set(had.name, { ...had, position: ++there.position }); }, OLDER_COPY],

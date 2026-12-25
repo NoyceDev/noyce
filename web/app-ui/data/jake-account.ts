@@ -18,6 +18,7 @@ const NEEDS_COMPUTER = 'This needs one of Jake\u2019s computers. Turn one on, th
 const FULL = 'Too much waits for Jake already. Turn on one of his computers, then send this again.';
 const BEHIND = 'Jake\u2019s key changed and this device could not follow. It shows what it had. In Jake\u2019s settings, look at Computers and phones.';
 const NEWER = 'Some of this was written by a newer version of Noyce. Open Noyce again to load the update.';
+const LATE = 'Something of Jake\'s in your account was written by a newer Noyce and cannot be read any more. It stays there.';
 const REFUSED = 'Your account did not take this message. Try again.';
 /** What the person can do here that waits for a computer. The rest changes too much to be done later. */
 const LATER = ['approve', 'discard', 'start', 'cancel', 'tick', 'unremind', 'react', 'star'];
@@ -206,8 +207,8 @@ export class JakeAccount {
     this.meta = kept.meta;
     const rows = kept.rows.sort((a, b) => b.position - a.position);
     for (const { version, generation, digest, understood, round, name, deleted } of rows) this.seen.set(name, { version, generation, digest, understood, round, gone: deleted });
-    // Also what only the Noyce from before an update could not read.
-    const there = rows.filter((it) => !it.deleted && it.format <= FORMAT);
+    // Also what only the Noyce from before an update could not read, unless it is too old by now.
+    const there = rows.filter((it) => !it.deleted && it.format <= FORMAT && (it.understood || it.generation >= key.floor));
     for (let at = 0; at < there.length; at += PAGE) {
       await Promise.all(there.slice(at, at + PAGE).map(async (row) => {
         const it = await openKept(key.keys, key.owner, row).catch(() => null);
@@ -267,7 +268,7 @@ export class JakeAccount {
       if (had) this.deps.changed();
       return;
     }
-    this.note = key.said ?? this.odd ?? ([...this.seen.values()].some((it) => !it.understood) ? NEWER : null);
+    this.note = key.said ?? this.odd ?? this.unread();
     if (key.cannot || there.generation !== key.keys.at(-1)!.generation) this.note ??= BEHIND;
     else if (this.meta && there.position < this.meta.position) this.note = OLDER_COPY;
     else {
@@ -280,6 +281,12 @@ export class JakeAccount {
       await this.drop((it) => taken.includes(it.message.id) || (it.kind === 'say' && this.items.has(`row/jake_message/${it.id}`)));
     }
     if (`${this.note}` !== before) this.deps.changed();
+  }
+
+  /** What there is to say of what is in the account and could not be read here. */
+  private unread(): string | null {
+    const all = [...this.seen.values()].filter((it) => !it.understood && !it.gone);
+    return all.some((it) => it.generation >= this.key!.floor) ? NEWER : all.length ? LATE : null;
   }
 
   private async read(cloud: JakeCloud, there: There): Promise<void> {
@@ -339,6 +346,7 @@ export class JakeAccount {
       this.seen.set(one, it);
       keep.push({ name: one, version: it.version, generation: it.generation, digest: it.digest, understood: it.understood, format: 1, position: 0, deleted: true, sealed: '', round: it.round });
     }
+    if (this.note === LATE || this.note === NEWER) this.note = this.unread();
     if (this.deps.keeps()) await this.deps.shelf.save(this.meta!, keep).catch(() => undefined);
     this.first(); this.deps.changed();
   }
@@ -367,7 +375,7 @@ export class JakeAccount {
         return;
       }
       if (!it) { had!.round = next.round; keep.push({ ...row, ...had!, round: next.round }); return; }
-      if (!it.seen.understood) this.note = NEWER;
+      if (!it.seen.understood) this.note = row.generation < key.floor ? LATE : NEWER;
       changed = true;
       if (had?.plain && it.seen.understood) this.items.delete(had.plain);
       if (it.name) this.items.set(it.name, it.value);

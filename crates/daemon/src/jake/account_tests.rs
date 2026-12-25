@@ -259,6 +259,161 @@ async fn a_newer_and_an_older_noyce_together_lose_nothing() {
     );
 }
 
+/// The same computer once the next key is there and nothing older is read any more.
+fn later(it: Side, me: u8) -> Side {
+    let mut seat = seat(me, 3, 1, 2);
+    seat.ring.raise_floor(2);
+    Side { seat, ..it }
+}
+
+/// Everything is read again at the next look.
+fn clear_away(cloud: &Cloud) {
+    let mut kept = cloud.kept();
+    kept.items.retain(|it| !it.1.deleted);
+    kept.position += 1;
+    kept.swept = kept.position;
+}
+
+/// A newer Noyce wrote it, and did not come back in time to seal it with the next key.
+#[tokio::test]
+async fn what_is_left_under_an_older_key_stays_there_and_counts() {
+    if !on_its_own("jake::account::tests::what_is_left_under_an_older_key_stays_there_and_counts") {
+        return;
+    }
+    let cloud = Cloud::new(4, 1);
+    let (one, two) = (Side::new(&cloud, 1), Side::new(&cloud, 2));
+    std::fs::create_dir_all(chat::folder()).unwrap();
+    let file = chat::folder().join("plan.png");
+    std::fs::write(&file, "a picture").unwrap();
+    one.hears("m1").await;
+    one.hears("m2").await;
+    one.push().await.unwrap();
+    two.pull().await;
+    let left = ["file/plan.png", "row/jake_mood/x"];
+    for name in left {
+        cloud.write(name, Some(&json!({"mood": "new"})), 9);
+    }
+    for it in [&one, &two] {
+        let pulled = it.pull().await;
+        assert!(pulled.newer && !pulled.wrong);
+    }
+    assert!(file.exists(), "it is only told in another way");
+    cloud.kept().generation = 2;
+    let (one, two) = (later(one, 1), later(two, 2));
+    one.push().await.unwrap();
+    let of = |name: &str| left.map(hashed).contains(&name.to_owned());
+    let there = || -> Vec<(i64, Item)> {
+        let kept = cloud.kept();
+        kept.items
+            .iter()
+            .filter(|it| of(&it.1.name))
+            .cloned()
+            .collect()
+    };
+    let before = there();
+    assert!(before.len() == 2 && before.iter().all(|it| it.1.generation == 1));
+    // One that never read it knows that it is there.
+    let new = later(Side::new(&cloud, 3), 3);
+    let pulled = new.pull().await;
+    assert!(pulled.late && !pulled.newer && !pulled.wrong && !pulled.missing);
+    // What was deleted is still proven on all of them.
+    one.with(|db| db.jake_drop_row("jake_message/m2").unwrap())
+        .await;
+    one.push().await.unwrap();
+    clear_away(&cloud);
+    for it in [&two, &new] {
+        let pulled = it.pull().await;
+        assert!(pulled.late && !pulled.missing && !pulled.wrong);
+        let rows = it.rows().await;
+        assert!(rows.contains_key("jake_message/m1") && !rows.contains_key("jake_message/m2"));
+    }
+    assert!(there() == before && file.exists());
+    // That Noyce deletes it after all, and the account clears that away.
+    cloud.kept().items.retain(|it| !of(&it.1.name));
+    let is = {
+        let kept = cloud.kept();
+        let there = kept.items.iter().filter(|it| it.1.name != hashed(ALL));
+        let there: Vec<String> = there.map(|it| Seen::of(&it.1, true).digest).collect();
+        sum(there.iter().map(String::as_str))
+    };
+    cloud.write(ALL, Some(&json!(is)), 1);
+    clear_away(&cloud);
+    for it in [&one, &two, &new] {
+        assert!(!it.pull().await.missing);
+    }
+    // Nobody counts it any more.
+    one.hears("m3").await;
+    one.push().await.unwrap();
+    clear_away(&cloud);
+    for it in [&two, &new] {
+        let pulled = it.pull().await;
+        assert!(!pulled.missing && !pulled.wrong && !pulled.late);
+        assert!(it.rows().await.contains_key("jake_message/m3"));
+    }
+}
+
+/// The account was full for so long that nothing could be sealed again in time.
+#[tokio::test]
+async fn he_goes_on_where_everything_is_under_an_older_key() {
+    if !on_its_own("jake::account::tests::he_goes_on_where_everything_is_under_an_older_key") {
+        return;
+    }
+    let cloud = Cloud::new(4, 1);
+    let one = Side::new(&cloud, 1);
+    let github = "connection/github";
+    one.hears("m1").await;
+    one.account
+        .write(&one.seat, 1, github, Some(json!("token")))
+        .await
+        .unwrap();
+    one.push().await.unwrap();
+    cloud.kept().generation = 2;
+    // A new computer reads none of it, and can still write what is new.
+    let new = later(Side::new(&cloud, 3), 3);
+    let pulled = new.pull().await;
+    assert!(pulled.late && !pulled.wrong);
+    new.hears("m2").await;
+    new.push().await.unwrap();
+    assert!(cloud.read().contains_key("row/jake_message/m1"));
+    // The one that has all of it opens its own copy, and seals everything again.
+    let one = later(one, 1).again().await;
+    assert_eq!(one.account.read(github), Some(json!("token")));
+    clear_away(&cloud);
+    let pulled = one.pull().await;
+    assert!(!pulled.wrong && !pulled.missing && !pulled.late);
+    one.push().await.unwrap();
+    assert!(cloud.kept().items.iter().all(|it| it.1.generation == 2));
+    assert_eq!(cloud.read()[github], "token");
+    new.pull().await;
+    assert_eq!(new.rows().await, one.rows().await);
+    // With the older key a removed device puts nothing in the place of that.
+    let name = "row/jake_message/m1";
+    let seen = Seen {
+        version: 99,
+        generation: 1,
+        digest: String::new(),
+        understood: true,
+    };
+    let content = json!({"name": name, "value": {"text": "forged"}}).to_string();
+    let forged = ring(1).write_item(
+        OWNER,
+        name,
+        Some(&seen),
+        1,
+        [7; 16],
+        Some(content.as_bytes()),
+    );
+    {
+        let mut kept = cloud.kept();
+        kept.position += 1;
+        let position = kept.position;
+        kept.items.retain(|it| it.1.name != hashed(name));
+        kept.items.push((position, forged.unwrap().0));
+    }
+    assert!(new.pull().await.wrong);
+    assert_eq!(new.rows().await, one.rows().await);
+}
+
 #[tokio::test]
 async fn what_none_of_the_persons_devices_wrote_changes_nothing_here() {
     if !on_its_own(

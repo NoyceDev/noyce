@@ -43,18 +43,23 @@ export async function openKept(keys, account, row) {
  * for the version it has already, else what to remember (`seen`) with
  *  - `name` and `value`, the content;
  *  - `deleted`, when there is none any more;
- *  - neither, when a newer Noyce wrote it (`seen.understood` is false): it stays as it is.
+ *  - neither, when a newer Noyce wrote it (`seen.understood` is false): it stays as it is. Also
+ *    when it is below `floor`: whoever could have read it did not seal it again. It is still there.
  * Throws OLDER_COPY, NEWER_KEY, or NOT_HIS for what no device with his key wrote there.
  */
 export async function openItem(keys, floor, account, row, seen) {
   const shaped = count(row?.version) && count(row.generation) && count(row.format) && typeof row.deleted === 'boolean'
     && /^[0-9a-f]{64}$/.test(row.name) && typeof row.sealed === 'string' && /^([0-9a-f]{2}){32,}$/.test(row.sealed);
   if (!shaped) throw new Error(NOT_HIS);
-  if (row.generation < floor) throw new Error(OLDER_COPY);
   const now = {
     version: row.version, generation: row.generation, understood: row.format <= FORMAT,
     digest: hex(new Uint8Array(await crypto.subtle.digest('SHA-256', unhex(row.sealed)))),
   };
+  if (row.generation < floor) {
+    // In place of something that was seen here it may be from a device that was removed.
+    if (seen && now.digest !== seen.digest) throw new Error(OLDER_COPY);
+    return seen?.understood ? null : { seen: { ...now, understood: row.deleted }, deleted: row.deleted };
+  }
   if (seen) {
     // A newer version sealed with an older key comes from a device that was removed.
     if (now.version < seen.version || now.generation < seen.generation || (now.version === seen.version && now.digest !== seen.digest)) throw new Error(OLDER_COPY);

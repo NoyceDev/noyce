@@ -59,7 +59,12 @@ test('a removed device writes nothing that is read, and reads nothing written la
   const { seen } = await take(after, undefined, { keys });
   // It still has the old key, and the server helps it.
   await assert.rejects(take(late, seen, { keys }), { message: OLDER_COPY });
-  await assert.rejects(take(late, undefined, { keys, floor: 3 }), { message: OLDER_COPY });
+  await assert.rejects(take(late, seen, { keys, floor: 3 }), { message: OLDER_COPY });
+  // Where nothing was seen before it is known to be there, and not read.
+  const unread = await take(late, undefined, { keys, floor: 3 });
+  assert.deepEqual([unread.seen.understood, unread.name, unread.value], [false, undefined, undefined]);
+  // What was read while that key was in use stays read.
+  assert.equal(await take(late, (await take(late, undefined, { keys })).seen, { keys, floor: 3 }), null);
   await assert.rejects(take(after), { message: NEWER_KEY });
   await assert.rejects(openKept([{ ...key, generation: 3 }], account, after));
 });
