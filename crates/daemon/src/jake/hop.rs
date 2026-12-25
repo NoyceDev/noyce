@@ -880,6 +880,10 @@ impl World for Noyce {
         devices::seat()
     }
 
+    fn owner(&self) -> Option<String> {
+        devices::session_owner()
+    }
+
     fn follow_key(&self) {
         devices::look();
     }

@@ -291,9 +291,13 @@ fn is_lately(left: Option<DateTime<Utc>>) -> bool {
 
 /// The renewed sign-in that is only here, while it is newer than what the account has.
 async fn fresh(account: &dyn Account, provider: Provider, there: Option<&Kept>) -> Option<Fresh> {
-    let fresh = account.safe(&item(provider)).await?;
-    let fresh: Fresh = serde_json::from_value(fresh).ok()?;
+    let fresh = only_here(account, provider).await?;
     replaces(Has::In(&fresh.it.record), there.map(Kept::has)).then_some(fresh)
+}
+
+/// What is kept for the account, if it can be opened.
+async fn only_here(account: &dyn Account, provider: Provider) -> Option<Fresh> {
+    serde_json::from_value(account.safe(&item(provider)).await?).ok()
 }
 
 /// First what the account does not have yet. Answers whether that waits with another computer.
@@ -303,11 +307,15 @@ async fn hand_over(
     there: Option<&Kept>,
 ) -> Result<bool, String> {
     let name = item(provider);
-    let Some(mut fresh) = fresh(account, provider, there).await else {
+    // One that cannot be opened now may be all there is, so it stays.
+    let Some(mut fresh) = only_here(account, provider).await else {
+        return Ok(false);
+    };
+    if !replaces(Has::In(&fresh.it.record), there.map(Kept::has)) {
         // The account has it, or something newer.
         account.keep_safe(&name, None).await?;
         return Ok(false);
-    };
+    }
     if account.standing() != Standing::Standby {
         write(account, provider, fresh.it).await?;
         account.keep_safe(&name, None).await?;

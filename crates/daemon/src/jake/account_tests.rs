@@ -891,6 +891,24 @@ fn after_a_removal(me: u8, floor: i64) -> Seated {
     it
 }
 
+/// Cut off right after it renewed a sign-in, and a device was removed meanwhile.
+#[tokio::test]
+async fn a_renewed_sign_in_kept_here_is_read_after_a_removal() {
+    if !on_its_own("jake::account::tests::a_renewed_sign_in_kept_here_is_read_after_a_removal") {
+        return;
+    }
+    let side = Side::new(&Cloud::new(3, 1), 2);
+    let (name, value) = ("connection/github", json!({"it": "new"}));
+    let kept = side.account.keep_safe(&side.seat, name, Some(&value)).await;
+    kept.unwrap();
+    let now = after_a_removal(2, 2);
+    assert!(
+        now.ring.key(1).is_err(),
+        "nothing older is taken from outside"
+    );
+    assert_eq!(side.account.safe(&now, name).await, Some(value));
+}
+
 #[tokio::test]
 async fn what_waited_here_through_a_removal_arrives_once() {
     if !on_its_own("jake::account::tests::what_waited_here_through_a_removal_arrives_once") {

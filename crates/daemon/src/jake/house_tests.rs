@@ -1003,25 +1003,77 @@ async fn taken_off_by_another_device_every_word_stays_and_he_can_start_over_from
     }
 }
 
+/// Lets time pass on both. Never do two of him run.
+async fn both(cloud: &Arc<Cloud>, one: &Computer, two: &Computer) {
+    run(cloud, &[one, two], 60).await;
+    assert!(one.house.here() && !two.house.here());
+}
+
 #[tokio::test]
 async fn let_in_again_it_asks_before_anything_takes_the_place_of_what_is_there() {
     alone!("let_in_again_it_asks_before_anything_takes_the_place_of_what_is_there");
+    for keeps in [false, true] {
+        let (cloud, one, two) = two().await;
+        let Seat::In(place) = two.world.seat.lock().unwrap().clone() else {
+            unreachable!()
+        };
+        two.sit(Seat::Removed);
+        run(&cloud, &[&one, &two], 5).await;
+        // Whoever took it off emptied the account meanwhile.
+        one.change(|db| db.jake_drop_row("jake_message/first").unwrap())
+            .await;
+        one.hears("second").await;
+        run(&cloud, &[&one], 15).await;
+        two.sit(Seat::In(Arc::clone(&place)));
+        both(&cloud, &one, &two).await;
+        cloud.asked(&id(2));
+        // The copy waits, also when Noyce is started again or the person signs out meanwhile.
+        let two = two.again().await;
+        both(&cloud, &one, &two).await;
+        two.sit(Seat::SignedOut);
+        both(&cloud, &one, &two).await;
+        two.sit(Seat::In(place));
+        both(&cloud, &one, &two).await;
+        assert!(two.knows("first").await && !two.knows("second").await);
+        assert_eq!(two.house.shown()["choose"], "which");
+        assert_eq!(two.house.shown()["trouble"], CHOOSE);
+        assert!(two.house.must_end() && two.house.account.mark().old_copy);
+        let asked = cloud.asked(&id(2)).len();
+        assert!(asked < 40, "it asks the account all the time: {asked}");
+
+        two.house.choose(keeps).await.unwrap();
+        run(&cloud, &[&one, &two], 60).await;
+        for it in [&one, &two] {
+            assert_eq!(it.knows("first").await, keeps);
+            assert_eq!(it.knows("second").await, !keeps);
+            assert!(it.house.shown()["choose"].is_null());
+            assert!(it.house.shown()["trouble"].is_null());
+        }
+    }
+}
+
+/// He was started over at another computer while this one was off.
+#[tokio::test]
+async fn left_behind_and_back_the_old_copy_does_not_run_beside_him() {
+    alone!("left_behind_and_back_the_old_copy_does_not_run_beside_him");
     let (cloud, one, two) = two().await;
     let Seat::In(place) = two.world.seat.lock().unwrap().clone() else {
         unreachable!()
     };
-    two.sit(Seat::Removed);
+    two.sit(Seat::Cannot);
     run(&cloud, &[&one, &two], 5).await;
-    // Whoever took it off emptied the account meanwhile.
-    one.change(|db| db.jake_drop_row("jake_message/first").unwrap())
-        .await;
-    run(&cloud, &[&one], 15).await;
+    // What it knows was sealed with keys that are gone.
+    two.change(|db| {
+        for mut it in db.jake_items().unwrap() {
+            it.hashed = format!("old-{}", it.hashed);
+            db.jake_keep_item(&it).unwrap();
+        }
+    })
+    .await;
+    let two = two.again().await;
     two.sit(Seat::In(place));
-    for _ in 0..60 {
-        cloud.pass(Duration::from_secs(1));
-        assert!(one.second().await && two.second().await);
-    }
-    assert!(two.knows("first").await);
+    both(&cloud, &one, &two).await;
+    assert_eq!(two.house.shown()["choose"], "which");
 }
 
 #[tokio::test]
@@ -1055,6 +1107,31 @@ async fn signed_in_to_another_account_he_is_set_aside_first() {
     let kept = set_aside();
     assert_eq!(kept.len(), 1);
     assert!(kept[0].contains("first") && !kept[0].contains("a-password"));
+}
+
+/// What the devices keep is new for the account that is signed in now before the house looks.
+#[tokio::test]
+async fn another_account_he_is_set_aside_whatever_the_seat_says() {
+    alone!("another_account_he_is_set_aside_whatever_the_seat_says");
+    let other = "11111111-2222-4333-8444-555555555555";
+    let mut place = seat(2, 3, 1, 1);
+    place.owner = other.to_owned();
+    let seats = [
+        Seat::Without,
+        Seat::Cannot,
+        Seat::Removed,
+        Seat::Left,
+        Seat::In(Arc::new(place)),
+    ];
+    for (at, seat) in seats.into_iter().enumerate() {
+        let (_cloud, _one, two) = two().await;
+        *two.world.owner.lock().unwrap() = other.to_owned();
+        two.sit(seat);
+        assert!(two.second().await);
+        assert!(two.rows().await.is_empty(), "{at}");
+        assert_eq!(set_aside().len(), at + 1);
+        assert!(set_aside().iter().all(|it| it.contains("first")));
+    }
 }
 
 /// An account that is put back to an older state, by a mistake or on purpose.
