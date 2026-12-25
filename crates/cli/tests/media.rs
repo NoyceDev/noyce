@@ -6,7 +6,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 
 fn media(home: &Path, args: &[&str]) -> Output {
@@ -19,7 +19,8 @@ fn media(home: &Path, args: &[&str]) -> Output {
 }
 
 /// Two seconds of a tone.
-fn tone(folder: &Path) -> PathBuf {
+#[cfg(unix)]
+fn tone(folder: &Path) -> std::path::PathBuf {
     let path = folder.join("tone.wav");
     let done = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-nostdin", "-f", "lavfi", "-i"])
@@ -30,6 +31,7 @@ fn tone(folder: &Path) -> PathBuf {
     path
 }
 
+#[cfg(unix)]
 fn read(home: &Path, file: &Path) -> String {
     let out = home.join("out");
     let done = media(
