@@ -740,6 +740,9 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
       }
     }
     stopDaemon();
+    // macOS keeps a window with an open question or file picker, and Noyce with it: it would sit there
+    // hidden, and an update would wait for it in vain.
+    if (process.platform === 'darwin') setTimeout(() => app.exit(0), 3000).unref();
   });
   app.on('window-all-closed', () => {
     if (!tray) app.quit();

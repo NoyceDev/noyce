@@ -94,7 +94,8 @@ async function until(what, check, seconds = 120) {
     try { last = await check(); if (last) return last; } catch (error) { last = error.message; }
     await sleep(500);
   }
-  throw new Error(`Timed out: ${what} (last: ${JSON.stringify(last)})`);
+  const open = process.platform === 'win32' ? '' : run('ps', ['-axo', 'pid=,stat=,etime=,args=']).split('\n').filter((line) => /noyce/i.test(line)).map((line) => line.slice(0, 200)).join('\n');
+  throw new Error(`Timed out: ${what} (last: ${JSON.stringify(last)})\n${open}`);
 }
 
 const status = () => daemon('GET', 'update/status');
