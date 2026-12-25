@@ -235,7 +235,7 @@ async fn worker_goes_back(state: &str, status: &str) {
         ("one task", crate::workers::pause_of(&db, "one")),
         ("plan", crate::orchestration::pause_of(&db, "one")),
     ] {
-        let (paused, pause) = pause.unwrap_or_else(|| panic!("{kind}: not paused"));
+        let (paused, pause) = pause.expect(kind);
         assert!(paused, "{kind}");
         assert!(pause.note.is_some_and(|note| note.contains("went back")));
     }
