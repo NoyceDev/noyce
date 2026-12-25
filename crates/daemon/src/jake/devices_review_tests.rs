@@ -464,3 +464,58 @@ async fn a_device_that_swaps_two_names_in_the_list_is_still_the_one_that_is_remo
         b"after the removal"
     ));
 }
+
+/// Remote asks of a device that it is signed in to the account, and the conversation with Jake
+/// asks of a device that Remote let in only that the computer's "On my phone" switch is on. So a
+/// device that was removed from Jake, or one that only has the account's sign-in, reads what the
+/// person writes to him and writes to him through any computer that has Remote on. The same
+/// device may change nothing about who reads him: that is asked for his key.
+#[tokio::test]
+async fn a_device_that_is_only_signed_in_reads_and_writes_to_jake_through_a_computer() {
+    use crate::remote::{CommandOrigin, dispatch_with_origin};
+    let db = Arc::new(Mutex::new(Database::open_in_memory().expect("database")));
+    let here = |body: Value| dispatch_with_origin(&db, body, CommandOrigin::Local);
+    // What `remote.rs` makes of every request of a device it let in. No key is part of it.
+    let far = |body: Value| dispatch_with_origin(&db, body, CommandOrigin::Remote);
+    let thread = json!({"type": "jake", "op": "thread"});
+
+    // The switch is the only thing in the way, and the person turns it on for their own phone.
+    assert_eq!(
+        far(thread.clone()).await["message"],
+        crate::jake::NOT_ON_PHONE
+    );
+    let on = json!({"type": "jake", "op": "settings", "settings": {"on_phone": true}});
+    assert_eq!(here(on).await["type"], "jake");
+
+    // The person writes to him at the computer, after the device was removed.
+    let told = "Remind me of the dentist on Friday.";
+    let said = json!({"type": "jake", "op": "say", "id": "m1", "text": told});
+    assert_eq!(here(said).await["type"], "jake");
+
+    // The device reads it, and writes to him as the person.
+    let read = far(thread).await;
+    assert_eq!(read["messages"][0]["text"], told, "{read}");
+    let wrote =
+        json!({"type": "jake", "op": "say", "id": "m2", "text": "Tell me what is planned."});
+    let after = far(wrote).await;
+    assert_eq!(
+        after["messages"].as_array().map(Vec::len),
+        Some(2),
+        "{after}"
+    );
+
+    // With the same standing it is refused whatever changes who reads him.
+    let changes = [
+        "find",
+        "approve",
+        "remove",
+        "recovery_new",
+        "recover",
+        "join",
+        "set_up",
+        "start_over",
+    ];
+    for op in changes {
+        assert!(!allowed(Asked::Far, op), "{op}");
+    }
+}
