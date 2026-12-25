@@ -143,6 +143,7 @@ mod worktree_api;
 mod worktree_ports;
 mod worktree_recipe;
 mod worktree_session;
+mod writing;
 mod wsl_launch;
 
 pub use automation::arm_resume_on_reset;
