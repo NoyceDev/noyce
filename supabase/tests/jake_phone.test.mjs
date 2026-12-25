@@ -60,9 +60,7 @@ before(async () => {
   docker(['network', 'create', NAME]);
   docker(['run', '-d', '--name', NAME, '--network', NAME, '-e', `POSTGRES_PASSWORD=${PASSWORD}`, POSTGRES]);
   await until('Postgres', () => docker(['exec', NAME, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
-  // As the live sign-in service leaves it: who asks is in one JSON setting.
   psql(`alter role authenticator login password '${PASSWORD}';
-    create or replace function auth.uid() returns uuid language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claim.sub',true),''),(nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub'))::uuid $$;
     ${SIGN_INS}`, 'supabase_admin');
   const folder = new URL('../migrations/', import.meta.url);
   for (const file of readdirSync(folder).filter((it) => it.endsWith('.sql')).sort()) psql(readFileSync(new URL(file, folder), 'utf8'));
