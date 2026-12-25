@@ -43,6 +43,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsFailed, setProjectsFailed] = useState(false);
   // Where the chat runs and the folder it starts in move together: a folder brings its place
   // (this computer, a WSL distro or an SSH machine) and a new place brings its own folder.
   // A chat asked for in a project is the person's choice: it stays even if its place cannot take one.
@@ -92,7 +93,8 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const active = list.filter((p) => !p.archived);
       setProjects(active);
       setPlace((p) => projectsChanged(p, active, lists.current.distros, lists.current.machines));
-    }).catch(() => undefined).finally(() => setProjectsLoaded(true));
+      setProjectsFailed(false);
+    }).catch(() => setProjectsFailed(true)).finally(() => setProjectsLoaded(true));
   }, [source, projectsHeard]);
 
   const [model, setModel] = useState<string | null>(null);
@@ -495,6 +497,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           optionsLabel={startFrom !== 'folder' ? '' : compareWith ? `Compare with ${compareName}` : worktree ? 'Isolate in worktree' : ''}
           project={startFrom === 'repo' ? null : folder?.folder ?? (target.ssh ? target.ssh.folder : null)}
           projects={projectsLoaded ? foldersFor(projects, target) : null}
+          projectsFailed={projectsFailed}
           onProject={chooseFolder}
           onBrowse={target.ssh ? undefined : () => {
             if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && browsedTo(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));

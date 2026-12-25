@@ -3,6 +3,7 @@
 // when it finishes, Noyce runs the project checks, opens a pull request and can merge it. A plan
 // (orchestration_*) splits a job into several workers that start in order, a few at a time.
 import { MetaState } from '../ui/MetaState';
+import { EmptyState } from '../ui/Primitives';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Chat, Model, Source } from '../data/source';
@@ -298,7 +299,7 @@ export function WorkersPane({ source, chat, position, layoutControl, onClose, on
         {failed && !stale && <LoadError what="workers" reason={failed} recovery="Noyce keeps workers on your computer. Check that it is running, then retry." onRetry={() => void reload()} compact />}
         {stale && <p className="wk-hint" role="status">This list may be out of date: Noyce could not reach your computer. It tries again every few seconds.</p>}
         {loading && <SkRows n={3} />}
-        {nothing && !failed && !composing && <p className="wk-hint">No workers yet. Choose New plan to hand off the first task.</p>}
+        {nothing && !failed && !composing && <EmptyState size="inline" title="No workers yet." reason="Choose New plan to hand off the first task." />}
 
         {activePlans.map((plan) => (
           <PlanCard key={plan.id} plan={plan} busy={busy} onOpenChat={onOpenChat} onRun={() => actOnPlan(plan, 'run')} onCancel={() => actOnPlan(plan, 'cancel')} onRetry={(w) => actOnPlan(plan, 'run', w)} onCleanup={() => requestPlanCleanup(plan)} />

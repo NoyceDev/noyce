@@ -51,8 +51,8 @@ test('a chat deleted in one window leaves the other window at once, and its open
 
     // The other window hears it from the desktop: no reload, and well before any 15 s timer.
     await expect(rows(second).filter({ hasText: title })).toHaveCount(0, { timeout: 4_000 });
-    const gone = second.locator('.gone-state');
-    await expect(gone).toContainText('This chat was deleted.', { timeout: 4_000 });
+    const gone = second.locator('.empty-state');
+    await expect(gone).toContainText('This chat was deleted', { timeout: 4_000 });
     await expect(gone.getByRole('button', { name: 'New chat' })).toBeVisible();
 
     // A history sweep and a fresh load still do not bring it back.

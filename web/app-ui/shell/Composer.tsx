@@ -146,7 +146,7 @@ function slashTag(c: AgentCommand): string {
   return '';
 }
 
-export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, repo = null, onRepository, options, optionsLabel = '', switchOff }: {
+export function Composer({ source, limits, agent, model = null, onAgent, project, placeholder, onSend, onPreviewFile, running = false, hasQueued = false, onStop, stopping = false, chips = true, compact = false, approvals, planModeControl, projects = [], projectsFailed = false, onProject, onBrowse, busy = false, sendBlocked = false, sendBlockedBy, disabled = false, mention, target, onTarget, canSchedule = false, effortOnLaunch = false, effortChat, draftKey = 'new', origin, sessionId, onOpenTerminal, repo = null, onRepository, options, optionsLabel = '', switchOff }: {
   source: Source;
   /** Opens this chat's agent terminal, where terminal-only slash commands show their output. */
   onOpenTerminal?: () => void;
@@ -184,6 +184,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   planModeControl?: ReactNode;
   /** Recent folders; null while they load, so the sheet keeps their space instead of saying there are none. */
   projects?: Project[] | null;
+  projectsFailed?: boolean;
   onProject?: (p: Project) => void;
   /** Opens the folder browser. */
   onBrowse?: () => void;
@@ -1035,7 +1036,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
                 : `On ${target.label} the agent runs in ${target.ssh.folder}, the folder saved for that machine. To use another folder, change it in Settings, Machines.`}</div>}
               {projects === null
                 ? <div className="folder-loading" role="status"><span className="sr-only">Loading recent folders</span>{[0, 1, 2].map((i) => <span key={i} className="sk" aria-hidden="true" />)}</div>
-                : !target?.ssh && recentProjects.length === 0 && <div className="foot">No recent project folders.</div>}
+                : !target?.ssh && recentProjects.length === 0 && <div className="foot">{projectsFailed ? 'Noyce could not read your recent folders.' : 'No recent project folders.'}</div>}
               {recentProjects.map(({ project: p, hint }) => (
                 <button key={p.folder} type="button" role="menuitemradio" aria-checked={!repo && p.folder === project} className="menu-item" data-active={!repo && p.folder === project} title={p.folder} onClick={() => { onProject?.(p); setMenu(null); }}>
                   <Icon name="folder" /><span className="grow ellipsis">{p.name}{hint && <span className="faint"> {hint}</span>}</span>

@@ -365,7 +365,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
               }}
             />
           </div>
-          {shown.size === 0 && <p className="set-desc set-nav-note" id="settings-no-match" role="status">No settings match "{query.trim()}". Try a shorter word, like token or theme.</p>}
+          {shown.size === 0 && <div id="settings-no-match" role="status"><EmptyState size="inline" title={`No settings match "${query.trim()}".`} reason="Try a shorter word, like token or theme." /></div>}
           {onOpenInsights && !query.trim() && (
             <div className="set-nav-group set-mobile-insights" role="group" aria-label="Usage and spend">
               <h2>Usage</h2>

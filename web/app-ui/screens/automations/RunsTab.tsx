@@ -3,6 +3,7 @@ import { ResumeOnReset } from '../../ui/ResumeOnReset';
 import { useState } from 'react';
 import type { Source } from '../../data/source';
 import { LoadingState, SkRows } from '../../ui/Skeleton';
+import { EmptyState } from '../../ui/Primitives';
 import { type CliProfile, type Run, agentLabel, canResumeOnLimit, formatWhen, runActive, runView, sortRuns, startedBy } from './scheduleForm';
 
 type Review = { loading: boolean; error?: string; files: string[]; exists: boolean; result?: { ok: boolean; text: string } };
@@ -23,7 +24,7 @@ const duration = (from?: string | null, to?: string | null) => {
   return minutes < 1 ? 'under a minute' : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 };
 
-export function RunsTab({ source, runs, cliProfiles = [], error, onRetry, onChanged }: { source: Source; runs: Run[] | null; cliProfiles?: CliProfile[]; error: string; onRetry: () => void; onChanged: (run?: Run) => void }) {
+export function RunsTab({ source, runs, cliProfiles = [], error, onRetry, onChanged, onShowTasks }: { source: Source; runs: Run[] | null; cliProfiles?: CliProfile[]; error: string; onRetry: () => void; onChanged: (run?: Run) => void; onShowTasks: () => void }) {
   const [busy, setBusy] = useState('');
   const [problem, setProblem] = useState<{ id: string; text: string; ok?: boolean } | null>(null);
   const [reviews, setReviews] = useState<Record<string, Review>>({});
@@ -44,11 +45,13 @@ export function RunsTab({ source, runs, cliProfiles = [], error, onRetry, onChan
     if (reviews[run.id] && !reviews[run.id].loading && !reviews[run.id].result) { setReviews((all) => { const next = { ...all }; delete next[run.id]; return next; }); return; }
     setReviews((all) => ({ ...all, [run.id]: { loading: true, files: [], exists: true } }));
     Promise.all([
-      source.command({ type: 'worktree_status', session_id: run.session_id }, 'worktree_status', 15000).catch(() => null),
+      source.command({ type: 'worktree_status', session_id: run.session_id }, 'worktree_status', 15000)
+        // Merged or discarded already: its record is gone. Any other answer is a failed read.
+        .catch((e: Error) => { if (/has no worktree/.test(e.message)) return null; throw e; }),
       source.command({ type: 'session_changes', session_id: run.session_id }, 'session_changes', 15000),
     ]).then(([status, changes]) => {
       const wt = status?.worktree as { exists?: boolean } | undefined;
-      setReviews((all) => ({ ...all, [run.id]: { loading: false, files: changedFiles(String(changes.diff ?? '')), exists: wt ? wt.exists !== false : Boolean(status) } }));
+      setReviews((all) => ({ ...all, [run.id]: { loading: false, files: changedFiles(String(changes.diff ?? '')), exists: status !== null && wt?.exists !== false } }));
     }).catch((e: Error) => setReviews((all) => ({ ...all, [run.id]: { loading: false, files: [], exists: true, error: `Could not load the changes: ${e.message || 'the desktop did not answer'}. Open the chat to see them.` } })));
   };
 
@@ -71,7 +74,8 @@ export function RunsTab({ source, runs, cliProfiles = [], error, onRetry, onChan
       </div>
       <LoadingState loading={runs === null && !error} error={runs === null ? error : ''} what="runs" onRetry={onRetry} skeleton={<SkRows n={3} icon={false} />} />
       {runs !== null && error && <p className="auto-notice error" role="alert">Could not refresh runs: {error}. What you see may be out of date. <button type="button" className="link-btn" onClick={onRetry}>Retry</button></p>}
-      {runs !== null && list.length === 0 && <div className="auto-empty"><p>No runs yet. When a scheduled task or a bot starts work, it shows here with its result.</p></div>}
+      {runs !== null && list.length === 0 && <EmptyState title="No runs yet" reason="When a scheduled task or a bot starts work, it shows here with its result."
+        action={<button type="button" className="btn outline" onClick={onShowTasks}>Open scheduled tasks</button>} />}
       {list.length > 0 && (
         <ul className="auto-list" aria-label="Runs">
           {list.map((run) => {
@@ -116,7 +120,7 @@ export function RunsTab({ source, runs, cliProfiles = [], error, onRetry, onChan
                           <p className="small">{rv.files.length === 1 ? '1 file changed' : `${rv.files.length} files changed`} in this run&apos;s worktree. Open the chat to read the full diff.</p>
                           <ul className="auto-files">{rv.files.slice(0, 12).map((f) => <li key={f}><code>{f}</code></li>)}{rv.files.length > 12 && <li className="faint small">and {rv.files.length - 12} more</li>}</ul>
                         </>)}
-                    {!rv.loading && !rv.result && rv.exists && (
+                    {!rv.loading && !rv.error && !rv.result && rv.exists && (
                       confirm?.id === run.id
                         ? <div className="auto-confirm" role="group" aria-label="Confirm">
                           <span className="small">{confirm.action === 'merge' ? 'Merge these changes into your project folder? The worktree is removed afterwards.' : 'Discard this run’s changes? This cannot be undone.'}</span>

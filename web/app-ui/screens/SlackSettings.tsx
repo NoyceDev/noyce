@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { DesktopApi } from '../data/source';
 import { Icon } from '../ui/Icon';
+import { EmptyState } from '../ui/Primitives';
 import { PasswordInput } from '../ui/PasswordInput';
 import { Field, IntegrationActions, IntegrationStatus } from '../ui/Integration';
 import { SkRows } from '../ui/Skeleton';
@@ -134,7 +135,7 @@ function ChannelPicker({
             />
           </div>
           {filtered.length === 0 ? (
-            <div className="foot">No matching channels found.</div>
+            <EmptyState size="inline" title={query.trim() ? 'No channels match.' : 'No channels to show.'} />
           ) : (
             <div className="slack-channel-list" role="listbox" id={`${listId}-list`} aria-label="Slack channels">
               {filtered.map((ch, i) => (

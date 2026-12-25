@@ -70,7 +70,7 @@ async function phone(browser: Browser, daemon: Daemon, profile: Profile): Promis
   await page.goto(`${daemon.consoleUrl}#/chat/${encodeURIComponent(chat.id)}`);
   await expect(page.getByPlaceholder(/^Reply/)).toBeVisible({ timeout: 30_000 });
   // The conversation is on screen (on a slow link a long chat takes seconds to arrive).
-  await expect(page.locator('.empty, [data-event-id]').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('.empty-state, [data-event-id]').first()).toBeVisible({ timeout: 60_000 });
   // Let the first loads and the notice stream settle before timing anything.
   await page.waitForTimeout(3000);
   return page;

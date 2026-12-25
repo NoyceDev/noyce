@@ -287,7 +287,7 @@ function Editor({ api, list, initial, test, onTest, onCancel, onSaved }: { api: 
         {!d.allProjects && (
           <>
             <div className="mcp-checks" role="group" aria-label="Project folders where it applies">
-              {folders.length === 0 && <p className="set-desc">No projects yet. Add a folder below.</p>}
+              {folders.length === 0 && <EmptyState size="inline" title="No projects yet." reason="Add a folder below." />}
               {folders.map((path) => (
                 <label key={path} className="small ov-check" title={path}>
                   <input className="control-check" type="checkbox" checked={d.projects.includes(path)} onChange={(e) => set({ projects: e.target.checked ? [...d.projects, path] : d.projects.filter((x) => x !== path) })} />

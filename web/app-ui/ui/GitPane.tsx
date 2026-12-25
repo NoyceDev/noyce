@@ -11,6 +11,8 @@ import {
 import { ago } from './format';
 import { diffStats } from '../data/local';
 import { Icon, Mark } from './Icon';
+import { EmptyState } from './Primitives';
+import { SkRows } from './Skeleton';
 import { forgeLabels, type ForgeKind } from '../shell/forge';
 import { PaneDragHandle } from './WorkspaceLayout';
 import { buildFeedbackPrompt, threadLocation, type PrView, type ReviewThread } from './pr-review';
@@ -97,8 +99,9 @@ export function GitPane({
   const [switchTarget, setSwitchTarget] = useState('');
   const [switchChoice, setSwitchChoice] = useState<(typeof dirtyChoices)[number] | null>(null);
   const [switchCommitMsg, setSwitchCommitMsg] = useState('');
-  const [stashes, setStashes] = useState<GitStashEntry[]>([]);
-  const [commits, setCommits] = useState<GitLogEntry[]>([]);
+  const [stashes, setStashes] = useState<GitStashEntry[] | null>(null);
+  const [log, setCommits] = useState<GitLogEntry[] | null>(null);
+  const commits = log ?? [];
   const [commitMsg, setCommitMsg] = useState('');
   const [dropTarget, setDropTarget] = useState<GitStashEntry | null>(null);
   const [busy, setBusy] = useState(false);
@@ -542,6 +545,7 @@ export function GitPane({
                     </button>
                   );
                 })}
+                {branches !== null && !branchesFailed && filteredBranches.length === 0 && !canCreateBranch && <EmptyState size="inline" title={queryTrimmed ? 'No branch matches.' : 'No branches yet.'} />}
                 {canCreateBranch && (
                   <button
                     type="button"
@@ -610,7 +614,10 @@ export function GitPane({
             <h3 className="ov-label">Changes{changes.length > 0 ? ` · ${changes.length}` : ''}</h3>
           </div>
           {changes.length === 0 ? (
-            <p className="small faint">Working tree clean.</p>
+            branches === null ? <SkRows n={1} icon={false} />
+              : checkoutDirty ? <p className="small faint">This checkout has changes that are not listed yet. Use Refresh to read them again.</p>
+                : branchesFailed ? <p className="small faint">Not known: the checkout could not be read.</p>
+                  : <EmptyState size="inline" title="Working tree clean." />
           ) : (
             <>
               <div className={`git-list${openLines ? ' has-open' : ''}`} role="list">
@@ -987,11 +994,11 @@ export function GitPane({
         {/* 4. Stashes */}
         <section className="git-section" aria-label="Stashes">
           <div className="git-section-head">
-            <h3 className="ov-label">Stashes{stashes.length > 0 ? ` · ${stashes.length}` : ''}</h3>
+            <h3 className="ov-label">Stashes{stashes?.length ? ` · ${stashes.length}` : ''}</h3>
           </div>
           {stashError && <p className="error small" role="alert">{stashError}</p>}
-          {stashes.length === 0 ? (
-            !stashError && <p className="small faint">No stashes.</p>
+          {!stashes?.length ? (
+            !stashError && (stashes ? <EmptyState size="inline" title="No stashes." /> : <SkRows n={1} icon={false} />)
           ) : (
             <div className="git-list" role="list">
               {stashes.map((s) => (
@@ -1022,7 +1029,7 @@ export function GitPane({
           </div>
           {logError && <p className="error small" role="alert">{logError}</p>}
           {commits.length === 0 ? (
-            !logError && <p className="small faint">No commits yet.</p>
+            !logError && (log ? <EmptyState size="inline" title="No commits yet." /> : <SkRows n={3} icon={false} />)
           ) : (
             <div className="git-list">
               {commits.map((c) => (

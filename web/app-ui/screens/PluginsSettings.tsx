@@ -234,7 +234,7 @@ export function PluginsPanel({ source }: { source: Source }) {
   if (plugins.length === 0) {
     return (
       <Group>
-        <div className="set-row plugin-empty" style={{ display: 'block' }}>
+        <div className="set-row">
           <EmptyState
             title="No plugins yet"
             reason={<>Plugins add colour themes, prompts, agents and panels to Noyce. See the <a href="https://github.com/NoyceDev/noyce/tree/main/examples/plugins" target="_blank" rel="noopener noreferrer">sample plugins</a> for what one looks like.</>}
