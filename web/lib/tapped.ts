@@ -9,3 +9,9 @@ export function tappedOn(url: string): { chat: string; desktop: string; hash: st
   try { chat = view === 'chat' ? decodeURIComponent(id) : ''; } catch { /* not an address of ours */ }
   return { chat, desktop: /^[0-9a-f]{32}$/.test(desktop) ? desktop : '', hash: `#/${view}${id && `/${id}`}` };
 }
+
+/** Whether what a notification opens is what the page shows: a chat by any of its ids, or Jake. */
+export function showsNow(url: string, view: string, ids: (string | null | undefined)[]): boolean {
+  const { chat, hash } = tappedOn(url);
+  return chat ? view === 'chat' && ids.includes(chat) : view === 'jake' && hash === '#/jake';
+}

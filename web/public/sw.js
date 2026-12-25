@@ -183,6 +183,21 @@ async function tellPages(message) {
   for (const client of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) if (client.url.includes(CONSOLE)) client.postMessage(message);
 }
 
+/** Whether the person has it on screen, so a notification would say nothing new. */
+async function onScreen(url) {
+  // Safari takes the permission away from a page that gets a push and shows nothing.
+  const { userAgent = '' } = self.navigator || {};
+  if (/iPhone|iPad|Macintosh/.test(userAgent) && !/Chrome|Firefox/.test(userAgent)) return false;
+  const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const answers = pages.filter((page) => page.visibilityState === 'visible' && page.url.includes(CONSOLE)).map((page) => new Promise((answer) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => { port1.close(); answer(data === true); };
+    setTimeout(() => { port1.close(); answer(false); }, 700);
+    page.postMessage({ type: 'noyce:shows', url }, [port2]);
+  }));
+  return (await Promise.all(answers)).includes(true);
+}
+
 // Push notification received
 self.addEventListener('push', (event) => {
   let data = { title: 'Noyce Notification', body: 'New agent event or prompt update.', tag: 'noyce-event' };
@@ -196,8 +211,10 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  event.waitUntil(opened(data).then((data) => {
-    const his = data.data && data.data.url === '/console#/jake';
+  event.waitUntil(opened(data).then(async (data) => {
+    const url = (data.data && data.data.url) || CONSOLE;
+    if (await onScreen(url).catch(() => false)) return tellPages({ type: 'noyce:push', url });
+    const his = url === '/console#/jake';
     return self.registration.showNotification(data.title || 'Noyce', {
       body: data.body || '',
       icon: his ? '/icons/jake-192.png' : '/icons/noyce-192.png',
@@ -206,7 +223,7 @@ self.addEventListener('push', (event) => {
       renotify: true,
       data: data.data || { url: '/console' },
       vibrate: [150, 50, 150]
-    }).then(() => tellPages({ type: 'noyce:push', url: (data.data && data.data.url) || CONSOLE }));
+    }).then(() => tellPages({ type: 'noyce:push', url }));
   }));
 });
 

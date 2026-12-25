@@ -128,3 +128,28 @@ test('sign-in pages always come from the network and are not kept', async () => 
   assert.equal(text, 'sign in');
   assert.equal(await store.get('/auth').text(), 'stale');
 });
+
+test('a push for what is on screen is not shown, and everything else is', async () => {
+  const page = (answer, more = {}) => ({ url: 'https://noyce.dev/console', visibilityState: 'visible', ...more,
+    told: [], postMessage(it, ports) { this.told.push(it.type); if (it.type === 'noyce:shows' && answer !== null) ports[0].postMessage(answer(it.url)); } });
+  const pushed = async (pages, userAgent = 'Android Chrome/140') => {
+    const notices = [], listeners = {};
+    const self = { addEventListener: (name, run) => { listeners[name] = run; }, location: { origin: 'https://noyce.dev' }, navigator: { userAgent },
+      registration: { showNotification: async (title) => { notices.push(title); } }, clients: { matchAll: async () => pages } };
+    vm.runInNewContext(readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8'),
+      { self, indexedDB: fakeIdb(), URL, Response, MessageChannel, setTimeout: (run) => setTimeout(run, 20), caches: {}, fetch: () => {} });
+    let done;
+    listeners.push({ data: { json: () => ({ title: 'Fix login', data: { url: '/console#/chat/a' } }) }, waitUntil: (it) => { done = it; } });
+    await done;
+    return notices.length;
+  };
+  const open = (url) => url === '/console#/chat/a';
+  const on = page(open);
+  assert.equal(await pushed([on]), 0);
+  assert.deepEqual(on.told, ['noyce:shows', 'noyce:push'], 'the open chat still fetches what is new');
+  assert.equal(await pushed([page(() => false)]), 1, 'another chat is open');
+  assert.equal(await pushed([page(open, { visibilityState: 'hidden' })]), 1, 'the page is not in front');
+  assert.equal(await pushed([page(null)]), 1, 'an older page does not answer');
+  assert.equal(await pushed([]), 1);
+  assert.equal(await pushed([page(open)], 'iPhone AppleWebKit Mobile'), 1, 'Safari has to show every push');
+});

@@ -44,6 +44,26 @@ public class MainActivity extends BridgeActivity {
         if (done != null) done.countDown();
     }
 
+    /** Whether the person has on screen what {@code url} opens, so a notification would say nothing new. */
+    static boolean shows(String url) {
+        MainActivity here = open.get();
+        if (here == null || !onScreen) return false;
+        java.util.concurrent.CompletableFuture<Boolean> answer = new java.util.concurrent.CompletableFuture<>();
+        here.runOnUiThread(() -> {
+            WebView web = here.bridge == null ? null : here.bridge.getWebView();
+            if (web == null) { answer.complete(false); return; }
+            web.evaluateJavascript("window.noyceShows ? window.noyceShows(" + org.json.JSONObject.quote(url) + ") === true : false", (said) -> answer.complete("true".equals(said)));
+        });
+        try {
+            return answer.get(700, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception late) {
+            return false;
+        }
+    }
+
     /** Opens {@code url} in the page. The push plugin takes the tap from these two extras. */
     static android.app.PendingIntent opens(android.content.Context context, String url, String id) {
         Intent open = new Intent(context, MainActivity.class)
