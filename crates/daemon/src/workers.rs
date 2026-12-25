@@ -205,7 +205,8 @@ pub(crate) fn derive_attention(
 
 /// Emits a deduplicated notification through the existing `automation_notice_with_push`
 /// pipeline when a worker needs user attention. Respects user notification settings and
-/// redacts the label before storing. Returns whether a new notice was recorded.
+/// redacts the label before storing. For a worker of a chat only what
+/// the person alone can do is told. Returns whether a new notice was recorded.
 pub(crate) fn emit_attention_notice(
     db: &Database,
     worker_key: &str,
@@ -226,6 +227,12 @@ pub(crate) fn emit_attention_notice(
     };
     let settings = db.get_notification_settings().unwrap_or_default();
     if !settings.is_enabled(event) {
+        return false;
+    }
+    let has_lead = lead_of(db, session_id).is_ok_and(|lead| lead.is_some());
+    // An approval or a question is announced by the watch on every chat, and a stalled worker is
+    // for its lead chat to look at.
+    if has_lead && matches!(kind, "approval" | "question" | "stalled") {
         return false;
     }
     let reason = attention.reason.as_deref().unwrap_or("Needs attention");
@@ -399,6 +406,41 @@ pub(crate) fn protects_from_hibernation(db: &Database, session_id: &str) -> bool
                     )
             })
         })
+}
+
+/// The chat that started the worker this chat belongs to, by any id the chat is known by. `None`
+/// for a chat that is no worker, and for a worker of a plan no chat started.
+pub(crate) fn lead_of(db: &Database, chat: &str) -> Result<Option<String>, noyce_store::Error> {
+    let read = |key: &str| -> Result<Vec<Value>, noyce_store::Error> {
+        let raw = db.conn_query_pref(key)?;
+        Ok(raw
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default())
+    };
+    let root = db.conversation_id(chat)?;
+    let is_chat = |worker: &Value| -> Result<bool, noyce_store::Error> {
+        match worker["session_id"].as_str().filter(|id| !id.is_empty()) {
+            Some(id) => Ok(id == chat || db.conversation_id(id)? == root),
+            None => Ok(false),
+        }
+    };
+    let lead = |it: &Value| {
+        let id = it["lead_id"].as_str().unwrap_or_default().trim();
+        (!id.is_empty()).then(|| id.to_owned())
+    };
+    for worker in read(WORKERS_KEY)? {
+        if is_chat(&worker)? {
+            return Ok(lead(&worker));
+        }
+    }
+    for plan in read(crate::orchestration::PLANS_KEY)? {
+        for worker in plan["workers"].as_array().into_iter().flatten() {
+            if is_chat(worker)? {
+                return Ok(lead(&plan));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Maps every known worker session id (both one-task workers and orchestration plan workers) to

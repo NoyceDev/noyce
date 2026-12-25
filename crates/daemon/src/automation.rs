@@ -849,8 +849,30 @@ const JUST_NOW: chrono::Duration = chrono::Duration::minutes(10);
 
 async fn record_batch_notice(
     db: &Arc<Mutex<Database>>,
-    batch: noyce_core::notifications::NotificationBatch,
+    mut batch: noyce_core::notifications::NotificationBatch,
 ) {
+    // A worker reports to the chat that started it, and only that chat notifies the person. A
+    // worker that cannot go on without the person's answer still asks, and opens where to give it.
+    let chats: Vec<String> = batch
+        .decisions
+        .iter()
+        .map(|it| it.conversation_id.clone())
+        .collect();
+    let leads = store(db, move |db| {
+        let mut leads = std::collections::HashMap::new();
+        for chat in chats {
+            if let Some(lead) = crate::workers::lead_of(db, &chat)? {
+                leads.insert(chat, lead);
+            }
+        }
+        Ok(leads)
+    })
+    .await
+    .unwrap_or_default();
+    batch.decisions.retain(|it| {
+        it.payload.event == NotificationEventKind::ApprovalWaiting
+            || !leads.contains_key(&it.conversation_id)
+    });
     for decision in &batch.decisions {
         let Some(kind) = slack_kind(decision.payload.event) else {
             continue;
@@ -2569,6 +2591,64 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    /// The person follows the chat they started; its workers report to that chat, not to them.
+    #[tokio::test]
+    async fn only_the_lead_chat_notifies_except_a_worker_that_waits_for_an_answer() {
+        use noyce_core::notifications as n;
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        {
+            let db = db.lock().await;
+            let plans = json!([
+                {"lead_id":"lead","workers":[{"id":"w","session_id":"worker"}]},
+                {"lead_id":null,"workers":[{"id":"w","session_id":"without-lead"}]},
+            ]);
+            db.conn_execute_pref(crate::orchestration::PLANS_KEY, &plans.to_string())
+                .expect("plans");
+            let single = json!([{"lead_id":"lead","session_id":"single","state":"finished"}]);
+            db.conn_execute_pref("agent_workers", &single.to_string())
+                .expect("workers");
+            // The agent's own id of the worker's chat counts as the worker too.
+            db.save_conversation_launch("worker", "codex", "fixture", None)
+                .expect("launch");
+            db.bind_conversation_host("worker", "codex:native")
+                .expect("binding");
+        }
+        let decision = |chat: &str, event| n::NotificationDecision {
+            dedup_id: format!("{event:?}:{chat}"),
+            conversation_id: chat.into(),
+            payload: n::RedactedNotificationPayload {
+                event,
+                agent: "Codex".into(),
+                session_title: "Fixture".into(),
+            },
+            detail: None,
+        };
+        use n::NotificationEventKind as K;
+        let mut decisions = Vec::new();
+        for chat in ["worker", "codex:native", "single"] {
+            for event in [K::TurnFinished, K::SessionStopped, K::NeedsAttention] {
+                decisions.push(decision(chat, event));
+            }
+        }
+        record_batch_notice(&db, n::NotificationBatch { decisions }).await;
+        assert!(
+            db.lock()
+                .await
+                .claim_automation_notices()
+                .expect("notices")
+                .is_empty()
+        );
+        let decisions = vec![
+            decision("codex:native", K::ApprovalWaiting),
+            decision("lead", K::TurnFinished),
+            decision("without-lead", K::TurnFinished),
+        ];
+        record_batch_notice(&db, n::NotificationBatch { decisions }).await;
+        let notices = db.lock().await.claim_automation_notices().expect("notices");
+        let chats: Vec<&str> = notices.iter().map(|it| &*it.conversation_id).collect();
+        assert_eq!(chats, ["worker", "lead", "without-lead"]);
     }
 
     #[tokio::test]

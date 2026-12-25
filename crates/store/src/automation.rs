@@ -427,7 +427,7 @@ impl Database {
 
     /// Returns recent generic lifecycle notifications for desktop and Remote.
     pub fn automation_notices(&self) -> Result<Vec<AutomationNotice>, Error> {
-        let mut query = self.conn.prepare("SELECT id,conversation_id,message,created_at,title FROM automation_notice WHERE id NOT LIKE 'reset-ready:%' ORDER BY created_at DESC,rowid DESC LIMIT 100")?;
+        let mut query = self.conn.prepare("SELECT id,conversation_id,message,created_at,title FROM automation_notice WHERE id NOT LIKE 'reset-ready:%' AND id NOT LIKE 'worker-ping:%' ORDER BY created_at DESC,rowid DESC LIMIT 100")?;
         let rows = query.query_map([], |row| self.notice(row))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -600,7 +600,7 @@ impl Database {
     /// Returns an error if pending notices cannot be read.
     pub fn pending_push_notices_with_meta(&self) -> Result<Vec<PendingPushNotice>, Error> {
         let due = self.unless_quiet()?;
-        let mut query = self.conn.prepare(&format!("SELECT id, COALESCE(conversation_id, ''), push_payload, title, message FROM automation_notice WHERE pushed=0 AND {due} AND id NOT LIKE 'reset-ready:%' AND created_at>=?1 ORDER BY rowid LIMIT 5"))?;
+        let mut query = self.conn.prepare(&format!("SELECT id, COALESCE(conversation_id, ''), push_payload, title, message FROM automation_notice WHERE pushed=0 AND {due} AND id NOT LIKE 'reset-ready:%' AND id NOT LIKE 'worker-ping:%' AND created_at>=?1 ORDER BY rowid LIMIT 5"))?;
         let rows = query.query_map([Utc::now().timestamp() - 120], |row| {
             let conversation_id: String = row.get(1)?;
             let payload: Option<String> = row.get(2)?;
@@ -628,7 +628,7 @@ impl Database {
     /// Claims a bounded batch of recent OS notifications exactly once.
     pub fn claim_automation_notices(&self) -> Result<Vec<AutomationNotice>, Error> {
         let due = self.unless_quiet()?;
-        let mut query = self.conn.prepare(&format!("UPDATE automation_notice SET notified=1 WHERE id IN (SELECT id FROM automation_notice WHERE notified=0 AND {due} AND id NOT LIKE 'reset-ready:%' AND created_at>=?1 ORDER BY rowid LIMIT 5) RETURNING id,conversation_id,message,created_at,title"))?;
+        let mut query = self.conn.prepare(&format!("UPDATE automation_notice SET notified=1 WHERE id IN (SELECT id FROM automation_notice WHERE notified=0 AND {due} AND id NOT LIKE 'reset-ready:%' AND id NOT LIKE 'worker-ping:%' AND created_at>=?1 ORDER BY rowid LIMIT 5) RETURNING id,conversation_id,message,created_at,title"))?;
         let rows = query.query_map([Utc::now().timestamp() - 120], |row| self.notice(row))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -900,6 +900,10 @@ mod tests {
         );
         db.automation_notice("reset-ready:fixture", "conversation", "Internal marker.")
             .expect("marker");
+        // Said to the lead chat, not to the person.
+        db.automation_notice("worker-ping:w:finished", "conversation", "[Worker w]")
+            .expect("worker marker");
+        assert_eq!(db.pending_push_notices().expect("push"), ["saved"]);
         let claimed = db.claim_automation_notices().expect("claim");
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].message, "Saved on laptop.");

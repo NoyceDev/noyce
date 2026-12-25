@@ -1505,6 +1505,24 @@ fn derive_attention_covers_all_agents_and_states() {
     assert_eq!(delivery_trust.kind.as_deref(), Some("trust"));
 }
 
+/// A worker of a chat asks only for what the person alone can do, and opens where to do it.
+#[test]
+fn a_worker_of_a_chat_asks_for_a_sign_in_and_is_silent_when_it_stalls() {
+    let db = Database::open_in_memory().expect("db");
+    let plans = serde_json::json!([{"lead_id":"lead","workers":[{"id":"w","session_id":"sess"}]}]);
+    db.conn_execute_pref(crate::orchestration::PLANS_KEY, &plans.to_string())
+        .expect("plans");
+    let tell = |kind: &str| {
+        let attention = WorkerAttention::of(kind, "Reason");
+        emit_attention_notice(&db, "w", "sess", "codex", "Worker", &attention)
+    };
+    // An approval or a question is announced by the watch on every chat.
+    assert!(!tell("stalled") && !tell("approval") && !tell("question"));
+    assert!(tell("sign_in") && tell("trust"));
+    let notices = db.automation_notices().expect("notices");
+    assert!(notices.len() == 2 && notices.iter().all(|it| it.conversation_id == "sess"));
+}
+
 #[test]
 fn emit_attention_notice_dedups_respects_settings_and_redacts() {
     let db = Database::open_in_memory().expect("db");
