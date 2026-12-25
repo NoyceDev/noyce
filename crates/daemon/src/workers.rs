@@ -2768,12 +2768,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 .map(str::to_owned);
             // A lead chat on an SSH target starts its workers on that host.
             let start = async {
-                let repo = {
-                    let guard = db.lock().await;
-                    crate::workspace_files::resolve_session_workspace(&guard, &lead)
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                };
+                let repo = crate::workspace_files::session_workspace(db, &lead)
+                    .await
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let supervisor = Supervisor::live(db);
                 supervisor
                     .start(StartRequest {

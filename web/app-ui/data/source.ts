@@ -630,6 +630,8 @@ export interface Source {
   dataAsOf?(chatId?: string): string | undefined;
   /** True when an offline-cached chat has older messages on the desktop that were not saved locally. */
   hasMoreOfflineMessages?(chatId: string): boolean;
+  /** The copy of a chat saved on this device, to show until the computer has answered. */
+  savedMessages?(chatId: string): Promise<Message[] | null>;
   /** Full-text searches messages across all non-deleted chats on the desktop. */
   searchMessages?(query: string, filters?: MessageSearchFilters): Promise<MessageSearchPage>;
   /** Reads this host's Desktop Remote toggle settings. */

@@ -10,6 +10,9 @@
   <script src="/app/app.js" defer></script>
 </head>
 <body>
-  <div id="noyce-app" data-source="local" data-base-url="__NOYCE_BASE_URL__"></div>
+  <div id="noyce-app" data-source="local" data-base-url="__NOYCE_BASE_URL__">
+    <!-- The desktop app's start page (apps/desktop/src/start-page.ts) goes on here until the script draws the console. -->
+    <div class="starting"><svg viewBox="0 0 256 256" aria-hidden="true"><path fill="var(--brand-mark)" d="M72 24H115.81L160.48 146.74A8 8 0 0 0 176 144V24H184A48 48 0 0 1 232 72V184A48 48 0 0 1 184 232H140.19L95.52 109.26A8 8 0 0 0 80 112V232H72A48 48 0 0 1 24 184V72A48 48 0 0 1 72 24Z"/></svg><p role="status">Starting Noyce</p></div>
+  </div>
 </body>
 </html>

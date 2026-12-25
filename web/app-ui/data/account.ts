@@ -357,10 +357,12 @@ export class AccountSource implements Source {
       this.chatsFailed = !chats;
       if (chats) return chats;
     }
-    const idle = (list: Chat[]): Chat[] => this.live ? list : list.map((c) => ({ ...c, state: c.state === 'running' || c.state === 'waiting' ? 'idle' : c.state }));
+    // What a saved copy says an agent is doing was true when it was saved, also over a live link that
+    // has not answered yet: only the computer says "working" or "needs you".
+    const idle = (list: Chat[]): Chat[] => list.map((c) => ({ ...c, state: c.state === 'running' || c.state === 'waiting' ? 'idle' : c.state }));
     // While the link is down or reconnecting, keep the live list already on screen: the snapshot is
     // older and leaves out titles and just-started chats, so swapping to it reshuffles everything.
-    if (this.liveChats) return idle(this.liveChats);
+    if (this.liveChats) return this.live ? this.liveChats : idle(this.liveChats);
     const cacheScope = syncScope ?? await this.resolveScope();
     if (cacheScope) {
       const topic = await offlineChatStore.getTopic<Chat[]>(cacheScope, 'sessions').catch(() => null);
@@ -610,6 +612,14 @@ export class AccountSource implements Source {
     const meta = session?.user.user_metadata as { full_name?: string; name?: string; user_name?: string } | undefined;
     const name = meta?.full_name || meta?.name || meta?.user_name;
     return name ? name.split(' ')[0] : null;
+  }
+
+  async savedMessages(chatId: string): Promise<Message[] | null> {
+    const host = this.syncHost();
+    const scope = this.resolveScopeSync();
+    if (!scope || !isOfflineHistoryEnabled()) return null;
+    const saved = await offlineChatStore.getChat(scope, chatId);
+    return saved && this.stillHost(host) ? saved.messages : null;
   }
 
   async messages(chatId: string, before?: string, limit = CHAT_PAGE): Promise<Message[]> {

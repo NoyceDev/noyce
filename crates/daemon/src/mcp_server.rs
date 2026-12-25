@@ -1682,21 +1682,15 @@ async fn run_worktree_tool(
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned)
             {
-                Some(path) => {
-                    let guard = db.lock().await;
-                    crate::workspace_files::folder_named_by(&guard, &session_id, &path)
-                }
-                None => {
-                    let guard = db.lock().await;
-                    match crate::workspace_files::resolve_session_workspace(&guard, &session_id) {
-                        Ok(path) => path.to_string_lossy().into_owned(),
-                        Err(_) => {
-                            return tool_err(
-                                "Missing repo_path. Provide the git repository path for the new worktree.",
-                            );
-                        }
+                Some(path) => crate::workspace_files::folder_named(db, &session_id, &path).await,
+                None => match crate::workspace_files::session_workspace(db, &session_id).await {
+                    Ok(path) => path.to_string_lossy().into_owned(),
+                    Err(_) => {
+                        return tool_err(
+                            "Missing repo_path. Provide the git repository path for the new worktree.",
+                        );
                     }
-                }
+                },
             };
             let branch = args
                 .get("branch")

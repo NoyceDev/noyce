@@ -1304,34 +1304,41 @@ pub async fn run_for_daemon_with_options(
     let wsl_claude_dirs = tokio::task::spawn_blocking(wsl_claude_dirs)
         .await
         .unwrap_or_default();
-    let provider_issues = crate::vendor_limits::PROVIDERS
+    let provider_issues: Vec<(String, String)> = crate::vendor_limits::PROVIDERS
         .iter()
         .filter_map(|p| crate::vendor_limits::issue(p).map(|msg| ((*p).to_owned(), msg)))
         .collect();
     let keep_awake_holds = Some(crate::automation::keep_awake_holds());
-    let mut report = {
-        let db_guard = db.lock().await;
-        let inputs = DoctorInputs {
+    let db_path = db_path.to_path_buf();
+    let repo_dir = repo_dir.or_else(|| std::env::current_dir().ok());
+    let check = move |db: Option<&Database>, db_error: Option<String>| {
+        evaluate(&DoctorInputs {
             noyce_home: noyce_platform::noyce_home(),
             claude_config_dir: crate::vendor_limits::claude_config_dir(),
-            db_path: db_path.to_path_buf(),
-            repo_dir: repo_dir.or_else(|| std::env::current_dir().ok()),
-            db: Some(&db_guard),
-            db_error: None,
+            db_path: db_path.clone(),
+            repo_dir: repo_dir.clone(),
+            db,
+            db_error,
             now: Utc::now(),
             in_daemon: true,
             daemon_reachable: None,
             keep_awake_enabled: keep_awake_enabled_env(),
             keep_awake_supported: noyce_platform::keepawake::is_supported(),
             keep_awake_holds,
-            agent_clis,
-            provider_issues,
+            agent_clis: agent_clis.clone(),
+            provider_issues: provider_issues.clone(),
             headless,
-            headless_probes,
-            wsl_claude_dirs,
-        };
-        evaluate(&inputs)
+            headless_probes: headless_probes.clone(),
+            wsl_claude_dirs: wsl_claude_dirs.clone(),
+        })
     };
+    let without_database = check.clone();
+    // The checks read files, also in WSL: never while holding the shared database lock.
+    let mut report = crate::reads::read(db, move |db| check(Some(db), None))
+        .await
+        .unwrap_or_else(|| {
+            without_database(None, Some("the check stopped before it ended".to_owned()))
+        });
     if !headless {
         append_device_check(&mut report).await;
     }

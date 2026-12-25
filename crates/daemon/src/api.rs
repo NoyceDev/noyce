@@ -192,6 +192,10 @@ pub fn build_router(state: AppState) -> Router {
             get(support_diagnostics_handler),
         )
         .route("/api/v1/support/report", post(support_report_handler))
+        .route(
+            "/api/v1/support/screen-error",
+            post(support_screen_error_handler),
+        )
         .route("/api/v1/onboarding/status", get(onboarding_status_handler))
         .route(
             "/api/v1/onboarding/state",

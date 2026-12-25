@@ -1,3 +1,4 @@
+import { forgetRecent } from './recent-chats';
 import type { Source } from './source';
 
 export type AccountMode =
@@ -75,6 +76,7 @@ export async function listUnifiedProfiles(source: Source): Promise<{
 
 export async function activateUnifiedProfile(source: Source, id: string): Promise<string> {
   const reply = await source.command({ type: 'unified_profile_activate', id }, 'unified_profile_activate_ack');
+  forgetRecent(source);
   return typeof reply.active_profile_id === 'string' && reply.active_profile_id ? reply.active_profile_id : id;
 }
 

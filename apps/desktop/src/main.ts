@@ -12,8 +12,10 @@ import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
 import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
+import { connectBehindStartPage, isStartPage } from './start-page';
 import { childRunning, claimNotices, dataHome, readDaemon, daemonRequest, startDaemon, type Notice } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
+import { keepTypedText } from './typed-text';
 import { trayMood, trayPlayer } from './tray-jake';
 import { formatTrayMenu, formatTrayTooltip, parseJake, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
@@ -21,6 +23,8 @@ import { helperArguments, parseUpdateStatus, startUpdateHelper, verifyStagedInst
 import { getLoginItemEnabled, setLoginItemEnabled } from './autostart';
 
 let window: BrowserWindow | null = null;
+/** Where the console's own storage lives; the name is older than Noyce and stays, so nothing kept there is lost. */
+const CONSOLE_PARTITION = 'persist:gnomcode-local';
 let tray: Tray | null = null;
 let quitting = false;
 let daemonPort = 0;
@@ -245,14 +249,18 @@ async function sayStarted(): Promise<void> {
 
 function openView(view: 'usage' | 'sessions' | 'settings' | 'jake' | `/chat/${string}`): void {
   showWindow();
-  if (!window) return;
-  try {
-    const target = new URL(window.webContents.getURL());
-    target.hash = view;
-    void window.loadURL(target.href).catch(() => {});
-  } catch {
-    // The window may have no page yet; showing it is enough.
-  }
+  goTo(view);
+}
+
+/** A place asked for while Noyce still starts; the console opens there. */
+let askedView = '';
+
+function goTo(hash: string): void {
+  const now = window?.webContents.getURL() ?? '';
+  if (!window || !isDaemonNavigation(now, daemonPort)) { askedView = hash; return; }
+  const target = new URL(now);
+  target.hash = hash;
+  void window.loadURL(target.href).catch(() => {});
 }
 
 function runTrayAction(action: TrayAction): void {
@@ -354,6 +362,12 @@ function getAppIcon(): string {
     : path.resolve(__dirname, process.platform === 'win32' ? '../../../scripts/noyce.ico' : '../../../web/public/icons/noyce-64.png');
 }
 
+/** The theme the console last said it has, so that the window opens in it. */
+const themeFile = (): string => path.join(app.getPath('userData'), 'appearance');
+function lastTheme(): string {
+  try { return readFileSync(themeFile(), 'utf8').trim(); } catch { return ''; }
+}
+
 async function start(): Promise<void> {
   const appIconPath = getAppIcon();
   if(process.platform==='win32'){
@@ -361,13 +375,10 @@ async function start(): Promise<void> {
     Notification.isSupported();
     repairNotificationShortcut(path.join(app.getPath('appData'),'Microsoft','Windows','Start Menu','Programs','Noyce.lnk'),process.execPath,shell,appIconPath);
   }
-  const baseUrl=await connectDaemon();
-  let connectedUrl = baseUrl;
-  const initial=new URL(baseUrl);initial.hash=workspaceLaunchHash(process.argv) || '';
-  const url=initial.href;
-  daemonPort = Number(new URL(url).port || '80');
-  const isolatedSession = session.fromPartition('persist:gnomcode-local');
-  isolatedSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !isAllowedResource(details.url, daemonPort) }));
+  const silent = updateCheck || process.argv.includes('--background');
+  const dark = lastTheme() !== 'light';
+  const isolatedSession = session.fromPartition(CONSOLE_PARTITION);
+  isolatedSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !isAllowedResource(details.url, daemonPort) && !isStartPage(details.url) }));
   // The console is Noyce's own local page: it may use the clipboard (terminal copy and right-click
   // paste) and nothing else.
   const consoleAllowed = (permission: string) => permission === 'clipboard-read' || permission === 'clipboard-sanitized-write';
@@ -375,8 +386,8 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(null);
   const iconImage = nativeImage.createFromPath(appIconPath);
   window = new BrowserWindow({
-    // The app is Dark unless the person chose otherwise; the page says which as it loads (desktop:set-appearance).
-    ...windowChrome(process.platform, true),
+    // As the person last had it; the page says which as it loads (desktop:set-appearance).
+    ...windowChrome(process.platform, dark),
     icon: iconImage.isEmpty() ? appIconPath : iconImage,
     title: 'Noyce', width: 1280, height: 820, show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: !app.isPackaged, session: isolatedSession }
@@ -393,19 +404,27 @@ async function start(): Promise<void> {
   current.on('enter-html-full-screen', sendFullScreen);
   current.on('leave-html-full-screen', sendFullScreen);
   current.webContents.on('did-finish-load', sendFullScreen);
-  current.webContents.once('did-finish-load', () => {
+  const consoleLoaded = (): void => {
+    if (!isDaemonNavigation(current.webContents.getURL(), daemonPort)) return;
+    current.webContents.off('did-finish-load', consoleLoaded);
     void sayStarted().catch(error => desktopLog(`could not note that this version started: ${error}`)).then(() => {
       if (updateCheck) { quitting = true; app.quit(); } else void offerApplications();
     });
-  });
+  };
+  current.webContents.on('did-finish-load', consoleLoaded);
   current.once('ready-to-show', () => {
-    if (!updateCheck && !process.argv.includes('--background')) showWindow();
+    if (!silent) showWindow();
   });
   // A link clicked in a chat opens in the system browser; the app window itself never leaves the daemon page.
-  handleLinks(current.webContents, daemonPort, url => { void shell.openExternal(url).catch(() => {}); });
+  handleLinks(current.webContents, () => daemonPort, url => { void shell.openExternal(url).catch(() => {}); });
   current.on('close', event => {
     if (!quitting && tray) { event.preventDefault(); current.hide(); }
   });
+  // The window opens at once and says that Noyce is starting; the console replaces it when the
+  // daemon answers. A silent start has nothing to show.
+  const baseUrl = await (silent ? connectDaemon() : connectBehindStartPage(current, dark, connectDaemon, () => app.quit()));
+  let connectedUrl = baseUrl;
+  daemonPort = Number(new URL(baseUrl).port || '80');
   const profileFor = (profileId?: unknown): BrowserProfile => {
     const safeId = normalizeBrowserProfileId(profileId);
     let existing = browserProfiles.get(safeId);
@@ -441,11 +460,12 @@ async function start(): Promise<void> {
       onShown: (listener) => { current.on('show', listener); current.on('restore', listener); },
     },
   });
+  const fromConsole = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean =>
+    event.sender === current.webContents && event.senderFrame === current.webContents.mainFrame && isDaemonNavigation(event.senderFrame.url, daemonPort);
   const assertMainSender = (event: Electron.IpcMainInvokeEvent): void => {
-    if (event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) {
-      throw new Error('Invalid IPC sender');
-    }
+    if (!fromConsole(event)) throw new Error('Invalid IPC sender');
   };
+  keepTypedText(ipcMain, isolatedSession, fromConsole);
   ipcMain.handle('desktop:browser-open', async (event, opts: unknown) => {
     assertMainSender(event);
     const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;
@@ -550,7 +570,9 @@ async function start(): Promise<void> {
     const { titleBarOverlay: overlay, backgroundColor } = windowChrome(process.platform, theme === 'dark');
     if (backgroundColor) current.setBackgroundColor(backgroundColor);
     if (overlay && typeof overlay === 'object') current.setTitleBarOverlay(overlay);
-  });  ipcMain.handle('desktop:get-version', (event, ...args: unknown[]) => {
+    if (theme !== lastTheme()) void writeFile(themeFile(), theme).catch(() => {});
+  });
+  ipcMain.handle('desktop:get-version', (event, ...args: unknown[]) => {
     if (args.length !== 0 || event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) throw new Error('Invalid IPC sender');
     return app.getVersion();
   });
@@ -647,8 +669,11 @@ async function start(): Promise<void> {
   } catch {
     tray = null;
   }
-  await current.loadURL(url);
-  if(!updateCheck && !process.argv.includes('--background')) showWindow();
+  const initial = new URL(baseUrl);
+  initial.hash = askedView || workspaceLaunchHash(process.argv) || '';
+  await current.loadURL(initial.href);
+  // Not again when it is already up: that would take the focus from what the person does meanwhile.
+  if (!silent && !current.isVisible()) showWindow();
   setTimeout(() => { void offerCliOnce(current); }, 4000);
   if (!tray) {
     void dialog.showMessageBox(current, { type: 'info', message: 'System tray unavailable', detail: 'Keep this window open to use Noyce. Closing it quits the desktop shell; the daemon keeps running.' });
@@ -720,7 +745,7 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
   app.on('second-instance', (_event,commandLine,_cwd,additionalData) => {
     const args=activationArguments(commandLine,additionalData);
     const hash=workspaceLaunchHash(args);
-    if(hash && window){const url=new URL(window.webContents.getURL());url.hash=hash;void window.loadURL(url.href);}
+    if(hash)goTo(hash);
     showWindow();
   });
   app.on('before-quit', event => {
@@ -737,9 +762,9 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
     quitting = true;
     // Asked to quit once more, such as by a second Cmd+Q, there is no window left to hide.
     exitInstallChecked = true;
-    for (const profile of browserProfiles.values()) {
+    for (const partition of [CONSOLE_PARTITION, ...[...browserProfiles.values()].map(profile => profile.partition)]) {
       try {
-        const s = session.fromPartition(profile.partition);
+        const s = session.fromPartition(partition);
         s.flushStorageData();
         void s.cookies.flushStore().catch(() => {});
       } catch {

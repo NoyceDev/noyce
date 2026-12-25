@@ -69,6 +69,9 @@ import { activeTab } from './active-tab';
 import { Running } from '../ui/Running';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
+import { AppBoundary, ViewBoundary } from '../ui/ErrorBoundary';
+import { keepSame } from '../data/keep-same';
+import { useSteady } from '../ui/steady';
 import type { RemoteToggleState } from '../data/source';
 import { phoneChatsText, REMOTE_ON_LOCK, REMOTE_SWITCH, remoteToggleError } from '../ui/remote-toggle';
 import { usePref } from '../ui/prefs';
@@ -270,24 +273,33 @@ function BrowserUseChip({ source, chats, activeChat, onOpen }: { source: Source;
   );
 }
 
+/** The check for approvals has failed for this long before it is shown as an error. */
+const APPROVAL_TROUBLE_MS = 60_000;
+
 /** Approvals waiting in any chat, answerable from any screen. Never approves anything by itself. */
 function ApprovalBar({ source, chats, his, activeChat, onOpen }: { source: Source; chats: ChatItem[] | null; /** Jake's sessions; what he asks is in the conversation with him. */ his: string[] | undefined; /** `jake` on his screen. */ activeChat: string | null; onOpen: (id: string) => void }) {
   const [pending, setPending] = useState<Approval[]>([]);
   const [failed, setFailed] = useState('');
-  const [pollError, setPollError] = useState('');
+  // A check that fails repeats by itself: said quietly at first, and as an error only when it lasts.
+  const [pollError, setPollError] = useState<{ text: string; lasting: boolean } | null>(null);
+  const failing = useRef({ misses: 0, since: 0 });
   // A new approval, or one answered on another device, shows here at once.
   const [heard, setHeard] = useState(0);
   useDataChanged(source, ['approvals'], () => setHeard((n) => n + 1));
   const deciding = useBusy();
   useEffect(() => {
     let live = true;
-    let misses = 0;
     let inFlight = false;
     const load = () => {
       if (inFlight) return;
       inFlight = true;
-      void source.approvals().then((all) => { misses = 0; if (live) { setPending(all); setPollError(''); } })
-        .catch((e: Error) => { misses += 1; if (live && misses >= 2) setPollError(explainServiceError(e, 'Noyce', 'the connection did not answer').text); })
+      void source.approvals().then((all) => { failing.current.misses = 0; if (live) { setPending((shown) => keepSame(shown, all)); setPollError(null); } })
+        .catch((e: Error) => {
+          const now = failing.current;
+          if (!now.misses) now.since = Date.now();
+          now.misses += 1;
+          if (live && now.misses >= 2) setPollError({ text: explainServiceError(e, 'Noyce', 'the connection did not answer').text, lasting: Date.now() - now.since >= APPROVAL_TROUBLE_MS });
+        })
         .finally(() => { inFlight = false; });
     };
     load();
@@ -326,7 +338,9 @@ function ApprovalBar({ source, chats, his, activeChat, onOpen }: { source: Sourc
         );
       })}
       {hidden.length > 0 && <button type="button" className="btn" onClick={() => onOpen(hidden[0].chatId)}>{hidden.length} more waiting</button>}
-      {pollError && <p className="error small" role="alert">Could not check approvals. {pollError} Retrying.</p>}
+      {pollError && (pollError.lasting
+        ? <p className="error small" role="alert">Could not check approvals. {pollError.text} Retrying.</p>
+        : <p className="faint small" role="status">Checking for approvals takes longer than usual. Retrying.</p>)}
       {failed && <p className="error small" role="alert">{failed}</p>}
     </section>
   );
@@ -377,11 +391,19 @@ function NotifyPrompt() {
   );
 }
 
-/**
- * `embedded` keeps navigation in memory instead of the page URL, for the live demo on the
- * website's landing page.
- */
-export function App({ source, embedded = false, setupDemo = false, initialChat = null }: { source: Source; embedded?: boolean; setupDemo?: false | 'local' | 'wsl'; initialChat?: string | null }) {
+type AppProps = {
+  source: Source;
+  /** Keeps navigation in memory instead of the page URL, for the live demo on the website's landing page. */
+  embedded?: boolean;
+  setupDemo?: false | 'local' | 'wsl';
+  initialChat?: string | null;
+};
+
+export function App(props: AppProps) {
+  return <AppBoundary source={props.source}><AppFrame {...props} /></AppBoundary>;
+}
+
+function AppFrame({ source, embedded = false, setupDemo = false, initialChat = null }: AppProps) {
   const spotify = useSpotify(source, { enabled: source.kind === 'local' });
   const spotifyConnected = source.kind === 'local' && spotify.connected === true;
   useDismissMenus();
@@ -425,7 +447,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
       if (document.visibilityState !== 'visible' || inFlight) return;
       inFlight = true;
       source.command({ type: 'conflicts' }, 'conflicts', 15000)
-        .then((r) => { if (live) setConflicts(conflictIndex(entriesOf(r))); })
+        .then((r) => { if (live) setConflicts((shown) => keepSame(shown, conflictIndex(entriesOf(r)))); })
         .catch(() => undefined)
         .finally(() => { inFlight = false; });
     };
@@ -731,21 +753,23 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   // One round of list reads at a time: asks made meanwhile (a reply streaming in asks about once
   // a second) become one more round after it, instead of piling up on a busy computer.
   const listGate = useRef(newRefreshGate());
+  // A read without news leaves the list on screen as it is, so nothing is drawn again for it.
+  const showChats = useCallback((list: ChatItem[]) => setChats((shown) => keepSame(shown, list.filter((c) => !wasDeleted(source, c.id, c.hostedId)))), [source]);
   const latestRefresh = useRef<() => void>(() => undefined);
   const refresh = useCallback(() => {
     if (link === 'signed-out') return;
     gatedRefresh(listGate.current, () => {
       const read = ++listRead.current;
       return Promise.allSettled([
-        source.chats().then((list) => { if (read === listRead.current) setChats(list.filter((c) => !wasDeleted(source, c.id, c.hostedId))); })
+        source.chats().then((list) => { if (read === listRead.current) showChats(list); })
           .catch(() => { if (read === listRead.current) setChats((c) => c ?? []); }),
-        source.limits().then((l) => { setLimits(l); setLimitsError(''); }).catch((e: Error) => { setLimitsError(e.message || 'no answer'); setLimits((l) => l ?? []); }),
-        source.today().then(setToday).catch(() => undefined),
-        source.projects().then(setProjects).catch(() => undefined),
+        source.limits().then((l) => { setLimits((shown) => keepSame(shown, l)); setLimitsError(''); }).catch((e: Error) => { setLimitsError(e.message || 'no answer'); setLimits((l) => l ?? []); }),
+        source.today().then((t) => setToday((shown) => keepSame(shown, t))).catch(() => undefined),
+        source.projects().then((list) => setProjects((shown) => keepSame(shown, list))).catch(() => undefined),
       ]);
     }, () => latestRefresh.current());
     refreshDesktopAccount();
-  }, [source, link, refreshDesktopAccount]);
+  }, [source, link, refreshDesktopAccount, showChats]);
   latestRefresh.current = refresh;
   const switchComputer = (id: string) => {
     source.connection?.selectHost?.(id);
@@ -761,10 +785,10 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     if (link === 'signed-out') return;
     gatedRefresh(chatsGate.current, () => {
       const read = ++listRead.current;
-      return source.chats().then((list) => { if (read === listRead.current) setChats(list.filter((c) => !wasDeleted(source, c.id, c.hostedId))); })
+      return source.chats().then((list) => { if (read === listRead.current) showChats(list); })
         .catch(() => { if (read === listRead.current) setChats((c) => c ?? []); });
     }, () => latestRefreshChats.current());
-  }, [source, link]);
+  }, [source, link, showChats]);
   latestRefreshChats.current = refreshChats;
   useEffect(() => {
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
@@ -827,12 +851,15 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     if (link === 'ready' && source.connection) keepPushSealed((request, reply) => source.command(request, reply)).catch(() => { /* an older desktop: plain sentences */ });
   }, [link, source]);
   // The sessions Jake speaks in are his; the person talks to him on his own screen.
+  const hisChats = useRef(jake.state?.chats);
+  hisChats.current = keepSame(hisChats.current, jake.state?.chats);
   const ownChats = useMemo(() => {
     // Nothing to show while the link is being made is loading, not an empty list.
     if (!chats?.length && linkTone(link) === 'pending') return null;
-    const his = new Set(jake.state?.chats);
+    const his = new Set(hisChats.current);
     return his.size ? chats?.filter((c) => !his.has(c.id) && !his.has(c.hostedId ?? '')) ?? null : chats;
-  }, [chats, link, jake.state?.chats]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chats, link, hisChats.current]);
   const jakeMood = moodOfAll(jake.state, chats);
   usePhoneStatus(source, ownChats, jake.state);
   useWidgets(source, ownChats, jake.state);
@@ -850,6 +877,18 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
   const current = away ? away.chat : found || kept;
   const openChatOrigin = route.view === 'chat' && !settingsOpen ? limitsOriginOfWorkspace(current?.workspace) : '';
   const workspaceLayout = useWorkspaceLayout(current?.workspace || current?.id || '');
+
+  // What the sidebar can do, the same functions for as long as the app is open: it is drawn again
+  // for what it shows, not for every draw of the app around it.
+  const sidebarDoes = {
+    onChanged: useSteady((id: string, action: string) => chatChanged(id, action)),
+    onNewChatIn: useSteady((p: Project) => { setStartIn(p); go('home'); }),
+    onArchive: useSteady((p: Project, archived: boolean) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))),
+    onDeleteChats: useSteady((list: ChatItem[], options?: DeleteChatOptions) => void deleteChats(list, options)),
+    onNavigate: useSteady((v: string) => go(v)),
+    onOpenChat: useSteady((id: string) => { setFocusEventId(null); go('chat', id); }),
+    onSettings: useSteady(() => openSettings()),
+  };
 
   // Before the return below: a hook after it is skipped when signed out, and React stops the whole page.
   useEffect(() => {
@@ -1095,12 +1134,11 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           onFocus={() => { if (!sidebarOpen && !phone()) schedulePeek(true, 0); }}
           onBlur={(event) => { if (!sidebarOpen && !event.currentTarget.contains(event.relatedTarget as Node | null)) schedulePeek(false, 120); }}
           onKeyDown={(event) => { if (event.key === 'Escape' && sidebarPeek && !sidebarOpen) { setPeek(false); sidebarToggleRef.current?.focus(); } }}>
-          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} onChanged={chatChanged} chats={ownChats} jakeWaits={jake.state?.mood === 'waiting'} jakeMood={jakeMood} jakeOutfit={outfitOf(jake.state)} jakeLine={jake.state?.line} projects={projects} searchContent={searchContent} width={sidebarWidth}
-            onNewChatIn={(p) => { setStartIn(p); go('home'); }}
-            onArchive={(p, archived) => void projectBusy.run(`archive:${p.id}`, () => source.archiveProject(p.id, archived).then(() => announceChange(source, ['projects', 'chats'])).then(() => setToast(archived ? `${p.name} archived. Its usage still counts in Insights.` : `${p.name} restored.`)).catch((e: Error) => setToast(`Could not ${archived ? 'archive' : 'restore'} ${p.name}: ${reason(e, 'the computer did not answer')}. Nothing changed; try again.`)))}
-            onDeleteChats={(list, options) => void deleteChats(list, options)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} />
+          <Sidebar collapsed={!sidebarOpen && !sidebarPeek} conflicts={conflicts} source={source} chats={ownChats} jakeWaits={jake.state?.mood === 'waiting'} jakeMood={jakeMood} jakeOutfit={outfitOf(jake.state)} jakeLine={jake.state?.line} projects={projects} searchContent={searchContent} width={sidebarWidth}
+            view={route.view} chatId={route.chatId} {...sidebarDoes} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
+        <ViewBoundary source={source} resetKey={routeKey} onReport={() => openSettings('Report a problem')}>
         {route.view === 'home' && (
           <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={ownChats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
@@ -1172,6 +1210,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
             />
           </main>
         )}
+        </ViewBoundary>
         {activityOpen && (
           <>
             <Resizer width={activityWidth} onChange={setActivityWidth} side="right" label="Resize activity" className="activity-resizer" />

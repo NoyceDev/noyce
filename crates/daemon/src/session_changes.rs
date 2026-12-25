@@ -1,7 +1,7 @@
 //! Read-only per-session git status and diff for local API and E2EE Remote.
 
 use crate::api::{AppState, validate_auth};
-use crate::workspace_files::resolve_session_workspace;
+use crate::workspace_files::session_workspace;
 use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -417,7 +417,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         Err(message) => return json!({"type": "error", "message": message}),
     };
     // Named when the agent works in another checkout than the one the chat was opened in.
-    let opened = resolve_session_workspace(&*db.lock().await, session_id).ok();
+    let opened = session_workspace(db, session_id).await.ok();
     let works_in = (opened.as_ref() != Some(&workspace))
         .then(|| workspace.file_name())
         .flatten()

@@ -180,8 +180,15 @@ impl Approvals {
         } else {
             self.book().ask(&new, questions, now(), hold_secs)?
         };
-        self.changed.notify_waiters();
+        self.announce();
         Ok(created)
+    }
+
+    /// Wakes whoever waits for an answer and tells every open view. Views do not read approvals
+    /// again on other news, so this belongs to every change, not only to those made over HTTP.
+    fn announce(&self) {
+        self.changed.notify_waiters();
+        crate::changes::notify(crate::changes::APPROVALS, Vec::new());
     }
 
     /// Records a decision for the exact request id.
@@ -198,7 +205,7 @@ impl Approvals {
         if matches!(result, Ok(Applied::Recorded)) {
             tracing::info!(?decision, ?by, "approval decided");
         }
-        self.changed.notify_waiters();
+        self.announce();
         result
     }
 
@@ -216,7 +223,7 @@ impl Approvals {
         if matches!(result, Ok(Applied::Recorded)) {
             tracing::info!(?by, "question answered");
         }
-        self.changed.notify_waiters();
+        self.announce();
         result
     }
 
@@ -241,7 +248,7 @@ impl Approvals {
 
     fn decide_provider_session(&self, id: &str, by: Decider) -> Result<Applied, DecideError> {
         let result = self.book().decide_provider_session(id, by, now());
-        self.changed.notify_waiters();
+        self.announce();
         result
     }
 
@@ -264,8 +271,16 @@ impl Approvals {
 
     /// Marks a pending request cancelled because the agent stopped waiting.
     pub fn cancel(&self, id: &str) {
-        self.book().cancel(id, now());
-        self.changed.notify_waiters();
+        let was_pending = {
+            let mut book = self.book();
+            let pending = book.state(id, now()) == Some(ApprovalState::Pending);
+            book.cancel(id, now());
+            pending
+        };
+        // Every waiting hook cancels its request when it leaves, an answered one too.
+        if was_pending {
+            self.announce();
+        }
     }
 
     /// Requests still waiting.
@@ -395,30 +410,26 @@ pub(crate) async fn project_trusted(
     let files = files.to_vec();
     tokio::task::spawn_blocking(move || {
         use crate::project_trust::{self, Level};
-        let Some(path) = approval_project_path(&db.blocking_lock(), &agent, &session_id) else {
+        let path =
+            crate::reads::read_blocking(&db, |db| approval_project_path(db, &agent, &session_id));
+        let Some(path) = path else {
             return false;
         };
         let project = std::path::Path::new(&path);
         // Files and levels are read without the shared lock: a project on a slow or offline
         // disk must not stall the daemon.
         let skip_all = project_trust::level_for(project) == Level::SkipAll;
-        let (launched, unattended_run, remembered) = {
-            let guard = db.blocking_lock();
+        let (launched, unattended_run, remembered) = crate::reads::read_blocking(&db, |db| {
             let launched = (skip_all || project_trust::is_edit(&tool))
-                .then(|| project_trust::launched_with(&guard, &agent, &session_id, &path))
+                .then(|| project_trust::launched_with(db, &agent, &session_id, &path))
                 .flatten();
             let run = skip_all
-                && crate::automation_runs::unattended_session(
-                    &guard,
-                    &agent,
-                    &session_id,
-                    Some(&path),
-                );
-            let remembered = guard
+                && crate::automation_runs::unattended_session(db, &agent, &session_id, Some(&path));
+            let remembered = db
                 .trusted_projects()
                 .is_ok_and(|paths| paths.contains(&path));
             (launched, run, remembered)
-        };
+        });
         // An agent at its trust flags holds only edits it chose to ask about.
         if project_trust::asks_by_choice(launched, &tool) {
             return false;
@@ -445,9 +456,11 @@ pub(crate) async fn trust_project_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     let path = tokio::task::spawn_blocking(move || {
-        let guard = state.db.blocking_lock();
-        let path = project_path(&guard, &session_id).ok_or(StatusCode::CONFLICT)?;
-        guard
+        let path = crate::reads::read_blocking(&state.db, |db| project_path(db, &session_id))
+            .ok_or(StatusCode::CONFLICT)?;
+        state
+            .db
+            .blocking_lock()
             .set_project_trusted(&path, true)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok::<_, StatusCode>(path)
@@ -584,10 +597,13 @@ pub(crate) async fn list_handler(
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     global().touch_console();
-    let projects = crate::reads::read(&state.db, |db| db.trusted_projects())
-        .await
-        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // One tiny read that an agent waits for: it does not queue with the lists and totals.
+    let projects = tokio::task::spawn_blocking(move || {
+        crate::reads::read_blocking(&state.db, |db| db.trusted_projects())
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(
         json!({"items": global().pending(), "grants": global().grants(), "projects": projects}),
     ))
@@ -645,19 +661,26 @@ pub(crate) async fn decision_handler(
     if project {
         let db = state.db.clone();
         let applied = tokio::task::spawn_blocking(move || {
-            let guard = db.blocking_lock();
-            let mut book = global().book();
-            let decided_at = now();
-            let approval = book
-                .pending(decided_at)
+            let approval = global()
+                .pending()
                 .into_iter()
                 .find(|item| item.id == id)
                 .ok_or(StatusCode::NOT_FOUND)?;
             if approval.tool == noyce_core::approval::ESCALATION_TOOL {
                 return Err(StatusCode::BAD_REQUEST);
             }
-            let path = approval_project_path(&guard, &approval.agent, &approval.session_id)
-                .ok_or(StatusCode::CONFLICT)?;
+            // The disk is asked first: everything else waits for the locks taken after it.
+            let path = crate::reads::read_blocking(&db, |db| {
+                approval_project_path(db, &approval.agent, &approval.session_id)
+            })
+            .ok_or(StatusCode::CONFLICT)?;
+            let guard = db.blocking_lock();
+            let mut book = global().book();
+            let decided_at = now();
+            // Answered, cancelled or expired meanwhile: the project is not remembered for it.
+            if !book.pending(decided_at).iter().any(|item| item.id == id) {
+                return Err(StatusCode::NOT_FOUND);
+            }
             guard
                 .set_project_trusted(&path, true)
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -666,7 +689,7 @@ pub(crate) async fn decision_handler(
         })
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
-        global().changed.notify_waiters();
+        global().announce();
         return Ok(Json(
             json!({"ok": true, "repeated": applied == Applied::Repeated, "grant": null}),
         ));
@@ -1432,6 +1455,32 @@ mod tests {
             Err(DecideError::Conflict)
         );
         assert_eq!(registry.wait(&item.id).await, Outcome::Deny);
+    }
+
+    #[test]
+    fn a_request_made_decided_or_cancelled_inside_noyce_is_announced_to_open_views() {
+        fn announced(change: impl FnOnce()) -> bool {
+            let mut news = crate::changes::subscribe();
+            change();
+            std::iter::from_fn(|| news.try_recv().ok())
+                .any(|change| change.topics.contains(&"approvals"))
+        }
+        let registry = Approvals::default();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            assert!(announced(|| ids.push(
+                registry
+                    .create("claude-code", "s", "Bash", "ls", 30)
+                    .expect("create")
+                    .id
+            )));
+        }
+        assert!(announced(|| {
+            registry
+                .decide(&ids[0], Decision::Allow, Decider::Console)
+                .expect("decide");
+        }));
+        assert!(announced(|| registry.cancel(&ids[1])));
     }
 
     #[tokio::test]

@@ -1334,7 +1334,7 @@ export function splitAttachments(raw: string): { body: string; files: string[] }
 export const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 /** Files attached to a message: images as thumbnails, others as chips; both open in the file view. */
-export function Attachments({ source, chat, files, onOpen }: { source: Source; chat: Chat; files: string[]; onOpen: (p: Preview) => void }) {
+export function Attachments({ source, chat, files, onOpen }: { source: Source; chat: Pick<Chat, 'id'>; files: string[]; onOpen: (p: Preview) => void }) {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState('');

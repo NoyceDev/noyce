@@ -513,7 +513,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
     {
-        Some(id) => crate::workspace_files::resolve_session_workspace(&*db.lock().await, id).ok(),
+        Some(id) => crate::workspace_files::session_workspace(db, id).await.ok(),
         None => request
             .get("folder")
             .and_then(Value::as_str)

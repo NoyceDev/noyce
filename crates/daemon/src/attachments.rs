@@ -8,7 +8,7 @@
 //! moves or deletes them from Settings.
 
 use crate::api::{AppState, validate_auth};
-use crate::workspace_files::resolve_session_workspace;
+use crate::workspace_files::session_workspace;
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -299,11 +299,10 @@ async fn upload(
     declared_size: Option<u64>,
     data_base64: String,
 ) -> Result<Staged, String> {
-    let (workspace, folder) = {
-        let db = db.lock().await;
-        let workspace = resolve_session_workspace(&db, session_id).map_err(str::to_owned)?;
-        (workspace, folder_key(&db, session_id))
-    };
+    let workspace = session_workspace(db, session_id)
+        .await
+        .map_err(str::to_owned)?;
+    let folder = folder_key(&*db.lock().await, session_id);
     tokio::task::spawn_blocking(move || {
         stage_attachment(
             &root,
@@ -327,12 +326,10 @@ pub(crate) async fn post_handler(
     Json(payload): Json<UploadAttachmentRequest>,
 ) -> Result<impl IntoResponse, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    let (workspace, folder) = {
-        let db = state.db.lock().await;
-        let workspace =
-            resolve_session_workspace(&db, &session_id).map_err(|_| StatusCode::NOT_FOUND)?;
-        (workspace, folder_key(&db, &session_id))
-    };
+    let workspace = session_workspace(&state.db, &session_id)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let folder = folder_key(&*state.db.lock().await, &session_id);
     let root = noyce_platform::attachments_root();
     let staged = tokio::task::spawn_blocking(move || {
         stage_attachment(
