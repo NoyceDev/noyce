@@ -37,15 +37,14 @@ const leaving = new AbortController();
 
 function stopDaemon(): void {
   // An exited child's PID may belong to another process by now; taskkill /T would stop its whole tree.
-  if (childRunning(spawnedDaemon)) {
-    try {
-      if (process.platform === 'win32' && spawnedDaemon.pid) {
-        spawn('taskkill', ['/F', '/T', '/PID', String(spawnedDaemon.pid)], { windowsHide: true, stdio: 'ignore' });
-      } else {
-        spawnedDaemon.kill('SIGTERM');
-      }
-    } catch { /* daemon already exited; nothing to stop */ }
-  }
+  if (!childRunning(spawnedDaemon)) { desktopLog('quitting: this app has no daemon of its own to stop'); return; }
+  try {
+    if (process.platform === 'win32' && spawnedDaemon.pid) {
+      spawn('taskkill', ['/F', '/T', '/PID', String(spawnedDaemon.pid)], { windowsHide: true, stdio: 'ignore' });
+    } else {
+      desktopLog(`quitting: daemon ${spawnedDaemon.pid} ${spawnedDaemon.kill('SIGTERM') ? 'was asked to stop' : 'did not take the signal'}`);
+    }
+  } catch (error) { desktopLog(`quitting: the daemon could not be stopped: ${(error as Error).message}`); }
 }
 
 function notify({title,body,to}: Notice): void {
