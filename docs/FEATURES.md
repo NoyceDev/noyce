@@ -74,7 +74,7 @@ Pick a repository from GitHub, GitLab or Bitbucket, or paste a clone address. No
 
 <h3>Workers</h3>
 
-Hand parts of a job to other agents. Each worker runs in its own worktree, and Noyce starts the next ones as earlier ones finish. The main chat hears when a worker finishes, fails or needs you. From the chat, the Workers pane or `noyce worker` you can write to a worker, stop one, add one to a plan, or pause them all and go on later, also after a restart.
+Hand parts of a job to other agents. Each worker runs in its own worktree, and Noyce starts the next ones as earlier ones finish. The main chat hears when a worker finishes, fails or needs you. From the chat, the Workers pane or `noyce worker` you can write to a worker, stop one, add one to a plan, or pause them all and go on later, also after a restart. When a worker finishes, Noyce runs your checks; opening its pull request and merging it stay your step unless you turn on automatic merging for the chat. A plan can have a spending limit: you are told at 80 percent, and at the limit nothing new starts. Builds and long tests of workers take turns with `noyce turn -- <command>`, so they do not slow each other down.
 
 <a href="https://noyce.dev/docs">Learn more</a>
 
