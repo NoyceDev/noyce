@@ -239,9 +239,14 @@ pub(crate) fn in_use(record: &WorktreeRecord) -> bool {
     if let Some(busy) = crate::ssh_host::scoped_busy() {
         return busy;
     }
+    used_now(Path::new(&record.path))
+}
+
+/// True when any live hosted agent is running inside `folder` on this computer.
+pub(crate) fn used_now(folder: &Path) -> bool {
     noyce_pty::list_active_sessions()
         .iter()
-        .any(|session| same_or_inside(Path::new(&session.repo_path), Path::new(&record.path)))
+        .any(|session| same_or_inside(Path::new(&session.repo_path), folder))
 }
 
 /// The commit a workspace's review diff should be taken against, when it is a managed worktree.
