@@ -1570,6 +1570,8 @@ span.diff-ln { cursor: default; }
   mask-composite: add, exclude;
 }
 .is-scrolled:is(.tree, .overview, .page, .diff-body, .search-results, .model-list, .set-body, .set-nav, .file-edit):focus-visible { -webkit-mask-image: none; mask-image: none; }
+/* The mask would also cut off a menu that opens over the pane's edge. */
+.is-scrolled:has(.folder-popup) { -webkit-mask-image: none; mask-image: none; }
 
 /* Working: dots that breathe, a verb that changes, and the latest step in words. */
 .working { display: flex; align-items: flex-start; gap: 12px; padding: 4px 2px; color: var(--muted); }
