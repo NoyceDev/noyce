@@ -25,7 +25,7 @@ const READ_ONLY = new Set([
   'plugin_list', 'plugin_contributions', 'android_devices', 'ios_simulators', 'device_binding', 'device_readiness', 'local_ports',
   'git_log', 'git_commit_diff', 'git_file_diff', 'git_conflict_details', 'git_force_push_preview', 'pr_review_view', 'pr_review_diff',
   'pr_review_check_log', 'repo_sources', 'repo_list', 'repo_branches', 'repo_prep_status', 'ssh_sessions', 'ssh_worktrees',
-  'worktree_setup_status', 'integrations', 'agent_tool_policy', 'workers_read', 'reopen_list', 'turns_list',
+  'worktree_setup_status', 'integrations', 'agent_tool_policy', 'workers_read', 'reopen_list', 'turns_list', 'pull_requests',
 ]);
 
 /** Reads the person is waiting on (a chat, the agent picker, the / menu): never queued behind bulk reads. */

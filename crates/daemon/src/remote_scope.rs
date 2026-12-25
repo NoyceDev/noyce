@@ -234,6 +234,11 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
                 }
             }
         }
+        "chat_copies" => named.extend(
+            (request["session_ids"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        ),
         // Without a list it means every chat, also those this phone does not know about.
         "reopen_chats" | "reopen_dismiss" => match request["sessions"].as_array() {
             Some(ids) => named.extend(ids.iter().filter_map(Value::as_str).map(str::to_owned)),
@@ -835,6 +840,11 @@ pub(crate) fn filter_remote_reply(db: &Database, reply: &mut Value) {
         Some("approvals" | "activity_feed") => ("items", "session_id"),
         Some("running" | "reopen_list") => ("chats", "session_id"),
         Some("notices") => ("notices", "conversation_id"),
+        // The pull request belongs to a project the phone lists; only its chat may be kept off.
+        Some("pull_requests") => {
+            crate::pull_requests::hide_chats(reply, |chat| chat_visible_to_remote(db, chat));
+            return;
+        }
         _ => return,
     };
     let jake = db.jake_settings().is_ok_and(|jake| jake.on_phone);
@@ -864,7 +874,7 @@ fn from_jake(item: &Value) -> bool {
 pub(crate) fn needs_remote_filter(kind: &str) -> bool {
     matches!(
         kind,
-        "approvals" | "activity_feed" | "running" | "notices" | "reopen_list"
+        "approvals" | "activity_feed" | "running" | "notices" | "reopen_list" | "pull_requests"
     )
 }
 

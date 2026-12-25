@@ -294,7 +294,7 @@ fn worker_tool_definition() -> Value {
                 "action": {
                     "type": "string",
                     "enum": ["list", "create", "run", "cancel", "status", "message", "read", "stop", "add", "pause", "resume", "step"],
-                    "description": "list all plans; create a draft plan; run (or retry) a plan; cancel a plan; status of one plan or worker; message a worker; read its chat; stop one worker; add workers to a plan; pause workers; resume them; take the next step with a finished worker."
+                    "description": "list the plans of this chat; create a draft plan; run (or retry) a plan; cancel a plan; status of one plan or worker; message a worker; read its chat; stop one worker; add workers to a plan; pause workers; resume them; take the next step with a finished worker."
                 },
                 "session_id": {
                     "type": "string",
@@ -1142,11 +1142,15 @@ async fn worker_tool(
                         .unwrap_or("Could not list worker plans."),
                 );
             }
-            let plans: Vec<Value> = reply["plans"]
-                .as_array()
-                .map(|list| list.iter().map(summarize_plan).collect())
-                .unwrap_or_default();
-            let mut listed = json!({ "plans": plans, "workers": singles().await });
+            // A chat sees its own plans: every plan ever made is far more than an agent can read.
+            let all = reply["plans"].as_array().map_or(&[][..], Vec::as_slice);
+            let mine = |p: &&Value| host.is_none_or(|lead| p["lead_id"] == lead);
+            let plans: Vec<Value> = all.iter().filter(mine).map(summarize_plan).collect();
+            let mut listed = json!({
+                "plans_of_other_chats": all.len() - plans.len(),
+                "plans": plans,
+                "workers": singles().await,
+            });
             // The queue is in the daemon, so without one there is none.
             if let (Some(lead), Some(ep)) = (host, endpoint) {
                 let turns = json!({"type": "turns_list", "lead_id": lead});
@@ -3593,6 +3597,12 @@ mod tests {
         assert_eq!(workers[2]["status"], "skipped", "{stopped}");
         let list = mine(json!({"action": "list"})).await;
         assert!(list["structuredContent"]["workers"].is_array(), "{list}");
+        assert_eq!(list["structuredContent"]["plans"][0]["plan_id"], plan_id);
+        assert_eq!(list["structuredContent"]["plans_of_other_chats"], 0);
+        let args = json!({"action": "list"});
+        let other = call(&db, Some(&daemon), Some("lead-2"), "noyce_worker", args).await;
+        assert_eq!(other["structuredContent"]["plans"], json!([]), "{other}");
+        assert_eq!(other["structuredContent"]["plans_of_other_chats"], 1);
         let none = mine(json!({"action": "status", "worker_id": "nobody"})).await;
         assert_eq!(none["isError"], true);
     }

@@ -4,6 +4,7 @@ import { BrandIcon } from '../ui/BrandIcon';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { type Chat, type Project, isHiddenProject } from '../data/source';
 import { Confirm } from '../ui/Confirm';
+import { useStillInCopies } from '../ui/ChatCopies';
 import { ChatActions } from '../ui/ChatActions';
 import type { DeleteChatOptions, Source } from '../data/source';
 import { emptyChatListText } from '../ui/link-status';
@@ -139,6 +140,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Group | null>(null);
   const [deleteEverywhere, setDeleteEverywhere] = useState(false);
+  const inCopies = useStillInCopies(source, confirm && confirm.chats.map((c) => c.id));
   useEffect(() => {
     if (!menuFor) return;
     const close = (e: Event) => {
@@ -243,6 +245,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
+      <button type="button" className="nav-row" title={collapsed ? "Pull requests" : undefined} aria-label="Pull requests" aria-current={view === 'pulls' ? 'page' : undefined} onClick={() => onNavigate('pulls')}><Icon name="pull" size={18} /><span className="nav-label">Pull requests</span></button>
 
       <div className="sidebar-tree-wrap">
       <div className="section-head">
@@ -348,9 +351,9 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       {confirm && (
         <Confirm
           title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}${confirm.at ? ` ${confirm.at}` : ''}?`}
-          body={deleteEverywhere
+          body={(deleteEverywhere
             ? `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', any running agent is stopped first,' : ''} and the agents' local history files on this computer are deleted. Your usage totals, repository files and worktrees stay in place.`
-            : `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', and any agent still running is stopped first' : ''}. Your usage totals stay the same. The agents keep their own history, and your repository files and worktrees stay in place.`}
+            : `Their messages are removed from Noyce${confirm.chats.some((c) => c.state === 'running' || c.state === 'waiting') ? ', and any agent still running is stopped first' : ''}. Your usage totals stay the same. The agents keep their own history, and your repository files and worktrees stay in place.`) + inCopies}
           action={deleteEverywhere ? 'Delete everywhere' : 'Delete chats'}
           onCancel={() => { setConfirm(null); setDeleteEverywhere(false); }}
           onConfirm={() => { onDeleteChats(confirm.chats, deleteEverywhere ? { deleteEverywhere: true } : undefined); setConfirm(null); setDeleteEverywhere(false); }}

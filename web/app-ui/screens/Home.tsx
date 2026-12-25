@@ -26,11 +26,13 @@ const AGENT_NAMES: Record<string, string> = Object.fromEntries(REMOTE_AGENTS.map
 
 import type { InitialLaunch } from './new-chat-seed';
 
-export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, onCompare, startIn = null, checklist }: {
+export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, onLaunched, onCompare, startIn = null, ownWorktree = false, checklist }: {
   source: Source;
   /** What first-run setup still lacks, shown under the greeting until it is done or hidden. */
   checklist?: ReactNode;
   startIn?: Project | null;
+  /** Isolate in worktree starts on, as for work on someone's pull request. */
+  ownWorktree?: boolean;
   name: string | null;
   chats: Chat[] | null;
   limits: ProviderLimits[] | null;
@@ -134,7 +136,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
   const compareLevels = target.distro ? [] : compareModels.find((m) => m.id === compareModel)?.reasoningEffort?.levels ?? [];
   const compareProfiles = profiles.filter((p) => p.agent === compareWith);
   const compareName = AGENT_NAMES[compareWith] ?? compareWith.replace(/^generic-cli:(plugin:)?/, '');
-  const [worktree, setWorktree] = useState(false);
+  const [worktree, setWorktree] = useState(ownWorktree);
   // Where the new chat's files come from: a folder here, or a hosted repository Noyce prepares.
   const [startFrom, setStartFrom] = useState<'folder' | 'repo'>('folder');
   const [repo, setRepo] = useState<RepoChoice | null>(null);

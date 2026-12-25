@@ -78,6 +78,8 @@ const COMMANDS: &[Command] = &[
     ("agent_activity", "session_id!", None),
     ("activity_feed", "", None),
     ("conflicts", "", None),
+    // Answers at once with what is kept; while "reading" is true, asking again shows the rest.
+    ("pull_requests", "refresh", None),
     ("workers_of", "session_id!", None),
     ("workers_list", "lead_id!", None),
     ("workers_start", "lead_id! agent! task! model", None),
@@ -632,6 +634,22 @@ async fn run(
             } else {
                 &project
             });
+        }
+        if question == DELETE {
+            let id = with.get("session_id").and_then(Value::as_str);
+            let chat = id.map(str::to_owned).into_iter().collect();
+            let copies = crate::api::copies_holding(db, chat).await;
+            if let Some(n) = copies.filter(|n| *n > 0) {
+                let copies = if n == 1 {
+                    "one copy"
+                } else {
+                    &format!("{n} copies")
+                };
+                let _ = write!(
+                    detail,
+                    "\nMessages from it are still in {copies} of your chats, which you can delete in Settings > About."
+                );
+            }
         }
         yes(
             db,

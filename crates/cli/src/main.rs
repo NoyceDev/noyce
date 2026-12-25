@@ -7,6 +7,7 @@
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod copies;
 mod ctl;
 mod daemon_log;
 mod evals;
@@ -86,6 +87,14 @@ enum Commands {
         /// Go back to the version that ran before this one.
         #[arg(long)]
         back: bool,
+        /// With --back: go back to the copy of your chats from before the update as well.
+        #[arg(long, requires = "back")]
+        with_copy: bool,
+    },
+    /// List the copies of your chats that Noyce keeps before an update, go back to one or delete one.
+    Copies {
+        #[command(subcommand)]
+        action: Option<copies::CopiesAction>,
     },
     /// Install a downloaded update of the desktop app and check that it starts.
     #[command(hide = true)]
@@ -451,6 +460,7 @@ async fn run() -> Result<()> {
         attach_parent_console();
     }
     noyce_platform::keep_handles_private();
+    noyce_store::measure_free_space_with(noyce_platform::disk_free_bytes);
 
     let exe_is_installer = std::env::current_exe()
         .ok()
@@ -506,10 +516,15 @@ async fn run() -> Result<()> {
         Commands::Console { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Open { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Dashboard { port } => cmd_daemon(&db_path, port, true, false).await,
-        Commands::Update { back } => noyce_daemon::update::install::update_command(back)
+        Commands::Update { back, with_copy } => {
+            noyce_daemon::update::install::update_command(back, |copy| {
+                with_copy || copies::wanted(copy)
+            })
             .await
             .map(|said| println!("{said}"))
-            .map_err(anyhow::Error::msg),
+            .map_err(anyhow::Error::msg)
+        }
+        Commands::Copies { action } => copies::run(&db_path, action),
         Commands::UpdateInstall {
             package,
             sha256,
@@ -1847,9 +1862,14 @@ async fn cmd_daemon(
         open_browser(&console_url);
     }
 
+    let mut goes_back = false;
     let served = tokio::select! {
         res = axum::serve(listener, router) => Some(res),
         _ = daemon_shutdown_signal() => None,
+        _ = noyce_daemon::api::stop_asked() => {
+            goes_back = true;
+            None
+        }
     };
     // Kill scrcpy servers, remove adb forwards, and close headless Chromium workers before exit.
     noyce_daemon::shutdown_device_streams().await;
@@ -1862,6 +1882,11 @@ async fn cmd_daemon(
     }
     tracing::info!("daemon stopped");
     drop(lock);
+    // An error, so that a service manager starts it again like the app does.
+    anyhow::ensure!(
+        !goes_back,
+        "Noyce stopped to go back to a copy of your chats. It does that when it starts: run this again."
+    );
     Ok(())
 }
 

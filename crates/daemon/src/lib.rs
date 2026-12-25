@@ -103,6 +103,7 @@ pub mod pro;
 mod profiles;
 mod project_dir;
 mod project_trust;
+mod pull_requests;
 mod quick_actions;
 pub(crate) mod reads;
 mod receipts;
@@ -1778,12 +1779,20 @@ pub struct DaemonOrchestrator {
 }
 
 impl DaemonOrchestrator {
-    /// Creates a new orchestrator backed by the SQLite database at `db_path`.
+    /// Creates a new orchestrator backed by the SQLite database at `db_path`. Goes back to a
+    /// copy of it first, if the person asked for that.
     ///
     /// # Errors
     /// Returns [`Error::Store`] if the database cannot be opened.
     pub fn new(db_path: &Path, poll_interval: Duration) -> Result<Self, Error> {
-        let db = Database::open(db_path)?;
+        let copies = noyce_store::Copies::of(db_path);
+        if let Err(error) = copies.go_back_if_asked(env!("CARGO_PKG_VERSION")) {
+            // Settings > About says so too.
+            tracing::error!(%error, "could not go back to the copy of the database");
+        }
+        let db = Database::open(db_path)
+            .inspect_err(|error| tracing::error!(%error, "could not open the database"))?;
+        copies.tidy_up();
         // Every launch from here on starts its agent with its project's trust level.
         project_trust::init(&db);
         let db = Arc::new(Mutex::new(db));
@@ -1947,6 +1956,12 @@ impl DaemonOrchestrator {
     /// workers that were waiting on them.
     pub fn spawn_orchestration(&self) -> JoinHandle<()> {
         orchestration::spawn(Arc::clone(&self.db))
+    }
+
+    /// The copies of this database that are kept around updates.
+    #[must_use]
+    pub fn copies(&self) -> noyce_store::Copies {
+        noyce_store::Copies::of(&self.db_path)
     }
 
     /// Returns a clone of the database lock for use by API handlers.

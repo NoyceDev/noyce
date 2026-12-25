@@ -22,7 +22,7 @@ pub(crate) fn migrate_v31(conn: &mut Connection) -> Result<(), Error> {
         [],
         |row| row.get(0),
     )?;
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     if !has {
         // `snooze_waited`: it already needed the person when they snoozed it.
         // `kept_at`: when the person last put it back in the list, which counts as using it.

@@ -109,7 +109,7 @@ pub(crate) fn migrate_v29(conn: &mut Connection) -> Result<(), Error> {
         [],
         |row| row.get(0),
     )?;
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     if !has {
         tx.execute_batch("ALTER TABLE automation_notice ADD COLUMN title TEXT;")?;
     }

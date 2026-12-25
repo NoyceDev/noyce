@@ -1514,6 +1514,7 @@ async fn dispatch_request(
         Some("chat_controls" | "chat_compact") => crate::chat_controls::command(db, &request).await,
         Some("export_chat") => crate::chat_export::remote_command(db, &request).await,
         Some("chat_find") => crate::chat_find::find(db, &request).await,
+        Some("chat_copies") => crate::api::chat_copies(db, &request).await,
         Some("chat") if request.get("from").is_some_and(Value::is_string) => {
             crate::chat_find::page(db, &request).await
         }
@@ -2670,6 +2671,9 @@ async fn dispatch_request(
             | "worktree_setup_retry",
         ) => crate::worktree_api::remote_command(db, &request).await,
         Some("running") => crate::running::command(db, &request).await,
+        Some("pull_requests" | "pull_request_chat") => {
+            crate::pull_requests::command(db, &request).await
+        }
         Some("jake") => crate::jake::command(db, &request, origin).await,
         // Agents run on this computer.
         Some("jake_agent") if origin == CommandOrigin::Local => {
