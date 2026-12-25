@@ -4823,6 +4823,38 @@ html[data-resizing='true'] body { user-select: none; }
   .tasks-preview { position: static; }
 }
 
+/* Pull requests: one list for every project and host. */
+.pulls-page { max-width: 1080px; gap: var(--s4); }
+.pulls-page p, .pulls-page ul { margin: 0; }
+.pulls-page ul { list-style: none; padding: 0; }
+.pulls-page .page-head > div { flex: 1 1 260px; }
+.pulls-page .page-head .btn { gap: 6px; }
+.pulls-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.pulls-filters .input { flex: 1 1 220px; min-width: 0; }
+.pulls-whose { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 0 100%; }
+.pulls-count { opacity: .75; font-variant-numeric: tabular-nums; }
+.pulls-when { min-height: 1.4em; }
+.pulls-missing { display: grid; gap: var(--s2); padding: var(--s3) !important; border: 1px solid var(--line); border-radius: var(--r-md); color: var(--text-2); font-size: var(--t-small); }
+.pulls-missing li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.pulls-missing li > span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.pulls-list { border-top: 1px solid var(--line); }
+.pulls-row { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+.pulls-what { flex: 1 1 auto; min-width: 0; display: grid; gap: 6px; }
+.pulls-title { justify-self: start; max-width: 100%; color: var(--text); font-weight: 500; text-decoration: none; overflow-wrap: anywhere; }
+.pulls-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.pulls-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
+.pulls-title svg { margin-left: 5px; color: var(--muted); vertical-align: -1px; }
+.pulls-meta { display: flex; flex-wrap: wrap; gap: 2px var(--s3); color: var(--muted); font-size: var(--t-small); min-width: 0; }
+.pulls-repo { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+.pulls-repo svg { flex: none; }
+.pulls-badges { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.pulls-badges:empty { display: none; }
+.pulls-actions { flex: none; display: flex; flex-wrap: wrap; gap: var(--s2); }
+@media (max-width: 760px) {
+  .pulls-row { flex-direction: column; align-items: stretch; gap: var(--s2); }
+  .pulls-title { padding-block: 10px 4px; }
+}
+
 /* Jake: a conversation. One column of bubbles; what is about him sits behind his name. */
 .jake { flex: 1; display: flex; min-height: 0; overflow: hidden; container: jake / inline-size; }
 .jake-talk { --write: 56px; position: relative; container-type: inline-size; flex: 1; min-width: 0; display: flex; flex-direction: column; }

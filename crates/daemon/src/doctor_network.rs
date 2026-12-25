@@ -365,19 +365,19 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "GitHub",
             &["github.com", "api.github.com"],
-            "Pull requests and tasks through your sign-in or gh, listing and cloning repositories when you start a chat from one, and the comments and new, closed or reopened issues your agents' GitHub tool makes (each one asks first unless you allow it).",
+            "Pull requests and tasks through your sign-in or gh (the open pull requests of your projects while the Pull requests page is open, at most once a minute), listing and cloning repositories when you start a chat from one, and the comments and new, closed or reopened issues your agents' GitHub tool makes (each one asks first unless you allow it).",
             Use::OnRequest,
         ),
         entry(
             "GitLab",
             &["gitlab.com or your GitLab host"],
-            "Merge requests and pipelines, listing and cloning repositories for a new chat, and the comments and new, closed or reopened issues your agents' GitLab tool makes (each one asks first unless you allow it), with your sign-in or saved token.",
+            "Merge requests and pipelines (the open ones of your projects while the Pull requests page is open, at most once a minute), listing and cloning repositories for a new chat, and the comments and new, closed or reopened issues your agents' GitLab tool makes (each one asks first unless you allow it), with your sign-in or saved token.",
             Use::from(setup.gitlab),
         ),
         entry(
             "Bitbucket",
             &["api.bitbucket.org", "bitbucket.org"],
-            "Pull requests and pipelines, and listing and cloning repositories for a new chat, with your sign-in or saved token.",
+            "Pull requests and pipelines (the open ones of your projects while the Pull requests page is open, at most once a minute), and listing and cloning repositories for a new chat, with your sign-in or saved token.",
             Use::from(setup.bitbucket),
         ),
         entry(

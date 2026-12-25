@@ -105,7 +105,7 @@ impl fmt::Debug for GitCred {
 pub(crate) const REPO_PROVIDERS: [Provider; 3] =
     [Provider::Github, Provider::Gitlab, Provider::Bitbucket];
 
-fn missing(provider: Provider) -> String {
+pub(crate) fn missing(provider: Provider) -> String {
     match provider {
         Provider::Github => "Noyce is not signed in to GitHub. Sign in under Settings, Connections, or install the GitHub CLI and run `gh auth login`, then try again.".to_owned(),
         _ => format!(
@@ -278,7 +278,7 @@ pub(crate) async fn github_installations(
     )
 }
 
-fn pasted_gitlab(cfg: &crate::forge::GitLabConfig) -> ListSource {
+pub(crate) fn pasted_gitlab(cfg: &crate::forge::GitLabConfig) -> ListSource {
     ListSource {
         provider: Provider::Gitlab,
         api_base: crate::forge::api_base_for_host(&cfg.host),
@@ -373,7 +373,7 @@ pub(crate) fn sources_json(db: &noyce_store::Database, profile: &str) -> Vec<Val
 // ---------------------------------------------------------------------------------------------
 // Listing
 
-fn http() -> reqwest::Client {
+pub(crate) fn http() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .user_agent(concat!("Noyce/", env!("CARGO_PKG_VERSION")))
@@ -409,21 +409,28 @@ fn unreachable(api_base: &str) -> String {
     )
 }
 
-async fn get_json(
-    source: &ListSource,
-    url: &str,
-) -> Result<(Value, reqwest::header::HeaderMap), String> {
-    let mut request = http()
-        .get(url)
-        .header("Accept", "application/json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
-    request = match &source.auth {
+/// Signs a request the way its host expects.
+pub(crate) fn authorize(
+    request: reqwest::RequestBuilder,
+    auth: &ApiAuth,
+) -> reqwest::RequestBuilder {
+    match auth {
         ApiAuth::Bearer(token) => request.bearer_auth(token),
         ApiAuth::GitlabToken(token) => request.header("PRIVATE-TOKEN", token),
         ApiAuth::Basic { user, token } => request.basic_auth(user, Some(token)),
         ApiAuth::Gh => request,
-    };
-    let response = request
+    }
+}
+
+async fn get_json(
+    source: &ListSource,
+    url: &str,
+) -> Result<(Value, reqwest::header::HeaderMap), String> {
+    let request = http()
+        .get(url)
+        .header("Accept", "application/json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    let response = authorize(request, &source.auth)
         .send()
         .await
         .map_err(|_| unreachable(&source.api_base))?;

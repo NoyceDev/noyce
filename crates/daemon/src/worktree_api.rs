@@ -636,13 +636,17 @@ async fn git_pane_command(
     reply
 }
 
-/// Sends a metadata-only Slack event naming the real project and agent.
+/// Notes which chat opened the pull request, and sends a metadata-only Slack event naming the real
+/// project and agent.
 async fn notify_pr_opened(
     db: &Arc<Mutex<Database>>,
     id: &str,
     repo: Option<&str>,
     url: Option<String>,
 ) {
+    if let Some(url) = &url {
+        crate::pull_requests::remember_chat(&*db.lock().await, url, id);
+    }
     let (mut project_name, mut project_key, agent) = crate::slack::session_project(db, id).await;
     if let Some(repo) = repo {
         (project_name, project_key) = crate::slack::project_from_repo(repo);

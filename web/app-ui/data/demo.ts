@@ -1,6 +1,7 @@
 // DemoSource: a fixed, made-up workspace for the live demo on the website. It runs the real
 // app with no desktop, no account and no network. The story: Claude Code is close to its
 // limit on a checkout task, and one press moves the conversation to Codex.
+import type { PullRequest, PullRequestPage } from './pull-requests';
 import { DemoAutomations } from './demoAutomations';
 import { DemoSpotify } from './demoSpotify';
 import { DEMO_DEVICE_MESSAGES, DemoDevice } from './demo-device';
@@ -285,6 +286,26 @@ function demoExport(chat: Chat | undefined, list: Message[], brief: boolean): Re
   const markdown = `${lines.join('\n')}\n`;
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'noyce-chat';
   return { markdown, title, file_name: `${slug}-${new Date().toISOString().slice(0, 10)}.md`, messages: said.length, tool_steps: tools.length, omitted: 0, truncated: false, bytes: markdown.length, brief_only: brief };
+}
+
+/** The Pull requests page: one from a chat, one that waits for the visitor, one that fails. */
+function demoPullRequests(): PullRequestPage {
+  const at = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  const pr = (number: number, title: string, more: Partial<PullRequest>): PullRequest => ({
+    provider: 'github', repo: 'acme/storefront', number, title, url: `https://github.com/acme/storefront/pull/${number}`, draft: false, author: 'sam', mine: false, review_requested: false,
+    created_at: at(50), updated_at: at(2), checks: 'passing', review: 'none', conflicts: false, source_branch: `feat/${number}`, target_branch: 'main', fork: false,
+    projects: [{ id: 'storefront', name: 'storefront', folder: '~/code/storefront', place: { kind: 'local' } }], chat_id: null, ...more,
+  });
+  return {
+    reading: false,
+    pull_requests: [
+      pr(128, 'Checkout works with a keyboard', { mine: true, author: 'you', chat_id: 'checkout', source_branch: 'feat/checkout-a11y', review: 'approved', updated_at: at(1) }),
+      pr(126, 'Show delivery dates in the cart', { review_requested: true, review: 'waiting', updated_at: at(5) }),
+      pr(121, 'Move prices to the new API', { checks: 'failing', review: 'changes_requested', updated_at: at(30) }),
+    ],
+    hosts: [{ id: 'default|github|github.com', provider: 'github', name: 'GitHub', host: 'github.com', profile: null, projects: 1, left_out: 0, reading: false, read_at: at(0), next_read_in: 60, error: null, unseen: [], asleep: [], more: [] }],
+    machines: [], elsewhere: [], without: [],
+  };
 }
 
 export class DemoSource implements Source {
@@ -613,6 +634,7 @@ export class DemoSource implements Source {
       case 'quick_actions': return r({ actions: [{ id: 'tests', label: 'Run tests', prompt: 'Run the relevant tests and summarize any failures.' }, { id: 'review', label: 'Review this change', prompt: 'Review the last change for bugs and explain any you find.' }] });
       case 'agent_commands': return r({ items: [...(request.agent === 'claude-code' ? [{ kind: 'skill', name: 'release-notes', insert: '/release-notes ', description: 'Draft release notes from the merged changes.', source: 'project' }, { kind: 'command', name: 'review', insert: '/review ', description: 'Review the current diff for bugs.', source: 'user' }] : []), ...this.plugins.contributions().commands.map((c) => ({ kind: 'command', name: c.name, insert: c.prompt, description: c.description, source: `plugin:${c.plugin}` }))], truncated: false });
       case 'wsl_distros': return r({ distros: [] });
+      case 'pull_requests': return r({ ...demoPullRequests() });
       case 'media': return r({ status: { supported: true, players: [], now: null } });
       case 'spotify': return r(this.spotify.command(request));
       case 'notification_settings': return r({ settings: { approval_waiting: true, turn_finished: true, turn_finished_min_minutes: 2, limit_low: true, limit_reset: true, session_stopped: true, needs_attention: true, budget_alert: true, background_finished: true, background_failed: true, limit_running_out: true, preview: true, managed_only: false } });

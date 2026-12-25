@@ -556,6 +556,15 @@ fn load_all(db: &Database) -> Vec<Worker> {
         .unwrap_or_default()
 }
 
+/// The pull requests workers opened, newest first, each with the worker's chat.
+pub(crate) fn pull_requests(db: &Database) -> Vec<(String, String)> {
+    load_all(db)
+        .into_iter()
+        .rev()
+        .filter_map(|worker| Some((worker.pr_url?, worker.session_id)))
+        .collect()
+}
+
 /// Active and stalled workers own their lifetime; idle hibernation must leave them running.
 pub(crate) fn protects_from_hibernation(db: &Database, session_id: &str) -> bool {
     db.conn_query_pref(WORKERS_KEY)

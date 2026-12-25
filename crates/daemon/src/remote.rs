@@ -2650,6 +2650,9 @@ async fn dispatch_request(
             | "worktree_setup_retry",
         ) => crate::worktree_api::remote_command(db, &request).await,
         Some("running") => crate::running::command(db, &request).await,
+        Some("pull_requests" | "pull_request_chat") => {
+            crate::pull_requests::command(db, &request).await
+        }
         Some("jake") => crate::jake::command(db, &request, origin).await,
         // Agents run on this computer.
         Some("jake_agent") if origin == CommandOrigin::Local => {

@@ -1415,7 +1415,7 @@ function AddPaneMenu({ onOpen, children }: { onOpen: () => void; children: React
   );
 }
 
-export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenMachineSettings, onOpenAccountSettings, onOpenSpotifySettings, spotifyConnected, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openDiffRequest = null, onDiffOpened, initialLaunch = null, onInitialLaunchConsumed }: {
+export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJiraSettings, onOpenMachineSettings, onOpenAccountSettings, onOpenSpotifySettings, spotifyConnected, panelOpen, onOpenPanel, onClosePanel, layout, onChanged, onSwitchedSession, workspaceBridgeRef, focusEventId, onFocused, openPrRequest, onPrOpened, openDiffRequest = null, onDiffOpened, initialLaunch = null, onInitialLaunchConsumed }: {
   source: Source;
   chat: ChatT;
   /** Every chat the shell has listed, so chat panes follow their chat's state. */
@@ -1442,6 +1442,9 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
   onFocused?: () => void;
   /** Set (to any new number) to open this chat's diff, as Activity's Open diff does. */
   openDiffRequest?: number | null;
+  /** A pull request to open in its tab, as the Pull requests page asks. */
+  openPrRequest?: number | null;
+  onPrOpened?: () => void;
   onDiffOpened?: () => void;
   initialLaunch?: InitialLaunch | null;
   onInitialLaunchConsumed?: (launch: InitialLaunch) => void;
@@ -2129,6 +2132,11 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       .catch((e: Error) => setToast(`Could not open the diff: ${reason(e, 'no answer')}. Open Changes in Overview to try again.`))
       .finally(() => onDiffOpened?.());
   }, [openDiffRequest, chat.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (openPrRequest == null || restoringResources) return;
+    openPrPane(openPrRequest);
+    onPrOpened?.();
+  }, [openPrRequest, restoringResources]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [pinnedPanes, setPinnedPanes] = useState<Record<string, PinnedPaneTarget>>(() => {
     try { return readPinnedPanes(localStorage.getItem(PINNED_PANES_KEY)); } catch { return {}; }
