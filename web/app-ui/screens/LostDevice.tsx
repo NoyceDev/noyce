@@ -132,7 +132,7 @@ function StillOnIt({ here, left }: { here: boolean; left: boolean }) {
       <Row title="Other agents" desc="Where an agent uses a key you pasted, delete that key at its provider and make a new one." />
       <Row title="Services Noyce was connected to" desc="Take Noyce off the list of apps there, then connect it again on your computers."><Links to={SERVICES} /></Row>
       <Row title="Files and chats" desc="The code, chats, SSH keys and saved passwords on it stay on it. Unless its disk was encrypted, replace those keys and passwords." />
-      <Row title="No other device that reads Jake?" desc={`${left ? 'Above, Take it off needs a device that has his key. ' : ''}With your recovery code he comes back: on a computer, open Settings, Jake, Who can read him, and choose Recovery code. Without the code, choose Start over there. That deletes the copy of him in your account; what is on your computers stays.${here ? '' : ' Both are done at a computer.'}`} />
+      <Row title="No other device that reads Jake?" desc={`${left ? 'Above, Take it off needs a device that has his key. ' : ''}With your recovery code he comes back: on a computer, open Settings, Jake, Computers and phones, and choose Recovery code. Without the code, choose Start over there. That deletes the copy of him in your account; what is on your computers stays.${here ? '' : ' Both are done at a computer.'}`} />
     </>
   );
 }
@@ -178,7 +178,7 @@ function PickLost({ source, view, first, onCancel, onTake }: { source: Source; v
         <ul className="lost-what">
           <li>Every device but this one is signed out of Noyce. You sign in again on your other devices.</li>
           <li>Every phone and browser is taken off Remote. From now on a computer lets one in only after your yes.</li>
-          {jake && <li>{jake === MAY_READ_JAKE ? 'If it read Jake, take it off him on a device that has him: Settings, Jake, Who can read him.' : 'Then it is taken off Jake: you confirm which devices stay, and get a new recovery code.'}</li>}
+          {jake && <li>{jake === MAY_READ_JAKE ? 'If it read Jake, take it off him on a device that has him: Settings, Jake, Computers and phones.' : 'Then it is taken off Jake: you confirm which devices stay, and get a new recovery code.'}</li>}
           <li>Update Noyce on your other computers. An older version does not ask for your yes.</li>
         </ul>
       </Confirm>
