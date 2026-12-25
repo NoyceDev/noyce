@@ -1930,7 +1930,15 @@ async fn a_worker_whose_terminal_went_away_with_the_computer_is_paused_not_faile
     let worker = rig
         .until(&started.id, "running", |w| w.state == WorkerState::Running)
         .await;
+    let host = noyce_pty::load_session_record(&worker.session_id).expect("record");
     rig.cleanup(&worker).await;
+    // Its last act is to write that it was stopped.
+    for _ in 0..100 {
+        if !noyce_pty::is_pid_alive(host.host_pid) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     noyce_pty::write_exit_info(
         &worker.session_id,
         &noyce_pty::ExitInfo {
