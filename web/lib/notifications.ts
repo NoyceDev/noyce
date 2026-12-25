@@ -240,6 +240,8 @@ export function openTapped(): void {
 /** Which key the account's server was told of. */
 const PUSH_KID_KEY = 'noyce-push-kid';
 const toldKid = (key: PushKey | null) => { try { localStorage.setItem(PUSH_KID_KEY, key?.kid ?? ''); } catch { /* storage unavailable */ } };
+/** The account may have dropped this device's address (a lost device, an ended sign-in): it is given again at the next connection. */
+export const forgetPushKid = () => { try { localStorage.removeItem(PUSH_KID_KEY); } catch { /* storage unavailable */ } };
 
 /**
  * On every connection to a computer: gives it the key it seals this device's notifications with,

@@ -26,13 +26,13 @@
 //! Jake's keys, the last list of devices it could open, and each device as it first saw it. None
 //! of the keys goes to the account, a log or a reply, and the code of a new device is shown at
 //! that device only.
-//!
-//! Off unless `NOYCE_JAKE_ACCOUNT=1` is set: nothing else in Noyce uses the account for Jake yet.
 
+use super::account::Seated;
 use super::devices_cloud::{
     ClosedRow, Cloud, CloudError, DeviceRow, First, KeyRow, Listing, RECOVERY, Removal, Rest,
     RosterRow, Sealing, hex, unhex,
 };
+use super::house::Seat;
 use super::link;
 use chrono::{DateTime, Utc};
 use noyce_core::credential_sync::{parse_key, public_key_hex};
@@ -48,13 +48,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
 
 const STATE_FILE: &str = "jake-devices.json";
-/// How often a device looks for a new list, a new key or its answer.
+/// How often a device looks for its answer or for what is not finished.
 const ROUND: Duration = Duration::from_secs(30);
+/// How often it looks on its own when nothing waits. [`super::house`] hears of a new key or a new
+/// list with every answer it gets, and wakes this then.
+const SELDOM: Duration = Duration::from_secs(3_600);
 /// How long a number given out for one sealed question holds, in seconds.
 const NONCE_HOLDS: i64 = 120;
 
@@ -1640,37 +1643,35 @@ pub(crate) async fn start_over<C: Cloud>(
 
 // What follows touches this computer: its saved state, its account and its clock.
 
-/// Whether Jake's devices are in use at all. Off until the whole of "Jake lives in the account"
-/// is built; the switch goes away then.
-pub(crate) fn on() -> bool {
-    noyce_core::env::var_os("JAKE_ACCOUNT").is_some_and(|value| value == "1")
+/// Jake's keys on this computer for `account`, with the devices that read him by id and name.
+/// `None` when it has none that count. For saying and checking a yes (`account_devices::lost`).
+pub(crate) fn held(account: &str) -> Option<(Keyring, Vec<(String, String)>)> {
+    let state = load(&state_path());
+    let ring = ring(&state).filter(|_| state.owner == account && state.stopped.is_none())?;
+    let members = state.members.devices.iter();
+    let members = members.map(|it| (it.id.clone(), it.name.clone())).collect();
+    Some((ring, members))
 }
 
 /// Whether Jake's devices reach the account from `home` (for `noyce doctor --network`).
 pub(crate) fn used_in(home: &Path) -> bool {
-    on() && follows(&load(&home.join(STATE_FILE)))
-}
-
-/// Jake's keys on this computer, for what goes out over Remote ([`super::sealed`]): the account
-/// they belong to, and the keys. `None` when this computer never took his key from the account.
-/// No keys when it was removed or cannot follow to the newest one: it then has older keys at
-/// most, as a removed device has.
-pub(super) fn keys_here() -> Option<(String, Option<Keyring>)> {
-    if !on() {
-        return None;
-    }
-    let state = load(&state_path());
-    if state.stopped.is_some() {
-        return Some((state.owner, None));
-    }
-    let ring = ring(&state)?;
-    Some((state.owner, Some(ring)))
+    follows(&load(&home.join(STATE_FILE)))
 }
 
 /// Whether this device has something to look for in the account: an answer to its code, the key
 /// from the device that lets it in, news for the keys it has, or a step it still owes.
 fn follows(state: &State) -> bool {
     state.join.is_some() || state.via.is_some() || state.owed.is_some() || ring(state).is_some()
+}
+
+/// Whether something is not finished, so this device looks again soon.
+fn waits(state: &State) -> bool {
+    state.join.is_some()
+        || state.via.is_some()
+        || state.owed.is_some()
+        || state.unlisted
+        || !state.trouble.is_empty()
+        || ring(state).is_some_and(|it| state.members.floor < it.generation())
 }
 
 /// Whether the person typed what starts over.
@@ -1805,28 +1806,138 @@ async fn open(client: &reqwest::Client) -> Result<(crate::sync::CloudAuth, State
     Ok((auth, state))
 }
 
-/// Looks for news every [`ROUND`], and at once after a change here.
+/// Looks for news now and then, soon again while something waits, and at once after a change here.
 pub(crate) async fn serve() {
     loop {
-        if on() {
-            once().await;
-        }
-        let _ = tokio::time::timeout(ROUND, WAKE.notified()).await;
+        let every = if once().await { ROUND } else { SELDOM };
+        let _ = tokio::time::timeout(every, WAKE.notified()).await;
     }
 }
 
-async fn once() {
+/// Looks at once: the account has a newer key or list than this device.
+pub(super) fn look() {
+    WAKE.notify_one();
+}
+
+/// Whether this computer can have Jake, as [`super::house`] needs it. Asked every second, so the
+/// files are read only when they changed, and the same seat is the same `Arc`.
+pub(super) fn seat() -> Seat {
+    type Stamp = Option<(std::time::SystemTime, u64)>;
+    #[derive(Default)]
+    struct Last {
+        read: Option<(PathBuf, Stamp, Stamp)>,
+        state: State,
+        seat: Option<Seat>,
+    }
+    static LAST: StdMutex<Option<Last>> = StdMutex::new(None);
+    let stamp = |path: &Path| {
+        let about = std::fs::metadata(path).ok()?;
+        Some((about.modified().ok()?, about.len()))
+    };
+    let path = state_path();
+    let session = noyce_platform::noyce_home().join("session.json");
+    let read = (path.clone(), stamp(&path), stamp(&session));
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let last = last.get_or_insert_default();
+    if last.read.as_ref() == Some(&read)
+        && let Some(seat) = &last.seat
+    {
+        return seat.clone();
+    }
+    let owner = session_owner();
+    let there = std::fs::read(&path);
+    let state = match &there {
+        Ok(bytes) => serde_json::from_slice::<State>(bytes).ok(),
+        Err(_) => Some(State::default()),
+    };
+    let seat = match (owner, &state) {
+        (None, _) => Seat::SignedOut,
+        // What is broken says nothing about who has him.
+        (Some(_), None) => Seat::Cannot,
+        (Some(owner), Some(state)) => {
+            // A renewed sign-in changes nothing here.
+            let same = last.state.owner == owner && last.state.has_same_seat(state);
+            match &last.seat {
+                Some(Seat::In(seat)) if same => Seat::In(Arc::clone(seat)),
+                _ => seated(state, &owner),
+            }
+        }
+    };
+    last.read = Some(read);
+    last.state = state.unwrap_or_default();
+    last.seat = Some(seat.clone());
+    seat
+}
+
+impl State {
+    /// Whether what [`seated`] is made from is the same.
+    fn has_same_seat(&self, other: &Self) -> bool {
+        self.owner == other.owner
+            && self.id == other.id
+            && self.keys == other.keys
+            && self.stopped == other.stopped
+            && self.members == other.members
+            && self.roster == other.roster
+    }
+
+    /// Whether the person took this device out of Jake's devices, here or from another one.
+    fn left(&self) -> bool {
+        let itself = |op: &str| matches!(op, "remove" | "forget");
+        let own = self.finished.as_ref().is_some_and(|it| itself(&it.0));
+        let owes = self.owed.as_ref();
+        let own = own || owes.is_some_and(|it| it.then.is_none() && itself(&it.op));
+        self.stopped == Some(Stopped::Removed) || own && self.join.is_none() && self.via.is_none()
+    }
+}
+
+/// What this device is to Jake of the account `owner`.
+fn seated(state: &State, owner: &str) -> Seat {
+    if state.owner != owner {
+        return if state.owner.is_empty() {
+            Seat::Without
+        } else {
+            Seat::Other
+        };
+    }
+    let ring = ring(state).filter(|_| state.stopped.is_none());
+    let Some(ring) = ring else {
+        return match state.stopped {
+            _ if state.left() => Seat::Removed,
+            None if state.join.is_none() && state.via.is_none() => Seat::Without,
+            _ => Seat::Cannot,
+        };
+    };
+    // One that came back with the recovery code writes itself onto the list first.
+    let known = state.members.member(&state.id).is_some();
+    let between = ring.newest().between(owner);
+    let (Ok(proof), Ok(between), true) = (proof(state, &ring), between, known) else {
+        return Seat::Cannot;
+    };
+    Seat::In(Arc::new(Seated {
+        owner: owner.to_owned(),
+        me: state.id.clone(),
+        ring,
+        proof,
+        between: hex(between.as_slice()),
+        devices: state.members.devices.clone(),
+        roster_version: state.roster.as_ref().map_or(0, |it| it.version),
+    }))
+}
+
+/// Answers whether something waits, so it is looked at again soon.
+async fn once() -> bool {
     let _guard = LOCK.lock().await;
     let before = load(&state_path());
     // A device that has nothing to do with Jake's key asks the account nothing.
     if !follows(&before) {
-        return;
+        return false;
     }
     let Ok(client) = link::client() else {
-        return;
+        return true;
     };
     let Ok((auth, mut state)) = open(&client).await else {
-        return;
+        // Signed out, or without a connection.
+        return session_owner().is_some();
     };
     let cloud = Rest {
         client: &client,
@@ -1841,6 +1952,7 @@ async fn once() {
         }
         crate::changes::notify(&["jake"], Vec::new());
     }
+    waits(&state)
 }
 
 fn refusal(message: &str) -> Value {
@@ -1892,9 +2004,6 @@ fn unsealed(state: &State, at: &At<'_>, request: &Value) -> Option<(Keyring, Exc
 /// `challenge` gives a number for one `sealed` request (`computer`, `phone`, `generation`,
 /// `sealed`), which holds one of the others.
 pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: &Value, asked: Asked) -> Value {
-    if !on() {
-        return json!({"type": "jake_devices", "on": false});
-    }
     let op = request["op"].as_str().unwrap_or("state");
     if op == "challenge" {
         return match challenge(&GIVEN, Utc::now().timestamp()) {
@@ -2088,6 +2197,8 @@ async fn act<C: Cloud>(
         )),
         "forget" => {
             forget(state);
+            // The person wants nothing of him here any more.
+            state.finished = Some((op.to_owned(), state.id.clone()));
             Ok(())
         }
         "expect" => {
@@ -2222,9 +2333,6 @@ async fn over_ssh<C: Cloud>(
 /// that machine gets it too. Nothing happens otherwise, and a failure is not said: the person
 /// can still add it by hand.
 pub(crate) fn after_ssh_setup(db: &Arc<Mutex<Database>>, target_id: &str) {
-    if !on() {
-        return;
-    }
     let (db, request) = (
         db.clone(),
         json!({"type": "jake_devices", "op": "add_ssh", "target_id": target_id}),

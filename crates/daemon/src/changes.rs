@@ -248,6 +248,8 @@ pub(crate) fn notify(topics: &[&'static str], deleted: Vec<String>) {
                 "chats" | "projects" | "worktrees" | "workers" | "tasks" | "ssh" | "*"
             )
         });
+        #[cfg(test)]
+        let list_topic = list_topic && tests::counts_here();
         if list_topic {
             log.full_list_rev = log.full_list_rev.max(revision);
         }
@@ -344,7 +346,7 @@ pub(crate) fn request_topics(kind: &str, request: &Value) -> &'static [&'static 
         "jake"
             if !matches!(
                 request.get("op").and_then(Value::as_str),
-                None | Some("state" | "thread" | "search" | "computers" | "projects" | "step_chat")
+                None | Some("state" | "thread" | "search" | "projects" | "step_chat")
             ) =>
         {
             JAKE
@@ -666,8 +668,40 @@ fn event(value: &Value) -> Bytes {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static OWNER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+
+    /// Held by a test of what changed since a cursor. The changes are counted for the whole
+    /// program, so until it ends a list that changes in a test beside it does not count.
+    pub(crate) struct Alone(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
+
+    pub(crate) async fn alone() -> Alone {
+        let one = ONE.lock().await;
+        set_owner(Some(std::thread::current().id()));
+        Alone(one)
+    }
+
+    fn set_owner(id: Option<std::thread::ThreadId>) {
+        *OWNER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+    }
+
+    pub(super) fn counts_here() -> bool {
+        OWNER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none_or(|it| it == std::thread::current().id())
+    }
+
+    impl Drop for Alone {
+        fn drop(&mut self) {
+            set_owner(None);
+        }
+    }
 
     #[test]
     fn deleting_a_chat_names_it_and_its_lists() {
@@ -694,14 +728,7 @@ mod tests {
         assert!(command_topics("plugin_list").is_empty());
         assert!(command_topics("sessions").is_empty());
         // A page that hears of a change reads again: a read that counted as one would never end.
-        for op in [
-            "state",
-            "thread",
-            "search",
-            "computers",
-            "projects",
-            "step_chat",
-        ] {
+        for op in ["state", "thread", "search", "projects", "step_chat"] {
             assert!(
                 request_topics("jake", &json!({"type":"jake","op":op})).is_empty(),
                 "{op}"

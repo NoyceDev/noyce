@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { POSTGRES } from './images.mjs';
+import { POSTGRES, SIGN_INS } from './images.mjs';
 
 const DB = `noyce-jake-test-${randomBytes(4).toString('hex')}`;
 const PASSWORD = randomBytes(12).toString('hex');
@@ -71,7 +71,8 @@ function session() { const it = new Session(); open.push(it); return it; }
 /** A connection the way a signed-in device has one. */
 async function signedIn(account) {
   const it = session();
-  await it.run(`set statement_timeout='15s'; set idle_in_transaction_session_timeout='15s'; set role authenticated; set request.jwt.claim.sub='${account}'; set request.jwt.claims='{"sub":"${account}","role":"authenticated"}';`);
+  const signIn = randomUUID();
+  await it.run(`insert into auth.sessions(id,user_id) values ('${signIn}','${account}'); set statement_timeout='15s'; set idle_in_transaction_session_timeout='15s'; set role authenticated; set request.jwt.claim.sub='${account}'; set request.jwt.claims='{"sub":"${account}","role":"authenticated","session_id":"${signIn}"}';`);
   return it;
 }
 async function account() {
@@ -134,7 +135,9 @@ const blocked = (pid) => until(`${pid} to wait`, async () =>
   await admin.run(`select 1 from pg_stat_activity where pid=${pid} and wait_event_type='Lock';`) === '1', 10_000);
 const TABLES = ['devices', 'keys', 'holder', 'items', 'inbox', 'closed'];
 /** The functions a signed-in device can call, and nothing else of Jake's. */
-const CALLS = ['noyce_jake_first', 'noyce_jake_list', 'noyce_jake_put', 'noyce_jake_put_roster', 'noyce_jake_release', 'noyce_jake_remove', 'noyce_jake_seal', 'noyce_jake_send', 'noyce_jake_start_over', 'noyce_jake_take'];
+const CALLS = ['noyce_jake_beat', 'noyce_jake_first', 'noyce_jake_home', 'noyce_jake_list', 'noyce_jake_put', 'noyce_jake_put_all', 'noyce_jake_put_roster', 'noyce_jake_release', 'noyce_jake_remove', 'noyce_jake_seal', 'noyce_jake_send', 'noyce_jake_start_over', 'noyce_jake_take', 'noyce_jake_taken'];
+/** The computer that has him was last heard of so long ago that another one may take him. */
+const silent = (id) => admin.run(`update public.noyce_jake_holder set renewed_at = clock_timestamp() - interval '31 seconds' where user_id='${id}';`);
 const callable = (role) => admin.run(`select string_agg(proname, ',' order by proname) from pg_proc where proname like 'noyce\\_jake\\_%' and has_function_privilege('${role}',oid,'execute');`);
 
 function tidy() {
@@ -147,6 +150,7 @@ if (!missing) {
     docker(['run', '-d', '--rm', '--memory', '1g', '--name', DB, '-p', '127.0.0.1::5432', '-e', `POSTGRES_PASSWORD=${PASSWORD}`, POSTGRES]);
     // It restarts once while it sets itself up; only the final server listens on TCP.
     await until('Postgres', () => docker(['exec', DB, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
+    docker(['exec', '-i', '-e', `PGPASSWORD=${PASSWORD}`, DB, 'psql', '-Xq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'supabase_admin', 'postgres'], SIGN_INS);
     admin = session();
     const folder = new URL('../migrations/', import.meta.url);
     for (const file of readdirSync(folder).filter((it) => it.endsWith('.sql')).sort()) {
@@ -287,7 +291,7 @@ it('the first key is made once, by one device, and only where there is none', as
 });
 
 it('a write needs the proof of the current key, the current epoch and the version before it', async () => {
-  const { one, two, phone, s, proof } = await jake();
+  const { id, one, two, phone, s, proof } = await jake();
   const name = hex(32);
   // Being signed in is not enough for any of it.
   for (const wrong of [hex(32), null]) {
@@ -304,6 +308,8 @@ it('a write needs the proof of the current key, the current epoch and the versio
 
   await refused(s.run(take(proof, phone, 1)), 'not_a_computer', 'PT404');
   await refused(s.run(take(proof, hex(16), 1)), 'not_a_computer', 'PT404');
+  await refused(s.run(take(proof, two, 1)), 'held');
+  await silent(id);
   assert.equal(await s.run(take(proof, two, 1)), '2');
   for (const epoch of [1, 3, 0, 'null']) await refused(s.run(put(proof, epoch, name, 2)), 'old_epoch');
   await refused(s.run(take(proof, one, 1)), 'old_epoch');
@@ -349,6 +355,7 @@ it('a write that is under way and a computer taking him cannot both go through',
   const { id, two, s, proof } = await jake();
   const [a, b] = [await signedIn(id), await signedIn(id)];
   await a.run('begin;');
+  await silent(id);
   await a.run(take(proof, two, 1));
   const pid = await b.pid();
   const late = b.start(put(proof, 1, hex(32), 0)).then(() => 'written', (it) => it.message);
@@ -482,6 +489,7 @@ it('removing a device removes its keys and stops it from writing', async () => {
   const three = device();
   await s.run(list(three) + seal(third.proof, phone, { 3: [three.id] }, 1, { device: three.id }));
   const [a, b] = [await signedIn(id), await signedIn(id)];
+  await silent(id);
   await a.run('begin;');
   await a.run(take(third.proof, three.id, 2));
   const pid = await b.pid();
@@ -590,6 +598,7 @@ it('deleting the account leaves no row, and nobody else loses any', async () => 
     // A removal, so there is a closing list too.
     await s.run(remove(proof, one, 2, [one, phone, 'recovery'], raw(proven().kept)));
     assert.equal(await s.run(`select count(*) from public.noyce_jake_devices where id='${two}';`), '0');
+    await s.run(`select public.noyce_lost_device('${hex(16)}','Laptop');`);
     await s.run(`insert into public.spawnt_desktops(user_id,id) values ('${id}','${hex(16)}');
       insert into public.spawnt_device_requests(user_id,desktop_id,id,public_key,name) select user_id,id,'${hex(16)}','${hex(32)}','Phone' from public.spawnt_desktops;
       insert into public.noyce_credential_hosts(user_id,id,public_key) select user_id,id,'${hex(32)}' from public.spawnt_desktops;
@@ -601,7 +610,7 @@ it('deleting the account leaves no row, and nobody else loses any', async () => 
   }));
   // Every table in public that has an owner, so one that is added later is not forgotten here.
   const tables = (await admin.run(`select table_name from information_schema.columns where table_schema='public' and column_name='user_id' order by 1;`)).split('\n');
-  assert.equal(tables.length, 14);
+  assert.equal(tables.length, 15);
   const rows = async (id) => (await admin.run(`${tables.map((it) => `select '${it}', count(*) from public.${it} where user_id='${id}'`).join(' union all ')}
     union all select 'users', count(*) from auth.users where id='${id}' order by 1;`))
     .split('\n').map((it) => it.split('|')).map(([name, count]) => [name, Number(count)]);
@@ -611,8 +620,8 @@ it('deleting the account leaves no row, and nobody else loses any', async () => 
   assert.deepEqual((await rows(mine.id)).filter(([, count]) => count > 0), []);
   assert.deepEqual(await rows(theirs.id), kept);
   // A sign-in that has not run out yet puts nothing back.
-  await assert.rejects(mine.s.run(list(device())), { code: '23503' });
-  await refused(mine.s.run('select public.noyce_jake_start_over();'), 'not_set_up', 'PT404');
+  await refused(mine.s.run(list(device())), 'signed_out', 'PT401');
+  await refused(mine.s.run('select public.noyce_jake_start_over();'), 'signed_out', 'PT401');
 });
 
 it('a waiting device lists itself once with what its code makes, and only a device with the key answers it', async () => {
@@ -810,6 +819,7 @@ it('starting over deletes Jake and nothing else, and no number is given out twic
   const again = proven();
   await mine.s.run(first(one.id, 4, [one.id, 'recovery'], raw(again.kept)));
   assert.equal(await mine.s.run('select generation, roster_version, roster_generation from public.noyce_jake_holder;'), '4|1|4');
+  await silent(mine.id);
   assert.equal(await mine.s.run(take(again.proof, one.id, 3)), '4');
   await mine.s.run(put(again.proof, 4, hex(32), 0, { generation: 4 }));
   // Twice does no harm, and an account that never had him has nothing to start over.
@@ -825,7 +835,8 @@ it('the migrations can be run twice and the older checks still pass', async () =
   const { id, one, s, proof } = await jake();
   await s.run(put(proof, 1, hex(32), 0) + roster(proof, 3));
   const run = (sql) => docker(['exec', '-i', '-e', `PGPASSWORD=${PASSWORD}`, DB, 'psql', '-Xq1', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'postgres', 'postgres'], sql);
-  for (const end of ['_jake_in_the_account.sql', '_jake_devices.sql']) {
+  // The last one closes what the older ones open: whoever runs one of them again runs it too.
+  for (const end of ['_jake_in_the_account.sql', '_jake_devices.sql', '_lost_device.sql']) {
     const [file] = readdirSync(new URL('../migrations/', import.meta.url)).filter((it) => it.endsWith(end));
     run(readFileSync(new URL(`../migrations/${file}`, import.meta.url)));
   }

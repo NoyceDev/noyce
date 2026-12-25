@@ -55,15 +55,6 @@ pub(super) fn read(task: &str, print: &str) -> Option<Pack> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Drops a task's pack.
-pub(super) fn drop_task(task: &str) {
-    for (other, print) in packs() {
-        if other == task {
-            drop_pack(&other, &print);
-        }
-    }
-}
-
 /// Drops the packs of all tasks but these.
 pub(super) fn drop_all_but<'a>(tasks: impl Iterator<Item = &'a str>) {
     let kept: Vec<String> = tasks.map(slug).collect();

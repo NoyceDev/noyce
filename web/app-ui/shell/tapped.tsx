@@ -75,7 +75,8 @@ export function useTapped(source: Source, embedded: boolean, link: string, does:
       void goTo(desktop, hash);
     };
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
-    const heard = ({ data }: MessageEvent<{ type?: string; url?: string }>) => {
+    const heard = ({ data, ports }: MessageEvent<{ type?: string; url?: string }>) => {
+      if (data?.type === 'noyce:shows') ports[0]?.postMessage((window as { noyceShows?: (url?: string) => boolean }).noyceShows?.(data.url) === true);
       if (data?.type !== 'noyce:push') return;
       window.dispatchEvent(new Event(PUSHED_EVENT));
       // One on screen hears it from the computer; this one may be asleep until it is looked at.
@@ -117,7 +118,7 @@ export function chatOutOfReach({ tapped, hash, link, connection, onHome }: { tap
     return <EmptyState size="fill" title="This computer is not in your account" reason="The chat is on a computer that was removed. To open it again, sign in to Noyce on that computer." action={home} />;
   }
   if (link === 'approving') {
-    return <EmptyState size="fill" title={`${name} has not accepted this device yet`} reason="Open Noyce on it and choose Accept. The chat opens here on its own." action={home} />;
+    return <EmptyState size="fill" title={`${name} has not accepted this device yet`} reason={connection?.reason || 'Open Noyce on it and choose Accept. The chat opens here on its own.'} action={home} />;
   }
   if (mine === 'finding' || linkTone(link) === 'pending') return <LoadingState loading what="this chat" skeleton={<SkChat />} />;
   if (link === 'offline') {

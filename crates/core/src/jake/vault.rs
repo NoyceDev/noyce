@@ -200,7 +200,7 @@ pub(super) fn account_id(value: &str) -> Result<&str, VaultError> {
     fits.then_some(value).ok_or(VaultError::Invalid)
 }
 
-fn random_id(value: &str) -> Result<&str, VaultError> {
+pub(super) fn random_id(value: &str) -> Result<&str, VaultError> {
     valid_host_id(value)
         .then_some(value)
         .ok_or(VaultError::Invalid)
@@ -530,6 +530,11 @@ impl JakeKey {
         )
     }
 
+    /// What only a device with the key of this generation can make for `place`, and check.
+    pub(super) fn sign(&self, place: &str) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        derive(&self.secret, place)
+    }
+
     /// What the account keeps of [`JakeKey::proof`]: its SHA-256. Whoever starts a generation
     /// hands it over with the first keys.
     ///
@@ -537,6 +542,19 @@ impl JakeKey {
     /// [`VaultError::Invalid`] for a malformed account.
     pub fn proof_kept(&self, account: &str) -> Result<[u8; 32], VaultError> {
         Ok(Sha256::digest(self.proof(account)?.as_slice()).into())
+    }
+
+    /// What the person's computers show each other before they talk directly. Only a device with
+    /// this key can make it, and the account never gets it, unlike [`JakeKey::proof`].
+    ///
+    /// # Errors
+    /// [`VaultError::Invalid`] for a malformed account.
+    pub fn between(&self, account: &str) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        let account = account_id(account)?;
+        derive(
+            &self.secret,
+            &format!("noyce-jake-link-v1|{account}|{}", self.generation),
+        )
     }
 
     pub(super) fn text(&self) -> Zeroizing<String> {

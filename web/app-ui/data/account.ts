@@ -113,7 +113,8 @@ export class AccountSource implements Source {
       writeLastLink(null);
       this.widgetJake = null;
       clearWidgets();
-      await supabase.auth.signOut();
+      // This device only. Ending every sign-in is a step of its own that says so (lost-device.ts).
+      await supabase.auth.signOut({ scope: 'local' });
       this.chatCursors.clear();
       this.ownerId = '';
       this.forgetHost({ owner: '', desktopId: '' });
@@ -239,6 +240,8 @@ export class AccountSource implements Source {
     this.link = link;
     this.connection = link;
     link.jake = (value, type, timeoutMs, raw) => this.sealedJake.ask(value, type, timeoutMs, raw);
+    // Signed out, here or from another device: whoever signs in next may be another account.
+    link.onChange(() => { if (link.state === 'signed-out') this.sealedJake.forget(); });
     this.outbox = new Outbox({
       scope: () => this.resolveScopeSync(),
       // A yes to Jake counts only when it goes out as it is written: while the link comes back the

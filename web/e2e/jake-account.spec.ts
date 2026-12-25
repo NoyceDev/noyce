@@ -57,7 +57,7 @@ const computer = (who: 'one' | 'two' | 'three', id: string) => startComputer(clo
     const session = { access_token: account.token, refresh_token: 'none', expires_at: 4_102_444_800, token_type: 'bearer', user: { id: OWNER, email: 'person@example.com' } };
     await writeFile(path.join(home, 'session.json'), JSON.stringify(session), { mode: 0o600 });
   },
-  env: { NOYCE_SUPABASE_URL: account.url(who), NOYCE_SUPABASE_KEY: account.key, NOYCE_JAKE_ACCOUNT: '1', NOYCE_REMOTE_RELAY_URL: `ws://127.0.0.1:${relay.port}/relay` },
+  env: { NOYCE_SUPABASE_URL: account.url(who), NOYCE_SUPABASE_KEY: account.key, NOYCE_REMOTE_RELAY_URL: `ws://127.0.0.1:${relay.port}/relay` },
 });
 
 /** Asks a computer about Jake's devices at the computer itself, as its own screen does. */

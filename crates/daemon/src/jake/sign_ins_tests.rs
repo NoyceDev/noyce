@@ -644,3 +644,32 @@ async fn a_computer_that_left_gives_them_up_and_the_last_one_keeps_them() {
     assert!(!laptop.record().await.unwrap().shared);
     assert!(laptop.token().await.is_ok());
 }
+
+#[tokio::test]
+async fn until_the_account_has_answered_nothing_is_renewed_and_nothing_is_forgotten() {
+    let (service, account, laptop, vm) = two("unknown").await;
+    laptop.believes(Standing::Unknown);
+    let mut late = in_account(&account);
+    late["tokens"]["expires_at"] = json!(1);
+    late["record"]["renewals"] = json!(1);
+    account
+        .items
+        .lock()
+        .unwrap()
+        .insert(GITHUB.to_owned(), late);
+    // A computer that just started and has a token that ran out.
+    vm.look(0).await;
+    vm.believes(Standing::Unknown);
+    vm.look(SOON).await;
+    assert!(matches!(vm.token().await, Err(ConnError::Unavailable(_))));
+    assert_eq!(service.asked(), 0);
+    // Signed out meanwhile: told as soon as it is known whom to tell.
+    let said = vm.sign_out().await.unwrap();
+    assert!(said.contains("have not heard of it yet"), "{said}");
+    assert!(account.left.lock().unwrap().is_empty());
+    vm.believes(Standing::Standby);
+    vm.look(0).await;
+    laptop.believes(Standing::Holder);
+    laptop.reads_inbox().await;
+    assert!(vm.record().await.is_none() && laptop.record().await.is_none());
+}

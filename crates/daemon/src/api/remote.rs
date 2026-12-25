@@ -92,14 +92,84 @@ pub(super) async fn remote_device_action_handler(
                 ));
             }
         }
+        // After a device was lost: the person's yes, given at this computer.
+        Some("let_in") => {
+            let code = payload["code"].as_str().unwrap_or_default();
+            let device = payload["device_id"].as_str();
+            match state.remote.devices.let_in(device, code).await {
+                Ok(true) => crate::changes::notify(crate::changes::DEVICES, Vec::new()),
+                Ok(false) => {
+                    return Ok(refuse(
+                        StatusCode::NOT_FOUND,
+                        "No device with this code is waiting. Compare the code on its screen again.",
+                    ));
+                }
+                Err(_) => {
+                    return Ok(refuse(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "The device was not let in, because Noyce could not save it on this computer.",
+                    ));
+                }
+            }
+        }
         _ => {
             return Ok(refuse(
                 StatusCode::BAD_REQUEST,
-                "Unknown device action. Use enable_account_access, disable_account_access or remove_device.",
+                "Unknown device action. Use enable_account_access, disable_account_access, let_in or remove_device.",
             ));
         }
     }
     Ok(Json(state.remote.devices.view().await).into_response())
+}
+
+/// I lost a device (`account_devices::lost`): what the step would act on and what is still to do.
+/// Only on this computer: a phone asks the account itself, and no room reaches this.
+pub(super) async fn lost_device_get_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    lost_device(&state, None).await.map(Json)
+}
+
+/// The step itself, or a yes for a device that asks at another computer.
+pub(super) async fn lost_device_post_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Result<Json<Value>, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    lost_device(&state, Some(payload)).await.map(Json)
+}
+
+async fn lost_device(state: &AppState, payload: Option<Value>) -> Result<Value, StatusCode> {
+    let client = crate::loopback_http::client_builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let error = |message: &str| json!({"type": "error", "message": message});
+    let auth = match crate::sync::read_cloud_auth(&client, &session_file_path()).await {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return Ok(json!({"type": "lost_device", "signed_in": false})),
+        Err(_) => {
+            return Ok(error(
+                "Noyce could not reach your account. Check your internet connection, then try again.",
+            ));
+        }
+    };
+    let devices = &state.remote.devices;
+    let mut reply = match payload {
+        None => devices.lost_view(&client, &auth).await,
+        Some(payload) => match devices
+            .lost_command(&client, &auth, &state.db, &payload)
+            .await
+        {
+            Ok(reply) => reply,
+            Err(message) => return Ok(error(message)),
+        },
+    };
+    reply["signed_in"] = json!(true);
+    Ok(reply)
 }
 
 pub(super) async fn remote_status_handler(

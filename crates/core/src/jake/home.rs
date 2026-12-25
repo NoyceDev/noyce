@@ -1,9 +1,10 @@
 //! Which computer Jake lives on once he is stored in the account: how long the one that has him
-//! may go on without a word from the relay, and when the next one in the person's order may take
-//! him. The rules in `hop.rs` stay in use until the account replaces copying between computers.
+//! may go on without a word from the account's database, and when the next one in the person's order
+//! may take him.
 //!
-//! The relay's lease only says who should have him. What two computers write at the same moment is
-//! decided by the epoch in the database; these times keep them from both running something.
+//! The database keeps the time: it says how long ago the one that has him was heard of, and a
+//! computer never compares its clock with another one's. What two computers write at the same moment
+//! is decided by the epoch; these times keep them from both running something.
 
 use chrono::{DateTime, Duration, Utc};
 
@@ -19,11 +20,11 @@ pub const STOP: i64 = 25;
 pub const CHECK: i64 = 1;
 /// How long what runs may take to be gone; after that it is killed.
 pub const STOP_TAKES: i64 = 5;
-/// How long the relay keeps a lease that nobody renews.
+/// How long the database keeps him for a computer that says nothing.
 pub const LEASE: i64 = 30;
-/// How often the others look at the lease.
+/// How often the others ask who has him.
 pub const LOOK: i64 = 3;
-/// After a lease that ran out, everybody waits this much longer: whoever lost its connection has
+/// After a time that ran out, everybody waits this much longer: whoever lost its connection has
 /// stopped by then.
 pub const SURE: i64 = 5;
 /// Each lower place waits this much longer, so a better one that is on has looked before.
@@ -40,12 +41,12 @@ pub enum Turn {
     Stop,
 }
 
-/// How a lease became free.
+/// How he became free.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freed {
     /// Given back by a computer that had stopped before.
     Released,
-    /// Not renewed any more, so nobody knows what that computer still does.
+    /// Not heard of any more, so nobody knows what that computer still does.
     RanOut,
 }
 
@@ -164,9 +165,9 @@ mod tests {
     }
 
     /// Plays both computers in steps of a tenth of a second. The connection goes after a renewal
-    /// that was sent at 0 and took `way` to the relay. The one that had him looks at its turn at
+    /// that was sent at 0 and took `way` to the database. The one that had him looks at its turn at
     /// the phase `check`, with a clock that is off by `drift` in a thousand; the one at `place`
-    /// looks at the lease at the phase `look`. Returns when the last thing the first one ran is
+    /// asks at the phase `look`. Returns when the last thing the first one ran is
     /// gone, and when the other one starts.
     fn lose(way: i64, check: i64, drift: i64, place: usize, look: i64) -> (i64, i64) {
         let order = order(3);

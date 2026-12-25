@@ -186,7 +186,7 @@ pub(super) fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Hex as the Data API reads a `bytea`.
-fn bytea(hex: &str) -> String {
+pub(super) fn bytea(hex: &str) -> String {
     format!("\\x{hex}")
 }
 
@@ -206,7 +206,7 @@ impl Rest<'_> {
             .timeout(Duration::from_secs(20))
     }
 
-    fn table(&self, table: &str, query: &str) -> String {
+    pub(super) fn table(&self, table: &str, query: &str) -> String {
         format!("{table}?user_id=eq.{}{query}", self.auth.user_id)
     }
 
@@ -234,7 +234,7 @@ impl Rest<'_> {
         })
     }
 
-    async fn rows(&self, path: &str) -> Result<Vec<Value>, CloudError> {
+    pub(super) async fn rows(&self, path: &str) -> Result<Vec<Value>, CloudError> {
         Self::send(self.call(reqwest::Method::GET, path))
             .await?
             .json()
@@ -243,12 +243,25 @@ impl Rest<'_> {
     }
 
     async fn rpc(&self, name: &str, with: Value) -> Result<(), CloudError> {
-        Self::send(
-            self.call(reqwest::Method::POST, &format!("rpc/{name}"))
-                .json(&with),
-        )
-        .await
-        .map(drop)
+        self.ask(name, with, Duration::from_secs(20))
+            .await
+            .map(drop)
+    }
+
+    /// Calls a function of the account and reads its answer, `null` when it has none.
+    pub(super) async fn ask(
+        &self,
+        name: &str,
+        with: Value,
+        within: Duration,
+    ) -> Result<Value, CloudError> {
+        let call = self.call(reqwest::Method::POST, &format!("rpc/{name}"));
+        let reply = Self::send(call.json(&with).timeout(within)).await?;
+        let bytes = reply.bytes().await.map_err(|_| CloudError::Failed)?;
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| CloudError::Failed)
     }
 }
 

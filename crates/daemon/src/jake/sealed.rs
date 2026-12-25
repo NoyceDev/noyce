@@ -19,8 +19,10 @@
 //! What this does not cover: a device that Remote lets drive a chat or a terminal of this computer
 //! acts there as the person. See `docs/remote-threat-model.md`.
 
+use super::account::Seated;
 use super::control::NOT_ON_PHONE;
 use super::devices::{self, Asked};
+use super::house::Seat;
 use crate::remote::{CommandOrigin, dispatch_with_origin};
 use chrono::Utc;
 use noyce_core::jake::keyring::{Exchange, Keyring, Side};
@@ -70,35 +72,46 @@ tokio::task_local! {
 
 #[cfg(test)]
 tokio::task_local! {
-    /// In a test: what [`devices::keys_here`] would say, as `(account, Keyring::stored)`.
+    /// In a test: what this computer is to Jake's key, as `(account, Keyring::stored)`. `None`: he
+    /// is not in the account here. No keys: it was removed.
     pub(crate) static HELD: Option<(String, Option<String>)>;
 }
 
-/// Jake's keys on this computer, when he is set up in the account.
+/// Jake's key on this computer, when he is set up in the account.
 enum Held {
-    /// He is not in the account here: this computer never took his key from it.
+    /// He is not in the account here: nobody is signed in, or this computer never took his key.
     No,
-    /// It had his key and was removed, or cannot follow to the newest one.
+    /// It had his key and was removed, cannot follow to the newest one, or is signed in to
+    /// another account than the one it has his key of.
     Stopped,
-    /// The account they belong to, and the keys.
-    Keys(String, Box<Keyring>),
+    /// The account and the keys.
+    Keys(Arc<Seated>),
 }
 
 fn held() -> Held {
     #[cfg(test)]
     if let Ok(here) = HELD.try_with(Clone::clone) {
-        let keys = |keys: String| Keyring::from_stored(&keys).ok();
-        return match here {
-            None => Held::No,
-            Some((owner, stored)) => stored
-                .and_then(keys)
-                .map_or(Held::Stopped, |ring| Held::Keys(owner, Box::new(ring))),
+        let Some((owner, stored)) = here else {
+            return Held::No;
         };
+        let ring = stored.and_then(|keys| Keyring::from_stored(&keys).ok());
+        return ring.map_or(Held::Stopped, |ring| {
+            Held::Keys(Arc::new(Seated {
+                owner,
+                me: String::new(),
+                ring,
+                proof: String::new(),
+                between: String::new(),
+                devices: Vec::new(),
+                roster_version: 0,
+            }))
+        });
     }
-    match devices::keys_here() {
-        None => Held::No,
-        Some((_, None)) => Held::Stopped,
-        Some((owner, Some(ring))) => Held::Keys(owner, Box::new(ring)),
+    // Read from its files only when they changed.
+    match devices::seat() {
+        Seat::SignedOut | Seat::Without => Held::No,
+        Seat::Other | Seat::Removed | Seat::Cannot => Held::Stopped,
+        Seat::In(seated) => Held::Keys(seated),
     }
 }
 
@@ -335,7 +348,10 @@ pub(crate) fn push_keys(keys: &[PushKey]) -> Vec<PushKey> {
     match held() {
         Held::No => keys.to_vec(),
         Held::Stopped => Vec::new(),
-        Held::Keys(_, ring) => vouched_of(&load_readers(&readers_path()), ring.generation(), keys),
+        Held::Keys(seated) => {
+            let readers = load_readers(&readers_path());
+            vouched_of(&readers, seated.ring.generation(), keys)
+        }
     }
 }
 
@@ -356,22 +372,23 @@ pub(super) fn covers(inner: &Value) -> bool {
 /// Answers `{"type":"jake",...}` from the device Remote knows as `device`.
 pub(crate) async fn command(db: &Arc<Mutex<Database>>, request: Value, device: &str) -> Value {
     let op = request["op"].as_str().unwrap_or_default().to_owned();
-    let (owner, ring) = match held() {
-        Held::Keys(owner, ring) => (owner, *ring),
+    let seated = match held() {
+        Held::Keys(seated) => seated,
         Held::Stopped if op == "open" => return refusal(NOT_HERE, 0),
         // He is not in the account here, so there is nothing to seal with: as before.
         Held::No if op == "open" => return json!({"type": "jake", "session": null}),
         // [`closed`] answers.
         _ => return Box::pin(dispatch_with_origin(db, request, CommandOrigin::Remote)).await,
     };
+    let generation = seated.ring.generation();
     match op.as_str() {
-        "open" => open(device, ring.generation()),
-        "sealed" => sealed(db, (&owner, ring), &request, device).await,
+        "open" => open(device, generation),
+        "sealed" => sealed(db, seated, &request, device).await,
         _ => {
             // Without the key only the switch is said, when that is what is in the way.
             let on_phone = db.lock().await.jake_settings().is_ok_and(|it| it.on_phone);
             let why = closed(false, on_phone).unwrap_or(NEEDS_KEY);
-            refusal(why, ring.generation())
+            refusal(why, generation)
         }
     }
 }
@@ -392,7 +409,7 @@ fn open(device: &str, generation: i64) -> Value {
 
 /// The newest keys after this computer asked the account, for a device that names a newer key
 /// than it has. At most every [`LOOKS`] seconds, however often it is asked.
-async fn looked(db: &Arc<Mutex<Database>>, ring: Keyring) -> Option<Keyring> {
+async fn looked(db: &Arc<Mutex<Database>>, seated: Arc<Seated>) -> Option<Arc<Seated>> {
     let now = Utc::now().timestamp();
     let last = LOOKED.load(Ordering::Relaxed);
     let turn = now >= last + LOOKS
@@ -400,12 +417,12 @@ async fn looked(db: &Arc<Mutex<Database>>, ring: Keyring) -> Option<Keyring> {
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok();
     if !turn {
-        return Some(ring);
+        return Some(seated);
     }
     let look = json!({"type": "jake_devices", "op": "look"});
     devices::command(db, &look, Asked::Here).await;
     match held() {
-        Held::Keys(_, newer) => Some(*newer),
+        Held::Keys(newer) => Some(newer),
         _ => None,
     }
 }
@@ -413,7 +430,7 @@ async fn looked(db: &Arc<Mutex<Database>>, ring: Keyring) -> Option<Keyring> {
 /// Opens one sealed request, answers it and seals the answer.
 async fn sealed(
     db: &Arc<Mutex<Database>>,
-    (owner, mut ring): (&str, Keyring),
+    mut seated: Arc<Seated>,
     request: &Value,
     device: &str,
 ) -> Value {
@@ -423,13 +440,14 @@ async fn sealed(
         phone: word("phone").to_owned(),
     };
     let asked = request["generation"].as_i64().unwrap_or_default();
-    if asked > ring.generation() {
+    if asked > seated.ring.generation() {
         // This computer may be the one that is behind.
-        match looked(db, ring).await {
-            Some(newer) => ring = newer,
+        match looked(db, seated).await {
+            Some(newer) => seated = newer,
             None => return refusal(NOT_HERE, 0),
         }
     }
+    let (owner, ring) = (seated.owner.as_str(), &seated.ring);
     let generation = ring.generation();
     if asked > generation {
         return refusal(NOT_HERE, generation);
@@ -526,12 +544,6 @@ pub(crate) fn test_keys(generations: u8) -> (String, Keyring) {
 #[cfg(test)]
 pub(crate) fn held_as(owner: &str, ring: Option<&Keyring>) -> Option<(String, Option<String>)> {
     Some((owner.to_owned(), ring.map(|it| it.stored().to_string())))
-}
-
-/// Runs `work` as the answer to a request that came sealed with Jake's newest key.
-#[cfg(test)]
-pub(super) async fn as_sealed<F: Future>(work: F) -> F::Output {
-    SEALED.scope(true, work).await
 }
 
 /// What a device would send: `request` sealed for a session with Jake's newest key.

@@ -19,6 +19,8 @@ use tokio::sync::Mutex;
 const LISTED: chrono::Duration = chrono::Duration::days(7);
 
 pub(crate) const NOT_ON_PHONE: &str = "Jake is not on your phone yet. In Noyce on your computer, open Settings > Jake and turn on On my phone.";
+const ONLY_THERE: &str = "This is chosen in Noyce on that computer.";
+const IN_ACCOUNT: &str = "Jake lives in your Noyce account now. Add a computer or take one off in Settings > Jake, or with noyce jake device.";
 const ONLY_AT_COMPUTER: &str =
     "What Jake may do without asking is chosen in Noyce on your computer.";
 
@@ -28,30 +30,43 @@ pub(crate) async fn command(
     request: &Value,
     origin: CommandOrigin,
 ) -> Value {
-    match answer(db, request, origin).await {
-        Ok(reply) => reply,
-        Err(message) => {
-            let mut reply = json!({"type": "error", "request_type": "jake", "message": message});
-            // A device tells by this that it needs his key, whatever the words are.
-            if let Some(code) = super::sealed::code_of(&message) {
-                reply["code"] = json!(code);
-            }
-            reply
+    said(answer(db, request, origin, false).await)
+}
+
+/// The same for what one of his devices left in the account. The person let that device in with
+/// its code, so it needs no switch.
+pub(super) async fn left(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    origin: CommandOrigin,
+) -> Value {
+    said(answer(db, request, origin, true).await)
+}
+
+fn said(reply: Result<Value, String>) -> Value {
+    reply.unwrap_or_else(|message| {
+        let mut reply = json!({"type": "error", "request_type": "jake", "message": message});
+        // A device tells by this that it needs his key, whatever the words are.
+        if let Some(code) = super::sealed::code_of(&message) {
+            reply["code"] = json!(code);
         }
-    }
+        reply
+    })
 }
 
 async fn answer(
     db: &Arc<Mutex<Database>>,
     request: &Value,
     origin: CommandOrigin,
+    known: bool,
 ) -> Result<Value, String> {
     let word = |key: &str| request.get(key).and_then(Value::as_str);
     let flag = |key: &str| request.get(key).and_then(Value::as_bool);
     let op = word("op").unwrap_or("state").to_owned();
     let since = word("since").and_then(|it| it.parse().ok());
     let phone = origin == CommandOrigin::Remote && !crate::byovm::is_headless_mode();
-    if origin == CommandOrigin::Remote {
+    // What a device left in the account was sealed with his key there, by a device the person let in.
+    if origin == CommandOrigin::Remote && !known {
         // The switch, and his key once he is in the account. `remote_scope` asks the same first.
         let settings = crate::automation::store(db, Database::jake_settings).await?;
         if let Some(why) = super::sealed::closed(super::sealed::came_sealed(), settings.on_phone) {
@@ -69,31 +84,70 @@ async fn answer(
         // Before it goes from one computer to the next.
         super::chats::may_ask(&request["request"])?;
     }
+    let mut looks = None;
     // The person sits at the computer it is about.
     match op.as_str() {
-        "computers" => return super::hop::choices(db).await,
         "projects" | "projects_set" => return super::projects_ready::command(db, request).await,
-        "add_computer" | "allow_computer" if phone => {
-            return Err("Jake's computers are chosen in Noyce on your computer.".to_owned());
-        }
-        "allow_computer" => {
-            let yes = flag("on").ok_or("Say yes or no.")?;
-            super::hop::allow(db, word("code").unwrap_or_default(), yes).await?;
-            crate::changes::notify(&["jake"], Vec::new());
+        // Two of him met: the one of this computer and the one in the account.
+        "keep" if phone => return Err(ONLY_THERE.to_owned()),
+        "keep" => {
+            let this = flag("this").ok_or("Say which Jake to keep.")?;
+            super::hop::keep(this).await?;
             return crate::automation::store(db, state).await;
         }
-        "remove_computer"
-            if super::hop::waits_here(db, word("computer").unwrap_or_default()).await =>
-        {
-            super::hop::quit(db).await?;
-            return crate::automation::store(db, state).await;
+        // The computer stops or goes to sleep.
+        "rest" if origin == CommandOrigin::Remote => return Err(ONLY_THERE.to_owned()),
+        "rest" => {
+            super::hop::rest().await;
+            return Ok(json!({"type": "jake"}));
+        }
+        // How a Noyce from before he was in the account asks.
+        "computers" | "add_computer" | "allow_computer" | "remove_computer" => {
+            return Err(IN_ACCOUNT.to_owned());
         }
         // The code is for the bot that runs here.
         "link" => {}
         _ => {
-            if let Some(reply) = super::hop::elsewhere(db, request, phone).await {
-                return away(db, reply, &op, since).await;
+            use super::hop::Elsewhere;
+            match super::hop::elsewhere(db, request, phone).await {
+                None => {}
+                Some(Elsewhere::Reply(mut reply)) => {
+                    // Which computer this is, is said here.
+                    if reply.get("machines").is_some() {
+                        let settings =
+                            crate::automation::store(db, Database::jake_settings).await?;
+                        reply["machines"] = super::hop::shown(&settings);
+                    }
+                    return Ok(reply);
+                }
+                Some(Elsewhere::Look(why)) => looks = Some(why),
+                Some(Elsewhere::Left) => looks = Some(None),
+                Some(Elsewhere::No(why)) => return Err(why),
             }
+        }
+    }
+    if let Some(why) = looks {
+        // This computer has a copy, which is read here. What was left for him shows once he did it.
+        let reads = matches!(
+            op.as_str(),
+            "seen" | "wake" | "search" | "copies" | "memory"
+        );
+        if op == "say_late" {
+            return Ok(json!({"type": "jake", "status": "sent"}));
+        }
+        if matches!(op.as_str(), "thread" | "say") {
+            let mut thread = super::chat::show(db, since).await?;
+            thread["typing"] = json!(why.is_none() && waits_for_him(&thread["messages"]));
+            thread["away"] = json!(why);
+            return Ok(thread);
+        }
+        if !reads {
+            let mut state = crate::automation::store(db, state).await?;
+            state["away"] = json!(why);
+            return Ok(state);
+        }
+        if op == "wake" {
+            return Ok(json!({"type": "jake"}));
         }
     }
     match op.as_str() {
@@ -247,6 +301,7 @@ async fn answer(
             if phone && change.contains_key("on_phone") {
                 return Err(ONLY_AT_COMPUTER.to_owned());
             }
+            let db_of = db;
             let db = db.lock().await;
             update(&db, |settings| {
                 let mut all = serde_json::to_value(&*settings).map_err(|e| e.to_string())?;
@@ -267,6 +322,10 @@ async fn answer(
             })?;
             if change.contains_key("mappings") {
                 super::intake::placed(&db, Utc::now()).map_err(|error| error.to_string())?;
+            }
+            drop(db);
+            if change.contains_key("stay") {
+                super::hop::reordered(db_of).await;
             }
         }
         "link" => {
@@ -301,14 +360,6 @@ async fn answer(
             let id = word("id").ok_or("Say which account.")?;
             super::accounts::remove(db, id).await?;
         }
-        "add_computer" => {
-            let name = word("computer").ok_or("Say which computer.")?;
-            super::hop::add(db, name).await?;
-        }
-        "remove_computer" => {
-            let id = word("computer").ok_or("Say which computer.")?;
-            super::hop::remove(db, id, flag("told") == Some(true)).await?;
-        }
         // Where he is when it can be chosen.
         "first_computer" => {
             let id = word("computer").ok_or("Say which computer.")?;
@@ -318,6 +369,7 @@ async fn answer(
                 settings.machines[..=at].rotate_right(1);
                 Ok(())
             })?;
+            super::hop::reordered(db).await;
         }
         "unlink" => {
             let place = word("place").ok_or("Say where.")?;
@@ -369,38 +421,15 @@ async fn answer(
     crate::automation::store(db, state).await
 }
 
-/// What another machine answered. When it does not, what is known here can still be read.
-async fn away(
-    db: &Arc<Mutex<Database>>,
-    reply: Result<Value, String>,
-    op: &str,
-    since: Option<chrono::DateTime<Utc>>,
-) -> Result<Value, String> {
-    let machines = |state: &mut Value, settings: &JakeSettings| {
-        state["machines"] = super::hop::shown(settings);
-    };
-    match (reply, op) {
-        (Ok(mut reply), _) => {
-            // Which one this is, is said here.
-            if reply.get("machines").is_some() {
-                let settings = crate::automation::store(db, Database::jake_settings).await?;
-                machines(&mut reply, &settings);
-            }
-            Ok(reply)
-        }
-        (Err(why), "state") => {
-            let mut state = crate::automation::store(db, state).await?;
-            state["away"] = json!(why);
-            Ok(state)
-        }
-        (Err(why), "thread") => {
-            let mut thread = super::chat::show(db, since).await?;
-            thread["away"] = json!(why);
-            thread["typing"] = json!(false);
-            Ok(thread)
-        }
-        (Err(why), _) => Err(why),
-    }
+/// Whether the last word is the person's and he can be expected to answer it. He writes on another
+/// computer, so nobody here sees him type.
+fn waits_for_him(messages: &Value) -> bool {
+    let last = messages.as_array().and_then(|it| it.last());
+    let at = |it: &Value| it["at"].as_str()?.parse::<chrono::DateTime<Utc>>().ok();
+    last.is_some_and(|it| {
+        let lately = at(it).is_some_and(|it| Utc::now() - it < chrono::Duration::minutes(10));
+        it["mine"] == true && it["error"].is_null() && lately
+    })
 }
 
 /// The drafts of a task as the person had them on the screen: `seen` is each one's text by its id.

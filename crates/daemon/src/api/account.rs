@@ -70,7 +70,12 @@ pub(super) async fn auth_session_get_handler(
         .and_then(Value::as_str);
     Ok((
         cors_headers(),
-        Json(json!({ "paired": paired, "email": email })),
+        Json(json!({
+            "paired": paired,
+            "email": email,
+            // Signed out from another device, not by the person here.
+            "ended": !paired && crate::account_devices::lost::ended_at(&path).is_some(),
+        })),
     ))
 }
 
@@ -361,9 +366,27 @@ pub(super) async fn auth_session_delete_handler(
         .revoke()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let token = tokio::fs::read(&path).await.ok();
     crate::sync::remove_cloud_session(&path)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // The account forgets this sign-in too, so it does not stay in the list of sign-ins and its
+    // token is worth nothing. Signing out here never waits for that.
+    if let Some(token) = token
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|session| session["access_token"].as_str().map(str::to_owned))
+    {
+        tokio::spawn(async move {
+            let Ok(client) = https_client() else { return };
+            let (base, key) = crate::sync::cloud_config();
+            let _ = client
+                .post(format!("{base}/auth/v1/logout?scope=local"))
+                .header("apikey", &key)
+                .bearer_auth(token)
+                .send()
+                .await;
+        });
+    }
     Ok((cors_headers(), Json(json!({ "success": true }))))
 }
 

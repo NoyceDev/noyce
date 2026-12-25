@@ -443,6 +443,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 .who-stays-name { color: var(--text); font-weight: 500; }
 .who-stays-check { color: var(--danger); font-size: calc(13px * var(--text-scale, 1)); }
 .who-stays p { font-size: calc(13px * var(--text-scale, 1)); }
+/* What removing a lost device does, one line each. */
+.lost-what { margin: 0; padding-inline-start: 20px; display: grid; gap: var(--s2); color: var(--muted); line-height: 1.5; }
+.confirm a.btn { min-height: var(--control-height); }
 /* Red reads on the panel in every theme, so the panel's color reads on red. */
 .btn.danger-solid { background: var(--danger); color: var(--panel); font-weight: 500; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 32px); padding: 10px 16px; border-radius: var(--r-md); background: var(--surface-floating); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%); border: 1px solid var(--hairline); box-shadow: var(--shadow-float); }
@@ -5100,6 +5103,9 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .jake-kept { margin: 0; padding: 4px 12px; font-size: calc(12px * var(--text-scale, 1)); line-height: 1.35; text-align: center; color: var(--text-2); }
 .jake-error { margin: 6px 2px 0; font-size: var(--t-small); color: var(--danger); }
 .jake-notice { position: absolute; z-index: 2; bottom: calc(var(--write) + 20px); left: 50%; translate: -50%; width: max-content; margin: 0; border-radius: 18px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-strong); padding: var(--s2) var(--s4); max-width: calc(100% - 32px); font-size: calc(14px * var(--text-scale, 1)); color: var(--text); }
+.jake-notice .link-btn { position: relative; }
+.jake-notice .link-btn::after { content: ''; position: absolute; inset: -14px -8px; }
+.jake-moving { width: min(100%, 160px); height: 6px; accent-color: var(--accent); }
 .jake-write { position: absolute; z-index: 1; inset: auto 0 0; width: min(100% - 2 * var(--s3), 720px); margin: var(--s2) auto var(--s3); padding: 5px; border-radius: 24px; background: color-mix(in srgb, var(--raised) 90%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: inset 0 0 0 1px var(--line-strong), 0 8px 24px -14px rgb(0 0 0 / .6); }
 .jake-write:is(:focus-within, [data-over]) { box-shadow: inset 0 0 0 2px var(--accent); }
 .jake-write-line { display: flex; align-items: flex-end; gap: 4px; }

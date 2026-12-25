@@ -74,6 +74,15 @@ pub const MORNING: &str = "morning";
 /// Jake says hello.
 pub const HELLO: &str = "hello";
 
+/// What he says once he lives in the account, about nothing else: also the id of that message.
+pub const IN_ACCOUNT: &str = "in-account";
+
+/// Said once, on the first computer that has him there.
+#[must_use]
+pub const fn in_account() -> &'static str {
+    "I live in your Noyce account now, not only on this computer. It is sealed: only devices you let in can read me, not Noyce. To take me along, add your other computer or your phone in Settings > Jake. And save the recovery code there, in case every device is gone."
+}
+
 /// The first thing he says, after the person met him.
 #[must_use]
 pub fn hello(settings: &super::JakeSettings) -> String {

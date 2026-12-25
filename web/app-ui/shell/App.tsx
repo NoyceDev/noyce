@@ -71,6 +71,7 @@ import { installLinkClicks } from '../ui/links';
 import { legacyLink } from '../ui/deep-link';
 import { linkTone, linkWord } from '../ui/link-status';
 import { SwitchComputer } from './SwitchComputer';
+import { showsNow } from '../../lib/tapped';
 import { chatOutOfReach, useTapped } from './tapped';
 import { LinkPill } from '../ui/LinkPill';
 import { LinkMenu } from '../ui/LinkMenu';
@@ -960,12 +961,19 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
     };
     return () => { delete shell.noyceBack; };
   });
+  // The desktop app, the phone app and the browser's push worker ask before they show a notification.
+  useEffect(() => {
+    const shell = window as { noyceShows?: (url: string) => boolean };
+    shell.noyceShows = (url) => !document.hidden && !settingsOpen && showsNow(url, route.view, [route.chatId, current?.id, current?.hostedId]);
+    return () => { delete shell.noyceShows; };
+  });
   if (link === 'signed-out') {
     return (
       <div className="app signin-screen">
         <Mark size={48} />
         <h1>Sign in to reach your desktop</h1>
         <p className="set-desc">Use the same account you signed in with on your computer.</p>
+        {source.connection?.signedOutNote && <p className="set-desc" role="status">{source.connection.signedOutNote}</p>}
         <a className="btn primary lg" href="/auth">Sign in</a>
         <UpdateNotice source={source} />
       </div>

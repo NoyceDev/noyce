@@ -81,13 +81,13 @@ for (const width of [1440, 320]) {
     await expect(page.getByText('flex-pilot-vcn', { exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: 'Remove flex-pilot-vcn' }).click();
-    await dialog.getByRole('button', { name: 'Remove' }).click();
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByText('Your recovery code has changed', { exact: true })).toBeVisible();
     await expect(page.getByLabel('Recovery code')).toHaveText('NEW2-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE');
     await expect(page.getByText('flex-pilot-vcn', { exact: true })).toHaveCount(0);
     // It says what the removal did, when the other devices get the key, and what it did not do.
-    await expect(page.getByRole('status').filter({ hasText: 'was removed' })).toHaveText(`flex-pilot-vcn was removed from Jake's devices. Each device that stays gets the new key when it next looks. ${ONLY_JAKE}`);
+    await expect(page.getByRole('status').filter({ hasText: 'was removed' })).toHaveText(`flex-pilot-vcn was removed from Jake's devices. Each device that stays gets the new key when it next looks. ${ONLY_JAKE} If you lost it, use Remove a device everywhere.`);
     expect(await removals(page)).toEqual(['a']);
     expect(await fits(page)).toBe(true);
     await page.screenshot({ path: test.info().outputPath(`removed-${width}.png`), fullPage: true });
@@ -129,7 +129,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await tablet.uncheck();
 
     // Removed: the phone, and the tablet that was not confirmed. The next key is for the rest.
-    await dialog.getByRole('button', { name: 'Remove' }).click();
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(page.getByLabel('Recovery code')).toHaveText('NEW1-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE');
     expect(await removals(page)).toEqual(['da']);
     for (const name of ['Lost phone', 'Tablet']) await expect(page.getByText(name, { exact: true })).toHaveCount(0);
@@ -143,7 +143,7 @@ test('a removal the account did not answer is not said to be done, and the same 
   await open(page, 390, 'lost');
   await page.getByRole('button', { name: 'Remove Lost phone' }).click();
   const dialog = page.getByRole('alertdialog');
-  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   // The device stays on the list, marked, and nothing says removed or shows a new code.
   await expect(page.getByText('Not finished yet. Noyce tries again when it is online.')).toBeVisible();
@@ -168,11 +168,11 @@ test('a removal is asked again when another device changed the list meanwhile, a
   await open(page, 390, 'again');
   await page.getByRole('button', { name: 'Remove Lost phone' }).click();
   const dialog = page.getByRole('alertdialog');
-  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
   // Nothing was removed: the question is there again, with why.
   await expect(dialog.getByRole('alert')).toHaveText('Another of your devices changed Jake\'s devices at the same moment. Look at the list again.');
   await expect(page.getByLabel('Recovery code')).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(page.getByLabel('Recovery code')).toBeVisible();
   expect(await removals(page)).toEqual(['fda', 'fda']);
 
@@ -296,7 +296,7 @@ test('a phone that has his key lets a device in and removes it after the same qu
   await expect(stays.getByRole('listitem').filter({ hasText: 'desk' })).toContainText('Computer, makes the new key. First seen here');
   expect(await fits(page)).toBe(true);
   await page.screenshot({ path: test.info().outputPath('phone-who-stays-320.png'), fullPage: true });
-  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(page.getByLabel('Recovery code')).toHaveText('NEW1-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE');
   await expect(page.getByText(ONLY_JAKE)).toBeVisible();
   expect(await removals(page)).toEqual(['ca']);

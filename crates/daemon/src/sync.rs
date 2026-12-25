@@ -6,6 +6,7 @@
 //! - Cross-device quota pool sync (`quota_pool_sync`).
 //! - HMAC-SHA256 privacy-preserving project key generation (`SPEC §3.15.D`).
 
+use crate::account_devices::lost;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use noyce_store::Database;
@@ -478,7 +479,23 @@ async fn poll_devices(
     remote: &crate::remote::RemoteManager,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let path = noyce_platform::noyce_home().join("session.json");
-    if let Some(auth) = read_cloud_auth(client, &path).await? {
+    let auth = match read_cloud_auth(client, &path).await {
+        Ok(auth) => auth,
+        Err(error) => {
+            remote.devices.unanswered().await;
+            return Err(error);
+        }
+    };
+    // Whether a device was lost comes first: nobody is let in before the account has said so.
+    let auth = match auth {
+        Some(auth) if !remote.devices.learn(client, &auth, db).await? => {
+            end_cloud_session(&path, &auth.access_token).await?;
+            None
+        }
+        auth => auth,
+    };
+    if let Some(auth) = auth {
+        remote.devices.settle(client, &auth, db).await?;
         remote.devices.poll(client, &auth, db.clone()).await?;
         let devices = remote.devices.view().await;
         let desktop_remote_enabled = {
@@ -493,6 +510,7 @@ async fn poll_devices(
         }
     } else {
         remote.devices.disconnect().await?;
+        lost::tell_ended(&path, db).await;
     }
     Ok(())
 }
@@ -1158,16 +1176,64 @@ pub(crate) async fn save_cloud_session(
     let _guard = AUTH_REFRESH_LOCK.lock().await;
     let _file_guard = credential_lock(path).await?;
     noyce_platform::write_private_file(path, &serde_json::to_vec(&stored_auth_session(session))?)?;
+    lost::clear_ended(path);
     Ok(())
 }
 
 pub(crate) async fn remove_cloud_session(path: &std::path::Path) -> Result<(), std::io::Error> {
     let _guard = AUTH_REFRESH_LOCK.lock().await;
     let _file_guard = credential_lock(path).await?;
+    lost::clear_ended(path);
     match tokio::fs::remove_file(path).await {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
+}
+
+/// The account ended this sign-in. It is forgotten here unless the person signed in again since.
+async fn end_cloud_session(path: &std::path::Path, token: &str) -> Result<(), std::io::Error> {
+    let _guard = AUTH_REFRESH_LOCK.lock().await;
+    let _file_guard = credential_lock(path).await?;
+    let still = std::fs::read(path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .is_some_and(|session| session["access_token"] == token);
+    if still {
+        forget_ended(path)?;
+    }
+    Ok(())
+}
+
+/// Call it with the locks of the session file held.
+fn forget_ended(path: &std::path::Path) -> Result<(), std::io::Error> {
+    std::fs::remove_file(path)?;
+    lost::note_ended(path);
+    tracing::info!("the account ended this computer's sign-in");
+    Ok(())
+}
+
+/// Whether the sign-in service refused to renew because the sign-in does not exist any more. An
+/// outage, too many requests or a wrong project key are not that.
+fn sign_in_ended(status: reqwest::StatusCode, body: &Value) -> bool {
+    let code = body["error_code"]
+        .as_str()
+        .or_else(|| body["code"].as_str());
+    let gone = matches!(
+        code,
+        Some(
+            "refresh_token_not_found"
+                | "refresh_token_already_used"
+                | "session_not_found"
+                | "session_expired"
+                | "user_not_found"
+        )
+    );
+    // Older versions of the service have one word for it and say the rest in a sentence.
+    let older = body["error"] == "invalid_grant"
+        && body["error_description"]
+            .as_str()
+            .is_some_and(|it| it.starts_with("Invalid Refresh Token"));
+    status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS && (gone || older)
 }
 
 pub(crate) async fn read_cloud_auth(
@@ -1203,15 +1269,25 @@ pub(crate) async fn read_cloud_auth(
             return Ok(None);
         };
         let refresh_url = format!("{base_url}/auth/v1/token?grant_type=refresh_token");
-        let refreshed: Value = client
+        let answer = client
             .post(refresh_url)
             .header("apikey", &public_key)
             .json(&json!({ "refresh_token": refresh_token }))
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await?;
+        let status = answer.status();
+        let refused = answer.error_for_status_ref().err();
+        let refreshed: Value = match refused {
+            None => answer.json().await?,
+            Some(error) => {
+                let body = answer.json().await.unwrap_or_default();
+                if sign_in_ended(status, &body) {
+                    forget_ended(session_path)?;
+                    return Ok(None);
+                }
+                return Err(error.into());
+            }
+        };
         if refreshed
             .get("access_token")
             .and_then(Value::as_str)
@@ -1298,6 +1374,64 @@ pub(crate) fn cloud_config() -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_sign_in_that_is_gone_ends_here() {
+        use reqwest::StatusCode as Status;
+        use serde_json::json;
+        let code = |code: &str| json!({"code": 400, "error_code": code, "msg": "x"});
+        for gone in [
+            "refresh_token_not_found",
+            "refresh_token_already_used",
+            "session_not_found",
+            "session_expired",
+            "user_not_found",
+        ] {
+            assert!(super::sign_in_ended(Status::BAD_REQUEST, &code(gone)));
+            assert!(super::sign_in_ended(
+                Status::FORBIDDEN,
+                &json!({"code": gone})
+            ));
+        }
+        let older = json!({"error": "invalid_grant", "error_description": "Invalid Refresh Token: Refresh Token Not Found"});
+        assert!(super::sign_in_ended(Status::BAD_REQUEST, &older));
+        // An outage, a limit, a wrong project key or an answer from something in between.
+        for (status, body) in [
+            (Status::BAD_GATEWAY, code("refresh_token_not_found")),
+            (Status::TOO_MANY_REQUESTS, code("over_request_rate_limit")),
+            (Status::UNAUTHORIZED, json!({"message": "Invalid API key"})),
+            (Status::FORBIDDEN, json!({})),
+            (Status::BAD_REQUEST, code("validation_failed")),
+        ] {
+            assert!(!super::sign_in_ended(status, &body), "{status} {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_the_account_ended_goes_unless_a_new_one_took_its_place() {
+        use crate::account_devices::lost;
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("session.json");
+        let session =
+            serde_json::json!({"access_token": "new", "refresh_token": "r", "user": {"id": "u"}});
+        super::save_cloud_session(&path, &session)
+            .await
+            .expect("save");
+        super::end_cloud_session(&path, "old").await.expect("kept");
+        assert!(path.exists() && lost::ended_at(&path).is_none());
+        super::end_cloud_session(&path, "new").await.expect("ended");
+        assert!(!path.exists() && lost::ended_at(&path).is_some());
+        // Signing in again, or out by oneself, clears the note.
+        super::save_cloud_session(&path, &session)
+            .await
+            .expect("save");
+        assert_eq!(lost::ended_at(&path), None);
+        super::end_cloud_session(&path, "new").await.expect("ended");
+        super::remove_cloud_session(&path)
+            .await
+            .expect("signed out");
+        assert_eq!(lost::ended_at(&path), None);
+    }
+
     #[tokio::test]
     async fn logged_sync_errors_leave_out_account_ids() {
         let port = std::net::TcpListener::bind("127.0.0.1:0")

@@ -66,6 +66,7 @@ pub use schema::SCHEMA_VERSION;
 pub use ingest::*;
 pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow, StepUse};
 pub use jake_chat::{JakeChat, ListItem, Reminder, Turn};
+pub use jake_move::JakeItem;
 pub use pricing::*;
 pub use projects::*;
 pub use receipt::Receipt;

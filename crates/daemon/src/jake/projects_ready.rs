@@ -52,8 +52,7 @@ pub(super) trait Shared: Send + Sync {
     fn tell(&self, projects: Value) -> BoxFuture<'_, Result<(), String>>;
 }
 
-/// The account, as far as it is there. `read`, `write` and `next_in_line` get their answers from
-/// `account.rs` and `house.rs`; until then no list is shared, so nothing is cloned.
+/// The person's account.
 struct Account {
     db: Arc<Mutex<Database>>,
 }
@@ -68,15 +67,15 @@ impl Shared for Account {
     }
 
     fn next_in_line(&self) -> bool {
-        false
+        super::house::next_in_line()
     }
 
     fn read(&self) -> Option<Value> {
-        None
+        super::account::read("projects")
     }
 
-    fn write(&self, _projects: Value) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Err("Jake is not in the account yet.".to_owned()) })
+    fn write(&self, projects: Value) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(super::account::write("projects", projects))
     }
 
     fn tell(&self, projects: Value) -> BoxFuture<'_, Result<(), String>> {
@@ -323,14 +322,10 @@ impl Ready {
             let hidden = db.archived_projects()?;
             let mut all = db.list_projects()?;
             all.retain(|it| hidden.contains(&it.id));
-            Ok(all)
+            Ok(all.iter().flat_map(keys).collect::<HashSet<_>>())
         });
         let hidden = hidden.await.unwrap_or_default();
-        all.retain(|it| {
-            !hidden
-                .iter()
-                .any(|no| repo_key(&no.canonical_key) == it.key())
-        });
+        all.retain(|it| !hidden.contains(&it.key()));
         if all != list
             && let Err(error) = self.shared.write(json!(all)).await
         {
@@ -361,7 +356,7 @@ impl Ready {
             let recent = db.recent_projects(RECENT)?;
             let used = recent.into_iter().filter_map(|(id, at)| {
                 let project = all.iter().find(|it| it.id == id)?;
-                if hidden.contains(&id) || !project.has_remote_key() {
+                if hidden.contains(&id) {
                     return None;
                 }
                 SharedProject::new(&project.name, &address(project)?, at)
@@ -370,7 +365,7 @@ impl Ready {
             let here = all.iter().filter(|it| {
                 Path::new(&it.repo_root).is_absolute() && crate::folders::is_there(&it.repo_root)
             });
-            Ok((used, here.map(|it| repo_key(&it.canonical_key)).collect()))
+            Ok((used, here.flat_map(keys).collect()))
         })
         .await
     }
@@ -631,7 +626,12 @@ fn read(file: &Path) -> Kept {
 /// does not run or on a machine reached over SSH is not asked.
 fn address(project: &Project) -> Option<String> {
     let folder = Path::new(&project.repo_root);
-    if folder.is_absolute() && folder.is_dir() {
+    // To look into a distro that does not run would start it.
+    let asleep = noyce_core::wsl::distro_of(&project.repo_root).is_some_and(|distro| {
+        let runs = noyce_platform::wsl::running_distros_recent();
+        !runs.iter().any(|it| it.eq_ignore_ascii_case(distro))
+    });
+    if !asleep && folder.is_absolute() && folder.is_dir() {
         return noyce_platform::resolve_git_repo_and_remote(folder).1;
     }
     if folder.is_absolute() && !crate::folders::is_there(&project.repo_root) {
@@ -639,10 +639,17 @@ fn address(project: &Project) -> Option<String> {
         return None;
     }
     // Only these do not mind that the key is in small letters.
-    let host = project.canonical_key.split('/').next()?;
+    let host = project.address().split('/').next()?;
     ["github.com", "gitlab.com", "bitbucket.org"]
         .contains(&host)
-        .then(|| format!("https://{}", project.canonical_key))
+        .then(|| format!("https://{}", project.address()))
+}
+
+/// What a project is called in the list. The folder can have another address by now than the one
+/// it is known by here, so both count.
+fn keys(project: &Project) -> impl Iterator<Item = String> + use<> {
+    let both = [Some(project.address().to_owned()), address(project)];
+    both.into_iter().flatten().map(|it| repo_key(&it))
 }
 
 /// A folder, no link to another place, and no way back up in its path.

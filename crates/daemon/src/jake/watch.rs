@@ -11,7 +11,7 @@ use noyce_core::jake::{
 use noyce_core::redact::redact_chat_content;
 use noyce_store::{Database, JakeCursor};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -143,9 +143,12 @@ pub(super) async fn projects_on(
     };
     let mut repos: Vec<String> = projects
         .iter()
-        .filter_map(|it| it.canonical_key.strip_prefix(host)?.strip_prefix('/'))
+        .filter_map(|it| it.address().strip_prefix(host)?.strip_prefix('/'))
         .map(str::to_owned)
         .collect();
+    // Clones with and without a token are projects of their own, of one repository.
+    let mut seen = HashSet::new();
+    repos.retain(|repo| seen.insert(repo.clone()));
     repos.sort_by_key(|repo| !mapped(repo));
     repos.truncate(MOST_REPOS);
     Ok(repos)

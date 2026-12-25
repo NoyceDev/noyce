@@ -15,8 +15,8 @@ import { execFile, execFileSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { idOf, seal, open } from '../../web/test/jake-standin.mjs';
+import { POSTGRES, POSTGREST, SIGN_INS } from './images.mjs';
 
-const POSTGRES = 'public.ecr.aws/supabase/postgres:17.6.1.171', POSTGREST = 'public.ecr.aws/supabase/postgrest:v16.6';
 const NAME = `noyce-jake-phone-${randomBytes(4).toString('hex')}`, REST = `${NAME}-rest`;
 const PASSWORD = randomBytes(12).toString('hex'), SECRET = randomBytes(32).toString('hex');
 const docker = (args, input) => execFileSync('docker', args, { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
@@ -33,7 +33,7 @@ async function until(what, ready) {
 const site = { user: null, asked: [] };
 const b64 = (it) => Buffer.from(it).toString('base64url');
 const token = (user) => {
-  const body = `${b64('{"alg":"HS256","typ":"JWT"}')}.${b64(JSON.stringify({ sub: user, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 }))}`;
+  const body = `${b64('{"alg":"HS256","typ":"JWT"}')}.${b64(JSON.stringify({ sub: user, session_id: user, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 }))}`;
   return `${body}.${createHmac('sha256', SECRET).update(body).digest('base64url')}`;
 };
 let port;
@@ -62,7 +62,8 @@ before(async () => {
   await until('Postgres', () => docker(['exec', NAME, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
   // As the live sign-in service leaves it: who asks is in one JSON setting.
   psql(`alter role authenticator login password '${PASSWORD}';
-    create or replace function auth.uid() returns uuid language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claim.sub',true),''),(nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub'))::uuid $$;`, 'supabase_admin');
+    create or replace function auth.uid() returns uuid language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claim.sub',true),''),(nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub'))::uuid $$;
+    ${SIGN_INS}`, 'supabase_admin');
   const folder = new URL('../migrations/', import.meta.url);
   for (const file of readdirSync(folder).filter((it) => it.endsWith('.sql')).sort()) psql(readFileSync(new URL(file, folder), 'utf8'));
   docker(['run', '-d', '--name', REST, '--network', NAME, '-p', '127.0.0.1::3000', '-e', `PGRST_DB_URI=postgres://authenticator:${PASSWORD}@${NAME}:5432/postgres`,
@@ -86,14 +87,15 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { tidy();
 /** One SQL statement as somebody signed in, the way a computer calls it. */
 const as = (user, sql) => new Promise((resolve, reject) => {
   const it = execFile('docker', ['exec', '-i', '-e', `PGPASSWORD=${PASSWORD}`, NAME, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'postgres', 'postgres'], (error, out, err) => (error ? reject(new Error(err)) : resolve(out.trim())));
-  it.stdin.end(`set role authenticated; set request.jwt.claims='{"sub":"${user}","role":"authenticated"}';\n${sql}`);
+  it.stdin.end(`set role authenticated; set request.jwt.claims='{"sub":"${user}","session_id":"${user}","role":"authenticated"}';\n${sql}`);
 });
 
 /** An account with a computer that has Jake, and a phone that has his key. */
 async function jake() {
   const user = randomUUID(), key = { generation: 1, secret: hex(32), names: hex(32) };
   const [desk, phone] = [hex(32), hex(32)].map((public_) => ({ id: idOf(public_), public_ }));
-  psql(`insert into auth.users(id) values ('${user}');`);
+  // One sign-in, which has the account's id here.
+  psql(`insert into auth.users(id) values ('${user}'); insert into auth.sessions(id,user_id) values ('${user}','${user}');`);
   const shown = await proof(key, user);
   await as(user, `select public.noyce_jake_list('${desk.id}','computer','Desk','${desk.public_}'); select public.noyce_jake_list('${phone.id}','phone','Phone','${phone.public_}');
     select public.noyce_jake_first('${desk.id}',1,'${JSON.stringify({ [desk.id]: hex(120), [phone.id]: hex(120) })}','\\x${createHash('sha256').update(Buffer.from(shown, 'hex')).digest('hex')}',1,'\\x${hex(60)}');`);
