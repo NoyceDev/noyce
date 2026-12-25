@@ -1,13 +1,30 @@
 {
-  "about": "A new device joins: made by crates/core/src/jake/join.rs and keyring.rs. The devices, the account and the key are those of vault-v1.json. The new device is the second one.",
+  "about": "A new device joins, and a phone asks a computer: made by crates/core/src/jake/join.rs and keyring.rs. The devices, the account and the key are those of vault-v1.json. The new device is the second one.",
   "random": "0b30557a9fc4e90e33587da2c7ec1136",
   "code": "BGNTZ-49EKR-X27CH-P9XA1",
   "tag": "fc9c77a6dca17c48df4eff91da24bd91eedc9391d2c9a650963f59cb7316692d",
   "generation": 2,
   "answer": "eb8625833fcdb38d4395ff126453c87a7c1b1858bf385f20b88717849c03f5a6",
-  "proof": {
-    "nonce": "0123456789abcdef0123456789abcdef",
-    "what": "approve|BGNTZ-49EKR-X27CH-P9XA1",
-    "proof": "a5368bfdeff5312dd6758848a4d236ab25f301119b5841224ae72c8a1156991b"
+  "exchange": {
+    "computer_nonce": "0123456789abcdef0123456789abcdef",
+    "phone_nonce": "fedcba9876543210fedcba9876543210",
+    "ask": {
+      "salt": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "content": "{\"op\":\"approve\",\"code\":\"BGNTZ-49EKR-X27CH-P9XA1\"}",
+      "sealed": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a33e013dd86bfb40cd5bb336921558bcc11c3292eef6c7c07e32474c8c3869503e5dc309f7ff5a1e39cc76f2eabb5539d6b6c23e633a0013efd5e36eb87a157565a"
+    },
+    "reply": {
+      "salt": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "content": "{\"type\":\"jake_devices\",\"approved\":\"flex-pilot-vcn\"}",
+      "sealed": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0bc1ae733d8720345ff80410df3d0733d7ef5232a8a89522605b81da50a2768155efdd7335db192eeac4bd6444e7c8733a28848f4542d6f5d511bdb0349267e911ee1f53"
+    }
+  },
+  "list": {
+    "name": "fd5478f99ca7e277cf73759dbdd4790f3521714c1f47f7206ee48aae3324b64b",
+    "version": 1,
+    "format": 1,
+    "salt": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+    "content": "{\"devices\":[{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"kind\":\"computer\",\"name\":\"Desk\",\"key\":\"a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209\"},{\"id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"kind\":\"phone\",\"name\":\"Phone\",\"key\":\"ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59\"}],\"floor\":2,\"recovery\":[]}",
+    "sealed": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0cff47fb3c250a7395d872d4a312253b358d741452dbdbeddb54c9f6b66106915c33ba737974dc0c5a411e316f1d1e76924cac6c8ab455d5961275aeb6fe2369355a26858b6f28c670bce838ffab1edf3763f03854355da0df0e12cf2e54f08e0345a7cd1f01c1884c572635705df7a38a4e3cbabf3686537bb2ea4180a05a445c2a1239a59bbc1c8cb899e8d0c2aca3a12c76c4ec8e5f84f93adf5441505a80c48102fa8370af4e71078d41da6bff637ffd2873ea62fa515afbd737cc4a259015934336cf661cb9ca57f12c4106ff5fb7ca371baa635859ad20842cf84605236f416487bcc4c0e15e4352b93e4303e8e6450474053ca96311f9379c63772d94a1ee1fe496d34c621320a95068b29727d4ac4aa45dfb849b9075e4cb97ffefa0926806919bba48e3e604cd3f61c2286dec34950cdac81727e5f40ce50f9e1b0d9cc43e36502b884291334bf9433d963a77ff2514334f196e3c3d"
   }
 }

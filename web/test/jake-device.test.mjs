@@ -1,17 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { answer, answered, ask, keysFrom, newCode, openKey, prove, readCode, tag, WRONG_ANSWER } from '../lib/jake-device.mjs';
+import { answer, answered, ask, follow, keysFrom, listUnder, newCode, NOT_OURS, OLDER_LIST, openFrom, openKey, readCode, sealFor, tag, WRONG_ANSWER } from '../lib/jake-device.mjs';
+import { generateKeyPair } from '../lib/remote-crypto.mjs';
+import { account, bytes, desk, id, join, key, phone, sealKey, sealList, vault } from './jake-standin.mjs';
 
 // The values the Rust side makes and checks too (crates/core/src/jake): one written description,
 // two programs, the same bytes.
-const fixture = name => JSON.parse(readFileSync(new URL(`../../fixtures/jake/${name}.json`, import.meta.url), 'utf8'));
-const vault = fixture('vault-v1');
-const join = fixture('join-v1');
-const bytes = text => Uint8Array.from(text.match(/../g), pair => Number.parseInt(pair, 16));
-const [old, fresh] = vault.devices.map(it => ({ id: it.id, key: it.public }));
-const local = { privateKey: bytes(vault.devices[1].private), publicHex: fresh.key };
-const account = vault.account;
+const [old, fresh] = [id(desk), id(phone)];
+const local = phone.local;
 
 test('a code is shown, read back and refused with one character wrong', async () => {
   assert.equal(await newCode(bytes(join.random)), join.code);
@@ -24,12 +20,36 @@ test('a code is shown, read back and refused with one character wrong', async ()
   assert.notEqual(await newCode(), await newCode());
 });
 
-test('the tag, the answer and the proof are the ones the computer makes', async () => {
+test('the tag and the answer are the ones the computer makes', async () => {
   assert.equal(await tag(join.code, account, fresh), join.tag);
   assert.equal(await answer(join.code, account, fresh, old, join.generation), join.answer);
-  const key = { generation: vault.key.generation, secret: vault.key.secret, names: vault.key.names };
-  assert.deepEqual(await prove(key, account, join.proof.nonce, join.proof.what), { nonce: join.proof.nonce, generation: 2, mac: join.proof.proof });
   await assert.rejects(tag('BGNTZ-49EKR-X27CH-P9XA2', account, fresh), /typing mistake/);
+});
+
+test('a sealed question and its answer are the bytes the computer makes, and open for nothing else', async () => {
+  const numbers = { computer: join.exchange.computer_nonce, phone: join.exchange.phone_nonce };
+  for (const side of ['ask', 'reply']) {
+    const it = join.exchange[side];
+    assert.equal(await sealFor(side, key, account, numbers, it.content, bytes(it.salt)), it.sealed);
+    assert.equal(await openFrom(side, key, account, numbers, it.sealed), it.content);
+  }
+  const asked = join.exchange.ask.sealed;
+  assert.notEqual(await sealFor('ask', key, account, numbers, 'x'), await sealFor('ask', key, account, numbers, 'x'));
+  // A question is no answer: what a phone sent cannot be sent back to it.
+  await assert.rejects(openFrom('reply', key, account, numbers, asked));
+  // Other numbers, an older or another key, another account, one changed character, nothing.
+  await assert.rejects(openFrom('ask', key, account, { ...numbers, computer: numbers.phone }, asked));
+  await assert.rejects(openFrom('ask', key, account, { ...numbers, phone: numbers.computer }, asked));
+  await assert.rejects(openFrom('ask', { ...key, generation: 1 }, account, numbers, asked));
+  await assert.rejects(openFrom('ask', { ...key, secret: '07'.repeat(32) }, account, numbers, asked));
+  await assert.rejects(openFrom('ask', key, '6f1c0d6e-1111-4222-8333-944455556667', numbers, asked));
+  await assert.rejects(openFrom('ask', key, account, numbers, asked.replace(/.$/, c => (c === '0' ? '1' : '0'))));
+  for (const nothing of ['', '00', 'zz', undefined, null]) await assert.rejects(openFrom('ask', key, account, numbers, nothing));
+  // Numbers of another shape could run into each other: none is taken.
+  for (const odd of ['', '0123', numbers.computer.toUpperCase(), `${numbers.computer.slice(0, 31)}|`]) {
+    await assert.rejects(sealFor('ask', key, account, { ...numbers, computer: odd }, 'x'));
+    await assert.rejects(openFrom('ask', key, account, { ...numbers, phone: odd }, asked));
+  }
 });
 
 test('the key a computer sealed opens for the device it was sealed for and nobody else', async () => {
@@ -50,12 +70,14 @@ test('the key a computer sealed opens for the device it was sealed for and nobod
 function cloud() {
   const rows = new Map();
   const sealed = [];
+  const lists = [];
   return {
-    rows, sealed,
+    rows, sealed, listed: lists,
     list: async row => { rows.set(row.id, { ...row }); },
     unlist: async id => { rows.delete(id); },
     device: async id => (rows.has(id) ? { ...rows.get(id) } : null),
-    keys: async id => sealed.filter(it => it.recipient === id),
+    keys: async to => sealed.filter(it => it.recipient === to),
+    lists: async () => lists,
   };
 }
 const me = { ...fresh, kind: 'phone', name: 'Pixel' };
@@ -116,4 +138,82 @@ test('later keys are taken only from the device that let this one in', async () 
   assert.deepEqual((await keysFrom(account_, account, fresh.id, local, old)).map(it => it.generation), [2]);
   account_.sealed.push({ recipient: fresh.id, sender: old.id, generation: 3, sealed: vault.sealed_key.sealed });
   await assert.rejects(keysFrom(account_, account, fresh.id, local, old));
+});
+
+test('the list of devices opens with the key it was sealed with, and an older one is refused', async () => {
+  const account_ = cloud();
+  const listed = { version: join.list.version, generation: key.generation, format: join.list.format, sealed: join.list.sealed };
+  // The current list, and next to it the last one of the key before.
+  account_.listed.push(listed, null);
+  const first = await listUnder(account_, account, key);
+  assert.deepEqual(first.devices, [old, fresh]);
+  assert.deepEqual([first.seen.version, first.seen.generation, first.seen.digest.length], [1, 2, 64]);
+  // The one it has seen says nothing new. A key of another generation has no list here.
+  assert.equal(await listUnder(account_, account, key, first.seen), null);
+  assert.equal(await listUnder(account_, account, { ...key, generation: 3 }), null);
+  // The account brings back a list from before, or another one under the same number.
+  await assert.rejects(listUnder(account_, account, key, { ...first.seen, version: 2 }), { message: OLDER_LIST });
+  await assert.rejects(listUnder(account_, account, key, { ...first.seen, digest: '0'.repeat(64) }), { message: OLDER_LIST });
+  // A list nobody with Jake's key wrote: changed, renumbered, sealed with another key, or no list.
+  const shown = async change => { account_.listed[0] = { ...listed, ...change }; return listUnder(account_, account, key); };
+  await assert.rejects(shown({ sealed: listed.sealed.replace(/.$/, c => (c === '0' ? '1' : '0')) }), { message: NOT_OURS });
+  await assert.rejects(shown({ version: 2 }), { message: NOT_OURS });
+  await assert.rejects(shown({ format: 2 }), { message: NOT_OURS });
+  await assert.rejects(shown({ sealed: 'zz' }), { message: NOT_OURS });
+  await assert.rejects(shown({ version: 0 }), { message: NOT_OURS });
+  await assert.rejects(shown(sealList({ ...key, secret: '07'.repeat(32) }, 1, [old, fresh])), { message: NOT_OURS });
+  assert.deepEqual((await shown(sealList(key, 5, [old]))).devices, [old]);
+  // Twice the same device, and a key that is none.
+  await assert.rejects(shown(sealList(key, 5, [old, old])), { message: NOT_OURS });
+  await assert.rejects(shown(sealList(key, 5, [{ ...old, key: 'zz' }])), { message: NOT_OURS });
+});
+
+test('a newer key is taken from a device the sealed list names, and from nobody else', async () => {
+  const next = { generation: 3, secret: '11'.repeat(32), names: key.names };
+  const pair = await generateKeyPair();
+  const laptop = { id: 'c'.repeat(32), key: pair.publicHex, local: pair };
+  const stranger = { ...laptop, id: 'd'.repeat(32) };
+  const me = fresh;
+  const kept = { keys: [key], approver: old };
+  const generations = async (account_, has = kept) => (await follow(account_, account, me, local, has)).keys?.map(it => it.generation);
+
+  // Before it took a list, the device that let it in is the only one it knows.
+  const early = cloud();
+  early.sealed.push(await sealKey(laptop, phone, next));
+  assert.deepEqual(await generations(early), [2]);
+  early.sealed.push(await sealKey(desk, phone, next));
+  assert.deepEqual(await generations(early), [2, 3]);
+
+  // The list under the key it has names the laptop: the next key may come from there. This is the
+  // removal another computer made, which leaves the last list of the old key in the account.
+  const account_ = cloud();
+  account_.listed.push(null, sealList(key, 4, [old, fresh, laptop]));
+  account_.sealed.push(await sealKey(stranger, phone, next));
+  const before = await follow(account_, account, me, local, kept);
+  assert.deepEqual([before.keys.length, before.members.length, before.seen.version], [1, 3, 4]);
+  account_.sealed.push(await sealKey(laptop, phone, next));
+  const after = await follow(account_, account, me, local, kept);
+  assert.deepEqual(after.keys, [key, next]);
+  // Two removals while it was off: each key comes from a device of the list under the one before.
+  const last = { generation: 4, secret: '12'.repeat(32), names: key.names };
+  account_.listed[0] = sealList(last, 9, [fresh, laptop]);
+  account_.listed[1] = sealList(next, 8, [fresh, laptop]);
+  account_.sealed.push(await sealKey(laptop, phone, last));
+  assert.deepEqual(await generations(account_, after), [2, 3, 4]);
+  // A key that is said to come from a listed device and was sealed by another one does not open.
+  const forged = cloud();
+  forged.listed.push(sealList(key, 4, [old, fresh]));
+  forged.sealed.push({ ...await sealKey(stranger, phone, next), sender: old.id });
+  assert.deepEqual(await generations(forged), [2]);
+
+  // A list that leaves this device out: it was removed. A new device takes nothing from such a
+  // list, which may be from before it was let in.
+  const gone = cloud();
+  gone.listed.push(null, sealList(key, 5, [old, laptop]));
+  gone.sealed.push(await sealKey(laptop, phone, next));
+  assert.deepEqual(await follow(gone, account, me, local, { ...kept, members: before.members, seen: before.seen }), { removed: true });
+  assert.deepEqual(await generations(gone), [2]);
+  // The account shows an older list again to bring a removed device back: nothing is taken.
+  gone.listed[1] = sealList(key, 3, [old, fresh, stranger]);
+  await assert.rejects(follow(gone, account, me, local, { ...kept, members: before.members, seen: before.seen }), { message: OLDER_LIST });
 });
