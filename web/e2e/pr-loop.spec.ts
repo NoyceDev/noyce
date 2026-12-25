@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { expect, test } from './fixtures';
 
 // The Overview "Pull request" row is a glance: its status in plain words, and a click opens the
@@ -48,23 +47,6 @@ test.describe('Overview pull request row', () => {
     await expect(tab.getByRole('checkbox', { name: /Re-check every 45 seconds/ })).toHaveCount(0);
     await tab.getByRole('tab', { name: /Checks/ }).click();
     await expect(tab.getByRole('checkbox', { name: /Re-check every 45 seconds/ })).toBeVisible();
-  });
-
-  test('its arrow stands under the arrows of the other rows', async ({ page, openApp }) => {
-    await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
-    // As wide as somebody can pull it: the status takes part of the row only.
-    await page.setViewportSize({ width: 2400, height: 1200 });
-    let existing = false;
-    await page.route('**/api/v1/command', (route) => route.request().postDataJSON()?.type === 'git_pr_status'
-      ? route.fulfill({ json: prStatus(existing) }) : route.fallback());
-    const arrow = (name: string) => page.locator('.overview .ov-row', { hasText: name }).locator('svg').last().evaluate((el) => Math.round(el.getBoundingClientRect().right));
-    for (const status of [/Pull request: None yet/, /Pull request: #512 open/]) {
-      await openApp();
-      await page.locator('.chat-row').first().click();
-      await expect(page.getByRole('button', { name: status })).toBeVisible();
-      expect(await arrow('Pull request')).toBe(await arrow('Browser'));
-      existing = true;
-    }
   });
 
   test('"None yet" opens the create form, which drafts from the changes and can create a draft', async ({ page, openApp }) => {

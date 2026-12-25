@@ -3515,7 +3515,7 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 @media (hover: none) { .browser-tab .browser-tab-close { opacity: 1; } }
 /* The status wraps instead of being cut: it is the reason the row is there. */
 .overview .pr-ov-row { padding-top: 6px; padding-bottom: 6px; }
-.overview .pr-ov-row > .grow { flex: 1 0 auto; }
+.overview .pr-ov-row > .grow { flex: 0 0 auto; }
 .overview .pr-ov-row > .pr-ov-status { flex: 1 1 auto; white-space: normal; overflow: visible; text-align: right; line-height: 1.35; }
 
 /* Subagents summary: how many are working right now. */
