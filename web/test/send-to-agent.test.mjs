@@ -13,7 +13,7 @@ const load=(path,requires={})=>{
   vm.runInNewContext(code,{module,exports:module.exports,require:(name)=>requires[name],Math,Date});
   return module.exports;
 };
-const {fileQuote,areaQuote,areaName,areaIn,moveArea,cropSize,SELECTS}=load('../app-ui/ui/send-to-agent.ts',{'./side-chat':load('../app-ui/ui/side-chat.ts')});
+const {fileQuote,areaQuote,areaName,areaIn,moveArea,cropSize,shownName,SELECTS}=load('../app-ui/ui/send-to-agent.ts',{'./side-chat':load('../app-ui/ui/side-chat.ts')});
 const plain=(value)=>JSON.parse(JSON.stringify(value));
 
 test('code goes in a fence with its path and lines, spaces kept',()=>{
@@ -61,6 +61,8 @@ test('arrow keys move an area and Shift resizes it, never past the edge',()=>{
 
 test('an area says which part of which picture it is, and its file has a name of its own',()=>{
   assert.equal(areaName('82c4b924f473-chart.webp', 'k1'), 'chart-area-k1.png');
+  assert.equal(shownName('C:\\n\\attachments\\c1\\2aefb4e5c541-brief.docx'), 'brief.docx');
+  assert.equal(shownName('/repo/2aefb4e5c541-brief.docx'), '2aefb4e5c541-brief.docx');
   assert.equal(areaName('shots/Login page.png','k3x'),'Login page-area-k3x.png');
   assert.equal(areaQuote({path:'shots/login.png',area:{x:100,y:50,w:200,h:100},natural:{w:1000,h:500},file:'login-area-k3x.png'}),
     'Part of `shots/login.png` (from 100, 50 to 300, 150 of 1000 x 500 pixels), attached as `login-area-k3x.png`:\n\n');

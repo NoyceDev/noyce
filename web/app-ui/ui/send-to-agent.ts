@@ -76,6 +76,12 @@ export function moveArea(area: Area, key: string, resize: boolean, natural: Size
     : { ...area, x: clamp(area.x + by[0], 0, natural.w - area.w), y: clamp(area.y + by[1], 0, natural.h - area.h) };
 }
 
+/** A file's name as the person knows it: without the id Noyce saves an attachment under. */
+export const shownName = (path: string) => {
+  const name = path.split(/[\\/]/).pop() || path;
+  return /[\\/]attachments[\\/]/.test(path) ? name.replace(/^[0-9a-f]{12}-(?=.)/, '') : name;
+};
+
 /** The cut-out's file name: the picture's name without the id Noyce saves attachments under, and a stamp so two never clash. */
 export function areaName(path: string, stamp: string): string {
   const base = (path.split(/[\\/]/).pop() || 'picture').replace(/^[0-9a-f]{12}-/, '').replace(/\.[^.]+$/, '') || 'picture';

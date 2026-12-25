@@ -1,3 +1,4 @@
+import { shownName } from '../ui/send-to-agent';
 import { readDataUrl } from '../ui/attachment-upload';
 export { withAttachments } from '../ui/attachment-upload';
 import { buildListGallery, cacheBounded, type ImageGallery } from '../data/image-gallery';
@@ -725,11 +726,11 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
     void source.command({ type: 'lsp_cancel', session_id: chat.id, request_id: requestId }, 'lsp_cancel_ack').catch(() => undefined);
   };
   return (
-    <section className="panel diff-pane" style={{ width }} aria-label={`File ${preview.name}`}>
+    <section className="panel diff-pane" style={{ width }} aria-label={`File ${shownName(preview.path)}`}>
       {tabs}
       <header className="diff-head">
         {layoutControl}
-        <span className="grow ellipsis" title={shown?.name ?? preview.path}><b>{shown?.name ?? preview.name}</b>{!shown && preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
+        <span className="grow ellipsis" title={shown?.name ?? preview.path}><b>{shown?.name ?? shownName(preview.path)}</b>{!shown && preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
         {preview.chatGallery && preview.chatGallery.items.length > (preview.gallery?.items.length ?? 0) && (
           <Select aria-label="Image browsing scope" value={scope} onValueChange={(value) => {
             setImageKey(shown?.focusKey);
@@ -751,7 +752,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
             {canEdit && <button type="button" className="btn" onClick={() => { setDraft(saved ?? ''); setNote(''); }}>Edit</button>}
             {preview.inRepo && !isRemoteChat(chat) && <button type="button" className="btn file-ide" aria-label="Open in IDE" title="Open in IDE" onClick={openIde}><Icon name="external" size={15} /><span>Open in IDE</span></button>}
             {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => {
-              const name = shown?.name ?? preview.name;
+              const name = shown?.name ?? shownName(preview.path);
               void saveToDevice(name, { dataUrl: shown?.dataUrl ?? preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file. Check that this device has free space, then try again.' : r === 'shared' ? '' : `Saved ${name}.`));
             }}><Icon name="download" size={16} /></button>}
           </>
@@ -763,8 +764,8 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         <button type="button" className="btn" disabled={busy} onClick={() => (dirty ? setAsk('reload') : reload())}>Reload from disk</button>
       </>}</p>}
       {ask && <Confirm
-        title={ask === 'overwrite' ? `Overwrite ${preview.name}?` : ask === 'reload' ? 'Reload from disk?' : 'Discard your edits?'}
-        body={ask === 'overwrite' ? 'The version on disk is replaced with your edits. Changes made on disk since you opened the file are lost.' : `Your unsaved edits to ${preview.name} are deleted. This cannot be undone.`}
+        title={ask === 'overwrite' ? `Overwrite ${shownName(preview.path)}?` : ask === 'reload' ? 'Reload from disk?' : 'Discard your edits?'}
+        body={ask === 'overwrite' ? 'The version on disk is replaced with your edits. Changes made on disk since you opened the file are lost.' : `Your unsaved edits to ${shownName(preview.path)} are deleted. This cannot be undone.`}
         action={ask === 'overwrite' ? 'Overwrite' : 'Discard edits'}
         onCancel={() => setAsk(null)}
         onConfirm={() => { const a = ask; setAsk(null); if (a === 'overwrite') save(true); else if (a === 'reload') reload(); else { setDraft(null); setNote(''); } }}
@@ -1328,14 +1329,14 @@ export function Attachments({ source, chat, files, onOpen }: { source: Source; c
           setMissing((m) => ({ ...m, [path]: true }));
           setFailed('Connect to your desktop to view this attachment.');
         } else {
-          setFailed(`Could not open ${path.split(/[\\/]/).pop() || path}: ${reason(e, 'no answer')}. It may have been moved or deleted.`);
+          setFailed(`Could not open ${shownName(path)}: ${reason(e, 'no answer')}. It may have been moved or deleted.`);
         }
       });
   };
   return (
     <div className="attachments">
       {files.map((path) => {
-        const name = path.split(/[\\/]/).pop() || path;
+        const name = shownName(path);
         if (thumbs[path]) {
           return <button key={path} type="button" className="attach-thumb" title={name} onClick={() => open(path)}><img src={thumbs[path]} alt={name} /></button>;
         }
