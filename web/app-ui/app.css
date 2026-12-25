@@ -2889,6 +2889,9 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .wk-report pre { margin: var(--s1) 0 0; max-height: 220px; overflow: auto; padding: var(--s2); border-radius: var(--r-sm); background: var(--panel); font-size: calc(12px * var(--text-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; }
 .wk-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
 .wk-steps li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); font-size: var(--t-small); }
+.wk-turn { flex: 1; min-width: 0; color: var(--text-2); overflow-wrap: anywhere; }
+.wk-spend { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s1) var(--s2); }
+.wk-plan-note > .wk-steps + .wk-actions { margin-top: var(--s2); }
 .wk-step-name { font-weight: 500; color: var(--text-2); }
 .wk-step-detail { flex-basis: 100%; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; }
 .wk .btn, .wk .switch { cursor: pointer; }

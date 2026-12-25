@@ -234,9 +234,10 @@ function demoPlan(): Record<string, unknown> {
   const worker = (id: string, label: string, prompt: string, status: string, session: string | null, deps: string[] = []) => ({
     id, label, agent: 'claude-code', prompt, depends_on: deps, status, dispatched: status !== 'pending', session_id: session,
     worktree_branch: session ? `orch/plan-demo-${id}` : null, output_summary: status === 'completed' ? 'Found 6 places that still render the old address form.' : null, error: null,
+    ...(status === 'completed' ? { steps: [{ name: 'checks', state: 'passed', detail: 'npm test passed in 38s.' }, { name: 'pr', state: 'pending', detail: '' }, { name: 'merge', state: 'pending', detail: '' }] } : {}),
   });
   return {
-    id: 'plan-demo', title: 'Saved addresses polish', repo_path: '~/code/storefront', max_concurrency: 2, spent_usd: 0, state: 'running',
+    id: 'plan-demo', title: 'Saved addresses polish', repo_path: '~/code/storefront', max_concurrency: 2, budget_usd: 5, spend: { usd: 1.2, trust: 'estimated', unreported: 0, level: 'below' }, state: 'running',
     workers: [
       worker('w1', 'Worker 1', 'Find every use of the old address form', 'completed', 'checkout-sub-3'),
       worker('w2', 'Worker 2', 'Write keyboard tests for the address picker', 'running', 'checkout-sub-1'),
@@ -598,6 +599,7 @@ export class DemoSource implements Source {
       case 'conflicts': return r({ report: { items: [{ session_id: 'checkout', branch: 'feat/checkout-a11y', base_branch: 'main', uncommitted: 'included', status: 'clean', conflict_files: 0, collisions: [] }] } });
       case 'workers_list': return r({ workers: request.lead_id === 'checkout' ? demoWorkers() : [], agents: DEMO_WORKER_AGENTS, auto_merge: false });
       case 'workers_of': return r({ worker_of: null });
+      case 'turns_list': return r({ turns: [] });
       case 'orchestration_list': return r({ plans: [demoPlan()] });
       case 'artifacts': return r({ artifacts: [] });
       case 'chat_mcp_servers': return r({ record: { agent: 'claude-code', launched_at: new Date(Date.now() - 600_000).toISOString(), noyce_tools: true, attached: [{ name: 'github', attached_as: 'github', transport: 'stdio' }, { name: 'docs', attached_as: 'docs', transport: 'http' }], skipped: [{ name: 'sentry', reason: 'Its saved value for SENTRY_TOKEN could not be read. Open Settings > MCP servers, enter the value again and save.' }] } });
