@@ -13,6 +13,7 @@ mod evals;
 mod export;
 mod integrate;
 mod jake;
+mod turn;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -271,6 +272,9 @@ enum Commands {
         #[command(flatten)]
         opts: ctl::CtlGlobalOpts,
     },
+    /// Run a heavy command when no other one runs: noyce turn -- cargo test. Alone, it shows who
+    /// runs and who waits. When Noyce is closed the command simply runs.
+    Turn(turn::TurnArgs),
     /// Jake, the assistant that works on your tickets: what he does, and what waits for you.
     Jake {
         #[command(subcommand)]
@@ -568,6 +572,7 @@ async fn run() -> Result<()> {
         Commands::Worker { action, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Worker(action), opts).await)
         }
+        Commands::Turn(args) => exit_ctl(turn::run(args).await),
         Commands::Jake { action, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Jake(action), opts).await)
         }

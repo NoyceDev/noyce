@@ -2710,6 +2710,9 @@ async fn dispatch_request(
         Some("reopen_list" | "reopen_chats" | "reopen_dismiss") => {
             crate::reopen::command(db, &request).await
         }
+        Some("turn_take" | "turn_free" | "turns_list") => {
+            crate::turns::remote_command(db, &request).await
+        }
         Some(
             "workers_list"
             | "workers_message"

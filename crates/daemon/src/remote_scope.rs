@@ -123,6 +123,8 @@ pub(crate) fn chat_visible_to_remote(db: &Database, conversation_or_session_id: 
 pub(crate) const NOT_SHARED: &str = "This chat is not shown on your phone. In Noyce on your computer, open the chat and turn on Show on phone in its Overview, or show all your chats in Settings > Devices and phone.";
 /// Said to a phone that tries to turn Remote access on or off.
 pub(crate) const TOGGLE_FROM_REMOTE: &str = "Remote access can only be turned on or off on the computer. In Noyce there, use Settings > Devices and phone > Use this desktop from your phone.";
+/// Said to a phone that asks for a turn in this computer's queue of heavy commands.
+const TURN_FROM_REMOTE: &str = "Only commands on the computer take turns there.";
 /// Said to a phone that tries to share a chat.
 pub(crate) const SHARE_FROM_REMOTE: &str = "Chats can only be shared from Noyce on the computer. Open the chat there and turn on Show on phone in its Overview.";
 
@@ -165,8 +167,15 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
     {
         return Some(refusal(kind, SHARE_FROM_REMOTE));
     }
+    if matches!(kind, "turn_take" | "turn_free") {
+        return Some(refusal(kind, TURN_FROM_REMOTE));
+    }
     if crate::byovm::is_headless_mode() {
         return None;
+    }
+    // Without a chat it would name the commands of every chat.
+    if kind == "turns_list" && request["lead_id"].as_str().is_none_or(str::is_empty) {
+        return Some(refusal(kind, NOT_SHARED));
     }
     // Writing agent sign-ins is a request the person makes at the computer; a VM has no screen.
     if kind == "credential_sync" && request.get("action").is_some() {
@@ -1008,9 +1017,16 @@ mod tests {
             "workers_resume",
             "workers_stop",
             "orchestration_add",
+            "turns_list",
         ] {
             let reply = remote_refusal(&db, &json!({"type": kind, "lead_id": "private-lead"}));
             assert_eq!(reply.expect("refused")["message"], NOT_SHARED, "{kind}");
+        }
+        for kind in ["turns_list", "turn_take", "turn_free"] {
+            assert!(
+                remote_refusal(&db, &json!({"type": kind})).is_some(),
+                "{kind}"
+            );
         }
         db.set_conversation_remote_exposed("shared-lead", true)
             .expect("share");

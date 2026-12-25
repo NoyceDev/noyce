@@ -96,6 +96,7 @@ const COMMANDS: &[Command] = &[
         Some("Throw away a worker's work"),
     ),
     ("orchestration_list", "", None),
+    ("turns_list", "lead_id", None),
     ("orchestration_cancel", "plan_id!", None),
     (
         "orchestration_budget",

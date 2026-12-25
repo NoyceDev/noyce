@@ -470,6 +470,7 @@ fn save_plans(db: &Database, plans: &[OrchestrationPlan]) -> Result<(), String> 
                 continue;
             };
             worker.told = worker.told.max(before.told);
+            let news = worker.news();
             crate::lead::tell(
                 db,
                 &lead,
@@ -477,7 +478,7 @@ fn save_plans(db: &Database, plans: &[OrchestrationPlan]) -> Result<(), String> 
                 &format!("{} of plan {} ({})", worker.id, plan.id, worker.agent),
                 &mut worker.told,
                 before.news().as_ref(),
-                worker.news().as_ref(),
+                news.as_ref(),
             );
         }
     }
@@ -1690,8 +1691,9 @@ fn worker_task(plan: &OrchestrationPlan, idx: usize, branch: &str, base: &str) -
         text.push('\n');
     }
     text.push_str(&format!(
-        "\n## Rules\n\n- Work only inside this folder. It is a git worktree on branch `{branch}`, cut from `{base}`.\n- Do not push, open pull requests or merge. Your branch stays for review.\n- When you are done, write a short final report to `{}`: what changed, what you checked, and anything left open. Workers that start after you get this report.\n",
-        crate::workers::REPORT_FILE
+        "\n## Rules\n\n- Work only inside this folder. It is a git worktree on branch `{branch}`, cut from `{base}`.\n- Do not push, open pull requests or merge. Your branch stays for review.\n- When you are done, write a short final report to `{}`: what changed, what you checked, and anything left open. Workers that start after you get this report.\n{}",
+        crate::workers::REPORT_FILE,
+        crate::turns::rule(worker.cwd.as_deref().unwrap_or(&plan.repo_path)),
     ));
     text
 }

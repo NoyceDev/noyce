@@ -1146,7 +1146,14 @@ async fn worker_tool(
                 .as_array()
                 .map(|list| list.iter().map(summarize_plan).collect())
                 .unwrap_or_default();
-            tool_ok(json!({ "plans": plans, "workers": singles().await }))
+            let mut listed = json!({ "plans": plans, "workers": singles().await });
+            // The queue is in the daemon, so without one there is none.
+            if let (Some(lead), Some(ep)) = (host, endpoint) {
+                let turns = json!({"type": "turns_list", "lead_id": lead});
+                let turns = call_daemon_command(ep, &turns, "worker").await;
+                listed["heavy_commands"] = turns["turns"].clone();
+            }
+            tool_ok(listed)
         }
         "status" => {
             let Some(plan_id) = args

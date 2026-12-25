@@ -1669,9 +1669,10 @@ pub(crate) async fn read_report_in(cwd: &str) -> Option<String> {
 
 fn task_file(task: &str, worktree: &WorktreeRecord) -> String {
     format!(
-        "# Task from the lead chat\n\n{task}\n\n## Rules\n\n- Work only inside this folder. It is a git worktree on branch `{branch}`, cut from `{base}`.\n- Do not push, open pull requests or merge. Noyce runs the checks and opens the pull request after you finish.\n- When you are done, write a short final report to `{REPORT_FILE}`: what changed, what you checked, and anything left open.\n",
+        "# Task from the lead chat\n\n{task}\n\n## Rules\n\n- Work only inside this folder. It is a git worktree on branch `{branch}`, cut from `{base}`.\n- Do not push, open pull requests or merge. Noyce runs the checks and opens the pull request after you finish.\n- When you are done, write a short final report to `{REPORT_FILE}`: what changed, what you checked, and anything left open.\n{turns}",
         branch = worktree.branch,
         base = worktree.base_branch,
+        turns = crate::turns::rule(&worktree.cwd),
     )
 }
 
@@ -2517,6 +2518,18 @@ impl Supervisor {
         .unwrap_or(false)
     }
 
+    /// Says what a running step is at.
+    async fn say(&self, id: &str, name: &str, detail: &str) {
+        self.steps(id, |w| {
+            if let Some(step) = w.list.get_mut(step_index(name))
+                && step.state == StepState::Running
+            {
+                detail.clone_into(&mut step.detail);
+            }
+        })
+        .await;
+    }
+
     async fn finish_step(&self, id: &str, name: &str, state: StepState, detail: String) {
         self.steps(id, |w| {
             // A message from the main chat set it to work again meanwhile: this step is due anew.
@@ -2587,7 +2600,7 @@ impl Supervisor {
         if !self.claim(id, "checks").await {
             return;
         }
-        let Some((_, worktree)) = self.claimed(id, "checks").await else {
+        let Some((job, worktree)) = self.claimed(id, "checks").await else {
             return;
         };
         let configured = load_settings(&*self.db.lock().await).checks_command;
@@ -2607,8 +2620,20 @@ impl Supervisor {
             .await;
             return;
         };
+        // Checks on another machine do not slow this computer down.
+        let turn = if crate::ssh_host::scoped().is_some() {
+            None
+        } else {
+            if crate::turns::is_busy() {
+                self.say(id, "checks", crate::turns::WAITS).await;
+            }
+            let place = crate::turns::place(&self.db, &job.session_id, &command).await;
+            self.say(id, "checks", "").await;
+            Some(place)
+        };
         let started = std::time::Instant::now();
         let outcome = run_shell(&command, Path::new(&path)).await;
+        drop(turn);
         let secs = started.elapsed().as_secs();
         match outcome {
             Ok((true, _)) => {
@@ -2896,6 +2921,9 @@ pub(crate) async fn write_task_text(
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(file, content)?;
+    if let Some(script) = crate::turns::wsl_script(&worktree.cwd) {
+        std::fs::write(root.join(crate::turns::SCRIPT_FILE), script)?;
+    }
     // Keeps the task and report out of the branch the pull request is made from.
     let _ = crate::git_exclude::ensure_noyce_excluded(root);
     Ok(())
@@ -2953,6 +2981,7 @@ async fn run_shell(command: &str, dir: &Path) -> Result<(bool, String), String> 
         c
     };
     cmd.current_dir(dir)
+        .env(crate::turns::INSIDE, "1")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     #[cfg(windows)]
