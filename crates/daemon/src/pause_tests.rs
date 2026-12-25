@@ -2,6 +2,7 @@
 //! agent's terminal shows, so no agent runs.
 
 use super::*;
+use crate::turn_files::tests::git;
 use crate::workers::{Host, HostFuture, LaunchRequest, Launched, Probe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -52,16 +53,6 @@ impl Host for Stand {
             }
         })
     }
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    let done = std::process::Command::new("git")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("git");
-    assert!(done.status.success(), "{done:?}");
 }
 
 /// A worker's folder with one commit; Noyce's own folder stays out of Git as in a real one.
