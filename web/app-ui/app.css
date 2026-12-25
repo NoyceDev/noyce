@@ -424,6 +424,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* A question taller than the screen scrolls, so its buttons can be reached; its parts keep their height. */
 .modal.confirm { max-height: 100%; overflow-y: auto; }
 .modal.confirm > * { flex-shrink: 0; }
+/* An action that names what it does can be longer than a phone is wide. */
+.modal.confirm .confirm-actions .btn { max-width: 100%; height: auto; min-height: var(--control-height); white-space: normal; }
 .confirm h2 { margin: 0; font-size: calc(17px * var(--text-scale, 1)); font-weight: 600; }
 .confirm p { margin: 0; color: var(--muted); line-height: 1.5; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s2); flex-wrap: wrap; }
@@ -946,9 +948,10 @@ a.btn { text-decoration: none; cursor: pointer; }
    at the head of a list, or one quiet line in a menu or section. */
 .empty-state { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); padding: var(--s5) 0; color: var(--muted); overflow-wrap: anywhere; }
 .set-card > .empty-state { padding-inline: 18px; }
-.empty-state > h3 { margin: 0; font-size: var(--t-body); font-weight: 600; color: var(--text); }
 .empty-state > p { margin: 0; max-width: 60ch; }
+.empty-state > .empty-title { font-size: var(--t-body); font-weight: 600; color: var(--text); }
 .empty-state > :is(.btn, .row) { margin-top: var(--s2); }
+.empty-state > .btn { max-width: 100%; height: auto; min-height: var(--control-height); white-space: normal; }
 .empty-state[data-size='fill'] { flex: none; box-sizing: border-box; width: 100%; max-width: 480px; margin: auto; padding-inline: var(--s5); align-items: center; text-align: center; text-wrap: balance; }
 .empty-state[data-size='fill'] > svg { color: var(--faint); }
 .empty-state[data-size='fill'] > .row { flex-wrap: wrap; justify-content: center; }
@@ -1536,6 +1539,9 @@ span.diff-ln { cursor: default; }
 @keyframes gc-pop { from { opacity: 0; transform: translateY(4px) scale(0.98); } to { opacity: 1; transform: none; } }
 /* Not "both": a kept end state holds a transform, and a menu inside could not be fixed to the window. */
 .bubble, .reply, .tool-line, .inline-ask, .notice, .working { animation: gc-fade-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+/* A reply that was already there while it grew does not arrive a second time. */
+.chat-scroll[data-grew] .reply, .reply.growing { animation: none; }
+.reply.growing .reply-meta { visibility: hidden; }
 .page-inner, .home .hero, .chat-column { animation: gc-fade 220ms ease-out both; }
 .overview, .diff-pane, .term-pane { animation: gc-slide-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .menu, .modal, .search { animation: gc-pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
@@ -1828,6 +1834,9 @@ button.tool-line:hover { color: var(--text-2); }
 .reopen-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); max-height: 40vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 .reopen-stuck { color: var(--muted); overflow-wrap: anywhere; }
 .reopen-stuck b { color: var(--text); font-weight: 600; }
+.waiting-item { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); padding: var(--s2) 0; }
+.waiting-item p { margin: 0; }
+.waiting-words { max-height: 6lh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .reopen-line .btn, .reopen-line .icon-btn, .reopen-check { min-height: 44px; }
   .reopen-line .icon-btn { min-width: 44px; }
@@ -2643,6 +2652,19 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .cli-profile-actions .btn[aria-pressed="true"] { background: var(--selected); }
 
 
+/* The pin of a chat, and what snoozing does */
+.pinned-badge { display: inline-flex; flex-shrink: 0; color: var(--muted); }
+.snooze-note { max-width: 260px; white-space: normal; }
+
+/* Old worktrees, what each holds, and what is lost with it */
+.worktree-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.worktree-row { display: flex; align-items: center; gap: var(--s3); min-height: 44px; padding: var(--s2); border-radius: var(--r-sm); cursor: pointer; }
+.worktree-row:has(:disabled) { cursor: default; }
+.worktree-row > .grow { display: grid; min-width: 0; }
+.worktree-holds, .worktree-said { color: var(--muted); }
+.worktree-said { margin: 0 0 var(--s1); overflow-wrap: anywhere; }
+.worktree-lost { max-height: 30vh; overflow-y: auto; color: var(--danger); }
+
 /* Session hibernation badge & banner */
 .hibernated-badge {
   display: inline-flex;
@@ -2896,6 +2918,9 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .wk-report pre { margin: var(--s1) 0 0; max-height: 220px; overflow: auto; padding: var(--s2); border-radius: var(--r-sm); background: var(--panel); font-size: calc(12px * var(--text-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; }
 .wk-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
 .wk-steps li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); font-size: var(--t-small); }
+.wk-turn { flex: 1; min-width: 0; color: var(--text-2); overflow-wrap: anywhere; }
+.wk-spend { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s1) var(--s2); }
+.wk-plan-note > .wk-steps + .wk-actions { margin-top: var(--s2); }
 .wk-step-name { font-weight: 500; color: var(--text-2); }
 .wk-step-detail { flex-basis: 100%; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; }
 .wk .btn, .wk .switch { cursor: pointer; }
@@ -4553,6 +4578,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .heat-scroll { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
 .table-scroll th,
 .table-scroll td { white-space: nowrap; }
+@media (max-width: 760px) { .table-scroll th { white-space: normal; overflow-wrap: break-word; } }
 .heat-scroll { padding-bottom: 4px; }
 
 /* Profile switcher and Settings profile management */
@@ -4741,6 +4767,12 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .install-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px var(--s1); min-width: 0; }
 .install-line .install-name { grid-column: 1 / -1; }
 .install-line code { justify-self: start; max-width: 100%; overflow-wrap: anywhere; }
+.install-acts { display: inline-flex; align-items: center; gap: var(--s1); }
+.install-command { display: block; padding: var(--s2) var(--s3); border-radius: 6px; background: var(--code-bg); color: var(--code); font-family: var(--mono); overflow-wrap: anywhere; user-select: text; }
+.modal.install-terminal { width: min(760px, 100%); max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: var(--s3); padding: var(--s5); }
+.modal.install-terminal h2 { margin: 0; font-size: var(--t-body); }
+.modal.install-terminal > * { flex-shrink: 0; }
+@media (max-width: 760px), (pointer: coarse) { .install-button { min-height: 44px; min-width: 44px; } }
 .modal.repo-dialog { width: min(600px, 100%); max-height: min(680px, 100%); display: flex; flex-direction: column; overflow: hidden; }
 .modal.repo-dialog h2 { margin: 0; font-size: var(--t-body); }
 .repo-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); }
@@ -4872,6 +4904,38 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   .tasks-preview { position: static; }
 }
 
+/* Pull requests: one list for every project and host. */
+.pulls-page { max-width: 1080px; gap: var(--s4); }
+.pulls-page p, .pulls-page ul { margin: 0; }
+.pulls-page ul { list-style: none; padding: 0; }
+.pulls-page .page-head > div { flex: 1 1 260px; }
+.pulls-page .page-head .btn { gap: 6px; }
+.pulls-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.pulls-filters .input { flex: 1 1 220px; min-width: 0; }
+.pulls-whose { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 0 100%; }
+.pulls-count { opacity: .75; font-variant-numeric: tabular-nums; }
+.pulls-when { min-height: 1.4em; }
+.pulls-missing { display: grid; gap: var(--s2); padding: var(--s3) !important; border: 1px solid var(--line); border-radius: var(--r-md); color: var(--text-2); font-size: var(--t-small); }
+.pulls-missing li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.pulls-missing li > span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.pulls-list { border-top: 1px solid var(--line); }
+.pulls-row { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+.pulls-what { flex: 1 1 auto; min-width: 0; display: grid; gap: 6px; }
+.pulls-title { justify-self: start; max-width: 100%; color: var(--text); font-weight: 500; text-decoration: none; overflow-wrap: anywhere; }
+.pulls-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.pulls-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
+.pulls-title svg { margin-left: 5px; color: var(--muted); vertical-align: -1px; }
+.pulls-meta { display: flex; flex-wrap: wrap; gap: 2px var(--s3); color: var(--muted); font-size: var(--t-small); min-width: 0; }
+.pulls-repo { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+.pulls-repo svg { flex: none; }
+.pulls-badges { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.pulls-badges:empty { display: none; }
+.pulls-actions { flex: none; display: flex; flex-wrap: wrap; gap: var(--s2); }
+@media (max-width: 760px) {
+  .pulls-row { flex-direction: column; align-items: stretch; gap: var(--s2); }
+  .pulls-title { padding-block: 10px 4px; }
+}
+
 /* Jake: a conversation. One column of bubbles; what is about him sits behind his name. */
 .jake { flex: 1; display: flex; min-height: 0; overflow: hidden; container: jake / inline-size; }
 .jake-talk { --write: 56px; position: relative; container-type: inline-size; flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -4896,6 +4960,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   /* What is scrolled behind the box fades from its middle down. */
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--write) / 2 - 12px), transparent calc(100% - 10px)); }
 .jake-column { min-height: 100%; max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; justify-content: flex-end; }
+.jake-column > .queued-list { margin-top: var(--s4); }
 /* Messages use the device's own font, as its messaging apps do. */
 .jake-column, .jake-write { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', Roboto, 'Inter', sans-serif; }
 .jake-row { --bubble: color-mix(in srgb, var(--accent) 15%, var(--panel)); --ink: var(--text); display: flex; flex-direction: column; align-items: flex-start; margin-top: 3px; }
@@ -5157,7 +5222,7 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 .jake-try { margin-top: var(--s3); }
 .jake-welcome { display: flex; flex: 1; }
 .jake-welcome > .empty-state { max-width: 560px; padding-inline: 0; }
-.jake-welcome h3 { font-size: calc(20px * var(--text-scale, 1)); }
+.jake-welcome .empty-state > .empty-title { font-size: calc(20px * var(--text-scale, 1)); }
 .jake-welcome .jake-replies { justify-content: center; }
 /* Room for both side by side. */
 @container meet (min-width: 760px) {
@@ -5208,3 +5273,42 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
 }
 @keyframes meet-next { from { opacity: 0; transform: translateX(28px); } }
 @keyframes meet-back { from { opacity: 0; transform: translateX(-28px); } }
+
+/* Formulas and diagrams (rich-draw.ts): the source shows until the drawing is there. */
+.drawn > .rich-src { display: none; }
+.math-display { display: block; margin: 0.8em 0; overflow-x: auto; overflow-y: hidden; }
+.math-display .katex-display { margin: 0; }
+.math.broken > .rich-src { font-family: var(--mono); font-size: 0.92em; color: var(--muted); }
+.selection-copy { position: fixed; left: -10000px; top: 0; width: 640px; }
+.diagram .diagram-view { display: none; overflow: auto; max-height: 70vh; padding: var(--s3); background: var(--panel); }
+.diagram.drawn .diagram-view { display: block; }
+.diagram.drawn > .rich-src { display: none; }
+.diagram.show-source .diagram-view { display: none; }
+.diagram.show-source > .rich-src { display: block; }
+.diagram .snippet-bar { align-items: center; gap: var(--s1); flex-wrap: wrap; }
+.diagram-note { min-width: 0; color: var(--muted); font-size: var(--t-small); }
+.diagram-view svg { display: block; margin: 0 auto; height: auto; }
+.diagram-view svg, .diagram-view { --mermaid-dropShadow: none; }
+.diagram-view svg {
+  --mermaid-background: var(--panel); --mermaid-mainBkg: var(--raised); --mermaid-nodeBorder: var(--muted);
+  --mermaid-primaryBorderColor: var(--muted); --mermaid-nodeTextColor: var(--text); --mermaid-textColor: var(--text);
+  --mermaid-primaryTextColor: var(--text); --mermaid-titleColor: var(--text); --mermaid-lineColor: var(--muted);
+  --mermaid-signalColor: var(--muted); --mermaid-signalTextColor: var(--text); --mermaid-actorTextColor: var(--text);
+  --mermaid-actorLineColor: var(--line-strong); --mermaid-labelTextColor: var(--text); --mermaid-loopTextColor: var(--text);
+  --mermaid-classText: var(--text); --mermaid-stateLabelColor: var(--text); --mermaid-pieLegendTextColor: var(--text);
+  --mermaid-clusterBkg: var(--panel); --mermaid-clusterBorder: var(--line-strong);
+  --mermaid-edgeLabelBackground: var(--panel); --mermaid-flowchartEdgeLabelBackground: var(--panel);
+  --mermaid-flowchartEdgeLabelColor: var(--text); --mermaid-erEdgeLabelBackground: var(--panel); --mermaid-erEdgeLabelColor: var(--text);
+  --mermaid-noteBkgColor: var(--warn-bg); --mermaid-noteBorderColor: var(--warn-line); --mermaid-noteTextColor: var(--warn-text);
+}
+@media (pointer: coarse) { .diagram-source, .diagram-open { min-height: 44px; min-width: 44px; } }
+
+/* Settings > Keyboard */
+.keys-intro { margin: 0 0 var(--s4); }
+.keys-said { margin: 0 0 var(--s3); }
+.keys-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2); }
+.keys-chord, .palette-keys { font: 500 var(--t-small) / 1.6 var(--mono); padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 6px; white-space: nowrap; }
+.palette-keys { color: var(--muted); }
+.keys-warn { color: var(--warn); }
+@media (pointer: coarse) { .keys-controls .btn { min-height: 44px; min-width: 44px; } }
+@media (max-width: 760px) { .palette-keys { display: none; } }

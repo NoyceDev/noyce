@@ -185,11 +185,8 @@ pub fn route(agent: &str) -> Route {
         "claude-code" | "claude" => (true, true, None),
         // app-server approvals and item/tool/requestUserInput.
         "codex" => (true, true, None),
-        "antigravity" | "agy" => (
-            true,
-            false,
-            Some("ACP sends permission requests but has no question request"),
-        ),
+        // ACP permission requests, and `elicitation/create` for questions.
+        "antigravity" | "agy" | "acp" => (true, true, None),
         "opencode" => (
             false,
             false,
@@ -215,7 +212,7 @@ pub fn route(agent: &str) -> Route {
 pub fn route_for(agent: &str, protocol: bool) -> Route {
     let route = route(agent);
     match agent {
-        "codex" | "antigravity" | "agy" if !protocol => Route {
+        "codex" | "antigravity" | "agy" | "acp" if !protocol => Route {
             permission_card: false,
             question_card: false,
             fallback_reason: Some(
@@ -471,7 +468,8 @@ mod tests {
             );
         }
         assert!(route("codex").question_card && route("claude-code").question_card);
-        assert!(route("antigravity").permission_card && !route("antigravity").question_card);
+        assert!(route("antigravity").permission_card && route("antigravity").question_card);
+        assert!(route("acp").permission_card && route("acp").question_card);
         // In their own terminal, Codex and Antigravity have no cards; Claude Code's hook still works.
         assert!(
             !route_for("codex", false).question_card && !route_for("codex", false).permission_card

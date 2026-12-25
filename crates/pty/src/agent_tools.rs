@@ -1046,12 +1046,30 @@ pub fn hook_settings_path(home: &Path, session_id: &str) -> std::path::PathBuf {
     home.join("agent-hooks").join(format!("{session_id}.json"))
 }
 
+/// The empty file that is there while a screen reads what the chat's agent is writing. Without it
+/// nobody has the chat open, and the hook that hears the reply does nothing.
+#[must_use]
+pub fn reading_marker(home: &Path, session_id: &str) -> std::path::PathBuf {
+    hook_settings_path(home, session_id).with_extension("read")
+}
+
+/// Runs the program in `$2` as the hook only while the marker in `$1` is there. Claude calls it for
+/// every few words of a reply, and a shell costs a small part of what starting Noyce does.
+const WHILE_READ: &str = r#"[ -e "$1" ] || exit 0; exec "$2" hook "$3""#;
+
 /// Claude settings holding Noyce's `PermissionRequest` hook running `command`, plus its limits
 /// `status_line` when there is one and, with `suggestions`, the hook that hears the message Claude
-/// suggests next. Passed with `--settings` for one launch; the person's own
-/// Claude settings are never written.
+/// suggests next. One more hears the reply while Claude writes it; it runs beside Claude (`async`),
+/// which never waits for it, and versions before 2.1.152 skip it. With `marker` (where the agent has
+/// a shell) it starts Noyce only while that file is there. Passed with `--settings` for one
+/// launch; the person's own Claude settings are never written.
 #[must_use]
-pub fn hook_settings(command: &str, status_line: Option<&str>, suggestions: bool) -> Value {
+pub fn hook_settings(
+    command: &str,
+    status_line: Option<&str>,
+    suggestions: bool,
+    marker: Option<&str>,
+) -> Value {
     let mut settings = json!({"hooks": {"PermissionRequest": [{"hooks": [{
         "type": "command",
         "command": command,
@@ -1059,6 +1077,21 @@ pub fn hook_settings(command: &str, status_line: Option<&str>, suggestions: bool
         "timeout": noyce_core::approval::HOOK_TIMEOUT_SECS,
         "onFailure": "continue",
     }]}]}});
+    let (program, args) = marker.map_or_else(
+        || (command, json!(["hook", LAUNCH_HOOK_ARG])),
+        |marker| {
+            let args = json!(["-c", WHILE_READ, "noyce", marker, command, LAUNCH_HOOK_ARG]);
+            ("/bin/sh", args)
+        },
+    );
+    settings["hooks"]["MessageDisplay"] = json!([{"hooks": [{
+        "type": "command",
+        "command": program,
+        "args": args,
+        "timeout": 5,
+        "async": true,
+        "onFailure": "continue",
+    }]}]);
     if suggestions {
         settings["hooks"]["SubagentStop"] = json!([{"hooks": [{
             "type": "command",
@@ -1190,6 +1223,15 @@ pub(crate) fn prepare_approval_hook(
     ) {
         prune(dir, cutoff);
     }
+    let marker = reading_marker(&noyce_platform::noyce_home(), session_id);
+    let _ = std::fs::remove_file(&marker);
+    let marker = marker.to_string_lossy();
+    // Windows has no shell of its own; there the hook itself looks for the marker first.
+    let marker = if server.wsl {
+        noyce_platform::wsl::windows_to_wsl_path(&marker)
+    } else {
+        cfg!(unix).then(|| marker.into_owned())
+    };
     let written = path
         .parent()
         .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
@@ -1199,6 +1241,7 @@ pub(crate) fn prepare_approval_hook(
                 &server.command,
                 launch_status_line(repo, &server.command).as_deref(),
                 suggestions,
+                marker.as_deref(),
             )
             .to_string()
             .as_bytes(),
@@ -1689,12 +1732,61 @@ mod tests {
         assert!(antigravity_config_for(Path::new(r"\\wsl.localhost\Ubuntu\srv\proj")).is_none());
     }
 
+    /// Nobody reads the chat: the shell ends at once and Noyce is never started.
+    #[cfg(unix)]
     #[test]
-    fn launch_hook_settings_hold_only_the_marked_permission_hook() {
-        let settings = hook_settings(r"C:\N\noyce-hook.exe", None, false);
+    fn the_hook_for_the_reply_starts_noyce_only_while_someone_reads() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("dir");
+        let marker = reading_marker(dir.path(), "chat it's");
+        std::fs::create_dir_all(marker.parent().expect("parent")).expect("folder");
+        let (program, heard) = (dir.path().join("my noyce"), dir.path().join("heard"));
+        let script = format!(
+            "#!/bin/sh\n{{ echo \"$@\"; cat; }} > '{}'\n",
+            heard.display()
+        );
+        std::fs::write(&program, script).expect("program");
+        let runnable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&program, runnable).expect("runnable");
+        let program = program.to_string_lossy();
+        let settings = hook_settings(&program, None, false, Some(&marker.to_string_lossy()));
+        let hook = &settings["hooks"]["MessageDisplay"][0]["hooks"][0];
+        assert_eq!(hook["async"], true);
+        let args: Vec<&str> = hook["args"]
+            .as_array()
+            .expect("args")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let run = || {
+            let mut child = std::process::Command::new(hook["command"].as_str().expect("command"))
+                .args(&args)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn");
+            // The shell may be gone before it is written to.
+            let _ = child.stdin.take().expect("stdin").write_all(b"piece");
+            assert!(child.wait().expect("wait").success());
+        };
+        run();
+        assert!(!heard.exists());
+        std::fs::write(&marker, "").expect("marker");
+        run();
+        let heard = std::fs::read_to_string(&heard).expect("heard");
+        assert_eq!(heard, format!("hook {LAUNCH_HOOK_ARG}\npiece"));
+    }
+
+    #[test]
+    fn launch_hook_settings_hold_only_the_marked_hooks() {
+        let settings = hook_settings(r"C:\N\noyce-hook.exe", None, false, None);
         assert!(settings.get("statusLine").is_none());
         let hooks = settings["hooks"].as_object().expect("hooks");
-        assert_eq!(hooks.len(), 1);
+        assert_eq!(hooks.len(), 2);
+        // Claude must not wait for the one that hears the reply: it would hold up its own screen.
+        let writing = &settings["hooks"]["MessageDisplay"][0]["hooks"][0];
+        assert_eq!(writing["async"], true);
+        assert_eq!(writing["args"], json!(["hook", LAUNCH_HOOK_ARG]));
         let handler = &settings["hooks"]["PermissionRequest"][0]["hooks"][0];
         assert_eq!(handler["command"], r"C:\N\noyce-hook.exe");
         assert_eq!(handler["args"], json!(["hook", LAUNCH_HOOK_ARG]));
@@ -1709,8 +1801,8 @@ mod tests {
 
     #[test]
     fn suggested_messages_have_their_own_launch_hook() {
-        let settings = hook_settings("/opt/noyce/noyce-hook", None, true);
-        assert_eq!(settings["hooks"].as_object().expect("hooks").len(), 2);
+        let settings = hook_settings("/opt/noyce/noyce-hook", None, true, None);
+        assert_eq!(settings["hooks"].as_object().expect("hooks").len(), 3);
         let handler = &settings["hooks"]["SubagentStop"][0]["hooks"][0];
         assert_eq!(handler["command"], "/opt/noyce/noyce-hook");
         assert_eq!(handler["args"], json!(["hook", LAUNCH_HOOK_ARG]));
@@ -1787,7 +1879,7 @@ mod tests {
         );
         let line = status_line_for(&repo, &user, program, None);
         assert_eq!(line.as_deref(), Some("\"/opt/noyce/bin/noyce\" statusline"));
-        let settings = hook_settings(program, line.as_deref(), false);
+        let settings = hook_settings(program, line.as_deref(), false, None);
         assert_eq!(
             settings["statusLine"]["command"],
             line.as_deref().unwrap_or("")

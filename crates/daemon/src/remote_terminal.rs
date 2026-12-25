@@ -265,7 +265,14 @@ pub(crate) async fn resolve_terminal_host(
     host.filter(|host| {
         matches!(
             host.agent.as_str(),
-            "claude-code" | "claude" | "codex" | "antigravity" | "agy" | "terminal" | "generic-cli"
+            "claude-code"
+                | "claude"
+                | "codex"
+                | "antigravity"
+                | "agy"
+                | "acp"
+                | "terminal"
+                | "generic-cli"
         )
     })
     .ok_or_else(|| json!({"type": "error", "message": no_terminal_message(id)}))

@@ -30,6 +30,8 @@ function loadPrivacy({tables={},fetch,stores=[]}={}){
     '../../lib/supabase':{supabase:fakeSupabase(tables,log)},
     '../../lib/notifications':{disableDeviceNotifications:async(options)=>{log.push(['push',options]);return true;}},
     '../../lib/remote-device':{forgetAllDevices:async()=>{log.push(['forgetAllDevices']);}},
+    './outbox':{clearOutbox:async()=>{log.push(['clearOutbox']);}},
+    './offline-history':{clearAllOfflineHistory:async()=>{log.push(['clearAllOfflineHistory']);}},
   };
   const context={exports:{},require:(name)=>modules[name],fetch,AbortSignal,JSON,localStorage:stores[0],sessionStorage:stores[1],console};
   vm.runInNewContext(compile('../app-ui/data/account-privacy.ts'),context);
@@ -74,7 +76,7 @@ test('after the server deletes the account this device is cleared and signed out
   const {api,log}=loadPrivacy({stores:[local,session],fetch:async(url,init)=>{calls.push({url,auth:init.headers.Authorization,body:JSON.parse(init.body)});return {ok:true,json:async()=>({ok:true})};}});
   assert.equal((await api.deleteAccount('me@example.com')).ok,true);
   assert.deepEqual(calls,[{url:'/api/account/delete',auth:'Bearer session-token',body:{email:'me@example.com'}}]);
-  assert.deepEqual(log.map(e=>e[0]),['push','signOut','forgetAllDevices']);
+  assert.deepEqual(log.map(e=>e[0]),['push','signOut','forgetAllDevices','clearOutbox','clearAllOfflineHistory']);
   assert.equal(log[0][1].localOnly,true);
   assert.equal(log[1][1].scope,'local');
   assert.deepEqual([...local.map.keys()],['other-site']);

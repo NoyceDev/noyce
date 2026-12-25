@@ -7,12 +7,14 @@
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod copies;
 mod ctl;
 mod daemon_log;
 mod evals;
 mod export;
 mod integrate;
 mod jake;
+mod turn;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -85,6 +87,14 @@ enum Commands {
         /// Go back to the version that ran before this one.
         #[arg(long)]
         back: bool,
+        /// With --back: go back to the copy of your chats from before the update as well.
+        #[arg(long, requires = "back")]
+        with_copy: bool,
+    },
+    /// List the copies of your chats that Noyce keeps before an update, go back to one or delete one.
+    Copies {
+        #[command(subcommand)]
+        action: Option<copies::CopiesAction>,
     },
     /// Install a downloaded update of the desktop app and check that it starts.
     #[command(hide = true)]
@@ -271,6 +281,9 @@ enum Commands {
         #[command(flatten)]
         opts: ctl::CtlGlobalOpts,
     },
+    /// Run a heavy command when no other one runs: noyce turn -- cargo test. Alone, it shows who
+    /// runs and who waits. When Noyce is closed the command simply runs.
+    Turn(turn::TurnArgs),
     /// Jake, the assistant that works on your tickets: what he does, and what waits for you.
     Jake {
         #[command(subcommand)]
@@ -447,6 +460,7 @@ async fn run() -> Result<()> {
         attach_parent_console();
     }
     noyce_platform::keep_handles_private();
+    noyce_store::measure_free_space_with(noyce_platform::disk_free_bytes);
 
     let exe_is_installer = std::env::current_exe()
         .ok()
@@ -502,10 +516,15 @@ async fn run() -> Result<()> {
         Commands::Console { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Open { port } => cmd_daemon(&db_path, port, true, false).await,
         Commands::Dashboard { port } => cmd_daemon(&db_path, port, true, false).await,
-        Commands::Update { back } => noyce_daemon::update::install::update_command(back)
+        Commands::Update { back, with_copy } => {
+            noyce_daemon::update::install::update_command(back, |copy| {
+                with_copy || copies::wanted(copy)
+            })
             .await
             .map(|said| println!("{said}"))
-            .map_err(anyhow::Error::msg),
+            .map_err(anyhow::Error::msg)
+        }
+        Commands::Copies { action } => copies::run(&db_path, action),
         Commands::UpdateInstall {
             package,
             sha256,
@@ -568,6 +587,7 @@ async fn run() -> Result<()> {
         Commands::Worker { action, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Worker(action), opts).await)
         }
+        Commands::Turn(args) => exit_ctl(turn::run(args).await),
         Commands::Jake { action, opts } => {
             exit_ctl(ctl::run_ctl(ctl::CtlCommand::Jake(action), opts).await)
         }
@@ -688,7 +708,19 @@ fn cmd_hook(launch: bool) -> Result<()> {
             return Ok(());
         }
         Some("SubagentStop") => {
-            hook_suggestion(&payload);
+            if let Some(text) = noyce_core::suggestion::from_claude_hook(&payload) {
+                tell_host("/suggestion", &serde_json::json!({"text": text}));
+            }
+            return Ok(());
+        }
+        Some("MessageDisplay") => {
+            // Nobody has the chat open. Where there is a shell, it has looked already.
+            let read = std::env::var(noyce_pty::agent_tools::SESSION_ENV).is_ok_and(|id| {
+                noyce_pty::agent_tools::reading_marker(&noyce_home(), &id).exists()
+            });
+            if read && let Some(piece) = noyce_core::writing::from_claude_hook(&payload) {
+                tell_host("/writing", &serde_json::json!(piece));
+            }
             return Ok(());
         }
         _ => {}
@@ -743,13 +775,11 @@ fn launch_hook_present() -> bool {
     std::env::var(noyce_pty::agent_tools::LAUNCH_HOOK_ENV).as_deref() == Ok("1")
 }
 
-/// `SubagentStop` hook: hands the message Claude Code suggests next to the host of its chat,
-/// which keeps it in memory. Every failure is silent: the suggestion is then not shown in Noyce.
-fn hook_suggestion(payload: &serde_json::Value) {
+/// Hands what a Claude Code hook heard (the message it suggests next, a piece of the reply it is
+/// writing) to the host of its chat, which keeps it in memory. Every failure is silent: it is then
+/// not shown in Noyce.
+fn tell_host(path: &str, body: &serde_json::Value) {
     use noyce_daemon::approvals::client::{Endpoint, REPLY_BUDGET, call};
-    let Some(text) = noyce_core::suggestion::from_claude_hook(payload) else {
-        return;
-    };
     let Some(host) = std::env::var(noyce_pty::agent_tools::SESSION_ENV)
         .ok()
         .and_then(|id| noyce_pty::load_session_record(&id).ok())
@@ -762,8 +792,8 @@ fn hook_suggestion(payload: &serde_json::Value) {
             token: host.token,
         },
         "POST",
-        "/suggestion",
-        Some(&serde_json::json!({"text": text})),
+        path,
+        Some(body),
         REPLY_BUDGET,
     );
 }
@@ -1832,9 +1862,14 @@ async fn cmd_daemon(
         open_browser(&console_url);
     }
 
+    let mut goes_back = false;
     let served = tokio::select! {
         res = axum::serve(listener, router) => Some(res),
         _ = daemon_shutdown_signal() => None,
+        _ = noyce_daemon::api::stop_asked() => {
+            goes_back = true;
+            None
+        }
     };
     // Kill scrcpy servers, remove adb forwards, and close headless Chromium workers before exit.
     noyce_daemon::shutdown_device_streams().await;
@@ -1847,6 +1882,11 @@ async fn cmd_daemon(
     }
     tracing::info!("daemon stopped");
     drop(lock);
+    // An error, so that a service manager starts it again like the app does.
+    anyhow::ensure!(
+        !goes_back,
+        "Noyce stopped to go back to a copy of your chats. It does that when it starts: run this again."
+    );
     Ok(())
 }
 
@@ -2314,7 +2354,9 @@ async fn cmd_pty_host(
     let unattended = env_pairs
         .iter()
         .any(|(key, _)| key == noyce_pty::UNATTENDED_ENV);
-    if !unattended && noyce_pty::protocol_host::protocol_approvals_enabled(agent) {
+    // An agent of the person's own that speaks ACP (`acp`) has no other way to run.
+    if agent == "acp" || !unattended && noyce_pty::protocol_host::protocol_approvals_enabled(agent)
+    {
         let daemon: noyce_pty::protocol_host::DaemonEndpoint = std::sync::Arc::new(|| {
             noyce_daemon::approvals::client::Endpoint::from_daemon_info()
                 .map(|endpoint| (endpoint.port, endpoint.token))

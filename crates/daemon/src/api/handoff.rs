@@ -439,7 +439,12 @@ pub(super) fn handoff_error_response(error: crate::HandoffError) -> axum::respon
             .into_response();
     }
     // The console clears a busy refusal once the turn ends; other problems stay until dismissed.
-    let code = matches!(error, crate::HandoffError::Busy).then_some("busy");
+    let code = match &error {
+        crate::HandoffError::Busy => Some("busy"),
+        crate::HandoffError::Unconfirmed => Some(crate::receipts::UNCERTAIN),
+        _ => None,
+    };
+    let unconfirmed = crate::HandoffError::Unconfirmed.to_string();
     let (status, message) = match error {
         crate::HandoffError::ImportedSession => (
             StatusCode::FORBIDDEN,
@@ -469,6 +474,7 @@ pub(super) fn handoff_error_response(error: crate::HandoffError) -> axum::respon
             StatusCode::INTERNAL_SERVER_ERROR,
             "Conversation metadata could not be read. Reload and retry.",
         ),
+        crate::HandoffError::Unconfirmed => (StatusCode::BAD_GATEWAY, unconfirmed.as_str()),
         crate::HandoffError::Launch(_)
         | crate::HandoffError::Command(_)
         | crate::HandoffError::OrphanBusy => (

@@ -202,6 +202,10 @@ fn repeated_reads_stay_cheap_on_a_heavy_database() {
 /// needs none, so nothing grows without bound unnoticed.
 const TABLE_GROWTH: &[(&str, &str)] = &[
     (
+        "action_receipt",
+        "past the newest 1000, forgotten after 30 days",
+    ),
+    (
         "activity_dismissal",
         "one row per dismissed activity batch; removed with its chat",
     ),

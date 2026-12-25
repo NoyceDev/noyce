@@ -625,6 +625,22 @@ pub fn terminal_shell() -> (String, Vec<String>) {
     }
 }
 
+/// The program to start for a command as it is typed in a shell. Windows starts `npm` only by
+/// its full name, `npm.cmd`; other names, and all of them elsewhere, are found on their own.
+#[must_use]
+pub fn resolve_command(name: &str) -> std::path::PathBuf {
+    let path = Path::new(name);
+    if !cfg!(windows) || path.extension().is_some() || path.components().count() != 1 {
+        return path.to_path_buf();
+    }
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|dirs| std::env::split_paths(&dirs).collect::<Vec<_>>())
+        .flat_map(|dir| ["exe", "com", "cmd", "bat"].map(|ext| dir.join(path).with_extension(ext)))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 /// Resolves a native terminal executable on PATH or by an absolute path.
 ///
 /// Windows script shims require their native interpreter to be selected explicitly.

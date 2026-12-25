@@ -35,6 +35,8 @@ export interface CliStatus { supported: boolean; installed: boolean; linkPath: s
 
 export interface DesktopApi {
   setAppearance(theme: 'light' | 'dark'): Promise<void>;
+  /** The keys that still reach Noyce while a page in the browser pane has the keyboard. */
+  setShortcuts(keys: { action: string; key: string; control: boolean; meta: boolean; alt: boolean; shift: boolean }[]): Promise<void>;
   getVersion(): Promise<string>;
   bringToFront(): Promise<void>;
   chooseWorkspace(): Promise<string | null>;
@@ -51,6 +53,7 @@ export interface DesktopApi {
 
 const desktop: DesktopApi = Object.freeze({
   setAppearance: (theme: 'light' | 'dark'): Promise<void> => ipcRenderer.invoke('desktop:set-appearance', theme),
+  setShortcuts: (keys: unknown): Promise<void> => ipcRenderer.invoke('desktop:set-shortcuts', keys),
   getVersion: (): Promise<string> => ipcRenderer.invoke('desktop:get-version'),
   bringToFront: (): Promise<void> => ipcRenderer.invoke('desktop:bring-to-front'),
   chooseWorkspace: (): Promise<string | null> => ipcRenderer.invoke('desktop:choose-workspace'),

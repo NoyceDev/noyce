@@ -542,7 +542,8 @@ pub(crate) async fn wake_session_inner(
         // The chat moved on to another host (resumed or switched) after it was hibernated: start
         // it through the conversation, so the new host is the one the chat talks to. Waking the
         // old host id here would run a second agent the chat cannot see.
-        let spawn_result = if routed_elsewhere {
+        // An agent started from its own command is started from its profile again the same way.
+        let spawn_result = if routed_elsewhere || saved.agent == "acp" {
             crate::ensure_conversation_running(db, id)
                 .await
                 .map(|_| ())

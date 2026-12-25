@@ -24,6 +24,10 @@ const nextConfig = {
       { source: "/settings", destination: "/console#settings", permanent: true },
     ];
   },
+  // The worker that draws an agent's diagrams may reach nothing (the middleware skips /vendor).
+  async headers() {
+    return [{ source: "/vendor/mermaid-worker.js", headers: [{ key: "Content-Security-Policy", value: "default-src 'none'" }] }];
+  },
   async rewrites() {
     return [
       {

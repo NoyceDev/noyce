@@ -400,6 +400,7 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         kind if kind.starts_with("worktree_") => WORKTREES,
         "task_start_worktree" => TASKS,
         "orchestration_add"
+        | "orchestration_budget"
         | "orchestration_create"
         | "orchestration_run"
         | "orchestration_cancel"
@@ -501,7 +502,7 @@ pub(crate) fn http_topics(method: &Method, path: &str) -> &'static [&'static str
         ["command"] => NOTHING,
         ["sessions", "launch"] => CHATS,
         ["sessions", _] if method == Method::DELETE => DELETED_CHAT,
-        ["sessions", _, "worktree", ..] => WORKTREES,
+        ["sessions", _, "worktree", ..] | ["tidy", "worktrees"] => WORKTREES,
         [
             "sessions",
             _,

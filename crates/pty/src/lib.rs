@@ -1,6 +1,7 @@
 //! Agent launch validation, independent session hosting, and terminal sessions.
 
 pub mod acp_approvals;
+pub mod acp_log;
 pub mod agent_tools;
 pub mod claude_token;
 mod claude_trust;
@@ -9,11 +10,13 @@ pub mod mcp_servers;
 pub mod protocol_host;
 mod web_access;
 mod worktree_ports;
+mod writing;
 pub mod wsl;
 pub use web_access::{
     WEB_ACCESS_ENV, set_web_enabled, web_access_env, web_allowed, web_args, web_enabled,
 };
 pub use worktree_ports::worktree_lane;
+pub use writing::{Written, written};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
@@ -1231,6 +1234,14 @@ pub struct Scrollback {
     limit_message: Option<String>,
     /// The next message the agent said it suggests, in memory only. Offered while its box shows it.
     suggestion: String,
+    /// The message the agent is writing, in memory only.
+    writing: noyce_core::writing::Writing,
+    /// Reads it from the screen, for the agent that hands it to nobody (Codex in its terminal).
+    reply: Option<writing::ScreenReader>,
+    /// Its position when a reader last asked, and since when it has been that.
+    written: Option<(u64, std::time::Instant)>,
+    /// When a screen last asked what Claude Code is writing, while its marker is there.
+    reader: Option<std::time::Instant>,
     /// Claude said its credential was refused (only acted on for token launches).
     auth_failed: bool,
     total_bytes: u64,
@@ -1264,6 +1275,10 @@ impl Scrollback {
             parser: vt100::Parser::new(24, 80, 0),
             limit_message: None,
             suggestion: String::new(),
+            writing: noyce_core::writing::Writing::default(),
+            reply: None,
+            written: None,
+            reader: None,
             auth_failed: false,
             total_bytes: 0,
             live_start: 0,
@@ -1329,7 +1344,10 @@ impl Scrollback {
         if !self.auth_failed && claude_token::is_auth_failure(&String::from_utf8_lossy(data)) {
             self.auth_failed = true;
         }
-        self.parser.process(data);
+        match &mut self.reply {
+            Some(reply) => reply.draw(&mut self.parser, data, &mut self.writing),
+            None => self.parser.process(data),
+        }
         let keep = data.len().min(self.capacity);
         let remove = self
             .bytes
@@ -1585,16 +1603,7 @@ pub async fn run_pty_host_with_env(
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
-    let custom = if agent == "generic-cli" {
-        let raw = std::env::var(GENERIC_LAUNCH_ENV)
-            .map_err(|_| Error::Process("CLI launch metadata is missing".into()))?;
-        Some(
-            serde_json::from_str::<GenericLaunch>(&raw)
-                .map_err(|_| Error::Process("CLI launch metadata is invalid".into()))?,
-        )
-    } else {
-        None
-    };
+    let custom = (agent == "generic-cli").then(generic_launch).transpose()?;
     let unattended = env_overrides
         .iter()
         .find(|(key, _)| key == UNATTENDED_ENV)
@@ -2083,6 +2092,14 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
 
     let last_ctrl_c = Arc::new(Mutex::new(None));
     let final_screen = Arc::clone(&scrollback);
+    // The chat of an agent on another machine shows none of its messages, so none is read there.
+    if agent == "codex"
+        && !protocol
+        && screen_agent.is_none()
+        && let Ok(mut output) = scrollback.lock()
+    {
+        output.reply = Some(writing::ScreenReader::default());
+    }
     let state = Arc::new(HostState {
         // Screen rules follow the agent the terminal shows, not the program that shows it.
         agent: screen_agent.unwrap_or_else(|| agent.to_owned()),
@@ -2105,6 +2122,10 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         .route("/screen", get(host_screen_handler))
         .route("/stream", get(host_stream_handler))
         .route("/suggestion", post(host_suggestion_handler))
+        .route(
+            "/writing",
+            get(writing::get_handler).post(writing::post_handler),
+        )
         .route("/input", post(host_input_handler))
         .route("/retry-enter", post(host_retry_enter_handler))
         .route(
@@ -2424,7 +2445,12 @@ async fn host_health_handler(
             .map_or((None, false), |output| {
                 let flagged = output.limit_message.is_some();
                 (
-                    live_limit_message(&state.agent, &output.screen_rows(), flagged),
+                    // A protocol host was told by the agent itself, not by its screen.
+                    if state.protocol {
+                        output.limit_message.clone()
+                    } else {
+                        live_limit_message(&state.agent, &output.screen_rows(), flagged)
+                    },
                     output.auth_failed,
                 )
             });
@@ -2777,7 +2803,7 @@ fn limit_blocks_prompt(agent: &str, rows: &[String]) -> bool {
     if native_turn_state(agent, false, rows).busy == Some(true) {
         return false;
     }
-    let recent = screen_text_from_rows(rows);
+    let recent = noyce_core::quota::limit_words(&screen_text_from_rows(rows));
     let limit_pos = noyce_core::quota::LIMIT_MARKERS
         .iter()
         .filter_map(|marker| recent.rfind(marker))
@@ -3603,15 +3629,36 @@ pub struct GenericLaunch {
     /// that agent on this computer. `None` for any other program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_agent: Option<String>,
+    /// Set when the program is an ACP server: it is spoken to in that protocol, not shown in a
+    /// terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpAgent>,
+}
+
+/// An agent of the person's own that speaks ACP.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AcpAgent {
+    /// Its name in the person's list.
+    pub name: String,
+    /// The CLI profile it came from, to start it again.
+    pub profile: String,
 }
 
 const GENERIC_LAUNCH_ENV: &str = "NOYCE_INTERNAL_GENERIC_LAUNCH";
+
+/// The launch this host process was started with.
+fn generic_launch() -> Result<GenericLaunch, Error> {
+    let raw = std::env::var(GENERIC_LAUNCH_ENV)
+        .map_err(|_| Error::Process("CLI launch metadata is missing".into()))?;
+    serde_json::from_str(&raw).map_err(|_| Error::Process("CLI launch metadata is invalid".into()))
+}
 
 /// Environment key that names the shell a workspace terminal starts (a
 /// [`noyce_platform::shells::TerminalShell`] id). Without it the folder's default shell starts.
 pub const TERMINAL_SHELL_ENV: &str = "NOYCE_TERMINAL_SHELL";
 
-/// Starts a terminal-only agent using validated local launch metadata.
+/// Starts an agent of the person's own using validated local launch metadata: in a terminal, or
+/// over ACP when it speaks that. `resume` is the agent's own id of an ACP chat to go on with.
 ///
 /// # Errors
 /// Returns a process error if the host cannot be started.
@@ -3619,14 +3666,19 @@ pub async fn launch_generic_session(
     id: &str,
     workspace: &Path,
     launch: &GenericLaunch,
+    resume: Option<&str>,
 ) -> Result<SessionRecord, Error> {
     let json = serde_json::to_string(launch).map_err(|e| Error::Process(e.to_string()))?;
     launch_session_with_resume_and_env(
         id,
-        "generic-cli",
+        if launch.acp.is_some() {
+            "acp"
+        } else {
+            "generic-cli"
+        },
         workspace,
         None,
-        None,
+        resume,
         None,
         &[(GENERIC_LAUNCH_ENV.into(), json)],
     )
@@ -3675,7 +3727,7 @@ async fn start_host(
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
-    if agent != "generic-cli" {
+    if !matches!(agent, "generic-cli" | "acp") {
         let _ = launch_with_effort(agent, repo, model, resume_id, effort)?;
     }
     // Every launch checks the agent's CLI is installed where the chat runs, and says how to
@@ -3741,7 +3793,7 @@ async fn start_host(
         args.extend(["--effort".into(), effort.into()]);
     }
     for (key, value) in &env_overrides {
-        if agent != "generic-cli" || key != GENERIC_LAUNCH_ENV {
+        if key != GENERIC_LAUNCH_ENV {
             args.extend(["--env".into(), format!("{key}={value}")]);
         }
     }
@@ -7634,14 +7686,16 @@ pub fn discover_generic_clis_in(scan: &noyce_core::agent_cli::CliScan) -> Vec<Ge
 }
 
 fn generic_clis_with(installed: impl Fn(&str) -> bool) -> Vec<GenericCliSpec> {
+    let acp = noyce_core::acp::KNOWN;
     std::iter::once(("opencode", "OpenCode"))
         .chain(noyce_core::agent_cli::TERMINAL_AGENTS)
+        .chain(acp.iter().map(|agent| (agent.program, agent.name)))
         .map(|(binary, name)| GenericCliSpec {
             id: binary.to_owned(),
             name: name.to_owned(),
             binary: binary.to_owned(),
             installed: installed(binary),
-            raw_terminal: true,
+            raw_terminal: noyce_core::acp::known(binary).is_none(),
             structured_usage: false,
             resume: false,
         })
@@ -7872,7 +7926,11 @@ mod generic_cli_tests {
         let list = discover_generic_clis();
         assert!(list.iter().any(|c| c.id == "opencode"));
         for item in list {
-            assert!(item.raw_terminal);
+            // The agents known to speak ACP run through it, the others in their terminal.
+            assert_eq!(
+                item.raw_terminal,
+                noyce_core::acp::known(&item.binary).is_none()
+            );
             assert!(!item.structured_usage);
             assert!(!item.resume);
         }

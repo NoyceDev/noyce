@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const dist = (name) => require(process.env.NOYCE_DESKTOP_TEST_DIST
   ? path.join(process.env.NOYCE_DESKTOP_TEST_DIST, name) : `../dist/${name}`);
-const { ZoomStore, PermissionStore, CookieClock, DownloadList, JsonFile, stepZoom, shortcutFor, classifyLoadError, contextMenuItems, siteKey, BROWSER_PARTITION, DEFAULT_BROWSER_PROFILE_ID, normalizeBrowserProfileId, partitionForProfile } = dist('browser-profile.js');
+const { ZoomStore, PermissionStore, CookieClock, DownloadList, JsonFile, stepZoom, shortcutFor, setShellKeys, classifyLoadError, contextMenuItems, siteKey, BROWSER_PARTITION, DEFAULT_BROWSER_PROFILE_ID, normalizeBrowserProfileId, partitionForProfile } = dist('browser-profile.js');
 
 const tempFile = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-profile-')), name);
 
@@ -143,4 +143,28 @@ test('a failed save is reported instead of silently ignored', () => {
   const store = new JsonFile(file, () => ({}));
   store.write({ 'a.test': 1.5 });
   assert.ok(store.lastError, 'the failure is kept for the caller to show');
+});
+
+test('the keys a person set replace the default ones for a page in the browser pane', () => {
+  const press = (key, extra) => shortcutFor({ type: 'keyDown', key, ...extra });
+  setShellKeys([
+    { action: 'search', key: 'J', control: true, meta: false, alt: false, shift: false },
+    { action: 'commands', key: 'Y', control: false, meta: false, alt: true, shift: false },
+    { action: 'quick-open', key: 'N', control: false, meta: false, alt: false, shift: false },
+  ]);
+  assert.equal(press('j', { control: true }), 'search');
+  // Another alphabet on the same key.
+  assert.equal(press('о', { control: true, code: 'KeyJ' }), 'search');
+  assert.equal(press('y', { alt: true }), 'commands');
+  // The defaults are the person's no longer, and a bare letter stays with the page.
+  assert.equal(press('k', { control: true }), null);
+  assert.equal(press('p', { control: true }), null);
+  assert.equal(press('a', { control: true, shift: true }), null);
+  assert.equal(press('n'), null);
+  // The browser's own keys stay.
+  assert.equal(press('r', { control: true }), 'reload');
+  assert.throws(() => setShellKeys([{ action: 'reload', key: 'x', control: true, meta: false, alt: false, shift: false }]));
+  assert.throws(() => setShellKeys('x'));
+  setShellKeys([]);
+  assert.equal(press('k', { control: true }), null);
 });

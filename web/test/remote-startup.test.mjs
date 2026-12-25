@@ -112,6 +112,43 @@ test('a saved link opens the relay socket before the account session answers', a
   } finally { teardown(); }
 });
 
+test('the last link is known also when the saved chats wrote it down', async () => {
+  setup();
+  try {
+    localStorage.setItem('noyce-last-link', JSON.stringify({ owner: 'u1', desktopId: 'd1' }));
+    const { link, timeline } = build({ session: new Promise(() => undefined) });
+    link.reconnect();
+    await tick(40);
+    assert.deepEqual(timeline, ['session-asked', 'socket-opened']);
+  } finally { teardown(); }
+});
+
+test('choosing another computer never opens the relay to the last one', async () => {
+  setup();
+  try {
+    localStorage.setItem('noyce-last-link', JSON.stringify({ owner: 'u1', desktop: 'd1' }));
+    const { link } = build({ session: new Promise(() => undefined) });
+    const asked = [];
+    link.deps.savedDevice = async (_, desktop) => { asked.push(desktop); return undefined; };
+    link.selectHost('d2');
+    await tick(40);
+    assert.deepEqual(asked, ['d2']);
+    assert.equal(FakeSocket.all.length, 0);
+  } finally { teardown(); }
+});
+
+test('a computer added since the list was read is found, an unknown one is not', async () => {
+  setup();
+  try {
+    const { link, counts } = build();
+    assert.equal(await link.hasHost('d1'), true);
+    assert.equal(await link.hasHost('d1'), true);
+    assert.equal(counts.spawnt_desktops, 1);
+    assert.equal(await link.hasHost('nobody'), false);
+    assert.equal(link.desktopId, '');
+  } finally { teardown(); }
+});
+
 test('a saved offer the directory rejects is dropped and replaced by the fresh one', async () => {
   setup();
   try {
