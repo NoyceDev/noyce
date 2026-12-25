@@ -6768,8 +6768,8 @@ mod tests {
                 .expect("plan");
             sync_conversation_bindings(&db, &sessions, &hosted).expect("sync");
             assert!(!needs_conversation_binding_sync(&db, &sessions, &hosted));
-            for at in 0..2 {
-                let native = &sessions[at].id;
+            for (at, session) in sessions.iter().enumerate() {
+                let native = &session.id;
                 assert_eq!(db.conversation_id(native).unwrap(), format!("host-{at}"));
                 assert!(crate::workers::lookup_session_state(&db, &format!("host-{at}")).is_some());
             }
@@ -6840,7 +6840,7 @@ mod tests {
                 })
                 .expect("event");
             }
-            for at in 0..2 {
+            for (at, session) in sessions.iter().enumerate() {
                 let host = format!("host-{at}");
                 let known = binding_sessions(&db, &[&host], &hosted).expect("sessions");
                 let native = conversation_session_id(&host, &known, &hosted);
@@ -6848,7 +6848,7 @@ mod tests {
                 let ties = conversation_chat_needs_sync(&db, &host, &native, &known, &hosted);
                 assert_eq!(ties, at == 0, "{host_agent}");
                 let bound = active_conversation_id(&db, &host, &known, &hosted).expect("bound");
-                assert_eq!(bound, sessions[at].id);
+                assert_eq!(bound, session.id);
                 let shown = conversation_chat_readonly(&db, &host, &bound, None, None);
                 let shown: Vec<_> = shown
                     .expect("chat")
