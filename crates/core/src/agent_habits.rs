@@ -461,6 +461,7 @@ mod tests {
         // Opt-in per habit: flags forbidden command, protected file and missing limits check.
         let enforced = Habits {
             check_limits: true,
+            use_workers: true,
             enforce_check_limits: true,
             enforce_forbidden_commands: true,
             forbidden_commands: vec!["rm -rf".into()],

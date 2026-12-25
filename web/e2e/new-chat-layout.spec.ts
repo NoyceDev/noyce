@@ -234,12 +234,15 @@ test('the agent menu names the agents not installed here, with their install com
 for (const [width, height] of [[1440, 900], [390, 844]] as const) {
   test(`every install command, its Copy and Refresh are in full view and reached with the arrow keys at ${width} px (#719)`, async ({ page, openApp }) => {
     await page.setViewportSize({ width, height });
-    await world(page, { only: ['claude'] });
+    await world(page, { only: ['claude'], terminals: [{ id: 'gemini', name: 'Gemini CLI', binary: 'gemini' }], terminalsDelay: 3000 });
     await openApp('#/');
     await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Claude Code');
     await page.locator('.home .composer .bar > button[aria-haspopup="menu"]').first().click();
     const menu = page.getByRole('menu', { name: 'Agent' });
     const more = menu.getByRole('menuitem', { name: /^More agents: install / });
+    // The terminal agents above it come with a slower answer of their own. It shows up after them, so nothing moves it.
+    await expect(more).toBeVisible();
+    expect(await menu.getByRole('menuitemradio', { name: 'Gemini CLI' }).count()).toBe(1);
     await more.click();
     const copies = menu.getByRole('menuitem', { name: /^Copy the .* install command$/ });
     await expect(copies.first()).toBeVisible();

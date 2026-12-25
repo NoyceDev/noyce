@@ -600,7 +600,7 @@ fn lists(items: &[ListItem]) -> String {
 }
 
 /// Which ticket is meant, as `(source, id)`: `NOY-42`, `owner/repo#7`, or an address.
-fn ticket(said: &str) -> Option<(Option<EventSource>, String)> {
+pub(super) fn ticket(said: &str) -> Option<(Option<EventSource>, String)> {
     let said = said.trim().trim_end_matches('/');
     if let Some(path) = said.split("github.com/").nth(1) {
         let mut parts = path.split(['/', '#', '?']);
