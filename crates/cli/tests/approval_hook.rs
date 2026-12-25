@@ -359,7 +359,7 @@ fn a_suggested_message_goes_to_the_host_of_its_chat() {
 }
 
 /// A piece of the reply Claude Code is writing goes to the host of its chat, nothing is printed,
-/// and nothing of it is kept on disk. While nobody reads the chat it is not sent.
+/// and nothing of it is kept on disk.
 #[test]
 fn a_piece_of_the_reply_goes_to_the_host_of_its_chat() {
     let home = tempfile::tempdir().expect("home");
@@ -395,11 +395,6 @@ fn a_piece_of_the_reply_goes_to_the_host_of_its_chat() {
         assert!(output.status.success());
         assert!(output.stdout.is_empty() && output.stderr.is_empty());
     };
-    // The host takes one call only: had this piece been sent, it would be the one below.
-    run(pieces[1]);
-    let marker = home.path().join("agent-hooks").join("chat-1.read");
-    std::fs::create_dir_all(marker.parent().expect("parent")).expect("folder");
-    std::fs::write(&marker, "").expect("marker");
     let piece = pieces[2];
     run(piece);
     let seen = host.join().expect("host");

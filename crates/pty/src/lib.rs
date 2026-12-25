@@ -1649,6 +1649,9 @@ pub async fn run_pty_host_with_env(
         .as_ref()
         .map(|launch| agent_tools::generic_tools(session_id, child_cwd, &launch.mcp))
         .unwrap_or_default();
+    // Bound before the agent starts: Claude Code's hook for the reply names the port.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut reply_token = None;
     // Values the managed MCP servers' entries refer to (`${NOYCE_MCP_...}`).
     if custom.is_none() && override_command.is_none() {
         child_env.extend(
@@ -1659,10 +1662,25 @@ pub async fn run_pty_host_with_env(
         // The launch hook owns this chat's prompts. The flag travels with the process, so an
         // integrated hook stands down whichever Noyce home it reads (a WSL distro's included).
         let suggest = agent_tools::suggestions_for(agent, repo, &child_env);
-        let hooked =
-            agent_tools::prepare_approval_hook(session_id, repo, agent, suggest == Some(true));
+        let reply_port = if std::env::var_os(agent_tools::TELLS_REPLY_ENV).is_some() {
+            Some(listener.local_addr()?.port())
+        } else {
+            None
+        };
+        let hooked = agent_tools::prepare_approval_hook(
+            session_id,
+            repo,
+            agent,
+            suggest == Some(true),
+            reply_port,
+        );
         if hooked {
             agent_tools::mark_launch_hook(&mut child_env);
+        }
+        if hooked && reply_port.is_some() && wsl::target(repo).is_none() {
+            let token = new_token()?;
+            child_env.push((agent_tools::REPLY_TOKEN_ENV.to_owned(), token.clone()));
+            reply_token = Some(token);
         }
         // Turned on only with the hook that hears them; otherwise they would cost for nothing.
         if let Some(on) = suggest.filter(|on| hooked || !on) {
@@ -1671,11 +1689,7 @@ pub async fn run_pty_host_with_env(
         }
     }
     let env_overrides = child_env.as_slice();
-    let token = {
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).map_err(|e| Error::Process(e.to_string()))?;
-        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    };
+    let token = new_token()?;
 
     let log_path = session_file_path(session_id).with_extension("pty.log");
     let scrollback = Arc::new(Mutex::new(if custom.is_some() {
@@ -1778,6 +1792,7 @@ pub async fn run_pty_host_with_env(
             for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
             }
+            command.env_remove(agent_tools::TELLS_REPLY_ENV);
             // The daemon hands a Claude host the long-lived token in its environment only;
             // passed on explicitly so the agent gets it however the child inherits.
             if let Ok(token) = std::env::var(claude_token::ENV) {
@@ -1870,6 +1885,7 @@ pub async fn run_pty_host_with_env(
             for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
             }
+            command.env_remove(agent_tools::TELLS_REPLY_ENV);
             // The daemon hands a Claude host the long-lived token in its environment only;
             // passed on explicitly so the agent gets it however the child inherits.
             if let Ok(token) = std::env::var(claude_token::ENV) {
@@ -2010,6 +2026,8 @@ pub async fn run_pty_host_with_env(
     });
 
     serve_host(HostParts {
+        listener,
+        reply_token,
         session_id,
         agent,
         repo,
@@ -2032,8 +2050,19 @@ pub async fn run_pty_host_with_env(
     .await
 }
 
+/// A new random token for a loopback host.
+fn new_token() -> Result<String, Error> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| Error::Process(e.to_string()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Everything the loopback host needs once its child (PTY or protocol driver) is running.
 pub(crate) struct HostParts<'a> {
+    /// Bound to a free port of `127.0.0.1`.
+    pub(crate) listener: tokio::net::TcpListener,
+    /// What Claude Code's hook for the reply shows, when the launch carries one.
+    pub(crate) reply_token: Option<String>,
     pub(crate) exit_code: Option<Arc<Mutex<Option<u32>>>>,
     pub(crate) session_id: &'a str,
     pub(crate) agent: &'a str,
@@ -2056,9 +2085,11 @@ pub(crate) struct HostParts<'a> {
     pub(crate) screen_agent: Option<String>,
 }
 
-/// Binds the authenticated loopback listener, records the session and serves until the child exits.
+/// Records the session and serves its authenticated loopback listener until the child exits.
 pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
     let HostParts {
+        listener,
+        reply_token,
         exit_code,
         session_id,
         agent,
@@ -2076,8 +2107,6 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         turn,
         screen_agent,
     } = parts;
-    // Bind loopback HTTP/WebSocket listener
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let host_pid = std::process::id();
 
@@ -2105,6 +2134,7 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
     if let Ok(mut output) = scrollback.lock() {
         output.reflow = reflow::needed(session_id, agent, protocol);
     }
+    let heard = Arc::clone(&scrollback);
     // The chat of an agent on another machine shows none of its messages, so none is read there.
     if agent == "codex"
         && !protocol
@@ -2153,6 +2183,10 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .route("/stop", post(host_stop_handler))
         .with_state(state);
+    let app = match reply_token {
+        Some(token) => app.merge(writing::reply_hook(token, heard)),
+        None => app,
+    };
 
     let session_id_clean = session_id.to_owned();
     let shutdown = Arc::clone(&stopping);
@@ -3766,6 +3800,9 @@ async fn start_host(
         .map_err(|_| Error::Process("Could not look for installed shells. Try again.".into()))?
         .map_err(Error::Process)?;
     }
+    // Asked while the rest is prepared.
+    let tells_reply = matches!(agent, "claude" | "claude-code")
+        .then(|| tokio::spawn(agent_tools::tells_reply(repo.to_owned(), found.clone())));
     let workspace = repo.to_owned();
     let ports = tokio::task::spawn_blocking(move || worktree_ports::environment(&workspace))
         .await
@@ -3831,6 +3868,11 @@ async fn start_host(
     if let Some(scan) = found {
         cmd.env(wsl::HOST_SCAN_ENV, scan.to_string());
     }
+    if let Some(asked) = tells_reply
+        && asked.await.unwrap_or(false)
+    {
+        cmd.env(agent_tools::TELLS_REPLY_ENV, "1");
+    }
     // The host's startup error goes to a file beside the session, so a host that exits says why
     // (for example the agent could not be started) instead of the launch waiting out its deadline.
     let sessions = sessions_dir();
@@ -3862,6 +3904,7 @@ fn host_command(exe: &Path, args: &[String], env: &[&(String, String)]) -> std::
         .env_remove("CARGO_TARGET_DIR")
         .env_remove(UNATTENDED_ENV)
         .env_remove(PROJECT_TRUST_ENV)
+        .env_remove(agent_tools::TELLS_REPLY_ENV)
         .envs(env.iter().map(|pair| (&pair.0, &pair.1)));
     cmd
 }

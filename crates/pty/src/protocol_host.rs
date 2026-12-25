@@ -494,6 +494,7 @@ pub async fn run_protocol_host(
         refused: AtomicBool::new(false),
         resume: resume.map(ToOwned::to_owned),
     };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let driver_term = term.clone();
     let driver_busy = Arc::clone(&busy_flag);
     let driver_plan = Arc::clone(&plan);
@@ -545,6 +546,8 @@ pub async fn run_protocol_host(
         }
     }
     let served = serve_host(HostParts {
+        listener,
+        reply_token: None,
         exit_code: None,
         session_id,
         agent,
