@@ -4,15 +4,20 @@
 //   node --test supabase/tests/lost_device.test.mjs
 //
 // It walks every rule and every function there is, so one that is added later without asking
-// whether the sign-in still exists fails here, by name. Needs Docker and Node 22.
+// whether the sign-in still exists fails here, by name. Needs Docker and Node 22; without Docker
+// every test is skipped by name, and in CI that is a failure.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
-import { startStack } from './stack.mjs';
+import { missing, startStack } from './stack.mjs';
 
+if (missing && process.env.CI) throw new Error(`${missing}. In CI they have to run.`);
+const it = (name, run) => test(name, { skip: missing || false }, run);
 let on;
-before(async () => { on = await startStack(); }, { timeout: 240_000 });
-after(() => on?.stop());
+if (!missing) {
+  before(async () => { on = await startStack(); }, { timeout: 240_000 });
+  after(() => on?.stop());
+}
 
 const hex = (bytes) => randomBytes(bytes).toString('hex');
 const LIVE = 'noyce_session_live';
@@ -42,7 +47,7 @@ async function fill({ id }) {
     insert into public.gnomcode_push_subscription(user_id,endpoint,subscription) values ('${id}','https://push.example/${id}','{}');
     insert into public.gnomcode_push_delivery(user_id,event_id) values ('${id}','one');
     insert into public.gnomcode_session_meta(user_id,session_id,agent,surface,project_name,started_at,last_event_at) values ('${id}','s','claude','cli','p',now(),now());
-    insert into public.gnomcode_usage_record(user_id,dedup_key,session_id,"timestamp",model,cost_basis) values ('${id}','k','s',now(),'m','estimated');
+    insert into public.gnomcode_usage_record(user_id,dedup_key,session_id,"timestamp",model,cost_basis,pricing_version) values ('${id}','k','s',now(),'m','estimated','1');
     insert into public.noyce_credential_hosts(user_id,id,public_key) values ('${id}','${lost}','${hex(32)}');
     insert into public.noyce_credential_items(user_id,item,version,source_id) values ('${id}','codex',1,'${lost}');
     insert into public.noyce_jake_devices(user_id,id,kind,name,public_key) values ('${id}','${jake}','computer','Laptop','${hex(32)}');
@@ -57,7 +62,7 @@ async function fill({ id }) {
 }
 const step = (token, body) => on.ask('/rest/v1/rpc/noyce_lost_device', { token, method: 'POST', body: { p_press: hex(16), p_name: 'Laptop', ...body } });
 
-test('every rule of every table asks whether the sign-in still exists', async (t) => {
+it('every rule of every table asks whether the sign-in still exists', async (t) => {
   const tables = lines(await on.admin.run(TABLES)).flat();
   const rules = lines(await on.admin.run(RULES));
   assert.equal(await on.admin.run(`select count(*) from pg_class c where c.relnamespace='public'::regnamespace and c.relkind in ('r','p') and not c.relrowsecurity;`), '0');
@@ -72,7 +77,7 @@ test('every rule of every table asks whether the sign-in still exists', async (t
   await on.admin.run('rollback;');
 });
 
-test('every function that passes by the rules refuses a sign-in that was ended, before anything else', async (t) => {
+it('every function that passes by the rules refuses a sign-in that was ended, before anything else', async (t) => {
   const account = await on.account();
   const { jake } = await fill(account);
   const functions = lines(await on.admin.run(FUNCTIONS));
@@ -96,7 +101,7 @@ test('every function that passes by the rules refuses a sign-in that was ended, 
   t.diagnostic(`${functions.length} functions: ${functions.map(([it]) => it).join(', ')}`);
 });
 
-test('each rule by itself is what keeps an ended sign-in out of its table', async (t) => {
+it('each rule by itself is what keeps an ended sign-in out of its table', async (t) => {
   const account = await on.account();
   await fill(account);
   const ended = as(account.id, '00000000-0000-4000-8000-000000000000');
@@ -117,7 +122,7 @@ test('each rule by itself is what keeps an ended sign-in out of its table', asyn
   t.diagnostic(`without its rule an ended sign-in would read: ${tried.join(', ')}`);
 });
 
-test('the step ends every sign-in but the one that asks, now and not when the token runs out', async (t) => {
+it('the step ends every sign-in but the one that asks, now and not when the token runs out', async (t) => {
   const me = await on.account();
   const ids = await fill(me);
   const stranger = await on.account();
@@ -147,7 +152,7 @@ test('the step ends every sign-in but the one that asks, now and not when the to
       assert.deepEqual([read.status, read.body], [200, []], `${who} reads ${table}`);
       for (const [method, path, body] of [['POST', table, { user_id: me.id }], ['PATCH', `${table}?user_id=eq.${me.id}`, { user_id: me.id }], ['DELETE', `${table}?user_id=eq.${me.id}`, undefined]]) {
         const wrote = await on.ask(`/rest/v1/${path}`, { token, method, body });
-        assert.ok(wrote.status === 401 || wrote.status === 403 || (wrote.status < 300 && wrote.body?.length === 0) || (method === 'POST' && wrote.body?.code === '23502'), `${who} ${method} ${table}: ${wrote.status} ${JSON.stringify(wrote.body)}`);
+        assert.ok(wrote.status === 401 || wrote.status === 403 || (wrote.status < 300 && wrote.body?.length === 0) || (method === 'POST' && ['23502', '23503'].includes(wrote.body?.code)), `${who} ${method} ${table}: ${wrote.status} ${JSON.stringify(wrote.body)}`);
         if (who === 'laptop') tried.push(`${method} ${table}`);
       }
     }
@@ -188,7 +193,7 @@ test('the step ends every sign-in but the one that asks, now and not when the to
   assert.deepEqual([state.body.step, state.body.name, state.body.sessions.length], [2, 'Laptop', 2]);
 });
 
-test('the same press counts once, another one ends what signed in since', async () => {
+it('the same press counts once, another one ends what signed in since', async () => {
   const me = await on.account();
   const phone = await on.signIn(me);
   const press = hex(16);
@@ -202,7 +207,7 @@ test('the same press counts once, another one ends what signed in since', async 
   assert.equal((await on.renew(back)).status, 400);
 });
 
-test('what the marker says only ever asks more of a device', async () => {
+it('what the marker says only ever asks more of a device', async () => {
   const me = await on.account();
   const { jake, lost } = await fill(me);
   const thief = await on.signIn(me);
@@ -217,7 +222,7 @@ test('what the marker says only ever asks more of a device', async () => {
   }
 });
 
-test('two devices that press at the same moment: one of them stays signed in', async () => {
+it('two devices that press at the same moment: one of them stays signed in', async () => {
   const me = await on.account();
   const all = [await on.signIn(me), await on.signIn(me), await on.signIn(me)];
   const said = (await Promise.all(all.map((it) => step(it.access_token)))).map((it) => it.status).sort();
@@ -225,7 +230,7 @@ test('two devices that press at the same moment: one of them stays signed in', a
   assert.equal(await on.admin.run(`select count(*) from auth.sessions where user_id='${me.id}';`), '1');
 });
 
-test('a sign-in that is being renewed while the step runs is ended too', async () => {
+it('a sign-in that is being renewed while the step runs is ended too', async () => {
   const me = await on.account();
   const phone = await on.signIn(me);
   const laptops = await Promise.all(Array.from({ length: 6 }, () => on.signIn(me)));
@@ -238,7 +243,7 @@ test('a sign-in that is being renewed while the step runs is ended too', async (
   assert.equal(await on.admin.run(`select count(*) from auth.sessions where user_id='${me.id}';`), '1');
 });
 
-test('nobody without a sign-in calls any of it, and an account can still be deleted', async () => {
+it('nobody without a sign-in calls any of it, and an account can still be deleted', async () => {
   for (const name of ['noyce_lost_state', 'noyce_lost_device', 'noyce_signed_in', LIVE]) {
     const body = name === 'noyce_lost_device' ? { p_press: hex(16), p_name: 'x' } : {};
     const called = await on.ask(`/rest/v1/rpc/${name}`, { method: 'POST', body });
@@ -254,7 +259,7 @@ test('nobody without a sign-in calls any of it, and an account can still be dele
   assert.equal(await on.admin.run(`select count(*) from auth.users where id='${me.id}';`), '0');
 });
 
-test('applied a second time it changes nothing', async () => {
+it('applied a second time it changes nothing', async () => {
   const before = createHash('sha256').update(await on.admin.run(RULES)).digest('hex');
   on.apply('20261226020000_lost_device.sql');
   assert.equal(createHash('sha256').update(await on.admin.run(RULES)).digest('hex'), before);

@@ -9,17 +9,17 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
+import { GOTRUE, POSTGRES, POSTGREST } from './images.mjs';
 
-const IMAGES = {
-  db: 'public.ecr.aws/supabase/postgres:17.6.1.171',
-  auth: 'public.ecr.aws/supabase/gotrue:v2.197.0',
-  rest: 'public.ecr.aws/supabase/postgrest:v16.3',
-};
 const FOLDER = new URL('../migrations/', import.meta.url);
 export const migrations = () => readdirSync(FOLDER).filter((it) => it.endsWith('.sql')).sort();
 export const migration = (file) => readFileSync(new URL(file, FOLDER), 'utf8');
 
 const docker = (args, input) => execFileSync('docker', args, { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+/** Why it cannot start here, or nothing. */
+export const missing = (() => {
+  try { docker(['version', '--format', '{{.Server.Version}}']); return ''; } catch { return 'Docker does not answer here, and these tests need an account service of their own'; }
+})();
 const quiet = (args) => { try { docker(args); } catch { /* never started */ } };
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 export async function until(what, ready, ms = 60_000) {
@@ -86,26 +86,26 @@ export async function startStack({ only = () => true } = {}) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { void stop(); process.exit(1); });
   try {
     docker(['network', 'create', id]);
-    docker(['run', '-d', '--name', db, '--network', id, '-e', `POSTGRES_PASSWORD=${password}`, IMAGES.db]);
+    docker(['run', '-d', '--rm', '--memory', '1g', '--name', db, '--network', id, '-e', `POSTGRES_PASSWORD=${password}`, POSTGRES]);
     // It restarts once while it sets itself up; only the final server listens on TCP.
     await until('Postgres', () => docker(['exec', db, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
     const session = (user) => { const it = new Session(db, password, user); open.push(it); return it; };
     const root = session('supabase_admin');
     await until('the database user', () => root.run('select 1;'));
     await root.run(`alter role authenticator login password '${password}'; alter role supabase_auth_admin login password '${password}';`);
-    docker(['run', '-d', '--name', auth, '--network', id, '-p', '127.0.0.1::9999',
+    docker(['run', '-d', '--rm', '--memory', '256m', '--name', auth, '--network', id, '-p', '127.0.0.1::9999',
       '-e', 'GOTRUE_API_HOST=0.0.0.0', '-e', 'GOTRUE_API_PORT=9999', '-e', 'API_EXTERNAL_URL=http://127.0.0.1', '-e', 'GOTRUE_SITE_URL=http://127.0.0.1',
       '-e', 'GOTRUE_DB_DRIVER=postgres', '-e', `GOTRUE_DB_DATABASE_URL=postgres://supabase_auth_admin:${password}@${db}:5432/postgres`,
       '-e', `GOTRUE_JWT_SECRET=${secret}`, '-e', 'GOTRUE_JWT_EXP=3600', '-e', 'GOTRUE_JWT_AUD=authenticated', '-e', 'GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated',
-      '-e', 'GOTRUE_EXTERNAL_EMAIL_ENABLED=true', '-e', 'GOTRUE_MAILER_AUTOCONFIRM=true', '-e', 'GOTRUE_DISABLE_SIGNUP=false', IMAGES.auth]);
+      '-e', 'GOTRUE_EXTERNAL_EMAIL_ENABLED=true', '-e', 'GOTRUE_MAILER_AUTOCONFIRM=true', '-e', 'GOTRUE_DISABLE_SIGNUP=false', GOTRUE]);
     const port = (name, inside) => docker(['port', name, inside]).trim().split('\n')[0].split(':').pop();
     const authPort = port(auth, '9999');
     await until('the sign-in service', async () => (await fetch(`http://127.0.0.1:${authPort}/health`)).ok);
     const admin = session();
     const apply = (file) => docker(['exec', '-i', '-e', `PGPASSWORD=${password}`, db, 'psql', '-Xq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'postgres', 'postgres'], migration(file));
     for (const file of migrations().filter(only)) apply(file);
-    docker(['run', '-d', '--name', rest, '--network', id, '-p', '127.0.0.1::3000', '-e', `PGRST_DB_URI=postgres://authenticator:${password}@${db}:5432/postgres`,
-      '-e', 'PGRST_DB_SCHEMAS=public', '-e', 'PGRST_DB_ANON_ROLE=anon', '-e', `PGRST_JWT_SECRET=${secret}`, IMAGES.rest]);
+    docker(['run', '-d', '--rm', '--memory', '256m', '--name', rest, '--network', id, '-p', '127.0.0.1::3000', '-e', `PGRST_DB_URI=postgres://authenticator:${password}@${db}:5432/postgres`,
+      '-e', 'PGRST_DB_SCHEMAS=public', '-e', 'PGRST_DB_ANON_ROLE=anon', '-e', `PGRST_JWT_SECRET=${secret}`, POSTGREST]);
     const restPort = port(rest, '3000');
     await until('PostgREST', async () => (await fetch(`http://127.0.0.1:${restPort}/`)).status < 500);
 
