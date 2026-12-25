@@ -70,7 +70,10 @@ class Computer {
   }
   jake(op: string, more: Record<string, unknown> = {}) { return this.ask({ type: 'jake', op, ...more }); }
   devices(op: string, more: Record<string, unknown> = {}) { return this.ask({ type: 'jake_devices', op, ...more }); }
-  say(id: string) { return this.jake('say', { id, text: `This is ${id}.` }); }
+  async say(what: string) {
+    const said = await this.jake('say', { id: what.replaceAll(' ', '-'), text: `This is ${what}.` });
+    expect(said.type, JSON.stringify(said)).not.toBe('error');
+  }
   /** How often it knows a message. */
   async knows(id: string) { return ((await this.jake('thread')).messages ?? []).filter((it) => it.text === `This is ${id}.`).length; }
   async has() {
@@ -187,8 +190,7 @@ test('a computer that quits hands him over in seconds, and one that slept writes
     await wait(2_500);
     const from = account.asked.length;
     two.child!.kill('SIGCONT');
-    const said = await two.say('in the morning');
-    expect(said.type).not.toBe('error');
+    await two.say('in the morning');
     await seconds('its message to be with him', async () => await one.knows('in the morning') === 1, 10);
     await seconds('it to know what he did', async () => await two.knows('at night') === 1, 10);
     const wrote = account.asked.slice(from).filter((it) => it.who === 'two' && it.path === 'rpc/noyce_jake_put_all' && it.status < 300);
