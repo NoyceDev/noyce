@@ -588,7 +588,8 @@ export class LocalSource implements Source {
   /**
    * The desktop's change notices (see data/changes.ts) over one long-lived request that reopens
    * on its own. After it reopens, everything reloads once: changes may have happened meanwhile.
-   * A desktop too old to send notices answers 404 and is asked again rarely.
+   * A restarted service is back within seconds, so it is asked at least every 5 s. A desktop too
+   * old to send notices answers 404 and is asked again rarely.
    */
   onDataChanged(fn: (change: { topics: string[]; deleted?: string[]; chats?: string[] }) => void): () => void {
     let stopped = false;
@@ -598,9 +599,10 @@ export class LocalSource implements Source {
       let wait = 1000;
       while (!stopped) {
         controller = new AbortController();
+        let tooOld = false;
         try {
           const response = await fetch('/api/v1/changes', { headers: token() ? { Authorization: `Bearer ${token()}` } : {}, signal: controller.signal });
-          if (response.status === 404) wait = 60000;
+          tooOld = response.status === 404;
           if (!response.ok || !response.body) throw new Error(`changes ${response.status}`);
           if (opened) fn({ topics: ['*'] });
           opened = true;
@@ -627,8 +629,8 @@ export class LocalSource implements Source {
           }
         } catch { /* the desktop is restarting or the link dropped: try again below */ }
         if (stopped) return;
-        await new Promise((resolve) => setTimeout(resolve, wait));
-        wait = Math.min(wait * 2, 60000);
+        await new Promise((resolve) => setTimeout(resolve, tooOld ? 60000 : wait));
+        wait = Math.min(wait * 2, 5000);
       }
     };
     void run();
