@@ -371,6 +371,19 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   expect(box?.width).toBe(390);
 });
 
+test('in a low computer window the chats keep their rows and Settings is reached by scrolling', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 960, height: 460 });
+  await openApp();
+  const bar = page.getByRole('navigation', { name: 'Projects and chats' });
+  expect((await bar.locator('.sidebar-tree-wrap').boundingBox())!.height).toBeGreaterThanOrEqual(160);
+  const settings = bar.getByRole('button', { name: 'Settings', exact: true });
+  expect((await settings.boundingBox())!.height).toBe(40);
+  await bar.locator('.chat-row').first().click();
+  await expect(page).toHaveURL(/#\/chat\//);
+  await settings.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+
 test('on a short phone the chats keep a good part of the drawer, and what the tabs have is not there twice', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 360, height: 560 });
   await openApp();

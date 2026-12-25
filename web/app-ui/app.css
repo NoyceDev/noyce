@@ -270,7 +270,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 /* Without the sidebar the first panel needs the same margin as the right edge. */
 .body[data-sidebar-open='false'], .body:not(:has(> .sidebar-shell:not([data-collapsed='true']))) { padding-left: 0; }
 .sidebar-shell { display: flex; flex: 0 0 auto; min-width: 0; }
-.sidebar-tree-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.sidebar-tree-wrap { display: flex; flex-direction: column; flex: 1; min-height: 160px; }
 @media (min-width: 761px) {
   /* Open and closed share one layout: the sidebar keeps its full width underneath and the shell
      reveals it as it grows, so the icons never move and the labels and chats slide into view.
@@ -401,7 +401,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 .btn.primary:disabled, .btn.primary[aria-disabled='true'] { background: var(--selected); color: var(--muted); opacity: 1; box-shadow: inset 0 0 0 1px var(--line-strong); }
 
 /* Sidebar */
-.sidebar { flex-shrink: 0; display: flex; flex-direction: column; padding: 0 var(--s3); min-width: 0; }
+/* In a low window, or under a stack of approvals, the chats keep a few rows and the whole bar scrolls. */
+.sidebar { flex-shrink: 0; display: flex; flex-direction: column; padding: 0 var(--s3); min-width: 0; overflow: hidden auto; }
+.sidebar > .nav-row { flex-shrink: 0; }
 .new-chat { height: var(--h-md); display: flex; align-items: center; gap: 10px; padding: 0 14px; border-radius: 10px; background: var(--hover); border: 1px solid var(--line-strong); color: var(--text); font-weight: 500; }
 .new-chat:hover { background: var(--selected); }
 .nav-row { height: 36px; width: 100%; display: flex; align-items: center; gap: 10px; padding: 0 14px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); text-align: left; text-decoration: none; }
@@ -1229,10 +1231,9 @@ a.btn { text-decoration: none; cursor: pointer; }
   .resizer { display: none; }
   .sidebar, .overview, .diff-pane { position: fixed; top: var(--top-bar); bottom: calc(64px + env(safe-area-inset-bottom)); left: 0; right: 0; width: auto !important; max-width: none; margin: 0; z-index: 30; border-radius: 0; background: var(--canvas); }
   .diff-pane { z-index: 31; }
-  .sidebar { z-index: 32; overflow-y: auto; }
+  .sidebar { z-index: 32; }
   /* The tabs below have these; the room goes to the chats. */
   .sidebar > .nav-row[data-tab] { display: none; }
-  .sidebar-tree-wrap { min-height: 160px; }
   .app:has(> .tabs[data-in-chat='true']) :is(.overview, .diff-pane) { bottom: env(safe-area-inset-bottom); }
   .panel { border-radius: 0; border-width: 0; box-shadow: none; }
   .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 64px; border-top: 1px solid var(--line); flex-shrink: 0; padding-bottom: env(safe-area-inset-bottom); }
