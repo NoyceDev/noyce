@@ -1664,3 +1664,7 @@ fn what_is_saved_comes_back_and_what_is_not_a_state_is_none() {
     std::fs::write(&path, b"{ not json").unwrap();
     assert_eq!(load(&path), State::default());
 }
+
+/// Proofs of the review of 2026-12-25: tests that pass while a finding stands.
+#[path = "devices_review_tests.rs"]
+mod review;
