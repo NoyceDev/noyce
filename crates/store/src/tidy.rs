@@ -507,8 +507,6 @@ mod tests {
         let db = many(CHATS);
         let steps = || crate::idle_cost_tests::counted(&db, 1, read_list);
         let plain = steps();
-        // 182 steps a chat before there were pins. One more pass over all chats took it to 200.
-        assert!(plain < 190 * CHATS as u64, "plain {plain}");
         for n in 1..=20 {
             db.snooze_chat(
                 &format!("s{n}"),

@@ -728,11 +728,12 @@ impl Database {
             rusqlite::params_from_iter(count_params),
             |row| row.get(0),
         )?;
-        let matching = format!(
-            r#"
+        let matching = |from: &str| {
+            format!(
+                r#"
                 SELECT s.*, p.name AS project_name,
                     CASE WHEN ({child_page} OR {hosted_tool_page} OR s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))) THEN 1 ELSE 0 END AS active_rank
-                FROM session s JOIN project p ON s.project_id = p.id
+                FROM {from} p ON s.project_id = p.id
                 WHERE (?4 IS NULL OR s.project_id = ?4) AND s.surface <> 'cloud' AND s.parent_session_id IS NULL AND s.id NOT GLOB 'codex:ctc_*' AND s.id NOT GLOB 'codex:ctco_*' AND s.id NOT GLOB 'codex:fc_*' AND s.id NOT GLOB 'codex:call_*' AND s.id NOT GLOB 'codex:rs_*' AND s.id NOT GLOB 'codex:msg_*' AND NOT EXISTS (SELECT 1 FROM hidden_conversation hc WHERE hc.id = s.id) AND (?1 = 'all' OR s.agent = ?1)
                   AND (?2 = 'all'
                     OR (?2 = 'ended' AND s.state = 'ended')
@@ -740,15 +741,17 @@ impl Database {
                    OR (?2 = 'ongoing' AND ({child_page} OR {hosted_tool_page} OR (s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))) OR (s.state = 'idle' AND julianday(s.last_event_at) >= julianday(?3))))
                    OR (?2 = 'active' AND ({child_page} OR {hosted_tool_page} OR s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))))
                     OR (?2 = 'idle' AND s.state = 'idle'))"#
-        );
+            )
+        };
         // Pinned chats are read by their ids, and left out of the person's own chats by the lookup
-        // every row has there anyway, so they never cause another pass over all chats.
+        // every row has there anyway, so they never cause another pass over all chats. CROSS JOIN
+        // makes SQLite start from the pins; left to choose, it walks through every chat.
+        let by_pin = matching("pinned k CROSS JOIN session s ON s.id = k.id CROSS JOIN project");
+        let matching = matching("session s JOIN project");
         let (pinned, pinned_rows, or_pinned) = if has_pins {
             (
                 format!("pinned AS MATERIALIZED ({}),", crate::tidy::PINNED_SESSIONS),
-                format!(
-                    "UNION ALL {matching} AND s.id IN (SELECT id FROM pinned) AND s.id NOT IN (SELECT id FROM newest)"
-                ),
+                format!("UNION ALL {by_pin} AND s.id NOT IN (SELECT id FROM newest)"),
                 "UNION ALL SELECT id FROM pinned",
             )
         } else {
