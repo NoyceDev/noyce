@@ -84,6 +84,7 @@ export function LostDevice({ source, start }: { source: Source; start?: { id: st
   return (
     <>
       <Group title="Lost a device?">
+        {said && <p className="set-row set-desc" role="status">{said}</p>}
         {view.owed && (
           <Row title={`Not finished: ${view.owed.name}`} desc={<span role="status">{view.owed.message}</span>}>
             <button type="button" className="btn sm outline" onClick={() => void take({ name: view.owed!.name })}>Try again</button>
@@ -109,7 +110,6 @@ export function LostDevice({ source, start }: { source: Source; start?: { id: st
           </Row>
         )}
         {open && Boolean(view.step) && <StillOnIt here={source.kind === 'local'} left={left.length > 0} />}
-        {said && <p className="set-row set-desc" role="status">{said}</p>}
         {error && <p className="set-row error small" role="alert">{error}</p>}
       </Group>
       {picking && <PickLost source={source} view={view} first={picking === true ? undefined : picking.id} onCancel={() => setPicking(null)} onTake={async (it) => { await take(it); if (alive.current) setPicking(null); }} />}

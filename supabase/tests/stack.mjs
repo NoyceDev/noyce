@@ -145,7 +145,7 @@ export async function startStack({ only = () => true } = {}) {
     const signIn = async ({ email }, agent = 'Mozilla/5.0 (Windows NT 10.0) Chrome/140') =>
       ok(await ask('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password }, headers: { 'user-agent': agent } }), 'sign in');
     const renew = (signed) => ask('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: signed.refresh_token } });
-    return { url, key, admin, root, session, apply, ask, account, signIn, renew, sign, claims, stop, containers: { db, auth, rest } };
+    return { url, key, password, admin, root, session, apply, ask, account, signIn, renew, sign, claims, stop, containers: { db, auth, rest } };
   } catch (error) {
     await stop();
     throw error;

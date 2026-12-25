@@ -58,7 +58,7 @@ for (const [width, scheme] of [[1280, 'light'], [320, 'dark']] as const) {
     await expect(dialog.getByRole('heading')).toHaveText('Stop laptop from reading Jake?');
     expect(await sent(page)).toEqual([{ name: 'laptop', desktop: id('2'), jake: id('b') }, { type: 'jake_devices', op: 'remove', device: id('b') }]);
     await expect(dialog.getByRole('checkbox')).toHaveCount(2);
-    await dialog.getByRole('button', { name: 'Remove' }).click();
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(dialog.getByLabel('Recovery code')).toHaveText('NEW1-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE');
     await dialog.getByRole('button', { name: 'I saved it' }).click();
     await expect(dialog).toHaveCount(0);
