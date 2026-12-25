@@ -6,6 +6,7 @@
 use super::account::{Seated, Storage};
 use super::devices_cloud::{CloudError, bytea, hex, unhex};
 use super::house::{House, Moment, Seat, World};
+use super::sign_ins;
 use crate::automation::store;
 use chrono::{DateTime, Duration as Span, Utc};
 use futures_util::future::BoxFuture;
@@ -473,6 +474,8 @@ pub(super) struct Here {
     pub slept: StdMutex<Duration>,
     pub copy: AtomicBool,
     pub busy: AtomicBool,
+    /// The profile whose sign-ins it shares, in the tests of those.
+    pub profile: StdMutex<Option<String>>,
     /// What it was told to do.
     pub did: StdMutex<Vec<String>>,
 }
@@ -566,7 +569,25 @@ impl World for Here {
         })
     }
 
+    fn left(&self, last: bool) -> BoxFuture<'_, Result<(), String>> {
+        self.note(format!("left {last}"));
+        let profile = self.profile.lock().unwrap().clone();
+        Box::pin(async move {
+            match profile {
+                Some(profile) => sign_ins::left(&self.db, &profile, last).await,
+                None => Ok(()),
+            }
+        })
+    }
+
     fn ask(&self, from: String, request: Value, far: bool) -> BoxFuture<'_, ()> {
+        let profile = self.profile.lock().unwrap().clone();
+        if let Some(profile) = profile.filter(|_| request["type"] == "jake_sign_in") {
+            return Box::pin(async move {
+                let taken = sign_ins::asked(&self.db, &profile, &request).await;
+                self.note(format!("sign-in {}", taken.is_ok()));
+            });
+        }
         self.note(format!(
             "ask {} {from} {far}",
             request["op"].as_str().unwrap_or_default()
@@ -577,7 +598,7 @@ impl World for Here {
 
 /// One of the person's computers with Noyce on it.
 pub(super) struct Computer {
-    pub house: House,
+    pub house: Arc<House>,
     pub db: Arc<Mutex<Database>>,
     pub line: Arc<Line>,
     pub world: Arc<Here>,
@@ -596,6 +617,7 @@ impl Computer {
             slept: StdMutex::default(),
             copy: AtomicBool::new(false),
             busy: AtomicBool::new(false),
+            profile: StdMutex::default(),
             did: StdMutex::default(),
         });
         let it = Self::start(db, line, world).await;
@@ -611,7 +633,7 @@ impl Computer {
     async fn start(db: Arc<Mutex<Database>>, line: Arc<Line>, world: Arc<Here>) -> Self {
         let house = House::new(db.clone(), line.clone(), world.clone()).await;
         Self {
-            house: house.unwrap(),
+            house: Arc::new(house.unwrap()),
             db,
             line,
             world,

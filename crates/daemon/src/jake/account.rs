@@ -1660,7 +1660,6 @@ pub(crate) fn changed(names: &[String]) {
 
 /// Told when an item whose name starts with `prefix` changed. Keep it and wait on it again: a
 /// change between two waits is not missed. An empty prefix is told of everything.
-#[allow(dead_code)] // The sign-ins and the projects that are kept ready follow theirs.
 pub(crate) fn follow(prefix: &'static str) -> Arc<Notify> {
     let wake = Arc::new(Notify::new());
     let mut all = FOLLOWERS.lock().unwrap_or_else(PoisonError::into_inner);

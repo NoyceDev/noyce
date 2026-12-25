@@ -7,13 +7,14 @@
 use super::guest::Said;
 use super::house::{self, House, Moment, Seat, Standing, World, house};
 use super::link::{Link, proof};
-use super::{account, chat, devices, work};
+use super::{account, chat, devices, sign_ins, work};
 use crate::automation::store;
 use crate::bot_lease::machine_name;
 use crate::remote::CommandOrigin;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use noyce_core::jake::{JakeMachine, JakeSettings, Quote, StepKind, TaskStatus};
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
 use noyce_store::{Database, Error};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -994,6 +995,18 @@ impl World for Noyce {
 
     fn ask(&self, from: String, request: Value, far: bool) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            if request["type"] == "jake_sign_in" {
+                // A phone or a browser has no sign-in of its own that it could leave.
+                let taken = if far {
+                    Err("It is not from a computer.".to_owned())
+                } else {
+                    sign_ins::asked(&self.db, DEFAULT_PROFILE_ID, &request).await
+                };
+                if let Err(why) = taken {
+                    tracing::info!("a sign-in was not taken over, from {from}: {why}");
+                }
+                return;
+            }
             let request = account::at_home(request);
             if !may_wait(&request) {
                 tracing::info!("a yes that names no text was not taken, from {from}");
@@ -1009,6 +1022,10 @@ impl World for Noyce {
 
     fn end(&self) -> BoxFuture<'_, ()> {
         Box::pin(chat::leave(&self.db))
+    }
+
+    fn left(&self, last: bool) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(sign_ins::left(&self.db, DEFAULT_PROFILE_ID, last))
     }
 }
 
