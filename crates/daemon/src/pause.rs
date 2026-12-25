@@ -155,6 +155,9 @@ pub(crate) async fn settle(
     (pause, true)
 }
 
+/// Said about a worker whose agent is only just being started.
+pub(crate) const STARTING: &str = "It is being started. Try again in a moment.";
+
 /// Whether the worker in `chat` is paused, or on its way there, and the message `id` has to wait.
 pub(crate) fn holds(db: &Database, chat: &str, id: &str) -> bool {
     crate::workers::pause_of(db, chat)
@@ -213,6 +216,9 @@ pub(crate) async fn pause(db: &Arc<Mutex<Database>>, request: &Value) -> Result<
         ));
     }
     if replies.is_empty() && !held {
+        if one.is_some() && found.iter().any(|it| it.state == "starting") {
+            return Err(STARTING.to_owned());
+        }
         return Err("No worker is running here, so there is nothing to pause.".to_owned());
     }
     crate::lead::post(db, &posts, ASK).await?;

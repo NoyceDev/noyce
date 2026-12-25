@@ -1334,10 +1334,18 @@ async fn call_daemon_within(endpoint: &Endpoint, payload: &Value, label: &str, s
         .json(payload)
         .send()
         .await;
-    if let Ok(resp) = response.and_then(reqwest::Response::error_for_status)
-        && let Ok(body) = resp.json().await
-    {
-        return body;
+    let body = match response.and_then(reqwest::Response::error_for_status) {
+        Ok(resp) => resp.json().await,
+        Err(error) => Err(error),
+    };
+    match body {
+        Ok(body) => return body,
+        Err(error) if error.is_timeout() => {
+            return json!({"type":"error","message":format!(
+                "Noyce took longer than {secs} seconds to answer the {label} action. It may still be at it: look at the current state before you try again."
+            )});
+        }
+        Err(_) => {}
     }
     json!({"type":"error","message":format!("Could not reach the running Noyce daemon for {label} action.")})
 }
