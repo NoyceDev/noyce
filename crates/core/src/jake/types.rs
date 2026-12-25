@@ -487,6 +487,7 @@ impl Default for JakeSettings {
             stay: false,
             nudges: true,
             morning_at: None,
+            time_zone: None,
             keep_days: None,
             cleared_at: None,
             sources: vec![EventSource::Quota, EventSource::Local],
