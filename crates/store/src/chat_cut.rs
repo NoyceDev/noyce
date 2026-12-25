@@ -24,6 +24,12 @@ pub(crate) const SHOWN: &str = concat!(
     ")"
 );
 
+/// The condition that leaves out what an agent's own copy of a session only repeats, in a query
+/// over the rows `ce` of `chat_event`, whichever chat they are in.
+pub(crate) const NOT_REPEATED: &str = "NOT EXISTS (SELECT 1 FROM chat_cut c
+    JOIN conversation_member m ON m.conversation_id=c.conversation_id AND m.position=c.goes_on
+    WHERE m.native_id=ce.session_id AND ce.turn_index<c.skip)";
+
 /// The messages of one earlier version: what the cut `?2` took out and none before it had.
 const VERSION: &str = concat!(
     "segment < (SELECT goes_on FROM chat_cut WHERE id=?2)
@@ -539,6 +545,36 @@ mod tests {
         assert_eq!(cuts.len(), 1);
         assert_eq!(cuts[0].after_event.as_deref(), Some("codex:a/answer"));
         assert_eq!(cuts[0].messages, 4);
+    }
+
+    /// The copy's log repeats the messages before the cut under new ids. Search must not offer
+    /// them a second time, and the picture of a turn must not take one for the new message.
+    #[test]
+    fn what_a_copy_repeats_is_no_message_of_its_own() {
+        let db = world();
+        let seen = db.newest_chat_seq().unwrap();
+        back(&db, "codex:a/more", "two", Some("codex:c"), 100).unwrap();
+        for (turn, text) in [(0, "ask"), (10, "answer"), (100, "other")] {
+            say(&db, "codex:c", turn, text);
+        }
+        let found = |query: &str| -> Vec<String> {
+            let page = db
+                .search_chat_messages(query, &crate::ChatSearchFilters::default())
+                .unwrap();
+            assert_eq!(page.total, page.hits.len());
+            page.hits.into_iter().map(|hit| hit.event_id).collect()
+        };
+        assert_eq!(found("ask"), ["codex:a/ask"]);
+        assert_eq!(found("other"), ["codex:c/other"]);
+        let id = |event: Option<(i64, String, DateTime<Utc>)>| event.map(|it| it.1);
+        assert_eq!(
+            id(db.first_user_event_after("one", seen).unwrap()).as_deref(),
+            Some("codex:c/other")
+        );
+        assert_eq!(
+            id(db.newest_user_event("one").unwrap()).as_deref(),
+            Some("codex:c/other")
+        );
     }
 
     #[test]
