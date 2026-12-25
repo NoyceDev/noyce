@@ -67,6 +67,7 @@ export default function Page() {
         <ul>
           <li><strong>Account:</strong> your email address and the sign-in details Supabase keeps for GitHub sign-in. Your desktop keeps its sign-in in <code>~/.noyce/session.json</code>, readable only by your user.</li>
           <li><strong>Devices:</strong> when each device was last seen and the public key used for Remote. A phone has a generic name such as &ldquo;Phone 81c0&rdquo;. While &ldquo;Use this desktop from your phone&rdquo; is on, a desktop is listed under its computer name (for example &ldquo;LAPTOP&rdquo;) so your phone shows the same name as the desktop; otherwise it has a generic name such as &ldquo;Desktop 3f2a&rdquo;.</li>
+          <li><strong>Lost devices:</strong> if you use &ldquo;Remove a device everywhere&rdquo;, your account keeps how often you did, when the last time was, the name the device was given, and the ids of the lost devices. Your other devices need it to ask you before they let a device in. They also see when each sign-in to your account began and from which browser, so they can tell you about a new one. Delete my account removes it.</li>
           <li><strong>Desktop summary:</strong> off unless you turn on &ldquo;Publish usage to your account&rdquo; in Settings. While it is on and you are signed in, the desktop updates a summary about once a minute so your phone can show it. It holds usage and cost figures, limits, the activity heatmap, project names, and for up to 200 recent sessions the agent, model, state, times and token counts. It never holds chat text, session titles or file paths.</li>
           <li><strong>Usage history backup:</strong> off unless you turn it on. It stores per-session and per-turn usage figures (agent, model, project name, times, tokens and cost) so another device can restore them.</li>
           <li><strong>Sign-in sync:</strong> off unless you turn it on in Settings &gt; Machines. Each host that turns it on lists a public key and which agents it syncs. The agent sign-ins you choose are encrypted on the host that sends them, once for each host you approved, and the account stores only that ciphertext and a version number: neither Supabase nor the Noyce developer can open it. SSH machines you turn on get the sign-in from your computer over SSH, not through the account.</li>
@@ -93,6 +94,12 @@ export default function Page() {
         <p>
           A device you pair stays trusted until you sign out on it, remove it in Settings, or it does not
           connect for 90 days. The encryption has not had an independent security review yet.
+        </p>
+        <p>
+          If you lose a device, use &ldquo;Remove a device everywhere&rdquo; in Settings. It signs out every device but
+          the one you use and takes all of them off Remote. After that a computer lets a device in only when you say
+          yes. A computer that cannot reach your account closes Remote after 60 minutes, and after 15 minutes once a
+          device was removed this way, because it cannot know whether another one was lost.
         </p>
       </section>
 
@@ -127,7 +134,7 @@ export default function Page() {
           <li><strong>From device to device only:</strong> files, unfinished code and steps on another computer travel between your computers, end-to-end encrypted.</li>
           <li><strong>What the account does see:</strong> your devices and the names and keys they list, which computer runs him, when and how much is written, and how big each item is. It sees neither what is in an item nor which list or ticket it is.</li>
           <li><strong>Phones and browsers:</strong> they run the console that noyce.dev serves, so a phone or browser trusts that site with Jake. The desktop app does not.</li>
-          <li><strong>Removing a device</strong> makes a new key, so it reads nothing written after that; what it already read cannot be taken back. After a loss, end your sign-ins with the services he used. <strong>Start over</strong> deletes him from your account.</li>
+          <li><strong>Removing a device</strong> makes a new key, so it reads nothing written after that; what it already read cannot be taken back. After a loss, use &ldquo;Remove a device everywhere&rdquo;, and end your sign-ins with the services he used. <strong>Start over</strong> deletes him from your account.</li>
           <li><strong>Keeping it:</strong> while the account exists. Delete my account removes all of it, and Export my data includes the sealed rows.</li>
         </ul>
       </section>

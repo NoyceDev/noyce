@@ -24,7 +24,7 @@ export default function Page() {
   return (
     <DocPage
       path={path}
-      updated="2026-12-20"
+      updated="2026-12-26"
       published="2026-12-20"
       title="Reach your agents from your phone with your computer off"
       answer="Noyce Remote connects your phone to Noyce on a machine, not to a cloud service. If that machine is your laptop, the phone loses it when the laptop is off, asleep or offline, and so does every SSH machine the laptop runs chats on. To keep agents reachable all the time, run Noyce itself on a server or VM that stays on. Your phone then connects to the server directly, and the laptop can be off."
@@ -74,7 +74,7 @@ export default function Page() {
         <ul>
           <li>{"Chats you start on the laptop over SSH belong to the laptop. Start chats on the server's own Noyce, from the phone or the server, to reach them with the laptop off."}</li>
           <li>{"The agents run under your own plans on the server, and their limits and costs count there."}</li>
-          <li>{"Every device signed in to your account can reach an enrolled server. noyce host revoke turns Remote off for it and disconnects every device at once."}</li>
+          <li>{"Every device signed in to your account can reach an enrolled server. noyce host revoke turns Remote off for it and disconnects every device at once. After you removed a lost device everywhere, each device first needs your yes: noyce host status shows its code, and noyce host let-in <code> lets it in."}</li>
           <li>{"Noyce on the server listens on 127.0.0.1 only. Nothing opens a port; the phone reaches it through the encrypted relay."}</li>
           <li>{"To keep a laptop reachable instead, turn on Keep this computer awake for your phone in Settings, Account. It stops the laptop sleeping while Noyce runs, but not shutting down or losing its network."}</li>
         </ul>

@@ -61,7 +61,21 @@ noyce host status
 
 Paired clients query `host_capabilities` (`version`, `platform`, `arch`, `loopback_only`, `headless_ready`, `features`) after handshake and before invoking platform-specific actions.
 
-## 5. Revocation
+## 5. After a lost device
+
+When you used **Remove a device everywhere** for a lost phone or computer, the host signs out and disconnects every device. Sign in again with `noyce account login`. From then on being signed in is not enough: each phone or browser waits until you let it in on this host.
+
+`noyce host status` lists the devices that wait, each with a code. Compare it with the code on the screen of the device in your hand, then let that one in:
+
+```sh
+noyce host let-in <code>
+```
+
+A phone or computer that has Jake's newest key can also say yes, in Settings under **Lost a device?**, so you do not have to log in to the host for that.
+
+A host that cannot reach your account closes Remote after 60 minutes, and after 15 minutes once a device was removed as lost, because it cannot know whether another one was. It opens again by itself when the account answers.
+
+## 6. Revocation
 
 Revoke a single paired device or disable remote access and disconnect all rooms immediately:
 
