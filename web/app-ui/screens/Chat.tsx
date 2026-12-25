@@ -8,6 +8,7 @@ import { LiveActivityPill } from '../ui/LiveActivityPill';
 // run-out switch inline, and the overview panel on the right.
 import { dotState } from '../data/activity';
 import { addPaneChoices, chatPaneChoices } from './addPaneChoices';
+import { keepRecent, recentMessages } from '../data/recent-chats';
 import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from './paneSwap';
 import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { chatMatches, conversationKey } from '../data/snapshot-chats';
@@ -34,7 +35,7 @@ import { useDataChanged, wasDeleted } from '../data/changes';
 import { CHAT_TAIL, mergeTail, pendingArrived, unseenStatus, type PendingMark } from '../data/chat-tail';
 import { hasMessagesFor } from '../data/message-news';
 import { useBusy } from '../ui/busy';
-import { LoadingState, SkChat, SkInline } from '../ui/Skeleton';
+import { LoadingState, SkChat, SkInline, useSlowLoading } from '../ui/Skeleton';
 import { Resizer, useStoredWidth } from '../ui/Resizer';
 import { WorkspaceToolControls, WorkspaceToolTabs } from '../ui/WorkspaceToolTabs';
 import {
@@ -494,7 +495,11 @@ type ConversationOptions = {
  * blockers and limit notices. The main chat and every chat pane each hold their own.
  */
 function useConversation({ source, chat, limits, onChanged, onSwitchedSession, focusEventId = null, onFocused, initialLaunch = null, onInitialLaunchConsumed }: ConversationOptions) {
-  const [latest, setLatest] = useState<Message[] | null>(null);
+  const [latest, setLatest] = useState<Message[] | null>(() => recentMessages(source, chat));
+  // The computer has answered since this chat was opened. Until then what is shown is a copy kept
+  // from last time: good to read, but not the end of the chat.
+  const [fresh, setFresh] = useState(false);
+  const freshNow = useRef(false);
   const heldLatest = useRef<Message[] | null>(null);
   const [loadError, setLoadError] = useState('');
   // Older pages, loaded as the reader scrolls toward the top.
@@ -623,7 +628,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     // A different chat starts a new count: an answer for the chat left behind is dropped.
     const seq = ++loadSeq.current;
     const shown = shownNow.current;
-    const partial = tail && shown !== null && shown.length > 0 && !heldLatest.current && !pagedOlder.current;
+    const partial = tail && freshNow.current && shown !== null && shown.length > 0 && !heldLatest.current && !pagedOlder.current;
     const finish = (next: boolean | null) => {
       if (seq !== loadSeq.current) return;
       loading.current = false;
@@ -633,6 +638,8 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     };
     source.messages(chat.id, undefined, partial ? CHAT_TAIL : undefined).then((page) => {
       if (seq !== loadSeq.current) return;
+      freshNow.current = true;
+      setFresh(true);
       const m = partial ? mergeTail(shownNow.current || [], page) : page;
       // More is new than the end holds: read the full page.
       if (m === null) { finish(false); return; }
@@ -683,9 +690,11 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     loading.current = false;
     loadAgain.current = null;
     shownNow.current = null;
+    freshNow.current = false;
+    setFresh(false);
     setPending([]);
     setSentAt(null);
-    setLatest(null);
+    setLatest(recentMessages(source, chat));
     heldLatest.current = null;
     setLoadError('');
     sendId.current = null;
@@ -694,6 +703,8 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     loadingOlder.current = false;
     pagedOlder.current = false;
   }, [conversation]);
+  // Kept once drawn, so a page that cannot be drawn is read again when the chat is opened again.
+  useEffect(() => { if (fresh && latest) keepRecent(source, chat, latest); }, [source, conversation, fresh, latest]);
   useEffect(() => {
     // A new chat reads its full page; a state change on the same chat reads only its end.
     load(true);
@@ -773,7 +784,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     const target = scroller.current?.querySelector(`[data-event-id="${CSS.escape(focusEventId)}"]`) as HTMLElement | null;
     if (!target) {
       if (more) loadOlder();
-      else {
+      else if (fresh) {
         setError('Could not find that message in this chat. It may have been removed. Open the chat and scroll up to look for it.');
         onFocused?.();
       }
@@ -783,7 +794,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     target.classList.add('msg-focus');
     window.setTimeout(() => target.classList.remove('msg-focus'), 2200);
     onFocused?.();
-  }, [focusEventId, latest, older, more, loadOlder, onFocused]);
+  }, [focusEventId, latest, older, more, fresh, loadOlder, onFocused]);
 
   const groupKeys = useRef(new Map<string, string>());
   const view = useMemo(() => blocks(messages || [], groupKeys.current), [messages]);
@@ -884,7 +895,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     toastFading, setup, settled, reloadSetup, mention, watchOnly, chatOrigin, agentLimits, next, switching, setSwitching,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act, switchStatus,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState,
-    onImageLoaded, buildGallery, unseen,
+    onImageLoaded, buildGallery, unseen, fresh,
   };
 }
 
@@ -917,8 +928,10 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     onImageLoaded, buildGallery,
     pendingHandoff, setPendingHandoff, beginSwitch, onSwitchedSession, act, switchStatus,
     sentAt, setSentAt, setPending, pendingNow, pendingMarks, repliesAtSend, sendId, busy, isOffline, linkState, settled,
-    unseen,
+    unseen, fresh,
   } = conv;
+  // Said only when the computer takes its time: a copy from last time is on screen meanwhile.
+  const catchingUp = useSlowLoading(messages !== null && !fresh && !loadError, 1000);
   // Not the chat itself: it is a new object on every refresh, and the pictures would load again.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const picture = useMemo(() => loadPicture(source, chat), [source, chat.id, chat.hostedId, chat.workspace]);
@@ -993,7 +1006,8 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               picture={picture} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} onToast={setToast} />
           ))}
 
-          {(chat.state === 'running' || sentAt !== null) && !settled && approvals.length === 0 && !setup?.blocker && messages !== null && <Working source={source} chat={chat} messages={messages} />}
+          {(chat.state === 'running' || sentAt !== null) && !settled && approvals.length === 0 && !setup?.blocker && messages !== null && fresh && <Working source={source} chat={chat} messages={messages} />}
+          {catchingUp && <p className="older-note" role="status">Getting the latest messages.</p>}
           {unseen && sentAt === null && (
             <div className="inline-ask" role="status">
               <span className="grow">The agent has not shown your last message yet. It may not have reached the agent. Resend it, or dismiss this if the agent already has it.</span>
