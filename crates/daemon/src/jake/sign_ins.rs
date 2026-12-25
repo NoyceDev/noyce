@@ -3,11 +3,16 @@
 //!
 //! These services accept a renewal token once, so only the computer Jake is on renews. It says so
 //! in the account before it asks the service: that write is refused for a computer that has lost
-//! him, which then has not used the token up. What it gets is kept here, then written, then used.
+//! him, which then has not used the token up. What the service answers is nowhere else, so it is
+//! kept here, sealed, before anything else is done with it, also when this computer uses a sign-in
+//! of its own, and it is written to the account until the account has it.
+//!
+//! What it says in the account names the computer. Another one that takes over does not use that
+//! token again: it waits for the computer that may have the new one, then says that the service
+//! has to be connected again. That is taken back when the new one still comes.
 //!
 //! Versions are told apart by when the person signed in and how often that sign-in was renewed.
-//! A computer with a newer one than the account hands it over, so a renewal whose last step was
-//! cut off is repaired as soon as the computer that made it is back. Signing out is written as
+//! A computer with a newer one than the account hands it over. Signing out is written as
 //! such: something that is merely missing in the account signs nobody out.
 //!
 //! While nobody has Jake, as with Stay on and his computer off, a computer that waits renews on an
@@ -41,6 +46,8 @@ const TRIES: u32 = 3;
 /// What was left for the computer that has him is left again after so many minutes when nothing
 /// came of it: that one may have stopped right after it took the message.
 const LEFT_AGAIN: i64 = 60;
+/// How many minutes the others wait for a computer that was cut off while it renewed.
+const WAITS: i64 = 10;
 
 /// What the sign-ins need of the account.
 pub(crate) trait Account: Send + Sync {
@@ -49,6 +56,16 @@ pub(crate) trait Account: Send + Sync {
     fn read(&self, name: &str) -> Option<Value>;
     /// Writes an item. `Ok` only once the account has it, under the epoch of this computer.
     fn write<'a>(&'a self, name: &'a str, value: Value) -> BoxFuture<'a, Result<(), String>>;
+    /// This computer's id among his.
+    fn me(&self) -> String;
+    /// What this computer keeps for the account under a name, sealed, until the account has it.
+    fn safe<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<Value>>;
+    /// Keeps it, or with `None` no longer.
+    fn keep_safe<'a>(
+        &'a self,
+        name: &'a str,
+        value: Option<Value>,
+    ) -> BoxFuture<'a, Result<(), String>>;
     /// Leaves something for the computer that has him, which gives it to [`asked`].
     fn leave(&self, request: Value) -> BoxFuture<'_, Result<(), String>>;
     /// Ends when an item under `connection/` or the standing changed. May be dropped while waiting.
@@ -88,6 +105,30 @@ impl Account for Live {
 
     fn write<'a>(&'a self, name: &'a str, value: Value) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move { self.house()?.write(name, value).await })
+    }
+
+    fn me(&self) -> String {
+        let seat = self.0.as_ref().and_then(|it| it.seat());
+        seat.map(|it| it.me.clone()).unwrap_or_default()
+    }
+
+    fn safe<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<Value>> {
+        Box::pin(async move {
+            let house = self.0.as_ref()?;
+            house.account.safe(&house.seat()?, name).await
+        })
+    }
+
+    fn keep_safe<'a>(
+        &'a self,
+        name: &'a str,
+        value: Option<Value>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let house = self.house()?;
+            let seat = house.seat().ok_or("This computer is not one of Jake's.")?;
+            house.account.keep_safe(&seat, name, value.as_ref()).await
+        })
     }
 
     fn leave(&self, request: Value) -> BoxFuture<'_, Result<(), String>> {
@@ -136,9 +177,25 @@ pub(crate) async fn changed() {
 struct SignIn {
     record: Connection,
     tokens: Tokens,
-    /// Since when a computer renews it. Left behind, the renewal token may be used up.
+    /// A computer renews it. Left behind, the renewal token may be used up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    renewing: Option<DateTime<Utc>>,
+    renewing: Option<Renewing>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Renewing {
+    at: DateTime<Utc>,
+    /// Only this one can have what the service answered.
+    by: String,
+}
+
+/// A renewed sign-in that is only on this computer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Fresh {
+    it: SignIn,
+    /// When it was last left for the computer that has him.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left: Option<DateTime<Utc>>,
 }
 
 /// The person signed out.
@@ -222,9 +279,46 @@ fn replaces(new: Has<'_>, old: Option<Has<'_>>) -> bool {
     }
 }
 
-fn is_lately(left: Option<DateTime<Utc>>) -> bool {
+fn is_within(at: DateTime<Utc>, minutes: i64) -> bool {
     // A clock that was put back does not make it wait longer.
-    left.is_some_and(|it| (Utc::now() - it).abs() < chrono::Duration::minutes(LEFT_AGAIN))
+    (Utc::now() - at).abs() < chrono::Duration::minutes(minutes)
+}
+
+fn is_lately(left: Option<DateTime<Utc>>) -> bool {
+    left.is_some_and(|it| is_within(it, LEFT_AGAIN))
+}
+
+/// The renewed sign-in that is only here, while it is newer than what the account has.
+async fn fresh(account: &dyn Account, provider: Provider, there: Option<&Kept>) -> Option<Fresh> {
+    let fresh = account.safe(&item(provider)).await?;
+    let fresh: Fresh = serde_json::from_value(fresh).ok()?;
+    replaces(Has::In(&fresh.it.record), there.map(Kept::has)).then_some(fresh)
+}
+
+/// First what the account does not have yet. Answers whether that waits with another computer.
+async fn hand_over(
+    account: &dyn Account,
+    provider: Provider,
+    there: Option<&Kept>,
+) -> Result<bool, String> {
+    let name = item(provider);
+    let Some(mut fresh) = fresh(account, provider, there).await else {
+        // The account has it, or something newer.
+        account.keep_safe(&name, None).await?;
+        return Ok(false);
+    };
+    if account.standing() != Standing::Standby {
+        write(account, provider, fresh.it).await?;
+        account.keep_safe(&name, None).await?;
+        return Ok(false);
+    }
+    if !is_lately(fresh.left) {
+        let it = Kept::In(Box::new(fresh.it.clone()));
+        account.leave(request(provider, &it)).await?;
+        fresh.left = Some(Utc::now());
+        account.keep_safe(&name, Some(json!(fresh))).await?;
+    }
+    Ok(true)
 }
 
 /// The record without what is only about this computer.
@@ -275,7 +369,7 @@ pub(crate) async fn settle(
         Standing::Unknown => return Err("The account has not answered yet.".to_owned()),
         Standing::Standby | Standing::Holder | Standing::Alone => {}
     }
-    let there = kept(account, provider)?;
+    let mut there = kept(account, provider)?;
     let has = there.as_ref().map(Kept::has);
     let (here, out) = {
         let db = db.lock().await;
@@ -304,6 +398,11 @@ pub(crate) async fn settle(
             return Ok(());
         }
     }
+    if hand_over(account, provider, there.as_ref()).await? {
+        return Ok(());
+    }
+    there = kept(account, provider)?;
+    let has = there.as_ref().map(Kept::has);
     let Some(mut here) = here else {
         return match there {
             Some(Kept::In(it)) => take(db, profile, provider, Some(*it)).await,
@@ -450,23 +549,35 @@ async fn round(
         };
         let standing = account.standing();
         if standing == Standing::Standby {
-            waits |= has_to_say(db, profile, provider, there.as_ref()).await;
+            waits |= has_to_say(db, account, profile, provider, there.as_ref()).await;
         }
-        let Some(Kept::In(it)) = there else {
-            continue;
+        let fresh = fresh(account, provider, there.as_ref()).await;
+        let it = match (fresh, there) {
+            // The account still has the one before it, whose renewal token is used up.
+            (Some(fresh), _) => Box::new(fresh.it),
+            (None, Some(Kept::In(it))) => it,
+            _ => continue,
         };
         let soon = Utc::now().timestamp() + within;
         let runs_out = it.tokens.expires_at.is_some_and(|at| at <= soon);
-        if it.record.status != "ok" || !(runs_out || it.renewing.is_some()) {
+        let ok = it.record.status == "ok";
+        let due = match &it.renewing {
+            // Also when the others have given it up: nobody else can say what became of it.
+            Some(mark) if mark.by == account.me() => true,
+            Some(mark) => ok && !is_within(mark.at, WAITS),
+            None => ok && runs_out,
+        };
+        if !due {
             continue;
         }
         if !matches!(standing, Standing::Holder | Standing::Alone) {
             waits |= standing == Standing::Standby;
             continue;
         }
-        let here = connection(&*db.lock().await, profile, provider).filter(|it| it.shared);
+        let here = connection(&*db.lock().await, profile, provider)
+            .filter(|here| here.shared && version(here) >= version(&it.record));
         let done = match (here, load_tokens(profile, provider)) {
-            // With the tokens here: a renewal that was cut off may have brought newer ones.
+            // With the tokens here, which may be newer.
             (Some(record), Ok(Some(tokens))) => {
                 renew_here(db, account, profile, provider, endpoints, record, tokens).await
             }
@@ -483,10 +594,14 @@ async fn round(
 /// Whether a sign-in or sign-out of this computer is not in the account yet.
 async fn has_to_say(
     db: &Arc<Mutex<Database>>,
+    account: &dyn Account,
     profile: &str,
     provider: Provider,
     there: Option<&Kept>,
 ) -> bool {
+    if fresh(account, provider, there).await.is_some() {
+        return true;
+    }
     let db = db.lock().await;
     let has = there.map(Kept::has);
     let out = load_out(&db, profile, provider);
@@ -519,7 +634,8 @@ pub(crate) async fn renew_here(
         )));
     }
     let renewing = match kept(account, provider) {
-        Ok(Some(Kept::In(it))) => it.renewing,
+        // A newer one here is what came of it.
+        Ok(Some(Kept::In(it))) if version(&it.record) >= version(&record) => it.renewing,
         _ => None,
     };
     let it = SignIn {
@@ -542,6 +658,19 @@ async fn renew(
     let name = provider.name();
     let was_cut_off = it.renewing.is_some();
     let now = Utc::now();
+    let me = account.me();
+    if let Some(mark) = it.renewing.as_ref().filter(|it| it.by != me) {
+        if is_within(mark.at, WAITS) {
+            return Err(ConnError::Unavailable(format!(
+                "Another of your computers was cut off while it renewed the {name} sign-in. Noyce waits a few minutes for it."
+            )));
+        }
+        // The mark stays, so that computer can still find out.
+        let why = format!(
+            "Another of your computers was cut off while it renewed the {name} sign-in, and has not come back."
+        );
+        return Err(broken(db, account, profile, provider, it, here, why).await);
+    }
     let Some(refresh) = it.tokens.refresh.clone() else {
         if it.tokens.expires_at.is_none_or(|at| at > now.timestamp()) {
             return Ok(it.tokens);
@@ -551,7 +680,7 @@ async fn renew(
     };
     // From here on the token may be used up, and every computer can see that. One that no longer
     // has Jake is refused, and has used up nothing.
-    it.renewing = Some(now);
+    it.renewing = Some(Renewing { at: now, by: me });
     if let Err(why) = write(account, provider, it.clone()).await {
         tracing::debug!(provider = provider.id(), "renewal not begun: {why}");
         if !here || account.standing() != Standing::Alone {
@@ -571,7 +700,18 @@ async fn renew(
             it.record.expires_at = it.tokens.expires_at;
             "ok".clone_into(&mut it.record.status);
             it.record.last_error = None;
-            // First where nothing can come between.
+            // First where nothing can come between. The old one is used up, so this is all there is.
+            let fresh = json!(Fresh {
+                it: SignIn {
+                    record: plain(&it.record),
+                    ..it.clone()
+                },
+                left: None,
+            });
+            let name = item(provider);
+            if let Err(why) = account.keep_safe(&name, Some(fresh)).await {
+                tracing::warn!(provider = provider.id(), "the renewed sign-in: {why}");
+            }
             let saved = if here {
                 keep(db, profile, provider, &it).await
             } else {
@@ -579,7 +719,11 @@ async fn renew(
             };
             for again in 1..=TRIES {
                 match write(account, provider, it.clone()).await {
-                    Ok(()) => break,
+                    Ok(()) => {
+                        // What stays by mistake is seen to be old at the next look.
+                        let _ = account.keep_safe(&name, None).await;
+                        break;
+                    }
                     Err(why) => tracing::warn!(
                         provider = provider.id(),
                         "the renewed sign-in is not in the account yet: {why}"
@@ -597,6 +741,7 @@ async fn renew(
             } else {
                 message
             };
+            it.renewing = None;
             Err(broken(db, account, profile, provider, it, here, why).await)
         }
         // It may have been renewed all the same, so the mark stays.
@@ -629,7 +774,6 @@ async fn broken(
     here: bool,
     why: String,
 ) -> ConnError {
-    it.renewing = None;
     "needs_sign_in".clone_into(&mut it.record.status);
     it.record.last_error = Some(why.clone());
     if here && let Err(error) = keep(db, profile, provider, &it).await {

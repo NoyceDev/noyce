@@ -172,6 +172,8 @@ async fn a_sign_in_is_never_readable_on_the_disk() {
         .leave(&two.seat, &id(7), &request)
         .await
         .unwrap();
+    let new = two.account.keep_safe(&two.seat, name, Some(&value)).await;
+    new.unwrap();
     let clean = || {
         for name in ["one.db", "two.db"] {
             let bytes = on_disk(&file(name));
@@ -186,7 +188,10 @@ async fn a_sign_in_is_never_readable_on_the_disk() {
     // It is there for whoever asks, also after a start, and what was left arrives.
     let (one, two) = (one.again().await, two.again().await);
     assert_eq!(one.account.read(name), Some(value.clone()));
-    assert_eq!(two.account.read(name), Some(value));
+    assert_eq!(two.account.read(name), Some(value.clone()));
+    assert_eq!(two.account.safe(&two.seat, name).await, Some(value));
+    two.account.keep_safe(&two.seat, name, None).await.unwrap();
+    assert_eq!(two.account.safe(&two.seat, name).await, None);
     two.account.send(&two.seat).await.unwrap();
     assert!(!two.account.is_leaving().await);
     let (waits, _) = one.account.waiting(&one.seat, 1).await.unwrap();

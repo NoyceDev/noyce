@@ -52,6 +52,8 @@ const SMALL_PAGE: usize = 10;
 /// The pref with [`Mark`], and the one with messages that wait to be sent from here.
 const MARK: &str = "jake_account";
 const LEAVING: &str = "jake_leaving";
+/// The pref with values the account has to get and may not have yet, sealed, by their names.
+const SAFE: &str = "jake_safe";
 /// Settings that belong to a computer and not to the person. `machines` and `stay` travel as the
 /// item `computers`.
 const OWN_SETTINGS: [&str; 7] = [
@@ -438,6 +440,7 @@ impl Account {
             db.atomically(|db| {
                 db.jake_forget_item(None)?;
                 db.conn_execute_pref(LEAVING, "[]")?;
+                db.conn_execute_pref(SAFE, "{}")?;
                 db.conn_execute_pref(MARK, &text)
             })
         })
@@ -973,6 +976,43 @@ impl Account {
         .await
     }
 
+    /// Keeps a value on this computer that is nowhere else yet, or with `None` no longer. Whoever
+    /// kept it writes it to the account.
+    pub(super) async fn keep_safe(
+        &self,
+        seat: &Seated,
+        name: &str,
+        value: Option<&Value>,
+    ) -> Result<(), String> {
+        let sealed = value.map(|it| seal(seat, &inbox_id(name), it.to_string().as_bytes()));
+        let sealed = sealed.transpose()?.map(|it| json!(it));
+        let name = name.to_owned();
+        store(&self.db, move |db| {
+            db.atomically(|db| {
+                let mut all = kept_safe(db)?;
+                let changes = sealed.is_some() || all.contains_key(&name);
+                match sealed {
+                    Some(sealed) => all.insert(name, sealed),
+                    None => all.remove(&name),
+                };
+                if changes {
+                    db.conn_execute_pref(SAFE, &Value::Object(all).to_string())?;
+                }
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    /// What [`Self::keep_safe`] keeps under this name.
+    pub(super) async fn safe(&self, seat: &Seated, name: &str) -> Option<Value> {
+        let kept = store(&self.db, kept_safe).await.ok()?.remove(name)?;
+        let message = Leaving::deserialize(kept).ok()?.sealed()?;
+        let key = seat.ring.key(message.generation).ok()?;
+        let content = key.open_message(&seat.owner, &message, FORMAT).ok()?;
+        serde_json::from_slice(&content).ok()
+    }
+
     /// Whether something waits here to be left for him.
     pub(super) async fn is_leaving(&self) -> bool {
         let all = store(&self.db, leaving).await;
@@ -1067,6 +1107,13 @@ pub(super) struct Told {
     #[serde(default)]
     pub roster_version: Option<i64>,
     pub waiting: i64,
+}
+
+fn kept_safe(db: &Database) -> Result<Map<String, Value>, Error> {
+    let kept = db.conn_query_pref(SAFE)?;
+    Ok(kept
+        .and_then(|it| serde_json::from_str(&it).ok())
+        .unwrap_or_default())
 }
 
 fn leaving(db: &Database) -> Result<Vec<Value>, Error> {

@@ -56,6 +56,25 @@ impl sign_ins::Account for Errand {
         })
     }
 
+    fn me(&self) -> String {
+        self.seat.me.clone()
+    }
+
+    fn safe<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<Value>> {
+        Box::pin(self.house.account.safe(&self.seat, name))
+    }
+
+    fn keep_safe<'a>(
+        &'a self,
+        name: &'a str,
+        value: Option<Value>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let kept = &self.house.account;
+            kept.keep_safe(&self.seat, name, value.as_ref()).await
+        })
+    }
+
     fn leave(&self, _: Value) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Err("Nobody has Jake now.".to_owned()) })
     }
