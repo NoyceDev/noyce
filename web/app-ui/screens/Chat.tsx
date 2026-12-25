@@ -636,6 +636,11 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
       loadAgain.current = null;
       if (again !== null) load(again);
     };
+    if (shown === null) {
+      source.savedMessages?.(chat.id).then((saved) => {
+        if (seq === loadSeq.current && saved?.length) setLatest((m) => m ?? saved);
+      }).catch(() => undefined);
+    }
     source.messages(chat.id, undefined, partial ? CHAT_TAIL : undefined).then((page) => {
       if (seq !== loadSeq.current) return;
       freshNow.current = true;
