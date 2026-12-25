@@ -160,6 +160,23 @@ impl Database {
         rows.collect::<Result<_, _>>().map_err(Error::from)
     }
 
+    /// The projects agents worked in last, newest first: the id of each and when that was.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if query execution fails.
+    pub fn recent_projects(
+        &self,
+        most: usize,
+    ) -> Result<Vec<(String, chrono::DateTime<chrono::Utc>)>, Error> {
+        let mut statement = self.conn.prepare(
+            "SELECT project_id, MAX(last_event_at) FROM session WHERE surface <> 'cloud'
+             GROUP BY project_id ORDER BY 2 DESC LIMIT ?1",
+        )?;
+        let most = i64::try_from(most).unwrap_or(i64::MAX);
+        let rows = statement.query_map([most], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<_, _>>().map_err(Error::from)
+    }
+
     /// Moves every session of project `old_id` to `project`, merging into an existing row with
     /// the same canonical key. Only derived project fields change; sessions, usage and chat are kept.
     ///
@@ -601,6 +618,32 @@ mod tests {
             db.known_workspace_folders().expect("folders"),
             ["/w/a", "/w/b"]
         );
+    }
+
+    #[test]
+    fn recent_projects_are_by_their_last_chat_here() {
+        let db = crate::Database::open_in_memory().expect("db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO project(id,canonical_key,repo_root,name) VALUES
+                     ('a','a','/a','a'), ('b','b','/b','b'), ('c','c','/c','c'), ('d','d','/d','d');
+                 INSERT INTO session(id,agent,surface,project_id,state,started_at,last_event_at) VALUES
+                     ('1','codex','cli','a','idle','2026-12-01T00:00:00Z','2026-12-20T00:00:00Z'),
+                     ('2','codex','cli','a','idle','2026-12-01T00:00:00Z','2026-12-02T00:00:00Z'),
+                     ('3','codex','cli','b','idle','2026-12-01T00:00:00Z','2026-12-21T00:00:00Z'),
+                     ('4','codex','cloud','c','idle','2026-12-01T00:00:00Z','2026-12-22T00:00:00Z');",
+            )
+            .expect("sessions");
+        let ids = |most| {
+            let recent = db.recent_projects(most).expect("recent");
+            recent.into_iter().map(|it| it.0).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(20),
+            ["b", "a"],
+            "not in the cloud, and not without a chat"
+        );
+        assert_eq!(ids(1), ["b"]);
     }
 
     #[test]
