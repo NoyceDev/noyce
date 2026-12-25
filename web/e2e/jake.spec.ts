@@ -74,6 +74,8 @@ test.afterAll(async () => { await daemon.stop(); });
 const askJake = (op: string, more: Record<string, unknown>) => fetch(`${daemon.base}/api/v1/command`, { method: 'POST', headers: { Authorization: `Bearer ${daemon.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'jake', op, ...more }) });
 
 const open = async (page: Page) => {
+  // The console of this checkout, also when the binary was built before its last change.
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
   await page.goto(`${daemon.consoleUrl}#jake`);
   await expect(page.getByRole('log', { name: 'Messages' })).toBeVisible();
 };
@@ -101,6 +103,24 @@ test.describe('after a day with him', () => {
     await expect(bubbles.locator('time')).toHaveCount(await bubbles.count());
     db.exec('DELETE FROM jake_brief_item WHERE id = 77; DELETE FROM jake_event WHERE id = 77');
     db.close();
+  });
+
+  test('what is over is not something he works on', async ({ page }) => {
+    const db = day(daemon.home);
+    const at = new Date().toISOString();
+    const over = ['cancelled', 'failed', 'discarded', 'published'];
+    const task = db.prepare("INSERT INTO jake_task(id, source, external_id, project_id, ticket_key, title, body_redacted, template, status, created_at, updated_at) VALUES (?, 'linear', ?, 'demo', ?, ?, '', 'fix', ?, ?, ?)");
+    for (const status of over) task.run(status, status, `OVER-${status}`, 'Checks fail on main', status, at, at);
+    try {
+      await open(page);
+      await page.locator('.jake-who').click();
+      const works = page.locator('.jake-part').filter({ has: page.getByRole('heading', { name: 'Working on' }) });
+      await expect(works.getByText('SHOP-41')).toBeVisible();
+      await expect(works.getByText('OVER-')).toHaveCount(0);
+    } finally {
+      db.exec("DELETE FROM jake_task WHERE ticket_key LIKE 'OVER-%'");
+      db.close();
+    }
   });
 
   test('it reads as one conversation', async ({ page }) => {

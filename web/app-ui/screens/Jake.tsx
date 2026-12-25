@@ -4,7 +4,7 @@ import { sentFrom } from '../ui/touch-keyboard';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  askJake, dayName, dueWords, elsewhere, outfitOf, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
+  askJake, dayName, dueWords, elsewhere, openTasks, outfitOf, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
   type JakeDraft, type JakeListItem, type JakeMessage, type JakeQuote, type JakeReply, type JakeState, type JakeStep, type JakeTask,
 } from '../data/jake';
 import { announceChange, useDataChanged } from '../data/changes';
@@ -396,7 +396,8 @@ function About({ source, state, run, onTick, busy, onClose, onCleared, onOpenSet
     return () => document.removeEventListener('keydown', escape);
   }, [onClose]);
   if (!state) return null;
-  const { settings, tasks, reminders, usage_today: used } = state;
+  const { settings, reminders, usage_today: used } = state;
+  const open = openTasks(state.tasks);
   const lists = [...new Set(state.lists.map((it) => it.list))].map((name): [string, JakeListItem[]] => [name, state.lists.filter((it) => it.list === name)]);
   return (
     <aside className="jake-about" id="jake-about" aria-label="About Jake">
@@ -406,8 +407,8 @@ function About({ source, state, run, onTick, busy, onClose, onCleared, onOpenSet
         <Switch label="Take on tickets" on={settings.enabled} disabled={busy === 'enabled'} onChange={(enabled) => void run('enabled', 'settings', { settings: { enabled } })} />
       </div>
       {settings.enabled && <button type="button" className="btn outline" disabled={busy === 'paused'} onClick={() => void run('paused', 'settings', { settings: { paused: !settings.paused } })}>{settings.paused ? 'Go on' : 'Pause'}</button>}
-      <Part title="Working on" none="Nothing at the moment." empty={tasks.length === 0}>
-        {tasks.map((it) => (
+      <Part title="Working on" none="Nothing at the moment." empty={open.length === 0}>
+        {open.map((it) => (
           <li key={it.task.id}>
             <span className="jake-item"><strong>{taskName(it)}</strong><span>{taskWords(it)}</span></span>
             {['queued', 'running', 'waiting'].includes(it.task.status) && <button type="button" className="icon-btn" disabled={busy === it.task.id} aria-label={`Stop ${taskName(it)}`} title="Stop" onClick={() => void run(it.task.id, 'cancel', { task: it.task.id })}><Icon name="stop" size={14} /></button>}

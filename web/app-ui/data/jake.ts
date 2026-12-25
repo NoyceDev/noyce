@@ -66,6 +66,9 @@ export async function askJake<T = JakeState>(source: Source, op: string, more: R
 /** What the person calls a task. */
 export const taskName = ({ task }: JakeTask) => (task.source === 'local' ? task.title : `${task.ticket_key}: ${task.title}`);
 
+/** The tasks he is still busy with. One that was sent, stopped, thrown away or failed is over. */
+export const openTasks = (tasks: JakeTask[]) => tasks.filter(({ task }) => !['published', 'discarded', 'cancelled', 'failed'].includes(task.status));
+
 /** Where a task stands, in words. */
 export function taskWords({ task }: JakeTask): string {
   const why: Record<string, string> = {
