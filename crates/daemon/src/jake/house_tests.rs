@@ -606,6 +606,23 @@ async fn nothing_that_waits_is_lost_when_a_device_is_removed() {
     assert!(cloud.waiting() == 0 && !two.house.account.is_leaving().await);
 }
 
+#[tokio::test]
+async fn what_is_left_under_an_older_key_is_said_and_needs_no_update() {
+    alone!("what_is_left_under_an_older_key_is_said_and_needs_no_update");
+    let cloud = Cloud::new(3, 1);
+    cloud.write("row/jake_mood/x", Some(&json!({"mood": "new"})), 9);
+    let one = Computer::new(&cloud, 1, 3, 1).await;
+    run(&cloud, &[&one], 5).await;
+    assert_eq!(one.house.shown()["trouble"], NEWER);
+    cloud.kept().generation = 2;
+    let new = Computer::new(&cloud, 2, 3, 1).await;
+    let mut seat = seat(2, 3, 1, 2);
+    seat.ring.raise_floor(2);
+    new.sit(Seat::In(Arc::new(seat)));
+    run(&cloud, &[&new], 5).await;
+    assert_eq!(new.house.shown()["trouble"], LATE);
+}
+
 /// As long as something waits under an older key that key is still read, and a device that was
 /// removed has it.
 #[tokio::test]

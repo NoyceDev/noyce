@@ -347,6 +347,8 @@ pub(super) struct Pulled {
     pub wrong: bool,
     /// A newer Noyce wrote something this one cannot read.
     pub newer: bool,
+    /// The same, but nothing that old is read any more, whatever Noyce is here.
+    pub late: bool,
     /// The account left something out that nothing proves deleted. It stays here.
     pub missing: bool,
 }
@@ -627,8 +629,9 @@ impl Account {
                     sealed: None,
                     more: None,
                     seen: Seen {
-                        // Nothing is left there to seal with a newer key.
+                        // Nothing is left there to seal with a newer key, or to read.
                         generation: seat.ring.generation(),
+                        understood: true,
                         ..it.seen
                     },
                     ..it
@@ -684,7 +687,8 @@ impl Account {
             let sealed = it.known.sealed.take();
             if let Place::Held = place {
                 let file = name.strip_prefix("file/").filter(|_| it.value.is_none());
-                let told = !learn && !it.own;
+                // Without a value it can also be one that this Noyce cannot read.
+                let told = !learn && !it.own && it.known.seen.understood;
                 if let Some(file) = file.and_then(super::hop::own_file).filter(|_| told) {
                     let _ = tokio::fs::remove_file(file).await;
                 }
@@ -1275,8 +1279,13 @@ fn said_mark(mark: &Mark) -> Result<String, String> {
     serde_json::to_string(mark).map_err(|error| error.to_string())
 }
 
-/// The value of an item that is kept sealed here.
+/// The value of an item that is kept sealed here. It was read when its key was in use, so it opens
+/// also when nothing that old is read from the account any more.
 fn opened(seat: &Seated, known: &JakeItem) -> Option<Value> {
+    if !known.seen.understood {
+        return None;
+    }
+    let key = seat.ring.held(known.seen.generation)?;
     let item = Item {
         name: known.hashed.clone(),
         version: known.seen.version,
@@ -1285,8 +1294,7 @@ fn opened(seat: &Seated, known: &JakeItem) -> Option<Value> {
         deleted: false,
         sealed: known.sealed.clone()?,
     };
-    let read = seat.ring.read_item(&seat.owner, &item, None, FORMAT);
-    match read.ok()? {
+    match key.read_item(&seat.owner, &item, None, FORMAT).ok()? {
         Read::New { content, .. } => content_value(content.as_deref()?),
         _ => None,
     }
@@ -1559,6 +1567,31 @@ fn open(
             }
             Err(VaultError::OtherGeneration(of)) if of > seat.ring.generation() => {
                 return Err(Trouble::Key);
+            }
+            // Nothing that old is read any more, and whoever could have read it did not seal it
+            // again. It is still there: it counts, unread.
+            Err(_) if item.generation < seat.ring.floor() => {
+                let all_of_it = seat.ring.newest().item_name(ALL).ok();
+                let is_all = all_of_it.as_ref() == Some(&item.name);
+                // This one is written with every change, so its version has to be known.
+                let now = Seen::of(&item, item.deleted || is_all);
+                match kept.called(&item.name).filter(|_| !anew) {
+                    Some(had) if had.seen.digest == now.digest => all.late |= !had.seen.understood,
+                    // In place of something that was seen here. A removed device can write that,
+                    // so only what he has there tells whether it is the last one.
+                    Some(_) => {
+                        kept.older.insert(item.name.clone(), (now.digest, item));
+                    }
+                    None => {
+                        all.late |= !now.understood;
+                        let name = is_all.then(|| ALL.to_owned()).or(name);
+                        news.push(Opened {
+                            known: known(name.unwrap_or_else(unnamed), now, None),
+                            value: None,
+                            own: false,
+                        });
+                    }
+                }
             }
             Err(error) => {
                 let read = seat.ring.read_item(&seat.owner, &item, None, FORMAT);

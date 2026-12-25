@@ -356,6 +356,7 @@ const MISSING: &str = "Your account shows an older state of Jake: things this co
 const UNREAD: &str = "A message for Jake that waits in your account could not be read or kept here. It stays there. If you miss an answer, write it again.";
 const GIVEN_UP: &str = "A message for Jake waited in your account for 30 days and could not be read or kept here. It was given up. If you miss an answer, write it again.";
 const UNSENT: &str = "Something you left for Jake on this computer can no longer be sent. If you miss an answer, write it again.";
+const LATE: &str = "Something of Jake's in your account was written by a newer Noyce and cannot be read any more. It stays there.";
 const NEWER: &str =
     "A newer Noyce wrote something of Jake's that this one cannot read. Update Noyce here.";
 
@@ -1216,6 +1217,8 @@ impl House {
             state.trouble = Some(MISSING.to_owned());
         } else if pulled.newer {
             state.trouble = Some(NEWER.to_owned());
+        } else if pulled.late {
+            state.trouble = Some(LATE.to_owned());
         } else if !mark.doubt && state.trouble.as_deref() == Some(MISSING) {
             state.trouble = None;
         }

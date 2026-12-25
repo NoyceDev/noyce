@@ -794,7 +794,9 @@ pub fn missed(position: i64, swept: i64) -> bool {
 }
 
 impl Seen {
-    fn of(item: &Item, understood: bool) -> Self {
+    /// What to remember of an item as the account has it, whether or not it can be opened.
+    #[must_use]
+    pub fn of(item: &Item, understood: bool) -> Self {
         Self {
             version: item.version,
             generation: item.generation,
