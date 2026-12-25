@@ -115,6 +115,40 @@ async function account(): Promise<{ owner: string; cloud: JakeDeviceCloud } | nu
   };
 }
 
+/** What this phone or browser has to read Jake from the account with (data/jake-account.ts). */
+export type JakeOwnKey = { owner: string; id: string; keys: Kept['keys']; floor: number; cannot: boolean; said: string | null };
+
+/**
+ * This device's keys of Jake's, oldest first; none when no device let it in, or one took it off.
+ * With `look` it follows the account to the newest key first; not reaching it changes nothing.
+ */
+export async function ownKey(look: boolean): Promise<JakeOwnKey | null> {
+  let mine = await store<Kept | undefined>('readonly', (all) => all.get('jake'));
+  const signed = await account();
+  if (!mine || (signed && mine.offer.owner_id !== signed.owner)) return null;
+  let said: string | null = null;
+  if (look && signed && mine.keys.length) {
+    const had = mine;
+    const next = await follow(signed.cloud, signed.owner, { id: had.id, key: had.pair.publicHex }, had.pair, had).catch(() => null);
+    if (next) {
+      const { said: told = null, removed, ...rest } = { said: null, ...next };
+      const after: Kept = removed ? { ...had, keys: [], approver: undefined, members: undefined, seen: undefined, listed: false, cannot: false } : { ...had, ...rest };
+      said = told;
+      // Settings may have shown a new code or followed the key meanwhile: what it kept stays.
+      await store('readwrite', (all) => {
+        const now = all.get('jake');
+        now.onsuccess = () => {
+          const it = now.result as Kept | undefined;
+          if (it?.id === had.id && it.keys.at(-1)?.generation === had.keys.at(-1)?.generation) all.put(after, 'jake');
+        };
+        return now;
+      });
+      mine = after;
+    }
+  }
+  return { owner: mine.offer.owner_id, id: mine.id, keys: mine.keys, floor: mine.floor ?? 1, cannot: Boolean(mine.cannot), said };
+}
+
 const REMOVED = 'This device was taken off the devices that read Jake. If that was not you, look at Who can read him on a second device first.';
 const NO_KEY = 'This device cannot read Jake yet, so it cannot ask that. Show a code here and type it on a computer that has him.';
 const CODE_ELSEWHERE = 'Your recovery code has changed. This device could not get the new one: it is shown at the computer that removed the device.';
