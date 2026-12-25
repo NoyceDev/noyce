@@ -20,6 +20,7 @@ import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
 import { HandoffNotice, MessageMarks, StateSection, useHandoff } from '../ui/ChatState';
 import { ago, agentName, stamp, when, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
+import { ToLatest } from '../ui/ToLatest';
 import { Icon } from '../ui/Icon';
 import { JakeMark } from '../ui/jake/JakeFace';
 import { linkTone } from '../ui/link-status';
@@ -1050,6 +1051,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           }} />}
         </div>
       </div>
+      <ToLatest scroller={scroller} following={atBottom} />
 
       {visibleScope && <Confirm title="Allow this command for the agent session?"
         body={`${visibleScope.nativeSessionScope}. To revoke it, end the agent session from Approval settings.`}
@@ -1178,7 +1180,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
               if (dueAt) {
                 const id = `s-${Date.now().toString(36)}`;
                 await source.command({ type: 'schedule', session_id: chat.id, id, text: message, due_at: dueAt }, 'schedule_ack');
-                atBottom.current = true;
                 queuedNow(chat.id, id, message, dueAt);
               } else {
                 const local: Message = { id: `local-${Date.now().toString(36)}`, role: 'user', text: shell ? `!${message}` : message, tool: null, at: new Date().toISOString() };
@@ -1187,7 +1188,6 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
                 setPending((list) => [...list, local]);
                 repliesAtSend.current = new Set((loaded || []).filter((m) => m.role !== 'user').map((m) => m.id));
                 setSentAt(Date.now());
-                atBottom.current = true;
                 try {
                   if (sendId.current?.text !== message) sendId.current = { text: message, id: `ui-${crypto.randomUUID()}` };
                   if (shell && !source.sendWithReceipt) throw new Error('This source cannot run shell commands.');

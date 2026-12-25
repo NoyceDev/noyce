@@ -293,6 +293,11 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 }
 .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 16px; box-shadow: var(--shadow-panel); min-width: 0; }
 
+/* Back to the newest message: over the end of the chat, so nothing moves when it comes and goes. */
+.to-latest { position: relative; z-index: 6; height: 0; display: flex; justify-content: center; }
+.to-latest button { position: absolute; bottom: 10px; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 14px 0 10px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--raised); color: var(--text); font: 500 var(--t-small) / 1 var(--font); white-space: nowrap; cursor: pointer; }
+.to-latest button::after { content: ''; position: absolute; inset: -6px 0; }
+.jake-talk .to-latest { position: absolute; inset: auto 0 calc(var(--write) + var(--s3)); }
 /* The link to the desktop, when there is none: over the page, so nothing moves when it comes and goes. */
 .link-pill { position: relative; z-index: 20; height: 0; display: flex; justify-content: center; }
 .link-pill-word { position: absolute; top: 2px; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--hairline); border-radius: 999px; background: var(--raised); color: var(--text-2); font: inherit; font-size: calc(12px * var(--text-scale, 1)); line-height: 18px; white-space: nowrap; cursor: pointer; animation: link-in 0.2s ease-out; }

@@ -76,6 +76,7 @@ const askJake = (op: string, more: Record<string, unknown>) => fetch(`${daemon.b
 const open = async (page: Page) => {
   // The console of this checkout, also when the binary was built before its last change.
   await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
   await page.goto(`${daemon.consoleUrl}#jake`);
   await expect(page.getByRole('log', { name: 'Messages' })).toBeVisible();
 };
@@ -121,6 +122,24 @@ test.describe('after a day with him', () => {
       db.exec("DELETE FROM jake_task WHERE ticket_key LIKE 'OVER-%'");
       db.close();
     }
+  });
+
+  test('writing to him while reading further up moves nothing', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 560 });
+    await open(page);
+    const thread = page.getByRole('log', { name: 'Messages' });
+    await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(500);
+    await thread.evaluate((el) => { el.scrollTop = 250; });
+    await page.waitForTimeout(300);
+    await page.locator('#jake-text').fill('written from further up');
+    await page.locator('#jake-text').press('Enter');
+    await expect(thread.getByText('written from further up')).toHaveCount(1);
+    await page.waitForTimeout(500);
+    expect(await thread.evaluate((el) => el.scrollTop)).toBe(250);
+    if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/latest-390.png` });
+    await page.getByRole('button', { name: 'Go to the latest message' }).click();
+    await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(60);
+    await expect(page.getByRole('button', { name: 'Go to the latest message' })).toHaveCount(0);
   });
 
   test('it reads as one conversation', async ({ page }) => {

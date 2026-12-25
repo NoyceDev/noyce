@@ -11,6 +11,7 @@ import { announceChange, useDataChanged } from '../data/changes';
 import type { Approval, Source } from '../data/source';
 import { compact, money } from '../ui/format';
 import { linkTone } from '../ui/link-status';
+import { ToLatest } from '../ui/ToLatest';
 import { Icon } from '../ui/Icon';
 import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { type AgentTarget, putInBox, SendToAgent } from '../ui/SendToAgent';
@@ -101,7 +102,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const send = (text: string, files: File[] = []) => { atEnd.current = true; void say(text, { files, replyTo: answering }); setAnswering(null); };
+  const send = (text: string, files: File[] = []) => { void say(text, { files, replyTo: answering }); setAnswering(null); };
   const answer = useCallback((quote: JakeQuote) => { setAnswering(quote); document.getElementById('jake-text')?.focus(); }, []);
   const jump = (id: string) => {
     const el = document.getElementById(`jake-${id}`);
@@ -219,6 +220,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
           </div>
         </div>
         {(notice || (loaded && stateError) || state?.away) && <p className="jake-notice" role="alert">{notice || stateError || state?.away}</p>}
+        <ToLatest scroller={list} following={atEnd} />
         <Write onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />
       </section>
       {picture && <SendToAgent.Provider value={TO_JAKE}><Lightbox image={picture} onClose={() => setPicture(null)} /></SendToAgent.Provider>}
