@@ -60,6 +60,8 @@ vt100 = "0.15"
 # Jake's calendar and mail: iCalendar with repeats, WebDAV answers, IMAP, MIME and SMTP. All use
 # the TLS stack reqwest brings and the system's certificates.
 calcard = { version = "0.3", default-features = false }
+# Time zones by name. calcard brings the same one.
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 roxmltree = "0.21"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 mail-parser = { version = "0.11", features = ["full_encoding"] }

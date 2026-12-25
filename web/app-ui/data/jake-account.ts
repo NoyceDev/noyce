@@ -433,7 +433,7 @@ export class JakeAccount {
     if (op === 'memory' && request.text === undefined) return { type: 'jake', text: String(this.items.get('memory/me') ?? '') };
     const at = new Date().toISOString();
     if (op === 'say') {
-      await this.queue({ kind: 'say', id: String(request.id), at, text: String(request.text ?? ''), ...(typeof request.reply_to === 'string' && { reply_to: request.reply_to }) });
+      await this.queue({ kind: 'say', id: String(request.id), at, text: String(request.text ?? ''), ...(typeof request.reply_to === 'string' && { reply_to: request.reply_to }), ...(typeof request.zone === 'string' && { zone: request.zone }) });
       return thread();
     }
     if (!LATER.includes(op)) throw new Error(NEEDS_COMPUTER);

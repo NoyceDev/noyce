@@ -8,14 +8,14 @@ use super::engine::tell;
 use super::mail::{self, Search, Thread};
 use super::tools::{MAX_PAGE, text as said, word};
 use crate::automation::store;
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use noyce_core::jake::{
     BriefKind, DayEvent, EventDo, EventDraft, EventSource, JakeSettings, Letter, OutboxState,
     TaskStatus, Template, TrustedAction, event_line, free_times, read_event, read_letter,
     write_event, write_letter,
 };
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{Database, JakeTask, OutboxRow};
+use noyce_store::{Database, JakeTask, OutboxRow, Zone};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -170,7 +170,8 @@ async fn calendar(
     let op = word(args, "op").unwrap_or_default();
     match op {
         "events" | "free" => {
-            let from = date(args, "from")?.unwrap_or_else(|| Local::now().date_naive());
+            let zone = store(db, Database::zone).await?;
+            let from = date(args, "from")?.unwrap_or_else(|| zone.now().date_naive());
             let to = date(args, "to")?.unwrap_or(from + Duration::days(6));
             if to < from || (to - from).num_days() > MOST_DAYS {
                 return Err("Pass to: a day after from, within a year.".to_owned());
@@ -179,7 +180,7 @@ async fn calendar(
                 calendar::midnight(from),
                 calendar::midnight(to) + Duration::days(1),
             );
-            let (found, failed) = calendar::events(&all, start, end).await;
+            let (found, failed) = calendar::events(&all, start, end, zone).await;
             if op == "events" {
                 let mut out = String::new();
                 for it in &found {
@@ -198,7 +199,7 @@ async fn calendar(
             }
             let least = args["minutes"].as_i64().unwrap_or(30).clamp(5, 24 * 60);
             let events: Vec<DayEvent> = found.into_iter().map(|it| it.event).collect();
-            let now = Local::now().naive_local();
+            let now = zone.now().naive_local();
             let mut out = String::new();
             for day in from.iter_days().take_while(|it| *it <= to) {
                 let open = day.and_time(DAY_FROM).max(now);
@@ -352,12 +353,12 @@ fn names(can: &[(&Account, &accounts::Calendar)]) -> String {
 }
 
 /// An event starts and ends when the clocks say so once.
-fn clear(event: &DayEvent) -> Result<(), String> {
+fn clear(event: &DayEvent, zone: Zone) -> Result<(), String> {
     if event.all_day {
         return Ok(());
     }
-    calendar::real(&Local, event.start)?;
-    calendar::real(&Local, event.end)
+    calendar::real(&zone, event.start)?;
+    calendar::real(&zone, event.end)
 }
 
 async fn plan(
@@ -368,7 +369,7 @@ async fn plan(
     place: &Place,
 ) -> Result<String, String> {
     if what != EventDo::Remove {
-        clear(&event)?;
+        clear(&event, store(db, Database::zone).await?)?;
     }
     let title = format!("\u{201c}{}\u{201d} in your calendar", event.title);
     let body = write_event(&EventDraft {
@@ -417,14 +418,13 @@ async fn mail(
                 return Err("Pass text or from.".to_owned());
             }
             let (heads, failed) = mail::look(&all, &search).await;
+            let zone = store(db, Database::zone).await?;
             let mut out = String::new();
             for (account, it) in &heads {
                 let place = if it.archived { "all" } else { "inbox" };
-                let at = it.at.map(|it| {
-                    it.with_timezone(&Local)
-                        .format("%Y-%m-%d %H:%M")
-                        .to_string()
-                });
+                let at = it
+                    .at
+                    .map(|it| it.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string());
                 let _ = writeln!(
                     out,
                     "[{account}/{place}/{}/{}] {} {}: {}",
@@ -620,7 +620,7 @@ pub(super) fn may_go(item: &OutboxRow, settings: &JakeSettings) -> bool {
 }
 
 /// Whether the new wording of a draft can still be sent, and is still the same thing.
-pub(super) fn may_say(item: &OutboxRow, new: &str) -> Result<(), String> {
+pub(super) fn may_say(item: &OutboxRow, new: &str, zone: Zone) -> Result<(), String> {
     match item.kind {
         TrustedAction::Mail => {
             let (Some(old), Some(new)) = (read_letter(&item.body), read_letter(new)) else {
@@ -639,7 +639,7 @@ pub(super) fn may_say(item: &OutboxRow, new: &str) -> Result<(), String> {
                 && (old.what == EventDo::Add || old.event.guests == new.event.guests)
                 && (old.what != EventDo::Remove || old.event == new.event);
             if same {
-                clear(&new.event)
+                clear(&new.event, zone)
             } else {
                 Err("Only the name, the time and the place can be changed here.".to_owned())
             }
@@ -670,7 +670,17 @@ pub(super) async fn deliver(db: &Arc<Mutex<Database>>, item: &OutboxRow) -> Resu
     };
     let account = all.iter().find(known).ok_or_else(gone)?;
     let secret = accounts::secret(&account.id).await?;
-    calendar::put(account, &secret, &place, draft.what, &draft.event, &id).await
+    let zone = store(db, Database::zone).await?;
+    calendar::put(
+        account,
+        &secret,
+        &place,
+        draft.what,
+        &draft.event,
+        &id,
+        zone,
+    )
+    .await
 }
 
 pub(super) const ALL_DAY: &str = "All day";
@@ -689,7 +699,8 @@ pub(super) async fn today(db: &Arc<Mutex<Database>>) -> Desk {
     if all.is_empty() {
         return Desk::default();
     }
-    let start = calendar::midnight(Local::now().date_naive());
+    let zone = store(db, Database::zone).await.unwrap_or(Zone::Here);
+    let start = calendar::midnight(zone.now().date_naive());
     let search = Search {
         days: 3,
         waiting: true,
@@ -702,7 +713,7 @@ pub(super) async fn today(db: &Arc<Mutex<Database>>) -> Desk {
         .collect();
     let look = async {
         tokio::join!(
-            calendar::events(&all, start, start + Duration::days(1)),
+            calendar::events(&all, start, start + Duration::days(1), zone),
             mail::look(&boxes, &search)
         )
     };

@@ -47,8 +47,8 @@ fn act(
     event: &JakeEvent,
     now: Time,
 ) -> Result<(), Error> {
-    let used = db.jake_usage(None, today(now))?.input_tokens;
-    let state = db.jake_state(today(now), used)?;
+    let used = db.jake_usage(None, today(now, db.zone()?))?.input_tokens;
+    let state = db.jake_state(today(now, db.zone()?), used)?;
     let project = map_project(event, settings, repos);
     let mut task_id = None;
     for action in decide(event, project.as_deref(), settings, &state) {
@@ -314,10 +314,10 @@ fn refresh(task: &mut JakeTask, event: &JakeEvent, now: Time) {
 }
 
 /// When the person's day began.
-pub(super) fn today(now: Time) -> Time {
-    now.with_timezone(&chrono::Local)
+pub(super) fn today(now: Time, zone: noyce_store::Zone) -> Time {
+    now.with_timezone(&zone)
         .date_naive()
         .and_hms_opt(0, 0, 0)
-        .and_then(|midnight| midnight.and_local_timezone(chrono::Local).earliest())
+        .and_then(|midnight| midnight.and_local_timezone(zone).earliest())
         .map_or(now, |midnight| midnight.to_utc())
 }

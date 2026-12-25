@@ -22,7 +22,7 @@ use noyce_core::jake::{
 };
 use noyce_core::ledger::{Mark, MarkKind, Origin};
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{Database, Error, JakeStepRow, JakeTask};
+use noyce_store::{Database, Error, JakeStepRow, JakeTask, Zone};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -308,8 +308,9 @@ impl Engine {
         if settings.alerts.is_empty() {
             return Ok(());
         }
-        let day = today(Utc::now());
-        let weekday = day.with_timezone(&chrono::Local).weekday();
+        let zone = store(&self.db, Database::zone).await?;
+        let day = today(Utc::now(), zone);
+        let weekday = day.with_timezone(&zone).weekday();
         let week = day - chrono::Duration::days(weekday.num_days_from_monday().into());
         let mut scopes = vec![
             (AlertScope::Day, None, day, "today".to_owned()),
@@ -787,7 +788,7 @@ impl Engine {
                 let new = !matches!(task.wait, Some(WaitReason::Quota { .. }));
                 wait(WaitReason::Quota { resumes_at }).await?;
                 if let Some(agent) = named.filter(|_| new && listed.is_some()) {
-                    let why = used_up(agent, resumes_at);
+                    let why = used_up(agent, resumes_at, store(&self.db, Database::zone).await?);
                     tell(&self.db, task, BriefKind::ApprovalWaiting, &why).await?;
                 }
                 return Ok(false);
@@ -1285,7 +1286,7 @@ pub(super) async fn budget(
     let (task, day) = store(db, move |db| {
         Ok((
             db.jake_usage(Some(&id), from)?,
-            db.jake_usage(None, today(Utc::now()))?,
+            db.jake_usage(None, today(Utc::now(), db.zone()?))?,
         ))
     })
     .await?;
@@ -1481,9 +1482,9 @@ pub(super) fn next(task: &JakeTask, steps: &[JakeStepRow]) -> Next {
 }
 
 /// Says that the plan of a named agent has no room, and until when.
-fn used_up(agent: &str, back: Option<DateTime<Utc>>) -> String {
+fn used_up(agent: &str, back: Option<DateTime<Utc>>, zone: Zone) -> String {
     let name = noyce_core::effort::agent_name(agent);
-    let back = back.map(|at| at.with_timezone(&chrono::Local).format("%A at %H:%M"));
+    let back = back.map(|at| at.with_timezone(&zone).format("%A at %H:%M"));
     match back {
         Some(back) => format!(
             "{name} has used up its limit until {back}. I go on then, or tell me who does it instead."

@@ -757,7 +757,7 @@ async fn leave_message(
     let message = json!({
         "kind": "say", "id": id, "text": account::portable(json!(text)), "at": at,
         "files": files, "reply_to": word("reply_to"), "from": word("from"),
-        "phone": request["phone"],
+        "phone": request["phone"], "zone": word("zone"),
     });
     // First where it cannot get lost.
     house.leave(&account::inbox_id(id), message).await?;
@@ -974,6 +974,9 @@ impl World for Noyce {
             let answers = word("reply_to");
             for file in message["files"].as_array().into_iter().flatten() {
                 fetch(file).await;
+            }
+            if let Some(zone) = word("zone").map(str::to_owned) {
+                store(&self.db, move |db| db.jake_told_zone(&zone, true)).await?;
             }
             let at = word("at").and_then(|it| it.parse::<DateTime<Utc>>().ok());
             // A phone may have written it over an old picture of him, so a yes in it is none. The

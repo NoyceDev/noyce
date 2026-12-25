@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use chrono::{Duration, Local, NaiveDate};
 use noyce_core::jake::{OutboxState, TaskStatus, TrustedAction, event_line};
-use noyce_store::{Database, OutboxRow};
+use noyce_store::{Database, OutboxRow, Zone};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -330,7 +330,13 @@ fn a_calendar_is_read_with_its_repeats_and_changes() {
         BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261224T160000\r\nSTATUS:CANCELLED\r\nSUMMARY:Off\r\nEND:VEVENT\r\n\
         END:VCALENDAR\r\n";
     let from = midnight(day("2026-12-24"));
-    let mut all = read_events(text, "kim@acme.dev", from, from + Duration::days(2));
+    let mut all = read_events(
+        text,
+        "kim@acme.dev",
+        from,
+        from + Duration::days(2),
+        Zone::Here,
+    );
     all.sort_by_key(|it| (it.start, it.title.clone()));
     let lines: Vec<String> = all.iter().map(event_line).collect();
     assert_eq!(
@@ -342,18 +348,21 @@ fn a_calendar_is_read_with_its_repeats_and_changes() {
         ]
     );
     assert!(!all[0].busy && all[1].busy);
-    assert!(read_events("no calendar", "", from, from).is_empty());
+    assert!(read_events("no calendar", "", from, from, Zone::Here).is_empty());
 }
 
 #[test]
 fn a_time_with_a_zone_is_said_in_the_persons_own() {
     let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:z\r\nDTSTART;TZID=America/New_York:20261224T090000\r\nDTEND;TZID=America/New_York:20261224T100000\r\nSUMMARY:Call\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     let from = midnight(day("2026-12-23"));
-    let all = read_events(text, "", from, from + Duration::days(3));
+    let start = |zone: Zone| read_events(text, "", from, from + Duration::days(3), zone)[0].start;
     let utc = "2026-12-24T14:00:00Z"
         .parse::<chrono::DateTime<chrono::Utc>>()
         .unwrap();
-    assert_eq!(all[0].start, utc.with_timezone(&Local).naive_local());
+    assert_eq!(start(Zone::Here), utc.with_timezone(&Local).naive_local());
+    // The person's, not the one of the computer Jake runs on.
+    let karachi = Zone::named("Asia/Karachi").unwrap();
+    assert_eq!(start(karachi), "2026-12-24T19:00:00".parse().unwrap());
 }
 
 #[test]
@@ -365,12 +374,12 @@ fn what_repeats_every_hour_and_what_lasts_over_a_clock_change() {
     };
     let from = midnight(day("2026-12-24"));
     let hourly = one("DTSTART:20250106T000000\r\nDURATION:PT5M\r\nRRULE:FREQ=HOURLY");
-    let all = read_events(&hourly, "", from, from + Duration::days(1));
+    let all = read_events(&hourly, "", from, from + Duration::days(1), Zone::Here);
     assert_eq!(all.len(), 24);
     // Two hours of a night in which New York loses one.
     let night = one("DTSTART;TZID=America/New_York:20270314T013000\r\nDURATION:PT2H");
     let from = midnight(day("2027-03-13"));
-    let all = read_events(&night, "", from, from + Duration::days(3));
+    let all = read_events(&night, "", from, from + Duration::days(3), Zone::Here);
     let utc = "2027-03-14T08:30:00Z".parse::<chrono::DateTime<chrono::Utc>>();
     assert_eq!(all[0].end, utc.unwrap().with_timezone(&Local).naive_local());
     let zone = "America/New_York"

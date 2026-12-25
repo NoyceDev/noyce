@@ -386,7 +386,7 @@ pub(super) async fn work(
                 .iter()
                 .find(|it| it.state == OutboxState::Draft && is(it));
             let item = item.ok_or("There is no such draft waiting.")?;
-            super::desk::may_say(item, new)?;
+            super::desk::may_say(item, new, guard.zone().map_err(text)?)?;
             if !guard
                 .jake_edit_outbox(&item.id, &redact_chat_content(new))
                 .map_err(text)?
@@ -559,7 +559,7 @@ fn overview(db: &Database) -> Result<String, noyce_store::Error> {
     out.push_str("News, newest first:\n");
     let news = super::chat::news_messages(db.jake_brief_items(false)?);
     for it in news.iter().take(20) {
-        let at = it.at.with_timezone(&chrono::Local);
+        let at = it.at.with_timezone(&db.zone()?);
         let _ = writeln!(
             out,
             "- {}: {}",
@@ -567,7 +567,7 @@ fn overview(db: &Database) -> Result<String, noyce_store::Error> {
             it.with_link()
         );
     }
-    let used = db.jake_usage(None, today(now))?.input_tokens;
+    let used = db.jake_usage(None, today(now, db.zone()?))?.input_tokens;
     let _ = writeln!(out, "Used today: {used} input tokens");
     out.push_str("Projects and where they are:\n");
     let (there, gone): (Vec<_>, Vec<_>) = projects(db)?

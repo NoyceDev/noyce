@@ -7,8 +7,9 @@ use calcard::icalendar::{
     ICalendar, ICalendarComponent, ICalendarComponentType as Kind, ICalendarEntry,
     ICalendarParameterName, ICalendarProperty as Property, ICalendarStatus, ICalendarTransparency,
 };
-use chrono::{DateTime, Duration, Local, NaiveDateTime, NaiveTime, TimeZone as _, Utc};
+use chrono::{DateTime, Duration, NaiveDateTime, NaiveTime, TimeZone as _, Utc};
 use noyce_core::jake::DayEvent;
+use noyce_store::Zone;
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -253,12 +254,13 @@ pub(super) async fn events(
     accounts: &[Account],
     from: NaiveDateTime,
     to: NaiveDateTime,
+    zone: Zone,
 ) -> (Vec<Found>, Vec<String>) {
     let asked = accounts.iter().filter(|it| !it.calendars.is_empty());
     let asked = asked.map(|it| async move {
         let read = async {
             let secret = accounts::secret(&it.id).await?;
-            events_of(it, &secret, from, to).await
+            events_of(it, &secret, from, to, zone).await
         };
         read.await.map_err(|why| format!("{}: {why}", it.user))
     });
@@ -283,6 +285,7 @@ pub(super) async fn events_of(
     secret: &str,
     from: NaiveDateTime,
     to: NaiveDateTime,
+    zone: Zone,
 ) -> Result<Vec<Found>, String> {
     let mut out = Vec::new();
     for calendar in &account.calendars {
@@ -304,30 +307,29 @@ pub(super) async fn events_of(
             };
             texts.push((text, Place::default()));
         } else {
-            texts = report(account, secret, calendar, from, to).await?;
+            texts = report(account, secret, calendar, from, to, zone).await?;
         }
         let (name, writable) = (calendar.name.clone(), calendar.writable);
         let (user, id) = (account.user.clone(), account.id.clone());
-        let read = tokio::task::spawn_blocking(move || {
-            let mut found = Vec::new();
-            for (text, place) in texts {
-                let place = Place {
-                    account: id.clone(),
-                    ..place
-                };
-                found.extend(
-                    read_events(&text, &user, from, to)
-                        .into_iter()
-                        .map(|event| Found {
+        let read =
+            tokio::task::spawn_blocking(move || {
+                let mut found = Vec::new();
+                for (text, place) in texts {
+                    let place = Place {
+                        account: id.clone(),
+                        ..place
+                    };
+                    found.extend(read_events(&text, &user, from, to, zone).into_iter().map(
+                        |event| Found {
                             event,
                             place: place.clone(),
                             calendar: name.clone(),
                             writable,
-                        }),
-                );
-            }
-            found
-        });
+                        },
+                    ));
+                }
+                found
+            });
         out.extend(read.await.map_err(|_| "That calendar could not be read.")?);
     }
     Ok(out)
@@ -339,8 +341,9 @@ async fn report(
     calendar: &Calendar,
     from: NaiveDateTime,
     to: NaiveDateTime,
+    zone: Zone,
 ) -> Result<Vec<(String, Place)>, String> {
-    let stamp = |it: NaiveDateTime| utc(it).format("%Y%m%dT%H%M%SZ").to_string();
+    let stamp = |it: NaiveDateTime| utc(it, zone).format("%Y%m%dT%H%M%SZ").to_string();
     let ask = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="{}" end="{}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#,
         stamp(from),
@@ -371,12 +374,11 @@ async fn report(
 }
 
 /// The person's time as the world's.
-fn utc(at: NaiveDateTime) -> DateTime<Utc> {
-    let local = Local.from_local_datetime(&at).earliest();
+fn utc(at: NaiveDateTime, zone: Zone) -> DateTime<Utc> {
+    let local = zone.from_local_datetime(&at).earliest();
     // An hour that is skipped in spring.
     let local = local.or_else(|| {
-        Local
-            .from_local_datetime(&(at + Duration::hours(1)))
+        zone.from_local_datetime(&(at + Duration::hours(1)))
             .earliest()
     });
     local.map_or_else(|| at.and_utc(), |it| it.to_utc())
@@ -394,11 +396,11 @@ pub(super) fn real<Z: chrono::TimeZone>(zone: &Z, at: NaiveDateTime) -> Result<(
 }
 
 /// The person's own time. What has no zone means the time where they are.
-fn local(at: &DateTime<Tz>) -> NaiveDateTime {
+fn local(at: &DateTime<Tz>, zone: Zone) -> NaiveDateTime {
     if at.timezone().is_floating() {
         at.naive_local()
     } else {
-        at.with_timezone(&Local).naive_local()
+        at.with_timezone(&zone).naive_local()
     }
 }
 
@@ -408,6 +410,7 @@ pub(super) fn read_events(
     user: &str,
     from: NaiveDateTime,
     to: NaiveDateTime,
+    zone: Zone,
 ) -> Vec<DayEvent> {
     let Ok(all) = ICalendar::parse(text) else {
         return Vec::new();
@@ -436,7 +439,7 @@ pub(super) fn read_events(
     };
     let mut out = Vec::new();
     for group in series.into_values().chain([once]) {
-        out.extend(expand(&zones, &group, user, from, to));
+        out.extend(expand(&zones, &group, user, from, to, zone));
     }
     out
 }
@@ -454,6 +457,7 @@ fn expand(
     user: &str,
     from: NaiveDateTime,
     to: NaiveDateTime,
+    zone: Zone,
 ) -> Vec<DayEvent> {
     let mut one = zones.clone();
     let first = one.components.len();
@@ -468,7 +472,7 @@ fn expand(
     let mut limit = usize::try_from((to - began).num_days() + 2).unwrap_or(1);
     let times = loop {
         let times = one.expand_dates(Tz::Floating, limit).events;
-        let there = times.len() < limit || times.iter().any(|it| local(&it.start) >= to);
+        let there = times.len() < limit || times.iter().any(|it| local(&it.start, zone) >= to);
         if there || limit >= MAX_REPEATS {
             break times;
         }
@@ -483,10 +487,10 @@ fn expand(
         else {
             continue;
         };
-        let start = local(&it.start);
+        let start = local(&it.start, zone);
         let end = match &it.end {
-            TimeOrDelta::Time(at) => local(at),
-            TimeOrDelta::Delta(long) => local(&(it.start + *long)),
+            TimeOrDelta::Time(at) => local(at, zone),
+            TimeOrDelta::Delta(long) => local(&(it.start + *long), zone),
         };
         let day = from_there.property(&Property::Dtstart);
         let all_day = day
@@ -569,18 +573,18 @@ fn escaped(text: &str) -> String {
     out
 }
 
-fn stamps(event: &DayEvent) -> (String, String) {
+fn stamps(event: &DayEvent, zone: Zone) -> (String, String) {
     if event.all_day {
         let day = |it: NaiveDateTime| format!(";VALUE=DATE:{}", it.format("%Y%m%d"));
         return (day(event.start), day(event.end));
     }
-    let time = |it| format!(":{}", utc(it).format("%Y%m%dT%H%M%SZ"));
+    let time = |it| format!(":{}", utc(it, zone).format("%Y%m%dT%H%M%SZ"));
     (time(event.start), time(event.end))
 }
 
 /// A new event as a calendar takes it.
-fn new_text(event: &DayEvent, uid: &str, user: &str) -> String {
-    let (start, end) = stamps(event);
+fn new_text(event: &DayEvent, uid: &str, user: &str, zone: Zone) -> String {
+    let (start, end) = stamps(event, zone);
     let now = Utc::now().format("%Y%m%dT%H%M%SZ");
     let mut lines = vec![
         "BEGIN:VCALENDAR".to_owned(),
@@ -625,7 +629,7 @@ fn fold(line: &str, out: &mut String) {
 }
 
 /// The text of an event with another time, name or place. The rest of it stays.
-fn changed_text(text: &str, event: &DayEvent) -> Result<String, String> {
+fn changed_text(text: &str, event: &DayEvent, zone: Zone) -> Result<String, String> {
     let mut all = ICalendar::parse(text)
         .map_err(|_| "Noyce cannot read that event, so it leaves it alone.".to_owned())?;
     let mut events = all
@@ -639,7 +643,7 @@ fn changed_text(text: &str, event: &DayEvent) -> Result<String, String> {
         return Err(REPEATS.to_owned());
     }
     // What is new, read the way a calendar would.
-    let new = ICalendar::parse(new_text(event, "x", "")).map_err(|_| "That is no event.")?;
+    let new = ICalendar::parse(new_text(event, "x", "", zone)).map_err(|_| "That is no event.")?;
     let new = new
         .components
         .into_iter()
@@ -680,6 +684,7 @@ pub(super) async fn put(
     what: noyce_core::jake::EventDo,
     event: &DayEvent,
     id: &str,
+    zone: Zone,
 ) -> Result<(), String> {
     use noyce_core::jake::EventDo;
     if what != EventDo::Add && place.etag.is_empty() {
@@ -695,11 +700,11 @@ pub(super) async fn put(
             let put = auth(client.put(&url))
                 .header("If-None-Match", "*")
                 .header("Content-Type", calendar)
-                .body(new_text(event, id, &account.user));
+                .body(new_text(event, id, &account.user, zone));
             match put.send().await {
                 Ok(it) if it.status() == StatusCode::PRECONDITION_FAILED => {
                     let there = body(send(auth(client.get(&url))).await?).await?;
-                    let there = read_events(&there, &account.user, event.start, event.end);
+                    let there = read_events(&there, &account.user, event.start, event.end, zone);
                     let same = |it: &DayEvent| {
                         (&it.title, it.start, it.end) == (&event.title, event.start, event.end)
                     };
@@ -719,7 +724,7 @@ pub(super) async fn put(
         }
         EventDo::Change => {
             let now = send(auth(client.get(&place.href))).await?;
-            let text = changed_text(&body(now).await?, event)?;
+            let text = changed_text(&body(now).await?, event, zone)?;
             let put = auth(client.put(&place.href)).header("Content-Type", calendar);
             send(put.header("If-Match", &place.etag).body(text))
                 .await

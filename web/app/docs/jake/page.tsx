@@ -144,7 +144,7 @@ export default function Page() {
       <section>
         <h2>{"How do I connect calendar and mail?"}</h2>
         <p>{"In Settings > Jake, under Calendar and mail. Use a mail address with an app password (iCloud, Fastmail, Yahoo, GMX, mailbox.org, Gmail's mail and others, or your own server), or a calendar's private link, which also covers Google and Outlook calendars; a link can be read but not changed. Passwords are kept in the secret store of each of your computers and travel between them only encrypted. He never marks mail as read and never deletes it."}</p>
-        <p>{"Good morning, in the same settings, has him say at a time you choose what the day has and what waits for you. Things you may have forgotten brings up reviews and questions that waited for a day, and what you wrote you would do, once each."}</p>
+        <p>{"Good morning, in the same settings, has him say at a time you choose what the day has and what waits for you. All his times are yours: he goes by the time zone of the device you last talked to him from, also while he runs on a server with another clock. Things you may have forgotten brings up reviews and questions that waited for a day, and what you wrote you would do, once each."}</p>
       </section>
       <section id="kept">
         <h2>{"Where is he kept?"}</h2>
@@ -163,7 +163,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Are my projects ready there?"}</h2>
-        <p>{"The computer he lives on and the next one keep your most recent projects with a remote ready, cloned into Noyce's own folder. Never into a folder of yours, without running setup scripts, at most five, up to 2 GB each and only while 10 GB are free. A project that cannot be prepared is named with the reason. Turn it off in Settings > Jake, where you can also remove the copies. Uncommitted work travels directly between your computers while both are on; if it did not arrive, he says so and asks whether to wait or start again."}</p>
+        <p>{"The computer he lives on and the next one keep your most recent projects with a remote ready, cloned into Noyce's own folder. Never into a folder of yours, without running setup scripts, at most five, up to 2 GB each and only while the disk has 10 GB left. A project that cannot be prepared is named with the reason. Turn it off in Settings > Jake, where you can also remove the copies. Uncommitted work travels directly between your computers while both are on; if it did not arrive, he says so and asks whether to wait or start again."}</p>
       </section>
       <section>
         <h2>{"What if I lose a device?"}</h2>

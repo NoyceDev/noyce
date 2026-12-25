@@ -54,6 +54,7 @@ mod trajectory;
 mod turn_files;
 mod usage_sync;
 mod worktree_ports;
+mod zone;
 
 pub use activity::{ActivityFeedRow, ActivitySessionRow};
 pub use automation::{AutomationNotice, JAKE, PendingPushNotice, PushKey, ScheduledMessage};
@@ -62,6 +63,7 @@ pub use chat_cut::{ChatCut, GoBack, ShownMessage, Span};
 pub use conversation::{ConversationLaunch, SharedChats};
 pub use copies::{Copies, CopyKind, DatabaseCopy, DatabaseNow, measure_free_space_with};
 pub use schema::SCHEMA_VERSION;
+pub use zone::{Zone, ZoneOffset};
 
 pub use ingest::*;
 pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow, StepUse};

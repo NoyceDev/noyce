@@ -215,7 +215,7 @@ test('a message waits, shows as waiting, and counts once', async () => {
   // No network: it waits on the device, sealed, also when the app is closed.
   there.fails = new Error('no network');
   const id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', inbox = id.replaceAll('-', '');
-  const said = (await one.ask('say', { id, text: 'Buy milk', reply_to: 's1', since: at })).messages.at(-1);
+  const said = (await one.ask('say', { id, text: 'Buy milk', reply_to: 's1', zone: 'Asia/Karachi', since: at })).messages.at(-1);
   assert.deepEqual([said.id, said.text, said.waits, said.reply_to.text], [id, 'Buy milk', true, 'Hello']);
   assert.equal(/Buy milk/.test(JSON.stringify([...one.shelf.waiting.values()])), false);
   await one.jake.sync();
@@ -225,7 +225,7 @@ test('a message waits, shows as waiting, and counts once', async () => {
   there.fails = null;
   await again.jake.sync();
   // The same id the live link would have sent, so he counts it once.
-  assert.deepEqual([there.open(inbox).kind, there.open(inbox).id, there.open(inbox).text, there.open(inbox).reply_to], ['say', id, 'Buy milk', 's1']);
+  assert.deepEqual([there.open(inbox).kind, there.open(inbox).id, there.open(inbox).text, there.open(inbox).reply_to, there.open(inbox).zone], ['say', id, 'Buy milk', 's1', 'Asia/Karachi']);
   assert.equal(there.inbox.get(inbox).from, phone.id);
   there.asked = [];
   await again.jake.sync();

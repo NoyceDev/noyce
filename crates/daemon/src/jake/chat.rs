@@ -8,7 +8,7 @@ use super::memory::{self, ME};
 use super::outbox::Outbox;
 use crate::HandoffError;
 use crate::automation::store;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use noyce_core::SessionState;
 use noyce_core::approval::{Approval, Decider, Decision};
 use noyce_core::jake::{
@@ -18,7 +18,7 @@ use noyce_core::jake::{
 };
 use noyce_core::notifications::{agent_display_name, excerpt};
 use noyce_core::redact::redact_chat_content;
-use noyce_store::{BriefItemRow, Database, Error, JakeChat, OutboxRow, Turn};
+use noyce_store::{BriefItemRow, Database, Error, JakeChat, OutboxRow, Turn, Zone};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -776,7 +776,8 @@ async fn give(
             _ => it.told(),
         })
         .collect();
-    let now = Local::now().fixed_offset();
+    let zone = store(db, Database::zone).await.map_err(Trouble::Said)?;
+    let now = zone.now().fixed_offset();
     let prompt = chat_prompt(&text.join("\n\n"), now, me.as_deref(), &before);
     if let Err((_, why)) = crate::hibernation::wake_for_prompt(db, &chat.session_id).await {
         return Err(Trouble::Said(why));
@@ -864,13 +865,21 @@ async fn agent(db: &Arc<Mutex<Database>>, quitters: &[String]) -> Result<JakeCha
     }
     match limits::choose_to_the_end(db, &agents, wanted.as_deref(), &quotas, &policy, now).await {
         Ok(it) => start(db, it.agent, it.model).await,
-        Err(back) => Err(Trouble::Said(used_up(&agents, wanted.is_some(), back))),
+        Err(back) => {
+            let zone = store(db, Database::zone).await.map_err(Trouble::Said)?;
+            Err(Trouble::Said(used_up(
+                &agents,
+                wanted.is_some(),
+                back,
+                zone,
+            )))
+        }
     }
 }
 
 /// Why nobody can answer now, and when that ends.
-fn used_up(agents: &[&str], model: bool, back: Option<DateTime<Utc>>) -> String {
-    let back = back.map(|at| at.with_timezone(&Local).format("%A at %H:%M"));
+fn used_up(agents: &[&str], model: bool, back: Option<DateTime<Utc>>, zone: Zone) -> String {
+    let back = back.map(|at| at.with_timezone(&zone).format("%A at %H:%M"));
     let (who, back) = match agents {
         [only] => {
             let name = agent_display_name(only);
