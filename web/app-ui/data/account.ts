@@ -21,7 +21,10 @@ import { attachmentPreviewKind, browserDraws } from '../shell/sources';
 import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { drafts } from '../ui/drafts';
-import { mergeSnapshotChats } from './snapshot-chats';
+import { chatMatches, mergeSnapshotChats } from './snapshot-chats';
+import { pushedByJake, takePushed } from './pushed-chat';
+import { keepPushed } from '../../lib/pushed';
+import { tappedOn } from '../../lib/tapped';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
 
 const ARTIFACT_IMAGES_KEY = '\u0000artifact-images';
@@ -51,9 +54,11 @@ function readLastLink(): OfflineScope | null {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LAST_LINK_KEY) : null;
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<OfflineScope>;
-    if (typeof parsed.owner === 'string' && parsed.owner && typeof parsed.desktopId === 'string' && parsed.desktopId) {
-      return { owner: parsed.owner, desktopId: parsed.desktopId };
+    // The link keeps its last one in the same place, under its own name for the computer.
+    const parsed = JSON.parse(raw) as Partial<OfflineScope> & { desktop?: string };
+    const desktopId = parsed.desktopId ?? parsed.desktop;
+    if (typeof parsed.owner === 'string' && parsed.owner && typeof desktopId === 'string' && desktopId) {
+      return { owner: parsed.owner, desktopId };
     }
   } catch { /* localStorage unavailable */ }
   return null;
@@ -360,6 +365,8 @@ export class AccountSource implements Source {
     // What a saved copy says an agent is doing was true when it was saved, also over a live link that
     // has not answered yet: only the computer says "working" or "needs you".
     const idle = (list: Chat[]): Chat[] => list.map((c) => ({ ...c, state: c.state === 'running' || c.state === 'waiting' ? 'idle' : c.state }));
+    await this.takeIn();
+    if (!this.stillHost(host)) return this.chats();
     // While the link is down or reconnecting, keep the live list already on screen: the snapshot is
     // older and leaves out titles and just-started chats, so swapping to it reshuffles everything.
     if (this.liveChats) return this.live ? this.liveChats : idle(this.liveChats);
@@ -390,6 +397,41 @@ export class AccountSource implements Source {
     // encrypted local copy is kept; otherwise name the chat by its agent.
     const snapChats = (snap.sessions || []).filter((s) => !s.parent_session_id).map((s) => ({ ...chatFromRow(s), title: s.title ? chatFromRow(s).title : '' }));
     return idle(mergeSnapshotChats(snapChats, offline.chats, this.titles, (agent) => NAMES[agent] || agent));
+  }
+
+  private taking: Promise<void> | null = null;
+  /** Puts what notifications brought into the saved chats, before one of them is read. */
+  private takeIn(): Promise<void> {
+    return (this.taking ??= (async () => {
+      const { owner, desktopId } = this.currentHost();
+      if (!owner || !isOfflineHistoryEnabled()) return;
+      const added = await takePushed(owner, desktopId);
+      if (!added.length || !this.liveChats || this.currentHost().desktopId !== desktopId) return;
+      this.liveChats = [...added, ...this.liveChats];
+      this.sessionsCursor = '';
+    })().catch(() => undefined).finally(() => { this.taking = null; }));
+  }
+
+  /** Whether `desktopId` is the selected computer. */
+  isSelected(desktopId: string): boolean {
+    return this.currentHost().desktopId === desktopId;
+  }
+
+  /** The computers with chats saved here, the one of `chatId` alone when only one other has it. */
+  async savedOn(chatId?: string): Promise<string[]> {
+    await this.takeIn();
+    const { owner, desktopId } = this.currentHost();
+    const all = await offlineChatStore.computers(owner).catch(() => []);
+    if (!chatId) return all;
+    const has = await Promise.all(all.map(async (id) => id !== desktopId
+      && Boolean((await offlineChatStore.getTopic<Chat[]>({ owner, desktopId: id }, 'sessions').catch(() => null))?.data.some((c) => [c, ...(c.subagents ?? [])].some((it) => chatMatches(it, chatId))))));
+    const those = all.filter((_, i) => has[i]);
+    return those.length === 1 ? those : [];
+  }
+
+  async pushedByJake(): ReturnType<typeof pushedByJake> {
+    const { owner } = this.currentHost();
+    return owner ? pushedByJake(owner) : null;
   }
 
   private startLiveRead(host: OfflineScope, syncScope: OfflineScope | null): Promise<Chat[] | null> {
@@ -436,15 +478,26 @@ export class AccountSource implements Source {
 
   /**
    * A push woke the app while nobody looks at it: makes the link again if it broke, and saves what is
-   * new, so it is on screen at once when the person opens the app.
+   * new, so it is on screen at once when the person opens the app. The chat the push is about comes
+   * first: Android may stop the app before the rest is there.
    */
-  async wake(): Promise<void> {
+  async wake(url = ''): Promise<void> {
     this.link.cameBack(RECONNECT_AFTER_AWAY_MS + 1);
     await this.link.back();
+    const { chat, desktop } = tappedOn(url);
+    if (chat && (!desktop || this.isSelected(desktop))) await this.saveFirst(chat).catch(() => undefined);
     await this.saving;
     const chats = await this.chats();
     await this.saving;
     await this.fillWidgets(chats);
+  }
+
+  private async saveFirst(about: string): Promise<void> {
+    const scope = await this.resolveScope();
+    if (!scope || !isOfflineHistoryEnabled()) return;
+    const known = this.liveChats?.flatMap((c) => [c, ...(c.subagents ?? [])]).find((c) => chatMatches(c, about));
+    // One not listed yet gets its name when the list is read, which saves it then.
+    if (known) await this.fetchAndSaveChat(scope, known);
   }
 
   /** The slower part of the widgets, usage and limits, as last read from the computer. */
@@ -483,6 +536,7 @@ export class AccountSource implements Source {
     if (!isOfflineHistoryEnabled()) return;
     const scope = await this.resolveScope();
     if (!scope) return;
+    await keepPushed(scope.owner);
     const liveIds = new Set<string>();
     for (const c of chats) {
       liveIds.add(c.id);
@@ -622,6 +676,7 @@ export class AccountSource implements Source {
     const host = this.syncHost();
     const scope = this.resolveScopeSync();
     if (!scope || !isOfflineHistoryEnabled()) return null;
+    await this.takeIn();
     const saved = await offlineChatStore.getChat(scope, chatId);
     return saved && this.stillHost(host) ? saved.messages : null;
   }
@@ -639,6 +694,7 @@ export class AccountSource implements Source {
 
   private async loadMessages(chatId: string, before: string | undefined, limit: number, allowDelta: boolean): Promise<Message[]> {
     const host = this.syncHost();
+    if (!this.live) await this.takeIn();
     // Over a live link the request goes out at once; looking up which saved copy it belongs to
     // (which may wait on the account session) runs beside it instead of in front of it.
     const desktopId = this.link.desktopId;
@@ -705,7 +761,8 @@ export class AccountSource implements Source {
       this.chatCursors.delete(chatId);
       return this.loadMessages(chatId, undefined, Math.max(limit, CHAT_PAGE), false);
     }
-    const base = knownCursor?.messages ?? saved?.messages;
+    // What a notification brought has no place among them until the computer sends it.
+    const base = (knownCursor?.messages ?? saved?.messages)?.filter((m) => !m.pushed);
     if (allowDelta && !before && isDelta && !base) {
       this.chatCursors.delete(chatId);
       return this.loadMessages(chatId, before, limit, true);

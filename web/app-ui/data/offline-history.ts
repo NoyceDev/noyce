@@ -2,6 +2,7 @@
 // Keeps up to 30 recent chats and their shown/sent attachments in IndexedDB encrypted with a
 // non-extractable AES-GCM key. Never touches account sync or cloud backup.
 import type { Chat, Message } from './source';
+import { dropPushed, keepPushed } from '../../lib/pushed';
 
 export const OFFLINE_ENABLED_KEY = 'noyce-offline-history-enabled';
 export const OFFLINE_CAP_KEY = 'noyce-offline-cap-mb';
@@ -278,6 +279,8 @@ export class OfflineChatStore {
     lastTurn?: number,
     lastSeq?: number,
     pinned?: boolean,
+    /** When the computer was last asked, for a copy that got one message from a notification. */
+    askedAt?: number,
   ): Promise<OfflineSave> {
     if (!this.isEnabled() || !scope.owner || !scope.desktopId || !chat.id) return { saved: false, reason: 'off' };
     const idb = this.getIdb();
@@ -287,7 +290,7 @@ export class OfflineChatStore {
     const db = await openOfflineDb(idb);
     try {
       const key = await this.getOrCreateKey(db, cryptoObj);
-      const nowMs = this.now();
+      const nowMs = askedAt ?? this.now();
       const savedAt = new Date(nowMs).toISOString();
       const payload: OfflineChatRecord = {
         chat: idleChat(chat),
@@ -450,6 +453,19 @@ export class OfflineChatStore {
       const opened = await this.open<OfflineChatRecord>(cryptoObj, key, row.iv, row.ciphertext);
       if (!opened) return null;
       return { ...opened, chat: idleChat(opened.chat) };
+    } finally {
+      db.close();
+    }
+  }
+
+  /** The computers of `owner` this device keeps chats of. */
+  async computers(owner: string): Promise<string[]> {
+    const idb = this.getIdb();
+    if (!idb || !owner || !this.isEnabled()) return [];
+    const db = await openOfflineDb(idb);
+    try {
+      const rows = await idbReq<StoredEnvelope[]>(db.transaction('chats', 'readonly').objectStore('chats').getAll());
+      return [...new Set(rows.filter((row) => row.owner === owner).map((row) => row.desktopId))];
     } finally {
       db.close();
     }
@@ -742,7 +758,7 @@ export class OfflineChatStore {
     }
   }
 
-  async saveTopic<T>(scope: OfflineScope, topic: OfflineTopic, data: T, cursor?: string): Promise<void> {
+  async saveTopic<T>(scope: OfflineScope, topic: OfflineTopic, data: T, cursor?: string, askedAt?: number): Promise<void> {
     if (!this.isEnabled() || !scope.owner || !scope.desktopId) return;
     const idb = this.getIdb();
     const cryptoObj = this.getCrypto();
@@ -751,7 +767,7 @@ export class OfflineChatStore {
     try {
       if (!db.objectStoreNames.contains('topics')) return;
       const key = await this.getOrCreateKey(db, cryptoObj);
-      const nowMs = this.now();
+      const nowMs = askedAt ?? this.now();
       const payload: OfflineTopicRecord<T> = {
         data,
         savedAt: new Date(nowMs).toISOString(),
@@ -802,6 +818,7 @@ export class OfflineChatStore {
   }
 
   async clearScope(owner: string, desktopId?: string): Promise<void> {
+    await dropPushed();
     const idb = this.getIdb();
     if (!idb || !owner) return;
     const db = await openOfflineDb(idb);
@@ -835,6 +852,7 @@ export class OfflineChatStore {
   }
 
   async clearAll(): Promise<void> {
+    await keepPushed('');
     const idb = this.getIdb();
     if (!idb) return;
     const db = await openOfflineDb(idb);

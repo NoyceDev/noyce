@@ -74,7 +74,9 @@ type LastLink = { owner: string; desktop: string };
 function readLastLink(): LastLink | null {
   try {
     const v = JSON.parse(localStorage.getItem(LAST_LINK_KEY) || 'null');
-    return v && typeof v.owner === 'string' && typeof v.desktop === 'string' ? v : null;
+    // The chats saved here keep theirs in the same place, under another name for the computer.
+    const desktop = v?.desktop ?? v?.desktopId;
+    return v && typeof v.owner === 'string' && typeof desktop === 'string' ? { owner: v.owner, desktop } : null;
   } catch { return null; }
 }
 function writeLastLink(v: LastLink | null) {
@@ -588,8 +590,21 @@ export class RemoteLink {
     waiter.resolve(reply);
   }
 
-  /** Picks the newest desktop with account access on and returns its approved offer. */
-  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | 'paused' | null> {
+  /** Whether a computer is in the account now: one may have been added or removed since the list was read. */
+  async hasHost(desktopId: string): Promise<boolean> {
+    const has = () => this.hosts.some((h) => h.id === desktopId);
+    try {
+      const { data: { session } } = await within(this.deps.supabase.auth.getSession(), 10000);
+      if (!session) throw new Error('Signed out');
+      await this.readHosts(session.user.id);
+    } catch (error) {
+      if (!has()) throw error;
+    }
+    return has();
+  }
+
+  /** The account's computers, the last seen first. */
+  private async readHosts(owner: string): Promise<void> {
     const hosts = await this.share(`hosts:${owner}`, async () => {
       const read = (columns: string) => this.deps.supabase.from('spawnt_desktops').select(columns).eq('user_id', owner).abortSignal(AbortSignal.timeout(10000));
       const withAccepting = await read('id,name,last_seen_at,remote_enabled,accepting');
@@ -609,6 +624,11 @@ export class RemoteLink {
         remoteEnabled: Boolean(h.remote_enabled),
         accepting: typeof h.accepting === 'boolean' ? h.accepting : null,
       }));
+  }
+
+  /** Picks the newest desktop with account access on and returns its approved offer. */
+  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | 'paused' | null> {
+    await this.readHosts(owner);
     let preferredId = this.desktopId;
     if (!preferredId) {
       try { preferredId = localStorage.getItem(ACTIVE_HOST_KEY) || ''; } catch { preferredId = ''; }
@@ -755,8 +775,10 @@ export class RemoteLink {
 
   /** Opens the relay from the saved offer and device key, without waiting for the account. Null when nothing usable is saved. */
   private async openFromCache(epoch: number): Promise<{ owner: string; room: string; key: string; cancel: () => void } | null> {
-    const last = readLastLink();
-    if (!last) return null;
+    const saidLast = readLastLink();
+    if (!saidLast) return null;
+    // Another computer was chosen since: its own saved offer, never the last one's.
+    const last = { owner: saidLast.owner, desktop: this.desktopId || saidLast.desktop };
     let saved: Awaited<ReturnType<RemoteDeps['savedDevice']>>;
     try { saved = await within(this.deps.savedDevice(last.owner, last.desktop), 3000); } catch { return null; }
     if (epoch !== this.epoch) return null;

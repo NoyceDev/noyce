@@ -180,6 +180,10 @@ export interface Message {
   fromLead?: boolean;
   /** Monotonic SQLite row sequence for persistent Remote catch-up. */
   seq?: number;
+  /** Known from its notification only: what the computer sends takes its place. */
+  pushed?: boolean;
+  /** Only the start of it. */
+  cut?: boolean;
 }
 
 /** One option an agent offers in a question. */
@@ -492,6 +496,8 @@ export interface Connection {
   reconnect?(): void;
   /** Switches to another paired desktop host. */
   selectHost?(desktopId: string): void;
+  /** Whether a computer is in the account now. Rejects when the account does not answer. */
+  hasHost?(desktopId: string): Promise<boolean>;
   /** Another computer to ask about while the selected one does not answer; set once per outage. */
   readonly switchOffer?: SwitchOffer | null;
   /** Stays with the selected computer: nothing more is asked until it has answered and gone again. */

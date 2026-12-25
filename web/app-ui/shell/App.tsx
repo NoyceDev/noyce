@@ -62,6 +62,7 @@ import { installLinkClicks } from '../ui/links';
 import { legacyLink } from '../ui/deep-link';
 import { linkTone, linkWord } from '../ui/link-status';
 import { SwitchComputer } from './SwitchComputer';
+import { chatOutOfReach, useTapped } from './tapped';
 import { LinkPill } from '../ui/LinkPill';
 import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
@@ -777,11 +778,17 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
     refreshDesktopAccount();
   }, [source, link, refreshDesktopAccount, showChats]);
   latestRefresh.current = refresh;
-  const switchComputer = (id: string) => {
+  const selectComputer = (id: string) => {
     source.connection?.selectHost?.(id);
+    // What is saved from it shows at once; a round of reads still open may wait for the last one.
+    const read = ++listRead.current;
+    source.chats().then((list) => { if (read === listRead.current) { showChats(list); setChatsError(''); } }).catch(() => undefined);
+    refresh();
+  };
+  const switchComputer = (id: string) => {
+    selectComputer(id);
     // The open chat stays on the computer it is on.
     if (route.view === 'chat') go('home');
-    refresh();
   };
   // A message notice moves chats up the list and changes their status; limits, totals and projects
   // do not change with it, so only the chat list is read (the phone link carries every read).
@@ -881,6 +888,12 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
   const deletedOpen = Boolean(route.chatId && !found && wasDeleted(source, route.chatId, shown.current?.chat.id, shown.current?.chat.hostedId));
   const kept = !deletedOpen && shown.current && shown.current.route === route.chatId && shown.current.misses < 2 ? shown.current.chat : null;
   const current = away ? away.chat : found || kept;
+  const tapped = useTapped(source, embedded, link, {
+    missing: route.view === 'chat' && !current && !deletedOpen && chats !== null ? route.chatId : null,
+    select: selectComputer, onRoute: () => setRoute(readRoute()), say: setToast,
+  });
+  const outOfReach = route.view === 'chat' && !current && !deletedOpen && source.connection
+    ? chatOutOfReach({ tapped, hash: window.location.hash, link, connection: source.connection, onHome: () => go('home') }) : null;
   const openChatOrigin = route.view === 'chat' && !settingsOpen ? limitsOriginOfWorkspace(current?.workspace) : '';
   const workspaceLayout = useWorkspaceLayout(current?.workspace || current?.id || '');
 
@@ -1155,7 +1168,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
           onInitialLaunchConsumed={consumeInitialLaunch}
           openDiffRequest={diffRequest && chatMatches(current, diffRequest.chatId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
-          <main className="panel chat-missing">{away?.error ? <p role="alert">{away.error}</p> : chats === null || away || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading error={chats === null && !away ? chatsError : ''} what="your chats" onRetry={refresh} skeleton={<SkChat />} /></div> : deletedOpen ? (
+          <main className="panel chat-missing">{away?.error ? <p role="alert">{away.error}</p> : outOfReach && !away ? outOfReach : chats === null || away || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading error={chats === null && !away ? chatsError : ''} what="your chats" onRetry={refresh} skeleton={<SkChat />} /></div> : deletedOpen ? (
             <EmptyState size="fill" title="This chat was deleted" action={<button type="button" className="btn primary" onClick={() => go('home')}>New chat</button>} />
           ) : (
             <EmptyState size="fill" title="This chat is not on this computer" reason="It may have been deleted, or the list is out of date. Refresh the list to look again."
