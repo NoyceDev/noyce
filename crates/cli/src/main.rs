@@ -2314,7 +2314,9 @@ async fn cmd_pty_host(
     let unattended = env_pairs
         .iter()
         .any(|(key, _)| key == noyce_pty::UNATTENDED_ENV);
-    if !unattended && noyce_pty::protocol_host::protocol_approvals_enabled(agent) {
+    // An agent of the person's own that speaks ACP (`acp`) has no other way to run.
+    if agent == "acp" || !unattended && noyce_pty::protocol_host::protocol_approvals_enabled(agent)
+    {
         let daemon: noyce_pty::protocol_host::DaemonEndpoint = std::sync::Arc::new(|| {
             noyce_daemon::approvals::client::Endpoint::from_daemon_info()
                 .map(|endpoint| (endpoint.port, endpoint.token))
