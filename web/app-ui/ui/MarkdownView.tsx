@@ -4,6 +4,7 @@ import MarkdownIt from 'markdown-it';
 import { useMemo } from 'react';
 import { highlightLines, isCode } from './highlight';
 import { type LoadPicture, MarkdownHtml, picturesAsLinks } from './MarkdownHtml';
+import { richMarkdown } from './rich-markdown';
 
 /** Only real web addresses become links: "AGENTS.md" and "README.md" are file names, not domains. */
 export function onlyWebLinks(md: MarkdownIt): void {
@@ -19,6 +20,7 @@ md.core.ruler.push('source_lines', (state) => {
   if ((state as unknown as { env: { inside?: boolean } }).env.inside) return;
   for (const token of state.tokens) if (token.map && token.nesting >= 0) token.attrSet('data-lines', `${token.map[0] + 1}-${Math.max(token.map[0] + 1, token.map[1])}`);
 });
+richMarkdown(md);
 
 /** Markdown as it reads, with the pictures it names. `inside`: a piece of a file, whose lines are not the file's. */
 export function MarkdownView({ text, onLink, picture, inside }: { text: string; onLink?: (event: React.MouseEvent) => void; picture?: LoadPicture; inside?: boolean }) {

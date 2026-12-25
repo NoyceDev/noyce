@@ -165,6 +165,37 @@ pub fn build_router(state: AppState) -> Router {
                 )
             }),
         )
+        .route(
+            "/vendor/katex.min.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../../web/public/vendor/katex.min.js"),
+                )
+            }),
+        )
+        .route(
+            "/vendor/katex.min.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../../../web/public/vendor/katex.min.css"),
+                )
+            }),
+        )
+        .route(
+            "/vendor/mermaid-worker.js",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                        // It draws what an agent wrote: it may reach nothing at all.
+                        (header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
+                    ],
+                    include_str!("../../../web/public/vendor/mermaid-worker.js"),
+                )
+            }),
+        )
         .route("/api/v1/limits", get(limits_view_handler))
         .route("/api/v1/limits/{provider}", post(limits_toggle_handler))
         .route("/api/v1/limits/changed", post(limits_changed_handler))
@@ -924,6 +955,9 @@ mod tests {
                 "text/javascript",
                 "WorkerMessageHandler",
             ),
+            ("/vendor/katex.min.js", "text/javascript", "renderToString"),
+            ("/vendor/katex.min.css", "text/css", "data:font/woff2;base64,"),
+            ("/vendor/mermaid-worker.js", "text/javascript", "securityLevel"),
         ] {
             let response = app
                 .clone()
