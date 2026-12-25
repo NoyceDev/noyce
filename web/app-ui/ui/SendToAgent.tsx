@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom';
 import type { Chat } from '../data/source';
 import { conversationKey } from '../data/snapshot-chats';
 import { COMPOSER_HANDOFF, type ComposerHandoff } from './annotate';
-import { areaIn, areaName, areaQuote, cropSize, fileQuote, moveArea, type Area, type FilePick, type Point, type Size } from './send-to-agent';
+import { areaIn, areaName, areaQuote, cropSize, fileQuote, moveArea, rowRange, cellRange, type Area, type FilePick, type Point, type Size } from './send-to-agent';
 import { layerOf, SelectionBar, SelectionToolbar, type Picked } from './SelectionToolbar';
 import { toolbarPosition } from './side-chat';
 
@@ -51,7 +51,8 @@ function lineText(line: Element, range: Range): string {
 /**
  * The selection inside `root` as a quote with its place in the file. Viewers mark their lines:
  * `data-line="12"`, `"old:12"` or `"new:12"` in a diff, `data-lines="3-9"` on a block of rendered
- * Markdown, and `data-page="2"` on a PDF page.
+ * Markdown, `data-page="2"` on a PDF page, `data-place="slide 3"` on another part of a document and
+ * `data-cell="2:7"` on the cell in column 2 of row 7.
  */
 export function readFile(root: HTMLElement | null, file: { path: string; language?: string; note?: string }): Picked | null {
   const selection = root?.ownerDocument.defaultView?.getSelection();
@@ -92,6 +93,9 @@ export function readFile(root: HTMLElement | null, file: { path: string; languag
       pick.to = Math.max(...spans.map(([, to]) => to));
     }
     const pages = [range.startContainer, range.endContainer].map((node) => Number(parentElement(node)?.closest<HTMLElement>('[data-page]')?.dataset.page)).filter(Boolean);
+    const cells = [...root.querySelectorAll<HTMLElement>('[data-cell]')].filter((cell) => range.intersectsNode(cell)).map((cell) => cell.dataset.cell!.split(':').map(Number));
+    const part = parentElement(range.startContainer)?.closest<HTMLElement>('[data-place]')?.dataset;
+    pick.place = [part?.place, cells.length ? (part?.kind === 'table' ? rowRange : cellRange)(cells) : ''].filter(Boolean).join(', ');
     if (pages.length) { pick.page = pages[0]; pick.toPage = pages[pages.length - 1]; }
   }
   const text = fileQuote(pick);
@@ -144,9 +148,11 @@ export function useCanSendArea(): boolean {
  * Lies exactly over a shown picture and takes a drag as an area of it. With the keyboard, Enter
  * places a box, arrow keys move it, Shift and arrow keys resize it, and Enter adds it.
  */
-export function AreaPicker({ path, page, natural, drawing = false, picture, style, autoFocus = false, onDone }: {
+export function AreaPicker({ path, page, place, natural, drawing = false, picture, style, autoFocus = false, onDone }: {
   path: string;
   page?: number;
+  /** Where in a video the picture is. */
+  place?: string;
   natural: Size;
   /** An SVG: cut out sharp at any size. */
   drawing?: boolean;
@@ -205,7 +211,7 @@ export function AreaPicker({ path, page, natural, drawing = false, picture, styl
     if (!blob) { to.notice('Could not cut out that area. Attach the whole picture instead.'); return; }
     const name = areaName(path, Date.now().toString(36));
     onDone();
-    put(areaQuote({ path, page, area, natural, file: name }), [new File([blob], name, { type: 'image/png' })]);
+    put(areaQuote({ path, page, place, area, natural, file: name }), [new File([blob], name, { type: 'image/png' })]);
   };
   const main = to.blocked ? to.side : to.add;
 

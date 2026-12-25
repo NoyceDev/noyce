@@ -12,6 +12,8 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - Pictures that a reply or a Markdown file names are shown in place.
 - A home-screen widget for Jake on Android: what he is doing, dressed for it.
 - Noyce updates itself on every platform now, not only on Windows: macOS, Linux (zip and deb), Android, and the `noyce` command with `noyce update`. Each download is checked before it is used, a version that does not start is replaced by the one before it, and Settings > About has a button to go back. If your system needs something from you, such as a password, Noyce says so first.
+- Attach any file, and every agent gets what is in it, also when it cannot open the format itself: PDF, scans, Word, PowerPoint, Excel and their older versions, OpenDocument, books, notebooks, CSV, SQLite, Parquet, emails, archives, Photoshop, Sketch and more. The same files open in Noyce, where you can select from them. All of it is read on your computer. The full list is at noyce.dev/docs/file-formats.
+- Video and sound for agents: pictures of the frames with their times, what changes on the picture, and what is said. It needs ffmpeg, and whisper.cpp for speech without subtitles; Noyce shows how to install them.
 - Choose once whether your phone shows all your chats or only the ones you pick. Settings > Devices and phone changes it.
 - Jake can do what you can do in Noyce: show a chat on your phone, answer what an agent asks, use a terminal, change what agents may do in a project, look after schedules and machines. What counts waits for your yes.
 
@@ -40,6 +42,8 @@ A new logo and a new look: lime on black, with moss as the second colour.
 - Signing in or out on the phone or the website could leave an empty page until you loaded it again.
 - On a phone, a question taller than the screen hid its buttons, so a first chat in a project could not be started.
 - Attached files show their own name, without the id Noyce saves them under.
+- The hosted console on noyce.dev stayed empty when you were signed out.
+- An Android phone with a very old browser engine showed an empty app. It says what to update now.
 - In a narrow window the song in the footer covered the last agent's limit, and the chat's top row showed through the Overview.
 
 ## 2.5.1 - 2026-12-24

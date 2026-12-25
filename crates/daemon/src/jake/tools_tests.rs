@@ -514,8 +514,10 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
          lsp_cancel lsp_diagnostics pr_loop_draft review_drafts  \
         switch_target";
     let answers = include_str!("../remote.rs");
-    // Of a line in a comparison, and of the link to a phone.
-    const NO_COMMANDS: [&str; 4] = ["add", "enroll", "hello", "resume"];
+    // Of a line in a comparison, of the link to a phone, and of a piece of a document.
+    const NO_COMMANDS: [&str; 9] = [
+        "add", "code", "enroll", "hello", "item", "file", "json", "resume", "text",
+    ];
     let mut left = Vec::new();
     let mut folders = vec![std::path::PathBuf::from("../../web/app-ui")];
     while let Some(folder) = folders.pop() {
@@ -612,7 +614,7 @@ async fn he_reads_what_the_person_sent_and_nothing_else() {
     assert_eq!(sent.len(), 4_000_000);
     // Not every agent can open a PDF by itself.
     let (brief, scan) = (format!("{id}-brief.pdf"), format!("{id}-scan.pdf"));
-    std::fs::write(folder.join(&brief), crate::pdf::tests::BRIEF).unwrap();
+    std::fs::write(folder.join(&brief), crate::documents::tests::BRIEF).unwrap();
     std::fs::write(folder.join(&scan), "%PDF-1.4 torn").unwrap();
     let text = ask(&db, "his", "noyce_jake", read(&brief)).await.unwrap();
     assert!(text.contains("The budget is 4,250 pounds."), "{text}");

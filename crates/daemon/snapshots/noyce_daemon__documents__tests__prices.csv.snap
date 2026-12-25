@@ -1,0 +1,16 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# prices.csv
+
+What Noyce read in this file.
+
+Note: This file is not in UTF-8. Noyce read it as windows-1252.
+
+|  | A | B | C |
+| --- | --- | --- | --- |
+| 1 | Name | Stadt | Preis |
+| 2 | José | Köln | 1,50 |
+| 3 | Meyer; Sohn | München | 2 / zwei "Zeilen" |
+| 4 | Zoë | Düsseldorf | 3,25 |

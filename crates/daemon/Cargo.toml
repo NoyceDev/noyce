@@ -37,12 +37,24 @@ roxmltree = { workspace = true }
 async-imap = { workspace = true }
 mail-parser = { workspace = true }
 lettre = { workspace = true }
+sevenz-rust2 = { workspace = true }
+cfb = { workspace = true }
+calamine = { workspace = true }
+snap = { workspace = true }
+fax = { workspace = true }
 lopdf = { workspace = true }
+flate2 = { workspace = true }
+parquet = { workspace = true }
+image = { workspace = true }
+resvg = { workspace = true }
+encoding_rs = { workspace = true }
+chardetng = { workspace = true }
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
 tokio-rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 
 [dev-dependencies]
-rusqlite = { workspace = true }
+insta = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [lints]

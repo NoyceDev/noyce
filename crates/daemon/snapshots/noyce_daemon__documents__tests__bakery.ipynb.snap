@@ -1,0 +1,269 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# bakery.ipynb
+
+What Noyce read in this file.
+
+# Bakery
+
+Loaves sold **each day**.
+
+In [1]
+
+```python
+import pandas as pd
+sales = pd.read_csv('sales.csv')
+sales
+```
+
+Out [1]
+
+|  | day | loaves |
+| --- | --- | --- |
+| 0 | Monday | 12 |
+| 1 | Tuesday | 15 |
+
+In [2]
+
+```python
+sales.plot()
+```
+
+[Picture: Out [2] (cell-3-output-1.png)]
+
+In [3]
+
+```python
+for i in range(5000):
+    print('row', i)
+```
+
+Printed
+
+```
+row 0
+row 1
+row 2
+row 3
+row 4
+row 5
+row 6
+row 7
+row 8
+row 9
+row 10
+row 11
+row 12
+row 13
+row 14
+row 15
+row 16
+row 17
+row 18
+row 19
+row 20
+row 21
+row 22
+row 23
+row 24
+row 25
+row 26
+row 27
+row 28
+row 29
+row 30
+row 31
+row 32
+row 33
+row 34
+row 35
+row 36
+row 37
+row 38
+row 39
+row 40
+row 41
+row 42
+row 43
+row 44
+row 45
+row 46
+row 47
+row 48
+row 49
+row 50
+row 51
+row 52
+row 53
+row 54
+row 55
+row 56
+row 57
+row 58
+row 59
+row 60
+row 61
+row 62
+row 63
+row 64
+row 65
+row 66
+row 67
+row 68
+row 69
+row 70
+row 71
+row 72
+row 73
+row 74
+row 75
+row 76
+row 77
+row 78
+row 79
+row 80
+row 81
+row 82
+row 83
+row 84
+row 85
+row 86
+row 87
+row 88
+row 89
+row 90
+row 91
+row 92
+row 93
+row 94
+row 95
+row 96
+row 97
+row 98
+row 99
+row 100
+row 101
+row 102
+row 103
+row 104
+row 105
+row 106
+row 107
+row 108
+row 109
+row 110
+row 111
+row 112
+row 113
+row 114
+row 115
+row 116
+row 117
+row 118
+row 119
+row 120
+row 121
+row 122
+row 123
+row 124
+row 125
+row 126
+row 127
+row 128
+row 129
+row 130
+row 131
+row 132
+row 133
+row 134
+row 135
+row 136
+row 137
+row 138
+row 139
+row 140
+row 141
+row 142
+row 143
+row 144
+row 145
+row 146
+row 147
+row 148
+row 149
+... 4,800 lines are left out here ...
+row 4950
+row 4951
+row 4952
+row 4953
+row 4954
+row 4955
+row 4956
+row 4957
+row 4958
+row 4959
+row 4960
+row 4961
+row 4962
+row 4963
+row 4964
+row 4965
+row 4966
+row 4967
+row 4968
+row 4969
+row 4970
+row 4971
+row 4972
+row 4973
+row 4974
+row 4975
+row 4976
+row 4977
+row 4978
+row 4979
+row 4980
+row 4981
+row 4982
+row 4983
+row 4984
+row 4985
+row 4986
+row 4987
+row 4988
+row 4989
+row 4990
+row 4991
+row 4992
+row 4993
+row 4994
+row 4995
+row 4996
+row 4997
+row 4998
+row 4999
+```
+
+In [4]
+
+```python
+1 / 0
+```
+
+Error
+
+```
+ZeroDivisionError: division by zero
+```
+
+In [not run]
+
+```python
+# not run yet
+```
+
+```
+raw words
+```

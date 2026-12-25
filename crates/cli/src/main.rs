@@ -314,9 +314,29 @@ enum Commands {
     },
     /// Run the local MCP server for browser actions, session status, quota and handoff proposals.
     McpServer,
-    /// Internal: prints the words of a PDF.
+    /// Read a video or a recording on this computer: its frames, what changes in it and what is
+    /// said. Needs ffmpeg; a transcript of speech needs whisper.cpp with a model.
+    Media {
+        #[command(subcommand)]
+        action: MediaAction,
+    },
+    /// Internal: prints what a document says, or a picture inside it.
     #[command(hide = true)]
-    PdfText { file: PathBuf },
+    ReadDocument {
+        file: PathBuf,
+        /// A file inside it to read instead, and again for one inside that.
+        #[arg(long = "in", value_name = "NAME")]
+        within: Vec<String>,
+        /// A picture inside it.
+        #[arg(long)]
+        entry: Option<String>,
+        /// The file is a picture: a PNG or JPEG of it.
+        #[arg(long)]
+        shown: bool,
+        /// The same, only when an agent cannot open the file itself.
+        #[arg(long)]
+        copy: bool,
+    },
     /// Internal session host process.
     #[command(hide = true)]
     PtyHost {
@@ -340,6 +360,79 @@ fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
         .enable_all()
         .thread_stack_size(8 * 1024 * 1024)
         .build()
+}
+
+/// `noyce media`: times are written like `0:01.25`, or in seconds.
+#[derive(Debug, clap::Subcommand)]
+enum MediaAction {
+    /// Save the frame shown at a time at full size, and print where it is.
+    Frame {
+        file: String,
+        #[arg(value_parser = moment)]
+        time: u64,
+        /// Where to save it, as a png file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Look closer at a part: save sheets of its frames and print what changes in it.
+    Look {
+        file: String,
+        /// Where the part starts.
+        #[arg(long, value_parser = moment, default_value = "0")]
+        from: u64,
+        /// Where it ends; the end of the video when left out.
+        #[arg(long, value_parser = moment)]
+        to: Option<u64>,
+        /// Seconds between two frames on the sheets.
+        #[arg(long, value_parser = moment)]
+        every: Option<u64>,
+        /// Folder to save the sheets in.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Read all of it: save sheets, what changes and a transcript, and print where the text is.
+    Read {
+        file: String,
+        /// Folder to save them in.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+fn moment(text: &str) -> Result<u64, String> {
+    noyce_core::media::moment(text)
+        .ok_or_else(|| "write a time like 0:01.25, or seconds like 1.25".to_owned())
+}
+
+async fn cmd_media(action: MediaAction) -> Result<()> {
+    use noyce_daemon::media;
+    let done = match action {
+        MediaAction::Frame { file, time, out } => {
+            let file = media::named(&file).map_err(anyhow::Error::msg)?;
+            let saved = media::save_frame(&file, time, out.as_deref()).await;
+            saved.map(|(path, drawn)| {
+                let at = noyce_core::media::clock(drawn);
+                format!("{}\nThis frame is on screen from {at}.", path.display())
+            })
+        }
+        MediaAction::Look {
+            file,
+            from,
+            to,
+            every,
+            out,
+        } => {
+            let file = media::named(&file).map_err(anyhow::Error::msg)?;
+            media::save_look(&file, (from, to), every, out.as_deref()).await
+        }
+        MediaAction::Read { file, out } => {
+            let file = media::named(&file).map_err(anyhow::Error::msg)?;
+            let saved = media::save_all(&file, out.as_deref()).await;
+            saved.map(|path| path.display().to_string())
+        }
+    };
+    println!("{}", done.map_err(anyhow::Error::msg)?.trim_end());
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -498,10 +591,23 @@ async fn run() -> Result<()> {
                 .await
                 .map_err(Into::into)
         }
-        Commands::PdfText { file } => {
-            let words = noyce_daemon::pdf::text(&std::fs::read(file)?);
-            let words = words.ok_or_else(|| anyhow::anyhow!("There are no words in it."))?;
-            std::io::Write::write_all(&mut std::io::stdout(), words.as_bytes()).map_err(Into::into)
+        Commands::Media { action } => cmd_media(action).await,
+        Commands::ReadDocument {
+            file,
+            within,
+            entry,
+            shown,
+            copy,
+        } => {
+            use noyce_daemon::documents::{CANNOT, Piece, extract};
+            let piece = match &entry {
+                Some(entry) => Piece::Entry(entry),
+                None if shown => Piece::Shown,
+                None if copy => Piece::Copy,
+                None => Piece::Words,
+            };
+            let read = extract(&file, &within, piece).map_err(|why| anyhow::anyhow!("{CANNOT}{why}"))?;
+            std::io::Write::write_all(&mut std::io::stdout(), &read).map_err(Into::into)
         }
         Commands::PtyHost {
             session_id,

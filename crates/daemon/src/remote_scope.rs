@@ -234,8 +234,10 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
         _ => {}
     }
     // The conversation with Jake is open to the person's phone; its files are too, nothing else.
-    if matches!(kind, "upload_attachment" | "repo_file")
-        && named.iter().any(|id| id == crate::jake::HERE)
+    if matches!(
+        kind,
+        "upload_attachment" | "repo_file" | "read_document" | "read_media"
+    ) && named.iter().any(|id| id == crate::jake::HERE)
     {
         let open =
             crate::byovm::is_headless_mode() || db.jake_settings().is_ok_and(|jake| jake.on_phone);

@@ -13,7 +13,7 @@ const load=(path,requires={})=>{
   vm.runInNewContext(code,{module,exports:module.exports,require:(name)=>requires[name],Math,Date});
   return module.exports;
 };
-const {fileQuote,areaQuote,areaName,areaIn,moveArea,cropSize,shownName,SELECTS}=load('../app-ui/ui/send-to-agent.ts',{'./side-chat':load('../app-ui/ui/side-chat.ts')});
+const {fileQuote,areaQuote,areaName,areaIn,cellRange,columnName,moveArea,cropSize,shownName,SELECTS,frameQuote,clock}=load('../app-ui/ui/send-to-agent.ts',{'./side-chat':load('../app-ui/ui/side-chat.ts')});
 const plain=(value)=>JSON.parse(JSON.stringify(value));
 
 test('code goes in a fence with its path and lines, spaces kept',()=>{
@@ -32,6 +32,19 @@ test('reading text (Markdown, PDF, a page) is quoted as words, with its lines or
   assert.equal(fileQuote({path:'README.md',text:'Hello\nthere',from:2,to:4}),'`README.md`, lines 2 to 4:\n\n> Hello\n> there\n\n');
   assert.equal(fileQuote({path:'spec.pdf',text:'Totals',page:2}),'`spec.pdf`, page 2:\n\n> Totals\n\n');
   assert.equal(fileQuote({path:'spec.pdf',text:'Totals',page:2,toPage:3}),'`spec.pdf`, pages 2 to 3:\n\n> Totals\n\n');
+});
+
+test('text from a slide or a sheet says which, and which cells',()=>{
+  assert.equal(fileQuote({path:'talk.pptx',text:'Fresh bread',place:'slide 3'}),'`talk.pptx`, slide 3:\n\n> Fresh bread\n\n');
+  assert.deepEqual([1,26,27,703].map(columnName),['A','Z','AA','AAA']);
+  assert.equal(cellRange([[2,7]]),'cell B7');
+  assert.equal(cellRange([[3,2],[1,4],[2,3]]),'cells A2 to C4');
+});
+
+test('a frame of a video and an area of it say their time',()=>{
+  assert.deepEqual([0,1250,61033,3723000].map(clock),['0:00.00','0:01.25','1:01.033','1:02:03.00']);
+  assert.equal(frameQuote('clip.mp4',1250,'clip-frame-1250.jpg'),'The frame at 0:01.25 of `clip.mp4`, attached as `clip-frame-1250.jpg`:\n\n');
+  assert.equal(areaQuote({path:'clip.mp4',place:'the frame at 0:01.25',area:{x:1,y:2,w:3,h:4},natural:{w:10,h:20},file:'a.png'}),'Part of the frame at 0:01.25 of `clip.mp4` (from 1, 2 to 4, 6 of 10 x 20 pixels), attached as `a.png`:\n\n');
 });
 
 test('the old side of a diff and unsaved edits are said, so line numbers are not misread',()=>{
@@ -76,7 +89,7 @@ test('a huge area is made smaller and a small drawing is drawn larger, keeping i
 });
 
 // The rule for every viewer, now and later: a file kind the desktop can send must say how a person
-// selects in it. Only a file Noyce cannot show at all may have nothing to select.
+// selects in it. Of a file nobody can read it is what is said about it.
 test('every kind of file the desktop sends can be selected from',()=>{
   const rust=read('../../crates/core/src/file_preview.rs');
   const kinds=[...rust.match(/pub enum PreviewKind \{([\s\S]*?)\n\}/)[1].matchAll(/^\s{4}(\w+),/gm)].map((m)=>m[1].toLowerCase());
@@ -84,6 +97,6 @@ test('every kind of file the desktop sends can be selected from',()=>{
   assert.ok(kinds.length>=9&&artifacts.length>=4);
   for(const kind of new Set([...kinds,...artifacts])){
     assert.ok(kind in SELECTS,`${kind} files have no way to select from them: add it to SELECTS and to FileContents`);
-    if(kind!=='binary') assert.ok(SELECTS[kind],`${kind} files can be shown, so they must be selectable`);
+    assert.ok(SELECTS[kind],`${kind} files can be shown, so they must be selectable`);
   }
 });

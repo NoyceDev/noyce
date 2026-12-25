@@ -119,6 +119,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # Tests of video and sound need the real ffmpeg; they are listed as ignored elsewhere.
+      - name: Read real video and sound with ffmpeg
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          cargo test -p noyce-daemon --lib media:: -- --include-ignored
+          cargo test -p noyce --test media -- --include-ignored
 
   embedded-key:
     needs: changes
@@ -296,6 +303,10 @@ jobs:
       - name: Install Chromium
         working-directory: web
         run: npx playwright install --with-deps chromium
+      # The tests of attached video read real files with it; without it they are skipped.
+      - name: Install ffmpeg
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Drive the real console against a fixture daemon
         working-directory: web
         run: npm run test:e2e -- --shard=${{ matrix.shard }}/${{ matrix.shards }}

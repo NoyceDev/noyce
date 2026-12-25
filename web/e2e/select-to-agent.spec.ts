@@ -30,21 +30,35 @@ function pdf(words: string): string {
 const svg = (w: number, h: number) => `data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#246"/><circle cx="${w / 2}" cy="${h / 2}" r="${h / 4}" fill="#fc6"/></svg>`).toString('base64')}`;
 const png = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNkYPhfz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC`;
 
-interface Sample { file: string; /** What to select in a page shown in a frame. */ framed?: string; content?: string; data_url?: string; language?: string; drag?: (file: Locator) => [Locator, Locator]; quote?: string; area?: RegExp }
+interface Sample { file: string; /** The button that shows the words of a picture. */ words?: string; /** What to select in a page shown in a frame. */ framed?: string; content?: string; data_url?: string; language?: string; drag?: (file: Locator) => [Locator, Locator]; quote?: string; area?: RegExp }
 const lines = (file: Locator): [Locator, Locator] => [file.locator('.cl code').nth(1), file.locator('.cl code').nth(2)];
+const cells = (file: Locator): [Locator, Locator] => [file.locator('[data-cell="1:1"]'), file.locator('[data-cell="2:2"]')];
 const text = { content: 'one\n  two\nthree\nfour\n', drag: lines };
 const SAMPLES: Record<string, Sample> = {
   text: { file: 'docs/notes.txt', ...text, quote: '`docs/notes.txt`, lines 2 to 3:\n\n```\n  two\nthree\n```\n\n' },
   code: { file: 'src/a.ts', ...text, language: 'typescript', quote: '`src/a.ts`, lines 2 to 3:\n\n```typescript\n  two\nthree\n```\n\n' },
   json: { file: 'a.json', ...text, language: 'json', quote: '`a.json`, lines 2 to 3:\n\n```json\n  two\nthree\n```\n\n' },
-  csv: { file: 'a.csv', ...text, quote: '`a.csv`, lines 2 to 3:\n\n```\n  two\nthree\n```\n\n' },
+  csv: { file: 'a.csv', content: 'Tea,3\nRye,4\n', drag: cells, quote: '`a.csv`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
   other: { file: 'a.weird', ...text, quote: '`a.weird`, lines 2 to 3:\n\n```\n  two\nthree\n```\n\n' },
   markdown: { file: 'README.md', content: '# Title\n\nFirst words\n\n- item a\n- item b\n', drag: (file) => [file.locator('.file-md p'), file.locator('.file-md li').last()], quote: '`README.md`, lines 3 to 6:\n\n> First words\n>\n> item a\n> item b\n\n' },
   html: { file: 'page.html', content: '<style>body{margin:20px;font:20px sans-serif}</style><p>Hello from a page</p><script>document.body.textContent="ran"</script>', framed: 'p', quote: '`page.html`:\n\n> Hello from a page\n\n' },
-  image: { file: 'shots/login.png', data_url: png, area: /^Part of `shots\/login\.png` \(from \d+, \d+ to \d+, \d+ of 10 x 10 pixels\), attached as `login-area-\w+\.png`:$/ },
-  svg: { file: 'art/logo.svg', data_url: svg(400, 200), area: /^Part of `art\/logo\.svg` \(from \d+, \d+ to \d+, \d+ of 400 x 200 pixels\), attached as `logo-area-\w+\.png`:$/ },
+  image: { file: 'shots/login.png', data_url: png, words: 'Text', drag: cells, quote: '`shots/login.png`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n', area: /^Part of `shots\/login\.png` \(from \d+, \d+ to \d+, \d+ of 10 x 10 pixels\), attached as `login-area-\w+\.png`:$/ },
+  svg: { file: 'art/logo.svg', data_url: svg(400, 200), words: 'Text', drag: cells, quote: '`art/logo.svg`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n', area: /^Part of `art\/logo\.svg` \(from \d+, \d+ to \d+, \d+ of 400 x 200 pixels\), attached as `logo-area-\w+\.png`:$/ },
+  document: { file: 'plans/budget.xlsx', drag: cells, quote: '`plans/budget.xlsx`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
+  binary: { file: 'blob.bin', drag: cells, quote: '`blob.bin`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
+  video: { file: 'shots/clip.mp4', drag: (file) => [file.getByText('Press the button'), file.getByText('Press the button')], quote: '`shots/clip.mp4`, at 0:01.25:\n\n> Press the button\n\n', area: /^Part of the frame at 0:00\.00 of `shots\/clip\.mp4` \(from \d+, \d+ to \d+, \d+ of 10 x 10 pixels\), attached as `clip-area-\w+\.png`:$/ },
+  audio: { file: 'memo.mp3', drag: (file) => [file.getByText('Press the button'), file.getByText('Press the button')], quote: '`memo.mp3`, at 0:01.25:\n\n> Press the button\n\n' },
   pdf: { file: 'spec.pdf', data_url: pdf('Total is 42'), drag: (file) => [file.locator('.pdf-text span').first(), file.locator('.pdf-text span').first()], quote: '`spec.pdf`, page 1:\n\n> Total is 42\n\n', area: /^Part of page 1 of `spec\.pdf`, attached as `spec-area-\w+\.png`:$/ },
 };
+
+/** What the desktop read in the document sample. */
+const SHEET = { notes: [], facts: [], parts: [{ kind: 'sheet', name: 'Costs', from: 0, total: 2, blocks: [], grid: [['Tea', '3'], ['Rye', '4']].map((row, i) => ({ number: i + 1, cells: row.map((it, c) => ({ column: c + 1, text: [it] })) })) }] };
+
+/** What the desktop read in the video and the recording. */
+const media = (video: boolean) => ({
+  type: 'media', reading: null, failed: null, changes: [], words: 'From the subtitles in this file.', sheets: 0, size: 9, plays: true,
+  media: { info: { duration: 2000, picture: video ? { width: 10, height: 10, rate: 10 } : null, sound: 'aac' }, plan: null, cues: [{ from: 1250, to: 2000, text: 'Press the button' }], notes: [], missing: [] },
+});
 
 /** Opens a chat Noyce started (it has a message box) whose reply links to every file given. */
 async function openChat(page: Page, openApp: () => Promise<void>, kinds: string[], { managed = true } = {}) {
@@ -60,6 +74,8 @@ async function openChat(page: Page, openApp: () => Promise<void>, kinds: string[
   ] }));
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON();
+    if (body.type === 'read_document') return route.fulfill({ json: { type: 'document', document: SHEET } });
+    if (body.type === 'read_media') return route.fulfill({ json: 'frame' in body ? { type: 'media', picture: png, at: body.frame } : media(body.path.endsWith('.mp4')) });
     if (body.type !== 'repo_file') return route.continue();
     const kind = kinds.find((it) => SAMPLES[it].file === body.path)!;
     const { file, content, data_url, language = '' } = SAMPLES[kind];
@@ -100,17 +116,21 @@ async function selectInFrame(page: Page, frame: Locator, inside: string) {
   }, inside);
   let last = await at();
   await expect.poll(async () => { const now = await at(); const still = now && last && now.x === last.x && now.y === last.y; last = now; return still; }, { intervals: [150] }).toBe(true);
-  await page.mouse.click(last!.x, last!.y, { clickCount: 3 });
+  // Right after the page is drawn a click may not reach the frame yet. Once text is selected, the bar has to come.
+  await expect(async () => {
+    await page.mouse.click(last!.x, last!.y, { clickCount: 3 });
+    expect(await frame.evaluate((el) => String((el as HTMLIFrameElement).contentDocument?.getSelection()))).not.toBe('');
+  }).toPass({ intervals: [300] });
 }
 
 const box = (page: Page) => page.locator('.chat-composer textarea, .composer textarea').first();
 
 test('there is a sample here for every kind of file Noyce shows', () => {
-  const shown = Object.entries(SELECTS).filter(([, how]) => how).map(([kind]) => kind).sort();
+  const shown = Object.keys(SELECTS).sort();
   expect(Object.keys(SAMPLES).sort()).toEqual(shown);
   for (const [kind, how] of Object.entries(SELECTS)) {
-    if (how === 'text' || how === 'both') expect(SAMPLES[kind].quote, kind).toBeTruthy();
-    if (how === 'area' || how === 'both') expect(SAMPLES[kind].area, kind).toBeTruthy();
+    expect(SAMPLES[kind].quote, kind).toBeTruthy();
+    if (how === 'both') expect(SAMPLES[kind].area, kind).toBeTruthy();
   }
 });
 
@@ -118,6 +138,9 @@ for (const [kind, sample] of Object.entries(SAMPLES)) {
   if (sample.quote) test(`text selected in a ${kind} file is quoted with its place`, async ({ page, openApp }) => {
     await openChat(page, openApp, [kind]);
     const file = await openFile(page, kind);
+    // A picture opens over the workspace first.
+    if (kind === 'image') await page.getByRole('button', { name: 'Open in pane' }).click();
+    if (sample.words) await file.getByRole('button', { name: sample.words, exact: true }).click();
     if (sample.framed) await selectInFrame(page, file.locator('iframe'), sample.framed);
     else await dragOver(page, sample.drag!(file));
     const bar = page.getByRole('toolbar', { name: 'Selected text' });

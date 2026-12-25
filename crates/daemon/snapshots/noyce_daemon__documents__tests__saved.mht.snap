@@ -1,0 +1,23 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# saved.mht
+
+What Noyce read in this file.
+
+## Opening hours
+
+Subject: Opening hours
+
+From: Saved by a browser
+
+### Opening hours
+
+From seven.
+
+[Picture: The door (1)]
+
+### Attached files
+
+- File: a.png (244 bytes)

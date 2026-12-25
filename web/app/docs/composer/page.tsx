@@ -4,13 +4,13 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/composer",
   "Message Box: Models, Effort, Attachments, Send Later | Noyce",
-  "Pick the agent, model and thinking effort, choose where a chat runs, mention files, attach images and documents, queue messages and send later."
+  "Pick the agent, model and thinking effort, choose where a chat runs, mention files, attach documents and videos, and send later."
 );
 
 export default function Page() {
   return (
     <DocPage
-      path="/docs/composer" updated="2026-12-24"
+      path="/docs/composer" updated="2026-12-25"
       published="2026-12-05"
       title="The Message Box: Models, Effort, Attachments and Send Later"
       answer="The message box at the bottom of every chat is where you choose the agent and model, set thinking effort, attach files, mention project files with @, insert quick actions with /, and schedule a message for later. On the new chat screen it also picks the folder, where the chat runs and the account profile."
@@ -46,8 +46,16 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Attach files"}</h2>
-        <p>{"Select Attach files, paste, or drop files on the box (Drop files to attach). Pasted screenshots are named Image 1.png, Image 2.png and so on, and a second file with a name already in the box gets (2) added, so each one keeps its own preview. Allowed types are PNG, JPG, JPEG, WebP, GIF, TXT, MD, LOG, JSON, CSV and PDF, up to 15 MiB each. Select an attachment to preview it, or its remove button to drop it. Cancel stops an upload in progress."}</p>
-        <p>{"Noyce rejects a file with a reason: NAME is not a supported file type, NAME is empty, NAME exceeds the 15 MiB limit, or NAME is already attached."}</p>
+        <p>{"Select Attach files, paste, or drop files on the box (Drop files to attach). Pasted screenshots are named Image 1.png, Image 2.png and so on, and a second file with a name already in the box gets (2) added, so each one keeps its own preview. You can attach any kind of file, up to 15 MiB each. Select an attachment to preview it, or its remove button to drop it. Cancel stops an upload in progress."}</p>
+        <p>{"Agents cannot open Office files by themselves, so Noyce reads documents on your computer and gives the agent their text beside the file: the words, tables and headings, and also comments, tracked changes, footnotes, speaker notes, formulas, chart numbers, form fields and hidden slides and sheets, which are marked as hidden. What looks like a password or key is left out. Open the file in Noyce to see the same: pages and slides one at a time with their notes, and sheets as a grid. A long file is cut with a note that says so. Files of Office 97 to 2003, OpenDocument, Rich Text, electronic books and Apple Pages, Numbers and Keynote are read too; where only part of one can be read, a note says so. An archive or an email lists the files in it, and the agent gets the words of the files attached to an email. A file with a password or a damaged one says what to do. Of a file Noyce cannot read, the agent gets the type, size and SHA-256. The pages of a scanned PDF are read with the text recognition of your computer, up to 20 of them; the text says that it may contain mistakes."}</p>
+        <p>See <a href="/docs/file-formats">supported file formats</a> for the whole list and what the agent gets from each.</p>
+        <p>{"Pictures agents cannot open, such as SVG, HEIC, TIFF and BMP, and very large ones, get a PNG or JPEG copy beside the original. Of a database or Parquet file the agent gets the columns and first rows, and it has the file for the rest."}</p>
+        <h3>{"Video and sound"}</h3>
+        <p>{"Agents cannot watch a video, so Noyce reads it on your computer when you send it. The agent gets a text beside the file with its length and size, pictures that show its frames with their times, a list of what changes on the picture (new pictures, flashes, blank screens, things that move or pulse) and a transcript. It can also save any single frame at full size, or look closer at a part, with noyce media. While Noyce reads, the message box shows how far it is: Send now does not wait, and Cancel stops it. Nothing leaves your computer for this, except what your agent sends to its model."}</p>
+        <p>{"This needs ffmpeg, which Noyce does not include. Windows: winget install Gyan.FFmpeg. macOS: brew install ffmpeg. Debian or Ubuntu: sudo apt install ffmpeg. When it is missing, Noyce shows the command for your system."}</p>
+        <p>{"The transcript comes from subtitles when there are any: attach an srt or vtt file with the same name, or use a video with a subtitle track. Without them Noyce uses whisper.cpp and a speech model, if you installed both. Windows: scoop install whisper-cpp. macOS or Linux: brew install whisper.cpp. Put a ggml model, such as ggml-base.bin, in the models folder of Noyce's data folder (~/.noyce/models), or name one with NOYCE_WHISPER_MODEL. The model runs on your computer and can make mistakes in words, names and times."}</p>
+        <p>{"A long video gets fewer frames for each minute, on at most 6 pictures. Over 10 minutes, 2 frames a second are compared, so a short flash can be missed. Only the first 3 hours of the picture and the first hour of speech are read. A note says when something is left out."}</p>
+        <p>{"Noyce rejects a file with a reason: NAME is empty, NAME exceeds the 15 MiB limit, or NAME is already attached."}</p>
         <p>{"Attachments are saved in Noyce's own folder, never in the project, so they cannot end up in a commit. They are deleted with their chat, or 30 days after you attach them. Settings > Advanced > Chat attachments shows the folder and cleans up attachments older versions left inside projects."}</p>
       </section>
       <section>
@@ -80,7 +88,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"Dictate"}</h2>
-        <p>{"This version of Noyce has no local speech engine, so the message box shows no Dictate button and nothing is recorded. Type your message instead. Noyce never sends your voice to an online speech service."}</p>
+        <p>{"This version of Noyce does not include a speech engine for dictation, so the message box shows no Dictate button and nothing is recorded. Type your message instead. Noyce never sends your voice to an online speech service."}</p>
       </section>
       <section>
         <h2>Related reading</h2>
