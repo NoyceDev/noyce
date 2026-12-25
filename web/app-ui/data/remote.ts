@@ -37,6 +37,8 @@ export const QUIET_MS = 15000;
 export const NOT_ANSWERING_MS = 45000;
 /** Nothing to offer yet: how soon it looks again. */
 export const LOOK_AGAIN_MS = 10000;
+/** Said while the relay does not answer: no computer can be reached, so none is offered. */
+export const REMOTE_UNREACHABLE = 'Remote cannot be reached right now, so none of your computers can be. This connects on its own once it is back.';
 /** How long a connection may take from a fresh start to ready before it is abandoned and retried. */
 const HANDSHAKE_MS = 20000;
 /** The first attempt after a cold open is cut short: a quiet relay then is retried at once, not after 20 s. */
@@ -175,6 +177,9 @@ export class RemoteLink {
   private asked = false;
   private silence: ReturnType<typeof setTimeout> | null = null;
   private hostsAt = 0;
+  /** The relay this account's computers use, once known, and whether it last failed to answer. */
+  private relay = '';
+  private relayDown = false;
   /** Frames heard so far, to tell a live socket from one that only looks open. */
   private heard = 0;
   private readonly deps: RemoteDeps;
@@ -254,11 +259,34 @@ export class RemoteLink {
     const known = await Promise.all(others.map((h) => this.approvedOn(h.id))).catch(() => null);
     // Not known: it looks again, rather than say that a computer has not accepted this device.
     if (!known || waiting !== this.silence) return;
+    const reached = await this.relayAnswers();
+    if (waiting !== this.silence) return;
+    this.relayDown = !reached;
+    if (!reached) {
+      if (this.state === 'offline') this.set('offline');
+      return;
+    }
+    if (this.reason === REMOTE_UNREACHABLE) this.reason = '';
     this.stopWaiting();
     this.asked = true;
     const at = Math.max(0, known.indexOf(true));
-    this.switchOffer = { id: others[at].id, name: others[at].name, approved: known[at] };
+    const selected = this.hosts.find((h) => h.id === this.desktopId);
+    this.switchOffer = { id: others[at].id, name: others[at].name, approved: known[at], off: Boolean(selected && (!selected.remoteEnabled || hostPaused(selected))) };
     this.listeners.forEach((fn) => fn());
+  }
+
+  /** Whether the relay takes a connection, tried in a room of its own that nobody else is in. */
+  private async relayAnswers(): Promise<boolean> {
+    if (!this.relay) return true;
+    let ws: WebSocket | undefined;
+    try {
+      ws = this.deps.openSocket(`${this.relay}/reach-${crypto.randomUUID()}?role=phone`);
+      const socket = ws;
+      return await within(new Promise<boolean>((resolve) => {
+        socket.onopen = () => resolve(true);
+        socket.onclose = () => resolve(false);
+      }), 5000);
+    } catch { return false; } finally { ws?.close(); }
   }
 
   /** Whether that computer accepted this device, and has not removed it since. */
@@ -269,6 +297,7 @@ export class RemoteLink {
     if (!saved?.offer.request_id) return false;
     const { data, error } = await this.deps.supabase.from('spawnt_device_requests').select('id,state,revoked,offer').eq('user_id', session.user.id).eq('desktop_id', desktopId).eq('id', saved.offer.request_id).abortSignal(AbortSignal.timeout(5000));
     if (error) throw error;
+    this.relay ||= data?.[0]?.offer?.relay?.replace(/\/$/, '') ?? '';
     return Boolean(data?.[0] && !data[0].revoked && data[0].state === 'approved');
   }
 
@@ -327,6 +356,7 @@ export class RemoteLink {
       this.switchOffer = null;
       if (state === 'ready') { this.asked = false; this.switchedTo = this.desktopId; }
     }
+    if (state === 'offline' && this.relayDown && navigator.onLine !== false) this.reason = REMOTE_UNREACHABLE;
     if (state === 'offline') this.down = true;
     else if (this.down && (state === 'connecting' || state === 'finding')) return;
     else this.down = false;
@@ -593,6 +623,7 @@ export class RemoteLink {
     }
     this.desktopId = desktop.id;
     this.desktopName = desktop.name || 'Your desktop';
+    if (!desktop.remoteEnabled) return 'remote-off';
     // Its own Remote switch is off: asking it to approve this phone would only repeat until it is on.
     if (hostPaused(desktop)) return 'paused';
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -743,7 +774,8 @@ export class RemoteLink {
   private async openSocket(epoch: number, owner: string, link: DeviceOffer, savedProof: CryptoKey | null, enrollment: Awaited<ReturnType<typeof generateKeyPair>> | undefined): Promise<WebSocket> {
     let proofKey = savedProof;
     const keys = proofKey ? await this.deps.generateKeyPair() : enrollment!;
-    const ws = this.deps.openSocket(`${link.relay.replace(/\/$/, '')}/${link.room}?role=phone&id=${this.id}`);
+    this.relay = link.relay.replace(/\/$/, '');
+    const ws = this.deps.openSocket(`${this.relay}/${link.room}?role=phone&id=${this.id}`);
     ws.binaryType = 'arraybuffer';
     this.socket = ws;
     // A socket that opens but never finishes the handshake would sit at "connecting" for good.
@@ -753,7 +785,7 @@ export class RemoteLink {
     let helloTimer: ReturnType<typeof setInterval> | undefined;
     const hello = () => { if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({ type: 'hello', public_key: keys.publicHex }))); };
     let opened = false;
-    ws.onopen = () => { opened = true; console.info('[remote] relay socket open'); remoteTiming.markSocketOpen(); hello(); helloTimer = setInterval(hello, HELLO_MS); };
+    ws.onopen = () => { opened = true; this.relayDown = false; console.info('[remote] relay socket open'); remoteTiming.markSocketOpen(); hello(); helloTimer = setInterval(hello, HELLO_MS); };
     ws.onmessage = (event) => {
       this.incoming = this.incoming.then(async () => {
         if (ws !== this.socket || epoch !== this.epoch) return;
