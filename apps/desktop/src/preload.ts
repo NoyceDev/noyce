@@ -95,6 +95,17 @@ const desktop: DesktopApi = Object.freeze({
 });
 contextBridge.exposeInMainWorld('noyceDesktop', desktop);
 
+// Two seconds after a sign of typing, and while it goes on every two seconds, so that unsent text is
+// on the disk even if the app is killed (typed-text.ts). A send by key or click counts too: the text
+// it cleared must not come back.
+let telling = false;
+const typed = (): void => {
+  if (telling) return;
+  telling = true;
+  setTimeout(() => { telling = false; ipcRenderer.send('desktop:typed'); }, 2000);
+};
+for (const sign of ['input', 'keyup', 'pointerup']) window.addEventListener(sign, typed, { capture: true, passive: true });
+
 window.addEventListener('DOMContentLoaded', () => {
   // The app's own title bar is the drag region; these classes let it make room for the
   // native window buttons (right on Windows and Linux, traffic lights on the left on macOS).

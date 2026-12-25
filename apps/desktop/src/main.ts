@@ -15,6 +15,7 @@ import { handleLinks } from './links';
 import { connectBehindStartPage, isStartPage } from './start-page';
 import { childRunning, claimNotices, dataHome, readDaemon, daemonRequest, startDaemon, type Notice } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
+import { keepTypedText } from './typed-text';
 import { trayMood, trayPlayer } from './tray-jake';
 import { formatTrayMenu, formatTrayTooltip, parseJake, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
@@ -22,6 +23,8 @@ import { helperArguments, parseUpdateStatus, startUpdateHelper, verifyStagedInst
 import { getLoginItemEnabled, setLoginItemEnabled } from './autostart';
 
 let window: BrowserWindow | null = null;
+/** Where the console's own storage lives; the name is older than Noyce and stays, so nothing kept there is lost. */
+const CONSOLE_PARTITION = 'persist:gnomcode-local';
 let tray: Tray | null = null;
 let quitting = false;
 let daemonPort = 0;
@@ -374,7 +377,7 @@ async function start(): Promise<void> {
   }
   const silent = updateCheck || process.argv.includes('--background');
   const dark = lastTheme() !== 'light';
-  const isolatedSession = session.fromPartition('persist:gnomcode-local');
+  const isolatedSession = session.fromPartition(CONSOLE_PARTITION);
   isolatedSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !isAllowedResource(details.url, daemonPort) && !isStartPage(details.url) }));
   // The console is Noyce's own local page: it may use the clipboard (terminal copy and right-click
   // paste) and nothing else.
@@ -457,11 +460,12 @@ async function start(): Promise<void> {
       onShown: (listener) => { current.on('show', listener); current.on('restore', listener); },
     },
   });
+  const fromConsole = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean =>
+    event.sender === current.webContents && event.senderFrame === current.webContents.mainFrame && isDaemonNavigation(event.senderFrame.url, daemonPort);
   const assertMainSender = (event: Electron.IpcMainInvokeEvent): void => {
-    if (event.sender !== current.webContents || event.senderFrame !== current.webContents.mainFrame || !isDaemonNavigation(event.senderFrame.url, daemonPort)) {
-      throw new Error('Invalid IPC sender');
-    }
+    if (!fromConsole(event)) throw new Error('Invalid IPC sender');
   };
+  keepTypedText(ipcMain, isolatedSession, fromConsole);
   ipcMain.handle('desktop:browser-open', async (event, opts: unknown) => {
     assertMainSender(event);
     const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;
@@ -758,9 +762,9 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
     quitting = true;
     // Asked to quit once more, such as by a second Cmd+Q, there is no window left to hide.
     exitInstallChecked = true;
-    for (const profile of browserProfiles.values()) {
+    for (const partition of [CONSOLE_PARTITION, ...[...browserProfiles.values()].map(profile => profile.partition)]) {
       try {
-        const s = session.fromPartition(profile.partition);
+        const s = session.fromPartition(partition);
         s.flushStorageData();
         void s.cookies.flushStore().catch(() => {});
       } catch {
