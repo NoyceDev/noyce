@@ -1,8 +1,11 @@
-// Rendered Markdown with the pictures it names. This page may not open a file by its path, so a
-// picture starts as a link to its file and is drawn once the computer has sent it. One that cannot
-// be loaded stays a link, and one on the web is never fetched by itself.
+// Rendered Markdown with the pictures, formulas and diagrams it names. This page may not open a file
+// by its path, so a picture starts as a link to its file and is drawn once the computer has sent it.
+// One that cannot be loaded stays a link, and one on the web is never fetched by itself.
 import type MarkdownIt from 'markdown-it';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { copyText } from './Copy';
+import { Lightbox, type LightboxImage } from './Lightbox';
+import { diagramPicture, drawRich } from './rich-draw';
 
 /** Reads the picture a link names, as a data URL. */
 export type LoadPicture = (href: string) => Promise<string | undefined>;
@@ -24,6 +27,36 @@ export function picturesAsLinks(md: MarkdownIt): void {
 export function MarkdownHtml({ html, className, picture, onClick }: { html: string; className: string; picture?: LoadPicture; onClick?: (event: React.MouseEvent<HTMLDivElement>) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const inner = useMemo(() => ({ __html: html }), [html]);
+  const [zoomed, setZoomed] = useState<LightboxImage | null>(null);
+  // Before the screen is painted, so what was drawn before is there again at once.
+  useLayoutEffect(() => {
+    const root = box.current;
+    return root?.querySelector('[data-tex], [data-diagram]') ? drawRich(root) : undefined;
+  }, [inner]);
+  /** The buttons of a code block and a diagram, which are part of the rendered page. */
+  const press = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target;
+    if (!(target instanceof HTMLButtonElement)) { onClick?.(event); return; }
+    const block = target.closest<HTMLElement>('.reply-snippet');
+    if (target.classList.contains('diagram-source') && block) {
+      target.setAttribute('aria-pressed', String(block.classList.toggle('show-source')));
+    } else if (target.classList.contains('diagram-open') && block) {
+      const dataUrl = diagramPicture(block);
+      if (dataUrl) setZoomed({ name: 'Diagram', path: 'diagram.svg', dataUrl });
+    } else if (target.classList.contains('snippet-copy')) {
+      const code = block?.querySelector('pre > code');
+      if (!code) return;
+      void copyText(code.textContent ?? '').then((ok) => {
+        const label = ok ? 'Copied' : 'Could not copy';
+        target.textContent = label;
+        target.setAttribute('aria-label', label);
+        window.setTimeout(() => {
+          target.textContent = 'Copy';
+          target.setAttribute('aria-label', 'Copy snippet');
+        }, 1600);
+      });
+    } else onClick?.(event);
+  };
   useEffect(() => {
     let alive = true;
     for (const link of picture ? box.current?.querySelectorAll<HTMLAnchorElement>('a[data-picture]') ?? [] : []) {
@@ -37,5 +70,8 @@ export function MarkdownHtml({ html, className, picture, onClick }: { html: stri
     }
     return () => { alive = false; };
   }, [inner, picture]);
-  return <div ref={box} className={className} dangerouslySetInnerHTML={inner} onClick={onClick} />;
+  return <>
+    <div ref={box} className={className} dangerouslySetInnerHTML={inner} onClick={press} />
+    {zoomed && <Lightbox image={zoomed} onClose={() => setZoomed(null)} />}
+  </>;
 }

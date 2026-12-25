@@ -66,10 +66,13 @@ The computer that has Jake can ask another of the person's computers to run a st
 
 ## Notifications
 
-A push goes through the account's server and the push service of the device (Google, Apple, Mozilla or Microsoft). Both see the kind of event, the agent, the conversation's identifier and a fixed sentence.
+A push goes through the account's server and the push service of the device (Google, Apple, Mozilla or Microsoft). Both see the kind of event, the agent, the conversation's identifier, which of the account's computers sent it (its random id, which the account's directory has anyway) and a fixed sentence.
 
 - What was said (the chat's name, the start of the agent's answer, Jake's message) is sealed on the computer with AES-256-GCM, for each device apart. The device makes its key itself and hands it over inside the encrypted Remote link; the server never gets it.
 - The text is redacted and shortened before it is sealed. The server takes sealed text only up to a fixed size and passes it on unread.
+- When an agent finished, or Jake wrote, the same box also holds the message itself (its id, time and as much of the text as fits), so the device can show it before it has reached the computer. It is sent only for a chat that is shown on phones.
+- The device keeps such a box as it came, still sealed: in the browser's push database or in the Android app's private storage, one per chat, ten at most, for a day. The page opens it and puts the message into the encrypted saved chats. With saving chats turned off nothing is kept. Signing out, deleting the account, removing the computer and resetting the app lock clear it.
+- The computer's id in a link only chooses among the computers of the signed-in account. An id the account does not have changes nothing.
 - A device that cannot open it (no key yet, an older app, another key) shows the fixed sentence. A changed box does not open.
 - What the device shows is on its lock screen like any other notification: the phone's own settings decide whether it is.
 

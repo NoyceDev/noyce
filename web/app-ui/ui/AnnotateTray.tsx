@@ -3,6 +3,7 @@ import type { Chat, Source } from '../data/source';
 import { withAttachments } from '../screens/ChatTools';
 import { agentName } from './format';
 import { Icon } from './Icon';
+import { ariaKeys, inBrackets, keysOf, useOverrides } from './shortcuts';
 import { agentSeesImages, ANNOTATE_TOGGLE, buildAnnotationMessage, COMPOSER_HANDOFF, dataUrlToFile, notesLabel, sentLabel, type AnnotationNote, type ComposerHandoff } from './annotate';
 import { conversationKey } from '../data/snapshot-chats';
 
@@ -131,10 +132,11 @@ export type Annotate = ReturnType<typeof useAnnotate>;
 
 /** The toolbar button: icon and label, pressed while annotating. */
 export function AnnotateButton({ annotate, ready }: { annotate: Annotate; ready: boolean }) {
+  const keys = keysOf('annotate', useOverrides());
   if (!annotate.available) return null;
-  const why = ready || annotate.active ? 'Annotate: leave notes on the page for the agent (Ctrl+Shift+A)' : 'Annotate works once a web page has loaded';
+  const why = ready || annotate.active ? `Annotate: leave notes on the page for the agent${inBrackets(keys)}` : 'Annotate works once a web page has loaded';
   return <button type="button" className="btn sm browser-annotate-btn" aria-pressed={annotate.active} title={why} aria-label="Annotate"
-    aria-keyshortcuts="Control+Shift+A" disabled={!ready && !annotate.active} onClick={annotate.toggle}>
+    aria-keyshortcuts={keys ? ariaKeys(keys) : undefined} disabled={!ready && !annotate.active} onClick={annotate.toggle}>
     <Icon name="pointer" size={14} /><span className="browser-btn-text browser-annotate-label">Annotate</span>
   </button>;
 }

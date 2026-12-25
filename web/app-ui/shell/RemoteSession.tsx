@@ -1,7 +1,7 @@
 // Agents on SSH targets: the bar a remote chat shows (connection, tmux, reattach) and the panel
 // in Settings > Machines that adds, tests, renames, edits and removes targets, lists agents still
 // running there and removes worktrees. Rust does the work (ssh.rs, ssh_remote.rs).
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { EmptyState } from '../ui/Primitives';
 import type { Source } from '../data/source';
 import { useDataChanged } from '../data/changes';
@@ -10,6 +10,7 @@ import { SectionHelp } from '../ui/SectionHelp';
 import { Icon } from '../ui/Icon';
 import { CopyButton } from '../ui/Copy';
 import { Confirm } from '../ui/Confirm';
+import { InstallQuestion, type InstallKind } from '../ui/AgentInstall';
 import { SkRows } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
 import { ago, reason } from '../ui/format';
@@ -181,16 +182,18 @@ const SETUP_TEXT: Record<AgentSetupState, string> = {
  * Each agent on a machine: Ready only when the agent's own status check said so there. Install and
  * sign-in run on that machine, in a terminal there; this computer's sign-ins go there only with sign-in sync.
  */
-function MachineAgents({ machine, rows, onRun }: { machine: string; rows: AgentSetupRow[]; onRun?: (command: string) => void }) {
+function MachineAgents({ machine, rows, onRun }: { machine: string; rows: AgentSetupRow[]; onRun?: (command: string, installs?: boolean) => void }) {
+  const [asking, setAsking] = useState<{ kind: InstallKind; name: string; command: string } | null>(null);
   const [showAll, setShowAll] = useState(false);
   const installed = rows.filter((row) => row.state !== 'not_installed');
   // With nothing installed yet, the main agents are offered first and the rest stay folded.
   const main = ['claude', 'codex', 'agy', 'opencode'];
   const shown = installed.length ? installed : rows.filter((row) => main.includes(row.cli));
   const missing = rows.filter((row) => row.state === 'not_installed' && !shown.includes(row));
-  const command = (text: string, what: string) => /^[a-z]/.test(text) && !text.startsWith('Install ') && !text.startsWith('Set ') && !text.startsWith('Follow ')
+  // An install is asked about first; signing in is a conversation in the terminal itself.
+  const command = (text: string, what: string, install?: { kind: InstallKind; name: string }) => /^[a-z]/.test(text) && !text.startsWith('Install ') && !text.startsWith('Set ') && !text.startsWith('Follow ')
     ? <span className="setup-cmd-line"><code>{text}</code><CopyButton text={text.replace(/ {2}\(.*\)$/, '')} label={`Copy ${what}`} />
-      {onRun && <button type="button" className="btn sm outline" aria-label={`Run the ${what} in a terminal on ${machine}`} onClick={() => onRun(text.replace(/ {2}\(.*\)$/, ''))}>Run in terminal</button>}</span>
+      {onRun && <button type="button" className="btn sm outline" aria-label={`Run the ${what} in a terminal on ${machine}`} onClick={() => (install ? setAsking({ ...install, command: text.replace(/ {2}\(.*\)$/, '') }) : onRun(text.replace(/ {2}\(.*\)$/, '')))}>Run in terminal</button>}</span>
     : <span>{text}</span>;
   return (
     <div className="machine-agents" role="list" aria-label={`Agents on ${machine}`}>
@@ -198,8 +201,9 @@ function MachineAgents({ machine, rows, onRun }: { machine: string; rows: AgentS
       {[...shown, ...(showAll ? missing : [])].map((row) => (
         <div key={row.cli} role="listitem" className="machine-agent" data-state={row.state}>
           <span className="machine-agent-head"><strong>{row.name}</strong><span className={`status ${row.state === 'ready' ? 'ok' : row.state === 'not_installed' || row.state === 'not_checked' ? 'muted' : 'warn'}`}>{SETUP_TEXT[row.state]}</span></span>
-          {row.state === 'not_installed' && <span className="setup-cmd"><span>To install it on {machine}, run:</span>{command(row.install, `${row.name} install command`)}</span>}
-          {row.state === 'broken' && <span className="setup-cmd"><span>{row.problem} To reinstall it on {machine}, run:</span>{command(row.install, `${row.name} reinstall command`)}</span>}
+          {row.state === 'not_installed' && <span className="setup-cmd"><span>To install it on {machine}, run:</span>{command(row.install, `${row.name} install command`, { kind: 'install', name: row.name })}</span>}
+          {row.state === 'broken' && <span className="setup-cmd"><span>{row.problem} To reinstall it on {machine}, run:</span>{command(row.install, `${row.name} reinstall command`, { kind: 'reinstall', name: row.name })}</span>}
+          {row.update && onRun && <button type="button" className="btn sm outline install-button" aria-label={`Update ${row.name} on ${machine}`} onClick={() => setAsking({ kind: 'update', name: row.name, command: row.update || '' })}>Update</button>}
           {(row.state === 'sign_in_required' || row.state === 'error') && <span className="setup-cmd"><span>To sign in on {machine}, run:</span>{command(row.sign_in, `${row.name} sign-in command`)}</span>}
           {row.state === 'not_checked' && <span className="setup-cmd"><span>Noyce cannot check this agent's sign-in. If it asks, sign in on {machine}:</span>{command(row.sign_in, `${row.name} sign-in command`)}</span>}
         </div>
@@ -207,7 +211,8 @@ function MachineAgents({ machine, rows, onRun }: { machine: string; rows: AgentS
       {missing.length > 0 && (
         <button type="button" className="btn sm ghost" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>{showAll ? 'Show fewer agents' : `${installed.length ? 'Install another agent' : 'Other agents'} (${missing.length})`}</button>
       )}
-      <p className="faint small">Noyce copies this computer's sign-ins to other machines only when you turn on sign-in sync for that machine. After installing or signing in there, press Test.</p>
+      {asking && <InstallQuestion {...asking} place={`on ${machine}`} onCancel={() => setAsking(null)} onConfirm={() => { setAsking(null); onRun?.(asking.command, true); }} />}
+      <p className="faint small">Noyce copies this computer's sign-ins to other machines only when you turn on sign-in sync for that machine. Noyce looks again by itself while an install runs there. After signing in, press Test.</p>
     </div>
   );
 }
@@ -272,6 +277,8 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
   // A full shell on the machine; it lives in tmux there, so hiding it keeps it running.
   const [term, setTerm] = useState<{ id: string; terminalId: string } | null>(null);
   const [termNote, setTermNote] = useState<{ id: string; text: string } | null>(null);
+  // The machine an install was started on.
+  const [installed, setInstalled] = useState('');
   const openTerminal = (id: string, line?: string) => {
     if (term?.id === id && !line) { setTerm(null); return; }
     const type = (terminalId: string) => line && source.command({ type: 'terminal_input', session_id: terminalId, text: `${line}\r` }, 'terminal_input_ack', 15000)
@@ -284,6 +291,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
   };
   const closeTerminal = (id: string) => {
     setTerm(null);
+    if (installed === id) { setInstalled(''); test(id); }
     source.command({ type: 'ssh_machine_terminal_close', target_id: id }, 'ssh_machine_terminal_closed', 20000)
       .catch((e: Error) => setTermNote({ id, text: `Could not end the shell there: ${reason(e, 'no answer')}.` }));
   };
@@ -310,6 +318,17 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
       .catch((e: Error) => setError(`Test did not finish: ${reason(e, 'no answer')}.`))
       .finally(() => setTesting((list) => list.filter((item) => item !== id)));
   };
+
+  // While an install runs in the open terminal, the machine is checked again until the terminal
+  // is closed, so the agent shows up by itself.
+  const testNow = useRef(test);
+  testNow.current = test;
+  const watched = term?.id === installed ? installed : '';
+  useEffect(() => {
+    if (!watched) return;
+    const timer = window.setInterval(() => testNow.current(watched), 20000);
+    return () => window.clearInterval(timer);
+  }, [watched]);
 
   // Adding or removing a target runs once per press; a double click never saves it twice.
   const actions = useBusy();
@@ -567,7 +586,7 @@ export function SshPanel({ source, refreshKey = 0, onLoading }: { source: Source
               <dl className="ssh-facts">
                 {c?.reachable && <>
                   <dt>Agents</dt>
-                  <dd>{c.setup ? <MachineAgents machine={machineName(t)} rows={c.setup} onRun={(line) => openTerminal(t.id, line)} /> : found.length ? found.join(', ') : 'None found. Install Claude Code or Codex there, then press Test.'}</dd>
+                  <dd>{c.setup ? <MachineAgents machine={machineName(t)} rows={c.setup} onRun={(line, installs) => { openTerminal(t.id, line); if (installs) setInstalled(t.id); }} /> : found.length ? found.join(', ') : 'None found. Install Claude Code or Codex there, then press Test.'}</dd>
                   <dt>tmux</dt>
                   <dd>{c.tmux ? 'Found: agents keep running after a disconnect' : 'Not found: agents stop when the connection closes'}</dd>
                   <dt>Folder</dt>

@@ -40,24 +40,6 @@ export function isMacLike(platform: string = typeof navigator === 'undefined' ? 
   return /mac|iphone|ipad|ipod/i.test(platform);
 }
 
-/** Ctrl+L quotes into this chat, Ctrl+Shift+L asks in a side chat (Cmd on a Mac). */
-export function selectionShortcut(event: { key: string; code?: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }, mac = isMacLike()): SelectionAction | null {
-  if (event.altKey) return null;
-  if (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return null;
-  const letter = event.code === 'KeyL' || event.key.toLowerCase() === 'l';
-  if (!letter) return null;
-  return event.shiftKey ? 'side' : 'quote';
-}
-
-/** The visible hint and the `aria-keyshortcuts` value for each action. */
-export function shortcutHint(action: SelectionAction, mac = isMacLike()): { label: string; aria: string } {
-  const mod = mac ? 'Cmd' : 'Ctrl';
-  const ariaMod = mac ? 'Meta' : 'Control';
-  return action === 'side'
-    ? { label: `${mod}+Shift+L`, aria: `${ariaMod}+Shift+L` }
-    : { label: `${mod}+L`, aria: `${ariaMod}+L` };
-}
-
 export type Rect = { left: number; top: number; right: number; bottom: number };
 
 /**

@@ -808,7 +808,8 @@ mod tests {
         assert_eq!(
             args[7..],
             [
-                "claude", "codex", "agy", "opencode", "aider", "goose", "cline", "gemini"
+                "claude", "codex", "agy", "opencode", "aider", "goose", "cline", "gemini",
+                "copilot", "kiro-cli", "kimi", "qwen", "auggie", "grok"
             ]
         );
         assert!(agent_scan_args("-d").is_none());

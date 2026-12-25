@@ -1,4 +1,5 @@
-//! Agent Client Protocol (ACP) JSON-RPC approval bridge for `agy acp` (ADR 0047).
+//! Agent Client Protocol (ACP) JSON-RPC approval and question bridge (ADR 0047), for `agy acp`
+//! and every other agent that speaks it.
 //!
 //! Translates ACP `session/request_permission` server requests into ADR 0032
 //! `/api/v1/approvals` requests. Never auto-approves: `NoDecision`, timeout, or missing
@@ -6,6 +7,8 @@
 //! an allow option.
 
 use crate::Error;
+use crate::codex_app_server::QuestionOutcome;
+use noyce_core::question::{Choice, Question};
 use noyce_core::redact::redact_summary;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -171,6 +174,177 @@ pub fn build_permission_response(req: &AcpPermissionRequest, outcome: AcpApprova
     })
 }
 
+/// What a form field takes, to turn the chosen label back into its value.
+#[derive(Debug, Clone, PartialEq)]
+enum Field {
+    /// Text, or one of the offered values by label.
+    One(Vec<(String, Value)>),
+    /// Any number of the offered values.
+    Many(Vec<(String, Value)>),
+    Number,
+    /// A form without fields: a plain yes or no.
+    Confirm,
+}
+
+/// An ACP `elicitation/create` form translated for a question card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcpQuestionRequest {
+    rpc_id: Value,
+    /// The questions, cleaned and bounded.
+    pub questions: Vec<Question>,
+    fields: Vec<Field>,
+}
+
+/// `(label, value)` of the choices in `enum`, or in `oneOf`/`anyOf` with a `const` and a `title`.
+fn offered(schema: &Value) -> Vec<(String, Value)> {
+    let label = |value: &Value| {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
+    };
+    let list = |key: &str| schema.get(key).and_then(Value::as_array);
+    if let Some(values) = list("enum") {
+        return values.iter().map(|it| (label(it), it.clone())).collect();
+    }
+    list("oneOf")
+        .or_else(|| list("anyOf"))
+        .into_iter()
+        .flatten()
+        .filter_map(|it| {
+            let value = it.get("const")?;
+            let title = it.get("title").and_then(Value::as_str);
+            Some((
+                title.map_or_else(|| label(value), str::to_owned),
+                value.clone(),
+            ))
+        })
+        .collect()
+}
+
+/// Translates an ACP `elicitation/create` form request. `None` for any other message, and for a
+/// form that cannot go on a card.
+#[must_use]
+pub fn parse_elicitation(msg: &Value) -> Option<AcpQuestionRequest> {
+    if msg.get("method").and_then(Value::as_str) != Some("elicitation/create")
+        || msg.pointer("/params/mode").and_then(Value::as_str) != Some("form")
+    {
+        return None;
+    }
+    let rpc_id = msg.get("id").filter(|id| !id.is_null())?.clone();
+    let message = msg.pointer("/params/message").and_then(Value::as_str)?;
+    let properties = msg
+        .pointer("/params/requestedSchema/properties")
+        .and_then(Value::as_object);
+    let choice = |label: &str| Choice {
+        label: label.to_owned(),
+        description: String::new(),
+    };
+    let (mut questions, mut fields) = (Vec::new(), Vec::new());
+    for (name, schema) in properties.into_iter().flatten() {
+        let text = |key: &str| schema.get(key).and_then(Value::as_str);
+        let field = match text("type").unwrap_or("string") {
+            "string" => Field::One(offered(schema)),
+            "boolean" => Field::One(vec![
+                ("Yes".to_owned(), json!(true)),
+                ("No".to_owned(), json!(false)),
+            ]),
+            "array" => Field::Many(offered(schema.get("items")?)),
+            "number" | "integer" => Field::Number,
+            _ => return None,
+        };
+        let options = match &field {
+            Field::One(offered) | Field::Many(offered) => {
+                offered.iter().map(|(label, _)| choice(label)).collect()
+            }
+            Field::Number | Field::Confirm => Vec::new(),
+        };
+        let own = text("description")
+            .or_else(|| text("title"))
+            .unwrap_or(name);
+        questions.push(Question {
+            id: name.clone(),
+            header: text("title").unwrap_or_default().to_owned(),
+            text: match (
+                properties.map_or(0, serde_json::Map::len),
+                questions.is_empty(),
+            ) {
+                (1, _) => message.to_owned(),
+                (_, true) => format!("{message}\n{own}"),
+                _ => own.to_owned(),
+            },
+            free_text: options.is_empty(),
+            options,
+            multi: matches!(field, Field::Many(_)),
+        });
+        fields.push(field);
+    }
+    if questions.is_empty() {
+        questions.push(Question {
+            id: "answer".to_owned(),
+            header: String::new(),
+            text: message.to_owned(),
+            options: vec![choice("Yes"), choice("No")],
+            multi: false,
+            free_text: false,
+        });
+        fields.push(Field::Confirm);
+    }
+    let cleaned = noyce_core::question::sanitize(&questions)?;
+    // Answers go back by name and by label: one changed by cleaning would not match.
+    cleaned
+        .iter()
+        .zip(&questions)
+        .all(|(c, q)| c.id == q.id && c.options == q.options)
+        .then_some(AcpQuestionRequest {
+            rpc_id,
+            questions: cleaned,
+            fields,
+        })
+}
+
+/// JSON-RPC reply to `elicitation/create`: `accept` with the person's values, `decline` when
+/// they skipped it, `cancel` when nobody answered or a value does not fit. Never a guess.
+#[must_use]
+pub fn build_elicitation_response(req: &AcpQuestionRequest, outcome: &QuestionOutcome) -> Value {
+    let filled = |answers: &[noyce_core::question::Answer]| {
+        let mut content = serde_json::Map::new();
+        for (field, answer) in req.fields.iter().zip(answers) {
+            let said = answer.values.first()?;
+            let value = |offered: &[(String, Value)], said: &str| {
+                offered
+                    .iter()
+                    .find(|(label, _)| label == said)
+                    .map(|(_, value)| value.clone())
+            };
+            content.insert(
+                answer.question_id.clone(),
+                match field {
+                    Field::Confirm if said == "Yes" => continue,
+                    Field::Confirm => return Some(json!({"action": "decline"})),
+                    Field::One(offered) if offered.is_empty() => json!(said),
+                    Field::One(offered) => value(offered, said)?,
+                    Field::Many(offered) => answer
+                        .values
+                        .iter()
+                        .map(|said| value(offered, said))
+                        .collect::<Option<Value>>()?,
+                    Field::Number => serde_json::from_str::<serde_json::Number>(said)
+                        .ok()?
+                        .into(),
+                },
+            );
+        }
+        Some(json!({"action": "accept", "content": content}))
+    };
+    let result = match outcome {
+        QuestionOutcome::Answered(answers) => filled(answers),
+        QuestionOutcome::Skipped => Some(json!({"action": "decline"})),
+        QuestionOutcome::NoDecision => None,
+    };
+    json!({"jsonrpc": "2.0", "id": req.rpc_id,
+        "result": result.unwrap_or_else(|| json!({"action": "cancel"}))})
+}
+
 /// Sends ACP `initialize` (`protocolVersion: 1`) over stdio.
 ///
 /// # Errors
@@ -182,7 +356,9 @@ pub async fn send_initialize<W: AsyncWrite + Unpin>(writer: &mut W, id: u64) -> 
         "method": "initialize",
         "params": {
             "protocolVersion": 1,
-            "clientCapabilities": {},
+            // Questions as forms. No other client method is offered, so an agent uses its own
+            // file and terminal tools and asks for permission.
+            "clientCapabilities": {"elicitation": {"form": {}}},
             "clientInfo": {
                 "name": "noyce",
                 "version": env!("CARGO_PKG_VERSION"),
@@ -376,6 +552,71 @@ mod tests {
         let req = parse_permission_request(&raw).expect("acp request");
         let resp = build_permission_response(&req, AcpApprovalOutcome::Allow);
         assert_eq!(resp["result"]["outcome"]["outcome"], json!("cancelled"));
+    }
+
+    /// The forms of the ACP documentation, one field of every kind.
+    #[test]
+    fn a_form_becomes_questions_and_the_answers_its_values() {
+        use noyce_core::question::Answer;
+        let ask = |schema: Value| {
+            json!({"jsonrpc": "2.0", "id": 43, "method": "elicitation/create", "params": {
+                "sessionId": "s1", "mode": "form", "message": "How should I go on?",
+                "requestedSchema": {"type": "object", "properties": schema}}})
+        };
+        let answer = |id: &str, values: &[&str]| Answer {
+            question_id: id.into(),
+            values: values.iter().map(|it| (*it).to_owned()).collect(),
+        };
+        let request = parse_elicitation(&ask(json!({
+            "a": {"type": "string", "enum": ["careful", "fast"]},
+            "b": {"type": "string", "title": "Name"},
+            "c": {"type": "boolean", "description": "Run the tests?"},
+            "d": {"type": "array", "items": {"anyOf": [{"const": "x", "title": "First"}, {"const": "y", "title": "Second"}]}},
+            "e": {"type": "integer"},
+        })))
+        .expect("form");
+        assert_eq!(request.questions[0].text, "How should I go on?\na");
+        assert!(request.questions[1].free_text && !request.questions[0].free_text);
+        assert!(request.questions[3].multi);
+        let answers = |number: &str| {
+            QuestionOutcome::Answered(vec![
+                answer("a", &["fast"]),
+                answer("b", &["Ada"]),
+                answer("c", &["No"]),
+                answer("d", &["First", "Second"]),
+                answer("e", &[number]),
+            ])
+        };
+        assert_eq!(
+            build_elicitation_response(&request, &answers("3"))["result"],
+            json!({"action": "accept", "content": {"a": "fast", "b": "Ada", "c": false, "d": ["x", "y"], "e": 3}})
+        );
+        for (outcome, action) in [
+            (answers("three"), "cancel"),
+            (QuestionOutcome::Skipped, "decline"),
+            (QuestionOutcome::NoDecision, "cancel"),
+        ] {
+            assert_eq!(
+                build_elicitation_response(&request, &outcome)["result"],
+                json!({"action": action})
+            );
+        }
+        let confirm = parse_elicitation(&ask(json!({}))).expect("confirm");
+        assert_eq!(confirm.questions[0].options.len(), 2);
+        let said = |it: &str| QuestionOutcome::Answered(vec![answer("answer", &[it])]);
+        assert_eq!(
+            build_elicitation_response(&confirm, &said("Yes"))["result"],
+            json!({"action": "accept", "content": {}})
+        );
+        assert_eq!(
+            build_elicitation_response(&confirm, &said("No"))["result"]["action"],
+            "decline"
+        );
+        // A page to open was never offered, and a nested form has no card.
+        let mut page = ask(json!({}));
+        page["params"]["mode"] = json!("url");
+        assert!(parse_elicitation(&page).is_none());
+        assert!(parse_elicitation(&ask(json!({"a": {"type": "object"}}))).is_none());
     }
 
     #[tokio::test]

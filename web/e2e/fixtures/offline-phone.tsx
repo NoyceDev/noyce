@@ -2,7 +2,10 @@ import '../../app-ui/app.css';
 import { createRoot } from 'react-dom/client';
 import { App } from '../../app-ui/shell/App';
 import { offlineChatStore, type OfflineScope } from '../../app-ui/data/offline-history';
-import type { Chat, Connection, Message, Reply, Source } from '../../app-ui/data/source';
+import { Outbox } from '../../app-ui/data/outbox';
+import { CommandError } from '../../app-ui/data/source';
+import type { JakeMessage, JakeState } from '../../app-ui/data/jake';
+import type { Approval, Chat, Connection, Message, Reply, Source } from '../../app-ui/data/source';
 
 const SCOPE: OfflineScope = { owner: 'user-e2e', desktopId: 'desk-e2e' };
 
@@ -60,6 +63,12 @@ const MESSAGES: Record<string, Message[]> = {
 
 const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
+const FROM_JAKE: JakeMessage = { id: 'j1', mine: false, text: 'The export is ready.', at: '2026-12-06T10:00:00.000Z', about: null, task_id: null, error: null, reply_to: null, reactions: [], starred: false };
+const JAKE = {
+  mood: 'watching', line: 'Here for you', chats: ['his'], settings: { met: true, enabled: true, paused: false },
+  tasks: [], brief: [], reminders: [], lists: [], usage_today: { input_tokens: 0, output_tokens: 0, cost_usd: null },
+} as JakeState;
+
 class MockAccountSource implements Source {
   readonly kind = 'account' as const;
   readonly desktop = null;
@@ -80,6 +89,10 @@ class MockAccountSource implements Source {
     get desktopName() { return source.host.name; },
     get desktopId() { return source.host.id; },
     get switchOffer() { return source.offer; },
+    // Asked for in the address: with a second computer the console shows its switchers.
+    hosts: new URLSearchParams(window.location.search).has('computers')
+      ? [SCOPE.desktopId, 'vm'].map((id) => ({ id, name: id === 'vm' ? 'flex-pilot-vcn' : 'Dev Desktop', lastSeenAt: '', online: true, remoteEnabled: true }))
+      : undefined,
     keepWaiting: () => this.setOffer(null),
     selectHost: (id: string) => {
       this.host = id === SCOPE.desktopId ? { id, name: 'Dev Desktop' } : { id, name: 'flex-pilot-vcn' };
@@ -95,11 +108,37 @@ class MockAccountSource implements Source {
   setLinkState(next: Connection['state']) {
     this.state = next;
     this.listeners.forEach((fn) => fn());
+    void this.outbox.reload();
+    if (next === 'ready') void this.outbox.flush();
   }
 
   setOffer(next: Connection['switchOffer']) {
     this.offer = next;
     this.listeners.forEach((fn) => fn());
+  }
+
+  /** What reached the computer, and the answer it gives instead when set. */
+  got: string[] = [];
+  refuse: Record<string, unknown> | null = null;
+  clock = 0;
+  toJake = [FROM_JAKE];
+  /** Whether a card of Jake's is open. */
+  asks = false;
+  readonly outbox = new Outbox({
+    scope: () => ({ owner: SCOPE.owner, desktopId: this.host.id }),
+    ready: () => this.state === 'ready',
+    receipts: () => true,
+    keeps: () => true,
+    deliver: async ({ chatId, text }) => {
+      if (this.state !== 'ready') throw new Error('Your desktop is offline.');
+      if (this.refuse) throw new CommandError({ type: 'error', ...this.refuse });
+      this.got.push(text);
+      if (chatId === 'jake') this.toJake.push({ ...FROM_JAKE, id: `late-1-${this.got.length}`, mine: true, text, at: new Date().toISOString() });
+      return { type: 'prompt_ack', status: 'sent' };
+    },
+  }, { now: () => Date.now() + this.clock });
+  sendWithReceipt(chatId: string, text: string, id = 'ui-e2e') {
+    return this.outbox.send(chatId, text, id, { title: CHATS.find((it) => it.id === chatId)?.title });
   }
 
   dataAsOf(chatId?: string): string | undefined {
@@ -145,8 +184,13 @@ class MockAccountSource implements Source {
   async models() { return []; }
   async changes() { return []; }
   async queue() { return []; }
-  async approvals() { return []; }
-  async decide() { return; }
+  async approvals(): Promise<Approval[]> {
+    return this.asks ? [{ id: 'card', chatId: 'his', summary: 'May I push the branch?', detail: '2 commits' } as Approval] : [];
+  }
+  async decide() {
+    if (this.state !== 'ready') throw new Error('Your desktop is offline.');
+    this.asks = false;
+  }
   async launch() { return ''; }
   async chooseFolder() { return null; }
   async projects() { return []; }
@@ -158,6 +202,11 @@ class MockAccountSource implements Source {
   }
 
   async command(request: Record<string, unknown>): Promise<Reply> {
+    if (request.type === 'jake') {
+      if (this.state !== 'ready') throw new Error('Your desktop is offline.');
+      if (request.op === 'say') this.toJake.push({ ...FROM_JAKE, id: String(request.id), mine: true, text: String(request.text) });
+      return request.op === 'state' ? { type: 'jake', ...JAKE } : { type: 'jake', messages: this.toJake, typing: false, doing: null, earlier: false };
+    }
     if (request.type === 'repo_file') {
       const path = String(request.path || '');
       const chatId = String(request.session_id || '');
@@ -180,11 +229,14 @@ class MockAccountSource implements Source {
       }
       throw new Error('Not opened yet');
     }
+    // This desktop has no sign-in sync, which Settings asks for under Account.
+    if (request.type === 'credential_sync') throw new Error('Unknown command');
     return { type: String(request.type || 'ok') };
   }
 }
 
 const source = new MockAccountSource();
+(window as unknown as { __source: MockAccountSource }).__source = source;
 (window as unknown as { __setOfflineLinkState: (s: Connection['state']) => void }).__setOfflineLinkState = (s) => source.setLinkState(s);
 (window as unknown as { __offerSwitch: (o: Connection['switchOffer']) => void }).__offerSwitch = (o) => source.setOffer(o);
 (window as unknown as { __selectHost: (id: string) => void }).__selectHost = (id) => source.connection.selectHost!(id);

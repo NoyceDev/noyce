@@ -1,12 +1,15 @@
 // The small toolbar over text selected in a chat's history or in an open file: Ask in side chat
 // and Quote. It shows once the selection is made (not while dragging), sits just above it inside the
 // viewport, and goes away on Escape, when the selection is cleared, or when it scrolls out of
-// view. Ctrl+L (Cmd+L) quotes and Ctrl+Shift+L asks in a side chat while history text is selected.
+// view. Two shortcuts (shortcuts.ts: Ctrl+L and Ctrl+Shift+L unless changed) quote and ask while
+// history text is selected.
 
 import { Fragment, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
-import { NOT_HISTORY, selectionShortcut, shortcutHint, toolbarPosition, type Rect, type SelectionAction } from './side-chat';
+import { selectedText } from './rich-draw';
+import { ariaKeys, keyLabel, keysOf, shortcutFor, useOverrides } from './shortcuts';
+import { NOT_HISTORY, toolbarPosition, type Rect, type SelectionAction } from './side-chat';
 
 export type Picked = { text: string; rect: Rect; /** Lets go of a selection this page does not hold, such as one inside a frame. */ clear?: () => void };
 
@@ -22,7 +25,7 @@ function pickedIn(root: HTMLElement | null): Picked | null {
   const range = selection.getRangeAt(0);
   if (!root.contains(range.commonAncestorContainer)) return null;
   if ([selection.anchorNode, selection.focusNode].some((node) => element(node)?.closest(NOT_HISTORY))) return null;
-  const text = selection.toString();
+  const text = selectedText(selection);
   if (!text.trim()) return null;
   const r = range.getBoundingClientRect();
   const box = root.getBoundingClientRect();
@@ -83,7 +86,7 @@ export function SelectionToolbar({ scroller, quoteBlocked, onQuote, onSide, onNo
     const down = (event: PointerEvent) => { if (event.button === 0) { dragging.current = true; dismissed.current = null; setPicked(null); } };
     const up = () => { if (!dragging.current) return; dragging.current = false; window.setTimeout(update, 0); };
     const key = (event: KeyboardEvent) => {
-      const action = selectionShortcut(event);
+      const action = shortcutFor(event, ['quote', 'side']);
       if (action) {
         const now = read.current(scroller.current);
         if (!now) return;
@@ -138,13 +141,18 @@ export function SelectionToolbar({ scroller, quoteBlocked, onQuote, onSide, onNo
     setPos({ ...next, left });
   }, [picked, quoteBlocked]);
 
+  const overrides = useOverrides();
   if (!picked || typeof document === 'undefined' || (quoteBlocked && !onSide)) return null;
-  const side = shortcutHint('side');
-  const quote = shortcutHint('quote');
+  const hint = (id: SelectionAction) => {
+    const keys = keysOf(id, overrides);
+    return keys ? { label: keyLabel(keys), aria: ariaKeys(keys) } : undefined;
+  };
+  const side = hint('side');
+  const quote = hint('quote');
   return createPortal(
     <SelectionBar bar={bar} label="Selected text" pos={pos} onEscape={() => { dismissed.current = picked.text; setPicked(null); }} actions={[
-      ...(onSide ? [{ icon: 'chats', label: 'Ask in side chat', title: `Ask about this in a side chat (${side.label})`, shortcut: side, run: () => run('side', picked.text) }] : []),
-      ...(quoteBlocked ? [] : [{ icon: 'quote', label: 'Quote', title: `Quote in the message box (${quote.label})`, shortcut: quote, run: () => run('quote', picked.text) }]),
+      ...(onSide ? [{ icon: 'chats', label: 'Ask in side chat', title: side ? `Ask about this in a side chat (${side.label})` : 'Ask about this in a side chat', shortcut: side, run: () => run('side', picked.text) }] : []),
+      ...(quoteBlocked ? [] : [{ icon: 'quote', label: 'Quote', title: quote ? `Quote in the message box (${quote.label})` : 'Quote in the message box', shortcut: quote, run: () => run('quote', picked.text) }]),
     ]} />,
     layerOf(scroller.current),
   );
