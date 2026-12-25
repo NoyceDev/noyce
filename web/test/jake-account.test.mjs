@@ -9,6 +9,8 @@ register('./ts-resolve-hook.mjs', import.meta.url);
 globalThis.document ??= Object.assign(new EventTarget(), { hidden: false, visibilityState: 'visible' });
 globalThis.window ??= Object.assign(new EventTarget(), { setInterval: (...it) => setInterval(...it), clearInterval: (it) => clearInterval(it) });
 globalThis.matchMedia ??= () => ({ matches: false });
+// A channel to other tabs would keep this process from ending.
+delete globalThis.BroadcastChannel;
 const { JakeAccount, NotSetUp } = await import('../app-ui/data/jake-account.ts');
 const { NOT_APPROVED } = await import('../app-ui/data/jake.ts');
 const { CommandError } = await import('../app-ui/data/source.ts');
@@ -329,6 +331,31 @@ test('a computer that answers is asked first, and one that breaks off loses noth
   const none = { type: 'jake', settings: { met: false } };
   assert.ok((await one.ask('state', {}, async () => none)).account);
   assert.deepEqual((await one.ask('thread', { since: at }, async () => live)).messages.map((m) => m.text), ['Hello', 'Waits', 'Broke off']);
+});
+
+test('with his key here a message goes into the account, and without it waits on this device', async () => {
+  const { AccountSource } = await import('../app-ui/data/account.ts');
+  const { RemoteLink } = await import('../app-ui/data/remote.ts');
+  const link = new RemoteLink();
+  link.start = () => undefined;
+  const source = new AccountSource(link);
+  source.resolveScopeSync = () => ({ owner: account, desktopId: 'desk' });
+  link.state = 'offline';
+  const ready = () => ['jake', 'another-chat'].map((chat) => source.outbox.host.ready(chat));
+  assert.deepEqual(ready(), [false, false]);
+  const there = server();
+  await there.say('s1', 'Hello');
+  const one = phoneOf(there);
+  source.jakeHere = one.jake;
+  source.jake = Promise.resolve(one.jake);
+  assert.deepEqual(ready(), [false, false]);
+  await one.jake.sync();
+  // Other chats still wait here for their computer.
+  assert.deepEqual(ready(), [true, false]);
+  const id = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000003';
+  const reply = await source.outbox.send('jake', 'Buy milk', id, { direct: () => source.command({ type: 'jake', op: 'say', id, text: 'Buy milk', since: at }, 'jake') });
+  assert.deepEqual([reply.status, reply.messages.at(-1).text, reply.messages.at(-1).waits], [undefined, 'Buy milk', true]);
+  await settle(() => there.inbox.size === 1);
 });
 
 test('it looks only while his screen is open and seen', async () => {

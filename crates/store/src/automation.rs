@@ -109,7 +109,7 @@ pub(crate) fn migrate_v29(conn: &mut Connection) -> Result<(), Error> {
         [],
         |row| row.get(0),
     )?;
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     if !has {
         tx.execute_batch("ALTER TABLE automation_notice ADD COLUMN title TEXT;")?;
     }
@@ -720,6 +720,7 @@ impl Database {
             "DELETE FROM automation_notice WHERE created_at<?1",
             [cutoff],
         )?;
+        crate::receipt::expire(&self.conn, Utc::now().timestamp())?;
         crate::jake::expire(&self.conn, Utc::now() - chrono::Duration::days(30))
     }
 

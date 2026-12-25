@@ -1,0 +1,11 @@
+{"noyce":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"noyce","version":"2.5.2"}}}}
+{"agent":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"example-agent","version":"1.0.0"},"authMethods":[]}}}
+{"noyce":{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"cwd":"/work","mcpServers":[],"sessionId":"sess-reopen"}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-reopen","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"An old question"}}}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-reopen","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"An old answer."}}}}}
+{"agent":{"jsonrpc":"2.0","id":2,"result":null}}
+{"person":{"say":"Go on"}}
+{"noyce":{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"sess-reopen","prompt":[{"type":"text","text":"Go on"}]}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-reopen","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello from "}}}}}
+{"agent":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-reopen","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"the agent."}}}}}
+{"agent":{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}}

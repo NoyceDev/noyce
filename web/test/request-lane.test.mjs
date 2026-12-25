@@ -52,12 +52,15 @@ test('only reads are shared; changes and typed input are never deduplicated', ()
 });
 
 test('folder browsing, tasks and other list reads are not held or deduplicated as writes', () => {
-  for (const type of ['workspaces', 'tasks', 'task_preview', 'jira_issues', 'models', 'agent_commands', 'plugin_list', 'git_log', 'repo_list']) {
+  for (const type of ['workspaces', 'tasks', 'task_preview', 'jira_issues', 'models', 'agent_commands', 'plugin_list', 'git_log', 'repo_list', 'pull_requests']) {
     assert.equal(isWrite(type), false, type);
     assert.notEqual(dedupeKey({ type }, type), null, type);
   }
   assert.equal(requestPriority('workspaces'), HIGH);
   assert.equal(requestPriority('models'), HIGH);
   assert.equal(requestPriority('tasks'), NORMAL);
+  // Waits for news on the desktop, so it must not hold one of the few places of the bulk reads.
+  assert.equal(isWrite('message_being_written'), false);
+  assert.equal(requestPriority('message_being_written'), HIGH);
   for (const type of ['task_start_worktree', 'git_commit', 'plugin_install', 'set_chat_remote', 'jira_link']) assert.equal(isWrite(type), true, type);
 });

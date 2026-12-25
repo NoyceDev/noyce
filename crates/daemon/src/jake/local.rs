@@ -89,18 +89,31 @@ pub(super) async fn poll(db: &Arc<Mutex<Database>>) -> Result<Polled, WatchError
             add(EventKind::RunFailed, key, &run.request.name, ended);
         }
     }
-    for branch in crate::conflicts::unmergeable_branches().await {
-        if branch.starts_with("jake/") {
-            add(
-                EventKind::MergeConflict,
-                format!("conflict:{branch}"),
-                &branch,
-                now,
-            );
-        }
-    }
-    Ok(Polled {
-        states,
+    let mut polled = conflicts(crate::conflicts::base_conflicts().await);
+    polled.states.extend(states);
+    Ok(polled)
+}
+
+/// Branches of his that no longer merge. One that is not in the answer merges again or is gone;
+/// one that could not be checked stays as it was, and so do all before the first check.
+pub(super) fn conflicts(found: Option<Vec<(String, Option<bool>)>>) -> Polled {
+    let mut polled = Polled {
+        partial: found.is_none(),
         ..Polled::default()
-    })
+    };
+    if found.is_some() {
+        polled.listed.push("conflict:".to_owned());
+    }
+    let his = found.into_iter().flatten();
+    let his = his.filter(|(branch, state)| branch.starts_with("jake/") && *state != Some(false));
+    polled.states.extend(his.map(|(branch, state)| {
+        let key = format!("conflict:{branch}");
+        let kind = EventKind::MergeConflict;
+        StateNow {
+            event: event(EventSource::Local, kind, &key, &branch, chrono::Utc::now()),
+            state: state.map(|_| "new"),
+            key,
+        }
+    }));
+    polled
 }

@@ -641,7 +641,11 @@ test('Open as main chat swaps the pane and the main chat, keeping the pane where
   await expect.poll(() => mainScroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1200);
   await mainScroller.evaluate((el) => { el.scrollTop = 600; el.dispatchEvent(new Event('scroll')); });
   await expect.poll(() => mainScroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(500);
-  const scrolledTop = await mainScroller.evaluate((el) => el.scrollTop);
+  const place = (scroll: import('@playwright/test').Locator) => scroll.evaluate((el) => {
+    const message = [...el.querySelectorAll('.bubble-wrap')].find((it) => it.textContent?.includes('transcript message 4'))!;
+    return message.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  });
+  const seenAt = await place(mainScroller);
   const before = (await worker.boundingBox())!;
   await worker.getByRole('button', { name: 'Open as main chat' }).click();
   // The old main chat takes the pane's place, keeps its scroll position, and the worker is now the main chat.
@@ -654,7 +658,8 @@ test('Open as main chat swaps the pane and the main chat, keeping the pane where
     restoredTop: el.scrollTop,
     maxScroll: el.scrollHeight - el.clientHeight,
   }));
-  expect(Math.abs(restoredTop - scrolledTop)).toBeLessThan(20);
+  // The same message at the same height. Its scroll position may differ: a note above the messages comes and goes.
+  expect(Math.abs((await place(old.locator('.chat-scroll'))) - seenAt)).toBeLessThan(4);
   expect(restoredTop).toBeLessThan(maxScroll - 200);
   await expect.poll(async () => Math.abs((await old.boundingBox())!.x - before.x)).toBeLessThan(20);
   expect(Math.abs((await old.boundingBox())!.width - before.width)).toBeLessThan(20);

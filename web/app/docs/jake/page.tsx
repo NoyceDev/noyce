@@ -74,7 +74,7 @@ export default function Page() {
         <h2>{"Where can I text him?"}</h2>
         <ul>
           <li>{"In Noyce on your computer."}</li>
-          <li>{"On your phone, after you turn on On my phone in Settings > Jake on the computer."}</li>
+          <li>{"On your phone, after you turn on On my phone in Settings > Jake on the computer. Every device signed in to your account can then read this conversation."}</li>
           <li>{"In a direct message with your own Slack or Discord bot. Settings > Jake gives you a code to link it; nobody else who writes to the bot reaches him. What you say there passes through that service."}</li>
         </ul>
       </section>

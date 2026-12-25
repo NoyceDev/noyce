@@ -471,6 +471,10 @@ pub(crate) fn prune_attachments(root: &Path, max_age: Duration, now: SystemTime)
         let Ok(entries) = std::fs::read_dir(dir) else {
             return 0;
         };
+        let old = |entry: &std::fs::DirEntry| {
+            let changed = entry.metadata().and_then(|meta| meta.modified());
+            changed.is_ok_and(|changed| changed < cutoff)
+        };
         let mut removed = 0;
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else {
@@ -479,16 +483,14 @@ pub(crate) fn prune_attachments(root: &Path, max_age: Duration, now: SystemTime)
             let path = entry.path();
             if kind.is_dir() {
                 if depth < 4 {
-                    removed += walk(&path, cutoff, depth + 1);
-                    let _ = std::fs::remove_dir(&path); // only succeeds when empty
+                    let found = walk(&path, cutoff, depth + 1);
+                    removed += found;
+                    // One made a moment ago is empty because its first file is still coming.
+                    if found > 0 || old(&entry) {
+                        let _ = std::fs::remove_dir(&path); // only succeeds when empty
+                    }
                 }
-            } else if kind.is_file()
-                && entry
-                    .metadata()
-                    .and_then(|meta| meta.modified())
-                    .is_ok_and(|modified| modified < cutoff)
-                && std::fs::remove_file(&path).is_ok()
-            {
+            } else if kind.is_file() && old(&entry) && std::fs::remove_file(&path).is_ok() {
                 removed += 1;
             }
         }
@@ -1099,8 +1101,11 @@ mod tests {
                 .set_modified(aged)
                 .unwrap();
         }
+        let new_dir = home.path().join("new-chat");
+        std::fs::create_dir(&new_dir).unwrap();
         assert_eq!(prune_attachments(home.path(), MAX_AGE, now), 2);
         assert!(!old_dir.exists(), "an emptied chat folder goes too");
+        assert!(new_dir.exists(), "a file may be on its way into it");
         assert!(!mixed.join("b.txt").exists());
         assert!(mixed.join("c.txt").exists(), "recent files stay");
         assert!(home.path().exists(), "the root itself stays");

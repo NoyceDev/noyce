@@ -1033,6 +1033,9 @@ async fn run_profile(
     })
     .await
     .map_err(|_| "Could not prepare the CLI profile. Try again.".to_owned())??;
+    if launch.acp.is_some() {
+        return Err(crate::api::generic_cli::ACP_NEEDS_A_CHAT.to_owned());
+    }
     let mut cmd = tokio::process::Command::from(noyce_platform::executables::background_command(
         &launch.command.executable,
     ));

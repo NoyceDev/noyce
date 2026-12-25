@@ -228,8 +228,8 @@ export class JakeAccount {
     await this.deps.shelf.wipe();
   }
 
-  /** Whether the account has anything of him that this device can show. */
-  private get useful(): boolean { return !this.off && Boolean(this.key?.keys.length) && (this.items.size > 0 || this.waiting.length > 0); }
+  /** Whether this device can show him from the account, and what is written to him can wait there. */
+  get useful(): boolean { return !this.off && Boolean(this.key?.keys.length) && (this.items.size > 0 || this.waiting.length > 0); }
 
   /** Reads what is new and sends what waits. One at a time. */
   sync(): Promise<void> {

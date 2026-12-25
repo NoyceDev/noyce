@@ -27,6 +27,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "the old console command name: it shares its caller's console",
     ),
     (
+        "cli/src/turn.rs",
+        "Command::new(resolved)",
+        "`noyce turn` runs the command in its caller's console, where its output belongs",
+    ),
+    (
         "platform/src/secrets.rs",
         "Command::new(\"secret-tool\")",
         "Linux only",

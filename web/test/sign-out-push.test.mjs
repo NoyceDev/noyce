@@ -65,14 +65,15 @@ test('AccountSource signs out after removing the push address, even when removal
  const modules={
   '../../lib/supabase':{supabase},
   '../../lib/notifications':{removeDevicePushBeforeSignOut:async()=>{steps.push('removePush');return false;}},
-  '../../lib/remote-device':{forgetDevice:async()=>{steps.push('forgetDevice');throw new Error('storage blocked');}},
+  '../../lib/remote-device':{forgetDevice:async()=>{steps.push('forgetDevice');throw new Error('storage blocked');},forgetJake:async()=>{steps.push('forgetJake');throw new Error('storage blocked');}},
   '../../lib/widget-bridge':{publishWidgetSnapshot(){},clearWidgets(){},hasWidgets:()=>false},
-  './remote':{RemoteLink:class{desktopId='';start(){}reconnect(){steps.push('reconnect');}}},
+  './remote':{RemoteLink:class{desktopId='';start(){}onChange(){}reconnect(){steps.push('reconnect');}}},
+  './outbox':{Outbox:class{async reload(){}},clearOutbox:async()=>{steps.push('clearOutbox');}},
   '../ui/drafts':{drafts:{clearAll(){steps.push('clearDrafts');}}},
  };
  const context={exports:{},require:(name)=>modules[name]||{},console,setTimeout,clearTimeout};
  vm.runInNewContext(compile('../app-ui/data/account.ts'),context);
  const source=new context.exports.AccountSource();
  await source.account.signOut();
- assert.deepEqual(steps,['removePush','forgetDevice','clearDrafts','signOut','reconnect']);
+ assert.deepEqual(steps,['removePush','forgetDevice','forgetJake','clearOutbox','clearDrafts','signOut','reconnect']);
 });

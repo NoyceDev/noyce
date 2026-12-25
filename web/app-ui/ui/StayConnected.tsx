@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { phoneBridge, phoneStatus, setStayMode, showPhoneStatus, stayMode, type StayMode, type TaskCount } from '../../lib/phone-status';
 import { getNotificationPermission, requestNotificationPermission } from '../../lib/notifications';
 import { hasWidgets, type WidgetJake } from '../../lib/widget-bridge';
+import { PUSHED_EVENT } from '../../lib/pushed';
 import type { AccountSource } from '../data/account';
 import { type JakeState, widgetJake } from '../data/jake';
 import { useDataChanged } from '../data/changes';
@@ -25,8 +26,8 @@ export function usePhoneStatus(source: Source, chats: Chat[] | null, jake: { moo
     window.addEventListener(CHANGED, again);
     // Android lets it begin only while the app is on screen, so each return looks again.
     document.addEventListener('visibilitychange', again);
-    const shell = window as { noyceWake?: () => void };
-    shell.noyceWake = () => { void (source as AccountSource).wake().catch(() => undefined).finally(() => phoneBridge()?.woke?.()); };
+    const shell = window as { noyceWake?: (url?: string) => void };
+    shell.noyceWake = (url) => { window.dispatchEvent(new Event(PUSHED_EVENT)); void (source as AccountSource).wake(url).catch(() => undefined).finally(() => phoneBridge()?.woke?.()); };
     return () => { window.removeEventListener(CHANGED, again); document.removeEventListener('visibilitychange', again); delete shell.noyceWake; };
   }, [phone, source]);
 

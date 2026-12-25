@@ -2216,6 +2216,7 @@ dependencies = [
  "noyce-pty",
  "noyce-store",
  "reqwest",
+ "rusqlite",
  "serde_json",
  "sysinfo",
  "tempfile",

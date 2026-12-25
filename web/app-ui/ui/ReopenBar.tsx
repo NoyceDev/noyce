@@ -18,11 +18,16 @@ export function ReopenBar({ source }: { source: Source }) {
   const [failed, setFailed] = useState('');
   // An older Noyce on the computer does not know the question: then there is no line.
   const load = useCallback(() => source.command({ type: 'reopen_list' }, 'reopen_list', 10000)
-    .then((r) => setList(Array.isArray(r.chats) ? (r.chats as ClosedChat[]) : [])).catch(() => undefined), [source]);
+    .then((r) => {
+      const chats = Array.isArray(r.chats) ? (r.chats as ClosedChat[]) : [];
+      setList(chats);
+      // Done: a chat that is here again after another restart is offered again, not being opened.
+      setOpening((asked) => (stillOpening(chats, asked) ? asked : []));
+    }).catch(() => undefined), [source]);
   const busy = stillOpening(list, opening);
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), busy ? 2000 : 20000);
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, busy ? 2000 : 20000);
     return () => window.clearInterval(timer);
   }, [load, busy]);
   useRefreshOnReturn(() => void load());

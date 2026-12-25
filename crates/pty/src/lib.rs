@@ -1,19 +1,23 @@
 //! Agent launch validation, independent session hosting, and terminal sessions.
 
 pub mod acp_approvals;
+pub mod acp_log;
 pub mod agent_tools;
 pub mod claude_token;
 mod claude_trust;
 pub mod codex_app_server;
 pub mod mcp_servers;
 pub mod protocol_host;
+mod reflow;
 mod web_access;
 mod worktree_ports;
+mod writing;
 pub mod wsl;
 pub use web_access::{
     WEB_ACCESS_ENV, set_web_enabled, web_access_env, web_allowed, web_args, web_enabled,
 };
 pub use worktree_ports::worktree_lane;
+pub use writing::{Written, written};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
@@ -1228,9 +1232,19 @@ pub struct Scrollback {
     capacity: usize,
     bytes: VecDeque<u8>,
     parser: vt100::Parser,
+    /// Nobody repaints this screen after a resize, so its lines are wrapped again (`reflow`).
+    reflow: bool,
     limit_message: Option<String>,
     /// The next message the agent said it suggests, in memory only. Offered while its box shows it.
     suggestion: String,
+    /// The message the agent is writing, in memory only.
+    writing: noyce_core::writing::Writing,
+    /// Reads it from the screen, for the agent that hands it to nobody (Codex in its terminal).
+    reply: Option<writing::ScreenReader>,
+    /// Its position when a reader last asked, and since when it has been that.
+    written: Option<(u64, std::time::Instant)>,
+    /// When a screen last asked what Claude Code is writing, while its marker is there.
+    reader: Option<std::time::Instant>,
     /// Claude said its credential was refused (only acted on for token launches).
     auth_failed: bool,
     total_bytes: u64,
@@ -1262,8 +1276,13 @@ impl Scrollback {
             capacity,
             bytes: VecDeque::new(),
             parser: vt100::Parser::new(24, 80, 0),
+            reflow: false,
             limit_message: None,
             suggestion: String::new(),
+            writing: noyce_core::writing::Writing::default(),
+            reply: None,
+            written: None,
+            reader: None,
             auth_failed: false,
             total_bytes: 0,
             live_start: 0,
@@ -1329,7 +1348,10 @@ impl Scrollback {
         if !self.auth_failed && claude_token::is_auth_failure(&String::from_utf8_lossy(data)) {
             self.auth_failed = true;
         }
-        self.parser.process(data);
+        match &mut self.reply {
+            Some(reply) => reply.draw(&mut self.parser, data, &mut self.writing),
+            None => self.parser.process(data),
+        }
         let keep = data.len().min(self.capacity);
         let remove = self
             .bytes
@@ -1383,7 +1405,13 @@ impl Scrollback {
 
     /// Resizes the tracked VT100 screen.
     pub fn resize(&mut self, rows: u16, cols: u16) {
-        self.parser.set_size(rows, cols);
+        let screen = self.parser.screen();
+        // A full-screen program (vim, tmux) repaints everything itself.
+        if self.reflow && !screen.alternate_screen() && screen.size() != (rows, cols) {
+            self.parser = reflow::resized(screen, rows, cols);
+        } else {
+            self.parser.set_size(rows, cols);
+        }
     }
 
     /// Every retained byte written since `cursor`, or `None` when that cursor is no longer
@@ -1585,16 +1613,7 @@ pub async fn run_pty_host_with_env(
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
-    let custom = if agent == "generic-cli" {
-        let raw = std::env::var(GENERIC_LAUNCH_ENV)
-            .map_err(|_| Error::Process("CLI launch metadata is missing".into()))?;
-        Some(
-            serde_json::from_str::<GenericLaunch>(&raw)
-                .map_err(|_| Error::Process("CLI launch metadata is invalid".into()))?,
-        )
-    } else {
-        None
-    };
+    let custom = (agent == "generic-cli").then(generic_launch).transpose()?;
     let unattended = env_overrides
         .iter()
         .find(|(key, _)| key == UNATTENDED_ENV)
@@ -1630,6 +1649,9 @@ pub async fn run_pty_host_with_env(
         .as_ref()
         .map(|launch| agent_tools::generic_tools(session_id, child_cwd, &launch.mcp))
         .unwrap_or_default();
+    // Bound before the agent starts: Claude Code's hook for the reply names the port.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut reply_token = None;
     // Values the managed MCP servers' entries refer to (`${NOYCE_MCP_...}`).
     if custom.is_none() && override_command.is_none() {
         child_env.extend(
@@ -1640,10 +1662,25 @@ pub async fn run_pty_host_with_env(
         // The launch hook owns this chat's prompts. The flag travels with the process, so an
         // integrated hook stands down whichever Noyce home it reads (a WSL distro's included).
         let suggest = agent_tools::suggestions_for(agent, repo, &child_env);
-        let hooked =
-            agent_tools::prepare_approval_hook(session_id, repo, agent, suggest == Some(true));
+        let reply_port = if std::env::var_os(agent_tools::TELLS_REPLY_ENV).is_some() {
+            Some(listener.local_addr()?.port())
+        } else {
+            None
+        };
+        let hooked = agent_tools::prepare_approval_hook(
+            session_id,
+            repo,
+            agent,
+            suggest == Some(true),
+            reply_port,
+        );
         if hooked {
             agent_tools::mark_launch_hook(&mut child_env);
+        }
+        if hooked && reply_port.is_some() && wsl::target(repo).is_none() {
+            let token = new_token()?;
+            child_env.push((agent_tools::REPLY_TOKEN_ENV.to_owned(), token.clone()));
+            reply_token = Some(token);
         }
         // Turned on only with the hook that hears them; otherwise they would cost for nothing.
         if let Some(on) = suggest.filter(|on| hooked || !on) {
@@ -1652,11 +1689,7 @@ pub async fn run_pty_host_with_env(
         }
     }
     let env_overrides = child_env.as_slice();
-    let token = {
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).map_err(|e| Error::Process(e.to_string()))?;
-        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    };
+    let token = new_token()?;
 
     let log_path = session_file_path(session_id).with_extension("pty.log");
     let scrollback = Arc::new(Mutex::new(if custom.is_some() {
@@ -1759,6 +1792,7 @@ pub async fn run_pty_host_with_env(
             for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
             }
+            command.env_remove(agent_tools::TELLS_REPLY_ENV);
             // The daemon hands a Claude host the long-lived token in its environment only;
             // passed on explicitly so the agent gets it however the child inherits.
             if let Ok(token) = std::env::var(claude_token::ENV) {
@@ -1851,6 +1885,7 @@ pub async fn run_pty_host_with_env(
             for key in noyce_platform::executables::CLAUDE_PARENT_ENV_VARS {
                 command.env_remove(key);
             }
+            command.env_remove(agent_tools::TELLS_REPLY_ENV);
             // The daemon hands a Claude host the long-lived token in its environment only;
             // passed on explicitly so the agent gets it however the child inherits.
             if let Ok(token) = std::env::var(claude_token::ENV) {
@@ -1991,6 +2026,8 @@ pub async fn run_pty_host_with_env(
     });
 
     serve_host(HostParts {
+        listener,
+        reply_token,
         session_id,
         agent,
         repo,
@@ -2013,8 +2050,19 @@ pub async fn run_pty_host_with_env(
     .await
 }
 
+/// A new random token for a loopback host.
+fn new_token() -> Result<String, Error> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| Error::Process(e.to_string()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Everything the loopback host needs once its child (PTY or protocol driver) is running.
 pub(crate) struct HostParts<'a> {
+    /// Bound to a free port of `127.0.0.1`.
+    pub(crate) listener: tokio::net::TcpListener,
+    /// What Claude Code's hook for the reply shows, when the launch carries one.
+    pub(crate) reply_token: Option<String>,
     pub(crate) exit_code: Option<Arc<Mutex<Option<u32>>>>,
     pub(crate) session_id: &'a str,
     pub(crate) agent: &'a str,
@@ -2037,9 +2085,11 @@ pub(crate) struct HostParts<'a> {
     pub(crate) screen_agent: Option<String>,
 }
 
-/// Binds the authenticated loopback listener, records the session and serves until the child exits.
+/// Records the session and serves its authenticated loopback listener until the child exits.
 pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
     let HostParts {
+        listener,
+        reply_token,
         exit_code,
         session_id,
         agent,
@@ -2057,8 +2107,6 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         turn,
         screen_agent,
     } = parts;
-    // Bind loopback HTTP/WebSocket listener
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let host_pid = std::process::id();
 
@@ -2083,6 +2131,18 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
 
     let last_ctrl_c = Arc::new(Mutex::new(None));
     let final_screen = Arc::clone(&scrollback);
+    if let Ok(mut output) = scrollback.lock() {
+        output.reflow = reflow::needed(session_id, agent, protocol);
+    }
+    let heard = Arc::clone(&scrollback);
+    // The chat of an agent on another machine shows none of its messages, so none is read there.
+    if agent == "codex"
+        && !protocol
+        && screen_agent.is_none()
+        && let Ok(mut output) = scrollback.lock()
+    {
+        output.reply = Some(writing::ScreenReader::default());
+    }
     let state = Arc::new(HostState {
         // Screen rules follow the agent the terminal shows, not the program that shows it.
         agent: screen_agent.unwrap_or_else(|| agent.to_owned()),
@@ -2105,6 +2165,10 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         .route("/screen", get(host_screen_handler))
         .route("/stream", get(host_stream_handler))
         .route("/suggestion", post(host_suggestion_handler))
+        .route(
+            "/writing",
+            get(writing::get_handler).post(writing::post_handler),
+        )
         .route("/input", post(host_input_handler))
         .route("/retry-enter", post(host_retry_enter_handler))
         .route(
@@ -2119,6 +2183,10 @@ pub(crate) async fn serve_host(parts: HostParts<'_>) -> Result<(), Error> {
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .route("/stop", post(host_stop_handler))
         .with_state(state);
+    let app = match reply_token {
+        Some(token) => app.merge(writing::reply_hook(token, heard)),
+        None => app,
+    };
 
     let session_id_clean = session_id.to_owned();
     let shutdown = Arc::clone(&stopping);
@@ -2424,7 +2492,12 @@ async fn host_health_handler(
             .map_or((None, false), |output| {
                 let flagged = output.limit_message.is_some();
                 (
-                    live_limit_message(&state.agent, &output.screen_rows(), flagged),
+                    // A protocol host was told by the agent itself, not by its screen.
+                    if state.protocol {
+                        output.limit_message.clone()
+                    } else {
+                        live_limit_message(&state.agent, &output.screen_rows(), flagged)
+                    },
                     output.auth_failed,
                 )
             });
@@ -2777,7 +2850,7 @@ fn limit_blocks_prompt(agent: &str, rows: &[String]) -> bool {
     if native_turn_state(agent, false, rows).busy == Some(true) {
         return false;
     }
-    let recent = screen_text_from_rows(rows);
+    let recent = noyce_core::quota::limit_words(&screen_text_from_rows(rows));
     let limit_pos = noyce_core::quota::LIMIT_MARKERS
         .iter()
         .filter_map(|marker| recent.rfind(marker))
@@ -3603,15 +3676,36 @@ pub struct GenericLaunch {
     /// that agent on this computer. `None` for any other program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_agent: Option<String>,
+    /// Set when the program is an ACP server: it is spoken to in that protocol, not shown in a
+    /// terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpAgent>,
+}
+
+/// An agent of the person's own that speaks ACP.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AcpAgent {
+    /// Its name in the person's list.
+    pub name: String,
+    /// The CLI profile it came from, to start it again.
+    pub profile: String,
 }
 
 const GENERIC_LAUNCH_ENV: &str = "NOYCE_INTERNAL_GENERIC_LAUNCH";
+
+/// The launch this host process was started with.
+fn generic_launch() -> Result<GenericLaunch, Error> {
+    let raw = std::env::var(GENERIC_LAUNCH_ENV)
+        .map_err(|_| Error::Process("CLI launch metadata is missing".into()))?;
+    serde_json::from_str(&raw).map_err(|_| Error::Process("CLI launch metadata is invalid".into()))
+}
 
 /// Environment key that names the shell a workspace terminal starts (a
 /// [`noyce_platform::shells::TerminalShell`] id). Without it the folder's default shell starts.
 pub const TERMINAL_SHELL_ENV: &str = "NOYCE_TERMINAL_SHELL";
 
-/// Starts a terminal-only agent using validated local launch metadata.
+/// Starts an agent of the person's own using validated local launch metadata: in a terminal, or
+/// over ACP when it speaks that. `resume` is the agent's own id of an ACP chat to go on with.
 ///
 /// # Errors
 /// Returns a process error if the host cannot be started.
@@ -3619,14 +3713,19 @@ pub async fn launch_generic_session(
     id: &str,
     workspace: &Path,
     launch: &GenericLaunch,
+    resume: Option<&str>,
 ) -> Result<SessionRecord, Error> {
     let json = serde_json::to_string(launch).map_err(|e| Error::Process(e.to_string()))?;
     launch_session_with_resume_and_env(
         id,
-        "generic-cli",
+        if launch.acp.is_some() {
+            "acp"
+        } else {
+            "generic-cli"
+        },
         workspace,
         None,
-        None,
+        resume,
         None,
         &[(GENERIC_LAUNCH_ENV.into(), json)],
     )
@@ -3675,7 +3774,7 @@ async fn start_host(
     if !valid_session_id(session_id) {
         return Err(Error::SessionNotFound(session_id.to_owned()));
     }
-    if agent != "generic-cli" {
+    if !matches!(agent, "generic-cli" | "acp") {
         let _ = launch_with_effort(agent, repo, model, resume_id, effort)?;
     }
     // Every launch checks the agent's CLI is installed where the chat runs, and says how to
@@ -3701,6 +3800,9 @@ async fn start_host(
         .map_err(|_| Error::Process("Could not look for installed shells. Try again.".into()))?
         .map_err(Error::Process)?;
     }
+    // Asked while the rest is prepared.
+    let tells_reply = matches!(agent, "claude" | "claude-code")
+        .then(|| tokio::spawn(agent_tools::tells_reply(repo.to_owned(), found.clone())));
     let workspace = repo.to_owned();
     let ports = tokio::task::spawn_blocking(move || worktree_ports::environment(&workspace))
         .await
@@ -3741,7 +3843,7 @@ async fn start_host(
         args.extend(["--effort".into(), effort.into()]);
     }
     for (key, value) in &env_overrides {
-        if agent != "generic-cli" || key != GENERIC_LAUNCH_ENV {
+        if key != GENERIC_LAUNCH_ENV {
             args.extend(["--env".into(), format!("{key}={value}")]);
         }
     }
@@ -3765,6 +3867,11 @@ async fn start_host(
     // What the check above found in the distro: the host starts the agent from it, no rescan.
     if let Some(scan) = found {
         cmd.env(wsl::HOST_SCAN_ENV, scan.to_string());
+    }
+    if let Some(asked) = tells_reply
+        && asked.await.unwrap_or(false)
+    {
+        cmd.env(agent_tools::TELLS_REPLY_ENV, "1");
     }
     // The host's startup error goes to a file beside the session, so a host that exits says why
     // (for example the agent could not be started) instead of the launch waiting out its deadline.
@@ -3797,6 +3904,7 @@ fn host_command(exe: &Path, args: &[String], env: &[&(String, String)]) -> std::
         .env_remove("CARGO_TARGET_DIR")
         .env_remove(UNATTENDED_ENV)
         .env_remove(PROJECT_TRUST_ENV)
+        .env_remove(agent_tools::TELLS_REPLY_ENV)
         .envs(env.iter().map(|pair| (&pair.0, &pair.1)));
     cmd
 }
@@ -4815,6 +4923,27 @@ mod tests {
             assert!(validate_effort(agent, "high --yolo").is_err());
         }
         assert!(validate_effort("antigravity", "high").is_err());
+    }
+
+    /// The page draws a snapshot after a resize; for a shell it must hold every letter.
+    #[test]
+    fn a_shell_that_gets_narrow_loses_nothing_and_an_agent_keeps_its_rows() {
+        for (reflow, second) in [(true, "@openai/codex"), (false, "")] {
+            let mut output = Scrollback::new(1024);
+            output.reflow = reflow;
+            output.append(b"fake npm got: install -g @openai/codex");
+            output.resize(24, 25);
+            let mut page = vt100::Parser::new(24, 25, 0);
+            let shown: Vec<u8> = serde_json::from_value(output.snapshot()["data"].take()).unwrap();
+            page.process(&shown);
+            let rows: Vec<String> = page
+                .screen()
+                .rows(0, 25)
+                .take(2)
+                .map(|row| row.trim_end().to_owned())
+                .collect();
+            assert_eq!(rows, ["fake npm got: install -g", second]);
+        }
     }
 
     #[test]
@@ -7634,14 +7763,16 @@ pub fn discover_generic_clis_in(scan: &noyce_core::agent_cli::CliScan) -> Vec<Ge
 }
 
 fn generic_clis_with(installed: impl Fn(&str) -> bool) -> Vec<GenericCliSpec> {
+    let acp = noyce_core::acp::KNOWN;
     std::iter::once(("opencode", "OpenCode"))
         .chain(noyce_core::agent_cli::TERMINAL_AGENTS)
+        .chain(acp.iter().map(|agent| (agent.program, agent.name)))
         .map(|(binary, name)| GenericCliSpec {
             id: binary.to_owned(),
             name: name.to_owned(),
             binary: binary.to_owned(),
             installed: installed(binary),
-            raw_terminal: true,
+            raw_terminal: noyce_core::acp::known(binary).is_none(),
             structured_usage: false,
             resume: false,
         })
@@ -7872,7 +8003,11 @@ mod generic_cli_tests {
         let list = discover_generic_clis();
         assert!(list.iter().any(|c| c.id == "opencode"));
         for item in list {
-            assert!(item.raw_terminal);
+            // The agents known to speak ACP run through it, the others in their terminal.
+            assert_eq!(
+                item.raw_terminal,
+                noyce_core::acp::known(&item.binary).is_none()
+            );
             assert!(!item.structured_usage);
             assert!(!item.resume);
         }

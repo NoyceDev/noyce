@@ -2,12 +2,15 @@
 
 use noyce_core::jake::{
     BriefKind, DUE, EventKind, EventSource, JakeAction, JakeEvent, JakeSettings, LOOK, ProjectRepo,
-    Seen, TOO_OLD, TaskStatus, Template, WAITS, branch_for, decide, map_project,
+    Seen, TOO_OLD, TaskStatus, Template, TrustedAction, WAITS, branch_for, decide, map_project,
 };
 use noyce_store::{Database, Error, JakeTask};
 use std::collections::HashSet;
 
 type Time = chrono::DateTime<chrono::Utc>;
+
+/// Longer than a source takes to answer.
+const OPENED: chrono::Duration = chrono::Duration::minutes(2);
 
 /// Stores new events and does what the rules say about each. True when anything was new.
 pub(super) fn apply(
@@ -173,7 +176,8 @@ pub(super) fn withdraw(
 }
 
 /// Puts away what he said about failed checks once they pass or the pull request is closed, and
-/// all but the newest about one pull request. True when anything was put away.
+/// about a merge conflict once it is solved or the pull request is closed, and all but the newest
+/// about one of them. True when anything was put away.
 pub(super) fn settle(
     db: &Database,
     seen: &Seen,
@@ -183,17 +187,54 @@ pub(super) fn settle(
     let mut known = HashSet::new();
     let mut settled = false;
     for it in db.jake_brief_items(false)? {
-        if it.kind != BriefKind::CiRed || forge(&it.event) != source {
-            continue;
-        }
-        let key = format!("checks:{}", it.event.external_id);
-        let over = seen.state(&key) == Some("passed") || seen.gone(&key);
+        let key = match it.kind {
+            BriefKind::CiRed if forge(&it.event) == source => {
+                format!("checks:{}", it.event.external_id)
+            }
+            BriefKind::MergeConflict => it.event.external_id.clone(),
+            _ => continue,
+        };
+        let over = seen.state(&key) == Some("passed")
+            || seen.gone(&key)
+            || it.kind == BriefKind::MergeConflict && closed(db, seen, source, &key, now)?;
         if over || !known.insert(key) {
             db.jake_dismiss_brief_item(it.id, now)?;
             settled = true;
         }
     }
     Ok(settled)
+}
+
+/// Whether `source` says that the pull request he opened from a branch is closed or merged.
+fn closed(
+    db: &Database,
+    seen: &Seen,
+    source: EventSource,
+    conflict: &str,
+    now: Time,
+) -> Result<bool, Error> {
+    if !source.has_repos() {
+        return Ok(false);
+    }
+    let branch = conflict.trim_start_matches("conflict:");
+    for task in db.jake_tasks(false)? {
+        if task.branch.as_deref() != Some(branch) {
+            continue;
+        }
+        let over = db.jake_outbox(&task.id)?.iter().any(|it| {
+            // One opened a moment ago may be newer than the source's answer.
+            let known = it.published_at.is_some_and(|at| now - at > OPENED);
+            let pull = it.external_ref.as_deref().and_then(super::tools::ticket);
+            let there = |(at, id): (Option<EventSource>, String)| {
+                at == Some(source) && seen.gone(&format!("checks:{id}"))
+            };
+            it.kind == TrustedAction::PrReady && known && pull.is_some_and(there)
+        });
+        if over {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Where the pull request is whose checks failed. All of them are news of [`EventSource::Ci`].

@@ -4,9 +4,10 @@ import { sentFrom } from '../ui/touch-keyboard';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  askJake, dayName, NOT_APPROVED, dueWords, elsewhere, openTasks, outfitOf, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
+  JAKE_CHAT, NOT_APPROVED, askJake, dayName, dueWords, elsewhere, openTasks, outfitOf, repliesTo, rowsOf, taskName, taskWords, useJakeState, useJakeThread,
   type JakeDraft, type JakeListItem, type JakeMessage, type JakeQuote, type JakeReply, type JakeState, type JakeStep, type JakeTask,
 } from '../data/jake';
+import { WaitingMessages } from './WaitingMessages';
 import { announceChange, useDataChanged } from '../data/changes';
 import type { Approval, Source } from '../data/source';
 import { compact, money } from '../ui/format';
@@ -190,6 +191,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
           <button type="button" className="icon-btn" aria-label="Search messages" title="Search" aria-expanded={finding} onClick={() => setFinding(!finding)}><Icon name="search" size={18} /></button>
         </>, bar)}
         {finding && <Find source={source} onPick={show} onClose={() => setFinding(false)} />}
+        <SendToAgent.Provider value={TO_JAKE}>
         <div className="jake-thread" ref={list} tabIndex={0} role="log" aria-label="Messages" onScroll={(e) => scrolled(e.currentTarget)}>
           <div className="jake-column">
             {failed && <div className="jake-hello"><p>{failed}</p><button type="button" className="btn outline" onClick={() => { void load(); void reload(); }}>Try again</button>{failed === NOT_APPROVED && <button type="button" className="btn primary" onClick={onOpenSettings}>Jake&rsquo;s settings</button>}</div>}
@@ -224,13 +226,14 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
             })}
             {cleared ? <div className="jake-welcome"><EmptyState size="fill" icon={<JakeFace mood={mood} outfit={outfitOf(state)} size={112} follow />} title="What should Jake do next?" reason="Text him anything, or start with one of these." action={tries} /></div> : quiet && tries}
             {asks.map((it) => <Ask key={it.id} ask={it} onAnswer={(yes) => source.decide(it.id, yes, false).then(() => announceChange(source, ['approvals']), (e: Error) => setNotice(e.message))} />)}
+            <WaitingMessages source={source} chats={[JAKE_CHAT]} bubble={(text) => <div className="bubble">{text}</div>} onToast={setNotice} onSent={() => void reload()} />
             {typing && asks.length === 0 && (
               <div className="jake-row" data-first data-last data-new>
                 <div className="jake-bubble jake-typing"><span className="jake-dots" role="img" aria-label="Jake is typing"><i /><i /><i /></span>{doing && <span className="jake-doing">{doing}</span>}</div>
               </div>
             )}
           </div>
-        </div>
+        </div></SendToAgent.Provider>
         {(notice || (loaded && stateError) || state?.away) && <p className="jake-notice" role="alert">{notice || stateError || state?.away}</p>}
         <ToLatest scroller={list} following={atEnd} />
         <Write kept={state?.account} onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />

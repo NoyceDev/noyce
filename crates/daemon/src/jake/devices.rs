@@ -2113,7 +2113,7 @@ async fn answer<C: Cloud>(
     }
     if done.is_ok() && !again {
         done = act(db, cloud, state, request, (asked, at), &mut more).await;
-        if done.as_deref() == Err(BEHIND) {
+        if done.as_ref().is_err_and(|error| error == BEHIND) {
             // Another device wrote first. This one follows it and tries once more by itself.
             done = match catch_up(cloud, state, op, asked, at).await {
                 Ok(()) => act(db, cloud, state, request, (asked, at), &mut more).await,

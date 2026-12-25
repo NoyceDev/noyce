@@ -34,7 +34,7 @@ pub(crate) fn migrate_v19(conn: &mut Connection) -> Result<(), Error> {
         |row| row.get(0),
     )?;
 
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS profiles (
             id TEXT PRIMARY KEY,
@@ -224,7 +224,7 @@ pub(crate) fn migrate_v20(conn: &mut Connection) -> Result<(), Error> {
         |row| row.get(0),
     )?;
 
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     if !has_primary {
         tx.execute_batch("ALTER TABLE profiles ADD COLUMN primary_bot_host_id TEXT;")?;
     }

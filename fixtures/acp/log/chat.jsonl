@@ -1,0 +1,10 @@
+{"type":"session","cwd":"/home/user/project","profile":"cli-1","at":"2026-12-25T10:00:00Z"}
+{"type":"user","text":"Run the tests","at":"2026-12-25T10:00:01Z"}
+{"type":"assistant","text":"I will run them.","at":"2026-12-25T10:00:02Z"}
+{"type":"tool","tool":"execute","title":"cargo test","status":"completed","at":"2026-12-25T10:00:05Z"}
+{"type":"assistant","text":"All of them pass.","at":"2026-12-25T10:00:06Z"}
+{"type":"done","reason":"end_turn","at":"2026-12-25T10:00:06Z"}
+{"type":"assistant","text":"cut
+{"type":"later kind","at":"not a time"}
+{"type":"user","text":"And the docs?","at":"2026-12-25T10:01:00Z"}
+{"type":"error","limit":true,"text":"Usage limit reached","at":"2026-12-25T10:01:02Z"}
