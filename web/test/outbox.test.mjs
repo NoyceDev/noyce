@@ -254,3 +254,22 @@ test('the actions that hurt when doubled get an id, kept for a second press afte
   await doOnce({ type: 'git_stage' }, ask());
   assert.equal(ids[7], undefined);
 });
+
+test('two chats started at the same time are two chats, and a lost answer still keeps its id', async () => {
+  const ids = [];
+  const open = [];
+  const ask = (request) => { ids.push(request.once); return new Promise((resolve, reject) => { open.push({ resolve, reject }); }); };
+  // Two side chats of one chat ask for exactly the same thing.
+  const launch = { type: 'launch', agent: 'claude-code', repo_path: '/project' };
+  const first = doOnce(launch, ask);
+  const second = doOnce(launch, ask);
+  assert.notEqual(ids[0], ids[1]);
+  open[0].resolve('a');
+  open[1].reject(new Error('lost'));
+  assert.equal(await first, 'a');
+  await assert.rejects(second);
+  const again = doOnce(launch, ask);
+  assert.equal(ids[2], ids[1]);
+  open[2].resolve('b');
+  assert.equal(await again, 'b');
+});
