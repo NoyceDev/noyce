@@ -27,6 +27,9 @@ const CHATS: Chat[] = [
   },
 ];
 
+/** What the other computer has. */
+const OTHER_CHATS: Chat[] = [{ ...CHATS[1], id: 'chat-other', title: 'Nightly build' }];
+
 const MESSAGES: Record<string, Message[]> = {
   'chat-claude': [
     {
@@ -69,10 +72,20 @@ class MockAccountSource implements Source {
   private savedAt: Record<string, string> = {};
   private hasMore: Record<string, boolean> = {};
 
+  private host = { id: SCOPE.desktopId, name: 'Dev Desktop' };
+  private offer: Connection['switchOffer'] = null;
+
   readonly connection: Connection = {
     get state() { return source.state; },
-    desktopName: 'Dev Desktop',
-    desktopId: SCOPE.desktopId,
+    get desktopName() { return source.host.name; },
+    get desktopId() { return source.host.id; },
+    get switchOffer() { return source.offer; },
+    keepWaiting: () => this.setOffer(null),
+    selectHost: (id: string) => {
+      this.host = id === SCOPE.desktopId ? { id, name: 'Dev Desktop' } : { id, name: 'flex-pilot-vcn' };
+      this.state = 'ready';
+      this.setOffer(null);
+    },
     onChange: (fn: () => void) => {
       this.listeners.add(fn);
       return () => this.listeners.delete(fn);
@@ -81,6 +94,11 @@ class MockAccountSource implements Source {
 
   setLinkState(next: Connection['state']) {
     this.state = next;
+    this.listeners.forEach((fn) => fn());
+  }
+
+  setOffer(next: Connection['switchOffer']) {
+    this.offer = next;
     this.listeners.forEach((fn) => fn());
   }
 
@@ -93,6 +111,7 @@ class MockAccountSource implements Source {
   }
 
   async chats(): Promise<Chat[]> {
+    if (this.host.id !== SCOPE.desktopId) return OTHER_CHATS;
     if (this.state === 'ready') return CHATS;
     const offline = await offlineChatStore.listChats(SCOPE);
     this.savedAt = offline.savedAtByChat;
@@ -167,5 +186,7 @@ class MockAccountSource implements Source {
 
 const source = new MockAccountSource();
 (window as unknown as { __setOfflineLinkState: (s: Connection['state']) => void }).__setOfflineLinkState = (s) => source.setLinkState(s);
+(window as unknown as { __offerSwitch: (o: Connection['switchOffer']) => void }).__offerSwitch = (o) => source.setOffer(o);
+(window as unknown as { __selectHost: (id: string) => void }).__selectHost = (id) => source.connection.selectHost!(id);
 
 createRoot(document.getElementById('root')!).render(<App source={source} embedded />);

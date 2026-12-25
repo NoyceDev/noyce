@@ -3,7 +3,7 @@ import { type ButtonHTMLAttributes, type ReactNode, useEffect, useRef, useState 
 import { createPortal } from 'react-dom';
 import { useFocusTrap } from './focus-trap';
 
-export function Confirm({ title, body, action, onConfirm, onCancel, tone = 'danger', children, disabled, busyAction }: { title: string; body: string; action: string; /** Return the work's promise to keep the dialog's action pressed once until it settles. */ onConfirm: () => void | Promise<unknown>; onCancel: () => void; /** What the action button says while that work runs, such as "Merging...". */ busyAction?: string; /** Danger fills the action red; use primary for a change that loses nothing. */ tone?: 'danger' | 'primary'; /** Extra fields, such as typing a name to confirm. */ children?: ReactNode; /** Holds the action until the fields are right or the work is done. */ disabled?: boolean }) {
+export function Confirm({ title, body, action, onConfirm, onCancel, tone = 'danger', cancelLabel = 'Cancel', children, disabled, busyAction }: { title: string; body: string; action: string; /** Return the work's promise to keep the dialog's action pressed once until it settles. */ onConfirm: () => void | Promise<unknown>; onCancel: () => void; /** What the action button says while that work runs, such as "Merging...". */ busyAction?: string; /** Danger fills the action red; use primary for a change that loses nothing. */ tone?: 'danger' | 'primary'; /** What the other button says when it is an answer of its own, such as "Keep waiting". */ cancelLabel?: string; /** Extra fields, such as typing a name to confirm. */ children?: ReactNode; /** Holds the action until the fields are right or the work is done. */ disabled?: boolean }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
   useFocusTrap(box);
@@ -40,7 +40,7 @@ export function Confirm({ title, body, action, onConfirm, onCancel, tone = 'dang
         <p id="confirm-body">{body}</p>
         {children}
         <div className="confirm-actions">
-          <button type="button" ref={cancel} className="btn outline lg" onClick={onCancel}>Cancel</button>
+          <button type="button" ref={cancel} className="btn outline lg" onClick={onCancel}>{cancelLabel}</button>
           <button type="button" className={`btn ${tone === 'danger' ? 'danger-solid' : 'primary'} lg`} disabled={disabled || working} onClick={confirm}>{working && busyAction ? busyAction : action}</button>
         </div>
       </div>

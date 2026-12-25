@@ -5,7 +5,7 @@ import { createChannel, generateKeyPair } from '../../lib/remote-crypto.mjs';
 import { deviceProof, enrollmentDevice, forgetDevice, rememberDevice, savedDevice, type DeviceOffer } from '../../lib/remote-device';
 import { remoteRequestParts } from '../../lib/remote-upload.mjs';
 import { supabase } from '../../lib/supabase';
-import { hostPaused, parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost } from './host-selection';
+import { hostPaused, otherHostsOnline, parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost, type SwitchOffer } from './host-selection';
 import { offlineChatStore } from './offline-history';
 import { ago } from '../ui/format';
 import { REMOTE_SWITCH_PLACE } from '../ui/remote-toggle';
@@ -29,6 +29,14 @@ export const HELLO_MS = 500;
 /** A start, a return to the app or a drop is not "offline" yet: it gets this long to come back. */
 export const QUIET_MS = 15000;
 
+/**
+ * How long the selected computer may stay silent before another one is offered. A normal reconnect
+ * is over long before: a drop is back within QUIET_MS (15 s), and two full tries, the slowest that
+ * still work, take 8 s, 2 s of waiting and 20 s. Noyce starting again after an update fits too.
+ */
+export const NOT_ANSWERING_MS = 45000;
+/** Nothing to offer yet: how soon it looks again. */
+export const LOOK_AGAIN_MS = 10000;
 /** How long a connection may take from a fresh start to ready before it is abandoned and retried. */
 const HANDSHAKE_MS = 20000;
 /** The first attempt after a cold open is cut short: a quiet relay then is retried at once, not after 20 s. */
@@ -136,7 +144,8 @@ export class RemoteLink {
   state: LinkState = 'finding';
   desktopName = '';
   desktopId = '';
-  /** A desktop the person switched to this session: kept even while it is away. */
+  /** A desktop the person switched to, or was connected to, this session: kept even while it is
+      away, so an open chat never changes computer by itself. */
   private switchedTo = '';
   hosts: PairedHost[] = [];
   capabilities: HostCapabilities | null = null;
@@ -160,6 +169,12 @@ export class RemoteLink {
   private quietUntil = 0;
   /** Said to be offline: the tries that follow stay silent until one works or the person asks. */
   private down = false;
+  /** Another computer to ask about; see [`Connection.switchOffer`]. */
+  switchOffer: SwitchOffer | null = null;
+  /** Asked in this outage already; it ends when a computer answers or another one is picked. */
+  private asked = false;
+  private silence: ReturnType<typeof setTimeout> | null = null;
+  private hostsAt = 0;
   /** Frames heard so far, to tell a live socket from one that only looks open. */
   private heard = 0;
   private readonly deps: RemoteDeps;
@@ -212,6 +227,55 @@ export class RemoteLink {
     this.failures = 0;
     this.down = false;
     this.quietUntil = Date.now() + QUIET_MS;
+    // Time in the background or without a network says nothing about the computer.
+    if (this.silence) this.waitForAnswer();
+  }
+
+  /** Counts the silence from now; the end of it is `askToSwitch`. */
+  private waitForAnswer(ms = NOT_ANSWERING_MS) {
+    this.stopWaiting();
+    this.silence = setTimeout(() => void this.askToSwitch(), ms);
+  }
+
+  private stopWaiting() {
+    if (this.silence) clearTimeout(this.silence);
+    this.silence = null;
+  }
+
+  /** The selected computer has been silent for long: offers another one, if there is one. */
+  private async askToSwitch() {
+    this.waitForAnswer(LOOK_AGAIN_MS);
+    const waiting = this.silence;
+    // No list of computers since the silence began: this device may be the one without a network.
+    if (navigator.onLine === false || Date.now() - this.hostsAt > NOT_ANSWERING_MS) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const others = otherHostsOnline(this.hosts, this.desktopId);
+    if (!others.length) return;
+    const known = await Promise.all(others.map((h) => this.approvedOn(h.id))).catch(() => null);
+    // Not known: it looks again, rather than say that a computer has not accepted this device.
+    if (!known || waiting !== this.silence) return;
+    this.stopWaiting();
+    this.asked = true;
+    const at = Math.max(0, known.indexOf(true));
+    this.switchOffer = { id: others[at].id, name: others[at].name, approved: known[at] };
+    this.listeners.forEach((fn) => fn());
+  }
+
+  /** Whether that computer accepted this device, and has not removed it since. */
+  private async approvedOn(desktopId: string): Promise<boolean> {
+    const { data: { session } } = await within(this.deps.supabase.auth.getSession(), 5000);
+    if (!session) return false;
+    const saved = await within(this.deps.savedDevice(session.user.id, desktopId), 5000);
+    if (!saved?.offer.request_id) return false;
+    const { data, error } = await this.deps.supabase.from('spawnt_device_requests').select('id,state,revoked,offer').eq('user_id', session.user.id).eq('desktop_id', desktopId).eq('id', saved.offer.request_id).abortSignal(AbortSignal.timeout(5000));
+    if (error) throw error;
+    return Boolean(data?.[0] && !data[0].revoked && data[0].state === 'approved');
+  }
+
+  /** The person stays with the selected computer. */
+  keepWaiting() {
+    this.switchOffer = null;
+    this.listeners.forEach((fn) => fn());
   }
 
   /** Switches the active paired desktop host and reconnects immediately. */
@@ -224,6 +288,8 @@ export class RemoteLink {
     if (match) this.desktopName = match.name;
     this.capabilities = null;
     this.reason = '';
+    this.switchOffer = null;
+    this.asked = false;
     this.fresh();
     this.listeners.forEach((fn) => fn());
     void this.connect();
@@ -253,6 +319,14 @@ export class RemoteLink {
   }
 
   private set(state: LinkState) {
+    if (state === 'connecting' || state === 'finding' || state === 'offline') {
+      if (!this.silence && !this.asked) this.waitForAnswer();
+    } else {
+      // It answered, or something else is wrong than a silent computer.
+      this.stopWaiting();
+      this.switchOffer = null;
+      if (state === 'ready') { this.asked = false; this.switchedTo = this.desktopId; }
+    }
     if (state === 'offline') this.down = true;
     else if (this.down && (state === 'connecting' || state === 'finding')) return;
     else this.down = false;
@@ -494,6 +568,7 @@ export class RemoteLink {
     }) as { data: { id: string; name: string; last_seen_at: string; remote_enabled: boolean; accepting?: boolean | null }[] | null; error: unknown };
     if (hosts.error) throw new Error('Directory unavailable');
     const nowMs = Date.now();
+    this.hostsAt = nowMs;
     this.hosts = [...(hosts.data || [])]
       .sort((a, b) => Date.parse(b.last_seen_at) - Date.parse(a.last_seen_at))
       .map((h) => ({
