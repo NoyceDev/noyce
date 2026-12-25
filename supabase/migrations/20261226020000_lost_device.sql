@@ -151,6 +151,25 @@ begin
 end;
 $$;
 
+-- The question of a computer that waits (20261226010000_jake_home.sql) takes no lock either: a lost
+-- computer has the key it asks for. The question becomes its first line, and what the function does
+-- is not repeated here, so a later version of it is not undone.
+do $$
+declare
+  was text;
+begin
+  select pg_catalog.pg_get_functiondef(p.oid) into was from pg_catalog.pg_proc p
+    where p.oid = to_regprocedure('public.noyce_jake_home(bytea)') and position('noyce_signed_in' in p.prosrc) = 0;
+  if was is null then
+    return;
+  end if;
+  if was !~ E'\nbegin\n' then
+    raise exception 'noyce_jake_home is not written as expected';
+  end if;
+  execute regexp_replace(was, E'\nbegin\n', E'\nbegin\n  perform public.noyce_signed_in();\n');
+end;
+$$;
+
 -- What a computer or phone asks at every contact: whether a device was lost, and which sign-ins
 -- the account has now, so the others can tell the person about a new one. `signed_out` (401) says
 -- that the sign-in of the one that asks was ended.
