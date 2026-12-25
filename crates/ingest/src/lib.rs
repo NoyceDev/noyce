@@ -328,9 +328,16 @@ pub fn resolve_project(project: &Project) -> Project {
         return project.clone();
     };
     // A project already keyed by its remote keeps that key even when the folder has none. One with
-    // a login in its address follows the folder: a new token would otherwise split its chats.
+    // a login in its address follows the folder: a new token would otherwise split its chats. Not
+    // to another repository, as the one around a folder that was deleted.
     let remote = if project.address() != project.canonical_key {
-        remote.or_else(|| Some(project.canonical_key.clone()))
+        let same = |remote: &String| {
+            Project::from_origin(Some(remote), &project.repo_root, None).address()
+                == project.address()
+        };
+        remote
+            .filter(same)
+            .or_else(|| Some(project.canonical_key.clone()))
     } else if project.has_remote_key() {
         Some(project.canonical_key.clone())
     } else {
