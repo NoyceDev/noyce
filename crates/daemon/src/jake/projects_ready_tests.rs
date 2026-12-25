@@ -571,6 +571,9 @@ async fn the_list_has_addresses_without_secrets_and_is_written_when_it_changes()
     assert_eq!(names(&item), ["shop", "api"], "what others used stays");
     assert_eq!(item[0]["remote"], "https://github.com/acme/shop.git");
     assert!(!item.to_string().contains("SECRET"));
+    // It is on this computer, so no second one is made.
+    let here = desk.ready.known().await.unwrap().1;
+    assert!(here.contains("github.com/acme/shop"), "{here:?}");
     desk.ready.pass().await;
     assert_eq!(desk.shared.writes.load(Ordering::SeqCst), 1);
     // Hidden from the projects, it is off the list too.
