@@ -186,6 +186,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
           <button type="button" className="icon-btn" aria-label="Search messages" title="Search" aria-expanded={finding} onClick={() => setFinding(!finding)}><Icon name="search" size={18} /></button>
         </>, bar)}
         {finding && <Find source={source} onPick={show} onClose={() => setFinding(false)} />}
+        <SendToAgent.Provider value={TO_JAKE}>
         <div className="jake-thread" ref={list} tabIndex={0} role="log" aria-label="Messages" onScroll={(e) => scrolled(e.currentTarget)}>
           <div className="jake-column">
             {failed && <div className="jake-hello"><p>{failed}</p><button type="button" className="btn outline" onClick={() => { void load(); void reload(); }}>Try again</button></div>}
@@ -225,7 +226,7 @@ export function Jake({ source, bar, onOpenChat, onOpenSettings }: { source: Sour
               </div>
             )}
           </div>
-        </div>
+        </div></SendToAgent.Provider>
         {(notice || (loaded && stateError) || state?.away) && <p className="jake-notice" role="alert">{notice || stateError || state?.away}</p>}
         <ToLatest scroller={list} following={atEnd} />
         <Write onSend={send} answering={answering} onAnswerNot={() => setAnswering(null)} onWake={() => { void askJake(source, 'wake').catch(() => undefined); }} />

@@ -135,6 +135,9 @@ function showDiagram(el: HTMLElement, result: Drawn, dark: boolean): void {
     note.textContent = `This diagram could not be drawn: ${'error' in result ? result.error : 'it could not be read'}.`;
     return;
   }
+  // Mermaid calls it one picture, which would hide its words from a screen reader.
+  svg.setAttribute('role', 'group');
+  if (!svg.hasAttribute('aria-labelledby')) svg.setAttribute('aria-label', 'Diagram');
   const out = document.createElement('div');
   out.dataset.drawn = '';
   out.append(svg);

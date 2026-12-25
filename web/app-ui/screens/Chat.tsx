@@ -1024,6 +1024,13 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
   const pluginPrompts = usePluginContributions(source).commands;
   const openBrowser = onOpenBrowser;
   const openTerminal = () => onOpenTerminal();
+  // A picture or diagram opened from a reply is selected from into this chat.
+  const selections: AgentTarget = {
+    blocked: quoteBlocked(watchOnly ? { ...chat, managed: false } : chat, isRemoteChat(chat)),
+    notice: setToast,
+    add: (text, files) => { if (!putInChat(chat, text, files)) setToast('The message box is not open, so the selection has nowhere to go. Reopen the chat and try again.'); },
+  };
+
   return (
     <>
       <SelectionToolbar scroller={scroller} quoteBlocked={quoteBlocked(watchOnly ? { ...chat, managed: false } : chat, isRemoteChat(chat))}
@@ -1044,6 +1051,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
         </div>
       )}
       <FindInChat key={`find-${conversationKey(chat)}`} source={source} chat={chat} win={win} loaded={loaded} scroller={scroller} offline={isOffline} />
+      <SendToAgent.Provider value={selections}>
       <div className="chat-scroll" ref={scroller} onScroll={(e) => {
         const el = e.currentTarget;
         atBottom.current = win.follows(el);
@@ -1134,7 +1142,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
             load(true);
           }} />}
         </div>
-      </div>
+      </div></SendToAgent.Provider>
       <ToLatest scroller={scroller} following={atBottom} onLeave={win.apart ? win.leave : undefined} />
 
       {visibleScope && <Confirm title="Allow this command for the agent session?"
@@ -2301,8 +2309,8 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       </section>
 
       {workersPaneOpen && (
-        <WorkersPane source={source} chat={chat} position={splitPanes.positions.workers} layoutControl={<PaneDragHandle pane="workers" />}
-          onClose={() => closePane('workers')} onOpenChat={openWorkerChat} />
+        <SendToAgent.Provider value={agentTarget(chat)}><WorkersPane source={source} chat={chat} position={splitPanes.positions.workers} layoutControl={<PaneDragHandle pane="workers" />}
+          onClose={() => closePane('workers')} onOpenChat={openWorkerChat} /></SendToAgent.Provider>
       )}
 
       {spotifyPaneOpen && (

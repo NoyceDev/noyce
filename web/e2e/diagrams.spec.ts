@@ -132,7 +132,9 @@ test('a formula is quoted as it was written, a diagram by its words or as a pict
   await expect(words.locator('.math.drawn')).toHaveCount(2, { timeout: 20_000 });
   await expect(words.locator('.diagram.drawn')).toHaveCount(2, { timeout: 30_000 });
   const box = page.locator('.chat-composer textarea, .composer textarea').first();
-  const select = (selector: string) => words.locator(selector).first().evaluate((el) => {
+  const select = (selector: string, hasText?: string) => words.locator(selector, { hasText }).first().evaluate((el) => {
+    // The toolbar only comes for words that can be seen.
+    el.scrollIntoView({ block: 'center' });
     const range = document.createRange();
     range.selectNodeContents(el);
     getSelection()!.removeAllRanges();
@@ -143,7 +145,7 @@ test('a formula is quoted as it was written, a diagram by its words or as a pict
   await expect(box).toHaveValue('> Euler says $e^{i\\pi}+1=0$ here.\n\n');
 
   await box.fill('');
-  await select('.diagram .diagram-view svg text');
+  await select('.diagram .diagram-view svg text', 'Read the issue');
   await page.getByRole('toolbar', { name: 'Selected text' }).getByRole('button', { name: 'Quote' }).click();
   await expect(box).toHaveValue('> Read the issue\n\n');
 
@@ -152,20 +154,19 @@ test('a formula is quoted as it was written, a diagram by its words or as a pict
   const viewer = page.getByRole('dialog', { name: 'Diagram' });
   await expect(viewer.locator('img')).toBeVisible();
   await viewer.getByRole('button', { name: 'Select area' }).click();
-  const area = viewer.locator('.area-picker, .img-stage').first();
-  await area.focus();
+  await viewer.getByRole('group', { name: /^Select an area of/ }).focus();
   await page.keyboard.press('Enter');
   await page.keyboard.press('Enter');
   await expect(box).toHaveValue(/^Part of `diagram\.svg` /);
 });
 
 test('a diagram fits a phone, and a Markdown file draws it too', async ({ page, openApp }) => {
-  await page.setViewportSize({ width: 320, height: 700 });
   await openApp();
   await page.getByRole('button', { name: 'New chat', exact: true }).first().click();
   await page.locator('.composer input[type=file]').setInputFiles({ name: 'plan.md', mimeType: 'text/markdown', buffer: Buffer.from(`# Plan\n\n${FLOW}\n\n$$a^2+b^2=c^2$$\n`) });
   await page.locator('.attachments').getByRole('button', { name: /plan\.md/ }).first().click();
   const file = page.getByRole('dialog', { name: 'plan.md' });
+  await page.setViewportSize({ width: 320, height: 700 });
   await expect(file.locator('.diagram.drawn svg')).toBeVisible({ timeout: 30_000 });
   await expect(file.locator('.math.drawn .katex')).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);

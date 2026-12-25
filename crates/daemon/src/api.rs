@@ -956,8 +956,16 @@ mod tests {
                 "WorkerMessageHandler",
             ),
             ("/vendor/katex.min.js", "text/javascript", "renderToString"),
-            ("/vendor/katex.min.css", "text/css", "data:font/woff2;base64,"),
-            ("/vendor/mermaid-worker.js", "text/javascript", "securityLevel"),
+            (
+                "/vendor/katex.min.css",
+                "text/css",
+                "data:font/woff2;base64,",
+            ),
+            (
+                "/vendor/mermaid-worker.js",
+                "text/javascript",
+                "securityLevel",
+            ),
         ] {
             let response = app
                 .clone()
