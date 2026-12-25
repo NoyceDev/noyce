@@ -1605,6 +1605,12 @@ async fn dispatch_request(
             {
                 return json!({"type":"error","message":"Conversation was not found."});
             }
+            if let Some(done) = crate::tidy::act(&db, id, &request) {
+                return match done {
+                    Ok(()) => json!({"type":"chat_presentation_ack","session_id":id}),
+                    Err(message) => json!({"type":"error","message":message}),
+                };
+            }
             let result = match request["action"].as_str() {
                 Some("rename") => {
                     let title = request["title"].as_str().unwrap_or_default().trim();
@@ -3881,12 +3887,17 @@ pub(crate) fn conversation_page(mut rows: Vec<Value>, query: &Value) -> Value {
     let page = (query["page"].as_u64().unwrap_or(1) as usize).clamp(1, pages);
     let mut rows = rows.into_iter().skip((page - 1) * limit);
     let mut listed: Vec<_> = rows.by_ref().take(limit).collect();
-    // As the desktop list does: sessions run elsewhere never push the person's own chats out.
+    // As the desktop list does: sessions run elsewhere never push the person's own chats out,
+    // and a pinned chat is always there.
     if page == 1 && query["own"] == true {
-        listed.extend(
-            rows.filter(|row| row["source"] == "managed")
-                .take(OWN_CHATS),
-        );
+        let mut own = 0;
+        listed.extend(rows.filter(|row| {
+            row["pinned"] == true
+                || row["source"] == "managed" && {
+                    own += 1;
+                    own <= OWN_CHATS
+                }
+        }));
     }
     let rows = listed;
     json!({"sessions":rows,"page":page,"total_pages":pages,"total_count":total})
@@ -4455,8 +4466,7 @@ fn conversation_sessions_inner(
         {
             row["project_name"] = json!(name);
         }
-        let (_, archived) = db.chat_presentation(&root)?;
-        row["archived"] = json!(archived);
+        crate::tidy::describe(db, &root, &mut row);
         row["remote_exposed"] = json!(remote_exposed.contains(&root));
         if let Some(title) = crate::conversation_title(db, &root) {
             row["title"] = json!(title);

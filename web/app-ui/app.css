@@ -2636,6 +2636,10 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .cli-profile-actions .btn[aria-pressed="true"] { background: var(--selected); }
 
 
+/* The pin of a chat, and what snoozing does */
+.pinned-badge { display: inline-flex; flex-shrink: 0; color: var(--muted); }
+.snooze-note { max-width: 260px; white-space: normal; }
+
 /* Session hibernation badge & banner */
 .hibernated-badge {
   display: inline-flex;

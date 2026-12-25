@@ -133,6 +133,7 @@ mod ssh_remote;
 mod support;
 pub mod sync;
 mod tasks;
+mod tidy;
 mod unique_id;
 pub mod update;
 pub mod vendor_limits;

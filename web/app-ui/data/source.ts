@@ -43,6 +43,10 @@ export type HandoffSummaryResult = {
 
 export interface Chat {
   archived?: boolean;
+  /** On top of its project, and always in the list. */
+  pinned?: boolean;
+  /** Out of the list until then (RFC 3339); it comes back earlier when it needs the person. */
+  snoozedUntil?: string;
   id: string;
   title: string;
   agent: Agent;

@@ -590,6 +590,8 @@ export class DemoSource implements Source {
         if (!target) throw new Error('This chat was not found. It may have been deleted in another window; the list is up to date now.');
         if (request.action === 'rename') target.title = String(request.title || target.title).trim() || target.title;
         else if (request.action === 'archive' || request.action === 'restore') target.archived = request.action === 'archive';
+        else if (request.action === 'pin' || request.action === 'unpin') target.pinned = request.action === 'pin';
+        else if (request.action === 'snooze' || request.action === 'unsnooze') target.snoozedUntil = request.action === 'snooze' ? String(request.until) : undefined;
         return r({});
       }
       case 'restart_agent': return r({});

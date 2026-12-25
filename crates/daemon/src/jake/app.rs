@@ -55,7 +55,7 @@ const COMMANDS: &[Command] = &[
     ("ssh_clone", "target_id! clone_url! provider branch", None),
     ("wsl_distros", "", None),
     ("search", "query!", None),
-    ("chat_presentation", "session_id! action! title", None),
+    ("chat_presentation", "session_id! action! title until", None),
     ("chat_compact", "session_id!", None),
     ("resume_session", "session_id!", None),
     ("resume_on_reset", "session_id! enabled!", None),
@@ -593,9 +593,12 @@ async fn run(
             return Err(NOT_SKIP_ALL.to_owned());
         }
         ("chat_presentation", Some("delete")) => Some(DELETE),
-        ("chat_presentation", Some("rename" | "pin" | "unpin" | "archive" | "restore")) => None,
+        (
+            "chat_presentation",
+            Some("rename" | "pin" | "unpin" | "snooze" | "unsnooze" | "archive" | "restore"),
+        ) => None,
         ("chat_presentation", _) => {
-            return Err("Pass action: rename, pin, unpin, archive, restore or delete.".to_owned());
+            return Err("Pass action: rename, pin, unpin, snooze (with until, a time), unsnooze, archive, restore or delete.".to_owned());
         }
         _ => command.2,
     };

@@ -233,6 +233,36 @@ async fn perform_locked(
     Ok((outcome, pending))
 }
 
+/// Removes a worktree whose work is all merged, and keeps the chat. Refuses anything else, however
+/// it was when it was offered. Returns the branch.
+pub(crate) async fn remove_spent(
+    db: &Mutex<Database>,
+    root: &Path,
+    id: &str,
+    busy: fn(&WorktreeRecord) -> bool,
+) -> Result<String, WorktreeError> {
+    let _one_at_a_time = ACTIONS.lock().await;
+    let record = find(db, root, id).await?;
+    if busy(&record) {
+        return Err(WorktreeError::InUse);
+    }
+    let kept = || {
+        WorktreeError::Kept(format!(
+            "Kept {}: it has work that is not merged, or that could not be checked.",
+            record.branch
+        ))
+    };
+    if !crate::tidy::spent(&record).await {
+        return Err(kept());
+    }
+    let done = wt::cleanup_worker_worktree(root, &record, false).await?;
+    if !done.worktree_removed {
+        return Err(done.warning.map_or_else(kept, WorktreeError::Kept));
+    }
+    restore_launch_repo(db, id, &record).await;
+    Ok(record.branch)
+}
+
 async fn http_action(
     headers: HeaderMap,
     state: AppState,

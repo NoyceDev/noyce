@@ -499,7 +499,7 @@ pub(crate) fn http_topics(method: &Method, path: &str) -> &'static [&'static str
         ["command"] => NOTHING,
         ["sessions", "launch"] => CHATS,
         ["sessions", _] if method == Method::DELETE => DELETED_CHAT,
-        ["sessions", _, "worktree", ..] => WORKTREES,
+        ["sessions", _, "worktree", ..] | ["tidy", "worktrees"] => WORKTREES,
         [
             "sessions",
             _,

@@ -73,6 +73,9 @@ pub(crate) enum WorktreeError {
     Io(String),
     #[error("{0}")]
     LowDiskSpace(String),
+    /// Nothing was removed: why this worktree stays.
+    #[error("{0}")]
+    Kept(String),
     /// The place the repository lives (an SSH target, a WSL distro) could not run the command:
     /// why, and the fix.
     #[error("{0}")]
@@ -89,6 +92,7 @@ impl WorktreeError {
             | Self::DirtyRepo { .. }
             | Self::Conflicts { .. }
             | Self::BranchExists(_)
+            | Self::Kept(_)
             | Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::NotGit
             | Self::FolderMissing(_)
