@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::workers::{Host, HostFuture, LaunchRequest, Launched, Probe};
-use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Stand {
