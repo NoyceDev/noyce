@@ -34,13 +34,32 @@ pub(super) async fn update_status_handler(
     Ok(Json(snapshot))
 }
 
+#[derive(Default, Deserialize)]
+pub(super) struct UpdateBackBody {
+    /// The copy of the chats to go back to as well.
+    copy: Option<String>,
+}
+
 /// Goes back to the version that ran before this one, at the next restart.
 pub(super) async fn update_back_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    body: Option<Json<UpdateBackBody>>,
 ) -> Result<axum::response::Response, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
-    Ok(match crate::update::go_back().await {
+    let copy = body.and_then(|Json(body)| body.copy);
+    let copies = copies_of(&state);
+    let done = crate::update::go_back().await.and_then(|status| {
+        // The wish is for that version alone: this one would only change the copy again.
+        match (&copy, &status.available_version) {
+            (Some(name), Some(version)) => copies
+                .ask(name, Some(version))
+                .map_err(|error| error.to_string())?,
+            _ => copies.forget_asked(),
+        }
+        Ok(status)
+    });
+    Ok(match done {
         Ok(status) => Json(status).into_response(),
         Err(message) => (
             StatusCode::CONFLICT,

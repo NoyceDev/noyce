@@ -32,6 +32,7 @@ mod approvals;
 mod automation;
 mod bots;
 mod conversation;
+mod copies;
 mod device;
 mod doctor;
 mod files;
@@ -56,6 +57,9 @@ pub use approvals::*;
 pub(crate) use automation::*;
 use bots::*;
 pub use conversation::*;
+pub use copies::stop_asked;
+use copies::*;
+pub(crate) use copies::{chat_copies, copies_holding};
 use device::*;
 use doctor::*;
 pub use files::*;
@@ -491,6 +495,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/update/status", get(update_status_handler))
         .route("/api/v1/update/check", post(update_check_handler))
         .route("/api/v1/update/back", post(update_back_handler))
+        .route("/api/v1/update/copies", get(copies_handler))
+        .route("/api/v1/update/copies/use", post(copy_use_handler))
+        .route("/api/v1/update/copies/delete", post(copy_delete_handler))
         .route("/api/v1/update/allow", post(update_allow_handler))
         .route("/api/v1/update/run", post(update_run_handler))
         .route(

@@ -124,6 +124,11 @@ async fn answer(
             let keep = flag("keep_important") != Some(false);
             return super::chat::clear(db, keep, since).await;
         }
+        "copies" => {
+            let copies = crate::reads::read(db, noyce_store::Database::copies_holding_jake).await;
+            let copies = copies.and_then(Result::ok).unwrap_or(0);
+            return Ok(json!({"type": "jake", "copies": copies}));
+        }
         "search" => {
             let text = word("text").unwrap_or_default();
             return super::chat::search(db, text, flag("starred") == Some(true)).await;
