@@ -362,6 +362,8 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         | "prompt"
         | "switch"
         | "resume_session"
+        | "reopen_chats"
+        | "reopen_dismiss"
         | "resume"
         | "interrupt"
         | "end_approval_session"
@@ -395,11 +397,15 @@ pub(crate) fn command_topics(kind: &str) -> &'static [&'static str] {
         "set_chat_remote" => CHATS,
         kind if kind.starts_with("worktree_") => WORKTREES,
         "task_start_worktree" => TASKS,
-        "orchestration_create"
+        "orchestration_add"
+        | "orchestration_create"
         | "orchestration_run"
         | "orchestration_cancel"
         | "orchestration_cleanup"
         | "orchestration_worker_update"
+        | "workers_message"
+        | "workers_pause"
+        | "workers_resume"
         | "workers_start"
         | "workers_stop"
         | "workers_discard"

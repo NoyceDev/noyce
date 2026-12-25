@@ -7,6 +7,8 @@ const {
   actionsFor, agentOptionLabel, canCleanUpPlan, elapsedLabel, finishNote, isActive, isWorkerChat, limitLabel, parseBounded, planDefaultExpanded, planProgress, planWorkerStart, planWorkerState,
   plansForChat, shouldShowInSidebar, stateBadge, stepBadge, workerChatTitle, workersRowStatus,
   planNeedsUserCount, workerAttentionTransitions, workerNeedsUser, workersNeedsUserCount,
+  canMessagePlanWorker, canMessageWorker, canSteerPlan, canStopPlanWorker, lastMessageLabel, receiptsText,
+  pauseChoice, pauseText, planBadge,
 } = await import('../app-ui/ui/workers.ts');
 
 const step = (name, state) => ({ name, state, detail: '' });
@@ -239,4 +241,76 @@ test('App renders a dismissible clickable corner toast and WorkersPane renders N
   assert.match(app, /go\('chat', target\)/);
   assert.match(pane, /Needs you \{needsCount\}/);
   assert.match(pane, /Needs you\{needsYou > 1 \? ` \(\$\{needsYou\}\)` : ''\}/);
+});
+
+test('the main chat can write to a worker that works or can start again, and stop one that has not ended', () => {
+  const led = (state, workers) => ({ ...plan(workers), state, lead_id: 'lead' });
+  const chat = { session_id: 's' };
+  const p = led('running', [node('w1', 'running', chat), node('w2', 'completed', chat), node('w3', 'pending'), node('w4', 'cancelled', chat), node('w5', 'skipped')]);
+  assert.deepEqual(p.workers.map((w) => canMessagePlanWorker(p, w)), [true, true, false, false, false]);
+  assert.deepEqual(p.workers.map((w) => canStopPlanWorker(p, w)), [true, false, true, false, false]);
+  assert.equal(canSteerPlan({ ...p, lead_id: null }), false, 'a plan no chat started has nobody to speak for');
+  assert.equal(canSteerPlan({ ...p, state: 'cancelled' }), false);
+  assert.equal(canStopPlanWorker({ ...p, state: 'draft' }, p.workers[2]), false);
+  assert.equal(canMessageWorker(worker()), true);
+  assert.equal(canMessageWorker(worker({ state: 'finished' })), true);
+  assert.equal(canMessageWorker(worker({ state: 'stopped' })), false);
+  assert.equal(canMessageWorker(worker({ state: 'failed', retried_as: 'w2' })), false);
+  assert.equal(canMessageWorker(worker({ state: 'finished', steps: [step('checks', 'passed'), step('pr', 'passed'), step('merge', 'passed')] })), false);
+});
+
+test('a stopped worker is said to be stopped, and only in a plan that goes on', () => {
+  const p = plan([node('w1', 'cancelled'), node('w2', 'running')]);
+  assert.equal(planWorkerState(p, p.workers[0]), 'Stopped');
+  assert.match(planProgress(p), /1 stopped/);
+  assert.doesNotMatch(planProgress({ ...p, state: 'cancelled' }), /stopped/);
+});
+
+test('what became of a message is said in plain words', () => {
+  assert.equal(lastMessageLabel(null), '');
+  assert.match(lastMessageLabel({ state: 'queued', at: 1 }), /waits/);
+  assert.match(lastMessageLabel({ state: 'read', at: 1 }), /has read/);
+  assert.match(lastMessageLabel({ state: 'failed', at: 1 }), /may not have arrived/);
+  const one = (delivery) => ({ worker_id: 'w1', delivery, message: `It is ${delivery}.` });
+  assert.deepEqual(receiptsText([one('queued')]), { ok: true, text: 'It is queued.' });
+  assert.deepEqual(receiptsText([one('failed')]), { ok: false, text: 'It is failed.' });
+  assert.deepEqual(receiptsText([one('delivered'), one('queued'), one('failed')]), { ok: false, text: '1 of 3 workers have your message, 1 get it when they are free, 1 did not get it.' });
+});
+
+test('pause and resume are offered for what they can do, for one worker and for many', () => {
+  assert.deepEqual(pauseChoice(['running']), { pause: true, now: false, resume: false });
+  assert.deepEqual(pauseChoice(['stalled']), { pause: true, now: false, resume: false });
+  assert.deepEqual(pauseChoice(['pausing']), { pause: false, now: true, resume: false });
+  assert.deepEqual(pauseChoice(['paused']), { pause: false, now: false, resume: true });
+  assert.deepEqual(pauseChoice(['running', 'paused', 'pausing']), { pause: true, now: false, resume: true });
+  assert.deepEqual(pauseChoice(['completed', 'pending'], true), { pause: false, now: false, resume: true });
+  assert.deepEqual(pauseChoice(['completed', 'failed', 'cancelled']), { pause: false, now: false, resume: false });
+});
+
+test('a paused worker is not failed: it says so, can be stopped and takes no message', () => {
+  const paused = worker({ state: 'paused' });
+  assert.equal(stateBadge('paused').label, 'Paused');
+  assert.notEqual(stateBadge('paused').tone, 'danger');
+  assert.equal(isActive('pausing'), true);
+  assert.equal(isActive('paused'), false);
+  assert.deepEqual(actionsFor(paused).map((a) => a.kind), ['chat', 'stop']);
+  assert.equal(canMessageWorker(paused), false);
+  assert.equal(workerNeedsUser(paused), false);
+  assert.equal(workersRowStatus([paused], []), 'Paused 1');
+  const p = { ...plan([node('w1', 'paused'), node('w2', 'pending', { depends_on: ['w1'] })]), state: 'running', hold: true };
+  assert.equal(planBadge(p), 'Paused');
+  assert.match(planProgress(p), /1 paused/);
+  assert.equal(planWorkerState(p, p.workers[1]), 'Waiting: the plan is paused');
+  assert.equal(planBadge({ ...p, workers: [node('w1', 'running'), node('w2', 'paused')], hold: false }), 'Running');
+});
+
+test('what became of a pause or a resume is said in plain words', () => {
+  const row = (state, message) => ({ worker_id: 'w1', state, message });
+  assert.deepEqual(pauseText('pause', [row('pausing', 'It ends its step.')]), { ok: true, text: 'It ends its step.' });
+  assert.match(pauseText('pause', [row('pausing', ''), row('pausing', '')]).text, /^2 workers end their step/);
+  assert.match(pauseText('pause', [row('pausing', ''), row('pausing', '')], true).text, /stopped in a moment/);
+  assert.deepEqual(pauseText('resume', [row('paused', 'The limit is used up.')]), { ok: false, text: 'The limit is used up.' });
+  assert.deepEqual(pauseText('resume', [row('running', 'It goes on.'), row('paused', 'The limit is used up.')]), { ok: false, text: '1 of 2 workers go on. The limit is used up.' });
+  assert.equal(pauseText('resume', [row('paused', 'It is being started. Its status shows when it is at work.')]).ok, true);
+  assert.equal(pauseText('pause', []).ok, true);
 });

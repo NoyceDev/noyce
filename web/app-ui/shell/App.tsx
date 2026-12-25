@@ -11,6 +11,7 @@ import type { Approval, Chat as ChatItem, DeleteChatOptions, Project, ProviderLi
 import { StatusBar } from './StatusBar';
 import { UpdateNotice } from '../ui/UpdateNotice';
 import { costTotal, unpricedNote, compact, ago, reason } from '../ui/format';
+import { ReopenBar } from '../ui/ReopenBar';
 import { Icon, Mark } from '../ui/Icon';
 import { LoadingState, SkChat } from '../ui/Skeleton';
 import { EmptyState } from '../ui/Primitives';
@@ -1130,6 +1131,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
       {link === 'ready' && source.connection && <NotifyPrompt />}
       <UpdateNotice source={source} />
       {link === 'ready' && <ApprovalBar source={source} chats={chats} his={jake.state?.chats} activeChat={route.view === 'jake' ? 'jake' : route.chatId} onOpen={(id) => (id === 'jake' ? go('jake') : go('chat', id))} />}
+      {link === 'ready' && <ReopenBar source={source} />}
       {source.connection && <LinkPill id="link-pill" connection={source.connection} link={link} asOf={source.dataAsOf?.()} />}
       <div className="body" data-sidebar-open={sidebarOpen}>
         <div id="app-sidebar-shell" ref={sidebarShellRef} className="sidebar-shell" data-collapsed={!sidebarOpen && !sidebarPeek} data-peek={!sidebarOpen && sidebarPeek ? 'true' : undefined}

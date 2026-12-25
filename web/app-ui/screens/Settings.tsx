@@ -842,6 +842,7 @@ function Agents({ api }: { api: DesktopApi }) {
 
 type Habits = {
   check_limits: boolean;
+  use_workers?: boolean;
   enforce_check_limits?: boolean;
   enforce_forbidden_commands?: boolean;
   forbidden_commands?: string[];
@@ -904,6 +905,9 @@ function AgentHabits({ api }: { api: DesktopApi }) {
       </Row>}
       <Row title="Check limits before long work" desc="Ask agents to check remaining provider limits and propose a handoff when capacity is low.">
         <Switch label="Check limits before long work" on={current?.check_limits === true} disabled={disabled} onChange={(on) => updateHabits({ check_limits: on })} />
+      </Row>
+      <Row title="Use Noyce workers for work an agent hands off" desc="Ask agents to start Noyce workers instead of subagents of their own when they split up work. You can see, open and steer those workers. Quick lookups may stay with the agent, and a worker starts none itself.">
+        <Switch label="Use Noyce workers for work an agent hands off" on={current?.use_workers !== false && !!current} disabled={disabled} onChange={(on) => updateHabits({ use_workers: on })} />
       </Row>
       <Row title="Flag when limits are not checked" desc="Show a note in chat after a long turn that did not check provider limits.">
         <Switch label="Flag when limits are not checked" on={current?.enforce_check_limits === true} disabled={disabled || current?.check_limits !== true} onChange={(on) => updateHabits({ enforce_check_limits: on })} />

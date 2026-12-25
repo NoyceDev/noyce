@@ -79,6 +79,9 @@ mod interrupt;
 
 mod jake;
 pub mod jira;
+mod lead;
+mod pause;
+mod reopen;
 mod linear_bot;
 mod live_ingest;
 mod loopback_http;
@@ -958,6 +961,10 @@ pub(crate) async fn ensure_conversation_running(
     let host = format!("resume-{}", u64::from_be_bytes(random));
     noyce_pty::set_attachment_folder_key(&host, &db.lock().await.conversation_id(id)?);
     let (bound_profile_id, mut env_overrides) = bound_profile;
+    // A worker was never planning; its agent would reopen in plan mode and change nothing.
+    if lead::is_worker(&*db.lock().await, id) {
+        env_overrides.push((noyce_pty::RESUME_KEEPS_MODE_ENV.to_owned(), "1".to_owned()));
+    }
     env_overrides.extend(project_trust::unwatched_env(
         &host,
         &agent,

@@ -224,6 +224,11 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
                 }
             }
         }
+        // Without a list it means every chat, also those this phone does not know about.
+        "reopen_chats" | "reopen_dismiss" => match request["sessions"].as_array() {
+            Some(ids) => named.extend(ids.iter().filter_map(Value::as_str).map(str::to_owned)),
+            None => return Some(refusal(kind, NOT_SHARED)),
+        },
         "cancel_schedule" if named.is_empty() => {
             if let Some(id) = item
                 && let Ok(Some(conversation)) = db.scheduled_message_conversation(id)
@@ -806,7 +811,7 @@ pub(crate) fn filter_remote_reply(db: &Database, reply: &mut Value) {
     }
     let (list, field) = match reply.get("type").and_then(Value::as_str) {
         Some("approvals" | "activity_feed") => ("items", "session_id"),
-        Some("running") => ("chats", "session_id"),
+        Some("running" | "reopen_list") => ("chats", "session_id"),
         Some("notices") => ("notices", "conversation_id"),
         _ => return,
     };
@@ -835,7 +840,10 @@ fn from_jake(item: &Value) -> bool {
 /// Whether a reply of this kind may list several chats and goes through [`filter_remote_reply`].
 #[must_use]
 pub(crate) fn needs_remote_filter(kind: &str) -> bool {
-    matches!(kind, "approvals" | "activity_feed" | "running" | "notices")
+    matches!(
+        kind,
+        "approvals" | "activity_feed" | "running" | "notices" | "reopen_list"
+    )
 }
 
 /// Serializes the full Remote toggle status payload shared across HTTP, WS, and Electron tray.
@@ -978,7 +986,17 @@ mod tests {
     #[test]
     fn workers_answer_to_their_lead_chat_sharing() {
         let db = Database::open_in_memory().expect("db");
-        for kind in ["workers_list", "workers_start", "workers_auto_merge"] {
+        for kind in [
+            "workers_list",
+            "workers_start",
+            "workers_auto_merge",
+            "workers_message",
+            "workers_read",
+            "workers_pause",
+            "workers_resume",
+            "workers_stop",
+            "orchestration_add",
+        ] {
             let reply = remote_refusal(&db, &json!({"type": kind, "lead_id": "private-lead"}));
             assert_eq!(reply.expect("refused")["message"], NOT_SHARED, "{kind}");
         }

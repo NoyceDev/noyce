@@ -1701,7 +1701,7 @@ pub(crate) async fn remote_command(db: &Db, request: &Value) -> Value {
             let Some(id) = request.get("session_id").and_then(Value::as_str) else {
                 return json!({"type": "error", "message": "Choose a chat first."});
             };
-            resume(db, id).await
+            resume(db, id, None).await
         }
         "ssh_detach" => {
             let Some(id) = request.get("session_id").and_then(Value::as_str) else {
@@ -2794,7 +2794,9 @@ async fn attach(
 }
 
 /// Starts the agent again in the chat's folder, reopening its most recent conversation there.
-async fn resume(db: &Db, id: &str) -> Value {
+/// `worker`: it is a worker's chat, with the model it had. Its task and its notes are in the
+/// folder, so an agent that cannot reopen a conversation starts anew there.
+pub(crate) async fn resume(db: &Db, id: &str, worker: Option<Option<&str>>) -> Value {
     let Some((session, target)) = find_session(db, id).await else {
         return not_remote();
     };
@@ -2811,7 +2813,7 @@ async fn resume(db: &Db, id: &str) -> Value {
             "Noyce does not know how to resume this agent. Start a new chat.",
         );
     };
-    if agent.resume.is_empty() {
+    if agent.resume.is_empty() && worker.is_none() {
         return refuse(
             "no_resume",
             format!(
@@ -2847,6 +2849,9 @@ async fn resume(db: &Db, id: &str) -> Value {
     };
     let tmux = check.tmux.is_some().then(|| tmux_name(id));
     let mut words: Vec<String> = agent.resume.iter().map(|w| (*w).to_owned()).collect();
+    if let Some(model) = worker.flatten().filter(|_| agent.model_flag) {
+        words.extend(["--model".to_owned(), model.to_owned()]);
+    }
     let project = session
         .worktree
         .as_ref()
@@ -4685,6 +4690,7 @@ exec /bin/sh -c "$cmd"
             resumed: false,
             resume_error: None,
             exit_code: code,
+            at_start: false,
         };
         use noyce_pty::ExitReason::{Exited, HostLost, Stopped};
         let later = "2026-12-04T10:05:00+00:00";

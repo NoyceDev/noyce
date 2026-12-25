@@ -1652,7 +1652,7 @@ fn plan_worker_node(
 ) -> Node {
     use crate::orchestration::WorkerStatus;
     let status = match step.status {
-        WorkerStatus::Running => Status::Working,
+        WorkerStatus::Running | WorkerStatus::Pausing => Status::Working,
         WorkerStatus::Failed => Status::Error,
         _ => Status::Done,
     };
@@ -1673,6 +1673,9 @@ fn plan_worker_node(
         .and_then(|text| clean(text, OUTPUT_CHARS));
     if step.status == WorkerStatus::Pending {
         node.subtitle = format!("Waiting to start · {}", node.subtitle);
+    }
+    if step.status == WorkerStatus::Paused {
+        node.note = step.pause.as_ref().and_then(|it| it.note.clone());
     }
     node
 }
@@ -1736,10 +1739,10 @@ fn add_lead_plan(
 fn add_worker(graph: &mut Graph, worker: &crate::workers::Worker, parent: &str) {
     use crate::workers::WorkerState;
     let status = match worker.state {
-        WorkerState::Starting | WorkerState::Running => Status::Working,
+        WorkerState::Starting | WorkerState::Running | WorkerState::Pausing => Status::Working,
         WorkerState::Stalled => Status::NeedsYou,
         WorkerState::Failed => Status::Error,
-        WorkerState::Finished | WorkerState::Stopped => Status::Done,
+        WorkerState::Paused | WorkerState::Finished | WorkerState::Stopped => Status::Done,
     };
     let id = format!("worker:{}", worker.id);
     let mut node = worker_node(
@@ -1762,6 +1765,9 @@ fn add_worker(graph: &mut Graph, worker: &crate::workers::Worker, parent: &str) 
         .or(worker.report.as_deref())
         .or(Some(worker.last_line.as_str()))
         .and_then(|text| clean(text, OUTPUT_CHARS));
+    if worker.state == WorkerState::Paused {
+        node.note = worker.pause.as_ref().and_then(|it| it.note.clone());
+    }
     if worker.state == WorkerState::Stalled {
         node.note = Some(
             "This worker has printed nothing for a while. Open its chat to check on it.".to_owned(),
@@ -1838,6 +1844,7 @@ pub(crate) fn build_all(
                 crate::workers::WorkerState::Starting
                     | crate::workers::WorkerState::Running
                     | crate::workers::WorkerState::Stalled
+                    | crate::workers::WorkerState::Pausing
             ) {
                 note(db.conversation_id(&worker.session_id)?, ctx.now);
             }
@@ -1864,7 +1871,9 @@ pub(crate) fn build_all(
                 || plan
                     .workers
                     .iter()
-                    .any(|step| step.status == WorkerStatus::Running);
+                    .any(|step| {
+                        matches!(step.status, WorkerStatus::Running | WorkerStatus::Pausing)
+                    });
             if !active {
                 continue;
             }

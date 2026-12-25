@@ -31,11 +31,22 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
 - `noyce_device`: Sees and drives the Android device or iOS Simulator bound to the chat's Device
   pane (screenshot, UI tree, taps, text, keys, install, launch, logs and crash checks). Install,
   launch, stop and clear data act only on the bound app.
-- `noyce_worker`: Manages worker orchestration plans in git worktrees (`list`, `status`,
-  `create`, `run`, `cancel`). `create` takes either a single-task `prompt` or a `workers` array
+- `noyce_worker`: Hands work to other agents, each in its own git worktree and chat (`list`,
+  `status`, `create`, `run`, `cancel`, `message`, `read`, `stop`, `add`, `pause`, `resume`).
+  `create` takes either a single-task `prompt` or a `workers` array
   with `id`, `label`, `agent`, `prompt`, and optional `model`, `effort` and `depends_on`.
   `create` requires a `title` and saves a draft; call `run` with its returned `plan_id` to
-  start it. `session_id` defaults to the calling chat (used as `lead_id` and to resolve `repo_path` when
+  start it. Noyce writes to the main chat once when a worker finishes, fails, stalls, pauses or
+  waits for the person, so there is no need to poll. `message` sends `text` to one worker
+  (`worker_id`) or to every running worker of a plan (`plan_id` alone): a busy worker gets it next
+  in order, a finished one goes on with it and reports anew; `status` shows whether it was read.
+  `read` returns the last messages and steps of a worker's chat (`limit`, `before`), redacted and
+  marked as data. `stop` ends one worker and keeps its worktree; workers that wait for it are
+  skipped. `add` puts more `workers` into a plan, also a finished one. `pause` lets one worker, all
+  of a plan or all of the chat's workers end their step, commit and close (`now` does not wait);
+  `resume` goes on in the same chats, also after a restart. Only the chat that started a worker can
+  message, read, pause, resume or stop it: the server knows the calling chat, and no argument names
+  it. A message answers no approval or question and raises no permission. `session_id` defaults to the calling chat (used as `lead_id` and to resolve `repo_path` when
   omitted). Never accepts permission-bypass flags. `create`, `run` and `cancel` require the
   running Noyce daemon; `list` and `status` can read the local database directly.
 - `noyce_browser`: Opens, reads and operates pages in the browser pane of the agent's own

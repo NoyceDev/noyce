@@ -1813,6 +1813,18 @@ button.tool-line:hover { color: var(--text-2); }
 .chat-row .hit { flex-basis: 100%; min-width: 0; margin-left: 20px; color: var(--faint); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .onboard-card { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; margin: 0 var(--s3) var(--s2); padding: 12px 14px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line); }
 .onboard-card .grow { min-width: 200px; }
+/* After a restart: the chats that were running. Quiet, because nothing is wrong. */
+.reopen-bar { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); margin: 0 var(--s3) var(--s2); padding: var(--s2) var(--s2) var(--s2) var(--s3); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--raised); font-size: var(--t-small); }
+.reopen-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.reopen-line > .grow { flex: 1 1 200px; min-width: 0; }
+.reopen-check { display: flex; align-items: center; gap: var(--s2); min-width: 0; cursor: pointer; }
+.reopen-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); max-height: 40vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.reopen-stuck { color: var(--muted); overflow-wrap: anywhere; }
+.reopen-stuck b { color: var(--text); font-weight: 600; }
+@media (max-width: 760px) {
+  .reopen-line .btn, .reopen-line .icon-btn, .reopen-check { min-height: 44px; }
+  .reopen-line .icon-btn { min-width: 44px; }
+}
 .approval-bar { display: flex; flex-direction: column; gap: var(--s2); margin: 0 var(--s3) var(--s2); }
 .approval-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; padding: 10px 14px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); }
 .approval-row .grow { min-width: 160px; }
@@ -3612,6 +3624,8 @@ span.git-hunk-pick { display: inline-block; width: 14px; }
 .wk-plan-report { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); padding-top: var(--s1); border-top: 1px solid var(--line); min-width: 0; }
 .wk-plan .dot.failed { background: var(--danger); }
 .wk-plan .dot.done { background: var(--faint); }
+.wk-message { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); min-width: 0; }
+.wk-message .wk-task { min-height: 56px; }
 .wk-plan-gap { flex: none; width: 28px; }
 .wk-plan .dot.none { box-shadow: inset 0 0 0 1px var(--line-strong); }
 @container (max-width: 420px) {
@@ -4161,6 +4175,7 @@ html[data-resizing='true'] body { user-select: none; }
 /* Beside the bubble, which leaves that side free, so the message list keeps its rhythm. */
 .bubble-wrap { position: relative; }
 /* What Jake asked an agent, in the chat it works in. */
+.from-main-chat { color: var(--muted); font-size: var(--t-small); }
 .said-by-jake { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--t-small); }
 .by-jake { flex: none; display: inline-flex; }
 .bubble-wrap > .message-marks { position: absolute; top: 2px; right: calc(100% + 4px); }

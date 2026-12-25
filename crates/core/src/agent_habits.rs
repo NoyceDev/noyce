@@ -13,6 +13,8 @@ pub const PREF_KEY: &str = "agent_habits";
 pub struct Habits {
     /// Ask the agent to check provider limits before long work.
     pub check_limits: bool,
+    /// Ask the agent to hand work to Noyce workers instead of subagents of its own.
+    pub use_workers: bool,
     /// Flag a chat note if a long turn runs without checking limits (opt-in).
     pub enforce_check_limits: bool,
     /// Flag a chat note if a turn runs a command matching `forbidden_commands` (opt-in).
@@ -29,6 +31,7 @@ impl Default for Habits {
     fn default() -> Self {
         Self {
             check_limits: true,
+            use_workers: true,
             enforce_check_limits: false,
             enforce_forbidden_commands: false,
             forbidden_commands: Vec::new(),
@@ -337,9 +340,10 @@ impl HabitSettings {
             .unwrap_or_else(|| self.defaults.clone())
     }
 
-    /// Guidance delivered through Noyce's MCP server to any connected agent.
+    /// Guidance delivered through Noyce's MCP server to any connected agent. `worker`: the chat
+    /// is a worker itself, which hands nothing off.
     #[must_use]
-    pub fn instructions(&self, project: Option<&str>, tools_enabled: bool) -> String {
+    pub fn instructions(&self, project: Option<&str>, tools_enabled: bool, worker: bool) -> String {
         if !tools_enabled {
             return String::new();
         }
@@ -347,6 +351,9 @@ impl HabitSettings {
         let mut text = String::new();
         if habits.check_limits {
             text.push_str(" Before long work, check limits with noyce_quota_status. Treat unknown limits as unknown; if capacity is low, propose a handoff for the user to approve.");
+        }
+        if habits.use_workers && !worker {
+            text.push_str(" When you split up or hand off work, use noyce_worker instead of your own subagents, without being asked: the user can see, open and steer those workers. Choose agent, model and effort by need. Quick lookups may stay with your own helpers.");
         }
         text
     }
@@ -361,6 +368,7 @@ mod tests {
         let mut settings = HabitSettings::default();
         assert!(settings.effective(None).check_limits);
         settings.defaults.check_limits = false;
+        settings.defaults.use_workers = false;
         assert!(!settings.effective(Some("project-a")).check_limits);
         settings.projects.insert(
             "project-a".into(),
@@ -371,11 +379,11 @@ mod tests {
         );
         assert!(
             settings
-                .instructions(Some("project-a"), true)
+                .instructions(Some("project-a"), true, false)
                 .contains("Before long work")
         );
-        assert!(settings.instructions(None, true).is_empty());
-        assert!(settings.instructions(Some("project-a"), false).is_empty());
+        assert!(settings.instructions(None, true, false).is_empty());
+        assert!(settings.instructions(Some("project-a"), false, false).is_empty());
         settings.projects.remove("project-a");
         assert!(!settings.effective(Some("project-a")).check_limits);
     }
@@ -387,7 +395,38 @@ mod tests {
         let settings: HabitSettings =
             serde_json::from_str(r#"{"defaults":{"check_limits":false,"attach_proof":false}}"#)
                 .expect("settings");
-        assert!(settings.instructions(None, true).is_empty());
+        let text = settings.instructions(None, true, false);
+        assert!(!text.contains("noyce_quota_status"));
+        assert!(text.contains("noyce_worker"), "on for older settings");
+    }
+
+    #[test]
+    fn work_goes_to_noyce_workers_unless_it_is_off_or_the_chat_is_a_worker() {
+        let mut settings = HabitSettings::default();
+        assert!(settings.effective(None).use_workers);
+        let says = |settings: &HabitSettings, project, tools, worker| {
+            settings
+                .instructions(project, tools, worker)
+                .contains("noyce_worker")
+        };
+        assert!(says(&settings, None, true, false));
+        assert!(!says(&settings, None, true, true), "a worker is not told");
+        assert!(!says(&settings, None, false, false), "Noyce tools are off");
+        settings.projects.insert(
+            "quiet".into(),
+            Habits {
+                use_workers: false,
+                ..Habits::default()
+            },
+        );
+        assert!(!says(&settings, Some("quiet"), true, false));
+        assert!(says(&settings, Some("other"), true, false));
+        settings.defaults.use_workers = false;
+        assert!(!says(&settings, None, true, false));
+        // An override saved before this habit existed gets its default too.
+        let old: HabitSettings =
+            serde_json::from_str(r#"{"projects":{"a":{"check_limits":true}}}"#).expect("old");
+        assert!(says(&old, Some("a"), true, false));
     }
 
     fn tool_event(turn_index: i64, tool: &str, content: &str) -> crate::ChatEvent {

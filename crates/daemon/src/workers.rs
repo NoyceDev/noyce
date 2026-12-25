@@ -52,11 +52,18 @@ pub(crate) enum WorkerState {
     Failed,
     /// Stopped from Noyce or from the chat.
     Stopped,
+    /// Asked to pause: it ends its step and saves its work.
+    Pausing,
+    /// Its agent is closed until it is resumed; its folder and chat stay (see `pause.rs`).
+    Paused,
 }
 
 impl WorkerState {
     fn active(self) -> bool {
-        matches!(self, Self::Starting | Self::Running | Self::Stalled)
+        matches!(
+            self,
+            Self::Starting | Self::Running | Self::Stalled | Self::Pausing
+        )
     }
 }
 
@@ -330,6 +337,162 @@ pub(crate) struct Worker {
     digest: u64,
     #[serde(default)]
     seen_busy: bool,
+    /// What it waits for the person for, when it does; a silent worker is only `Stalled`.
+    #[serde(default)]
+    waiting: Option<WorkerAttention>,
+    /// How often its main chat was told something about it (see `lead::tell`).
+    #[serde(default)]
+    told: u32,
+    /// A message from its main chat that is about to be handed over.
+    #[serde(default)]
+    next: Option<Baseline>,
+    /// The last such message it took: only what came after it counts as its outcome.
+    #[serde(default)]
+    base: Option<Baseline>,
+    /// Set while it is pausing or paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pause: Option<crate::pause::Pause>,
+}
+
+/// The report and screen a worker already had when a message from its main chat went in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Baseline {
+    message: String,
+    report: Option<u64>,
+    tail: u64,
+}
+
+fn report_digest(report: Option<&str>) -> Option<u64> {
+    report.map(|text| digest_of(&[text.to_owned()]))
+}
+
+/// What the main chat should know about its worker now (see `lead::tell`).
+fn news(worker: &Worker) -> Option<crate::lead::News> {
+    use crate::lead::News;
+    match (worker.state, &worker.waiting) {
+        (WorkerState::Finished, _) => Some(News::of(
+            "finished",
+            worker
+                .report
+                .as_deref()
+                .and_then(|report| report.lines().find(|line| !line.trim().is_empty()))
+                .map_or("Worktree ready for review.", str::trim),
+        )),
+        (WorkerState::Failed, _) => Some(News::of(
+            "failed",
+            worker.error.as_deref().unwrap_or("Worker failed."),
+        )),
+        (WorkerState::Paused, _) => Some(News::of(
+            "paused",
+            worker
+                .pause
+                .as_ref()
+                .and_then(|pause| pause.note.as_deref())
+                .unwrap_or("Paused."),
+        )),
+        (WorkerState::Stopped | WorkerState::Pausing, _) => None,
+        (_, Some(wait)) => Some(News::waiting(wait.kind.as_deref(), wait.reason.as_deref())),
+        (WorkerState::Stalled, None) => Some(News::waiting(Some("stalled"), None)),
+        _ => None,
+    }
+}
+
+/// A worker that got a message from its main chat is at work again, whatever it was before: its
+/// report, checks and pull request are due anew.
+fn take_message(worker: &mut Worker) {
+    let Some(base) = worker.next.take() else {
+        return;
+    };
+    // The message that asks for a pause sets nothing to work again.
+    if worker.state == WorkerState::Pausing {
+        return;
+    }
+    worker.base = Some(base);
+    worker.pause = None;
+    if worker.state != WorkerState::Running {
+        worker.state = WorkerState::Running;
+        worker.finished_at = None;
+        worker.report = None;
+        worker.error = None;
+        worker.steps = fresh_steps();
+    }
+    worker.seen_busy = false;
+    worker.last_output_at = now_string();
+    // Workers from before `told` was counted may have used its first ID.
+    worker.told = worker.told.max(1);
+}
+
+/// The one-task workers the chat `caller` started.
+pub(crate) fn mine(db: &Database, caller: &str) -> Vec<crate::lead::Mine> {
+    load_all(db)
+        .into_iter()
+        .filter(|worker| crate::lead::same_chat(db, &worker.lead_id, caller))
+        .map(as_mine)
+        .collect()
+}
+
+fn as_mine(worker: Worker) -> crate::lead::Mine {
+    let merge = worker.steps[step_index("merge")].state;
+    crate::lead::Mine {
+        closed: if worker.retried_as.is_some() {
+            Some("It was started again as a new worker. Write to that one.")
+        } else if merge == StepState::Passed || merge == StepState::Running {
+            Some("Its pull request is merged or being merged, so its work is done. Start a new worker.")
+        } else if worker.archived {
+            Some("It was discarded, so its worktree is gone. Start a new worker.")
+        } else if worker.state == WorkerState::Stopped {
+            Some("It was stopped. Retry starts it again.")
+        } else if matches!(worker.state, WorkerState::Pausing | WorkerState::Paused) {
+            Some(PAUSED)
+        } else {
+            None
+        },
+        plan_id: None,
+        state: crate::lead::name_of(worker.state),
+        model: worker.model,
+        cwd: worker.worktree.cwd,
+        running: worker.state.active(),
+        agent: worker.agent,
+        session_id: Some(worker.session_id).filter(|id| !id.is_empty()),
+        id: worker.id,
+    }
+}
+
+/// The one-task worker in `chat`, whoever started it.
+pub(crate) fn worker_in(db: &Database, chat: &str) -> Option<crate::lead::Mine> {
+    in_chat(db, chat).map(as_mine)
+}
+
+/// Why a paused worker takes no message.
+pub(crate) const PAUSED: &str = "It is paused. Resume it first.";
+
+/// The one-task worker in `chat`.
+fn in_chat(db: &Database, chat: &str) -> Option<Worker> {
+    load_all(db)
+        .into_iter()
+        .rfind(|worker| crate::lead::same_chat(db, &worker.session_id, chat))
+}
+
+/// Whether the first task of the one-task worker in `chat` is still being handed over.
+pub(crate) fn task_on_its_way(db: &Database, chat: &str) -> bool {
+    in_chat(db, chat).is_some_and(|worker| {
+        worker.state == WorkerState::Starting || worker.pause.is_some_and(|pause| pause.unsent)
+    })
+}
+
+/// The state of the one-task worker in `chat`.
+pub(crate) fn state_in(db: &Database, chat: &str) -> Option<String> {
+    in_chat(db, chat).map(|worker| crate::lead::name_of(worker.state))
+}
+
+/// The pause of the one-task worker in `chat`, and whether it is there already.
+pub(crate) fn pause_of(db: &Database, chat: &str) -> Option<(bool, crate::pause::Pause)> {
+    let worker = in_chat(db, chat)?;
+    let paused = worker.state == WorkerState::Paused;
+    worker
+        .pause
+        .filter(|_| paused || worker.state == WorkerState::Pausing)
+        .map(|pause| (paused, pause))
 }
 
 /// User settings for workers; edited in Settings.
@@ -402,7 +565,7 @@ pub(crate) fn protects_from_hibernation(db: &Database, session_id: &str) -> bool
                 worker.get("session_id").and_then(Value::as_str) == Some(session_id)
                     && matches!(
                         worker.get("state").and_then(Value::as_str),
-                        Some("starting" | "running" | "stalled")
+                        Some("starting" | "running" | "stalled" | "pausing")
                     )
             })
         })
@@ -541,7 +704,7 @@ fn collect_worker_session_sets(
             };
             let is_active = !matches!(
                 worker.get("state").and_then(Value::as_str),
-                Some("finished" | "failed" | "stopped")
+                Some("finished" | "failed" | "stopped" | "paused")
             );
             add_worker_session_aliases(db, hosted, session_id, is_active, &mut sets);
         }
@@ -567,7 +730,9 @@ fn collect_worker_session_sets(
                 let is_active = !plan_finished
                     && !matches!(
                         worker.get("status").and_then(Value::as_str),
-                        Some("pending" | "completed" | "failed" | "cancelled" | "skipped")
+                        Some(
+                            "pending" | "completed" | "failed" | "cancelled" | "skipped" | "paused"
+                        )
                     );
                 add_worker_session_aliases(db, hosted, session_id, is_active, &mut sets);
             }
@@ -692,6 +857,23 @@ fn tightest(
         })
 }
 
+/// Why `agent` cannot go on now: a limit of its provider is used up. `None` also when Noyce has
+/// no reading.
+pub(crate) fn used_up(db: &Database, agent: &str) -> Option<String> {
+    let snapshots = db.get_latest_quota_snapshots().unwrap_or_default();
+    let (used, pool, resets) = tightest(&snapshots, &provider_for(agent), Utc::now())?;
+    let until = resets.map_or_else(
+        || "it resets".to_owned(),
+        |at| at.format("%Y-%m-%d %H:%M UTC").to_string(),
+    );
+    (used >= 100.0).then(|| {
+        format!(
+            "{} cannot go on: its {pool} limit is used up until {until}. Resume it then.",
+            agent_label_for_error(agent)
+        )
+    })
+}
+
 /// A provider another worker could use instead.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Alternative {
@@ -796,6 +978,8 @@ pub(crate) struct Probe {
     pub(crate) tail: Vec<String>,
     /// Whether the agent says it is mid-turn; `None` when it cannot say.
     pub(crate) busy: Option<bool>,
+    /// Its terminal host went away (a restart of the computer, a crash) while the agent ran.
+    pub(crate) lost: bool,
 }
 
 /// Letters a report must carry before it is taken as a record of finished work. An agent cut off
@@ -918,6 +1102,7 @@ impl Host for LiveHost {
                     worktree_branch: Some(request.branch.clone()),
                     profile_id: Some(profile.to_owned()),
                     prepared: None,
+                    keep_tree: false,
                 };
                 let response = crate::api::generic_cli::launch_with_db(self.db.clone(), launch)
                     .await
@@ -1000,7 +1185,7 @@ impl Host for LiveHost {
     }
 
     fn probe<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, Probe> {
-        Box::pin(async move { Ok(probe_session(session_id).await) })
+        Box::pin(async move { Ok(probe_chat(&self.db, session_id).await) })
     }
 
     fn stop<'a>(&'a self, session_id: &'a str) -> HostFuture<'a, ()> {
@@ -1008,7 +1193,7 @@ impl Host for LiveHost {
             if let Some(ended) = crate::ssh_host::end_remote(&self.db, session_id).await {
                 return ended;
             }
-            stop_session_fully(session_id).await
+            stop_session_fully(&host_of(&self.db, session_id).await).await
         })
     }
 }
@@ -1181,12 +1366,46 @@ pub(crate) async fn resume_first_message(
     }
 }
 
+/// The terminal host that runs `chat` now: its own, or the one a Resume gave it later.
+async fn host_of(db: &Arc<Mutex<Database>>, chat: &str) -> String {
+    let own = noyce_pty::load_session_record(chat)
+        .is_ok_and(|record| noyce_pty::is_pid_alive(record.host_pid));
+    let target = if own {
+        None
+    } else {
+        db.lock().await.conversation_target(chat).ok().flatten()
+    };
+    target.map_or_else(|| chat.to_owned(), |(host, _, _)| host)
+}
+
+/// [`probe_session`] of the host that runs `chat` now. A chat on another machine that is only cut
+/// off from it for a moment still counts as alive: its agent goes on there.
+pub(crate) async fn probe_chat(db: &Arc<Mutex<Database>>, chat: &str) -> Probe {
+    let mut probe = probe_session(&host_of(db, chat).await).await;
+    if !probe.alive
+        && crate::ssh_remote::find_session(db, chat)
+            .await
+            .is_some_and(|(session, _)| session.state != "ended")
+    {
+        probe.alive = true;
+        probe.lost = false;
+    }
+    probe
+}
+
+/// Whether an agent runs in `chat` on this computer.
+pub(crate) async fn is_live(db: &Arc<Mutex<Database>>, chat: &str) -> bool {
+    noyce_pty::load_session_record(&host_of(db, chat).await)
+        .is_ok_and(|record| noyce_pty::is_pid_alive(record.host_pid))
+}
+
 /// Reads a hosted session straight from the PTY host and the exit record.
 pub(crate) async fn probe_session(session_id: &str) -> Probe {
     let record = noyce_pty::load_session_record(session_id).ok();
     let alive = record
         .as_ref()
         .is_some_and(|r| noyce_pty::is_pid_alive(r.host_pid));
+    let gone = record.is_some();
     let (Some(record), true) = (record, alive) else {
         let exit = noyce_pty::read_exit_info(session_id);
         return Probe {
@@ -1200,6 +1419,9 @@ pub(crate) async fn probe_session(session_id: &str) -> Probe {
                 .is_some_and(|e| e.reason == noyce_pty::ExitReason::Stopped),
             tail: Vec::new(),
             busy: None,
+            // A record without its process is one Noyce has not looked at since.
+            lost: gone
+                || exit.is_some_and(|e| e.reason == noyce_pty::ExitReason::HostLost),
         };
     };
     let screen = noyce_pty::terminal_output(&record, None, None, None)
@@ -1214,6 +1436,7 @@ pub(crate) async fn probe_session(session_id: &str) -> Probe {
         stopped: false,
         tail: tail_of(&screen),
         busy,
+        lost: false,
     }
 }
 
@@ -1297,7 +1520,7 @@ fn parse_time(raw: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(raw).map_or_else(|_| Utc::now(), |t| t.to_utc())
 }
 
-fn digest_of(lines: &[String]) -> u64 {
+pub(crate) fn digest_of(lines: &[String]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     lines.hash(&mut hasher);
@@ -1383,13 +1606,30 @@ impl Supervisor {
         load_all(&guard).into_iter().find(|w| w.id == id)
     }
 
-    /// Applies `change` to one stored worker under the store lock.
+    /// Applies `change` to one stored worker under the store lock, and tells its main chat when
+    /// that is news to it.
     async fn update<R>(&self, id: &str, change: impl FnOnce(&mut Worker) -> R) -> Option<R> {
         let _store = STORE.lock().await;
         let guard = self.db.lock().await;
         let mut all = load_all(&guard);
         let worker = all.iter_mut().find(|w| w.id == id)?;
+        let before = news(worker);
         let result = change(worker);
+        let now = news(worker);
+        let (lead, who) = (
+            worker.lead_id.clone(),
+            format!("{} ({})", worker.id, worker.agent),
+        );
+        let key = worker.id.clone();
+        crate::lead::tell(
+            &guard,
+            &lead,
+            &key,
+            &who,
+            &mut worker.told,
+            before.as_ref(),
+            now.as_ref(),
+        );
         save_all(&guard, &all);
         Some(result)
     }
@@ -1409,7 +1649,7 @@ impl Supervisor {
             let snapshots = guard.get_latest_quota_snapshots().unwrap_or_default();
             let workers: Vec<Worker> = load_all(guard)
                 .into_iter()
-                .filter(|w| w.lead_id == lead)
+                .filter(|w| crate::lead::same_chat(guard, &w.lead_id, &lead))
                 .collect();
             (snapshots, workers)
         })
@@ -1550,6 +1790,11 @@ impl Supervisor {
             archived: false,
             digest: 0,
             seen_busy: false,
+            waiting: None,
+            told: 0,
+            next: None,
+            base: None,
+            pause: None,
         };
         if let Err(error) = write_task_file(&launched.worktree, &task).await {
             let _ = self.host.stop(&launched.session_id).await;
@@ -1575,12 +1820,15 @@ impl Supervisor {
         let Some(worker) = self.get(id).await else {
             return;
         };
-        let prev_state = worker.state;
         let sent = self
             .host
             .send_task(&worker.session_id, &prompt_text())
             .await;
         self.update(id, |w| {
+            // A pause that came meanwhile may go on.
+            if let Some(pause) = &mut w.pause {
+                pause.unsent = false;
+            }
             if w.state != WorkerState::Starting {
                 return;
             }
@@ -1596,9 +1844,6 @@ impl Supervisor {
             }
         })
         .await;
-        if let Some(updated) = self.get(id).await {
-            self.ping_spawner(&updated, prev_state).await;
-        }
     }
 
     /// Settles a worker whose first message a restart cut off (still Starting): Running once the
@@ -1610,7 +1855,6 @@ impl Supervisor {
         if worker.state != WorkerState::Starting {
             return;
         }
-        let prev_state = worker.state;
         let resumed = resume_first_message(&*self.host, &worker.session_id, &worker.worktree.cwd);
         let sent = self.on_host(id, resumed).await;
         self.update(id, |w| {
@@ -1627,9 +1871,6 @@ impl Supervisor {
             }
         })
         .await;
-        if let Some(updated) = self.get(id).await {
-            self.ping_spawner(&updated, prev_state).await;
-        }
     }
 
     /// Runs `work` for a worker whose chat runs on an SSH target on that host (see `ssh_host`).
@@ -1644,7 +1885,7 @@ impl Supervisor {
             let guard = self.db.lock().await;
             load_all(&guard)
                 .into_iter()
-                .filter(|w| w.state.active())
+                .filter(|w| w.state.active() || w.state == WorkerState::Paused)
                 .map(|w| w.id)
                 .collect()
         };
@@ -1662,21 +1903,40 @@ impl Supervisor {
         let Some(worker) = self.get(id).await else {
             return;
         };
-        if !worker.state.active() {
+        if worker.state == WorkerState::Pausing {
+            return self.settle_pause(&worker).await;
+        }
+        if !worker.state.active() && worker.state != WorkerState::Paused {
             return;
         }
-        let Ok(probe) = self.host.probe(&worker.session_id).await else {
+        let Ok(mut probe) = self.host.probe(&worker.session_id).await else {
             return;
         };
+        if worker.state == WorkerState::Paused {
+            // The person wrote in its chat, or resumed it there.
+            if probe.alive && probe.busy != Some(false) {
+                self.expect_message(&worker.session_id, "").await;
+                self.took_message(id).await;
+            }
+            return;
+        }
         let now = Utc::now();
         let stall_after = {
             let guard = self.db.lock().await;
             let minutes = load_settings(&guard).stall_minutes.max(0.0);
             Duration::from_secs_f64(minutes * 60.0)
         };
-        let report = read_report(&worker.worktree).await;
-        let reported = reported_work(report.as_deref());
         let digest = digest_of(&probe.tail);
+        // What it said before the last message from its main chat is not its answer to it.
+        let base = worker.base.as_ref();
+        let report = read_report(&worker.worktree)
+            .await
+            .filter(|text| base.is_none_or(|it| it.report != report_digest(Some(text))));
+        let reported = reported_work(report.as_deref());
+        let tail = probe.tail.clone();
+        if base.is_some_and(|it| it.tail == digest) {
+            probe.tail.clear();
+        }
         let changed = probe.alive && digest != worker.digest;
         let last_output = if changed {
             now
@@ -1684,14 +1944,13 @@ impl Supervisor {
             parse_time(&worker.last_output_at)
         };
         let quiet = (now - last_output).to_std().unwrap_or_default();
-        let last_line = probe
-            .tail
+        let last_line = tail
             .iter()
             .rev()
             .find(|line| worker_output_line(line))
             .map_or_else(|| worker.last_line.clone(), |line| line.trim().to_owned());
         let seen_busy = worker.seen_busy || probe.busy == Some(true);
-        let tail_text = probe.tail.join("\n");
+        let tail_text = tail.join("\n");
         let signed_out = worker.state == WorkerState::Starting
             && probe.alive
             && is_claude_first_run(&worker.agent, &probe.tail);
@@ -1709,6 +1968,8 @@ impl Supervisor {
         } else if signed_out {
             Outcome::Failed(SIGNED_OUT.to_owned())
         } else if probe.busy != Some(true)
+            // An error from before the message stands on the screen until the agent goes on.
+            && (base.is_none() || quiet >= self.timing.settle)
             && matches!(
                 noyce_core::worker_lifecycle::turn_outcome(&probe.tail),
                 noyce_core::worker_lifecycle::TurnOutcome::Failed
@@ -1729,6 +1990,8 @@ impl Supervisor {
                 Outcome::Failed(format!(
                     "The agent exited with code {code} before it finished. Open the worker's chat to read what it printed, fix the cause, then Retry."
                 ))
+            } else if probe.lost {
+                Outcome::Lost
             } else if probe.exit_code.is_some() {
                 Outcome::Failed(
                     "The agent's session ended without leaving a report, so Noyce cannot tell whether the task is complete and will not open a pull request for it. Open the worker's chat to check, then Retry or finish it by hand.".to_owned(),
@@ -1746,7 +2009,6 @@ impl Supervisor {
             Outcome::Running
         };
         let finished = matches!(outcome, Outcome::Finished);
-        let prev_state = worker.state;
         self.update(id, |w| {
             if !w.state.active() {
                 return;
@@ -1778,6 +2040,10 @@ impl Supervisor {
                 Outcome::Stopped => {
                     w.state = WorkerState::Stopped;
                     w.finished_at = Some(now.to_rfc3339());
+                }
+                Outcome::Lost => {
+                    w.state = WorkerState::Pausing;
+                    w.pause = Some(crate::pause::Pause::lost());
                 }
                 Outcome::Stalled => w.state = WorkerState::Stalled,
                 Outcome::Running => w.state = WorkerState::Running,
@@ -1814,7 +2080,6 @@ impl Supervisor {
             self.advance(id).await;
         }
         if let Some(updated) = self.get(id).await {
-            self.ping_spawner(&updated, prev_state).await;
             let pending = crate::approvals::global().pending();
             let guard = self.db.lock().await;
             let attention = derive_attention(
@@ -1823,7 +2088,7 @@ impl Supervisor {
                 lookup_session_state(&guard, &updated.session_id),
                 pending_request_kind(&guard, &pending, &updated.session_id),
                 None,
-                &probe.tail,
+                &tail,
                 &updated.agent,
             );
             if attention.needs_user {
@@ -1836,93 +2101,114 @@ impl Supervisor {
                     &attention,
                 );
             }
+            drop(guard);
+            let waiting = Some(attention)
+                .filter(|it| it.needs_user && it.kind.as_deref() != Some("stalled"));
+            if updated.waiting != waiting {
+                self.update(id, |w| w.waiting = waiting).await;
+            }
         }
     }
 
-    /// Delivers a concise, deduped status ping to the spawner session when a worker transitions
-    /// to `Finished`, `Failed`, or `Stalled` (fail-open).
-    pub(crate) async fn ping_spawner(&self, worker: &Worker, prev_state: WorkerState) {
-        if worker.state == prev_state || worker.lead_id.trim().is_empty() {
-            return;
-        }
-        let state_slug = match worker.state {
-            WorkerState::Finished => "finished",
-            WorkerState::Failed => "failed",
-            WorkerState::Stalled => "stalled",
-            _ => return,
-        };
-        let detail = match worker.state {
-            WorkerState::Finished => worker
-                .report
-                .as_deref()
-                .and_then(|r| r.lines().find(|l| !l.trim().is_empty()))
-                .map(str::trim)
-                .unwrap_or("Worktree ready for review."),
-            WorkerState::Failed => worker.error.as_deref().unwrap_or("Worker failed."),
-            WorkerState::Stalled => "Worker stalled with no recent output.",
-            _ => return,
-        };
-        let summary: String = noyce_core::redact::redact_chat_content(detail)
-            .chars()
-            .take(240)
-            .collect();
-        let ping_text = format!(
-            "[Worker {} ({}) {}] {}",
-            worker.id, worker.agent, state_slug, summary
-        );
-        let dedup_key = format!("worker-ping:{}:{state_slug}", worker.id);
-        let (should_ping, has_session) = {
+    /// Notes what the worker in `chat` shows and has reported right before the message `message`
+    /// from its main chat goes in, and saves it, so a restart in between is settled too. Returns
+    /// the worker for [`Self::took_message`]; `None` when no one-task worker runs there.
+    pub(crate) async fn expect_message(&self, chat: &str, message: &str) -> Option<String> {
+        let worker = {
             let guard = self.db.lock().await;
-            let ok = matches!(
-                guard.automation_notice(&dedup_key, &worker.lead_id, &ping_text),
-                Ok(true)
-            );
-            let known = guard.session_exists(&worker.lead_id).unwrap_or(false)
-                || guard
-                    .conversation_launch(&worker.lead_id)
-                    .ok()
-                    .flatten()
-                    .is_some();
-            (ok, known)
+            load_all(&guard)
+                .into_iter()
+                .find(|w| crate::lead::same_chat(&guard, &w.session_id, chat))?
         };
-        if !should_ping {
-            return;
-        }
-        let msg_id = format!("worker-ping-{}-{state_slug}", worker.id);
-        let has_live_host = {
-            let guard = self.db.lock().await;
-            let sessions = guard.list_active_sessions(usize::MAX).unwrap_or_default();
-            let hosted = noyce_pty::list_active_sessions();
-            crate::remote::conversation_host(&guard, &worker.lead_id, &sessions, &hosted)
-                .ok()
-                .flatten()
-                .is_some()
-        };
-        if has_live_host {
-            match crate::project_trust::unwatched_chat(
-                &self.db,
-                &worker.lead_id,
-                crate::deliver_conversation_prompt(&self.db, &worker.lead_id, &ping_text),
-            )
+        let report = self
+            .on_host(&worker.id, read_report(&worker.worktree))
+            .await;
+        let tail = self
+            .host
+            .probe(&worker.session_id)
             .await
+            .map(|probe| probe.tail)
+            .unwrap_or_default();
+        let next = Baseline {
+            message: message.to_owned(),
+            report: report_digest(report.as_deref()),
+            tail: digest_of(&tail),
+        };
+        self.update(&worker.id, |w| w.next = Some(next)).await;
+        Some(worker.id)
+    }
+
+    /// The agent has the message [`Self::expect_message`] prepared for.
+    pub(crate) async fn took_message(&self, id: &str) {
+        self.update(id, take_message).await;
+    }
+
+    /// Sends a running worker on its way to a pause; `message` is the one that asks it.
+    pub(crate) async fn pause(&self, id: &str, message: &str, now: bool) -> Result<(), String> {
+        let gone = || "That worker is not running any more.".to_owned();
+        let worker = self.get(id).await.ok_or_else(gone)?;
+        let mut pause = self
+            .on_host(
+                id,
+                crate::pause::Pause::ask(&worker.worktree.cwd, message, now),
+            )
+            .await;
+        self.update(id, |w| {
+            if w.state == WorkerState::Pausing
+                && let Some(asked) = &mut w.pause
             {
-                Ok(()) => return,
-                Err(crate::HandoffError::Busy | crate::HandoffError::NotReady) => {}
-                Err(error) => {
-                    tracing::debug!(
-                        worker = %worker.id,
-                        spawner = %worker.lead_id,
-                        %error,
-                        "worker-to-spawner ping skipped (fail-open)"
-                    );
-                    return;
-                }
+                asked.now |= now;
+            } else if w.state.active() {
+                pause.unsent = w.state == WorkerState::Starting;
+                w.state = WorkerState::Pausing;
+                w.pause = Some(pause);
+            } else {
+                return Err(gone());
             }
-        }
-        if has_session {
-            let guard = self.db.lock().await;
-            let _ = guard.schedule_message(&msg_id, &worker.lead_id, &ping_text, 0);
-        }
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|| Err(gone()))
+    }
+
+    /// One look at a worker on its way to a pause.
+    async fn settle_pause(&self, worker: &Worker) {
+        let Some(pause) = &worker.pause else {
+            return;
+        };
+        let (seen, paused) = crate::pause::settle(
+            &*self.host,
+            &worker.session_id,
+            &worker.worktree.cwd,
+            pause,
+            Utc::now(),
+        )
+        .await;
+        self.update(&worker.id, |w| {
+            // What was asked or handed over during the look stays.
+            let Some(kept) = w.pause.take().filter(|_| w.state == WorkerState::Pausing) else {
+                return;
+            };
+            w.pause = Some(crate::pause::Pause {
+                now: kept.now,
+                unsent: kept.unsent,
+                ..seen
+            });
+            if paused {
+                w.state = WorkerState::Paused;
+                w.waiting = None;
+            }
+        })
+        .await;
+    }
+
+    /// Notes why a paused or failed worker could not go on.
+    pub(crate) async fn note_pause(&self, id: &str, why: &str) {
+        self.update(id, |w| match &mut w.pause {
+            Some(pause) => pause.note = Some(why.to_owned()),
+            None => w.error = Some(why.to_owned()),
+        })
+        .await;
     }
 
     /// Stops the worker's PTY. The worker only reads as stopped once the process is gone.
@@ -1933,8 +2219,9 @@ impl Supervisor {
             .ok_or_else(|| "That worker no longer exists. Reload the Workers list.".to_owned())?;
         self.host.stop(&worker.session_id).await?;
         self.update(id, |w| {
-            if w.state.active() {
+            if w.state.active() || w.state == WorkerState::Paused {
                 w.state = WorkerState::Stopped;
+                w.pause = None;
                 w.finished_at = Some(now_string());
             }
         })
@@ -1980,8 +2267,9 @@ impl Supervisor {
         }
         let updated = self
             .update(id, |w| {
-                if w.state.active() {
+                if w.state.active() || w.state == WorkerState::Paused {
                     w.state = WorkerState::Stopped;
+                    w.pause = None;
                     w.finished_at = Some(now_string());
                 }
                 w.archived = true;
@@ -2002,10 +2290,10 @@ impl Supervisor {
         let old = self.get(id).await.ok_or_else(|| {
             StartError::Invalid("That worker no longer exists. Reload the Workers list.".to_owned())
         })?;
-        if old.state == WorkerState::Finished
-            || old.state == WorkerState::Running
-            || old.state == WorkerState::Starting
-        {
+        if !matches!(
+            old.state,
+            WorkerState::Failed | WorkerState::Stopped | WorkerState::Stalled
+        ) {
             return Err(StartError::Invalid(
                 "Only a failed, stopped or stalled worker can be retried. Stop it first if you want to start over."
                     .to_owned(),
@@ -2101,6 +2389,10 @@ impl Supervisor {
 
     async fn finish_step(&self, id: &str, name: &str, state: StepState, detail: String) {
         self.update(id, |w| {
+            // A message from the main chat set it to work again meanwhile: this step is due anew.
+            if w.state != WorkerState::Finished {
+                return;
+            }
             let step = &mut w.steps[step_index(name)];
             step.state = state;
             step.detail = detail;
@@ -2234,6 +2526,10 @@ impl Supervisor {
             wt::git_push(Path::new(&record.path))
                 .await
                 .map_err(|e| format!("The branch could not be pushed: {e} Fix the remote or sign-in, then press Open PR again."))?;
+            // After a message from the main chat the pull request is there already.
+            if worker.pr_url.is_some() {
+                return Ok(None);
+            }
             self.forge
                 .create_pr(
                     Path::new(&record.path),
@@ -2246,11 +2542,21 @@ impl Supervisor {
                     },
                 )
                 .await
+                .map(Some)
                 .map_err(|e| e.message)
         }
         .await;
         match result {
-            Ok(created) => {
+            Ok(None) => {
+                self.finish_step(
+                    id,
+                    "pr",
+                    StepState::Passed,
+                    "Pushed the new commits to the open pull request.".to_owned(),
+                )
+                .await;
+            }
+            Ok(Some(created)) => {
                 let url = created.url.clone();
                 self.update(id, |w| {
                     w.pr_url = Some(created.url.clone());
@@ -2371,6 +2677,8 @@ enum Outcome {
     Finished,
     Failed(String),
     Stopped,
+    /// Its agent closed with Noyce or the computer, not with its work.
+    Lost,
     Stalled,
     Running,
     Unchanged,
@@ -2497,6 +2805,22 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
                         step.state = StepState::Pending;
                     }
                 }
+                // Or it came between a message from the main chat and the note that it arrived.
+                if let Some(next) = &worker.next
+                    && guard
+                        .get_scheduled_message(&worker.session_id, &next.message)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|it| {
+                            matches!(it.status.as_str(), "delivered" | "delivering" | "uncertain")
+                        })
+                {
+                    take_message(worker);
+                }
+                // Nothing is handing over its first task any more.
+                if let Some(pause) = &mut worker.pause {
+                    pause.unsent = false;
+                }
             }
             save_all(&guard, &all);
             all.into_iter()
@@ -2526,15 +2850,16 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
     })
 }
 
-fn worker_json(worker: &Worker) -> Value {
+pub(crate) fn worker_json(worker: &Worker) -> Value {
     worker_json_with_attention(worker, None)
 }
 
 fn worker_json_with_attention(worker: &Worker, attention: Option<&WorkerAttention>) -> Value {
     let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
-        object.remove("digest");
-        object.remove("seen_busy");
+        for inner in ["digest", "seen_busy", "waiting", "told", "next", "base"] {
+            object.remove(inner);
+        }
         object.insert(
             "worktree_path".into(),
             json!(noyce_platform::workspaces::display_path(Path::new(
@@ -2580,6 +2905,7 @@ fn worker_summary_json(workers: &[Worker], attentions: &[WorkerAttention]) -> Va
         "active": active,
         "needs_user": needs_user,
         "stalled": stalled,
+        "paused": workers.iter().filter(|w| w.state == WorkerState::Paused).count(),
         "finished": finished,
         "failed": failed,
         "total": workers.len(),
@@ -2712,7 +3038,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             let workers_for_read = workers.clone();
             let pending = crate::approvals::global().pending();
             let installs = agent_installs_now().await;
-            let Some((agents, auto_merge, attentions)) = crate::reads::read(db, move |guard| {
+            let Some((agents, auto_merge, attentions, messages)) = crate::reads::read(db, move |guard| {
                 let settings = load_settings(guard);
                 let attentions = workers_for_read
                     .iter()
@@ -2740,6 +3066,13 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                         .iter()
                         .any(|l| l == &lead_for_read),
                     attentions,
+                    crate::lead::last_messages(
+                        guard,
+                        &workers_for_read
+                            .iter()
+                            .map(|w| w.session_id.as_str())
+                            .collect::<Vec<_>>(),
+                    ),
                 )
             })
             .await
@@ -2749,7 +3082,11 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             let worker_values = workers
                 .iter()
                 .zip(attentions.iter())
-                .map(|(w, a)| worker_json_with_attention(w, Some(a)))
+                .map(|(w, a)| {
+                    let mut value = worker_json_with_attention(w, Some(a));
+                    value["last_message"] = json!(messages.get(&w.session_id));
+                    value
+                })
                 .collect::<Vec<_>>();
             let summary = worker_summary_json(&workers, &attentions);
             json!({
@@ -2799,6 +3136,12 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 crate::ssh_host::scoped_session(db, &lead, supervisor.retry(text("id"))).await,
                 "workers_retry",
             )
+        }
+        "workers_message" | "workers_read" | "workers_pause" | "workers_resume" => {
+            crate::lead::command(db, request).await
+        }
+        "workers_stop" if request.get("lead_id").is_some() => {
+            crate::lead::command(db, request).await
         }
         "workers_stop" => match Supervisor::live(db).stop(text("id")).await {
             Ok(worker) => {

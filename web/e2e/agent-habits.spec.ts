@@ -10,6 +10,8 @@ test('agent habits persist defaults and independent project overrides with inher
   await expect(forbidden).toHaveAttribute('aria-checked', 'false');
   await limits.click();
   await expect(limits).toHaveAttribute('aria-checked', 'false');
+  const workers = dialog.getByRole('switch', { name: 'Use Noyce workers for work an agent hands off', exact: true });
+  await expect(workers).toHaveAttribute('aria-checked', 'true');
   await dialog.getByRole('combobox', { name: 'Habits for' }).click();
   const project = page.getByRole('option').filter({ hasNotText: 'All projects' }).first();
   const folder = await project.innerText();
@@ -18,6 +20,8 @@ test('agent habits persist defaults and independent project overrides with inher
   await expect(override).toHaveAttribute('aria-checked', 'false');
   await expect(limits).toBeDisabled();
   await override.click();
+  await workers.click();
+  await expect(workers).toHaveAttribute('aria-checked', 'false');
   await forbidden.click();
   await expect(forbidden).toHaveAttribute('aria-checked', 'true');
   await page.reload();
@@ -25,8 +29,10 @@ test('agent habits persist defaults and independent project overrides with inher
   await dialog.getByRole('button', { name: 'Agent habits', exact: true }).click();
   await expect(limits).toHaveAttribute('aria-checked', 'false');
   await expect(forbidden).toHaveAttribute('aria-checked', 'false');
+  await expect(workers).toHaveAttribute('aria-checked', 'true');
   await dialog.getByRole('combobox', { name: 'Habits for' }).click();
   await page.getByRole('option', { name: folder, exact: true }).click();
+  await expect(workers).toHaveAttribute('aria-checked', 'false');
   await expect(forbidden).toHaveAttribute('aria-checked', 'true');
   await override.click();
   await expect(forbidden).toHaveAttribute('aria-checked', 'false');

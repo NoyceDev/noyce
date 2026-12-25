@@ -87,7 +87,9 @@ const COMMANDS: &[Command] = &[
         "id! step!",
         Some("Go on with a worker's work"),
     ),
-    ("workers_stop", "id!", None),
+    ("workers_stop", "id lead_id plan_id worker_id", None),
+    ("workers_pause", "lead_id! plan_id worker_id now", None),
+    ("workers_resume", "lead_id! plan_id worker_id", None),
     (
         "workers_discard",
         "id! force",
@@ -326,6 +328,9 @@ const COMMANDS: &[Command] = &[
     ),
     ("restart_agent", "session_id!", None),
     ("agent_exit", "session_id!", None),
+    ("reopen_list", "", None),
+    ("reopen_chats", "sessions! workers_go_on", None),
+    ("reopen_dismiss", "sessions!", None),
     ("background", "session_id!", None),
     (
         "reopen_in_terminal",

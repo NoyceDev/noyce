@@ -176,6 +176,8 @@ export interface Message {
   at: string;
   /** What the agent said while thinking: shown in a quieter style, between its replies. */
   thought?: boolean;
+  /** The main chat of this worker sent it, not the person. The daemon says so from its own record, never from the text. */
+  fromLead?: boolean;
   /** Monotonic SQLite row sequence for persistent Remote catch-up. */
   seq?: number;
 }

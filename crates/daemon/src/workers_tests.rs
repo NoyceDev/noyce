@@ -881,6 +881,7 @@ fn cancellation_and_idle_without_report_are_not_worker_completion() {
         stopped: false,
         tail: vec![],
         busy: Some(false),
+        lost: false,
     };
     // Going quiet between turns is not finishing a task.
     assert!(!worker_completion_evidence(&probe, false));
@@ -1053,6 +1054,7 @@ fn clean_end_of_turn_with_output_is_completion() {
             ">".into(),
         ],
         busy: Some(false),
+        lost: false,
     };
     assert!(!worker_completion_evidence(&probe, false));
 }
@@ -1112,7 +1114,7 @@ async fn worker_transition_pings_spawner_once_per_state() {
         .until(&worker.id, "finished", |w| w.state == WorkerState::Finished)
         .await;
 
-    // The state turns Finished before `advance` and `ping_spawner` run, so wait for the ping.
+    // The ping is queued with the change of state.
     let msg_id = format!("worker-ping-{}-finished", worker.id);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let queued = loop {
@@ -1135,10 +1137,10 @@ async fn worker_transition_pings_spawner_once_per_state() {
     assert!(queued.text.contains(&worker.id));
     assert!(queued.text.contains("finished"));
 
-    // Calling ping_spawner again for the same state is deduped.
-    rig.supervisor
-        .ping_spawner(&finished, WorkerState::Running)
-        .await;
+    // More looks at the same state say nothing more.
+    rig.supervisor.update(&finished.id, |_| ()).await;
+    rig.supervisor.tick().await;
+    assert_eq!(pings(&rig, &worker.id).await.len(), 1);
     assert!(
         rig.supervisor
             .db
@@ -1592,6 +1594,7 @@ fn failed_turn_overrides_report_and_busy_is_not_completion() {
             exit_code: None,
             stopped: false,
             busy: Some(false),
+            lost: false,
             tail: vec![tail.into()],
         };
         assert!(!worker_completion_evidence(&probe, true), "{tail}");
@@ -1601,7 +1604,310 @@ fn failed_turn_overrides_report_and_busy_is_not_completion() {
         exit_code: None,
         stopped: false,
         busy: Some(true),
+        lost: false,
         tail: vec!["working".into()],
     };
     assert!(!worker_completion_evidence(&probe, true));
+}
+
+/// IDs of what the main chat `lead-1` was told about a worker, oldest first.
+async fn pings(rig: &Rig, worker: &str) -> Vec<String> {
+    let mut found: Vec<String> = rig
+        .supervisor
+        .db
+        .lock()
+        .await
+        .scheduled_messages("lead-1")
+        .expect("queue")
+        .into_iter()
+        .filter_map(|it| {
+            it.id
+                .strip_prefix(&format!("worker-ping-{worker}-"))
+                .map(str::to_owned)
+        })
+        .collect();
+    found.reverse();
+    found
+}
+
+async fn know_lead(rig: &Rig) {
+    let guard = rig.supervisor.db.lock().await;
+    for lead in ["lead-1", "lead-2"] {
+        guard
+            .save_conversation_launch(lead, "claude-code", "/noyce-test-lead-elsewhere", None)
+            .expect("lead");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sets_a_finished_worker_to_work_and_its_report_counts_anew() {
+    if !crate::isolated_home(
+        "workers::tests::a_message_sets_a_finished_worker_to_work_and_its_report_counts_anew",
+    ) {
+        return;
+    }
+    let rig = rig(REPORT_THEN_LINGER, 300);
+    know_lead(&rig).await;
+    rig.settings(|s| s.checks_command = "echo ok".into()).await;
+    let worker = rig.start().await;
+    let checked = |w: &Worker| w.state == WorkerState::Finished && w.steps[0].state == StepState::Passed;
+    let done = rig.until(&worker.id, "first finish", checked).await;
+    let tree = PathBuf::from(&done.worktree.path);
+    std::fs::write(tree.join("one.txt"), "1\n").expect("work");
+    rig.supervisor.open_pr(&worker.id).await;
+    assert_eq!(rig.forge.created.lock().expect("created").len(), 1);
+
+    let id = rig
+        .supervisor
+        .expect_message(&worker.session_id, "worker-lead-1")
+        .await
+        .expect("a worker's chat");
+    assert_eq!(id, worker.id);
+    // Until the agent has the message, the worker stays as it was.
+    assert_eq!(rig.supervisor.get(&id).await.expect("worker").state, WorkerState::Finished);
+    rig.supervisor.took_message(&id).await;
+    let again = rig.supervisor.get(&id).await.expect("worker");
+    assert_eq!(again.state, WorkerState::Running);
+    assert_eq!((again.report, again.finished_at), (None, None));
+    assert_eq!(again.steps[0].state, StepState::Pending);
+    // The old report is still in the folder, and is not the answer to the message.
+    for _ in 0..8 {
+        rig.supervisor.tick().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(rig.supervisor.get(&id).await.expect("worker").state, WorkerState::Running);
+
+    std::fs::write(tree.join("two.txt"), "2\n").expect("work");
+    std::fs::write(tree.join(REPORT_FILE), "Second round done\n").expect("report");
+    let second = rig.until(&id, "second finish", checked).await;
+    assert!(second.report.as_deref().unwrap_or("").contains("Second round"));
+    assert_eq!(pings(&rig, &id).await, ["finished", "finished-1"]);
+
+    // The open pull request gets the new commits; there is no second one.
+    rig.supervisor.open_pr(&id).await;
+    let after = rig.supervisor.get(&id).await.expect("worker");
+    assert_eq!(after.steps[1].state, StepState::Passed, "{:?}", after.steps[1]);
+    assert_eq!(rig.forge.created.lock().expect("created").len(), 1);
+    let pushed = git(
+        &rig.repo,
+        &["ls-tree", "--name-only", &format!("origin/{}", worker.worktree.branch)],
+    );
+    assert!(pushed.contains("two.txt"), "{pushed}");
+    rig.cleanup(&worker).await;
+}
+
+#[test]
+fn a_message_taken_right_before_a_restart_still_sets_the_worker_to_work() {
+    let base = Baseline {
+        message: "worker-lead-1".into(),
+        report: Some(1),
+        tail: 2,
+    };
+    let mut worker: Worker = serde_json::from_value(json!({
+        "id": "one", "lead_id": "lead-1", "agent": "codex", "agent_name": "Codex", "provider": "codex",
+        "task": "Work", "session_id": "chat", "state": "failed", "started_at": "", "finished_at": "x",
+        "last_output_at": "", "last_line": "", "limit_used_pct": null, "report": null, "error": "It crashed",
+        "steps": fresh_steps(), "pr_url": null, "pr_number": null, "retried_as": null,
+        "worktree": {"session_id": "chat", "repo": "/r", "path": "/t", "cwd": "/t", "branch": "worker/x",
+            "base_branch": "main", "base_commit": "0", "created_at": ""},
+    }))
+    .expect("a worker saved before messages existed");
+    assert_eq!((worker.told, &worker.next, &worker.base), (0, &None, &None));
+    take_message(&mut worker);
+    assert_eq!(worker.state, WorkerState::Failed, "no message, no change");
+    worker.next = Some(base.clone());
+    let saved = serde_json::to_string(&worker).expect("json");
+    let mut worker: Worker = serde_json::from_str(&saved).expect("after the restart");
+    take_message(&mut worker);
+    assert_eq!(worker.state, WorkerState::Running);
+    assert_eq!((worker.error, worker.next, worker.base), (None, None, Some(base)));
+    assert_eq!(worker.told, 1, "an ID used before is not used again");
+}
+
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_main_chat_hears_once_that_a_worker_waits_for_the_person() {
+    if !crate::isolated_home(
+        "workers::tests::the_main_chat_hears_once_that_a_worker_waits_for_the_person",
+    ) {
+        return;
+    }
+    let rig = rig("echo 'Do you trust the files in this folder?'; sleep 60", 300);
+    know_lead(&rig).await;
+    let worker = rig.start().await;
+    let waiting = rig
+        .until(&worker.id, "the question", |w| w.waiting.is_some())
+        .await;
+    assert_eq!(waiting.state, WorkerState::Running);
+    for _ in 0..3 {
+        rig.supervisor.tick().await;
+    }
+    assert_eq!(pings(&rig, &worker.id).await, ["waiting-trust"]);
+    let guard = rig.supervisor.db.lock().await;
+    let text = guard.scheduled_messages("lead-1").expect("queue").remove(0).text;
+    assert!(text.contains("Only the person can answer it"), "{text}");
+    // The person's own notice stays.
+    assert!(
+        guard
+            .automation_notices()
+            .expect("notices")
+            .iter()
+            .any(|it| !it.id.starts_with("worker-ping"))
+    );
+    drop(guard);
+    rig.cleanup(&worker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_one_task_worker_answers_only_to_its_main_chat() {
+    if !crate::isolated_home("workers::tests::a_one_task_worker_answers_only_to_its_main_chat") {
+        return;
+    }
+    let rig = rig(HELLO_THEN_SILENT, 300);
+    know_lead(&rig).await;
+    let worker = rig.start().await;
+    rig.until(&worker.id, "output", |w| w.last_line.contains("hello"))
+        .await;
+    let db = &rig.supervisor.db;
+    let ask = |kind: &str, lead: &str| {
+        json!({"type": kind, "lead_id": lead, "worker_id": worker.id, "text": "Go on"})
+    };
+    for kind in ["workers_message", "workers_read", "workers_stop"] {
+        let refused = remote_command(db, &ask(kind, "lead-2")).await;
+        assert_eq!(refused["type"], "error", "{kind}: {refused}");
+    }
+    assert!(probe_session(&worker.session_id).await.alive);
+    // It keeps no transcript Noyce reads, so its screen is what there is.
+    let read = remote_command(db, &ask("workers_read", "lead-1")).await;
+    assert!(
+        read["screen"].as_str().unwrap_or("").contains("hello-from-worker"),
+        "{read}"
+    );
+    let stopped = remote_command(db, &ask("workers_stop", "lead-1")).await;
+    assert_eq!(stopped["worker"]["state"], "stopped", "{stopped}");
+    assert!(!probe_session(&worker.session_id).await.alive);
+    assert!(PathBuf::from(&worker.worktree.path).exists(), "its worktree stays");
+    let late = remote_command(db, &ask("workers_message", "lead-1")).await;
+    assert_eq!(late["messages"][0]["delivery"], "failed", "{late}");
+    let listed = remote_command(db, &json!({"type": "workers_list", "lead_id": "lead-1"})).await;
+    for inner in ["told", "next", "base", "waiting", "digest"] {
+        assert!(listed["workers"][0].get(inner).is_none(), "{inner} is not for the console");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_worker_closes_its_agent_stays_paused_and_is_told_once() {
+    if !crate::isolated_home(
+        "workers::tests::a_paused_worker_closes_its_agent_stays_paused_and_is_told_once",
+    ) {
+        return;
+    }
+    let rig = rig(HELLO_THEN_SILENT, 300);
+    know_lead(&rig).await;
+    let started = rig.start().await;
+    let worker = rig
+        .until(&started.id, "running", |w| w.state == WorkerState::Running)
+        .await;
+    let id = worker.id.as_str();
+    let chat = worker.session_id.as_str();
+    rig.supervisor.pause(id, "worker-lead-p", false).await.expect("pause");
+    {
+        let guard = rig.supervisor.db.lock().await;
+        assert!(crate::pause::holds(&guard, chat, "worker-lead-other"));
+        assert!(!crate::pause::holds(&guard, chat, "worker-lead-p"));
+        assert!(protects_from_hibernation(&guard, chat));
+    }
+    // The message that asks for it sets nothing to work again.
+    rig.supervisor.expect_message(chat, "worker-lead-p").await;
+    rig.supervisor.took_message(id).await;
+    assert_eq!(rig.supervisor.get(id).await.expect("worker").state, WorkerState::Pausing);
+
+    std::fs::write(Path::new(&worker.worktree.cwd).join(".noyce/worker/STATE.md"), "next: more\n")
+        .expect("note");
+    std::fs::write(Path::new(&worker.worktree.path).join("left.txt"), "left").expect("work");
+    let paused = rig
+        .until(id, "paused", |w| w.state == WorkerState::Paused)
+        .await;
+    assert!(!probe_session(chat).await.alive, "its agent is closed");
+    assert!(Path::new(&worker.worktree.path).join("left.txt").exists());
+    let note = paused.pause.and_then(|it| it.note).expect("note");
+    assert_eq!(note, "Paused. 1 file is not committed; it is still in its folder.");
+    // Not failed at the next look, nor after a restart: what is stored says it all.
+    for _ in 0..3 {
+        rig.supervisor.tick().await;
+    }
+    let after = rig.supervisor.get(id).await.expect("worker");
+    assert_eq!((after.state, after.error), (WorkerState::Paused, None));
+    assert_eq!(pings(&rig, id).await, ["paused"]);
+    assert!(rig.supervisor.retry(id).await.is_err(), "nothing starts it anew");
+
+    // It goes on.
+    rig.supervisor.expect_message(chat, "worker-lead-q").await;
+    rig.supervisor.took_message(id).await;
+    let on = rig.supervisor.get(id).await.expect("worker");
+    assert_eq!((on.state, on.pause), (WorkerState::Running, None));
+    rig.supervisor.pause(id, "worker-lead-r", true).await.expect("again");
+    rig.until(id, "paused again", |w| w.state == WorkerState::Paused).await;
+    let stopped = rig.supervisor.stop(id).await.expect("stop");
+    assert_eq!(stopped.state, WorkerState::Stopped);
+    assert!(rig.supervisor.pause(id, "worker-lead-s", false).await.is_err());
+    rig.cleanup(&worker).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_whose_terminal_went_away_with_the_computer_is_paused_not_failed() {
+    if !crate::isolated_home(
+        "workers::tests::a_worker_whose_terminal_went_away_with_the_computer_is_paused_not_failed",
+    ) {
+        return;
+    }
+    let rig = rig(HELLO_THEN_SILENT, 300);
+    know_lead(&rig).await;
+    let started = rig.start().await;
+    let worker = rig
+        .until(&started.id, "running", |w| w.state == WorkerState::Running)
+        .await;
+    rig.cleanup(&worker).await;
+    noyce_pty::write_exit_info(
+        &worker.session_id,
+        &noyce_pty::ExitInfo {
+            reason: noyce_pty::ExitReason::HostLost,
+            at: Utc::now().to_rfc3339(),
+            resumed: false,
+            resume_error: None,
+            exit_code: None,
+            at_start: false,
+        },
+    );
+    let paused = rig
+        .until(&worker.id, "paused", |w| !w.state.active())
+        .await;
+    assert_eq!(paused.state, WorkerState::Paused);
+    let note = paused.pause.and_then(|it| it.note).expect("note");
+    assert!(note.contains("computer restarted"), "{note}");
+    assert_eq!(pings(&rig, &worker.id).await, ["paused"]);
+}
+
+#[tokio::test]
+async fn a_used_up_limit_is_said_in_plain_words() {
+    let mut db = Database::open_in_memory().expect("db");
+    assert_eq!(used_up(&db, "codex"), None, "no reading is no limit");
+    for (used, stops) in [(99.0, false), (100.0, true)] {
+        let checkpoint = noyce_store::SourceCheckpoint {
+            file_path: format!("q{used}"),
+            last_read_offset: 0,
+            file_size: 0,
+            fingerprint: "q".into(),
+            last_ingested_at: Utc::now(),
+        };
+        let reading = [quota("codex", used, QuotaWindow::FiveHour, 3)];
+        db.commit_batch(&[], &[], &[], &[], &reading, &checkpoint)
+            .expect("reading");
+        let why = used_up(&db, "codex@wsl:Ubuntu");
+        assert_eq!(why.is_some(), stops, "{used}: {why:?}");
+        if let Some(why) = why {
+            assert!(why.contains("5-hour limit is used up until"), "{why}");
+        }
+    }
+    assert_eq!(used_up(&db, "claude-code"), None);
 }

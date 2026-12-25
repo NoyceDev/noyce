@@ -904,6 +904,10 @@ pub struct ExitInfo {
     /// Native exit code when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u32>,
+    /// Its host went away while Noyce was not running (the computer or Noyce restarted), and the
+    /// person has not yet reopened the chat or said they do not want to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_start: bool,
 }
 
 fn exit_file_path(session_id: &str) -> PathBuf {
@@ -936,6 +940,31 @@ pub fn read_exit_info(session_id: &str) -> Option<ExitInfo> {
     serde_json::from_slice(&fs::read(exit_file_path(session_id)).ok()?).ok()
 }
 
+/// Sessions whose exit record says they went away with Noyce or the computer
+/// ([`ExitInfo::at_start`]).
+#[must_use]
+pub fn closed_at_start() -> Vec<(String, ExitInfo)> {
+    let Ok(entries) = fs::read_dir(sessions_dir()) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let id = name.to_str()?.strip_suffix(".exit")?.to_owned();
+            let info = read_exit_info(&id).filter(|info| info.at_start)?;
+            Some((id, info))
+        })
+        .collect()
+}
+
+/// Forgets why a session ended, before the same session starts again.
+pub fn forget_exit(session_id: &str) {
+    if valid_session_id(session_id) {
+        let _ = fs::remove_file(exit_file_path(session_id));
+    }
+}
+
 /// Classifies an agent exit from what the host saw: stop request first, then a recent Ctrl+C.
 #[must_use]
 pub fn classify_exit(stop_requested: bool, since_ctrl_c: Option<Duration>) -> ExitReason {
@@ -955,6 +984,7 @@ fn exit_now(reason: ExitReason) -> ExitInfo {
         resumed: false,
         resume_error: None,
         exit_code: None,
+        at_start: false,
     }
 }
 

@@ -74,7 +74,7 @@ Pick a repository from GitHub, GitLab or Bitbucket, or paste a clone address. No
 
 <h3>Workers</h3>
 
-Hand parts of a job to other agents. Each worker runs in its own worktree, and Noyce starts the next ones as earlier ones finish.
+Hand parts of a job to other agents. Each worker runs in its own worktree, and Noyce starts the next ones as earlier ones finish. The main chat hears when a worker finishes, fails or needs you. From the chat, the Workers pane or `noyce worker` you can write to a worker, stop one, add one to a plan, or pause them all and go on later, also after a restart.
 
 <a href="https://noyce.dev/docs">Learn more</a>
 
@@ -338,7 +338,8 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Waiting messages.** What you send while the agent works waits at the end of the chat. Send it now, edit it or remove it there.
 - **Notifications.** They name the chat and start with what the agent said, encrypted for your phone. Each kind has its own switch, and you can set quiet hours.
 - **Stay connected on Android.** Optional: keep the link while agents work, with a small notification that says who is working and who needs you.
-- **Agent habits.** Ask every agent to check its limits before long work, globally or per project.
+- **Agent habits.** Ask every agent to check its limits before long work and to hand off work to Noyce workers instead of helpers of its own, globally or per project.
+- **Reopen after a restart.** When Noyce or the computer restarted, one line offers the chats that were running. Reopen all or choose; nothing starts by itself.
 - **Exact limits for every provider.** One switch each for Claude, Codex and Antigravity, on that agent's card in Settings > Agents.
 - **Shell picker.** Open a workspace terminal in PowerShell, Command Prompt, Git Bash, a WSL distro or any shell in `/etc/shells`.
 - **Discord bot.** Take requests from Discord with `/noyce` commands and Approve and Deny buttons. When two computers share a bot token, only one answers. Mentioning the bot's role works too, and messages it did not answer are logged with the reason.

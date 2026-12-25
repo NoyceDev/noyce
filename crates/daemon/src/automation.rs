@@ -62,7 +62,7 @@ async fn try_deliver_now(db: &Arc<Mutex<Database>>, conversation: &str, id: &str
 }
 
 /// Status of a scheduled message, or `None` when it is gone.
-async fn message_status(db: &Arc<Mutex<Database>>, conversation: &str, id: &str) -> Option<String> {
+pub(crate) async fn message_status(db: &Arc<Mutex<Database>>, conversation: &str, id: &str) -> Option<String> {
     let conversation = conversation.to_owned();
     let id = id.to_owned();
     store(db, move |db| {
@@ -226,6 +226,14 @@ async fn agent_queue_items(db: &Arc<Mutex<Database>>, conversation: &str) -> Vec
             Vec::new()
         }
     }
+}
+
+/// Whether the person's Stop holds the queue of `conversation`.
+pub(crate) async fn is_held(db: &Arc<Mutex<Database>>, conversation: &str) -> bool {
+    let id = conversation.to_owned();
+    store(db, move |db| db.conversation_id(&id))
+        .await
+        .is_ok_and(|root| held_after_stop(&root))
 }
 
 fn held_after_stop(root: &str) -> bool {
@@ -659,6 +667,9 @@ async fn request_inner(db: &Arc<Mutex<Database>>, request: Value) -> Result<Valu
     .await?
     {
         return Err("Scheduled messages are turned off in Settings.".into());
+    }
+    if crate::lead::is_own(&id) {
+        return Err("That message ID is kept for Noyce's own messages. Use another one.".into());
     }
     let text = request["text"]
         .as_str()
@@ -1099,7 +1110,7 @@ pub(crate) async fn claim_desktop_notices(
 /// Ends sessions whose Noyce host process exited (SPEC 3.7). Fails open: a listing error, an
 /// unreadable host record, a host the fresh process check still finds running, or a store error
 /// ends nothing.
-async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
+pub(crate) async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
     if !noyce_pty::sessions_dir().is_dir() {
         return;
     }
@@ -1112,9 +1123,14 @@ async fn end_exited_hosts(db: &Arc<Mutex<Database>>) {
         .into_iter()
         .filter(|lost| lost.agent != "terminal");
     let headless = crate::byovm::is_headless_mode();
+    // The first look after Noyce started finds what went away while it was not running.
+    static LOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let at_start = !LOOKED.swap(true, std::sync::atomic::Ordering::Relaxed);
     for (index, lost) in lost.enumerate() {
         if headless {
             record_interrupted_headless_host(db, &lost).await;
+        } else if at_start && crate::reopen::keep(db, &lost.session_id).await {
+            // Reopening them all uses memory and maybe the limit, so the person is asked.
         } else {
             auto_resume_lost(db, &lost.session_id, index < AUTO_RESUME_PER_SWEEP).await;
         }
@@ -1210,6 +1226,7 @@ async fn record_interrupted_headless_host_with(
         at: chrono::Utc::now().to_rfc3339(),
         resumed: false,
         resume_error: Some("Interrupted by host restart. Use Resume to continue safely.".into()),
+        at_start: false,
     };
     let sid = session_id.to_owned();
     let ag = noyce_core::canonical_agent(agent).to_owned();
@@ -1257,6 +1274,7 @@ async fn auto_resume_lost(db: &Arc<Mutex<Database>>, host: &str, allowed: bool) 
         at: chrono::Utc::now().to_rfc3339(),
         resumed: false,
         resume_error: None,
+        at_start: false,
     });
     if noyce_core::env::var_os("AUTO_RESUME").is_some_and(|v| v == "0") {
         info.resume_error = Some("Automatic restart is turned off (NOYCE_AUTO_RESUME=0).".into());
@@ -1362,20 +1380,18 @@ pub(crate) async fn sync_keep_awake(
 /// scheduled message before the next one may be delivered.
 const REACTION_GRACE_MS: i64 = 60_000;
 
-async fn deliver_due(db: &Arc<Mutex<Database>>) {
+pub(crate) async fn deliver_due(db: &Arc<Mutex<Database>>) {
     deliver_due_inner(db, None).await;
 }
 
 async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
-    if !matches!(
-        store(db, |db| Ok(db
-            .get_feature_toggles()?
-            .scheduled_messages_enabled))
-        .await,
-        Ok(true)
-    ) {
+    let Ok(enabled) = store(db, |db| {
+        Ok(db.get_feature_toggles()?.scheduled_messages_enabled)
+    })
+    .await
+    else {
         return;
-    }
+    };
     let Ok(messages) = store(db, move |db| {
         db.due_messages(chrono::Utc::now().timestamp())
     })
@@ -1386,7 +1402,11 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
     // Each chat receives one user turn per pass; later messages remain pending.
     let mut batches: Vec<(String, Vec<noyce_store::ScheduledMessage>)> = Vec::new();
     for message in messages {
-        if forced.is_some_and(|id| id != message.id) {
+        // The switch is about the person's messages; what goes between a main chat and its
+        // workers is part of the workers.
+        if forced.is_some_and(|id| id != message.id)
+            || (!enabled && !crate::lead::is_own(&message.id))
+        {
             continue;
         }
         match batches
@@ -1397,16 +1417,26 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             None => batches.push((message.conversation_id.clone(), vec![message])),
         }
     }
-    for (conversation, batch) in batches {
+    for (conversation, mut batch) in batches {
         // Stop held this chat's queue; only the person's own action sends it now.
-        if forced.is_none() {
+        if forced.is_none() && is_held(db, &conversation).await {
+            continue;
+        }
+        if batch.iter().any(|it| crate::lead::is_message(&it.id)) {
             let id = conversation.clone();
-            if store(db, move |db| db.conversation_id(&id))
-                .await
-                .is_ok_and(|root| held_after_stop(&root))
-            {
+            let sendable = store(db, move |db| {
+                batch.retain(|it| crate::lead::may_send(db, &id, &it.id));
+                Ok(batch)
+            })
+            .await;
+            batch = sendable.unwrap_or_default();
+            if batch.is_empty() {
                 continue;
             }
+        }
+        if crate::lead::is_own(&batch[0].id) && crate::lead::is_typed(db, &conversation).await {
+            crate::lead::type_in(db, &conversation, batch.remove(0)).await;
+            continue;
         }
         let Ok(_control) = crate::CONVERSATION_CONTROL.try_lock() else {
             break;
@@ -1478,7 +1508,12 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
         let Some(first) = claimed.first() else {
             continue;
         };
-        let notice_key = format!("outcome:{}", first.id);
+        // Notices that start with worker-ping are for the main chat, not for the person.
+        let notice_key = if crate::lead::is_own(&first.id) {
+            format!("worker-ping:outcome:{}", first.id)
+        } else {
+            format!("outcome:{}", first.id)
+        };
         let Some(text) = first.deliverable_text() else {
             let id = first.id.clone();
             if store(db, move |db| db.finish_message(&id, "failed"))
@@ -1490,12 +1525,16 @@ async fn deliver_due_inner(db: &Arc<Mutex<Database>>, forced: Option<&str>) {
             notice(db, &notice_key, &conversation, SECRET_GONE).await;
             continue;
         };
+        let before = crate::lead::Before::message(db, &conversation, &first.id, false).await;
         let result = crate::project_trust::unwatched_chat(
             db,
             &conversation,
             crate::deliver_conversation_prompt_locked(db, &conversation, &text, false),
         )
         .await;
+        if result.is_ok() {
+            before.delivered(db).await;
+        }
         if matches!(
             result,
             Err(crate::HandoffError::Busy
@@ -2750,6 +2789,28 @@ mod tests {
             db.lock().await.scheduled_messages("chat").expect("list")[0].due_at,
             later + 600
         );
+    }
+
+    #[tokio::test]
+    async fn nobody_can_schedule_a_message_under_an_id_of_noyce() {
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        db.lock()
+            .await
+            .save_conversation_launch("chat", "codex", "/work", None)
+            .expect("chat");
+        let due = chrono::Utc::now().timestamp() + 600;
+        for (id, refused) in [
+            ("worker-lead-1", true),
+            ("worker-ping-one-finished", true),
+            ("mine-1", false),
+        ] {
+            let reply = command(
+                &db,
+                json!({"type": "schedule", "session_id": "chat", "id": id, "text": "Hello", "due_at": due}),
+            )
+            .await;
+            assert_eq!(reply["type"] == "error", refused, "{id}: {reply}");
+        }
     }
 
     #[tokio::test]

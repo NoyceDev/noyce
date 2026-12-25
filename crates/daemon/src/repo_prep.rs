@@ -414,6 +414,7 @@ impl PrepHost for LiveHost {
                 worktree_branch: None,
                 profile_id: spec.agent_profile.clone(),
                 prepared: Some(record.clone()),
+                keep_tree: false,
             };
             let response = crate::api::sessions::launch_with_db(Arc::clone(&self.db), payload)
                 .await
