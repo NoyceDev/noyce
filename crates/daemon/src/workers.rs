@@ -656,21 +656,16 @@ pub(crate) fn pull_requests(db: &Database) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Active and stalled workers own their lifetime; idle hibernation must leave them running.
-pub(crate) fn protects_from_hibernation(db: &Database, session_id: &str) -> bool {
-    db.conn_query_pref(WORKERS_KEY)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
-        .is_some_and(|workers| {
-            workers.iter().any(|worker| {
-                worker.get("session_id").and_then(Value::as_str) == Some(session_id)
-                    && matches!(
-                        worker.get("state").and_then(Value::as_str),
-                        Some("starting" | "running" | "stalled" | "pausing")
-                    )
-            })
-        })
+/// The conversations of workers at work, of either kind. They own their lifetime: idle hibernation
+/// must leave them running, also when their chat runs in another host than the one it began in.
+pub(crate) fn kept_awake(db: &Database) -> std::collections::HashSet<String> {
+    load_all(db)
+        .into_iter()
+        .filter(|worker| worker.state.active())
+        .map(|worker| worker.session_id)
+        .chain(crate::orchestration::sessions_at_work(db))
+        .map(|chat| db.conversation_id(&chat).unwrap_or(chat))
+        .collect()
 }
 
 /// The chat that started the worker this chat belongs to, by any id the chat is known by. `None`
@@ -913,6 +908,57 @@ fn save_all(db: &Database, workers: &[Worker]) {
     {
         tracing::warn!("Could not save worker state");
     }
+}
+
+/// Changes one stored worker and tells its main chat what is new about it. The caller holds
+/// [`STORE`].
+fn change_stored<R>(db: &Database, id: &str, change: impl FnOnce(&mut Worker) -> R) -> Option<R> {
+    let mut all = load_all(db);
+    let worker = all.iter_mut().find(|w| w.id == id)?;
+    let before = news(worker);
+    let result = change(worker);
+    let now = news(worker);
+    let (lead, who) = (
+        worker.lead_id.clone(),
+        format!("{} ({})", worker.id, worker.agent),
+    );
+    let key = worker.id.clone();
+    crate::lead::tell(
+        db,
+        &lead,
+        &key,
+        &who,
+        &mut worker.told,
+        before.as_ref(),
+        now.as_ref(),
+    );
+    save_all(db, &all);
+    Some(result)
+}
+
+/// Runs `stop`, which closes the agent in `chat` because the person goes back there, and pauses
+/// the one-task worker in it. Nobody looks at it in between: a closed agent reads as a failed or
+/// finished worker. A finished one is paused too, before its automatic steps merge what the
+/// person went back from.
+pub(crate) async fn stopped_to_go_back(
+    db: &Mutex<Database>,
+    chat: &str,
+    stop: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let _store = STORE.lock().await;
+    stop.await?;
+    let guard = db.lock().await;
+    let due = |w: &Worker| {
+        w.state.active() || w.state == WorkerState::Finished && !w.archived && !merging(&w.steps)
+    };
+    if let Some(worker) = in_chat(&guard, chat).filter(due) {
+        change_stored(&guard, &worker.id, |w| {
+            w.state = WorkerState::Paused;
+            w.waiting = None;
+            w.pause = Some(crate::pause::Pause::went_back());
+        });
+    }
+    Ok(())
 }
 
 // ---- limits ---------------------------------------------------------------------------------
@@ -1725,28 +1771,7 @@ impl Supervisor {
     /// that is news to it.
     async fn update<R>(&self, id: &str, change: impl FnOnce(&mut Worker) -> R) -> Option<R> {
         let _store = STORE.lock().await;
-        let guard = self.db.lock().await;
-        let mut all = load_all(&guard);
-        let worker = all.iter_mut().find(|w| w.id == id)?;
-        let before = news(worker);
-        let result = change(worker);
-        let now = news(worker);
-        let (lead, who) = (
-            worker.lead_id.clone(),
-            format!("{} ({})", worker.id, worker.agent),
-        );
-        let key = worker.id.clone();
-        crate::lead::tell(
-            &guard,
-            &lead,
-            &key,
-            &who,
-            &mut worker.told,
-            before.as_ref(),
-            now.as_ref(),
-        );
-        save_all(&guard, &all);
-        Some(result)
+        change_stored(&*self.db.lock().await, id, change)
     }
 
     /// The worker `id` of either kind, for its steps; a plan's worker goes by [`plan_key`].

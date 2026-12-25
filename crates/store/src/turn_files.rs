@@ -4,6 +4,7 @@
 //! they are, what they are of, and why there is none when a turn could not be stored.
 
 use super::*;
+use crate::chat_cut::NOT_REPEATED;
 use rusqlite::Row;
 
 /// One turn of a chat and the pictures of its folder before and after it.
@@ -263,7 +264,7 @@ impl Database {
         id: &str,
         after_seq: i64,
     ) -> Result<Option<(i64, String, DateTime<Utc>)>, Error> {
-        self.user_event(id, "e.rowid > ?2 ORDER BY e.rowid LIMIT 1", after_seq)
+        self.user_event(id, "ce.rowid > ?2 ORDER BY ce.rowid LIMIT 1", after_seq)
     }
 
     /// The newest message of the person in a chat: its place, id and time.
@@ -274,7 +275,7 @@ impl Database {
         &self,
         id: &str,
     ) -> Result<Option<(i64, String, DateTime<Utc>)>, Error> {
-        self.user_event(id, "e.rowid > ?2 ORDER BY e.rowid DESC LIMIT 1", 0)
+        self.user_event(id, "ce.rowid > ?2 ORDER BY ce.rowid DESC LIMIT 1", 0)
     }
 
     fn user_event(
@@ -288,8 +289,9 @@ impl Database {
         Ok(self
             .conn
             .prepare_cached(&format!(
-                "SELECT e.rowid, e.event_id, e.created_at FROM chat_event e
-                 WHERE e.session_id IN (SELECT value FROM json_each(?1)) AND e.role='user' AND {which}"
+                "SELECT ce.rowid, ce.event_id, ce.created_at FROM chat_event ce
+                 WHERE ce.session_id IN (SELECT value FROM json_each(?1)) AND ce.role='user'
+                   AND {NOT_REPEATED} AND {which}"
             ))?
             .query_row(params![members, after_seq], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))

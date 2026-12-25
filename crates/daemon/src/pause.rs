@@ -94,6 +94,17 @@ impl Pause {
         }
     }
 
+    /// The pause of a worker whose agent was closed because the person went back in its chat.
+    pub(crate) fn went_back() -> Self {
+        Self {
+            note: Some(
+                "Its chat went back to an earlier message. It goes on with the next one there."
+                    .to_owned(),
+            ),
+            ..Self::default()
+        }
+    }
+
     fn say(&self, files: Option<usize>, saved: bool, late: bool) -> String {
         let first = if self.lost {
             "Its agent closed when Noyce or the computer restarted."

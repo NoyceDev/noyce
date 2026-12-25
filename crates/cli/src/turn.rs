@@ -3,16 +3,14 @@
 //! never stands in the way: without an answer the command simply runs.
 
 use noyce_daemon::approvals::client::{Endpoint, call};
+use noyce_daemon::turns::{INSIDE, POLL};
 use serde_json::{Value, json};
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
-const POLL: Duration = Duration::from_secs(2);
 const REPLY: Duration = Duration::from_secs(5);
 /// How long Noyce may be gone (an update restarts it) before a waiting command runs anyway.
 const PATIENCE: Duration = Duration::from_secs(10);
-/// Set for a command that has its turn: what it starts in turn does not wait for it.
-const INSIDE: &str = "NOYCE_TURN";
 const NOT_FOUND: i32 = 127;
 const INTERRUPTED: i32 = 130;
 

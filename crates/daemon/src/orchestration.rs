@@ -164,6 +164,15 @@ impl WorkerNode {
         }
     }
 
+    /// Its agent is closed, for the reason in `pause`.
+    fn rest(&mut self, pause: crate::pause::Pause) {
+        self.status = WorkerStatus::Paused;
+        self.pause = Some(pause);
+        self.needs_user = false;
+        self.needs_user_kind = None;
+        self.needs_user_reason = None;
+    }
+
     /// A worker whose start was called off before it had its task: it waits for its turn again.
     /// What the start left behind keeps its branch, so the next one gets its own.
     fn put_back(&mut self) {
@@ -276,6 +285,17 @@ pub(crate) fn sessions_in_work(db: &Database) -> Result<HashSet<String>, String>
         .flat_map(|plan| plan.workers)
         .filter_map(|worker| worker.session_id)
         .collect())
+}
+
+/// The chats of plan workers whose agent is at work.
+pub(crate) fn sessions_at_work(db: &Database) -> Vec<String> {
+    load_plans(db)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|plan| plan.workers)
+        .filter(|worker| worker.status.at_work())
+        .filter_map(|worker| worker.session_id)
+        .collect()
 }
 
 /// Maps each orchestration worker's session id to its own short label.
@@ -1152,6 +1172,41 @@ async fn release(db: &Arc<Mutex<Database>>, plan_id: &str) -> Result<(), String>
     save_plans(&guard, &plans)
 }
 
+/// Runs `stop` like [`crate::workers::stopped_to_go_back`], for the plan worker in `chat`.
+pub(crate) async fn stopped_to_go_back(
+    db: &Mutex<Database>,
+    chat: &str,
+    stop: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let _plans = PLANS_LOCK.lock().await;
+    stop.await?;
+    let guard = db.lock().await;
+    // The agent is closed by now: a plan that cannot be read or saved does not keep the chat.
+    let mut plans = load_plans(&guard).unwrap_or_default();
+    let mut any = false;
+    for plan in plans.iter_mut().filter(|plan| is_open(plan)) {
+        let here = plan.workers.iter_mut().find(|worker| {
+            let due = worker.status.at_work()
+                || worker.status == WorkerStatus::Completed
+                    && !worker.work.merged
+                    && !crate::workers::merging(&worker.work.steps);
+            due && worker
+                .session_id
+                .as_deref()
+                .is_some_and(|session| crate::lead::same_chat(&guard, session, chat))
+        });
+        if let Some(worker) = here {
+            worker.rest(crate::pause::Pause::went_back());
+            recompute_plan_state(plan);
+            any = true;
+        }
+    }
+    if any && let Err(msg) = save_plans(&guard, &plans) {
+        tracing::warn!("a paused plan worker could not be saved: {msg}");
+    }
+    Ok(())
+}
+
 /// Changes one stored plan worker under the plans lock. `None` when it is gone.
 async fn change<R>(
     db: &Arc<Mutex<Database>>,
@@ -1385,15 +1440,14 @@ pub(crate) async fn settle_pauses(
                 else {
                     return;
                 };
-                worker.pause = Some(crate::pause::Pause {
+                let seen = crate::pause::Pause {
                     now: kept.now,
                     ..seen
-                });
+                };
                 if paused {
-                    worker.status = WorkerStatus::Paused;
-                    worker.needs_user = false;
-                    worker.needs_user_kind = None;
-                    worker.needs_user_reason = None;
+                    worker.rest(seen);
+                } else {
+                    worker.pause = Some(seen);
                 }
             })
             .await;
@@ -1754,6 +1808,8 @@ pub(crate) struct Target {
     pub(crate) worker_id: String,
     pub(crate) agent: String,
     pub(crate) session_id: String,
+    /// What it was when the look at it began.
+    status: WorkerStatus,
     pub(crate) cwd: Option<String>,
     pub(crate) delivery: Option<Delivery>,
     pub(crate) lead_id: Option<String>,
@@ -1922,6 +1978,7 @@ pub(crate) async fn advance<F>(
                             worker_id: w.id.clone(),
                             agent: w.agent.clone(),
                             session_id: w.session_id.clone()?,
+                            status: w.status,
                             cwd: w.cwd.clone(),
                             delivery: w.delivery.clone(),
                             lead_id: p.lead_id.clone(),
@@ -1957,13 +2014,8 @@ pub(crate) async fn advance<F>(
             }
             let Some(worker) = plan.workers.iter_mut().find(|w| {
                 w.id == target.worker_id
-                    && matches!(
-                        w.status,
-                        WorkerStatus::Running
-                            | WorkerStatus::Completed
-                            | WorkerStatus::Failed
-                            | WorkerStatus::Paused
-                    )
+                    // A look from before a pause says nothing about the worker after it.
+                    && w.status == target.status
                     && w.session_id.as_deref() == Some(target.session_id.as_str())
             }) else {
                 continue;
@@ -2143,17 +2195,21 @@ pub(crate) async fn prompt_watch(
 ) -> Vec<(Target, Look)> {
     let targets: Vec<Target> = {
         let guard = db.lock().await;
-        load_plans(&guard)
+        let guard: &Database = &guard;
+        load_plans(guard)
             .unwrap_or_default()
             .into_iter()
             .filter(|p| !p.archived && !matches!(p.state, PlanState::Cancelled | PlanState::Draft))
             .flat_map(|p| {
                 p.workers.into_iter().filter_map(move |w| {
-                    (w.session_id.as_deref() == Some(session_id)).then(|| Target {
+                    // The agent of a reopened chat, or of one that went back, has an id of its own.
+                    let own = w.session_id?;
+                    crate::lead::same_chat(guard, &own, session_id).then(|| Target {
                         plan_id: p.id.clone(),
                         worker_id: w.id,
                         agent: w.agent,
-                        session_id: session_id.to_owned(),
+                        session_id: own,
+                        status: w.status,
                         cwd: w.cwd,
                         delivery: w.delivery,
                         lead_id: p.lead_id.clone(),
@@ -3168,6 +3224,60 @@ mod tests {
             worker(&resumed, "a").session_id,
             worker(&plan, "a").session_id
         );
+    }
+
+    /// A look that began before the person went back in the worker's chat saw an agent that is
+    /// closed since. A terminal agent that cannot say it is busy read as resumed, then as failed.
+    #[tokio::test]
+    async fn a_look_from_before_going_back_leaves_the_worker_paused() {
+        let db = test_db();
+        let (plan, _) = crate::lead::tests::plan_worker(&db, "lead-1", "aider").await;
+        let looked = Arc::clone(&db);
+        advance(
+            &db,
+            move |target| {
+                let db = Arc::clone(&looked);
+                Box::pin(async move {
+                    stopped_to_go_back(&db, &target.session_id, async { Ok(()) })
+                        .await
+                        .expect("back");
+                    look_of(&fake(true, None, "working"))
+                })
+            },
+            Duration::ZERO,
+            Duration::from_secs(3600),
+            false,
+        )
+        .await;
+        let seen = plan_of(&db, &plan).await;
+        assert_eq!(worker(&seen, "w1").status, WorkerStatus::Paused);
+        assert_eq!(seen.state, PlanState::Running, "the plan waits for it");
+    }
+
+    /// After a restart, or after going back, the chat's agent runs under an id of its own.
+    #[tokio::test]
+    async fn a_message_reaches_the_worker_whose_chat_was_opened_again() {
+        let db = test_db();
+        let (plan, chat) = crate::lead::tests::plan_worker(&db, "lead-1", "codex").await;
+        {
+            let guard = db.lock().await;
+            guard
+                .save_conversation_launch(&chat, "codex", "/noyce-test-repo", None)
+                .expect("chat");
+            guard
+                .continue_conversation(&chat, "back-1")
+                .expect("new agent");
+        }
+        stopped_to_go_back(&db, "back-1", async { Ok(()) })
+            .await
+            .expect("back");
+        let seen = plan_of(&db, &plan).await;
+        assert_eq!(worker(&seen, "w1").status, WorkerStatus::Paused);
+        let watches = prompt_watch(&db, "back-1").await;
+        session_prompted(&db, watches).await;
+        let seen = plan_of(&db, &plan).await;
+        assert_eq!(worker(&seen, "w1").status, WorkerStatus::Running);
+        assert_eq!(worker(&seen, "w1").pause, None);
     }
 
     #[test]

@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-/// How often a command asks. The command line does the same.
-const POLL: Duration = Duration::from_secs(2);
+/// How often a command asks.
+pub const POLL: Duration = Duration::from_secs(2);
 /// Without a sign of life for this long, a place is free.
 const SILENT: Duration = Duration::from_secs(15);
 /// After a restart, how long the command that runs has to say so before another may start.
@@ -20,7 +20,7 @@ const SETTLE: Duration = Duration::from_secs(5);
 /// A command that runs longer than this no longer keeps the others waiting.
 const LONGEST: Duration = Duration::from_secs(2 * 60 * 60);
 /// Set for a command that has its turn: what it starts in turn does not wait for it.
-pub(crate) const INSIDE: &str = "NOYCE_TURN";
+pub const INSIDE: &str = "NOYCE_TURN";
 const COMMAND_CHARS: usize = 80;
 
 static QUEUE: std::sync::Mutex<Queue> = std::sync::Mutex::new(Queue {
