@@ -1678,6 +1678,7 @@ fn plan_worker_node(
         WorkerStatus::Starting => node.subtitle = format!("Starting · {}", node.subtitle),
         _ => {}
     }
+    node.links.extend(pull_request(step.work.pr_url.as_deref()));
     if step.status == WorkerStatus::Paused {
         node.note = step.pause.as_ref().and_then(|it| it.note.clone());
     }
@@ -1740,6 +1741,15 @@ fn add_lead_plan(
     }
 }
 
+fn pull_request(url: Option<&str>) -> Option<Link> {
+    let url = url.filter(|url| url.starts_with("http"))?;
+    Some(Link {
+        kind: "open_url",
+        label: "Open pull request".to_owned(),
+        target: url.to_owned(),
+    })
+}
+
 fn add_worker(graph: &mut Graph, worker: &crate::workers::Worker, parent: &str) {
     use crate::workers::WorkerState;
     let status = match worker.state {
@@ -1777,17 +1787,7 @@ fn add_worker(graph: &mut Graph, worker: &crate::workers::Worker, parent: &str) 
             "This worker has printed nothing for a while. Open its chat to check on it.".to_owned(),
         );
     }
-    if let Some(url) = worker
-        .pr_url
-        .as_deref()
-        .filter(|url| url.starts_with("http"))
-    {
-        node.links.push(Link {
-            kind: "open_url",
-            label: "Open pull request".to_owned(),
-            target: url.to_owned(),
-        });
-    }
+    node.links.extend(pull_request(worker.pr_url.as_deref()));
     if graph.add(node) {
         graph.edge(parent, &id, EdgeKind::Spawned);
     }

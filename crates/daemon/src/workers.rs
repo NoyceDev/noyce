@@ -279,7 +279,101 @@ pub(crate) struct Step {
     pub(crate) detail: String,
 }
 
-fn fresh_steps() -> Vec<Step> {
+/// What became of a plan worker's work, kept with it. A one-task worker has the same as fields
+/// of its own ([`Worker`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Progress {
+    /// Empty on workers from before plans had steps: none is taken for them unasked.
+    pub(crate) steps: Vec<Step>,
+    pub(crate) pr_url: Option<String>,
+    pub(crate) pr_number: Option<u64>,
+    pub(crate) worktree: Option<WorktreeRecord>,
+    /// Its pull request is merged and its worktree is gone.
+    pub(crate) merged: bool,
+}
+
+impl Progress {
+    /// Its report, checks and pull request are due anew; an open pull request stays.
+    pub(crate) fn due_again(&mut self) {
+        self.steps = fresh_steps();
+    }
+}
+
+/// The steps of a worker of either kind, as the pipeline changes them.
+pub(crate) struct Steps<'a> {
+    pub(crate) finished: bool,
+    pub(crate) list: &'a mut Vec<Step>,
+    pub(crate) pr_url: &'a mut Option<String>,
+    pub(crate) pr_number: &'a mut Option<u64>,
+    pub(crate) merged: &'a mut bool,
+}
+
+/// A worker of either kind, as the pipeline reads it.
+#[derive(Debug, Clone)]
+pub(crate) struct Job {
+    pub(crate) lead_id: String,
+    pub(crate) session_id: String,
+    pub(crate) worktree: Option<WorktreeRecord>,
+    pub(crate) finished: bool,
+    /// Its plan is paused: no step starts unasked.
+    pub(crate) held: bool,
+    pub(crate) steps: Vec<Step>,
+    pub(crate) pr_url: Option<String>,
+    pub(crate) pr_number: Option<u64>,
+    pub(crate) title: String,
+    pub(crate) task: String,
+    pub(crate) report: Option<String>,
+    pub(crate) agent_name: String,
+    /// "a lead chat", or the plan it belongs to.
+    pub(crate) started_by: String,
+}
+
+impl Job {
+    fn step(&self, name: &str) -> StepState {
+        self.steps
+            .get(step_index(name))
+            .map_or(StepState::Pending, |step| step.state)
+    }
+}
+
+impl From<Worker> for Job {
+    fn from(worker: Worker) -> Self {
+        Self {
+            finished: worker.state == WorkerState::Finished,
+            held: false,
+            title: first_line(&worker.task, 72),
+            lead_id: worker.lead_id,
+            session_id: worker.session_id,
+            worktree: Some(worker.worktree),
+            steps: worker.steps,
+            pr_url: worker.pr_url,
+            pr_number: worker.pr_number,
+            task: worker.task,
+            report: worker.report,
+            agent_name: worker.agent_name,
+            started_by: "a lead chat".to_owned(),
+        }
+    }
+}
+
+/// How the pipeline names a plan's worker. IDs of one-task workers have no colon.
+pub(crate) fn plan_key(plan_id: &str, worker_id: &str) -> String {
+    format!("{plan_id}:{worker_id}")
+}
+
+/// Why a worker whose work went in takes no message.
+pub(crate) const MERGED: &str =
+    "Its pull request is merged or being merged, so its work is done. Start a new worker.";
+
+/// Whether these steps have come to the merge.
+pub(crate) fn merging(steps: &[Step]) -> bool {
+    steps
+        .get(step_index("merge"))
+        .is_some_and(|step| matches!(step.state, StepState::Passed | StepState::Running))
+}
+
+pub(crate) fn fresh_steps() -> Vec<Step> {
     ["checks", "pr", "merge"]
         .into_iter()
         .map(|name| Step {
@@ -432,14 +526,11 @@ pub(crate) fn mine(db: &Database, caller: &str) -> Vec<crate::lead::Mine> {
 }
 
 fn as_mine(worker: Worker) -> crate::lead::Mine {
-    let merge = worker.steps[step_index("merge")].state;
     crate::lead::Mine {
         closed: if worker.retried_as.is_some() {
             Some("It was started again as a new worker. Write to that one.")
-        } else if merge == StepState::Passed || merge == StepState::Running {
-            Some(
-                "Its pull request is merged or being merged, so its work is done. Start a new worker.",
-            )
+        } else if merging(&worker.steps) {
+            Some(MERGED)
         } else if worker.archived {
             Some("It was discarded, so its worktree is gone. Start a new worker.")
         } else if worker.state == WorkerState::Stopped {
@@ -1541,7 +1632,7 @@ fn slug(text: &str) -> String {
     out.split('-').take(5).collect::<Vec<_>>().join("-")
 }
 
-fn first_line(text: &str, max: usize) -> String {
+pub(crate) fn first_line(text: &str, max: usize) -> String {
     text.lines()
         .find(|line| !line.trim().is_empty())
         .unwrap_or("Worker task")
@@ -1633,6 +1724,36 @@ impl Supervisor {
         );
         save_all(&guard, &all);
         Some(result)
+    }
+
+    /// The worker `id` of either kind, for its steps; a plan's worker goes by [`plan_key`].
+    async fn job(&self, id: &str) -> Option<Job> {
+        let guard = self.db.lock().await;
+        let Some((plan, worker)) = id.split_once(':') else {
+            return load_all(&guard)
+                .into_iter()
+                .find(|w| w.id == id)
+                .map(Job::from);
+        };
+        let root = self.host.worktrees_root();
+        crate::orchestration::job(&guard, &root, plan, worker)
+    }
+
+    /// Changes the steps of the worker `id` of either kind.
+    async fn steps<R>(&self, id: &str, change: impl FnOnce(Steps<'_>) -> R) -> Option<R> {
+        if let Some((plan, worker)) = id.split_once(':') {
+            return crate::orchestration::change_steps(&self.db, plan, worker, change).await;
+        }
+        self.update(id, |worker| {
+            change(Steps {
+                finished: worker.state == WorkerState::Finished,
+                list: &mut worker.steps,
+                pr_url: &mut worker.pr_url,
+                pr_number: &mut worker.pr_number,
+                merged: &mut worker.archived,
+            })
+        })
+        .await
     }
 
     async fn insert(&self, worker: Worker) {
@@ -1876,7 +1997,7 @@ impl Supervisor {
 
     /// Runs `work` for a worker whose chat runs on an SSH target on that host (see `ssh_host`).
     async fn on_host<F: Future>(&self, id: &str, work: F) -> F::Output {
-        let session = self.get(id).await.map(|w| w.session_id).unwrap_or_default();
+        let session = self.job(id).await.map(|w| w.session_id).unwrap_or_default();
         crate::ssh_host::scoped_session(&self.db, &session, work).await
     }
 
@@ -2320,10 +2441,8 @@ impl Supervisor {
     // ---- pipeline -----------------------------------------------------------------------
 
     async fn auto(&self, lead: &str) -> bool {
-        load_settings(&*self.db.lock().await)
-            .auto_merge_leads
-            .iter()
-            .any(|l| l == lead)
+        let guard = self.db.lock().await;
+        merges_alone(&guard, &load_settings(&guard), lead)
     }
 
     /// Moves a finished worker to its next pipeline step when one is due.
@@ -2332,51 +2451,61 @@ impl Supervisor {
         id: &'a str,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
-            let Some(worker) = self.get(id).await else {
-                return;
-            };
-            if worker.state != WorkerState::Finished {
-                return;
-            }
-            let auto = self.auto(&worker.lead_id).await;
-            let step = |name: &str| worker.steps[step_index(name)].state;
-            let me = self.clone();
-            let id = id.to_owned();
-            if step("checks") == StepState::Pending {
-                tokio::spawn(async move { me.run_checks(&id).await });
-            } else if auto
-                && matches!(step("checks"), StepState::Passed | StepState::Skipped)
-                && step("pr") == StepState::Pending
-            {
-                tokio::spawn(async move { me.open_pr(&id).await });
-            } else if auto && step("pr") == StepState::Passed && step("merge") == StepState::Pending
-            {
-                // Merging without a review is only allowed when checks really ran and passed:
-                // skipped checks stop at the open pull request.
-                if step("checks") == StepState::Passed {
-                    tokio::spawn(async move { me.merge(&id).await });
-                } else {
-                    tokio::spawn(async move {
-                        me.finish_step(
-                            &id,
-                            "merge",
-                            StepState::Skipped,
-                            "No check command ran, so this pull request was opened but not merged. Add a check command in Settings > Workers to allow automatic merging, or merge it yourself after a review.".into(),
-                        )
-                        .await;
-                    });
-                }
+            if let Some(job) = self.job(id).await {
+                self.next_step(id, &job).await;
             }
         })
     }
 
+    /// [`Self::advance`] for a worker that was just read.
+    pub(crate) async fn next_step(&self, id: &str, job: &Job) {
+        if !job.finished || job.held || job.steps.is_empty() {
+            return;
+        }
+        let (me, id) = (self.clone(), id.to_owned());
+        let checks = job.step("checks");
+        if checks == StepState::Pending {
+            tokio::spawn(async move { me.run_checks(&id).await });
+            return;
+        }
+        let open = job.step("pr") == StepState::Pending;
+        let merge = job.step("pr") == StepState::Passed && job.step("merge") == StepState::Pending;
+        if !matches!(checks, StepState::Passed | StepState::Skipped)
+            || !(open || merge)
+            || !self.auto(&job.lead_id).await
+        {
+            return;
+        }
+        if open {
+            tokio::spawn(async move { me.open_pr(&id).await });
+        } else if checks == StepState::Passed {
+            tokio::spawn(async move { me.merge(&id).await });
+        } else {
+            // Merging without a review is only allowed when checks really ran and passed:
+            // skipped checks stop at the open pull request.
+            tokio::spawn(async move {
+                me.finish_step(
+                    &id,
+                    "merge",
+                    StepState::Skipped,
+                    "No check command ran, so this pull request was opened but not merged. Add a check command in Settings > Workers to allow automatic merging, or merge it yourself after a review.".into(),
+                )
+                .await;
+            });
+        }
+    }
+
     /// Marks a step running if it was pending or failed. Returns whether the caller owns it.
     async fn claim(&self, id: &str, name: &str) -> bool {
-        self.update(id, |w| {
-            let step = &mut w.steps[step_index(name)];
-            if matches!(step.state, StepState::Pending | StepState::Failed)
-                && w.state == WorkerState::Finished
-            {
+        self.steps(id, |w| {
+            if w.list.is_empty() {
+                *w.list = fresh_steps();
+            }
+            let step = &mut w.list[step_index(name)];
+            // A merge Noyce left alone is still the person's to make.
+            let due = matches!(step.state, StepState::Pending | StepState::Failed)
+                || (name == "merge" && step.state == StepState::Skipped);
+            if due && w.finished {
                 step.state = StepState::Running;
                 step.detail = String::new();
                 true
@@ -2389,14 +2518,15 @@ impl Supervisor {
     }
 
     async fn finish_step(&self, id: &str, name: &str, state: StepState, detail: String) {
-        self.update(id, |w| {
+        self.steps(id, |w| {
             // A message from the main chat set it to work again meanwhile: this step is due anew.
-            if w.state != WorkerState::Finished {
+            if !w.finished {
                 return;
             }
-            let step = &mut w.steps[step_index(name)];
-            step.state = state;
-            step.detail = detail;
+            if let Some(step) = w.list.get_mut(step_index(name)) {
+                step.state = state;
+                step.detail = detail;
+            }
         })
         .await;
         self.advance(id).await;
@@ -2405,18 +2535,18 @@ impl Supervisor {
     /// Re-runs the checks (and clears later steps that were not completed).
     pub(crate) async fn rerun_checks(&self, id: &str) -> Result<(), String> {
         let ok = self
-            .update(id, |w| {
-                if w.state != WorkerState::Finished || w.steps[2].state == StepState::Passed {
+            .steps(id, |w| {
+                if !w.finished || merging(w.list) {
                     return false;
                 }
-                w.steps[0] = Step {
-                    name: "checks".into(),
-                    state: StepState::Pending,
-                    detail: String::new(),
-                };
-                if w.steps[1].state != StepState::Passed {
-                    w.steps[1].state = StepState::Pending;
-                    w.steps[1].detail = String::new();
+                let [checks, pr, merge] = [0, 1, 2].map(|at| w.list.get(at).cloned());
+                *w.list = fresh_steps();
+                if let Some(checks) = checks.filter(|it| it.state == StepState::Running) {
+                    w.list[0] = checks;
+                }
+                if let Some(pr) = pr.filter(|it| it.state == StepState::Passed) {
+                    w.list[1] = pr;
+                    w.list[2] = merge.unwrap_or_else(|| w.list[2].clone());
                 }
                 true
             })
@@ -2425,8 +2555,27 @@ impl Supervisor {
         if !ok {
             return Err("Checks can only be re-run on a finished worker that is not merged. Reload the Workers list.".to_owned());
         }
-        self.advance(id).await;
+        // Asked for, so it does not wait for a paused plan to go on.
+        let (me, id) = (self.clone(), id.to_owned());
+        tokio::spawn(async move { me.run_checks(&id).await });
         Ok(())
+    }
+
+    /// The worker whose step `name` was just claimed, and its worktree. Without one the step
+    /// fails and says so.
+    async fn claimed(&self, id: &str, name: &str) -> Option<(Job, WorktreeRecord)> {
+        let job = self.job(id).await?;
+        if let Some(worktree) = job.worktree.clone() {
+            return Some((job, worktree));
+        }
+        self.finish_step(
+            id,
+            name,
+            StepState::Failed,
+            "Its worktree is gone, so there is nothing to work with. Start a new worker.".into(),
+        )
+        .await;
+        None
     }
 
     /// Runs the project checks in the worker's worktree.
@@ -2438,11 +2587,11 @@ impl Supervisor {
         if !self.claim(id, "checks").await {
             return;
         }
-        let Some(worker) = self.get(id).await else {
+        let Some((_, worktree)) = self.claimed(id, "checks").await else {
             return;
         };
         let configured = load_settings(&*self.db.lock().await).checks_command;
-        let path = worker.worktree.path.clone();
+        let path = worktree.path;
         let command = if configured.trim().is_empty() {
             detect_checks(Path::new(&path)).await
         } else {
@@ -2503,21 +2652,23 @@ impl Supervisor {
 
     async fn open_pr_here(&self, id: &str) {
         let precondition = self
-            .get(id)
+            .job(id)
             .await
-            .is_some_and(|w| matches!(w.steps[0].state, StepState::Passed | StepState::Skipped));
+            .is_some_and(|w| matches!(w.step("checks"), StepState::Passed | StepState::Skipped));
         if !precondition || !self.claim(id, "pr").await {
             return;
         }
-        let Some(worker) = self.get(id).await else {
+        let Some((worker, record)) = self.claimed(id, "pr").await else {
             return;
         };
-        let record = worker.worktree.clone();
-        let title = first_line(&worker.task, 72);
+        let report = match worker.report {
+            Some(report) => report,
+            None => read_report(&record).await.unwrap_or(worker.task),
+        };
+        let title = worker.title;
         let body = format!(
-            "{}\n\nStarted as a worker of a lead chat in Noyce ({}).",
-            worker.report.clone().unwrap_or_else(|| worker.task.clone()),
-            worker.agent_name
+            "{report}\n\nStarted as a worker of {} in Noyce ({}).",
+            worker.started_by, worker.agent_name
         );
         let result = async {
             wt::commit_all(&record).await.map_err(|e| e.to_string())?;
@@ -2559,9 +2710,9 @@ impl Supervisor {
             }
             Ok(Some(created)) => {
                 let url = created.url.clone();
-                self.update(id, |w| {
-                    w.pr_url = Some(created.url.clone());
-                    w.pr_number = created.number;
+                self.steps(id, |w| {
+                    *w.pr_url = Some(created.url);
+                    *w.pr_number = created.number;
                 })
                 .await;
                 self.finish_step(id, "pr", StepState::Passed, format!("Opened {url}."))
@@ -2578,21 +2729,17 @@ impl Supervisor {
 
     async fn merge_here(&self, id: &str) {
         let ready = self
-            .get(id)
+            .job(id)
             .await
-            .is_some_and(|w| w.steps[1].state == StepState::Passed && w.pr_number.is_some());
+            .is_some_and(|w| w.step("pr") == StepState::Passed && w.pr_number.is_some());
         if !ready || !self.claim(id, "merge").await {
             return;
         }
-        let Some(worker) = self.get(id).await else {
+        let Some((worker, worktree)) = self.claimed(id, "merge").await else {
             return;
         };
         let number = worker.pr_number.unwrap_or_default();
-        match self
-            .forge
-            .merge_pr(Path::new(&worker.worktree.path), number)
-            .await
-        {
+        match self.forge.merge_pr(Path::new(&worktree.path), number).await {
             Ok(()) => {
                 // Archive the worker chat instead of deleting it so conversation history stays intact (invariant #1).
                 if let Err(error) = self.db.lock().await.archive_chat(&worker.session_id, true) {
@@ -2603,23 +2750,17 @@ impl Supervisor {
                         "could not archive merged worker chat"
                     );
                 }
-                let cleanup_note = match wt::cleanup_worker_worktree(
-                    &self.host.worktrees_root(),
-                    &worker.worktree,
-                    true,
-                )
-                .await
-                {
-                    Ok(outcome) => outcome.warning,
-                    Err(error) => Some(error.to_string()),
-                };
-                self.update(id, |w| {
-                    w.archived = true;
-                })
-                .await;
+                let cleanup_note =
+                    match wt::cleanup_worker_worktree(&self.host.worktrees_root(), &worktree, true)
+                        .await
+                    {
+                        Ok(outcome) => outcome.warning,
+                        Err(error) => Some(error.to_string()),
+                    };
+                self.steps(id, |w| *w.merged = true).await;
                 let mut detail = format!(
                     "Merged pull request #{number} into {}.",
-                    worker.worktree.base_branch
+                    worktree.base_branch
                 );
                 if let Some(warning) = cleanup_note {
                     detail.push(' ');
@@ -2638,10 +2779,10 @@ impl Supervisor {
     /// Starts the step the user clicked, validating the order.
     pub(crate) async fn click(&self, id: &str, step: &str) -> Result<(), String> {
         let worker = self
-            .get(id)
+            .job(id)
             .await
             .ok_or_else(|| "That worker no longer exists. Reload the Workers list.".to_owned())?;
-        if worker.state != WorkerState::Finished {
+        if !worker.finished {
             return Err(
                 "The worker has not finished yet. Wait for it to report, then try again."
                     .to_owned(),
@@ -2652,7 +2793,7 @@ impl Supervisor {
         match step {
             "pr" => {
                 if !matches!(
-                    worker.steps[0].state,
+                    worker.step("checks"),
                     StepState::Passed | StepState::Skipped
                 ) {
                     return Err("Open the pull request after the checks pass. Run the checks first, or fix what failed.".to_owned());
@@ -2660,7 +2801,7 @@ impl Supervisor {
                 tokio::spawn(async move { me.open_pr(&id).await });
             }
             "merge" => {
-                if worker.steps[1].state != StepState::Passed {
+                if worker.step("pr") != StepState::Passed {
                     return Err(
                         "Merge after the pull request is open. Open the pull request first."
                             .to_owned(),
@@ -2671,6 +2812,55 @@ impl Supervisor {
             _ => return Err("Unknown pipeline step.".to_owned()),
         }
         Ok(())
+    }
+}
+
+/// Said to an agent that asks for a step the person has not left to Noyce.
+const PERSONS_STEP: &str = "Opening and merging the pull request is the person's step, because they have not turned on automatic merging for this chat. Tell them the work is ready: they can do both in the Workers pane. You can still run the checks.";
+
+/// The chat that started the worker `id` of either kind (see [`plan_key`]), when there is one.
+pub(crate) fn lead_of_worker(db: &Database, plan: Option<&str>, id: &str) -> Option<String> {
+    let lead = match plan.map(|plan| (plan, id)).or(id.split_once(':')) {
+        Some((plan, _)) => crate::orchestration::lead_of_plan(db, plan)?,
+        None => load_all(db).into_iter().find(|w| w.id == id)?.lead_id,
+    };
+    (!lead.trim().is_empty()).then_some(lead)
+}
+
+/// Whether the person lets the finished workers of the chat `lead` go all the way to the merge.
+fn merges_alone(db: &Database, settings: &Settings, lead: &str) -> bool {
+    settings
+        .auto_merge_leads
+        .iter()
+        .any(|it| crate::lead::same_chat(db, it, lead))
+}
+
+/// `workers_step`: the next step of a finished worker, named by `id`, or by `worker_id` and the
+/// `plan_id` it belongs to. A request that carries `lead_id` comes from that chat's agent: it
+/// reaches only its own workers, and only what the person left to Noyce.
+async fn take_step(db: &Arc<Mutex<Database>>, request: &Value) -> Result<(), String> {
+    use crate::lead::field;
+    let supervisor = Supervisor::live(db);
+    let step = field(request, "step").unwrap_or_default();
+    let mut plan = field(request, "plan_id").map(str::to_owned);
+    let mut id = field(request, "id")
+        .or(field(request, "worker_id"))
+        .ok_or("Name the worker (worker_id).")?
+        .to_owned();
+    if let Some(lead) = request["lead_id"].as_str() {
+        let worker = crate::lead::mine(&*db.lock().await, lead.trim(), plan.as_deref(), Some(&id))?
+            .remove(0);
+        if step != "checks" && !supervisor.auto(lead.trim()).await {
+            return Err(PERSONS_STEP.to_owned());
+        }
+        (plan, id) = (worker.plan_id, worker.id);
+    }
+    if let Some(plan) = plan {
+        id = plan_key(&plan, &id);
+    }
+    match step {
+        "checks" => supervisor.rerun_checks(&id).await,
+        step => supervisor.click(&id, step).await,
     }
 }
 
@@ -2791,6 +2981,15 @@ fn shell_tail(stdout: &[u8], stderr: &[u8]) -> String {
 
 // ---- background loop and commands -------------------------------------------------------------
 
+/// A step that ran when Noyce closed is due again.
+pub(crate) fn interrupted(steps: &mut [Step]) {
+    for step in steps {
+        if step.state == StepState::Running {
+            step.state = StepState::Pending;
+        }
+    }
+}
+
 /// Watches live workers every two seconds for the life of the daemon.
 pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -2801,11 +3000,7 @@ pub(crate) fn spawn(db: Arc<Mutex<Database>>) -> tokio::task::JoinHandle<()> {
             let guard = db.lock().await;
             let mut all = load_all(&guard);
             for worker in &mut all {
-                for step in &mut worker.steps {
-                    if step.state == StepState::Running {
-                        step.state = StepState::Pending;
-                    }
-                }
+                interrupted(&mut worker.steps);
                 // Or it came between a message from the main chat and the note that it arrived.
                 if let Some(next) = &worker.next
                     && guard
@@ -3063,10 +3258,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                         .collect::<Vec<_>>();
                     (
                         agent_choices(guard, &installs),
-                        settings
-                            .auto_merge_leads
-                            .iter()
-                            .any(|l| l == &lead_for_read),
+                        merges_alone(guard, &settings, &lead_for_read),
                         attentions,
                         crate::lead::last_messages(
                             guard,
@@ -3161,17 +3353,10 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 Err(why) => error(&why),
             }
         }
-        "workers_step" => {
-            let supervisor = Supervisor::live(db);
-            let result = match text("step") {
-                "checks" => supervisor.rerun_checks(text("id")).await,
-                step => supervisor.click(text("id"), step).await,
-            };
-            match result {
-                Ok(()) => json!({"type": "workers_step", "ok": true}),
-                Err(why) => error(&why),
-            }
-        }
+        "workers_step" => match take_step(db, request).await {
+            Ok(()) => json!({"type": "workers_step", "ok": true}),
+            Err(why) => error(&why),
+        },
         "workers_auto_merge" => {
             let lead = text("lead_id").to_owned();
             let on = request
@@ -3181,7 +3366,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             let _store = STORE.lock().await;
             let guard = db.lock().await;
             let mut settings = load_settings(&guard);
-            settings.auto_merge_leads.retain(|l| l != &lead);
+            settings
+                .auto_merge_leads
+                .retain(|it| it != &lead && !crate::lead::same_chat(&guard, it, &lead));
             if on && !lead.is_empty() {
                 settings.auto_merge_leads.push(lead);
             }

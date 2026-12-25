@@ -229,6 +229,18 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
             Some(ids) => named.extend(ids.iter().filter_map(Value::as_str).map(str::to_owned)),
             None => return Some(refusal(kind, NOT_SHARED)),
         },
+        // A worker answers to the chat that started it.
+        "workers_step" | "workers_retry" | "workers_stop" | "workers_discard" => {
+            let plan = request.get("plan_id").and_then(Value::as_str);
+            if let Some(id) = item.or(request.get("worker_id").and_then(Value::as_str)) {
+                named.extend(crate::workers::lead_of_worker(db, plan, id));
+            }
+        }
+        "orchestration_budget" => {
+            if let Some(plan) = request.get("plan_id").and_then(Value::as_str) {
+                named.extend(crate::orchestration::lead_of_plan(db, plan));
+            }
+        }
         "cancel_schedule" if named.is_empty() => {
             if let Some(id) = item
                 && let Ok(Some(conversation)) = db.scheduled_message_conversation(id)
@@ -1009,6 +1021,26 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn a_worker_named_by_its_id_answers_to_its_lead_chat_too() {
+        let db = crate::lead::tests::memory();
+        crate::lead::tests::know(&*db.lock().await, "private-lead");
+        let (plan, _) = crate::lead::tests::plan_worker(&db, "private-lead", "codex").await;
+        let guard = db.lock().await;
+        for request in [
+            json!({"type": "workers_step", "id": format!("{plan}:w1"), "step": "merge"}),
+            json!({"type": "workers_step", "plan_id": plan, "worker_id": "w1", "step": "merge"}),
+        ] {
+            let reply = remote_refusal(&guard, &request).expect("refused");
+            assert_eq!(reply["message"], NOT_SHARED);
+        }
+        guard
+            .set_conversation_remote_exposed("private-lead", true)
+            .expect("share");
+        let request = json!({"type": "workers_step", "id": format!("{plan}:w1"), "step": "merge"});
+        assert!(remote_refusal(&guard, &request).is_none());
     }
 
     #[test]

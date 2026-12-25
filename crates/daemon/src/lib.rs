@@ -91,6 +91,7 @@ pub mod model_catalog;
 pub mod onboarding;
 mod orchestration;
 mod pause;
+mod plan_spend;
 mod playwright_preset;
 mod plugins;
 pub mod pr_loop;

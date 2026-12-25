@@ -303,7 +303,13 @@ pub(crate) async fn go_on(db: &Arc<Mutex<Database>>, worker: &Mine) -> Result<()
     if crate::lead::state_in(&*db.lock().await, chat).is_none_or(|it| it != worker.state) {
         return Ok(());
     }
-    let limit = crate::workers::used_up(&*db.lock().await, &worker.agent);
+    let limit = {
+        let guard = db.lock().await;
+        crate::workers::used_up(&guard, &worker.agent).or_else(|| {
+            let plan = worker.plan_id.as_deref()?;
+            crate::orchestration::limit_reached(&guard, plan)
+        })
+    };
     let woken = match limit {
         Some(why) => Err(why),
         None => wake_worker(db, worker, chat).await,

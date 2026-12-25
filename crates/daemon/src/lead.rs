@@ -137,16 +137,26 @@ pub(crate) fn tell(
         lead,
         &text,
     );
+    queue(db, lead, &ping_id(key, &news.slug, *told), &text);
+    *told += 1;
+}
+
+/// Tells the main chat `lead` something about a whole plan. Each `key` is said once.
+pub(crate) fn note(db: &Database, lead: &str, key: &str, text: &str) {
+    if !lead.trim().is_empty() {
+        let text = format!("[Workers] {text}\n\n(This note is from Noyce, not from the person.)");
+        queue(db, lead, &format!("{PING}{key}"), &text);
+    }
+}
+
+/// The queue takes each ID once, and delivers when the chat is free, in order.
+fn queue(db: &Database, lead: &str, id: &str, text: &str) {
     let known = db.session_exists(lead).unwrap_or(false)
         || db.conversation_launch(lead).ok().flatten().is_some()
         || noyce_pty::load_session_record(lead).is_ok();
-    // The queue takes each ID once, and delivers when the chat is free, in order.
-    if known
-        && let Err(error) = db.schedule_message(&ping_id(key, &news.slug, *told), lead, &text, 0)
-    {
-        tracing::debug!(%error, "a main chat could not be told about its worker");
+    if known && let Err(error) = db.schedule_message(id, lead, text, 0) {
+        tracing::debug!(%error, "a main chat could not be told about its workers");
     }
-    *told += 1;
 }
 
 // ---- whose worker -----------------------------------------------------------------------------

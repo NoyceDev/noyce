@@ -2678,6 +2678,7 @@ async fn dispatch_request(
         Some(
             "orchestration_list"
             | "orchestration_add"
+            | "orchestration_budget"
             | "orchestration_create"
             | "orchestration_run"
             | "orchestration_cancel"
