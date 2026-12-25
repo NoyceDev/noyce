@@ -324,6 +324,7 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **The `noyce` CLI.** Script worktrees, sessions, workers, schedules and the browser.
 - **Question cards and plan mode.** Answer a Claude Code or Codex question on a card, on the desktop or your phone. A Plan mode toggle appears for agents that have one.
 - **Every slash command.** Type `/` to list the agent's own commands. Commands that need the agent's own screen open in its terminal, with an Open in terminal button.
+- **Replies while they are written.** In a chat Noyce runs, the reply of Claude Code, Codex or Antigravity appears sentence by sentence while the agent writes it, on the computer and on a phone the chat is shared with. The finished message from the agent's own log takes its place. The text in between is kept in memory only.
 - **Suggested messages.** When Claude Code has finished, the next message it suggests shows in grey in the empty message box. Tab puts it in the box to edit. It is never sent by itself, and one switch in Settings > Agents turns it off.
 - **Thinking effort and compact.** Pick Claude Code's thinking effort per chat, and compact a long context with one button.
 - **Long-chat handoff.** When a long chat moves to another agent, it goes as a brief: what is still open, what was decided, which files changed, which tests fail and the latest conversation. Read and edit it first, say what to do next, or have the outgoing agent add a summary.
