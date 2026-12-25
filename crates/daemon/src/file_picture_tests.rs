@@ -497,20 +497,20 @@ async fn a_diff_shows_one_file_or_all_and_says_when_it_is_cut() {
     write(&top, "edited.txt", "two\n");
     write(&top, "caf\u{e9}.txt", "new\n");
     let (place, after) = shot(&top, "after").await;
-    let (all, whole) = text(&place, &before.id, &after.id, None)
+    let (all, whole) = text(&place, &before.id, &after.id, None, None)
         .await
         .expect("diff");
     assert!(
         whole && all.contains("+two") && all.contains("b/caf\u{e9}.txt"),
         "{all}"
     );
-    let (one, _) = text(&place, &before.id, &after.id, Some("edited.txt"))
+    let (one, _) = text(&place, &before.id, &after.id, Some("edited.txt"), Some(0))
         .await
         .expect("diff");
     assert!(one.contains("+two") && !one.contains("caf"), "{one}");
     write(&top, "edited.txt", &"a long line\n".repeat(200_000));
     let (place, after) = shot(&top, "long").await;
-    let (cut, whole) = text(&place, &before.id, &after.id, None)
+    let (cut, whole) = text(&place, &before.id, &after.id, None, None)
         .await
         .expect("diff");
     assert!(!whole);

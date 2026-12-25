@@ -58,7 +58,7 @@ pub(crate) enum Problem {
     TooMany,
     #[error("The files changed in the meantime, so nothing was put back. Look at the list again.")]
     Moved,
-    #[error("Only some files were put back. Undo brings all of them to how they were. Git: {0}")]
+    #[error("Only some files were put back. Git: {0}")]
     Partly(String),
     #[error("Git: {0}")]
     Git(String),
@@ -343,6 +343,18 @@ pub(crate) async fn take(place: &Place, reference: &str) -> Result<Picture> {
     Ok(picture)
 }
 
+/// The files of a checkout as they are now, to compare with: no ref holds this picture.
+pub(crate) async fn now(place: &Place) -> Result<Picture> {
+    shoot(place).await.map(|shot| shot.picture.clone())
+}
+
+/// Whether `picture` is still in the repository.
+pub(crate) async fn exists(place: &Place, picture: &str) -> bool {
+    let tree = format!("{picture}:files");
+    let asked = ["rev-parse", "--verify", "--quiet", &tree];
+    line(&place.top, None, &asked, None).await.is_ok()
+}
+
 /// Points `reference` at a picture that exists.
 pub(crate) async fn keep(dir: &Path, reference: &str, picture: &str) -> Result<()> {
     git(dir, None, &["update-ref", reference, picture], None)
@@ -563,14 +575,18 @@ pub(crate) async fn counts(place: &Place, from: &str, to: &str) -> Result<(u32, 
     Ok(sum)
 }
 
-/// The difference between two pictures as text, of one file or of all, and whether it is whole.
+/// The difference between two pictures as text, of one file or of all, with `context` unchanged
+/// lines around each change, and whether it is whole.
 pub(crate) async fn text(
     place: &Place,
     from: &str,
     to: &str,
     path: Option<&str>,
+    context: Option<u32>,
 ) -> Result<(String, bool)> {
-    let (out, whole) = compare(place, from, to, &["--patch"], path, MAX_DIFF).await?;
+    let around = format!("--unified={}", context.unwrap_or(3));
+    let how = ["--patch", around.as_str()];
+    let (out, whole) = compare(place, from, to, &how, path, MAX_DIFF).await?;
     Ok((String::from_utf8_lossy(&out).into_owned(), whole))
 }
 

@@ -26,7 +26,7 @@ const QUIET_LOOKS: u8 = 2;
 const NO_PROMPT: chrono::Duration = chrono::Duration::minutes(10);
 /// Pictures are kept this long, and only of the newest turns of a chat.
 pub(crate) const KEEP_DAYS: i64 = 30;
-const KEEP_TURNS: u32 = 100;
+pub(crate) const KEEP_TURNS: u32 = 100;
 /// A message this new may be the one an agent found at work is answering.
 const JUST_NOW: chrono::Duration = chrono::Duration::minutes(1);
 const CLEAN_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -56,11 +56,11 @@ fn seen() -> std::sync::MutexGuard<'static, Seen> {
 }
 
 /// The ref a turn's picture is kept under.
-fn reference(turn: &str, when: &str) -> String {
+pub(crate) fn reference(turn: &str, when: &str) -> String {
     format!("refs/noyce/turns/{turn}/{when}")
 }
 
-async fn save(db: &Db, turn: &TurnFiles) {
+pub(crate) async fn save(db: &Db, turn: &TurnFiles) {
     let turn = turn.clone();
     let _ = crate::automation::store(db, move |db| db.save_turn_files(&turn)).await;
 }
@@ -200,7 +200,12 @@ async fn end(db: &Db, mut turn: TurnFiles, at: Option<DateTime<Utc>>, picture: O
         // turn before, which now ends here. Otherwise the prompt never reached it.
         let went_on = seen().worked.contains(&turn.id);
         let Some(last) = last.filter(|last| {
-            went_on && last.before.is_some() && last.note.is_none() && last.top == turn.top
+            went_on
+                // Not the files a person put back since.
+                && last.event_id.is_some()
+                && last.before.is_some()
+                && last.note.is_none()
+                && last.top == turn.top
         }) else {
             return;
         };
@@ -403,4 +408,4 @@ pub(crate) async fn place_of(turn: &TurnFiles) -> Result<Place, Problem> {
 
 #[cfg(test)]
 #[path = "turn_files_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -6,6 +6,7 @@
 mod account_devices;
 mod accounts;
 mod agent_commands;
+mod agent_copy;
 mod agent_graph;
 mod agent_habits;
 mod agent_ready;
@@ -71,6 +72,7 @@ pub(crate) mod forge;
 mod git_actions;
 mod git_exclude;
 mod github_bot;
+mod go_back;
 mod handoff_brief;
 pub mod handoff_eval;
 pub mod hibernation;
@@ -312,6 +314,12 @@ pub fn agent_for_model(model: &str, requested_agent: Option<&str>) -> Option<&'s
 /// True in that child, where the test body runs; the parent only checks that the child passed.
 #[cfg(test)]
 pub(crate) fn isolated_home(test: &str) -> bool {
+    isolated_with(test, &[])
+}
+
+/// [`isolated_home`] with variables of its own, such as a PATH to stand-in agents.
+#[cfg(test)]
+pub(crate) fn isolated_with(test: &str, env: &[(&str, &std::ffi::OsStr)]) -> bool {
     const CHILD: &str = "NOYCE_ISOLATED_HOME_TEST";
     if std::env::var_os(CHILD).is_some() {
         return true;
@@ -321,6 +329,7 @@ pub(crate) fn isolated_home(test: &str) -> bool {
         .args(["--exact", test, "--nocapture"])
         .env(CHILD, "1")
         .env("NOYCE_HOME", home.path())
+        .envs(env.iter().copied())
         .output()
         .expect("isolated test process");
     let stdout = String::from_utf8_lossy(&output.stdout);

@@ -2,9 +2,9 @@ use super::*;
 use noyce_core::ledger::{StepClass, StepOutcome, ToolStep};
 use noyce_core::{AgentId, ChatEvent, ChatRole, Project, Session, SessionState, Surface};
 
-const CHAT: &str = "codex:one";
+pub(crate) const CHAT: &str = "codex:one";
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=T", "-c", "user.email=t@t"])
         .args(["-c", "commit.gpgsign=false"])
@@ -16,15 +16,15 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// A repository with one committed file, and chats that work in it.
-struct World {
+/// A repository with one committed file `a.txt`, and chats that work in it.
+pub(crate) struct World {
     _home: tempfile::TempDir,
-    top: PathBuf,
-    db: Db,
+    pub(crate) top: PathBuf,
+    pub(crate) db: Db,
 }
 
 impl World {
-    async fn new(chats: &[&str]) -> Self {
+    pub(crate) async fn new(chats: &[&str]) -> Self {
         let home = tempfile::tempdir().expect("dir");
         let top = home.path().canonicalize().expect("path").join("app");
         std::fs::create_dir(&top).expect("top");
@@ -47,7 +47,7 @@ impl World {
         world
     }
 
-    async fn state(&self, chat: &str, state: SessionState, steps: &[ToolStep]) {
+    pub(crate) async fn state(&self, chat: &str, state: SessionState, steps: &[ToolStep]) {
         let project = Project::from_origin(None, &self.top.to_string_lossy(), None);
         let now = Utc::now();
         let session = Session {
@@ -84,7 +84,7 @@ impl World {
         .expect("commit");
     }
 
-    async fn says(&self, chat: &str, event: &str) {
+    pub(crate) async fn says(&self, chat: &str, event: &str) {
         let db = self.db.lock().await;
         db.insert_chat_event(&ChatEvent {
             event_id: event.into(),
@@ -99,16 +99,24 @@ impl World {
         .expect("message");
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub(crate) fn write(&self, name: &str, text: &str) {
         std::fs::write(self.top.join(name), text).expect("write");
     }
 
-    async fn turns(&self, chat: &str) -> Vec<TurnFiles> {
+    pub(crate) async fn turns(&self, chat: &str) -> Vec<TurnFiles> {
         self.db.lock().await.chat_turn_files(chat).expect("turns")
     }
 
+    /// A whole turn of `chat`: the message `event`, what `work` does, and the end.
+    pub(crate) async fn turn(&self, chat: &str, event: &str, work: impl FnOnce(&Self)) {
+        begin_at(&self.db, chat, Utc::now(), false).await;
+        self.says(CHAT, event).await;
+        work(self);
+        self.quiet(chat).await;
+    }
+
     /// Ends the chat's open turn as the watcher does once the agent is quiet.
-    async fn quiet(&self, chat: &str) -> TurnFiles {
+    pub(crate) async fn quiet(&self, chat: &str) -> TurnFiles {
         let open = self.turns(chat).await.pop().expect("a turn");
         assert!(open.ended_at.is_none(), "the turn is over already");
         end(&self.db, open, None, None).await;
