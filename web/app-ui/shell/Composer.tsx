@@ -25,6 +25,7 @@ import { loadMachines, type Machine } from '../data/machines';
 import { recentFolders, type Target } from '../data/new-chat-place';
 import { COMPOSER_HANDOFF, type ComposerHandoff } from '../ui/annotate';
 import { insertQuote } from '../ui/side-chat';
+import { ariaKeys, inBrackets, keysOf, shortcutFor, useOverrides } from '../ui/shortcuts';
 import { Confirm } from '../ui/Confirm';
 import { AgentMark } from '../ui/AgentMark';
 import { CopyButton } from '../ui/Copy';
@@ -795,6 +796,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {showSchedule && <button type="button" role={optionsHere ? undefined : 'menuitem'} className="menu-item" onClick={() => setMenu('later')}><Icon name="clock" size={16} /><span className="grow">Send later</span></button>}
       {levels.length > 0 && <button type="button" role={optionsHere ? undefined : 'menuitem'} className="menu-item" onClick={() => setMenu('effort')}><Icon name="effort" size={16} /><span className="grow">Thinking effort</span></button>}
   </>;
+  const sendNowKeys = keysOf('send-now', useOverrides());
   const sendNowOffered = Boolean(sessionId && source.sendWithReceipt && (running || hasQueued));
   const canSendNow = sendNowOffered && Boolean(text.trim() || files.length) && !/^[!/$]/.test(text.trimStart());
   const send = async (dueAt?: number, sendNow = false) => {
@@ -1297,7 +1299,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           aria-controls={showSlash ? slashId : undefined}
           aria-activedescendant={showSlash && slashActive >= 0 ? `${slashId}-${slashActive}` : undefined}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.nativeEvent.isComposing && canSendNow) {
+            if (!e.nativeEvent.isComposing && canSendNow && shortcutFor(e, ['send-now'])) {
               e.preventDefault();
               void send(undefined, true);
               return;
@@ -1478,7 +1480,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
           </div>}
           {/* Keeps its place while there is nothing to send, so the first letter moves nothing. */}
           {sendNowOffered && (
-            <button type="button" className="icon-btn send-now-btn" data-idle={!canSendNow || undefined} aria-keyshortcuts="Alt+Enter" aria-label="Send now" title="Send now (Alt+Enter): jumps the queue and may interrupt the current turn."
+            <button type="button" className="icon-btn send-now-btn" data-idle={!canSendNow || undefined} aria-keyshortcuts={sendNowKeys ? ariaKeys(sendNowKeys) : undefined} aria-label="Send now" title={`Send now${inBrackets(sendNowKeys)}: jumps the queue and may interrupt the current turn.`}
               aria-describedby={sendBlocked ? sendBlockedBy : undefined} disabled={busy || sending || sendBlocked || disabled} onClick={() => void send(undefined, true)}><Icon name="send-now" size={17} /></button>
           )}
           {running && !text.trim() && files.length === 0 && onStop ? (

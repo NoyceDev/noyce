@@ -334,6 +334,8 @@ On first run Noyce checks each agent CLI and shows the command that fixes a miss
 - **Agents arrange panes.** Agents can see, open, split and resize the workspace panes in their own chat.
 - **Terminal copy and paste.** Ctrl+C copies a selection and otherwise interrupts, Ctrl+V or Shift+Insert pastes, and right-click copies or pastes.
 - **Claude model versions.** The model menu names Claude models by the version your chats ran, such as Opus 5.5.
+- **Diagrams and formulas.** Mermaid diagrams and `$...$` or `$$...$$` formulas in replies and Markdown files are drawn on your computer, desktop and phone. Nothing is fetched from the internet, links and scripts in a diagram do not run, and one that cannot be drawn shows its text.
+- **Your own keyboard shortcuts.** Settings > Keyboard lists every shortcut, changes them, puts them back, and says when two clash or your system or browser keeps a key.
 - **Your colors.** A true black dark theme, the default, and a warm light one. Settings > Appearance has a preset, background, text and accent color for each, and a font size.
 - **Waiting messages.** What you send while the agent works waits at the end of the chat. Send it now, edit it or remove it there.
 - **Notifications.** They name the chat and start with what the agent said, encrypted for your phone. Each kind has its own switch, and you can set quiet hours.

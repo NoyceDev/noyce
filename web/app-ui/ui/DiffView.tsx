@@ -35,6 +35,7 @@ import { OpenExternalFile } from './OpenExternalFile';
 import { Icon } from './Icon';
 import { FileSelection } from './SendToAgent';
 import { usePref } from './prefs';
+import { ariaKeys, inBrackets, keysOf, shortcutFor, useOverrides } from './shortcuts';
 import { Select, SelectOption } from './Select';
 import { useTransientNotice } from './live';
 import { Toast } from './Toast';
@@ -201,6 +202,11 @@ export function DiffView({
   const [collapse, setCollapse] = usePref('diff-hide-unchanged', true);
   const [ignoreWs, setIgnoreWs] = usePref('diff-ignore-whitespace', false);
   const [wrap, setWrap] = usePref('diff-wrap-lines', false);
+  const overrides = useOverrides();
+  const keys = (id: 'next-change' | 'previous-change' | 'next-file' | 'previous-file') => {
+    const chord = keysOf(id, overrides);
+    return { aria: chord ? ariaKeys(chord).toLowerCase() : undefined, title: inBrackets(chord).toLowerCase() };
+  };
   const [comments, setComments] = useState<DiffComment[]>([]);
   const [draftAnchor, setDraftAnchor] = useState<DraftAnchor | null>(null);
   const [editing, setEditing] = useState<DiffComment | null>(null);
@@ -493,19 +499,18 @@ export function DiffView({
   }, [items, live.file]);
 
   keyHandler.current = (e) => {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.defaultPrevented) return;
     const from = e.target as HTMLElement | null;
     if (from?.closest?.(OWN_KEYS)) return;
-    if (e.key === 'F7') {
+    const action = shortcutFor(e, ['next-change', 'previous-change', 'next-file', 'previous-file']);
+    if (action) {
+      e.preventDefault();
+      if (action === 'next-change') stepTo(1);
+      else if (action === 'previous-change') stepTo(-1);
+      else stepFile(action === 'next-file' ? 1 : -1);
+    } else if (e.key === 'F7' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       stepTo(e.shiftKey ? -1 : 1);
-      return;
-    }
-    if (e.shiftKey) return;
-    const step = ({ n: () => stepTo(1), p: () => stepTo(-1), j: () => stepFile(1), k: () => stepFile(-1) } as Record<string, () => void>)[e.key];
-    if (step) {
-      e.preventDefault();
-      step();
     }
   };
 
@@ -813,21 +818,21 @@ export function DiffView({
         <div className="diff-navs">
           {list.length > 1 && onSelectChange && (
             <div className="diff-nav" role="group" aria-label="Changed files">
-              <button type="button" className="icon-btn" aria-label="Previous file" aria-keyshortcuts="k" title="Previous file (k)" disabled={!hasPrev} onClick={() => stepFile(-1)}>
+              <button type="button" className="icon-btn" aria-label="Previous file" aria-keyshortcuts={keys('previous-file').aria} title={`Previous file${keys('previous-file').title}`} disabled={!hasPrev} onClick={() => stepFile(-1)}>
                 <Icon name="back" size={14} />
               </button>
               <span className="meta diff-file-count">File {currentIndex + 1} of {list.length}</span>
-              <button type="button" className="icon-btn" aria-label="Next file" aria-keyshortcuts="j" title="Next file (j)" disabled={!hasNext} onClick={() => stepFile(1)}>
+              <button type="button" className="icon-btn" aria-label="Next file" aria-keyshortcuts={keys('next-file').aria} title={`Next file${keys('next-file').title}`} disabled={!hasNext} onClick={() => stepFile(1)}>
                 <Icon name="forward" size={14} />
               </button>
             </div>
           )}
           <div className="diff-nav diff-change-nav" role="group" aria-label="Changes in this file">
-            <button type="button" className="icon-btn" aria-label="Previous change" aria-keyshortcuts="p Shift+F7" title="Previous change (p)" disabled={prevChange === null} onClick={() => stepTo(-1)}>
+            <button type="button" className="icon-btn" aria-label="Previous change" aria-keyshortcuts={`${keys('previous-change').aria ?? ''} Shift+F7`.trim()} title={`Previous change${keys('previous-change').title}`} disabled={prevChange === null} onClick={() => stepTo(-1)}>
               <Icon name="chevronUp" size={14} />
             </button>
             <span className="meta diff-change-count">{changeLabel}</span>
-            <button type="button" className="icon-btn" aria-label="Next change" aria-keyshortcuts="n F7" title="Next change (n)" disabled={nextChange === null} onClick={() => stepTo(1)}>
+            <button type="button" className="icon-btn" aria-label="Next change" aria-keyshortcuts={`${keys('next-change').aria ?? ''} F7`.trim()} title={`Next change${keys('next-change').title}`} disabled={nextChange === null} onClick={() => stepTo(1)}>
               <Icon name="chevronDown" size={14} />
             </button>
           </div>

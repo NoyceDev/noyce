@@ -5,6 +5,7 @@ import type { Source } from '../data/source';
 import { Icon } from './Icon';
 import { usePopoverFocus } from './popover-focus';
 import { onMenuKey } from './roving';
+import { inBrackets, keysOf, useOverrides } from './shortcuts';
 
 export function ProfileSwitcher({
   source,
@@ -23,6 +24,7 @@ export function ProfileSwitcher({
   onActivated: (nextId: string) => void;
   onManageProfiles: () => void;
 }) {
+  const overrides = useOverrides();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -81,7 +83,7 @@ export function ProfileSwitcher({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`Profile: ${active.name}`}
-        title={`Active profile: ${active.name} (Ctrl+Alt+P)`}
+        title={`Active profile: ${active.name}${inBrackets(keysOf('profiles', overrides))}`}
         onClick={() => { setError(''); onOpenChange(!open); }}
       >
         <span className="profile-dot" style={{ background: active.color }} aria-hidden="true" />
