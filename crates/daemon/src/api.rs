@@ -435,6 +435,22 @@ pub fn build_router(state: AppState) -> Router {
                 .post(crate::hibernation::settings_post_handler),
         )
         .route(
+            "/api/v1/settings/tidy",
+            get(crate::tidy::settings_get_handler).post(crate::tidy::settings_post_handler),
+        )
+        .route(
+            "/api/v1/tidy/worktrees",
+            get(crate::tidy::worktrees_get_handler).post(crate::tidy::worktrees_post_handler),
+        )
+        .route(
+            "/api/v1/tidy/worktrees/all",
+            get(crate::tidy_review::list_handler),
+        )
+        .route(
+            "/api/v1/tidy/worktrees/{id}/size",
+            get(crate::tidy_review::size_handler),
+        )
+        .route(
             "/api/v1/settings/slack",
             get(slack_settings_get_handler)
                 .post(slack_settings_post_handler)

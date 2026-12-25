@@ -312,6 +312,20 @@ pub(crate) async fn unwatched_chat<F: std::future::Future>(
     }
 }
 
+/// `work` for a task of its own, which starts what it starts as whoever made it would: inside
+/// [`unwatched`] or [`unwatched_run`] it stays so.
+pub(crate) fn carried<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let run = UNWATCHED.try_with(Clone::clone).ok();
+    async move {
+        match run {
+            Some(run) => UNWATCHED.scope(run, work).await,
+            None => work.await,
+        }
+    }
+}
+
 /// The trust entries for a host started inside [`unwatched`]: the project's level with Skip all
 /// capped at Trust fully, noted as what the host started with, or inside [`unwatched_run`] the
 /// run's own entries. Empty outside both (and at Ask), so the launch asks [`launch_level`] and a
@@ -907,6 +921,18 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Work moved to a task of its own keeps the access of whoever asked for it.
+    #[tokio::test]
+    async fn carried_work_stays_unwatched() {
+        let inside = || async { UNWATCHED.try_with(Clone::clone).ok() };
+        let run = Some(vec![("A".to_owned(), "b".to_owned())]);
+        let spawn = || async { tokio::spawn(carried(inside())).await.expect("task") };
+        assert_eq!(unwatched(spawn()).await, Some(None));
+        let env = run.clone().unwrap_or_default();
+        assert_eq!(unwatched_run(env, spawn()).await, Some(run));
+        assert_eq!(spawn().await, None);
+    }
 
     /// Tests that touch the shared saved levels take turns.
     static SHARED: Mutex<()> = Mutex::const_new(());

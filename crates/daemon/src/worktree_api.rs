@@ -233,6 +233,80 @@ async fn perform_locked(
     Ok((outcome, pending))
 }
 
+/// Removes a worktree whose work is all merged, and keeps the chat. Refuses anything else, however
+/// it was when it was offered. Returns the branch.
+pub(crate) async fn remove_spent(
+    db: &Mutex<Database>,
+    root: &Path,
+    id: &str,
+    busy: fn(&WorktreeRecord) -> bool,
+) -> Result<String, WorktreeError> {
+    let _one_at_a_time = ACTIONS.lock().await;
+    let record = find(db, root, id).await?;
+    if busy(&record) {
+        return Err(WorktreeError::InUse);
+    }
+    let kept = || {
+        WorktreeError::Kept(format!(
+            "Kept {}: it has work that is not merged, or that could not be checked.",
+            record.branch
+        ))
+    };
+    if !crate::tidy::spent(&record).await {
+        return Err(kept());
+    }
+    let done = wt::cleanup_worker_worktree(root, &record, false).await?;
+    if !done.worktree_removed {
+        return Err(done.warning.map_or_else(kept, WorktreeError::Kept));
+    }
+    restore_launch_repo(db, id, &record).await;
+    Ok(record.branch)
+}
+
+/// Deletes a worktree with everything in it, and keeps the chat. `seen` is what the person was
+/// shown and confirmed: when anything in it is different now, it stays. Returns the branch and its
+/// last commit.
+pub(crate) async fn remove_seen(
+    db: &Mutex<Database>,
+    root: &Path,
+    seen: &crate::tidy_review::Seen,
+    busy: fn(&WorktreeRecord) -> bool,
+) -> Result<(String, String), WorktreeError> {
+    let _one_at_a_time = ACTIONS.lock().await;
+    let record = find(db, root, &seen.session_id).await?;
+    let kept = |why: &str| {
+        Err(WorktreeError::Kept(format!(
+            "Kept {}: {why}",
+            record.branch
+        )))
+    };
+    if !crate::tidy::awake(Path::new(&record.repo)) {
+        return kept("its WSL distribution is not running.");
+    }
+    let found = crate::tidy_review::look(&record).await;
+    if !found.loss.known() {
+        return kept("what is in it could not be checked.");
+    }
+    if !found.matches(seen) {
+        return kept(
+            "it changed after you looked at it. Review it again to see what is in it now.",
+        );
+    }
+    // Asked last, so an agent that started meanwhile is seen.
+    let at_work = crate::workers::sessions_in_work(&*db.lock().await);
+    if at_work.is_none_or(|ids| ids.contains(&record.session_id)) || busy(&record) {
+        return Err(WorktreeError::InUse);
+    }
+    let done = wt::cleanup_worker_worktree(root, &record, true).await?;
+    if wt::load_record(root, &record.session_id).is_some() {
+        return Err(WorktreeError::Kept(done.warning.unwrap_or_else(|| {
+            format!("{} could not be removed. Try again.", record.branch)
+        })));
+    }
+    restore_launch_repo(db, &seen.session_id, &record).await;
+    Ok((record.branch, found.commit))
+}
+
 async fn http_action(
     headers: HeaderMap,
     state: AppState,

@@ -43,6 +43,7 @@ export const FIXED: { name: string; keys: string[]; where: Where; group: string 
   { name: 'Send the message', keys: ['Enter'], where: 'chat', group: 'Chat' },
   { name: 'New line in the message', keys: ['Shift+Enter'], where: 'chat', group: 'Chat' },
   { name: 'Take the suggested message', keys: ['Tab'], where: 'chat', group: 'Chat' },
+  { name: 'Bring back an earlier message', keys: ['ArrowUp'], where: 'chat', group: 'Chat' },
   { name: 'Close a menu or window', keys: ['Escape'], where: 'anywhere', group: 'Anywhere' },
   { name: 'Save a queued message, commit, or send to a worker', keys: ['Mod+Enter'], where: 'chat', group: 'Chat' },
   { name: 'Next change (also)', keys: ['F7'], where: 'diff', group: 'Changes' },

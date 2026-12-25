@@ -7,6 +7,7 @@ import { remoteRequestParts } from '../../lib/remote-upload.mjs';
 import { supabase } from '../../lib/supabase';
 import { hostPaused, otherHostsOnline, parseHostCapabilities, pickActiveHost, type HostCapabilities, type PairedHost, type SwitchOffer } from './host-selection';
 import { offlineChatStore } from './offline-history';
+import { clearOutbox } from './outbox';
 import { ago } from '../ui/format';
 import { REMOTE_SWITCH_PLACE } from '../ui/remote-toggle';
 import { CommandError } from './source';
@@ -74,7 +75,9 @@ type LastLink = { owner: string; desktop: string };
 function readLastLink(): LastLink | null {
   try {
     const v = JSON.parse(localStorage.getItem(LAST_LINK_KEY) || 'null');
-    return v && typeof v.owner === 'string' && typeof v.desktop === 'string' ? v : null;
+    // The chats saved here keep theirs in the same place, under another name for the computer.
+    const desktop = v?.desktop ?? v?.desktopId;
+    return v && typeof v.owner === 'string' && typeof desktop === 'string' ? { owner: v.owner, desktop } : null;
   } catch { return null; }
 }
 function writeLastLink(v: LastLink | null) {
@@ -100,6 +103,12 @@ const notConnected = (state: LinkState) => new Error(state === 'approving'
   ? 'Your computer has not accepted this device yet. Open Noyce on it and choose Accept.'
   : 'Your desktop is not connected.');
 const LOST = 'Connection lost';
+
+/** A computer this device no longer belongs to leaves nothing here: no saved chats, no waiting messages. */
+async function forgetScope(owner: string, desktopId: string): Promise<void> {
+  await clearOutbox(owner, desktopId);
+  await offlineChatStore.clearScope(owner, desktopId);
+}
 
 const LINK_ID_KEY = 'noyce-link-id';
 /**
@@ -335,7 +344,7 @@ export class RemoteLink {
     const { error } = await this.deps.supabase.from('spawnt_desktops').delete().eq('user_id', owner).eq('id', desktopId);
     if (error) throw new Error('the account service refused the change. Try again in a moment');
     await this.deps.forgetDevice(owner, desktopId).catch(() => undefined);
-    await offlineChatStore.clearScope(owner, desktopId).catch(() => undefined);
+    await forgetScope(owner, desktopId).catch(() => undefined);
     this.shared.delete(`hosts:${owner}`);
     this.hosts = this.hosts.filter((h) => h.id !== desktopId);
     try { if (localStorage.getItem(ACTIVE_HOST_KEY) === desktopId) localStorage.removeItem(ACTIVE_HOST_KEY); } catch { /* storage unavailable */ }
@@ -427,7 +436,9 @@ export class RemoteLink {
     const key = dedupeKey(value, type);
     const ask = () => this.lane.run(requestPriority(value.type), () => this.dispatch(value, type, match, timeoutMs));
     // Sent into a connection that broke: nobody knows whether it arrived.
-    const send = () => !canRepeat(value) ? ask() : ask().catch((error: Error) => {
+    // A computer that keeps receipts knows an action again by its id, so that may be asked twice too.
+    const repeats = canRepeat(value) || (typeof value.once === 'string' && this.capabilities?.features.receipts === true);
+    const send = () => !repeats ? ask() : ask().catch((error: Error) => {
       if (error.message !== LOST) throw error;
       return this.back().then(ask);
     });
@@ -588,8 +599,21 @@ export class RemoteLink {
     waiter.resolve(reply);
   }
 
-  /** Picks the newest desktop with account access on and returns its approved offer. */
-  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | 'paused' | null> {
+  /** Whether a computer is in the account now: one may have been added or removed since the list was read. */
+  async hasHost(desktopId: string): Promise<boolean> {
+    const has = () => this.hosts.some((h) => h.id === desktopId);
+    try {
+      const { data: { session } } = await within(this.deps.supabase.auth.getSession(), 10000);
+      if (!session) throw new Error('Signed out');
+      await this.readHosts(session.user.id);
+    } catch (error) {
+      if (!has()) throw error;
+    }
+    return has();
+  }
+
+  /** The account's computers, the last seen first. */
+  private async readHosts(owner: string): Promise<void> {
     const hosts = await this.share(`hosts:${owner}`, async () => {
       const read = (columns: string) => this.deps.supabase.from('spawnt_desktops').select(columns).eq('user_id', owner).abortSignal(AbortSignal.timeout(10000));
       const withAccepting = await read('id,name,last_seen_at,remote_enabled,accepting');
@@ -609,6 +633,11 @@ export class RemoteLink {
         remoteEnabled: Boolean(h.remote_enabled),
         accepting: typeof h.accepting === 'boolean' ? h.accepting : null,
       }));
+  }
+
+  /** Picks the newest desktop with account access on and returns its approved offer. */
+  private async findOffer(owner: string, epoch: number): Promise<{ offer: DeviceOffer; name: string } | 'pending' | 'away' | 'remote-off' | 'paused' | null> {
+    await this.readHosts(owner);
     let preferredId = this.desktopId;
     if (!preferredId) {
       try { preferredId = localStorage.getItem(ACTIVE_HOST_KEY) || ''; } catch { preferredId = ''; }
@@ -635,13 +664,13 @@ export class RemoteLink {
       const request = requests.data?.[0];
       if (request?.revoked) {
         await this.deps.forgetDevice(owner, desktop.id);
-        await offlineChatStore.clearScope(owner, desktop.id).catch(() => undefined);
+        await forgetScope(owner, desktop.id).catch(() => undefined);
         continue;
       }
       if (!request) {
         if (!saved.enrollment) {
           await this.deps.forgetDevice(owner, desktop.id);
-          await offlineChatStore.clearScope(owner, desktop.id).catch(() => undefined);
+          await forgetScope(owner, desktop.id).catch(() => undefined);
           saved = await this.deps.enrollmentDevice(owner, desktop.id);
         }
         const kind = matchMedia('(pointer:coarse)').matches ? 'Phone' : 'Browser';
@@ -755,8 +784,10 @@ export class RemoteLink {
 
   /** Opens the relay from the saved offer and device key, without waiting for the account. Null when nothing usable is saved. */
   private async openFromCache(epoch: number): Promise<{ owner: string; room: string; key: string; cancel: () => void } | null> {
-    const last = readLastLink();
-    if (!last) return null;
+    const saidLast = readLastLink();
+    if (!saidLast) return null;
+    // Another computer was chosen since: its own saved offer, never the last one's.
+    const last = { owner: saidLast.owner, desktop: this.desktopId || saidLast.desktop };
     let saved: Awaited<ReturnType<RemoteDeps['savedDevice']>>;
     try { saved = await within(this.deps.savedDevice(last.owner, last.desktop), 3000); } catch { return null; }
     if (epoch !== this.epoch) return null;
@@ -823,7 +854,7 @@ export class RemoteLink {
         else if (reply.type === 'resume_rejected') {
           removed = true;
           await this.deps.forgetDevice(owner, link.desktop_id);
-          await offlineChatStore.clearScope(owner, link.desktop_id!).catch(() => undefined);
+          await forgetScope(owner, link.desktop_id!).catch(() => undefined);
           writeLastLink(null);
           ws.close();
         } else this.deliver(reply);

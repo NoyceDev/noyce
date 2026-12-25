@@ -32,6 +32,7 @@ import { deviceNotificationsOn, disableDeviceNotifications, getNotificationPermi
 import { ago, bytes, reason } from '../ui/format';
 import { notifyDesktopAccountChanged, onDesktopAccountChanged } from '../ui/account-status';
 import { AskButton, Confirm, useUndo } from '../ui/Confirm';
+import { TidySettings } from './TidySettings';
 import { CopyButton } from '../ui/Copy';
 import { checkRank, checkStatus, codeSegments, limitsRow, limitsStatus, placeLines, stepAction, stepState, type LimitsOverviewRow, type LimitsSource, type SetupStep } from '../ui/setup-steps';
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
@@ -84,7 +85,7 @@ const ACCOUNT_SECTIONS: Section[] = ['Account', 'Jake', 'Profiles', 'Devices and
 const PHONE_INTEGRATIONS: Partial<Record<Section, AgentToolProvider>> = { GitHub: 'github', GitLab: 'gitlab', Bitbucket: 'bitbucket', Jira: 'jira', Linear: 'linear', Slack: 'slack' };
 /** Words each page answers to in the settings search, besides its own and its group's name. */
 const SECTION_TERMS: Record<Section, string> = {
-  General: 'phone model models limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary brief size long chats switching agents ai summary tokens',
+  General: 'phone model models limit runs out fallback order switch agent warn hibernate hibernation idle sessions open at login startup noyce command handoff summary brief size long chats switching agents ai summary tokens tidy chat list archive finished chats remove merged worktrees delete old worktrees review disk space',
   Jake: 'assistant tickets linear github jira ci watch start automatically trust without asking merge deploy claude code token cap alert phone',
   Profiles: 'profile workspace identity color rules repo folder isolate shared copy wizard unlink credentials browser partition',
   Appearance: 'theme mode light dark system high contrast font text size preset background foreground hex accent color colour sidebar scratch temp archived projects plugin themes status bar media music playing',
@@ -475,6 +476,7 @@ function AccountWeb({ source, onSwitchComputer }: { source: Source; onSwitchComp
   const toast = useTransientNotice();
   const [, say] = toast;
   const [confirming, setConfirming] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [typed, setTyped] = useState('');
   const [deleted, setDeleted] = useState(false);
   const link = source.connection;
@@ -512,11 +514,14 @@ function AccountWeb({ source, onSwitchComputer }: { source: Source; onSwitchComp
       <div className="set-row"><div className="grow"><div>Not signed in</div><div className="set-desc">Sign in with the account you use in Noyce on your desktop.</div></div><a className="btn primary" href="/auth">Sign in</a></div>
     </Group>
   );
+  const unsent = source.outbox?.items.length ?? 0;
+  const signOut = async () => { setBusy(true); try { await source.account?.signOut(); } finally { window.location.assign('/auth'); } };
   return (
     <>
+      {leaving && <Confirm title={unsent === 1 ? 'Sign out and drop a waiting message?' : `Sign out and drop ${unsent} waiting messages?`} body="They were written while your computer could not be reached and have not been sent. Signing out removes them from this device." action="Sign out" onCancel={() => setLeaving(false)} onConfirm={signOut} />}
       <Group title="Signed in">
         <div className="set-row"><div className="grow"><div className="ellipsis">{email}</div></div>
-          <button type="button" className="btn outline" disabled={busy} onClick={async () => { setBusy(true); try { await source.account?.signOut(); } finally { window.location.assign('/auth'); } }}>Sign out</button>
+          <button type="button" className="btn outline" disabled={busy} onClick={() => { if (unsent) setLeaving(true); else void signOut(); }}>Sign out</button>
         </div>
       </Group>
       {link && <Group title="Your computers">
@@ -677,6 +682,7 @@ function General({ api }: { api: DesktopApi }) {
           {loginError && <p className="error small" role="alert">{loginError}</p>}
         </Group>
       )}
+      <TidySettings api={api} />
       <AdvancedArea>
         <Group title="Session hibernation">
           <Row title="Auto-hibernate idle sessions" desc="Stops idle agents to free memory. Working sessions, pending approvals and queued messages are never stopped. Send or clear a draft before you step away.">
