@@ -1,0 +1,713 @@
+//! The GitHub, GitLab, Linear, Jira and Bitbucket sign-ins the person's computers share: those of
+//! the default profile, each as one sealed item of the account, `connection/<provider>`.
+//!
+//! These services accept a renewal token once, so only the computer Jake is on renews. It says so
+//! in the account before it asks the service: that write is refused for a computer that has lost
+//! him, which then has not used the token up. What it gets is kept here, then written, then used.
+//!
+//! Versions are told apart by when the person signed in and how often that sign-in was renewed.
+//! A computer with a newer one than the account hands it over, so a renewal whose last step was
+//! cut off is repaired as soon as the computer that made it is back. Signing out is written as
+//! such: something that is merely missing in the account signs nobody out.
+//!
+//! What `gh` itself is signed in with is not Noyce's, and is never read here.
+
+use crate::connections::{
+    BrokerError, ConnError, Connection, Endpoints, Provider, Tokens, broker_post, connection,
+    delete_tokens, load_tokens, needs_sign_in, refresh_lock, save_tokens, set_connection, sync_gh,
+    tokens_from,
+};
+use chrono::{DateTime, Utc};
+use futures_util::future::BoxFuture;
+use noyce_core::profiles::DEFAULT_PROFILE_ID;
+use noyce_store::Database;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+
+/// The profile pref with what was signed out here and is not told yet.
+const OUT_SCOPE: &str = "connections_out";
+/// How often the new version is written before it is left for the next look.
+const TRIES: u32 = 3;
+
+/// What this computer is to the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))] // Until `Live` asks the account.
+pub(crate) enum Standing {
+    /// Not signed in, not approved, or the storage is not there: all is as without an account.
+    Off,
+    /// In the account, but it is not known yet who has him or what is in it.
+    Unknown,
+    /// Another computer has him.
+    Standby,
+    /// He is here, and other computers may take over.
+    Holder,
+    /// He is here, and this is the only computer.
+    Alone,
+}
+
+/// What the sign-ins need of the account.
+pub(crate) trait Account: Send + Sync {
+    fn standing(&self) -> Standing;
+    /// An item, opened, as far as this computer has heard. After `write` it is what was written.
+    fn read(&self, name: &str) -> Option<Value>;
+    /// Writes an item. `Ok` only once the account has it, under the epoch of this computer.
+    fn write<'a>(&'a self, name: &'a str, value: Value) -> BoxFuture<'a, Result<(), String>>;
+    /// Leaves something for the computer that has him, which gives it to [`asked`].
+    fn leave(&self, request: Value) -> BoxFuture<'_, Result<(), String>>;
+    /// Ends when an item under `connection/` or the standing changed. May be dropped while waiting.
+    fn changed(&self) -> BoxFuture<'_, ()>;
+}
+
+/// This computer's account.
+struct Live;
+
+impl Account for Live {
+    fn standing(&self) -> Standing {
+        Standing::Off
+    }
+    fn read(&self, _: &str) -> Option<Value> {
+        None
+    }
+    fn write<'a>(&'a self, _: &'a str, _: Value) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("Jake is not in the account yet.".to_owned()) })
+    }
+    fn leave(&self, _: Value) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Err("Jake is not in the account yet.".to_owned()) })
+    }
+    fn changed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// The account the sign-ins of `profile` are shared through. Other profiles keep theirs here.
+pub(crate) fn account(profile: &str) -> Option<Arc<dyn Account>> {
+    #[cfg(test)]
+    if let Some(stand_in) = tests::stand_in(profile) {
+        return Some(stand_in);
+    }
+    (profile == DEFAULT_PROFILE_ID).then(|| Arc::new(Live) as Arc<dyn Account>)
+}
+
+/// Ends when there is something to look at in the account.
+pub(crate) async fn changed() {
+    match account(DEFAULT_PROFILE_ID) {
+        Some(account) => account.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A sign-in as the account has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SignIn {
+    record: Connection,
+    tokens: Tokens,
+    /// Since when a computer renews it. Left behind, the renewal token may be used up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    renewing: Option<DateTime<Utc>>,
+}
+
+/// The person signed out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Out {
+    account: String,
+    at: DateTime<Utc>,
+    /// Only here: it was left for the computer that has him.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    told: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Kept {
+    Out { signed_out: Out },
+    In(Box<SignIn>),
+}
+
+/// The same two, without the tokens, which are only read when they are needed.
+#[derive(Clone, Copy)]
+enum Has<'a> {
+    Out(&'a Out),
+    In(&'a Connection),
+}
+
+impl Kept {
+    fn has(&self) -> Has<'_> {
+        match self {
+            Self::Out { signed_out } => Has::Out(signed_out),
+            Self::In(it) => Has::In(&it.record),
+        }
+    }
+}
+
+fn item(provider: Provider) -> String {
+    format!("connection/{}", provider.id())
+}
+
+/// What the account has. One that a later Noyce wrote is left alone.
+fn kept(account: &dyn Account, provider: Provider) -> Result<Option<Kept>, String> {
+    let Some(value) = account.read(&item(provider)) else {
+        return Ok(None);
+    };
+    let it = serde_json::from_value(value).map_err(|_| {
+        format!(
+            "The {} sign-in was saved by a newer Noyce. Update this one.",
+            provider.name()
+        )
+    })?;
+    Ok(Some(it))
+}
+
+fn signed_in_at(record: &Connection) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(&record.connected_at)
+        .map_or(DateTime::UNIX_EPOCH, |it| it.to_utc())
+}
+
+fn version(record: &Connection) -> (DateTime<Utc>, u32) {
+    (signed_in_at(record), record.renewals)
+}
+
+/// Whether a sign-in of this computer is, or is to be, the shared one.
+fn belongs(mine: &Connection, theirs: &str) -> bool {
+    mine.shared || mine.account.id == theirs
+}
+
+/// Whether what a computer has takes the place of what the account has.
+fn replaces(new: Has<'_>, old: Option<Has<'_>>) -> bool {
+    match (new, old) {
+        (Has::In(new), _) if new.status != "ok" => false,
+        (Has::In(_), None) => true,
+        (Has::In(new), Some(Has::Out(old))) => signed_in_at(new) > old.at,
+        (Has::In(new), Some(Has::In(old))) => {
+            belongs(new, &old.account.id) && version(new) > version(old)
+        }
+        (Has::Out(new), Some(Has::In(old))) => {
+            new.account == old.account.id && new.at >= signed_in_at(old)
+        }
+        (Has::Out(_), None | Some(Has::Out(_))) => false,
+    }
+}
+
+/// The record without what is only about this computer.
+fn plain(record: &Connection) -> Connection {
+    Connection {
+        shared: false,
+        offered: None,
+        ..record.clone()
+    }
+}
+
+fn load_out(db: &Database, profile: &str, provider: Provider) -> Option<Out> {
+    let all = db.get_profile_pref(profile, OUT_SCOPE).ok()??;
+    let mut all: Value = serde_json::from_str(&all).ok()?;
+    serde_json::from_value(all[provider.id()].take()).ok()
+}
+
+fn save_out(
+    db: &Database,
+    profile: &str,
+    provider: Provider,
+    out: Option<&Out>,
+) -> Result<(), String> {
+    let all = db.get_profile_pref(profile, OUT_SCOPE);
+    let all = all.map_err(|error| error.to_string())?;
+    let mut all: serde_json::Map<String, Value> = all
+        .and_then(|it| serde_json::from_str(&it).ok())
+        .unwrap_or_default();
+    match out {
+        Some(out) => all.insert(provider.id().to_owned(), json!(out)),
+        None => all.remove(provider.id()),
+    };
+    db.set_profile_pref(profile, OUT_SCOPE, &Value::Object(all).to_string())
+        .map_err(|error| error.to_string())
+}
+
+/// Makes this computer and the account agree on one service. The caller holds its
+/// [`refresh_lock`].
+pub(crate) async fn settle(
+    db: &Arc<Mutex<Database>>,
+    account: &dyn Account,
+    profile: &str,
+    provider: Provider,
+) -> Result<(), String> {
+    let standing = account.standing();
+    match standing {
+        Standing::Off => return Ok(()),
+        Standing::Unknown => return Err("The account has not answered yet.".to_owned()),
+        Standing::Standby | Standing::Holder | Standing::Alone => {}
+    }
+    let there = kept(account, provider)?;
+    let has = there.as_ref().map(Kept::has);
+    let (here, out) = {
+        let db = db.lock().await;
+        (
+            connection(&db, profile, provider),
+            load_out(&db, profile, provider),
+        )
+    };
+    if let Some(mut out) = out {
+        if !replaces(Has::Out(&out), has) {
+            save_out(&*db.lock().await, profile, provider, None)?;
+        } else if standing != Standing::Standby {
+            let gone = Kept::Out { signed_out: out };
+            account.write(&item(provider), json!(gone)).await?;
+            return save_out(&*db.lock().await, profile, provider, None);
+        } else {
+            // What waits with the other computer does not come back here meanwhile.
+            if !out.told {
+                let gone = Kept::Out {
+                    signed_out: out.clone(),
+                };
+                account.leave(request(provider, &gone)).await?;
+                out.told = true;
+                save_out(&*db.lock().await, profile, provider, Some(&out))?;
+            }
+            return Ok(());
+        }
+    }
+    let Some(mut here) = here else {
+        return match there {
+            Some(Kept::In(it)) => take(db, profile, provider, Some(*it)).await,
+            _ => Ok(()),
+        };
+    };
+    if replaces(Has::In(&here), has) {
+        let standby = standing == Standing::Standby;
+        if standby && here.offered == Some(here.renewals) {
+            return Ok(());
+        }
+        let tokens = load_tokens(profile, provider).map_err(|error| error.to_string())?;
+        let mine = SignIn {
+            record: Connection {
+                offered: None,
+                ..here.clone()
+            },
+            tokens: tokens.ok_or("The sign-in is missing from the system keychain.")?,
+            renewing: None,
+        };
+        if standby {
+            let mine = Kept::In(Box::new(mine));
+            account.leave(request(provider, &mine)).await?;
+            here.offered = Some(here.renewals);
+        } else {
+            write(account, provider, mine).await?;
+            here.offered = None;
+        }
+        here.shared = true;
+        return set_connection(&*db.lock().await, profile, provider, Some(here))
+            .map_err(|error| error.to_string());
+    }
+    match there {
+        Some(Kept::Out { signed_out })
+            if belongs(&here, &signed_out.account) && signed_in_at(&here) <= signed_out.at =>
+        {
+            take(db, profile, provider, None).await
+        }
+        Some(Kept::In(it))
+            if belongs(&here, &it.record.account.id)
+                && (version(&it.record) >= version(&here) || here.status != "ok")
+                && (!here.shared || plain(&here) != it.record) =>
+        {
+            take(db, profile, provider, Some(*it)).await
+        }
+        _ => Ok(()),
+    }
+}
+
+/// [`settle`] for who goes on with what is here when it does not work. It is tried again.
+pub(crate) async fn settle_quietly(
+    db: &Arc<Mutex<Database>>,
+    account: &dyn Account,
+    profile: &str,
+    provider: Provider,
+) {
+    if let Err(why) = settle(db, account, profile, provider).await {
+        tracing::debug!(provider = provider.id(), "shared sign-in: {why}");
+    }
+}
+
+fn request(provider: Provider, value: &Kept) -> Value {
+    json!({"type": "jake_sign_in", "provider": provider.id(), "value": value})
+}
+
+async fn write(account: &dyn Account, provider: Provider, it: SignIn) -> Result<(), String> {
+    let it = SignIn {
+        record: plain(&it.record),
+        ..it
+    };
+    let value = json!(Kept::In(Box::new(it)));
+    account.write(&item(provider), value).await
+}
+
+/// Puts the shared sign-in in place of what is here, or removes what is here.
+async fn take(
+    db: &Arc<Mutex<Database>>,
+    profile: &str,
+    provider: Provider,
+    it: Option<SignIn>,
+) -> Result<(), String> {
+    let record = match it {
+        Some(it) => {
+            save_tokens(profile, provider, &it.tokens).map_err(|error| error.to_string())?;
+            Some(Connection {
+                shared: true,
+                offered: None,
+                ..it.record
+            })
+        }
+        None => {
+            delete_tokens(profile, provider)?;
+            None
+        }
+    };
+    set_connection(&*db.lock().await, profile, provider, record)
+        .map_err(|error| error.to_string())?;
+    sync_gh(db).await;
+    crate::changes::notify(&["settings"], Vec::new());
+    Ok(())
+}
+
+/// Hears of what changed in the account, tells what changed here, and renews what runs out
+/// within `within` seconds or was left half renewed, if this is the computer that renews.
+pub(crate) async fn look(
+    db: &Arc<Mutex<Database>>,
+    profile: &str,
+    endpoints: &Endpoints,
+    within: i64,
+) {
+    let Some(account) = account(profile) else {
+        return;
+    };
+    if account.standing() == Standing::Off {
+        return;
+    }
+    for provider in Provider::ALL {
+        let lock = refresh_lock(profile, provider);
+        let _held = lock.lock().await;
+        settle_quietly(db, &*account, profile, provider).await;
+        if !matches!(account.standing(), Standing::Holder | Standing::Alone) {
+            continue;
+        }
+        let Ok(Some(Kept::In(it))) = kept(&*account, provider) else {
+            continue;
+        };
+        let soon = Utc::now().timestamp() + within;
+        let runs_out = it.tokens.expires_at.is_some_and(|at| at <= soon);
+        if it.record.status != "ok" || !(runs_out || it.renewing.is_some()) {
+            continue;
+        }
+        let here = connection(&*db.lock().await, profile, provider).filter(|it| it.shared);
+        let done = match (here, load_tokens(profile, provider)) {
+            // With the tokens here: a renewal that was cut off may have brought newer ones.
+            (Some(record), Ok(Some(tokens))) => {
+                renew_here(db, &*account, profile, provider, endpoints, record, tokens).await
+            }
+            // This computer has one of its own, and looks after the shared one all the same.
+            _ => renew(db, &*account, profile, provider, endpoints, *it, false).await,
+        };
+        if let Err(error) = done {
+            tracing::warn!(provider = provider.id(), "shared sign-in renewal: {error}");
+        }
+    }
+}
+
+/// Renews the shared sign-in this computer uses. The caller holds its [`refresh_lock`].
+pub(crate) async fn renew_here(
+    db: &Arc<Mutex<Database>>,
+    account: &dyn Account,
+    profile: &str,
+    provider: Provider,
+    endpoints: &Endpoints,
+    record: Connection,
+    tokens: Tokens,
+) -> Result<Tokens, ConnError> {
+    if !matches!(account.standing(), Standing::Holder | Standing::Alone) {
+        return Err(ConnError::Unavailable(format!(
+            "The computer Jake is on renews the {} sign-in for all of your computers, and the new one has not arrived here yet. Try again in a moment.",
+            provider.name()
+        )));
+    }
+    let renewing = match kept(account, provider) {
+        Ok(Some(Kept::In(it))) => it.renewing,
+        _ => None,
+    };
+    let it = SignIn {
+        record,
+        tokens,
+        renewing,
+    };
+    renew(db, account, profile, provider, endpoints, it, true).await
+}
+
+async fn renew(
+    db: &Arc<Mutex<Database>>,
+    account: &dyn Account,
+    profile: &str,
+    provider: Provider,
+    endpoints: &Endpoints,
+    mut it: SignIn,
+    here: bool,
+) -> Result<Tokens, ConnError> {
+    let name = provider.name();
+    let was_cut_off = it.renewing.is_some();
+    let now = Utc::now();
+    let Some(refresh) = it.tokens.refresh.clone() else {
+        if it.tokens.expires_at.is_none_or(|at| at > now.timestamp()) {
+            return Ok(it.tokens);
+        }
+        let why = format!("The {name} sign-in expired.");
+        return Err(broken(db, account, profile, provider, it, here, why).await);
+    };
+    // From here on the token may be used up, and every computer can see that. One that no longer
+    // has Jake is refused, and has used up nothing.
+    it.renewing = Some(now);
+    if let Err(why) = write(account, provider, it.clone()).await {
+        tracing::debug!(provider = provider.id(), "renewal not begun: {why}");
+        if !here || account.standing() != Standing::Alone {
+            return Err(ConnError::Unavailable(format!(
+                "Noyce could not reach your account, so it has not renewed the {name} sign-in yet. It tries again by itself."
+            )));
+        }
+    }
+    let body = json!({"refresh_token": refresh});
+    match broker_post(endpoints, provider, "refresh", &body).await {
+        Ok(reply) => {
+            let now = Utc::now();
+            it.tokens = tokens_from(&reply, now.timestamp(), Some(&it.tokens))?;
+            it.renewing = None;
+            it.record.renewals = it.record.renewals.saturating_add(1);
+            it.record.refreshed_at = Some(now.to_rfc3339());
+            it.record.expires_at = it.tokens.expires_at;
+            "ok".clone_into(&mut it.record.status);
+            it.record.last_error = None;
+            // First where nothing can come between.
+            let saved = if here {
+                keep(db, profile, provider, &it).await
+            } else {
+                Ok(())
+            };
+            for again in 1..=TRIES {
+                match write(account, provider, it.clone()).await {
+                    Ok(()) => break,
+                    Err(why) => tracing::warn!(
+                        provider = provider.id(),
+                        "the renewed sign-in is not in the account yet: {why}"
+                    ),
+                }
+                if again < TRIES {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+            saved.map(|()| it.tokens)
+        }
+        Err(BrokerError::Rejected { code, message }) if code == "invalid_grant" => {
+            let why = if was_cut_off {
+                format!("Renewing the {name} sign-in was cut off before the new one was saved.")
+            } else {
+                message
+            };
+            Err(broken(db, account, profile, provider, it, here, why).await)
+        }
+        // It may have been renewed all the same, so the mark stays.
+        Err(error) => Err(ConnError::Unavailable(error.message(provider))),
+    }
+}
+
+async fn keep(
+    db: &Arc<Mutex<Database>>,
+    profile: &str,
+    provider: Provider,
+    it: &SignIn,
+) -> Result<(), ConnError> {
+    save_tokens(profile, provider, &it.tokens)?;
+    let record = Connection {
+        shared: true,
+        offered: None,
+        ..it.record.clone()
+    };
+    set_connection(&*db.lock().await, profile, provider, Some(record))
+}
+
+/// The person has to connect it again, and every computer says so.
+async fn broken(
+    db: &Arc<Mutex<Database>>,
+    account: &dyn Account,
+    profile: &str,
+    provider: Provider,
+    mut it: SignIn,
+    here: bool,
+    why: String,
+) -> ConnError {
+    it.renewing = None;
+    "needs_sign_in".clone_into(&mut it.record.status);
+    it.record.last_error = Some(why.clone());
+    if here && let Err(error) = keep(db, profile, provider, &it).await {
+        tracing::warn!(provider = provider.id(), "{error}");
+    }
+    if let Err(error) = write(account, provider, it).await {
+        tracing::debug!(provider = provider.id(), "shared sign-in: {error}");
+    }
+    crate::changes::notify(&["settings"], Vec::new());
+    needs_sign_in(provider, Some(&why))
+}
+
+/// Before a new sign-in is saved here: whether it is for all of the person's computers. It is,
+/// unless this computer had one of its own.
+pub(crate) fn before_sign_in(
+    db: &Database,
+    account: &dyn Account,
+    profile: &str,
+    provider: Provider,
+    new: &mut Connection,
+) {
+    if account.standing() == Standing::Off {
+        return;
+    }
+    let old = connection(db, profile, provider);
+    new.shared = old.as_ref().is_none_or(|old| old.shared);
+    // Later than the one before it, whatever the clock says.
+    let there = kept(account, provider).ok().flatten();
+    let there = there.as_ref().map(|it| match it.has() {
+        Has::Out(it) => it.at,
+        Has::In(it) => signed_in_at(it),
+    });
+    let before = old.as_ref().map(signed_in_at).max(there);
+    if let Some(before) = before.filter(|it| *it >= signed_in_at(new)) {
+        new.connected_at = (before + chrono::Duration::milliseconds(1)).to_rfc3339();
+    }
+    if let Err(why) = save_out(db, profile, provider, None) {
+        tracing::warn!(provider = provider.id(), "shared sign-in: {why}");
+    }
+}
+
+/// After `record` was removed here: withdraws it on every computer, and tells the person.
+pub(crate) async fn signed_out(
+    db: &Arc<Mutex<Database>>,
+    account: &dyn Account,
+    profile: &str,
+    provider: Provider,
+    record: &Connection,
+) -> Option<String> {
+    if account.standing() == Standing::Off {
+        return None;
+    }
+    let name = provider.name();
+    let told = if record.shared {
+        let out = Out {
+            account: record.account.id.clone(),
+            at: Utc::now().max(signed_in_at(record)),
+            told: false,
+        };
+        let saved = save_out(&*db.lock().await, profile, provider, Some(&out));
+        match saved {
+            Ok(()) => settle(db, account, profile, provider).await,
+            Err(why) => Err(why),
+        }
+    } else {
+        settle_quietly(db, account, profile, provider).await;
+        Ok(())
+    };
+    if let Some(now) = connection(&*db.lock().await, profile, provider) {
+        return Some(format!(
+            "Signed out of {name} as {}. This computer now uses the sign-in your computers share, {}.",
+            record.account.login, now.account.login
+        ));
+    }
+    match told {
+        Ok(()) if !record.shared || account.standing() == Standing::Alone => None,
+        Ok(()) => Some(format!(
+            "Signed out of {name} on all your computers. One that is off signs out when it is back."
+        )),
+        Err(why) => {
+            tracing::debug!(provider = provider.id(), "shared sign-in: {why}");
+            Some(format!(
+                "Signed out of {name} here. Your other computers have not heard of it yet: Noyce tells them once your account can be reached."
+            ))
+        }
+    }
+}
+
+/// What another computer left for the one that has him (`jake_sign_in`): a new sign-in, or that
+/// the person signed out. The same one twice, or one that is old by now, changes nothing.
+#[cfg_attr(not(test), allow(dead_code))] // Until the inbox is read.
+pub(crate) async fn asked(
+    db: &Arc<Mutex<Database>>,
+    profile: &str,
+    request: &Value,
+) -> Result<(), String> {
+    let provider = request["provider"].as_str().and_then(Provider::parse);
+    let provider = provider.ok_or("Noyce does not know that service.")?;
+    let new: Kept = serde_json::from_value(request["value"].clone())
+        .map_err(|_| "That sign-in could not be read.".to_owned())?;
+    let account = account(profile).ok_or("That profile is not shared.")?;
+    let lock = refresh_lock(profile, provider);
+    let _held = lock.lock().await;
+    if !matches!(account.standing(), Standing::Holder | Standing::Alone) {
+        return Err("Jake is on another computer by now.".to_owned());
+    }
+    // What this computer still has to say comes first.
+    settle_quietly(db, &*account, profile, provider).await;
+    let there = kept(&*account, provider)?;
+    if replaces(new.has(), there.as_ref().map(Kept::has)) {
+        match new {
+            Kept::In(it) => write(&*account, provider, *it).await?,
+            Kept::Out { .. } => account.write(&item(provider), json!(new)).await?,
+        }
+        settle_quietly(db, &*account, profile, provider).await;
+    }
+    Ok(())
+}
+
+/// This computer is no longer in the account. When it was the only one the sign-ins stay, as its
+/// own; otherwise they are the others', and go.
+#[cfg_attr(not(test), allow(dead_code))] // Until leaving the account calls it.
+pub(crate) async fn left(
+    db: &Arc<Mutex<Database>>,
+    profile: &str,
+    stay: bool,
+) -> Result<(), String> {
+    for provider in Provider::ALL {
+        let lock = refresh_lock(profile, provider);
+        let _held = lock.lock().await;
+        save_out(&*db.lock().await, profile, provider, None)?;
+        let here = connection(&*db.lock().await, profile, provider);
+        let Some(record) = here.filter(|it| it.shared) else {
+            continue;
+        };
+        if stay {
+            let own = Some(plain(&record));
+            set_connection(&*db.lock().await, profile, provider, own)
+                .map_err(|error| error.to_string())?;
+        } else {
+            take(db, profile, provider, None).await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) use tests::register;
+
+#[cfg(test)]
+mod tests {
+    use super::Account;
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex};
+
+    type All = Mutex<HashMap<String, Arc<dyn Account>>>;
+    static STAND_INS: LazyLock<All> = LazyLock::new(All::default);
+
+    /// Each computer of a test has a profile of its own, because tests share one secret store.
+    pub(in crate::jake) fn register(profile: &str, account: Arc<dyn Account>) {
+        STAND_INS
+            .lock()
+            .unwrap()
+            .insert(profile.to_owned(), account);
+    }
+
+    pub(super) fn stand_in(profile: &str) -> Option<Arc<dyn Account>> {
+        STAND_INS.lock().unwrap().get(profile).cloned()
+    }
+}

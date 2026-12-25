@@ -87,7 +87,7 @@ export const faqGroups = [
       },
       {
         "question": "Does Jake work while my computer is off?",
-        "answer": "One of your computers has to be on. If you let him run on several, the next one goes on when the first is off."
+        "answer": "One of your computers has to be on. If you are signed in and a second computer can read him, the next one goes on when the first is off. With every computer off, your phone still shows him and what you write waits."
       }
     ]
   },
@@ -133,7 +133,7 @@ export const faqGroups = [
       },
       {
         "question": "What data leaves my machine?",
-        "answer": "Optional account sync sends a non-E2EE metadata snapshot, currently including labels and automation metadata. Paired Remote deliberately carries conversation and commands as ciphertext to your trusted device; chat events are excluded from metadata sync."
+        "answer": "Optional account sync sends a non-E2EE metadata snapshot, currently including labels and automation metadata. Paired Remote deliberately carries conversation and commands as ciphertext to your trusted device; chat events are excluded from metadata sync. Signed in, Jake is also kept in your account as ciphertext only your devices can read; files and unfinished code go only from device to device."
       },
       {
         "question": "Can I delete local history?",

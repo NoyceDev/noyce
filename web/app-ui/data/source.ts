@@ -651,6 +651,8 @@ export interface Source {
    * gets the same features. Rejects with the desktop's message on an error reply.
    */
   command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply>;
+  /** On a phone or browser: reads Jake from the account while his screen is open. Answers how to stop. */
+  openJake?(): () => void;
   connection?: Connection;
   /** Messages that wait on this device until the computer can be reached. */
   outbox?: Pick<Outbox, 'items' | 'sending' | 'editing' | 'onChange' | 'needs' | 'agree' | 'hold' | 'remove' | 'restore' | 'send'>;

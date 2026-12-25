@@ -65,6 +65,7 @@ async fn answer(
     // The person sits at the computer it is about.
     match op.as_str() {
         "computers" => return super::hop::choices(db).await,
+        "projects" | "projects_set" => return super::projects_ready::command(db, request).await,
         "add_computer" | "allow_computer" if phone => {
             return Err("Jake's computers are chosen in Noyce on your computer.".to_owned());
         }
@@ -92,6 +93,7 @@ async fn answer(
         "state" => return crate::automation::store(db, state).await,
         "thread" => return super::chat::show(db, since).await,
         "seen" => return Ok(json!({"type": "jake"})),
+        "projects_used" => return super::projects_ready::used_elsewhere(db, request).await,
         "wake" => {
             super::chat::wake(db);
             return Ok(json!({"type": "jake"}));

@@ -19,7 +19,7 @@ const NEVER = [
   "He never skips permissions.",
   "When he gets stuck, he stops and tells you why.",
   "He uses the agents and plans you already have. No second bill.",
-  "He lives on your computer. No tracking, and open source.",
+  "Only your devices can read him. No tracking, and open source.",
 ];
 
 function TextJake({ onText }: { onText: () => void }) {

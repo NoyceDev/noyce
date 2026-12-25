@@ -49,6 +49,8 @@ const config = {
     symlinks: false,
   },
   module: {
+    // One file is embedded, so what the site loads later is part of it here.
+    parser: { javascript: { dynamicImportMode: 'eager' } },
     rules: [
       {
         test: /\.tsx?$/,

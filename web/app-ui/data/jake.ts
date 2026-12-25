@@ -17,6 +17,8 @@ export type JakeMessage = {
   several?: boolean;
   /** Files on their way: only in a message this window is sending. */
   files?: File[];
+  /** It is in the account and no computer has it yet. */
+  waits?: boolean;
 };
 export type JakeQuote = { id: string; mine: boolean; text: string };
 /** The chat his files belong to. */
@@ -36,6 +38,8 @@ export type JakeTask = {
   task: { id: string; source: string; ticket_key: string; title: string; status: string; url: string | null; wait: { reason: string } | null; updated_at: string };
   steps: { id: string; kind: string; agent: string | null; run_id: string | null; finished_at: string | null; verdict: string | null }[];
   outbox: JakeDraft[];
+  /** The person answered on this device, and no computer has the answer yet. */
+  asked?: boolean;
 };
 export type JakeReminder = { id: number; text: string; repeat: string; act: boolean; due_at: string };
 export type JakeListItem = { id: number; list: string; text: string; done_at: string | null };
@@ -49,9 +53,15 @@ export type JakeState = {
   machines?: JakeMachines;
   /** Why the computer he is on could not be asked. Then this is what was known here last. */
   away?: string;
-  usage_today: { input_tokens: number; output_tokens: number; cost_usd: number | null };
+  /** Null when only a computer could say. */
+  usage_today: { input_tokens: number; output_tokens: number; cost_usd: number | null } | null;
+  /** Read from the account: no computer that has him is connected here. `note`: what the person has to know of that. */
+  account?: { note: string | null };
 };
 export type JakeThread = { messages: JakeMessage[]; typing: boolean; doing: string | null; earlier: boolean };
+
+/** Said on a phone or browser that has no key of his, while no computer answers. */
+export const NOT_APPROVED = 'This device cannot read Jake by itself yet. When a computer that has him is on, open Jake\u2019s settings here, show a code under Computers and phones, and type it on that computer.';
 
 /** Asks Jake for something. Throws what the desktop said when it could not. */
 export async function askJake<T = JakeState>(source: Source, op: string, more: Record<string, unknown> = {}): Promise<T> {
@@ -108,20 +118,22 @@ export type JakeReply = 'start' | 'later' | 'send' | 'discard' | 'open-chat' | '
 /** The quick replies under a message. Only the newest message about a task has them. */
 export function repliesTo(message: JakeMessage, thread: JakeMessage[], state: JakeState | null): JakeReply[] {
   if (message.mine) return message.error ? ['again'] : [];
-  if (message.chat_id) return ['open-chat'];
+  // Chats and what goes on in them are on his computers.
+  if (message.chat_id) return state?.account ? [] : ['open-chat'];
   if (!message.about || !state) return [];
   const item = state.brief.find((it) => `news-${it.id}` === message.id);
   const link: JakeReply[] = item?.event.url && !message.several ? ['open-link'] : [];
   // Answered once the project is chosen: then the item is gone.
-  if (message.about === 'unmapped') return item ? ['settings', ...link] : [];
+  if (message.about === 'unmapped') return item ? [...(state.account ? [] : ['settings' as const]), ...link] : [];
   if (!message.task_id) return link;
+  if (state.account && message.about === 'working') return [];
   if (message.about === 'working') return state.tasks.some((it) => it.task.id === message.task_id && it.rows?.length) ? [] : state.tasks.some((it) => it.task.id === message.task_id && it.steps.some((step) => step.run_id)) ? ['open-chat'] : [];
   if (thread.findLast((it) => it.task_id === message.task_id)?.id !== message.id) return [];
   const about = state.tasks.find((it) => it.task.id === message.task_id);
-  if (!about) return [];
+  if (!about || about.asked) return [];
   const { status, wait } = about.task;
   if (status === 'drafted') return ['send', 'discard'];
-  if (status === 'waiting' && wait?.reason === 'approval') return about.outbox.some((it) => it.state === 'draft' || it.state === 'failed') ? ['send', 'discard'] : ['open-chat'];
+  if (status === 'waiting' && wait?.reason === 'approval') return about.outbox.some((it) => it.state === 'draft' || it.state === 'failed') ? ['send', 'discard'] : state.account ? [] : ['open-chat'];
   if (status === 'proposed') {
     if (message.about === 'review_requested') return item?.event.url ? ['start', 'open-link', 'later'] : ['start', 'later'];
     return ['start', 'later'];

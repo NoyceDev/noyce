@@ -24,8 +24,8 @@ export type JakeDeviceMemory = Record<string, JakeDeviceKnown>;
 /** One device the person is asked about before a removal, as this device knows it. */
 export type JakeDeviceStaying = JakeDeviceMember & { first_seen: number | null; since: boolean; renamed: JakeDeviceKnown['renamed'] | null };
 /** What a phone or browser remembers of Jake's key. */
-export type JakeDeviceKept = { keys: JakeDeviceKey[]; approver?: JakeDeviceId; members?: JakeDeviceMember[]; seen?: JakeDeviceSeen; known?: JakeDeviceMemory; listed?: boolean };
-export type JakeDeviceFollowed = { removed?: undefined; keys: JakeDeviceKey[]; members?: JakeDeviceMember[]; seen?: JakeDeviceSeen; known: JakeDeviceMemory; listed: boolean; cannot: boolean; said: string | null };
+export type JakeDeviceKept = { keys: JakeDeviceKey[]; approver?: JakeDeviceId; members?: JakeDeviceMember[]; seen?: JakeDeviceSeen; known?: JakeDeviceMemory; listed?: boolean; floor?: number };
+export type JakeDeviceFollowed = { removed?: undefined; keys: JakeDeviceKey[]; members?: JakeDeviceMember[]; seen?: JakeDeviceSeen; known: JakeDeviceMemory; listed: boolean; floor: number; cannot: boolean; said: string | null };
 type Send = (request: { op: string } & Record<string, unknown>) => Promise<{ nonce?: string; sealed?: string } | null | undefined>;
 type Local = { privateKey: CryptoKey | Uint8Array; publicHex: string };
 export declare const HOLDS: number;
@@ -47,8 +47,14 @@ export declare function askSealed(send: Send, key: JakeDeviceKey, account: strin
 export declare function take(known: JakeDeviceMemory, devices: JakeDeviceMember[], now?: number): { members: JakeDeviceMember[]; known: JakeDeviceMemory };
 export declare function inherit(known: JakeDeviceMemory, handed: unknown): Promise<JakeDeviceMemory>;
 export declare function staying(known: JakeDeviceMemory, confirm: unknown, me: string): Promise<JakeDeviceStaying[]>;
-export declare function listUnder(account: string, key: JakeDeviceKey, row: JakeDeviceList | null, seen?: JakeDeviceSeen): Promise<{ devices: JakeDeviceMember[]; seen: JakeDeviceSeen } | null>;
+export declare function listUnder(account: string, key: JakeDeviceKey, row: JakeDeviceList | null, seen?: JakeDeviceSeen): Promise<{ devices: JakeDeviceMember[]; floor: number; seen: JakeDeviceSeen } | null>;
 export declare function follow(cloud: JakeDeviceCloud, account: string, me: JakeDeviceId, local: Local, kept: JakeDeviceKept, now?: number): Promise<JakeDeviceFollowed | { removed: true }>;
 export declare function keysFrom(cloud: JakeDeviceCloud, account: string, me: string, local: Local, approver: JakeDeviceId): Promise<JakeDeviceKey[]>;
 export declare function ask(cloud: JakeDeviceCloud, account: string, me: JakeDeviceRow, shown: string): Promise<void>;
 export declare function answered(cloud: JakeDeviceCloud, account: string, me: JakeDeviceRow, local: Local, shown: string, now?: number): Promise<{ approver: JakeDeviceId; keys: JakeDeviceKey[]; known: JakeDeviceMemory; alone_since: number | null } | null>;
+export declare const count: (it: unknown) => boolean;
+export declare const hex: (bytes: Uint8Array) => string;
+export declare const unhex: (text: string) => Uint8Array;
+export declare const mac: (key: Uint8Array, text: string) => Promise<Uint8Array>;
+export declare const lock: (secret: string, place: string, text: string, salt: Uint8Array) => Promise<string>;
+export declare const unlock: (secret: string, place: string, sealed: unknown) => Promise<string>;
