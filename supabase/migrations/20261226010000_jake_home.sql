@@ -83,11 +83,12 @@ declare
   mine public.noyce_jake_holder := public.noyce_jake_proven(p_proof);
   taken bigint;
 begin
-  if mine.epoch is not distinct from p_epoch and mine.holder is distinct from p_device
+  -- First whether this device may have him at all: `held` means that asking again helps.
+  taken := public.noyce_jake_take(p_device, p_epoch);
+  if mine.holder is distinct from p_device
     and not mine.released and mine.renewed_at > clock_timestamp() - interval '30 seconds' then
     raise exception 'held' using errcode = 'PT409';
   end if;
-  taken := public.noyce_jake_take(p_device, p_epoch);
   update public.noyce_jake_holder set renewed_at = clock_timestamp(), released = false
     where user_id = mine.user_id;
   return taken;

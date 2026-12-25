@@ -118,6 +118,9 @@ test('a computer that has him is left alone for 30 seconds after its last word',
   const it = await jake();
   assert.equal(await it.take(it.one, 0), '1');
   await refused(it.take(it.two, 1), 'held');
+  // Asking again does not help these two, so they are not told to wait.
+  await refused(it.take(it.phone, 1), 'not_a_computer', 'PT404');
+  await refused(it.take(it.two, 0), 'old_epoch');
   await it.silent(28);
   await refused(it.take(it.two, 1), 'held');
   // Its word counts from now again.
