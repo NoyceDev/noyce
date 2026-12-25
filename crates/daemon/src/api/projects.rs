@@ -21,8 +21,11 @@ pub(super) async fn project_archive_handler(
         .ok_or(StatusCode::BAD_REQUEST)?;
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || {
-        db.blocking_lock()
-            .set_project_archived(&project_id, archived)
+        let result = db
+            .blocking_lock()
+            .set_project_archived(&project_id, archived);
+        crate::reads::forget_totals(&db);
+        result
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?

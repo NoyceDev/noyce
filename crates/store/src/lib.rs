@@ -154,6 +154,7 @@ impl Database {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         Ok(Self { conn })
     }
 
@@ -170,6 +171,12 @@ impl Database {
         )?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.pragma_update(None, "query_only", true)?;
+        // These connections scan the whole history. SQLite empties a connection's page cache
+        // whenever another one commits, so only the memory map keeps a scan from reading every
+        // page from the file again. The writer has none: a map would hinder resizing the file.
+        conn.pragma_update(None, "mmap_size", 256 * 1024 * 1024)?;
+        conn.pragma_update(None, "cache_size", -16 * 1024)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         Ok(Self { conn })
     }
 

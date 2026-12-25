@@ -365,3 +365,33 @@ fn one_more_connection_opens_while_another_one_writes() {
     assert!(second.data_version().is_ok());
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
+
+/// A console read scans the whole history. After a commit elsewhere SQLite forgets its cached
+/// pages, so without the map each scan read the file again, and sorted into files on disk.
+#[test]
+fn read_connections_map_the_file_and_the_writer_keeps_working_beside_them() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("state.db");
+    let writer = Database::open(&path).expect("writer");
+    let reader = Database::open_read_only(&path).expect("reader");
+    let number = |db: &Database, name: &str| -> i64 {
+        db.conn
+            .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+            .expect(name)
+    };
+    assert_eq!(number(&reader, "mmap_size"), 256 * 1024 * 1024);
+    assert_eq!(number(&reader, "temp_store"), 2, "in memory");
+    assert_eq!(number(&writer, "temp_store"), 2, "in memory");
+    assert_eq!(number(&writer, "mmap_size"), 0);
+    for project in ["p1", "p2"] {
+        writer.set_project_archived(project, true).expect("write");
+        writer
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .expect("checkpoint");
+        assert!(
+            reader.archived_projects().expect("read").contains(project),
+            "the reader sees {project}"
+        );
+    }
+}

@@ -15,6 +15,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 /// Idle read connections kept open per database; more open on demand and close after use.
@@ -25,20 +26,56 @@ const IDLE_READERS: usize = 4;
 /// stops waiting. [`read_blocking`] takes no slot: its caller may already hold one.
 const MAX_READS: usize = 8;
 
+/// A total that took at least this long to read may be shown again after the database changed.
+/// Quicker ones are simply read again.
+const SLOW_TOTAL: Duration = Duration::from_millis(50);
+
+/// The longest a total may be out of date. While agents work something is committed several
+/// times a second, so a total valid only until the next commit was read again on every request.
+const MAX_TOTAL_AGE: Duration = Duration::from_secs(60);
+
+/// A slow total is kept for this many times as long as it took to read, up to
+/// [`MAX_TOTAL_AGE`]: reading it again costs at most about a fiftieth of one core.
+const KEEP_PER_READ: u32 = 50;
+
 static READ_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_READS);
 
 struct Pool {
     path: PathBuf,
     idle: StdMutex<Vec<Database>>,
     kept: StdMutex<Option<Kept>>,
+    /// One gate per total being asked for: a second window waits for the first one's answer.
+    gates: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
-/// Results of [`kept`] reads, valid while the watching connection's `data_version` and the
-/// local hour stay what they were when the results were read.
+/// Results of [`kept`] reads and the connection that watches for changes.
 struct Kept {
     watch: Database,
+    /// Counts [`forget_totals`] calls, so a read that began before one is not kept after it.
+    forgotten: u64,
+    totals: HashMap<String, Total>,
+}
+
+/// One kept result, with the `data_version` and local hour it was read at.
+struct Total {
     version: (i64, String),
-    values: HashMap<String, Arc<dyn Any + Send + Sync>>,
+    read_at: Instant,
+    keep_for: Duration,
+    value: Arc<dyn Any + Send + Sync>,
+}
+
+impl Total {
+    fn is_good(&self, now: &(i64, String)) -> bool {
+        self.version == *now || (self.version.1 == now.1 && self.read_at.elapsed() < self.keep_for)
+    }
+}
+
+/// How long a total that took `took` to read may be shown after the database changed.
+fn keep_for(took: Duration) -> Duration {
+    if took < SLOW_TOTAL {
+        return Duration::ZERO;
+    }
+    took.saturating_mul(KEEP_PER_READ).min(MAX_TOTAL_AGE)
 }
 
 impl Pool {
@@ -73,6 +110,7 @@ pub(crate) fn register(shared: &Arc<Mutex<Database>>, path: PathBuf) {
             path,
             idle: StdMutex::new(Vec::new()),
             kept: StdMutex::new(None),
+            gates: StdMutex::new(HashMap::new()),
         }),
     ));
 }
@@ -124,10 +162,11 @@ pub(crate) fn read_blocking<T>(
 }
 
 /// Like [`read`], for totals over the whole history (all-time project totals, 30-day spend)
-/// that the console asks for on every refresh: a result is kept until anything is committed
-/// to the database or the local hour changes (`today` and `30d` move with the clock).
-/// Recomputing them walked every usage row, about a third of a second on three months of
-/// history, every 15 seconds while a window was open. `key` names the read and its arguments.
+/// that the console asks for on every refresh: a result is kept until the local hour changes
+/// (`today` and `30d` move with the clock) or something is committed to the database, and one
+/// that was slow to read for a little longer ([`keep_for`]), never more than a minute. Requests
+/// for the same total at the same time share one read. `key` names the read and its arguments.
+/// After a change the person must see at once, call [`forget_totals`].
 pub(crate) async fn kept<T, F>(
     shared: &Arc<Mutex<Database>>,
     key: String,
@@ -140,73 +179,95 @@ where
     let Some(pool) = pool_for(shared) else {
         return self::read(shared, read).await;
     };
-    let shared = Arc::clone(shared);
-    let slot = READ_SLOTS.acquire().await.ok()?;
-    tokio::task::spawn_blocking(move || {
-        let result = kept_blocking(&pool, &shared, &key, read);
-        drop(slot);
-        result
+    let gate = {
+        let mut gates = pool.gates.lock().unwrap_or_else(PoisonError::into_inner);
+        gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+        Arc::clone(gates.entry(key.clone()).or_default())
+    };
+    let _turn = gate.lock().await;
+    // A kept total needs no read slot, so it does not queue behind the slow reads.
+    let (known, key) = {
+        let pool = Arc::clone(&pool);
+        tokio::task::spawn_blocking(move || (pool.kept_total::<T>(&key), key))
+            .await
+            .ok()?
+    };
+    if let Some(value) = known {
+        return Some(Ok(value));
+    }
+    self::read(shared, move |db| {
+        let before = pool.version();
+        let started = Instant::now();
+        let value = read(db)?;
+        if let Some(before) = before {
+            pool.keep(key, before, started, Arc::new(value.clone()));
+        }
+        Ok(value)
     })
     .await
-    .ok()
 }
 
-fn kept_blocking<T: Clone + Send + Sync + 'static>(
-    pool: &Pool,
-    shared: &Arc<Mutex<Database>>,
-    key: &str,
-    read: impl FnOnce(&Database) -> Result<T, noyce_store::Error>,
-) -> Result<T, noyce_store::Error> {
-    let Some(version) = kept_version(pool) else {
-        return read_blocking(shared, read);
-    };
-    if let Some(value) = kept_values(pool, &version, |values| {
-        values.get(key).and_then(|v| v.downcast_ref::<T>()).cloned()
-    })
-    .flatten()
+/// Drops every kept total, so the next request reads it again. For changes a person makes
+/// themselves (archiving a project, setting a price) and expects to see right away.
+pub(crate) fn forget_totals(shared: &Arc<Mutex<Database>>) {
+    if let Some(pool) = pool_for(shared)
+        && let Some(kept) = pool
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
     {
-        return Ok(value);
+        kept.forgotten += 1;
+        kept.totals.clear();
     }
-    // Read without holding the lock, so other totals and windows are not queued behind it.
-    let value = read_blocking(shared, read)?;
-    kept_values(pool, &version, |values| {
-        values.insert(key.to_owned(), Arc::new(value.clone()))
-    });
-    Ok(value)
 }
 
-/// The database version and local hour now, as the watching connection sees them.
-fn kept_version(pool: &Pool) -> Option<(i64, String)> {
-    let mut held = pool.kept.lock().unwrap_or_else(PoisonError::into_inner);
-    if held.is_none() {
-        *held = Some(Kept {
-            watch: Database::open_read_only(&pool.path).ok()?,
-            version: (0, String::new()),
-            values: HashMap::new(),
-        });
-    }
-    let hour = chrono::Local::now().format("%Y-%m-%d %H").to_string();
-    Some((held.as_ref()?.watch.data_version().ok()?, hour))
-}
-
-/// Runs `with` on the kept values when they are still valid at `version`; a newer version
-/// clears them first, and an older one (the database changed since) leaves them alone.
-fn kept_values<R>(
-    pool: &Pool,
-    version: &(i64, String),
-    with: impl FnOnce(&mut HashMap<String, Arc<dyn Any + Send + Sync>>) -> R,
-) -> Option<R> {
-    let mut held = pool.kept.lock().unwrap_or_else(PoisonError::into_inner);
-    let kept = held.as_mut()?;
-    if kept.version != *version {
-        let current = kept.watch.data_version().ok()?;
-        if current != version.0 {
-            return None;
+impl Pool {
+    /// The database version and local hour now, as the watching connection sees them, and how
+    /// often the totals were forgotten.
+    fn version(&self) -> Option<((i64, String), u64)> {
+        let mut held = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.is_none() {
+            *held = Some(Kept {
+                watch: Database::open_read_only(&self.path).ok()?,
+                forgotten: 0,
+                totals: HashMap::new(),
+            });
         }
-        kept.values.clear();
-        kept.version = version.clone();
+        let hour = chrono::Local::now().format("%Y-%m-%d %H").to_string();
+        let kept = held.as_ref()?;
+        Some(((kept.watch.data_version().ok()?, hour), kept.forgotten))
     }
-    Some(with(&mut kept.values))
+
+    fn kept_total<T: Clone + 'static>(&self, key: &str) -> Option<T> {
+        let (now, _) = self.version()?;
+        let held = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let total = held.as_ref()?.totals.get(key)?;
+        total
+            .is_good(&now)
+            .then(|| total.value.downcast_ref::<T>().cloned())?
+    }
+
+    fn keep(
+        &self,
+        key: String,
+        (version, forgotten): ((i64, String), u64),
+        read_at: Instant,
+        value: Arc<dyn Any + Send + Sync>,
+    ) {
+        let mut held = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(kept) = held.as_mut().filter(|kept| kept.forgotten == forgotten) else {
+            return;
+        };
+        let total = Total {
+            keep_for: keep_for(read_at.elapsed()),
+            version,
+            read_at,
+            value,
+        };
+        kept.totals.retain(|_, old| old.is_good(&total.version));
+        kept.totals.insert(key, total);
+    }
 }
 
 #[cfg(test)]
@@ -301,6 +362,67 @@ mod tests {
             .expect("write");
         assert_eq!(archived().await.expect("worker").expect("query"), 1);
         assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    /// While agents work something is committed several times a second. A slow total is not read
+    /// again for each of those, and a change the person made themselves still shows at once.
+    #[tokio::test]
+    async fn a_slow_total_outlives_a_commit_but_not_a_change_the_person_made() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (_dir, path, shared) = file_database();
+        register(&shared, path);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let archived = || {
+            let reads = Arc::clone(&reads);
+            kept(&shared, "archived".to_owned(), move |db| {
+                reads.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(200));
+                db.archived_projects().map(|projects| projects.len())
+            })
+        };
+        assert_eq!(archived().await.expect("worker").expect("query"), 0);
+        for project in ["p1", "p2", "p3"] {
+            shared
+                .lock()
+                .await
+                .set_project_archived(project, true)
+                .expect("write");
+            assert_eq!(archived().await.expect("worker").expect("query"), 0);
+        }
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            1,
+            "one read for three commits"
+        );
+        forget_totals(&shared);
+        assert_eq!(archived().await.expect("worker").expect("query"), 3);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn windows_that_ask_for_one_total_together_share_one_read() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (_dir, path, shared) = file_database();
+        register(&shared, path);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let asked = (0..6).map(|_| {
+            let reads = Arc::clone(&reads);
+            kept(&shared, "slow".to_owned(), move |_| {
+                std::thread::sleep(Duration::from_millis(100));
+                Ok(reads.fetch_add(1, Ordering::SeqCst))
+            })
+        });
+        for answer in futures_util::future::join_all(asked).await {
+            assert_eq!(answer.expect("worker").expect("query"), 0);
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_total_is_never_more_than_a_minute_old() {
+        assert_eq!(keep_for(Duration::from_millis(5)), Duration::ZERO);
+        assert_eq!(keep_for(Duration::from_millis(100)), Duration::from_secs(5));
+        assert_eq!(keep_for(Duration::from_secs(20)), Duration::from_secs(60));
     }
 
     #[tokio::test]
