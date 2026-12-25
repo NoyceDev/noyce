@@ -229,6 +229,10 @@ body {
   font-variant-numeric: tabular-nums;
 }
 #noyce-app { height: 100%; }
+/* The page before its script has drawn anything, as the desktop app's start page looks. */
+.starting { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; font-size: 14px; line-height: 1.5; color: var(--muted); }
+.starting svg { width: 48px; height: 48px; }
+.starting p { margin: 0; }
 /* On the website the app covers the page layout. */
 .gc-app-host { position: fixed; inset: 0; z-index: 30; background: var(--canvas); color: var(--text); font: 400 var(--t-body) / 1.45 var(--font); }
 .gc-moved-notice { position: fixed; z-index: 40; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 14px; background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong), 0 16px 40px rgb(0 0 0 / .35); font: 400 var(--t-body) / 1.45 var(--font); animation: gc-moved-in .35s cubic-bezier(.16, 1, .3, 1) both; }
