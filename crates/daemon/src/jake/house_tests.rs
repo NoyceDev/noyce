@@ -1,0 +1,677 @@
+//! Who has Jake, played with whole computers against an account that is as the migrations make it.
+//! Time moves only here, so ten minutes take no time and every second is looked at.
+
+use super::super::stand_in::{Cloud, Computer, id, on_its_own, run, seat, until};
+use super::*;
+use noyce_core::jake::{EventSource, OutboxState, Template, TaskStatus, TrustedAction};
+use noyce_store::{JakeTask, OutboxRow};
+use std::sync::atomic::Ordering;
+
+/// A name of a test, as cargo has it.
+macro_rules! alone {
+    ($name:literal) => {
+        if !on_its_own(concat!("jake::house::tests::", $name)) {
+            return;
+        }
+    };
+}
+
+/// Two computers and a phone, with Jake on the first one and everything in the account.
+async fn two() -> (Arc<Cloud>, Computer, Computer) {
+    let cloud = Cloud::new(3, 1);
+    let one = Computer::new(&cloud, 1, 3, 1).await;
+    let two = Computer::new(&cloud, 2, 3, 1).await;
+    one.hears("first").await;
+    run(&cloud, &[&one], 3).await;
+    run(&cloud, &[&one, &two], 10).await;
+    assert!(one.house.here() && !two.house.here());
+    assert!(two.knows("first").await);
+    (cloud, one, two)
+}
+
+fn standings(of: &[&Computer]) -> Vec<Standing> {
+    of.iter().map(|it| it.house.standing()).collect()
+}
+
+#[tokio::test]
+async fn without_an_account_he_is_here_and_nobody_is_asked_anything() {
+    alone!("without_an_account_he_is_here_and_nobody_is_asked_anything");
+    let cloud = Cloud::new(1, 0);
+    let one = Computer::new(&cloud, 1, 1, 0).await;
+    assert!(!one.house.here(), "nobody knows before the first look");
+    one.sit(Seat::SignedOut);
+    run(&cloud, &[&one], 1).await;
+    assert!(one.house.here() && one.house.may_begin() && one.house.alone());
+    one.hears("m1").await;
+    run(&cloud, &[&one], 7_200).await;
+    assert!(one.house.here() && !one.house.must_end());
+    assert_eq!(cloud.asked(&id(1)), [""; 0]);
+    assert_eq!((one.world.count("begin"), one.world.count("set_up")), (1, 0));
+    assert_eq!(one.house.own_id(), "");
+    assert!(one.house.about_to_send(&["row/jake_task/1".into()]).await.is_ok());
+    assert!(one.house.write("projects", json!([])).await.is_err());
+}
+
+#[tokio::test]
+async fn the_only_computer_asks_nothing_and_with_a_phone_it_only_looks() {
+    alone!("the_only_computer_asks_nothing_and_with_a_phone_it_only_looks");
+    for phones in [0, 1] {
+        let cloud = Cloud::new(1 + phones, phones);
+        let one = Computer::new(&cloud, 1, 1 + phones, phones).await;
+        one.hears("m1").await;
+        run(&cloud, &[&one], 5).await;
+        assert_eq!(standings(&[&one]), [Standing::Alone]);
+        assert!(cloud.read().contains_key("row/jake_message/m1"));
+        cloud.asked(&id(1));
+        let position = cloud.kept().position;
+        run(&cloud, &[&one], 600).await;
+        let asked = cloud.asked(&id(1));
+        let looks = if phones == 0 { 0 } else { 20 };
+        assert_eq!(asked, vec!["noyce_jake_home"; looks], "ten minutes with {phones} phones");
+        assert_eq!(cloud.kept().position, position);
+        // Without a connection he goes on, for as long as it takes.
+        one.cut(true);
+        run(&cloud, &[&one], 3_600).await;
+        assert!(one.house.here() && one.house.may_begin() && !one.house.must_end());
+        assert!(one.house.shown()["trouble"].is_null());
+        one.hears("m2").await;
+        one.cut(false);
+        run(&cloud, &[&one], 60).await;
+        assert!(cloud.read().contains_key("row/jake_message/m2"));
+    }
+}
+
+#[tokio::test]
+async fn a_computer_that_waits_asks_one_small_question_every_three_seconds() {
+    alone!("a_computer_that_waits_asks_one_small_question_every_three_seconds");
+    let (cloud, one, two) = two().await;
+    run(&cloud, &[&one, &two], 3).await;
+    (cloud.asked(&id(1)), cloud.asked(&id(2)));
+    let position = cloud.kept().position;
+    run(&cloud, &[&one, &two], 600).await;
+    assert_eq!(cloud.asked(&id(2)), vec!["noyce_jake_home"; 200]);
+    assert_eq!(cloud.asked(&id(1)), vec!["noyce_jake_beat"; 60]);
+    assert_eq!(cloud.kept().position, position);
+    assert_eq!(standings(&[&one, &two]), [Standing::Holder, Standing::Standby]);
+    assert!(two.house.next_in_line() && !one.house.next_in_line());
+    assert_eq!((one.house.own_id(), two.house.own_id()), (id(1), id(2)));
+}
+
+#[tokio::test]
+async fn what_changes_is_in_the_account_within_two_seconds_and_soon_on_the_others() {
+    alone!("what_changes_is_in_the_account_within_two_seconds_and_soon_on_the_others");
+    let (cloud, one, two) = two().await;
+    one.hears("m1").await;
+    run(&cloud, &[&one, &two], 2).await;
+    assert!(cloud.read().contains_key("row/jake_message/m1"));
+    run(&cloud, &[&one, &two], 3).await;
+    assert!(two.knows("m1").await);
+    // Also what nobody announced.
+    one.db.lock().await.jake_add_message("m2", "m2", Utc::now()).unwrap();
+    run(&cloud, &[&one, &two], 70).await;
+    assert!(two.knows("m2").await);
+}
+
+#[tokio::test]
+async fn a_computer_that_dies_is_followed_within_45_seconds() {
+    alone!("a_computer_that_dies_is_followed_within_45_seconds");
+    for at in 0..10 {
+        let (cloud, one, two) = two().await;
+        run(&cloud, &[&one, &two], at).await;
+        one.hears("last").await;
+        run(&cloud, &[&one, &two], 2).await;
+        drop(one);
+        let secs = until(&cloud, &[&two], async || two.house.here()).await;
+        assert!((20..=45).contains(&secs), "{secs} seconds");
+        assert!(two.knows("last").await);
+        assert_eq!((two.world.count("arrive"), two.world.count("begin")), (1, 1));
+    }
+}
+
+/// `run` looks every second that never both have him.
+#[tokio::test]
+async fn a_computer_without_a_connection_stops_before_the_next_one_starts() {
+    alone!("a_computer_without_a_connection_stops_before_the_next_one_starts");
+    for at in 0..10 {
+        let (cloud, one, two) = two().await;
+        run(&cloud, &[&one, &two], at).await;
+        one.cut(true);
+        let quiet = until(&cloud, &[&one, &two], async || !one.house.may_begin()).await;
+        let ends = quiet + until(&cloud, &[&one, &two], async || one.house.must_end()).await;
+        assert!(quiet <= 20 && ends <= 25, "{quiet} and {ends} seconds");
+        let begins = ends + until(&cloud, &[&one, &two], async || two.house.here()).await;
+        // What he ran has five seconds to be gone.
+        assert!(begins > ends + 5 && begins <= 45, "{begins} seconds");
+        let (on, why) = one.house.elsewhere();
+        assert!(on.is_none() && why.as_deref() == Some(UNREACHED), "{why:?}");
+        // What it did not get out is not lost: he is read back first, then it is written.
+        one.cut(false);
+        run(&cloud, &[&one, &two], 10).await;
+        assert_eq!(standings(&[&two]), [Standing::Holder]);
+        assert!(one.house.shown()["trouble"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn a_computer_that_slept_does_and_writes_nothing() {
+    alone!("a_computer_that_slept_does_and_writes_nothing");
+    // The time since Noyce was started stands still in sleep on some systems.
+    for stands in [false, true] {
+        let (cloud, one, two) = two().await;
+        run(&cloud, &[&two], 1).await;
+        let night = Duration::from_secs(8 * 3_600);
+        if stands {
+            *one.world.slept.lock().unwrap() = night;
+        }
+        cloud.pass(night);
+        until(&cloud, &[&two], async || two.house.here()).await;
+        two.hears("at night").await;
+        run(&cloud, &[&two], 3).await;
+        // Its first moment, before it looked at anything.
+        assert!(!one.house.here() && !one.house.may_begin() && one.house.must_end());
+        one.hears("too late").await;
+        let names = ["row/jake_message/too late".to_owned()];
+        assert!(one.house.about_to_send(&names).await.is_err());
+        assert!(one.house.write("projects", json!([1])).await.is_err());
+        one.house.carry().await;
+        assert!(!cloud.read().contains_key(&names[0]));
+        run(&cloud, &[&one, &two], 5).await;
+        assert_eq!(standings(&[&one, &two]), [Standing::Standby, Standing::Holder]);
+        assert!(one.knows("at night").await);
+    }
+}
+
+#[tokio::test]
+async fn a_changed_clock_gives_nobody_more_time() {
+    alone!("a_changed_clock_gives_nobody_more_time");
+    for hours in [-5, 5] {
+        let (cloud, one, two) = two().await;
+        one.cut(true);
+        run(&cloud, &[&one, &two], 3).await;
+        *one.world.clock.lock().unwrap() = chrono::Duration::hours(hours);
+        *two.world.clock.lock().unwrap() = chrono::Duration::hours(-hours);
+        let ends = until(&cloud, &[&one, &two], async || one.house.must_end()).await;
+        assert!(ends <= 22, "{ends} seconds");
+        until(&cloud, &[&one, &two], async || two.house.here()).await;
+        run(&cloud, &[&one, &two], 60).await;
+        assert!(two.house.here());
+    }
+}
+
+#[tokio::test]
+async fn given_back_he_is_on_the_next_one_within_seconds_with_the_last_word() {
+    alone!("given_back_he_is_on_the_next_one_within_seconds_with_the_last_word");
+    let (cloud, one, two) = two().await;
+    one.hears("the last word").await;
+    one.house.stop().await;
+    assert!(!one.house.here());
+    assert_eq!(one.world.count("pack "), 1, "his work goes along");
+    let secs = until(&cloud, &[&two], async || two.house.here()).await;
+    assert!(secs <= 10, "{secs} seconds");
+    assert!(two.knows("the last word").await);
+
+    // The first in the person's order gets him back once it is there again, but not in the
+    // middle of something.
+    two.world.busy.store(true, Ordering::Relaxed);
+    run(&cloud, &[&one, &two], 60).await;
+    assert_eq!(standings(&[&one, &two]), [Standing::Standby, Standing::Holder]);
+    two.world.busy.store(false, Ordering::Relaxed);
+    let secs = until(&cloud, &[&one, &two], async || one.house.here()).await;
+    assert!(secs <= 10, "{secs} seconds");
+    assert_eq!(two.world.count(&format!("pack {}", id(1))), 1);
+    run(&cloud, &[&one, &two], 700).await;
+    assert!(one.house.here(), "and he stays there");
+}
+
+/// A computer that goes to sleep stops, and may wake before it really slept.
+#[tokio::test]
+async fn a_computer_that_did_not_go_to_sleep_after_all_takes_him_back() {
+    alone!("a_computer_that_did_not_go_to_sleep_after_all_takes_him_back");
+    let cloud = Cloud::new(3, 1);
+    let one = Computer::new(&cloud, 1, 3, 1).await;
+    run(&cloud, &[&one], 5).await;
+    one.house.stop().await;
+    run(&cloud, &[&one], 10).await;
+    assert!(!one.house.here(), "the others go first");
+    let secs = until(&cloud, &[&one], async || one.house.here()).await;
+    assert!(secs <= 20, "{secs} seconds");
+    // The only computer never gives him away: without a connection it could not take him back.
+    let cloud = Cloud::new(1, 0);
+    let one = Computer::new(&cloud, 1, 1, 0).await;
+    run(&cloud, &[&one], 5).await;
+    one.hears("the last word").await;
+    one.house.stop().await;
+    assert!(one.house.here() && cloud.read().contains_key("row/jake_message/the last word"));
+}
+
+#[tokio::test]
+async fn with_stay_on_he_waits_for_the_first_computer() {
+    alone!("with_stay_on_he_waits_for_the_first_computer");
+    let (cloud, one, two) = two().await;
+    let order = |change: fn(&mut JakeSettings)| {
+        move |db: &Database| {
+            let mut settings = db.jake_settings().unwrap();
+            change(&mut settings);
+            db.jake_set_settings(&settings).unwrap();
+            settings
+        }
+    };
+    let settings = one.change(order(|it| it.stay = true)).await;
+    one.house.reorder(&settings);
+    run(&cloud, &[&one, &two], 6).await;
+    assert!(!two.house.next_in_line());
+    let one = {
+        run(&cloud, &[&two], 3_600).await;
+        assert_eq!(standings(&[&two]), [Standing::Standby]);
+        let (on, why) = two.house.elsewhere();
+        assert!(on.is_none() && why.unwrap().contains("stays on Device 1"));
+        one.again().await
+    };
+    until(&cloud, &[&one, &two], async || one.house.here()).await;
+
+    // The person puts the other one first: he moves there, and stays.
+    let settings = one.change(order(|it| it.machines.reverse())).await;
+    one.house.reorder(&settings);
+    let secs = until(&cloud, &[&one, &two], async || two.house.here()).await;
+    assert!(secs <= 20, "{secs} seconds");
+    run(&cloud, &[&one, &two], 700).await;
+    assert_eq!(standings(&[&one, &two]), [Standing::Standby, Standing::Holder]);
+}
+
+fn draft(state: OutboxState) -> (JakeTask, OutboxRow) {
+    let task = JakeTask {
+        id: "t1".into(),
+        source: EventSource::Github,
+        external_id: "acme/shop#7".into(),
+        project_id: "p1".into(),
+        repo: None,
+        ticket_key: "acme/shop#7".into(),
+        title: "Fix it".into(),
+        body: String::new(),
+        url: None,
+        template: Template::Fix,
+        status: TaskStatus::Drafted,
+        wait: None,
+        branch: None,
+        wanted: None,
+        auto_started_at: None,
+        started_at: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    let row = OutboxRow {
+        id: "o1".into(),
+        task_id: "t1".into(),
+        seq: 0,
+        kind: TrustedAction::IssueComment,
+        target: "acme/shop#7".into(),
+        body: "Done.".into(),
+        state,
+        commit: None,
+        external_ref: None,
+        error: None,
+        created_at: Utc::now(),
+        approved_at: None,
+        published_at: None,
+    };
+    (task, row)
+}
+
+/// The steps of `outbox.rs`, killed with each request there is, before and after the account did
+/// it, and once more after the service has it. Whoever takes over never finds something that is out
+/// as if it still had to be sent.
+#[tokio::test]
+async fn killed_at_any_step_of_a_send_the_next_one_knows_of_it() {
+    alone!("killed_at_any_step_of_a_send_the_next_one_knows_of_it");
+    let mut sent_and_seen = 0;
+    for request in 0..4 {
+        for after in [false, true] {
+            let (cloud, one, two) = two().await;
+            one.change(|db| {
+                let (task, row) = draft(OutboxState::Approved);
+                db.jake_save_task(&task).unwrap();
+                db.jake_add_outbox(&row).unwrap();
+            })
+            .await;
+            run(&cloud, &[&one, &two], 6).await;
+            *one.line.dies.lock().unwrap() = Some((request, after));
+            let out = std::sync::atomic::AtomicBool::new(false);
+            let sends = async {
+                let step = async |from, to| {
+                    let at = Utc::now();
+                    one.change(|db| db.jake_transition_outbox("o1", from, to, at).unwrap()).await;
+                };
+                step(OutboxState::Approved, OutboxState::Publishing).await;
+                let names = ["row/jake_task/t1".to_owned(), "row/jake_outbox/o1".to_owned()];
+                one.house.about_to_send(&names).await.unwrap();
+                out.store(true, Ordering::Relaxed);
+                // The machine goes off right here in the last round.
+                if request == 3 {
+                    return;
+                }
+                step(OutboxState::Publishing, OutboxState::Published).await;
+                while one.second().await {}
+            };
+            tokio::select! {
+                () = one.line.dead.notified() => {}
+                () = sends => {}
+            }
+            drop(one);
+            until(&cloud, &[&two], async || two.house.here()).await;
+            let state = two.db.lock().await.jake_outbox("t1").unwrap()[0].state;
+            if out.load(Ordering::Relaxed) {
+                assert_ne!(state, OutboxState::Approved, "request {request}, after: {after}");
+                sent_and_seen += 1;
+            }
+        }
+    }
+    assert!(sent_and_seen >= 4, "it came that far {sent_and_seen} times");
+}
+
+#[tokio::test]
+async fn who_does_not_have_him_sends_nothing() {
+    alone!("who_does_not_have_him_sends_nothing");
+    let (cloud, one, two) = two().await;
+    let names = ["row/jake_message/first".to_owned()];
+    assert!(two.house.about_to_send(&names).await.is_err());
+    assert_eq!(two.house.write("projects", json!([1])).await.unwrap_err(), "Jake is on another computer.");
+    // Not when the account cannot be asked either: another one may have him by now.
+    one.hears("m1").await;
+    one.cut(true);
+    let names = ["row/jake_message/m1".to_owned()];
+    assert!(one.house.here() && one.house.about_to_send(&names).await.is_err());
+    one.cut(false);
+    assert!(one.house.about_to_send(&names).await.is_ok());
+    assert!(cloud.read().contains_key(&names[0]));
+    one.house.write("projects", json!([1])).await.unwrap();
+    run(&cloud, &[&one, &two], 5).await;
+    assert_eq!(two.house.account.read("projects"), Some(json!([1])));
+}
+
+/// What a phone leaves while every computer is off counts once, however often he is killed over it.
+#[tokio::test]
+async fn a_message_from_the_phone_counts_once_wherever_it_is_cut_off() {
+    alone!("a_message_from_the_phone_counts_once_wherever_it_is_cut_off");
+    for request in 0..6 {
+        for after in [false, true] {
+            for moves in [false, true] {
+                let (cloud, one, two) = two().await;
+                run(&cloud, &[&one, &two], 6).await;
+                cloud.leave(3, 21, &json!({"kind": "say", "id": "late", "text": "Hi"}));
+                cloud.leave(3, 22, &json!({"kind": "do", "request": {"op": "tick"}}));
+                *one.line.dies.lock().unwrap() = Some((request, after));
+                let killed = async || {
+                    for _ in 0..15 {
+                        cloud.pass(Duration::from_secs(1));
+                        if !one.second().await {
+                            return true;
+                        }
+                    }
+                    false
+                };
+                assert!(killed().await, "request {request} came");
+                let asked = one.world.count(&format!("ask tick {} true", id(3)));
+                let (on, was) = if moves { (two, one) } else { (one.again().await, two) };
+                until(&cloud, &[&on], async || on.house.here()).await;
+                run(&cloud, &[&on], 15).await;
+                assert_eq!(cloud.waiting(), 0, "request {request}, after: {after}, moves: {moves}");
+                let there = cloud.read();
+                let kept = there.keys().filter(|it| it.contains("jake_message/late")).count();
+                assert_eq!(kept, 1);
+                // A request that was taken and not done is not done twice, never the other way.
+                let again = on.world.count(&format!("ask tick {} true", id(3)));
+                assert!(asked + again <= if moves { 1 } else { 1 + asked }, "{asked} and {again}");
+                drop(was);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn killed_at_any_request_nothing_is_lost_and_nothing_written_twice() {
+    alone!("killed_at_any_request_nothing_is_lost_and_nothing_written_twice");
+    for request in 0..5 {
+        for after in [false, true] {
+            let (cloud, one, two) = two().await;
+            for it in ["m1", "m2", "m3"] {
+                one.hears(it).await;
+            }
+            *one.line.dies.lock().unwrap() = Some((request, after));
+            for _ in 0..40 {
+                cloud.pass(Duration::from_secs(1));
+                if !one.second().await {
+                    break;
+                }
+            }
+            let one = one.again().await;
+            until(&cloud, &[&one, &two], async || one.house.here()).await;
+            run(&cloud, &[&one, &two], 10).await;
+            assert_eq!(one.rows().await, two.rows().await, "request {request}, after: {after}");
+            for it in ["m1", "m2", "m3"] {
+                assert!(two.knows(it).await);
+            }
+            let twice = cloud.kept().items.iter().filter(|it| it.1.version > 1).count();
+            assert_eq!(twice, 0, "request {request}, after: {after}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn before_the_storage_is_there_he_goes_on_here_and_then_moves_in_by_himself() {
+    alone!("before_the_storage_is_there_he_goes_on_here_and_then_moves_in_by_himself");
+    let cloud = Cloud::new(1, 0);
+    cloud.kept().missing = true;
+    let one = Computer::new(&cloud, 1, 1, 0).await;
+    one.hears("m1").await;
+    run(&cloud, &[&one], 600).await;
+    assert!(one.house.here() && one.house.may_begin());
+    assert_eq!(standings(&[&one]), [Standing::Off]);
+    assert!(one.house.shown()["trouble"].is_null(), "nothing alarming is said");
+    assert_eq!(cloud.asked(&id(1)).len(), 1);
+    // Signed in and nobody made his key yet: the same.
+    one.sit(Seat::Without);
+    run(&cloud, &[&one], 7_300).await;
+    assert!(one.house.here() && one.world.count("set_up") >= 2);
+    // The owner's morning.
+    cloud.kept().missing = false;
+    one.sit(Seat::In(Arc::new(seat(1, 1, 0, 1))));
+    run(&cloud, &[&one], 5).await;
+    assert_eq!(standings(&[&one]), [Standing::Alone]);
+    assert!(cloud.read().contains_key("row/jake_message/m1"));
+    assert_eq!(one.world.count("arrive first"), 1);
+    let one = one.again().await;
+    run(&cloud, &[&one], 5).await;
+    assert_eq!(one.world.count("arrive first"), 1, "it is said once");
+}
+
+#[tokio::test]
+async fn where_two_of_him_meet_the_person_says_which_one_goes_on() {
+    alone!("where_two_of_him_meet_the_person_says_which_one_goes_on");
+    for keeps in [false, true] {
+        let cloud = Cloud::new(2, 0);
+        let (one, two) = (Computer::new(&cloud, 1, 2, 0).await, Computer::new(&cloud, 2, 2, 0).await);
+        one.hears("in the account").await;
+        two.hears("on this computer").await;
+        run(&cloud, &[&one], 5).await;
+        for _ in 0..60 {
+            cloud.pass(Duration::from_secs(1));
+            assert!(one.second().await && two.second().await);
+        }
+        // Until then each goes on where it is, and neither knows of the other.
+        assert_eq!(two.house.shown()["choose"], "which");
+        assert!(two.house.here() && !two.knows("in the account").await);
+        assert!(!cloud.read().contains_key("row/jake_message/on this computer"));
+        assert!(one.house.choose(true).await.is_err(), "there is nothing to say there");
+
+        two.house.choose(keeps).await.unwrap();
+        assert!(!two.house.here());
+        run(&cloud, &[&one, &two], 60).await;
+        let (stays, goes) = if keeps {
+            ("on this computer", "in the account")
+        } else {
+            ("in the account", "on this computer")
+        };
+        for it in [&one, &two] {
+            assert!(it.knows(stays).await && !it.knows(goes).await, "keeps: {keeps}");
+            assert!(it.house.shown()["choose"].is_null());
+        }
+        // The other one is not lost.
+        let home = std::fs::read_dir(noyce_platform::noyce_home()).unwrap().flatten();
+        let copies = home.filter(|it| it.file_name().to_string_lossy().starts_with("jake-before-"));
+        let copies = copies.map(|it| std::fs::read_to_string(it.path()).unwrap());
+        assert!(copies.into_iter().any(|it| it.contains(goes)));
+    }
+}
+
+/// A computer that only had a copy of him from before he was in the account.
+#[tokio::test]
+async fn an_old_copy_waits_and_makes_room_without_a_question() {
+    alone!("an_old_copy_waits_and_makes_room_without_a_question");
+    let cloud = Cloud::new(2, 0);
+    let (one, two) = (Computer::new(&cloud, 1, 2, 0).await, Computer::new(&cloud, 2, 2, 0).await);
+    one.hears("new").await;
+    run(&cloud, &[&one], 5).await;
+    two.hears("old").await;
+    two.world.copy.store(true, Ordering::Relaxed);
+    let Seat::In(joined) = std::mem::replace(&mut *two.world.seat.lock().unwrap(), Seat::Without) else {
+        unreachable!()
+    };
+    run(&cloud, &[&one, &two], 5).await;
+    assert!(!two.house.here(), "there would be two of him");
+    assert_eq!(two.house.shown()["choose"], "copy");
+    two.sit(Seat::In(joined));
+    run(&cloud, &[&one, &two], 60).await;
+    assert!(two.knows("new").await && !two.knows("old").await);
+    assert!(two.house.shown()["choose"].is_null());
+    assert_eq!(standings(&[&one, &two]), [Standing::Holder, Standing::Standby]);
+}
+
+#[tokio::test]
+async fn a_computer_that_was_taken_off_forgets_him_and_one_that_is_signed_out_does_not() {
+    alone!("a_computer_that_was_taken_off_forgets_him_and_one_that_is_signed_out_does_not");
+    let (cloud, one, two) = two().await;
+    for seat in [Seat::SignedOut, Seat::Cannot] {
+        two.sit(seat);
+        run(&cloud, &[&one, &two], 5).await;
+        assert!(!two.house.here() && two.house.must_end() && two.knows("first").await);
+        assert!(two.house.elsewhere().1.is_some(), "it says what to do");
+        assert_eq!(standings(&[&two]), [Standing::Unknown]);
+    }
+    two.sit(Seat::Removed);
+    run(&cloud, &[&one], 1).await;
+    assert!(two.second().await);
+    assert!(two.rows().await.is_empty());
+    assert_eq!(two.house.account.mark().owner, "");
+    assert!(two.house.here(), "one of its own can begin there");
+    assert!(cloud.read().contains_key("row/jake_message/first"));
+}
+
+/// An account that is put back to an older state, by a mistake or on purpose.
+#[tokio::test]
+async fn an_older_state_of_the_account_is_not_followed() {
+    alone!("an_older_state_of_the_account_is_not_followed");
+    let (cloud, one, two) = two().await;
+    let old = cloud.kept().clone();
+    one.hears("m1").await;
+    run(&cloud, &[&one, &two], 6).await;
+    drop(one);
+    {
+        let mut kept = cloud.kept();
+        let (now, up) = (kept.now, kept.up);
+        *kept = old;
+        (kept.now, kept.up) = (now, up);
+    }
+    run(&cloud, &[&two], 120).await;
+    assert!(!two.house.here() && two.knows("m1").await);
+    assert_eq!(two.house.shown()["trouble"], OLDER);
+}
+
+#[tokio::test]
+async fn a_big_first_move_shows_how_far_it_is_and_goes_on_where_it_stopped() {
+    alone!("a_big_first_move_shows_how_far_it_is_and_goes_on_where_it_stopped");
+    let cloud = Cloud::new(1, 0);
+    let one = Computer::new(&cloud, 1, 1, 0).await;
+    one.change(|db| {
+        for number in 0..3_000 {
+            db.jake_add_message(&format!("m{number}"), "Hi", Utc::now()).unwrap();
+        }
+    })
+    .await;
+    // Killed with the fifteenth part under way.
+    *one.line.dies.lock().unwrap() = Some((16, true));
+    let mut seen = 0;
+    for _ in 0..60 {
+        cloud.pass(Duration::from_secs(1));
+        let shows = async {
+            loop {
+                seen = seen.max(one.house.shown()["progress"]["done"].as_u64().unwrap_or(0));
+                tokio::task::yield_now().await;
+            }
+        };
+        let on = tokio::select! {
+            on = one.second() => on,
+            () = shows => unreachable!(),
+        };
+        if !on {
+            break;
+        }
+    }
+    let half = cloud.kept().items.len();
+    assert!(half > 1_000 && half < 3_000, "{half}");
+    assert!(seen >= 500, "it showed {seen}");
+    let one = one.again().await;
+    until(&cloud, &[&one], async || cloud.kept().items.len() > 3_000).await;
+    run(&cloud, &[&one], 3).await;
+    assert!(one.house.here() && one.house.shown()["progress"].is_null());
+    let twice = cloud.kept().items.iter().filter(|it| it.1.version > 1).count();
+    assert_eq!(twice, 0, "nothing is written a second time");
+}
+
+/// The other one was alone until now and may not have heard yet that it is not any more.
+#[tokio::test]
+async fn a_computer_that_just_joined_does_not_take_him_from_one_that_worked_alone() {
+    alone!("a_computer_that_just_joined_does_not_take_him_from_one_that_worked_alone");
+    let cloud = Cloud::new(3, 1);
+    // Two devices as far as the first one knows: itself and the phone, which lets the second in.
+    let one = Computer::new(&cloud, 1, 3, 1).await;
+    let mut before = seat(1, 3, 1, 1);
+    before.devices.retain(|it| it.id != id(2));
+    before.roster_version = 2;
+    one.sit(Seat::In(Arc::new(before)));
+    cloud.kept().roster = 2;
+    one.hears("m1").await;
+    run(&cloud, &[&one], 300).await;
+    assert_eq!(standings(&[&one]), [Standing::Alone]);
+    cloud.kept().roster = 3;
+    let two = Computer::new(&cloud, 2, 3, 1).await;
+    for _ in 0..40 {
+        run(&cloud, &[&one, &two], 1).await;
+        if one.world.count("follow") > 0 {
+            // It reads the new list as soon as the account says there is one.
+            one.sit(Seat::In(Arc::new(seat(1, 3, 1, 1))));
+        }
+    }
+    run(&cloud, &[&one, &two], 120).await;
+    assert_eq!(standings(&[&one, &two]), [Standing::Holder, Standing::Standby]);
+    assert!(two.knows("m1").await);
+}
+
+/// Part C asks for this: `Off` by mistake would let a second computer use up a shared sign-in.
+#[tokio::test]
+async fn off_is_only_said_where_there_is_no_account() {
+    alone!("off_is_only_said_where_there_is_no_account");
+    let cloud = Cloud::new(3, 1);
+    let one = Computer::new(&cloud, 1, 3, 1).await;
+    assert_eq!(standings(&[&one]), [Standing::Unknown], "not started");
+    one.cut(true);
+    run(&cloud, &[&one], 120).await;
+    assert_eq!(standings(&[&one]), [Standing::Unknown], "the account has not answered");
+    assert!(!one.house.here());
+    one.cut(false);
+    until(&cloud, &[&one], async || one.house.here()).await;
+    run(&cloud, &[&one], 10).await;
+    assert_eq!(standings(&[&one]), [Standing::Holder]);
+    one.sit(Seat::SignedOut);
+    run(&cloud, &[&one], 2).await;
+    assert_eq!(standings(&[&one]), [Standing::Unknown], "he goes on on the others");
+}

@@ -91,6 +91,7 @@ export type JakeComputer = { id: string; name: string; away?: string | null };
 /** Where he can run. With only this computer there is no `list`. */
 export type JakeMachines = {
   me?: string; on?: string | null; arriving?: boolean; /** Let in, and nothing has arrived yet. */ joining?: boolean; trouble?: string | null;
+  /** Two of him met, or this one is an older copy. */ choose?: 'which' | 'copy' | null; /** While many things move into the account. */ progress?: { done: number; of: number } | null;
   list?: JakeComputer[]; waiting?: JakeComputer[]; asks?: (JakeComputer & { code: string }) | null;
 };
 
