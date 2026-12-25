@@ -642,8 +642,9 @@ impl Database {
     }
 
     /// Like [`Self::list_sessions_filtered_at`], and after that page every pinned chat and up to
-    /// `own` more chats that were started in Noyce, newest first. Agents run elsewhere can add any number of sessions;
-    /// without this they push the person's own chats off the end of the list.
+    /// `own` more chats that were started in Noyce, newest first. Agents run elsewhere can add any
+    /// number of sessions; without this they push the person's own chats off the end of the list.
+    /// A pinned chat that a filter leaves out gives its place to one more of the person's own.
     ///
     /// # Errors
     /// Returns an error on SQLite failure.
@@ -659,20 +660,33 @@ impl Database {
         limit: usize,
         own: usize,
     ) -> Result<(Vec<SessionListItem>, usize), Error> {
-        let pinned = if own == 0 {
-            "SELECT NULL AS id WHERE 0"
+        // Without a pinned chat the query is the plain one. With some, they are found in the pass
+        // that looks for the person's own chats: a pass of their own would read every chat again.
+        let has_pins = own > 0
+            && self
+                .conn
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM conversation_presentation WHERE pinned = 1)",
+                )?
+                .query_row([], |row| row.get(0))?;
+        let (pinned, or_pinned, pinned_first, and_pins) = if has_pins {
+            (
+                format!("pinned AS MATERIALIZED ({}),", crate::tidy::PINNED_SESSIONS),
+                "UNION ALL SELECT id FROM pinned",
+                "m.id IN (SELECT id FROM pinned) DESC,",
+                "+ (SELECT COUNT(*) FROM pinned p JOIN session s ON s.id = p.id WHERE p.id NOT IN (SELECT id FROM newest))",
+            )
         } else {
-            crate::tidy::PINNED_SESSIONS
+            (String::new(), "", "", "")
         };
         let own_rows = if own == 0 {
             String::new()
         } else {
             format!(
-                "UNION ALL SELECT * FROM matching m WHERE m.id IN (SELECT id FROM pinned) AND m.id NOT IN (SELECT id FROM newest)
-                 UNION ALL SELECT * FROM (SELECT * FROM matching m WHERE m.id NOT IN (SELECT id FROM newest) AND m.id NOT IN (SELECT id FROM pinned)
+                "UNION ALL SELECT * FROM (SELECT * FROM matching m WHERE m.id NOT IN (SELECT id FROM newest)
                     AND m.id IN (SELECT native_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL
-                        UNION ALL SELECT host_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL)
-                    ORDER BY m.last_event_at DESC LIMIT {own})"
+                        UNION ALL SELECT host_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL {or_pinned})
+                    ORDER BY {pinned_first} m.last_event_at DESC LIMIT {own} {and_pins})"
             )
         };
         let cutoff = (now
@@ -751,9 +765,7 @@ impl Database {
                     OR (?2 = 'idle' AND s.state = 'idle'))
             ), newest AS (
                 SELECT * FROM matching ORDER BY active_rank DESC, last_event_at DESC LIMIT ?5 OFFSET ?6
-            ), pinned AS MATERIALIZED (
-                {pinned}
-            ), page AS MATERIALIZED (
+            ), {pinned} page AS MATERIALIZED (
                 SELECT * FROM newest {own_rows}
             ), sums AS (
                 -- Added up before the join: grouping the joined rows sorts every wide chat row once per usage record.

@@ -363,6 +363,7 @@ mod tests {
         let rows: Vec<(&str, &str)> = rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         let db = chats(&rows);
         member(&db, "host", "native");
+        member(&db, "other-host", "new0");
         let ids = |own| -> Vec<String> {
             db.list_sessions_and_own(None, None, None, &[], at(NOW), 0, 10, own)
                 .unwrap()
@@ -371,14 +372,22 @@ mod tests {
                 .map(|it| it.id)
                 .collect()
         };
-        assert_eq!(ids(100).len(), 11, "the page and the chat started in Noyce");
+        assert_eq!(
+            ids(100).len(),
+            12,
+            "the page and the chats started in Noyce"
+        );
         db.pin_chat("host", true, at(NOW)).unwrap();
         db.pin_chat("outside", true, at(NOW)).unwrap();
         let listed = ids(100);
-        assert_eq!(listed.len(), 12, "{listed:?}");
+        assert_eq!(listed.len(), 13, "{listed:?}");
         for id in ["native", "outside"] {
             assert_eq!(listed.iter().filter(|it| *it == id).count(), 1, "{id}");
         }
+        // Pinned chats come on top of the places for the person's own chats.
+        let few = ids(1);
+        assert_eq!(few.len(), 13, "{few:?}");
+        assert!(few.contains(&"new0".to_owned()), "{few:?}");
         // Later pages ask without `own`, and repeat no pinned chat.
         assert_eq!(ids(0).len(), 10);
     }
@@ -485,7 +494,7 @@ mod tests {
             )
             .unwrap();
         let time = |label: &str| {
-            let mut took: Vec<_> = (0..25)
+            let mut took: Vec<_> = (0..101)
                 .map(|_| {
                     let start = std::time::Instant::now();
                     let rows = db
@@ -497,7 +506,10 @@ mod tests {
                 })
                 .collect();
             took.sort();
-            println!("{label}: median {:?}, {} rows", took[12].0, took[12].1);
+            println!(
+                "{label}: fastest {:?}, median {:?}, {} rows",
+                took[0].0, took[50].0, took[50].1
+            );
         };
         time("no pins");
         for n in 0..20 {
