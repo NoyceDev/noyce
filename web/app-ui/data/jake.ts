@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { announceChange, useDataChanged } from './changes';
 import type { Reply, Source } from './source';
+import { useToldByJake } from './told-by-jake';
 import { withAttachments } from '../ui/attachment-upload';
 import type { WidgetJake } from '../../lib/widget-bridge';
 
@@ -286,7 +287,8 @@ export function useJakeThread(source: Source) {
     since.current = new Date(to ? Math.min(Date.parse(to) - DAY, from) : from - 28 * DAY).toISOString();
     return load();
   }, [load]);
-  const known = thread?.messages ?? [];
+  const told = useToldByJake(source, thread);
+  const known = [...(thread?.messages ?? []), ...told];
   const messages = [...known.filter((m) => !sent.some((it) => it.id === m.id)), ...sent];
   return { messages, typing: typing || sent.some((it) => !it.error), doing: thread?.doing ?? null, loaded: thread !== null, error, say, react, star, back, earlier: Boolean(thread?.earlier), load };
 }

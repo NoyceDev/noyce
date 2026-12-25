@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import {
+import { register } from 'node:module';
+
+register('./ts-resolve-hook.mjs', import.meta.url);
+const {
   OfflineChatStore,
   OFFLINE_CAP_OPTIONS_MB,
   OFFLINE_CHAT_LIMIT,
   OFFLINE_DEFAULT_CAP_MB,
   OFFLINE_TTL_MS,
   OFFLINE_ATTACHMENT_MAX_BYTES,
-} from '../app-ui/data/offline-history.ts';
+} = await import(new URL('../app-ui/data/offline-history.ts', import.meta.url));
 
 function memoryIdb() {
   const stores = new Map();

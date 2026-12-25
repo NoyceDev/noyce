@@ -50,6 +50,7 @@ test('a copy read while another computer is chosen is dropped', async () => {
   let answer;
   offlineChatStore.getChat = () => new Promise((resolve) => { answer = resolve; });
   const reading = source.savedMessages('c1');
+  while (!answer) await new Promise((resolve) => { setImmediate(resolve); });
   source.link.desktopId = 'd2';
   answer({ messages: [message('old')], savedAt: '', hasMoreOnDesktop: false });
   assert.equal(await reading, null);

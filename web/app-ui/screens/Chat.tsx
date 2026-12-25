@@ -39,6 +39,7 @@ import { revealActiveTab } from '../ui/tabStrip';
 import { useRefreshOnReturn, useTransientNotice } from '../ui/live';
 import { Toast, toastIsProblem } from '../ui/Toast';
 import { useDataChanged, wasDeleted } from '../data/changes';
+import { useKeepReading, usePushed } from '../ui/use-pushed';
 import { CHAT_TAIL, mergeTail, pendingArrived, takenFromQueue, unseenStatus, type PendingMark } from '../data/chat-tail';
 import { hasMessagesFor } from '../data/message-news';
 import { useBusy } from '../ui/busy';
@@ -679,7 +680,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
       if (seq !== loadSeq.current) return;
       freshNow.current = true;
       setFresh(true);
-      const m = partial ? mergeTail(shownNow.current || [], page) : page;
+      const m = partial ? mergeTail((shownNow.current || []).filter((it) => !it.pushed), page) : page;
       // More is new than the end holds: read the full page.
       if (m === null) { finish(false); return; }
       setLoadError('');
@@ -791,6 +792,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     if (hasMessagesFor(change, chat.id, chat.hostedId) || (noMessages.current && change.topics.includes('messages'))) loadMessages(true);
   }, 30);
   useDataChanged(source, ['approvals'], loadApprovals, 30);
+  usePushed(source, chat.id, setLatest);
 
   useEffect(() => {
     const ids = chat.hostedId && chat.hostedId !== chat.id ? [chat.id, chat.hostedId] : [chat.id];
@@ -800,6 +802,7 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
     });
   }, [chat.id, chat.hostedId]);
 
+  useKeepReading(scroller, atBottom, messages, win.follows);
   // Follow new output only when the reader is already at the bottom; after older history is
   // added above, keep what the reader was looking at where it was.
   useLayoutEffect(() => {
@@ -1089,7 +1092,8 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
           {win.apart && <p className="older-note">Newer messages load as you scroll down.</p>}
 
           {(chat.state === 'running' || sentAt !== null) && !settled && approvals.length === 0 && !setup?.blocker && messages !== null && fresh && <Working source={source} chat={chat} messages={messages} />}
-          {catchingUp && <p className="older-note" role="status">Getting the latest messages.</p>}
+          {messages?.at(-1)?.cut ? <p className="older-note" role="status">{linkState === 'offline' ? 'The rest is on your computer, which is not answering.' : 'The rest is loading.'}</p>
+            : catchingUp && <p className="older-note" role="status">Getting the latest messages.</p>}
           {unseen && sentAt === null && (
             <div className="inline-ask" role="status">
               <span className="grow">The agent has not shown your last message yet. It may not have reached the agent. Resend it, or dismiss this if the agent already has it.</span>

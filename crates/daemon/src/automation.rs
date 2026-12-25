@@ -860,7 +860,7 @@ fn slack_kind(
 }
 
 /// What the agent wrote before this is not what it finished with.
-const JUST_NOW: chrono::Duration = chrono::Duration::minutes(10);
+pub(crate) const JUST_NOW: chrono::Duration = chrono::Duration::minutes(10);
 
 async fn record_batch_notice(
     db: &Arc<Mutex<Database>>,

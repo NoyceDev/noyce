@@ -59,10 +59,12 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
   if(typeof raw.event_id!=='string' || !/^[A-Za-z0-9:._-]{1,256}$/.test(raw.event_id) || raw.kind!=='agent_event')return null;
   const sealed=sealedWords(raw.sealed);
   if(!sealed)return null;
-  let targetUrl='/console';
+  // The computer that sent it, last in the link: a console from before it was there leaves it out.
+  const desktop=typeof raw.desktop_id==='string' && /^[0-9a-f]{32}$/.test(raw.desktop_id)?raw.desktop_id:'';
+  let targetUrl=desktop?`/console#/home//${desktop}`:'/console';
   if(raw.conversation_id!==undefined && raw.conversation_id!==null && raw.conversation_id!==''){
     if(typeof raw.conversation_id!=='string' || !/^[A-Za-z0-9:._-]{1,128}$/.test(raw.conversation_id))return null;
-    targetUrl=raw.conversation_id==='jake'?'/console#/jake':`/console#/chat/${encodeURIComponent(raw.conversation_id)}`;
+    targetUrl=raw.conversation_id==='jake'?'/console#/jake':`/console#/chat/${encodeURIComponent(raw.conversation_id)}${desktop && `/${desktop}`}`;
   }
   if(raw.event===undefined){
     return {
