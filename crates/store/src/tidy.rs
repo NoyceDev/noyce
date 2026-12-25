@@ -507,6 +507,8 @@ mod tests {
         let db = many(CHATS);
         let steps = || crate::idle_cost_tests::counted(&db, 1, read_list);
         let plain = steps();
+        // 182 steps a chat before there were pins. One more pass over all chats took it to 200.
+        assert!(plain < 190 * CHATS as u64, "plain {plain}");
         for n in 1..=20 {
             db.snooze_chat(
                 &format!("s{n}"),
@@ -521,14 +523,13 @@ mod tests {
             snoozed.abs_diff(plain) < 50,
             "snoozed {snoozed}, plain {plain}"
         );
-        // These are on the page already, so all that is added is the search for them: a few steps
-        // for each chat started in Noyce. Another pass takes at least four for every chat there is.
+        // These are on the page already, so all that is added is the search for them.
         for n in 1..=20 {
             db.pin_chat(&format!("s{n}"), true, at(NOW)).unwrap();
         }
         let pinned = steps();
         assert!(
-            pinned < plain + 3 * CHATS as u64,
+            pinned < plain + CHATS as u64,
             "pinned {pinned}, plain {plain}: every chat was read again"
         );
     }
