@@ -250,6 +250,28 @@ test('a computer that was removed or cannot follow says the ways back, and never
   await page.screenshot({ path: test.info().outputPath('cannot-320.png'), fullPage: true });
 });
 
+for (const width of [1280, 320]) {
+  test(`a computer that another device took off keeps what he had until the person deletes it, at ${width} px`, async ({ page }) => {
+    await open(page, width, 'removed');
+    await expect(page.getByText('are still on this computer, and no other device can read them')).toBeVisible();
+    await expect(page.getByText('He lives here.')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Start over' })).toBeVisible();
+    expect(await fits(page)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath(`taken-off-${width}.png`), fullPage: true });
+    const button = page.getByRole('button', { name: 'Delete what he left here' });
+    await button.click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('do not come back');
+    await page.screenshot({ path: test.info().outputPath(`delete-${width}.png`), fullPage: true });
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    expect(await sent(page, 'forget')).toEqual([]);
+    await button.click();
+    await dialog.getByRole('button', { name: 'Delete it' }).click();
+    await expect(button).toHaveCount(0);
+    expect(await sent(page, 'forget')).toHaveLength(1);
+  });
+}
+
 test('a phone without his key sees who reads him, changes nothing and shows its own code, at 320 px', async ({ page }) => {
   await open(page, 320, 'phone-none');
   await expect(page.getByText('This device cannot read Jake yet')).toBeVisible();

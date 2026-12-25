@@ -214,6 +214,12 @@ pub(crate) struct State {
     /// The last step of this device's own that the account took: the request and its device. The
     /// same button pressed again is then a success, not a mistake.
     pub finished: Option<(String, String)>,
+    /// The person took this device out at this device itself. Not so when a phone asked for it,
+    /// or a list says it: whoever has a stolen device can do both.
+    pub left_here: bool,
+    /// It had Jake's key, and what he had here may still be here. Until the person deletes that or
+    /// starts over it is no computer he was never on, whatever codes it showed since.
+    pub was_in: bool,
 }
 
 impl std::fmt::Debug for State {
@@ -411,6 +417,7 @@ pub(crate) fn forget(state: &mut State) {
         id: std::mem::take(&mut state.id),
         private: std::mem::take(&mut state.private),
         known: std::mem::take(&mut state.known),
+        was_in: state.was_in || !state.keys.is_empty() || state.stopped.is_some(),
         ..State::default()
     };
 }
@@ -1656,6 +1663,7 @@ pub(crate) async fn start_over<C: Cloud>(
         Err(error) => return Err(words(error)),
     }
     forget(state);
+    state.was_in = false;
     set_up(cloud, state, me, now).await
 }
 
@@ -1930,8 +1938,9 @@ fn seated(state: &State, owner: &str) -> Seat {
     let ring = ring(state).filter(|_| state.stopped.is_none());
     let Some(ring) = ring else {
         return match state.stopped {
+            _ if state.left() && state.left_here => Seat::Left,
             _ if state.left() => Seat::Removed,
-            None if state.join.is_none() && state.via.is_none() => Seat::Without,
+            None if state.join.is_none() && state.via.is_none() && !state.was_in => Seat::Without,
             _ => Seat::Cannot,
         };
     };
@@ -2197,7 +2206,13 @@ async fn act<C: Cloud>(
                 more["confirm"] = question(state, id)?;
                 return Ok(());
             };
-            match remove(cloud, state, me, (id, &keep), now).await {
+            let itself = id == state.id;
+            let done = remove(cloud, state, me, (id, &keep), now).await;
+            // Its keys are gone, also when the account has not answered yet.
+            if itself && id != state.id && asked == Asked::Here {
+                state.left_here = true;
+            }
+            match done {
                 // Somebody started the next key meanwhile, so what was shown is not what is
                 // there any more. The person is asked again.
                 Err(message) if message == SAME_MOMENT => {
@@ -2227,8 +2242,13 @@ async fn act<C: Cloud>(
         "start_over" => Err(format!(
             "Type \"{CONFIRM}\" to delete Jake from your account and begin again."
         )),
+        "forget" if holds(state) => {
+            Err("This computer reads Jake. Take it off his devices first.".to_owned())
+        }
         "forget" => {
             forget(state);
+            state.left_here = true;
+            state.was_in = false;
             // The person wants nothing of him here any more.
             state.finished = Some((op.to_owned(), state.id.clone()));
             Ok(())

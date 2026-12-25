@@ -36,6 +36,8 @@ export function holds(until: string | undefined, now: number) {
 export type JakeHomes = {
   /** The computers he can run on, in the order they take over. */
   order: string[];
+  /** Another device took this computer off, and what he had here is still here. */
+  takenOff?: boolean;
   about: (it: JakeDevice) => string | undefined;
   first: (it: JakeDevice) => ReactNode;
   /** Rows for computers that the list of devices does not have. */
@@ -183,6 +185,11 @@ export function JakeDevices({ source, computers: homes }: { source: Source; comp
           <button type="button" className="btn sm" disabled={busy} aria-expanded={recovering} onClick={() => setRecovering(!recovering)}>Recovery code</button>
         </Row>
       ))}
+      {homes?.takenOff && !waiting && view.asked === 'here' && (
+        <Row title="What he had here" desc="His conversation, memory, lists and files are still on this computer, and no other device can read them. His sign-ins and the passwords of mail and calendar were taken off. If you did not do this, Start over goes on from this copy with a new key.">
+          <button type="button" className="btn sm danger" disabled={busy} onClick={() => setAsked({ danger: true, title: 'Delete what he left here?', body: 'His conversation, memory, lists, tasks and files on this computer are deleted and do not come back. Your other devices keep what they have.', action: 'Delete it', op: 'forget' })}>Delete what he left here</button>
+        </Row>
+      )}
       {recovering && !phone && mine !== 'ready' && <CodeForm label="Your recovery code" action="Get Jake back" busy={busy} onCode={async (typedCode) => {
         const next = await jakeDevices(source, 'recover', { code: typedCode });
         setView(next); setRecovering(false);
@@ -214,7 +221,7 @@ export function JakeDevices({ source, computers: homes }: { source: Source; comp
         </Confirm>
       )}
       {leaving && (
-        <LeaveJake leaving={leaving} here={here} onChange={setLeaving} onCancel={() => setLeaving(null)} onRemove={(keep) => remove({ ...leaving.confirm.device, me: false }, keep)}
+        <LeaveJake leaving={leaving} here={here} clears={view.asked === 'here' && leaving.confirm.device.id === view.me && leaving.confirm.staying.some((it) => it.kind === 'computer')} onChange={setLeaving} onCancel={() => setLeaving(null)} onRemove={(keep) => remove({ ...leaving.confirm.device, me: false }, keep)}
           onLost={() => { setLost({ ...leaving.confirm.device }); setLeaving(null); }} />
       )}
     </Group>
@@ -223,12 +230,13 @@ export function JakeDevices({ source, computers: homes }: { source: Source; comp
 }
 
 /** The question before a device is taken off Jake. `onLost` offers the step that also signs it out. */
-export function LeaveJake({ leaving, here, onChange, onCancel, onRemove, onLost }: { leaving: Leaving; here: string; onChange: (leaving: Leaving) => void; onCancel: () => void; onRemove: (keep: { id: string; key: string }[]) => Promise<void>; onLost?: () => void }) {
+export function LeaveJake({ leaving, here, clears, onChange, onCancel, onRemove, onLost }: { leaving: Leaving; here: string; /** It is this computer, and he goes on at another one. */ clears?: boolean; onChange: (leaving: Leaving) => void; onCancel: () => void; onRemove: (keep: { id: string; key: string }[]) => Promise<void>; onLost?: () => void }) {
   return (
     <Confirm tone="danger" title={`Stop ${leaving.confirm.device.name} from reading Jake?`} action="Remove" busyAction="Removing..."
       body={leaving.confirm.staying.length ? 'These devices stay. Each gets his new key when it next looks, and you get a new recovery code: the one you have stops working.' : 'It is the only device that reads him. He stays sealed in your account, and comes back only with your recovery code.'}
       onCancel={onCancel}
       onConfirm={() => onRemove(leaving.confirm.staying.filter((it) => !leaving.out.includes(it.id)).map(({ id, key }) => ({ id, key })))}>
+      {clears && <p>What he has on this computer is deleted: his conversation, memory, lists and files.</p>}
       {onLost && <p>Lost or stolen? This takes it off Jake only. <button type="button" className="btn sm outline" onClick={onLost}>Remove it everywhere</button></p>}
       {leaving.confirm.staying.length > 0 && <WhoStays leaving={leaving} here={here} onOut={(out) => onChange({ ...leaving, out })} />}
     </Confirm>

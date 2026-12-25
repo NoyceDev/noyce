@@ -119,11 +119,22 @@ async fn vault<T: Send + 'static>(
 
 /// The password of an account, or its private link.
 pub(super) async fn secret(id: &str) -> Result<String, String> {
-    let key = secret_key(id);
-    let kept = vault(move || load_profile_secret(DEFAULT_PROFILE_ID, &key)).await?;
-    kept.ok_or_else(|| {
+    kept_secret(id).await?.ok_or_else(|| {
         "The password is not saved any more. Connect it again in Settings > Jake.".to_owned()
     })
+}
+
+async fn kept_secret(id: &str) -> Result<Option<String>, String> {
+    let key = secret_key(id);
+    vault(move || load_profile_secret(DEFAULT_PROFILE_ID, &key)).await
+}
+
+/// Deletes every password. The accounts stay, and each says that it has to be connected again.
+pub(super) async fn forget_passwords(db: &Arc<Mutex<Database>>) -> Result<(), String> {
+    for it in store(db, all).await? {
+        forget(&it.id).await?;
+    }
+    Ok(())
 }
 
 /// Deletes the password of an account.
@@ -185,12 +196,14 @@ pub(super) async fn add(db: &Arc<Mutex<Database>>, request: &Value) -> Result<()
     done
 }
 
-/// The accounts with their passwords, for another machine of Jake's.
+/// The accounts with the passwords that are here, for another machine of Jake's.
 pub(super) async fn carry(db: &Arc<Mutex<Database>>) -> Result<Value, String> {
     let accounts = store(db, all).await?;
     let mut secrets = serde_json::Map::new();
     for it in &accounts {
-        secrets.insert(it.id.clone(), secret(&it.id).await?.into());
+        if let Some(secret) = kept_secret(&it.id).await? {
+            secrets.insert(it.id.clone(), secret.into());
+        }
     }
     Ok(serde_json::json!({"accounts": accounts, "secrets": secrets}))
 }
@@ -201,7 +214,9 @@ pub(super) async fn settle(db: &Arc<Mutex<Database>>, carried: Value) -> Result<
         serde_json::from_value(carried["accounts"].clone()).map_err(|error| error.to_string())?;
     let before = store(db, all).await?;
     for it in &accounts {
-        let secret = carried["secrets"][&it.id].as_str().unwrap_or_default();
+        let Some(secret) = carried["secrets"][&it.id].as_str() else {
+            continue;
+        };
         let (key, secret) = (secret_key(&it.id), secret.to_owned());
         vault(move || save_profile_secret(DEFAULT_PROFILE_ID, &key, &secret)).await?;
     }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { JakeMachines, JakeState } from '../../app-ui/data/jake';
 import { JakeComputers } from '../../app-ui/screens/JakeComputers';
@@ -45,7 +45,8 @@ let devices: Device[] = !reads ? [] : many ? [desk, laptop, lost, tablet] : star
 // Where he can run, as the computer that has him says.
 let list = start === 'two' ? [{ id: desk.id, name: desk.name }, { id: vm.id, name: vm.name }] : [];
 let stay = false;
-const machines = (): JakeMachines => (list.length ? { me: desk.id, on: desk.id, list } : {});
+let cleared = false;
+const machines = (): JakeMachines => (start === 'removed' && !cleared && state !== 'ready' ? { taken_off: true, list } : list.length ? { me: desk.id, on: desk.id, list } : {});
 const him = () => ({ machines: machines(), settings: { stay } }) as unknown as JakeState;
 let recovery = start === 'unsaved' ? 'unsaved' : reads ? 'saved' : 'none';
 let codes = 0;
@@ -126,6 +127,7 @@ const source = {
         if (phone) phone = { ...phone, state: 'joining', code: 'M1Q7X-2ABCD-EFGH3-JK4N5', until: new Date(Date.now() + 599_000).toISOString() };
         else state = 'joining';
         return Promise.resolve(view());
+      case 'forget': state = 'none'; cleared = true; window.dispatchEvent(new Event('cleared')); return Promise.resolve(view());
       case 'cancel':
         if (phone) phone = { id: phone.id, account: true, state: 'none', wrong: null };
         else state = 'none';
@@ -137,6 +139,8 @@ const source = {
 
 function Screen() {
   const [jake, setJake] = useState(him);
+  // The computer says that something of his changed.
+  useEffect(() => { const again = () => setJake(him()); window.addEventListener('cleared', again); return () => window.removeEventListener('cleared', again); }, []);
   return <JakeComputers source={source} machines={jake.machines ?? {}} stay={stay} onState={setJake} />;
 }
 createRoot(document.getElementById('root')!).render(<Screen />);

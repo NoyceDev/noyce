@@ -41,11 +41,12 @@ export function JakeComputers({ source, machines, stay, onState }: { source: Sou
         <Row key={it.id} title={it.name} desc={<span role="status">{about(it.id, false)}</span>}>{first(it.id, it.name)}</Row>
       ));
     }
-    return listed.length === 0 && <Row title={phone ? 'Your computer' : 'This computer'} desc="He lives here." />;
+    return listed.length === 0 && !machines.taken_off && <Row title={phone ? 'Your computer' : 'This computer'} desc="He lives here." />;
   };
   return (
     <JakeDevices source={source} computers={{
       order: list.map((it) => it.id),
+      takenOff: machines.taken_off,
       about: (it: JakeDevice) => about(it.id, it.me),
       first: (it: JakeDevice) => first(it.id, it.name),
       rest,

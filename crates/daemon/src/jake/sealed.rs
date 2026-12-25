@@ -80,7 +80,7 @@ tokio::task_local! {
 }
 
 /// Jake's key on this computer, when he is set up in the account.
-enum Held {
+pub(super) enum Held {
     /// He is not in the account here: nobody is signed in, or this computer never took his key.
     No,
     /// It had his key and was removed, cannot follow to the newest one, or is signed in to
@@ -110,9 +110,13 @@ fn held() -> Held {
         });
     }
     // Read from its files only when they changed.
-    match devices::seat() {
+    held_by(devices::seat())
+}
+
+pub(super) fn held_by(seat: Seat) -> Held {
+    match seat {
         Seat::SignedOut | Seat::Without => Held::No,
-        Seat::Other | Seat::Removed | Seat::Cannot => Held::Stopped,
+        Seat::Other | Seat::Left | Seat::Removed | Seat::Cannot => Held::Stopped,
         Seat::In(seated) => Held::Keys(seated),
     }
 }

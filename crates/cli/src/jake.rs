@@ -72,6 +72,8 @@ pub(crate) enum DeviceAction {
     NewCode,
     /// The recovery code is written down: stop reminding.
     Saved,
+    /// Delete what Jake left on this computer, after another device took it off. Your other devices keep him.
+    Forget,
     /// Delete Jake from your account and begin again here. For when every device and the recovery code are gone.
     StartOver,
 }
@@ -146,6 +148,7 @@ pub(crate) fn request(action: &JakeAction) -> (Value, bool) {
                 DeviceAction::Recover => (ask("recover"), false),
                 DeviceAction::NewCode => (ask("recovery_new"), true),
                 DeviceAction::Saved => (ask("recovery_saved"), false),
+                DeviceAction::Forget => (ask("forget"), true),
                 // `--yes` is the typed confirmation here.
                 DeviceAction::StartOver => (with("start_over", "confirm", "start over"), true),
             }
@@ -198,7 +201,7 @@ pub(crate) fn devices_text(reply: &Value) -> String {
             "joining" => "This computer waits for its code to be typed on a device that has Jake.",
             "arriving" => "This computer is getting Jake's key from the one that set it up.",
             "removed" =>
-                "This computer was removed from Jake's devices. Ask again with: noyce jake device join",
+                "Another device took this computer off Jake. What he had here stays until you decide. Sign-ins and the passwords of mail and calendar were taken off.\nAsk again with: noyce jake device join. If you did not do this, go on from what is here with: noyce jake device start-over --yes. To delete what he left here: noyce jake device forget --yes.",
             "cannot" =>
                 "This computer can no longer follow Jake: the next key did not reach it. It may have been removed, or Jake was started over. It keeps what it has until you decide.\nWays back: a code from a device that reads Jake (noyce jake device join), your recovery code (noyce jake device recover), or noyce jake device start-over --yes.",
             "signed_out" => "Sign in to your Noyce account on this computer first.",
@@ -282,7 +285,12 @@ fn who_stays(confirm: &Value) -> String {
     let staying = confirm["staying"].as_array().cloned().unwrap_or_default();
     let mut out = if gone["me"] == true {
         format!(
-            "Remove this computer ({name}) from Jake's devices. It deletes Jake's keys here at once.\n"
+            "Remove this computer ({name}) from Jake's devices. It deletes Jake's keys here at once{}.\n",
+            if staying.iter().any(|it| it["kind"] == "computer") {
+                ", and all he has here: his conversation, memory, lists and files"
+            } else {
+                ""
+            }
         )
     } else {
         format!("Remove {} from Jake's devices.\n", named(gone))
@@ -575,7 +583,11 @@ mod tests {
             ask(DeviceAction::Recover),
             (json!({"type": "jake_devices", "op": "recover"}), false)
         );
-        for action in [DeviceAction::NewCode, DeviceAction::StartOver] {
+        for action in [
+            DeviceAction::NewCode,
+            DeviceAction::StartOver,
+            DeviceAction::Forget,
+        ] {
             assert!(ask(action).1);
         }
         // A removal asks its own question, which `--yes` does not answer.
