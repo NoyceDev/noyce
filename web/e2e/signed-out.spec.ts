@@ -121,6 +121,7 @@ test('signing out while the app is open shows on the Remote button', async ({ pa
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Account' }).click();
   await dialog.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByRole('alertdialog', { name: 'Sign out on this computer?' }).getByRole('button', { name: 'Sign out' }).click();
   await page.keyboard.press('Escape');
   await expect(remoteButton(page)).toHaveAccessibleName('Remote: Signed out');
 });

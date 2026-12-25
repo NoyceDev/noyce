@@ -93,15 +93,23 @@ test('phone (390px): reads saved chats offline with disabled composer, missing a
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Security' }).click();
 
+  if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/security.png` });
   const toggle = dialog.getByRole('switch', { name: 'Save chats on this device' });
   await expect(toggle).toHaveAttribute('aria-checked', 'true');
   await expect(dialog).toContainText('1 chat (');
-  await expect(dialog).toContainText('used)');
+  await expect(dialog).toContainText('In use');
 
   const clearBtn = dialog.getByRole('button', { name: 'Clear saved chats' });
   await expect(clearBtn).toBeEnabled();
   await clearBtn.click();
+  // It asks first; Cancel keeps them.
+  const ask = page.getByRole('alertdialog', { name: 'Clear every saved chat?' });
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toContainText('1 chat (');
+  await clearBtn.click();
+  if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/security-ask.png` });
+  await ask.getByRole('button', { name: 'Clear all' }).click();
 
-  await expect(dialog).toContainText('0 chats (0 bytes used)');
+  await expect(dialog).toContainText('0 chats (0 bytes)');
   await expect(clearBtn).toBeDisabled();
 });
