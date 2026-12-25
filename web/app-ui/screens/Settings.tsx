@@ -309,7 +309,7 @@ function useSetting<T>(api: DesktopApi | null, path: string) {
   return { value, setValue, error, loadReason, saved, save, reload: load };
 }
 
-export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onOpenInsights, onOpenJake }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void; onOpenInsights?: () => void; onOpenJake?: () => void }) {
+export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onOpenInsights, onOpenJake, onSwitchComputer }: { source: Source; onClose: () => void; initial?: Section; onLaunched?: (id: string) => void; onOpenJira?: () => void; onOpenInsights?: () => void; onOpenJake?: () => void; onSwitchComputer?: (id: string) => void }) {
   const sections = source.kind === 'account' ? ACCOUNT_SECTIONS : SECTIONS.filter((s) => s !== 'Security');
   const first = initial && sections.includes(initial) ? initial : sections[0];
   // On a phone the list is its own screen; a section opens from it with Back.
@@ -413,7 +413,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
             )}
             <button type="button" className="icon-btn set-close" aria-label="Close settings" onClick={onClose}><Icon name="close" size={18} /></button>
           </div>
-          {section === 'Account' && source.account && <AccountWeb source={source} />}
+          {section === 'Account' && source.account && <AccountWeb source={source} onSwitchComputer={onSwitchComputer} />}
           {section === 'Profiles' && <ProfilesSettings source={source} />}
           {section === 'Notifications' && source.kind === 'account' && <><DevicePush /><StayConnected /></>}
           {section === 'Security' && (source.kind === 'account' ? (
@@ -465,7 +465,7 @@ export function Settings({ source, onClose, initial, onLaunched, onOpenJira, onO
   );
 }
 
-function AccountWeb({ source }: { source: Source }) {
+function AccountWeb({ source, onSwitchComputer }: { source: Source; onSwitchComputer?: (id: string) => void }) {
   const [email, setEmail] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<{ error?: string; fallback?: boolean }>({});
@@ -534,7 +534,7 @@ function AccountWeb({ source }: { source: Source }) {
             {host.id === link.desktopId ? (
               <span className="badge icon-badge" title="This is the computer your phone uses now"><Icon name="check" size={13} /><span className="sr-only">Active</span></span>
             ) : (
-              <button type="button" className="btn outline" disabled={!host.remoteEnabled} onClick={() => link.selectHost?.(host.id)}>Switch</button>
+              <button type="button" className="btn outline" disabled={!host.remoteEnabled} onClick={() => onSwitchComputer?.(host.id)}>Switch</button>
             )}
           </div>
         ))}

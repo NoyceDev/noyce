@@ -34,7 +34,7 @@ export function SwitchComputer({ connection, onSwitch }: { connection: Connectio
   if (!offer || !paused) return null;
   const away = connection.desktopName || 'Your computer';
   return (
-    <Confirm tone="primary" title={`${away} is not answering. Switch to ${offer.name}?`}
+    <Confirm tone="primary" title={`${offer.off ? `Remote is off on ${away}` : `${away} is not answering`}. Switch to ${offer.name}?`}
       body={`Chats on ${away} stay there, and so does what you have typed in them.${offer.approved ? '' : ` ${offer.name} has not accepted this device yet: someone has to accept it in Noyce there first.`}`}
       action="Switch" cancelLabel="Keep waiting" onCancel={() => connection.keepWaiting?.()}
       onConfirm={() => onSwitch(offer.id)} />

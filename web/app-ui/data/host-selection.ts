@@ -22,12 +22,15 @@ export interface HostCapabilities {
 /**
  * Picks the selected host if Remote is on there, otherwise the first host with Remote on. A remembered
  * host that is away gives way to one that is online, so a closed laptop never blocks a running
- * desktop; a host the person just switched to (`keepSelected`) is kept even while it is away.
+ * desktop; a host the person switched to or was connected to (`keepSelected`) is kept while it is away
+ * or its Remote is off.
  */
 export function pickActiveHost(hosts: PairedHost[], selectedId?: string | null, keepSelected = false): PairedHost | null {
+  const kept = keepSelected && hosts.find((h) => h.id === selectedId);
+  if (kept) return kept;
   const enabled = hosts.filter((h) => h.remoteEnabled);
   const selected = selectedId ? enabled.find((h) => h.id === selectedId) : undefined;
-  if (selected && (selected.online || keepSelected)) return selected;
+  if (selected?.online) return selected;
   return enabled.find((h) => h.online) ?? selected ?? enabled[0] ?? null;
 }
 
@@ -37,6 +40,8 @@ export interface SwitchOffer {
   name: string;
   /** False when that computer still has to accept this device. */
   approved: boolean;
+  /** Remote was turned off on the selected computer, so it does not answer for a known reason. */
+  off: boolean;
 }
 
 /** The computers that could take over from `selectedId`: online with Remote on, the last seen first. */
