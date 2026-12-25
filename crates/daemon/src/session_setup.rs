@@ -179,6 +179,13 @@ pub(crate) fn attachment_folder_question(screen: &str, root: &std::path::Path) -
     !shown.is_empty() && crate::project_trust::within(&shown, &root)
 }
 
+/// Has Codex go on without hooks it asks about in the chat Jake speaks through: nobody sees that
+/// screen, and he would never answer. In any other chat the person decides.
+pub(crate) async fn skip_hooks_for_jake(record: &noyce_pty::SessionRecord) -> bool {
+    std::path::Path::new(&record.repo_path) == crate::jake::folder()
+        && noyce_pty::skip_hooks(record).await.unwrap_or(false)
+}
+
 /// Answers "Yes, add it" when Claude Code asks about Noyce's own attachments folder: it is
 /// Noyce's folder, not the person's project, so this applies whatever the project's trust.
 /// Claude starts on "No"; the answer moves down once and confirms only when "Yes" is selected.
@@ -384,6 +391,27 @@ mod tests {
         };
         db.lock().await.set_feature_toggles(&off).expect("save");
         assert_eq!(suggestion(&db, &record).await, None);
+    }
+
+    #[tokio::test]
+    async fn only_jakes_own_chat_goes_on_without_hooks_codex_asks_about() {
+        let app = axum::Router::new().route(
+            "/skip-hooks",
+            axum::routing::post(|| async { axum::http::StatusCode::OK }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let mut record: noyce_pty::SessionRecord = serde_json::from_value(json!({
+            "session_id": "jake-1", "agent": "codex", "repo_path": crate::jake::folder(),
+            "model": null, "host_pid": 1, "child_pid": 1, "token": "h0st", "started_at": "x",
+            "port": listener.local_addr().expect("addr").port(),
+        }))
+        .expect("record");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        assert!(skip_hooks_for_jake(&record).await);
+        record.repo_path = "/work".into();
+        assert!(!skip_hooks_for_jake(&record).await, "the person decides");
     }
 
     #[tokio::test]
