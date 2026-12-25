@@ -613,11 +613,11 @@ async fn a_merge_conflict_goes_away_when_it_is_solved() {
     };
     let (yes, no) = (Some(true), Some(false));
     let both = ["jake/a", "jake/b"];
-    let first = look(Some(&[(both[0], yes), (both[1], yes), ("fix/mine", yes)]));
-    assert_eq!(first.await, both);
+    let first = [(both[0], yes), (both[1], yes), ("fix/mine", yes)];
+    assert_eq!(look(Some(&first)).await, both);
     assert_eq!(look(None).await, both, "nothing was checked yet");
-    let unknown = look(Some(&[(both[0], None), (both[1], None)]));
-    assert_eq!(unknown.await, both, "could not be checked");
+    let unknown = [(both[0], None), (both[1], None)];
+    assert_eq!(look(Some(&unknown)).await, both, "could not be checked");
     assert_eq!(
         look(Some(&[(both[0], no), (both[1], yes)])).await,
         ["jake/b"]
