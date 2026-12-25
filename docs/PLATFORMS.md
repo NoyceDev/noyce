@@ -31,7 +31,7 @@ The desktop app updates itself on Windows (x64 and ARM64), macOS and Linux. Each
 | npm, Homebrew | Update now runs the package manager's own command; the command is shown too. npm on Windows cannot replace a running program, so there only the command is shown. |
 | CLI on its own (release archive, `noyce.exe`) | `noyce update`, and `noyce update --back`. |
 | AUR and builds from source | Noyce says that a new version exists; the helper or your own build updates it. |
-| Android app | Downloads the new APK, checks it and opens Android's installer. Android asks once to allow installs from Noyce. The console inside it updates by itself between APKs. |
+| Android app | Downloads the new APK, checks it and hands it to Android. Android asks once to allow installs from Noyce; from Android 12 on it asks nothing more, before that it asks each time. The console inside it updates by itself between APKs. |
 | iPhone and browsers | Always the current version. |
 
 ## Windows (x64 and ARM64)

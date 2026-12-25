@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Updates the Android app on a running emulator, the way a person does, and checks each refusal:
 //   1. a changed download is thrown away;
-//   2. an app signed by somebody else is refused by Android;
-//   3. Android asks for its switch; closing its installer changes nothing;
+//   2. an app signed by somebody else is refused;
+//   3. Android asks for its switch once;
 //   4. the update is installed, and the new version opens.
 // On an emulator whose browser engine is too old for the console it checks that the app says so instead.
 //
@@ -78,33 +78,19 @@ const state = (want, seconds) => until(`the update is ${want}`, async () => { co
 /** Presses a button of the app's own update notice. */
 const press = (label) => until(`the button ${label}`, () => page(`(() => { const b = [...document.querySelectorAll('[data-testid="update-notice"] button')].find((it) => it.textContent === ${JSON.stringify(label)}); b?.click(); return Boolean(b); })()`));
 
-/**
- * Presses what Android itself shows, by its text or its class, until it is gone: a dialog that slides in
- * misses a tap, and Android's installer ignores the taps of this emulator, so then the keyboard does it.
- */
-async function tap(match, { once = false } = {}) {
-  let taps = 0;
-  await until(`${match} is on the screen and can be pressed`, async () => {
-    // The file of the last look stays when a look fails.
-    adb('shell', 'rm', '-f', '/sdcard/ui.xml');
-    adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml');
-    const node = adb('exec-out', 'cat', '/sdcard/ui.xml').match(/<node [^>]*>/g)?.find((it) => match.test(it));
-    if (!node) return taps > 0;
-    if (taps < 2) {
-      const [x1, y1, x2, y2] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number);
-      adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1));
-      taps += 1;
-    } else {
-      adb('shell', 'input', 'keyevent', /focused="true"/.test(node) ? 'ENTER' : 'TAB');
-    }
-    await sleep(1500);
-    return once;
-  }, 90);
-}
+/** Taps what Android itself shows, by its text or its class. */
+const tap = (match) => until(`${match} is on the screen`, () => {
+  // The file of the last look stays when a look fails.
+  adb('shell', 'rm', '-f', '/sdcard/ui.xml');
+  adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml');
+  const node = adb('exec-out', 'cat', '/sdcard/ui.xml').match(/<node [^>]*>/g)?.find((it) => match.test(it));
+  if (!node) return false;
+  const [x1, y1, x2, y2] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number);
+  adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1));
+  return true;
+});
 const shot = (name) => { if (process.env.SMOKE_OUT) { mkdirSync(process.env.SMOKE_OUT, { recursive: true }); writeFileSync(path.join(process.env.SMOKE_OUT, `${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 * 1024 * 1024 })); } };
 
-const UPDATE = /text="(Update|Install|Update anyway)"/i;
-const CANCEL = /text="Cancel"/i;
 let failed = '';
 try {
   adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`);
@@ -141,22 +127,15 @@ try {
   await state('allow');
   shot('2-allow');
   await press('Open the switch');
-  await tap(/checkable="true"/, { once: true });
+  await tap(/checkable="true"/);
   await sleep(1000);
   shot('3-switch');
   adb('shell', 'input', 'keyevent', 'BACK');
-  await tap(CANCEL);
-  const closed = await until('closing the installer is explained', async () => { const it = await update(); return it.state === 'ready' && it.error && it; });
-  if (!/Nothing was changed/.test(closed.error) || installed() !== from) throw new Error(closed.error);
-  shot('4-cancelled');
-  log("PASS closing Android's installer changes nothing and the update stays ready");
-
-  await press('Install');
-  await tap(UPDATE);
+  // From Android 12 on an app updates itself without a question. Noyce closes; the person opens it again.
   await until('the new version is installed', () => installed() === to, 120);
   openApp();
   await until('the new version opens', async () => (await update()).current === to, 90);
-  shot('5-updated');
+  shot('4-updated');
   log(`PASS ${from} is now ${to}`);
 } catch (error) {
   failed = error.stack;
