@@ -20,7 +20,7 @@ const [oldApk, newApk, foreignApk, to] = [arg('--old'), arg('--new'), arg('--for
 const key = createPrivateKey(readFileSync(arg('--key')));
 const APP = 'dev.gnomcode.app';
 const PORT = 8099;
-const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 180_000 });
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const log = (line) => console.log(`${new Date().toISOString().slice(11, 19)} ${line}`);
 
@@ -55,10 +55,11 @@ const openApp = () => adb('shell', 'am', 'start', '-n', `${APP}/.MainActivity`);
 async function page(code) {
   const pid = adb('shell', 'pidof', APP).trim();
   adb('forward', 'tcp:9335', `localabstract:webview_devtools_remote_${pid}`);
-  const target = (await (await fetch('http://127.0.0.1:9335/json')).json()).find((it) => it.type === 'page');
+  const target = (await (await fetch('http://127.0.0.1:9335/json', { signal: AbortSignal.timeout(10_000) })).json()).find((it) => it.type === 'page');
   const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((done, fail) => { socket.onopen = done; socket.onerror = () => fail(new Error('no devtools')); });
-  const answer = new Promise((done) => { socket.onmessage = (event) => done(JSON.parse(event.data)); });
+  const late = (fail) => setTimeout(() => { socket.close(); fail(new Error('the page did not answer')); }, 15_000);
+  await new Promise((done, fail) => { late(fail); socket.onopen = done; socket.onerror = () => fail(new Error('no devtools')); });
+  const answer = new Promise((done, fail) => { late(fail); socket.onmessage = (event) => done(JSON.parse(event.data)); });
   socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: `JSON.stringify(${code})`, returnByValue: true } }));
   const { result } = await answer;
   socket.close();
