@@ -12,6 +12,7 @@ import type { Source } from '../../app-ui/data/source';
 // phone keeps itself comes with the view, as data/jake-devices.ts adds it (that file has its own
 // test, web/test/jake-devices-middle). ?start=two is two computers and a phone, with him on the
 // first. ?start=asks and ?start=asks-lost: this computer did not take the key the tablet made.
+// ?start=reported: the laptop was reported lost, and another device is taken off.
 const GOOD = 'BGNTZ-49EKR-X27CH-P9XA1';
 const PENDING = 'Not finished yet. Noyce tries again when it is online.';
 const SAME_MOMENT = 'Another of your devices changed Jake\'s devices at the same moment. Look at the list again.';
@@ -35,7 +36,7 @@ const laptop = device('d', 'Laptop', 'computer', SEEN + 100, { listed_as: { name
 const lost = device('e', 'Lost phone', 'phone', SEEN + 500);
 const tablet = device('f', 'Tablet', 'phone', SEEN + 500);
 const asking = start.endsWith('asks') || start === 'asks-lost';
-const many = ['three', 'lost', 'again', 'alone'].includes(start) || asking;
+const many = ['three', 'lost', 'again', 'alone', 'reported'].includes(start) || asking;
 
 let phone: { id: string; account: boolean; state: string; code?: string; until?: string; wrong: null } | undefined = far
   ? { id: own.id, account: true, state: start.slice(6), wrong: null } : undefined;
@@ -76,7 +77,7 @@ function confirm(gone: Device) {
   const staying = devices.filter((it) => it.id !== gone.id).map(({ id, key, kind, name, first_seen, listed_as }) => (
     { id, key, kind, name, first_seen, since: id !== me && (first_seen ?? Infinity) >= (gone.first_seen ?? 0), renamed: listed_as }));
   staying.sort((a, b) => Number(b.since) - Number(a.since) || (b.first_seen ?? 0) - (a.first_seen ?? 0));
-  return { device: { id: gone.id, name: gone.name, kind: gone.kind, me: false }, me, ...(far ? { by: desk.id } : {}), staying, alone_since: start === 'alone' ? SEEN + 400 : null };
+  return { device: { id: gone.id, name: gone.name, kind: gone.kind, me: false }, me, ...(far ? { by: desk.id } : {}), staying, lost: start === 'reported' ? [laptop.id] : [], alone_since: start === 'alone' ? SEEN + 400 : null };
 }
 
 function remove(request: Record<string, unknown>) {

@@ -318,6 +318,29 @@ test('the next key is taken through the closing list of the key before, one gene
   assert.deepEqual(generations(await followed(account_, stuck)), [2, 3, 4]);
 });
 
+test('an older key ends on this device 30 days after it took the newest one, also when the account holds the list back', async () => {
+  const { account_, laptop, kept } = await three();
+  await account_.remove(proofOf(key), laptop, key, next, [phone, laptop]);
+  const day = 86_400;
+  // The account always shows the list from before, so nothing says that the older key is done with.
+  const held = shows(account_, { roster: null });
+  const at = async (it, seconds) => follow(held, account, id(phone), local, it, NOW + seconds);
+  let it = await at(kept, 0);
+  assert.deepEqual([generations(it), it.floor], [[2, 3], 1]);
+  for (const seconds of [30, 10 * day, 10 * day + 60, 29 * day]) {
+    it = await at(it, seconds);
+    assert.equal(it.floor, 1, String(seconds));
+  }
+  // A clock that is set back by a year takes away nothing that was counted.
+  it = await at(it, -365 * day);
+  assert.equal(it.floor, 1);
+  assert.equal((await at(it, -364 * day)).floor, 3);
+  // Off for a long time: one day more.
+  it = await at(await at(kept, 0), 400 * day);
+  assert.equal(it.floor, 1);
+  assert.equal((await at(it, 401 * day)).floor, 3);
+});
+
 test('a key from a device that is not on the closing list is not taken, whatever the account says', async () => {
   const { account_, laptop, kept } = await three();
   const theirs = await another('Theirs');

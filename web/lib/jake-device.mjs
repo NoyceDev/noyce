@@ -263,6 +263,20 @@ export async function listUnder(account, key, row, seen) {
   return { ...await openList(key, account, 'devices', row, row.version), seen: now };
 }
 
+const DAY = 86_400;
+/**
+ * As `end_older` in crates/daemon/src/jake/devices.rs: 30 days after this device took its newest
+ * key it reads nothing older, whatever the account says or holds back. Counted from look to look,
+ * so a clock that is set back takes nothing away, and a long time off leaves a day.
+ */
+function endOlder(floor, had, newest, now) {
+  if (floor >= newest) return { floor, had };
+  if (had?.generation !== newest) return { floor, had: { generation: newest, seconds: 0, at: now } };
+  const passed = now - had.at;
+  if (passed < 0 || passed >= 3600) had = { ...had, seconds: had.seconds + Math.min(Math.max(passed, 0), 29 * DAY), at: now };
+  return { floor: had.seconds >= 30 * DAY ? newest : floor, had };
+}
+
 /**
  * Follows Jake's key from the newest one this device has, as round() and link() in
  * crates/daemon/src/jake/devices.rs do for a computer. One generation at a time and never past
@@ -271,14 +285,15 @@ export async function listUnder(account, key, row, seen) {
  * is what opening it proves. What this device remembers of the others is never used for that.
  *
  * `kept` is what this device remembers: its keys (oldest first), the devices of the last list it
- * took, what it saw of that list, what it knows of the others (`known`), and whether a list ever
- * named it (`listed`), and the oldest generation it still reads (`floor`). Answers the same, further along: with `cannot` when a link is missing (it
+ * took, what it saw of that list, what it knows of the others (`known`), whether a list ever
+ * named it (`listed`), the oldest generation it still reads (`floor`), and how long it has had its
+ * newest key (`had`). Answers the same, further along: with `cannot` when a link is missing (it
  * keeps its keys and looks again next time), with `said` when the account answered something this
  * device did not take, or `{ removed: true }` when a device with Jake's key took this one off.
  */
 export async function follow(cloud, account, me, local, kept, now = seconds()) {
   let { keys, members, seen, known = {}, listed = false, floor = 1 } = kept;
-  const here = more => ({ keys, members, seen, known, listed, floor, cannot: false, said: null, ...more });
+  const here = more => ({ keys, members, seen, known, listed, ...endOlder(floor, kept.had, keys.at(-1).generation, now), cannot: false, said: null, ...more });
   const holder = await cloud.account();
   if (!holder) return here({ cannot: true });
   if (!count(holder.generation) || holder.generation < keys.at(-1).generation) return here({ said: OLDER_LIST });

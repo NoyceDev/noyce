@@ -39,6 +39,12 @@ async fn house() -> House {
     }
 }
 
+/// The lost one, or a device it let in, follows a key without asking anybody.
+fn follows_any(state: &mut State, by: &str) {
+    state.lost.step = i64::MAX;
+    state.known.trust(by);
+}
+
 /// Whose yes counts on a computer.
 fn sure(state: &State) -> Vec<String> {
     let all = state.sure(&state.members);
@@ -276,6 +282,141 @@ async fn a_key_the_person_did_make_is_taken_after_one_yes() {
     );
     assert_eq!(generation(&it.desk), 2);
     assert!(sure(&it.desk).contains(&it.tower.id));
+}
+
+#[tokio::test]
+async fn a_key_of_a_device_that_left_itself_off_its_list_is_answered_as_any_other() {
+    let mut it = house().await;
+    let laptop = it.laptop.id.clone();
+    lose(&it.cloud, &[&laptop]);
+    // It makes the next key for the others and writes that it left. It may have kept that key.
+    removes(&it.cloud, &mut it.laptop, &laptop)
+        .await
+        .expect("the account takes it");
+    look(&it.cloud, &mut it.desk).await;
+    assert_eq!(stays(&it.desk), Some(laptop.as_str()));
+    // This computer took the same device off once before, and somebody let it in again.
+    it.desk.finished = Some(("remove".to_owned(), laptop.clone()));
+
+    let nobody = json!({"op": "remove", "device": "f".repeat(32)});
+    let reply = here(&it.cloud, &mut it.desk, nobody).await;
+    assert_eq!(reply["message"], NOT_JAKES);
+    assert_eq!(stays(&it.desk), Some(laptop.as_str()));
+
+    let stay = [it.desk.id.clone(), it.tower.id.clone(), it.phone.id.clone()];
+    let keep: Vec<&str> = stay.iter().map(String::as_str).collect();
+    let reply = takes_off(&it.cloud, &mut it.desk, &laptop, &keep).await;
+    assert_eq!(reply["removed"], laptop.as_str(), "{reply}");
+    assert!(holds(&it.desk) && it.desk.asks.is_none());
+    assert_eq!(
+        (generation(&it.desk), names_of(&it.desk)),
+        (3, vec!["desk", "tower", "phone"])
+    );
+    assert!(!sealed_for(&it.cloud, 3).contains(&laptop));
+    look(&it.cloud, &mut it.tower).await;
+    assert!(holds(&it.tower) && it.tower.asks.is_none());
+    assert_eq!(generation(&it.tower), 3);
+}
+
+#[tokio::test]
+async fn staying_when_another_one_is_taken_off_makes_no_device_count() {
+    // The account names the lost one, or had no room for its name.
+    for named in [true, false] {
+        let mut it = house().await;
+        let laptop = it.laptop.id.clone();
+        lose(&it.cloud, &[if named { laptop.as_str() } else { UNNAMED }]);
+        let planted = joined(&it.cloud, &mut it.laptop, "flex-pilot-vcn").await;
+        look(&it.cloud, &mut it.desk).await;
+
+        // The question says which one was lost, and only until the person said that it is back.
+        let ask = json!({"op": "remove", "device": it.phone.id});
+        let asked = here(&it.cloud, &mut it.desk, ask).await;
+        let lost = if named { json!([laptop]) } else { json!([]) };
+        assert_eq!(asked["confirm"]["lost"], lost);
+
+        // The person takes the phone off, and leaves everybody else as they are.
+        removes(&it.cloud, &mut it.desk, &it.phone.id)
+            .await
+            .expect("removed");
+        assert_eq!(generation(&it.desk), 2);
+        for other in [&laptop, &planted.id] {
+            assert!(it.desk.members.member(other).is_some());
+            assert!(!sure(&it.desk).contains(other));
+        }
+        assert_eq!(sure(&it.desk).contains(&it.tower.id), named);
+        follows_any(&mut it.laptop, &it.desk.id);
+        look(&it.cloud, &mut it.laptop).await;
+        removes(&it.cloud, &mut it.laptop, &it.tower.id)
+            .await
+            .expect("the account takes it");
+        look(&it.cloud, &mut it.desk).await;
+        assert_eq!(it.desk.stopped, Some(Stopped::Cannot));
+        assert_eq!(generation(&it.desk), 2);
+        assert_eq!(it.desk.asks.as_ref().map(|it| &it.id), Some(&laptop));
+    }
+}
+
+#[tokio::test]
+async fn a_device_that_was_taken_off_counts_nowhere_also_when_somebody_lets_it_in_again() {
+    // Whether the desk sees the list without the phone, or is off until the phone is on it again.
+    for saw in [true, false] {
+        let mut it = house().await;
+        lose(&it.cloud, &[&it.laptop.id]);
+        for computer in [&mut it.desk, &mut it.tower] {
+            look(&it.cloud, computer).await;
+            assert!(sure(computer).contains(&it.phone.id));
+        }
+        // The planted one stays ticked by mistake. The phone goes with the laptop, unticked.
+        let phone = it
+            .phone
+            .members
+            .member(&it.phone.id)
+            .expect("phone")
+            .clone();
+        let mut planted = joined(&it.cloud, &mut it.laptop, "flex-pilot-vcn").await;
+        look(&it.cloud, &mut it.tower).await;
+        let stay = [it.desk.id.clone(), it.tower.id.clone(), planted.id.clone()];
+        let keep: Vec<&str> = stay.iter().map(String::as_str).collect();
+        let laptop = it.laptop.id.clone();
+        let reply = takes_off(&it.cloud, &mut it.tower, &laptop, &keep).await;
+        assert_eq!(reply["removed"], laptop.as_str(), "{reply}");
+        assert!(!it.tower.known.trusts(&phone.id));
+        if saw {
+            look(&it.cloud, &mut it.desk).await;
+            assert!(!it.desk.known.trusts(&phone.id));
+        }
+
+        // The planted one writes the phone onto the list again.
+        follows_any(&mut planted, &it.tower.id);
+        look(&it.cloud, &mut planted).await;
+        let (_, keys) = ready(&planted).expect("the planted one has the key");
+        let again = planted.members.with(phone.clone()).expect("room");
+        let (list, _) = seal_roster(&planted, &keys, &again).expect("list");
+        let shown = proof(&planted, &keys).expect("proof");
+        it.cloud
+            .put_roster(&shown, &list, None)
+            .await
+            .expect("the account takes it");
+        for computer in [&mut it.desk, &mut it.tower] {
+            look(&it.cloud, computer).await;
+            assert!(holds(computer));
+            assert!(computer.members.member(&phone.id).is_some());
+            assert!(!sure(computer).contains(&phone.id), "saw: {saw}");
+        }
+        assert!(sure(&it.desk).contains(&it.tower.id));
+    }
+}
+
+#[tokio::test]
+async fn a_device_that_is_being_taken_off_does_not_count_while_the_account_is_away() {
+    let mut it = house().await;
+    lose(&it.cloud, &[&it.laptop.id]);
+    look(&it.cloud, &mut it.desk).await;
+    assert!(sure(&it.desk).contains(&it.phone.id));
+    let away = Between::once(&it.cloud, "remove", Lost::Request);
+    let said = refused(removes(&away, &mut it.desk, &it.phone.id).await);
+    assert_eq!(said, PENDING);
+    assert_eq!(sure(&it.desk), [it.tower.id.as_str()]);
 }
 
 #[tokio::test]

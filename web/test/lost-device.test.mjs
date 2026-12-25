@@ -114,10 +114,26 @@ test('the step is one call, and this phone then asks every computer anew without
   // Each computer by its own name: all at once would take Jake's key along.
   assert.deepEqual(phone.forgot, [[owner, TOWER], [owner, LAPTOP], 'address']);
   assert.equal(phone.link.reconnects, 1);
-  assert.deepEqual(await phone.lostComputers(phone.cloud, owner), [LAPTOP]);
+  const lost = async (who = owner) => [LAPTOP, TOWER].map(await phone.lostComputers(phone.cloud, who));
+  assert.deepEqual(await lost(), [true, false]);
   account.down = true;
-  assert.deepEqual(await phone.lostComputers(phone.cloud, owner), [LAPTOP], 'remembered while the account does not answer');
-  assert.deepEqual(await phone.lostComputers(phone.cloud, 'somebody else'), []);
+  assert.deepEqual(await lost(), [true, false], 'remembered while the account does not answer');
+  assert.deepEqual(await lost('somebody else'), [false, false]);
+});
+
+test('a computer that was reported lost stays lost here, whatever the account says later', async () => {
+  const account = accountWith({ step: 1, desktops: [LAPTOP] });
+  const phone = phoneWith(account);
+  const lost = async () => [LAPTOP, TOWER].map(await phone.lostComputers(phone.cloud, owner));
+  assert.deepEqual(await lost(), [true, false]);
+  // Whoever has it took the step for others until its own name was gone.
+  account.marker = { ...account.marker, step: 40, desktops: ['e'.repeat(32)] };
+  assert.deepEqual(await lost(), [true, false]);
+  await phone.removeEverywhere(phone.source, { name: 'Phone' });
+  assert.deepEqual(await lost(), [true, false], 'also after a step of its own');
+  // The account has no room for another name: then it may be any of them.
+  account.marker = { ...account.marker, desktops: ['0'.repeat(32)] };
+  assert.deepEqual(await lost(), [true, true]);
 });
 
 test('a step the account did not answer is kept, said, and sent as the same press until it is done', async () => {

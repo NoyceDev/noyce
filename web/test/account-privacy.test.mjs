@@ -241,8 +241,11 @@ test('that a device was lost is read by its owner, written by one function and l
   assert.equal(sql.match(/grant (insert|update|delete|all)[^;]*;/g),null);
   // Every function acts for a sign-in that still exists (`supabase/tests/lost_device.test.mjs` proves it).
   const functions=sql.split('create or replace function public.').slice(1).map(it=>it.split('$$;')[0]);
-  assert.equal(functions.length,7);
-  for(const it of functions.filter(it=>!it.startsWith('noyce_session_live(')))assert.match(it,/public\.noyce_(signed_in|session_live)\(\)/,it.slice(0,30));
+  assert.equal(functions.length,8);
+  // One only puts names together, reads nothing and can be called by nobody from outside.
+  assert.deepEqual(functions.filter(it=>!it.includes('security definer')).map(it=>it.split('(')[0]),['noyce_lost_names']);
+  assert.match(sql,/revoke all on function public\.noyce_lost_names\(text\[\],text\) from public, anon, authenticated;/);
+  for(const it of functions.filter(it=>it.includes('security definer')&&!it.startsWith('noyce_session_live(')))assert.match(it,/public\.noyce_(signed_in|session_live)\(\)/,it.slice(0,30));
   const body=(text)=>text.slice(text.indexOf('create or replace function public.delete_my_account()'));
   const cleared=(text)=>body(text).match(/delete from (public|auth)\.\w+ where \w+ = me;/g);
   for(const line of [...cleared(read('20261225210000_jake_devices.sql')),'delete from public.noyce_lost where user_id = me;'])assert.ok(cleared(sql).includes(line),line);

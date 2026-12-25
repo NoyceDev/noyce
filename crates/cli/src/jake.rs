@@ -332,7 +332,12 @@ fn who_stays(confirm: &Value) -> String {
     }
     out.push_str("These devices stay and get his new key:\n\n");
     for (at, it) in staying.iter().enumerate() {
-        let mark = if it["since"] == true { "[CHECK] " } else { "" };
+        let lost = reported(confirm, it);
+        let mark = match (lost, it["since"] == true) {
+            (true, _) => "[LOST] ",
+            (_, true) => "[CHECK] ",
+            _ => "",
+        };
         let _ = write!(out, "{:>2}. {mark}{}", at + 1, named(it));
         match it["first_seen"].as_i64() {
             _ if it["id"] == confirm["me"] => out.push_str(", this computer"),
@@ -344,6 +349,11 @@ fn who_stays(confirm: &Value) -> String {
         out.push_str(&listed_as(it, "renamed"));
         if it["since"] == true {
             let _ = write!(out, ". {name} could have added it");
+        }
+        if lost {
+            out.push_str(
+                ". It was reported lost, so it is removed too; if you have it back, add it again",
+            );
         }
         out.push_str(".\n");
     }
@@ -360,8 +370,14 @@ fn who_stays(confirm: &Value) -> String {
     out
 }
 
-/// The devices the person confirmed, each with the key it was shown with. `None` when the answer
-/// is no yes: then nothing is removed.
+/// Whether a device that stays was reported lost, and nobody said here that it is back.
+fn reported(confirm: &Value, it: &Value) -> bool {
+    let lost = confirm["lost"].as_array();
+    lost.is_some_and(|lost| lost.contains(&it["id"]))
+}
+
+/// The devices the person confirmed, each with the key it was shown with, and none that was
+/// reported lost. `None` when the answer is no yes: then nothing is removed.
 fn confirmed(confirm: &Value, typed: &str) -> Option<Value> {
     let staying = confirm["staying"].as_array()?;
     let typed = typed.trim().to_ascii_lowercase();
@@ -379,7 +395,7 @@ fn confirmed(confirm: &Value, typed: &str) -> Option<Value> {
         return None;
     }
     let keep = staying.iter().enumerate();
-    let keep = keep.filter(|(at, _)| !not_mine.contains(&(at + 1)));
+    let keep = keep.filter(|(at, it)| !not_mine.contains(&(at + 1)) && !reported(confirm, it));
     Some(
         keep.map(|(_, it)| json!({"id": it["id"], "key": it["key"]}))
             .collect(),
@@ -798,6 +814,12 @@ mod tests {
         for typed in ["", "no", "n", "4", "0", "3", "yes please", "1 x"] {
             assert_eq!(confirmed(&confirm, typed), None, "{typed}");
         }
+        // One that was reported lost does not stay by a yes to all of them.
+        let mut lost = confirm.clone();
+        lost["lost"] = json!(["aa11bb22cc33"]);
+        assert!(who_stays(&lost).contains("2. [LOST] laptop (computer) aa11bb22, first seen here"));
+        assert!(who_stays(&lost).contains("It was reported lost, so it is removed too"));
+        assert_eq!(key(&confirmed(&lost, "yes").unwrap()), ["\"k3\"", "\"k1\""]);
         // A computer that came back with the recovery code says since when it knows the others,
         // and the last device is told what stays.
         let mut alone = confirm.clone();

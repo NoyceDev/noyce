@@ -1808,6 +1808,53 @@ async fn once_everything_is_sealed_again_the_older_key_opens_nothing() {
 }
 
 #[tokio::test]
+async fn an_older_key_ends_after_30_days_whatever_the_account_says_is_left() {
+    const DAY: i64 = 86_400;
+    let floor = |state: &State| ring(state).expect("keys").floor();
+    // Another device was removed, and the account always says that something older is left.
+    let after_a_removal = async || {
+        let (cloud, mut a, _) = first().await;
+        let old = joined(&cloud, &mut a, "old").await;
+        cloud.world().items = vec![1];
+        removes(&cloud, &mut a, &old.id).await.unwrap();
+        look_at(&cloud, &mut a, 100).await;
+        assert_eq!((generation(&a), floor(&a)), (2, 1));
+        (cloud, a)
+    };
+    let (cloud, mut a) = after_a_removal().await;
+    // Counted across restarts, and looking often counts nothing twice.
+    for seconds in [130, 5 * DAY, 5 * DAY + 30, 29 * DAY, 30 * DAY] {
+        look_at(&cloud, &mut a, seconds).await;
+        assert_eq!(floor(&a), 1, "{seconds}");
+        a = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+    }
+    // The clock is set back by a year: the days that were counted stay, and it goes on.
+    look_at(&cloud, &mut a, -365 * DAY).await;
+    assert_eq!(floor(&a), 1);
+    look_at(&cloud, &mut a, -364 * DAY).await;
+    assert_eq!((floor(&a), a.members.floor), (2, 2));
+    assert_eq!(ring(&a).unwrap().key(1).err(), Some(VaultError::Rollback));
+    assert_eq!(cloud.world().items, [1], "nothing was deleted for it");
+
+    // To the day, also when the account does not take the list that says so.
+    let (cloud, mut a) = after_a_removal().await;
+    look_at(&cloud, &mut a, 100 + 29 * DAY).await;
+    assert_eq!(floor(&a), 1);
+    let away = Between::once(&cloud, "put_roster", Lost::Request);
+    look_at(&away, &mut a, 100 + 30 * DAY).await;
+    assert_eq!((floor(&a), a.members.floor), (2, 1));
+    look_at(&cloud, &mut a, 130 + 30 * DAY).await;
+    assert_eq!(a.members.floor, 2);
+
+    // A computer that was off all the time has a day more, to seal again what is left.
+    let (cloud, mut a) = after_a_removal().await;
+    look_at(&cloud, &mut a, 400 * DAY).await;
+    assert_eq!(floor(&a), 1);
+    look_at(&cloud, &mut a, 401 * DAY).await;
+    assert_eq!(floor(&a), 2);
+}
+
+#[tokio::test]
 async fn nothing_secret_is_shown_or_printed() {
     let (cloud, mut a, recovery) = first().await;
     let mut b = device();

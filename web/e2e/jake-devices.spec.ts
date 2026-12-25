@@ -164,6 +164,34 @@ test('a removal the account did not answer is not said to be done, and the same 
   for (const name of ['Laptop', 'Tablet']) await expect(page.getByText(name, { exact: true })).toBeVisible();
 });
 
+for (const [width, scheme] of [[320, 'dark'], [1280, 'light']] as const) {
+  test(`one that was reported lost does not stay by itself when another device is taken off, at ${width} px, ${scheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, width, 'reported');
+    const ask = async () => {
+      await page.getByRole('button', { name: 'Remove Lost phone' }).click();
+      return page.getByRole('alertdialog');
+    };
+    let dialog = await ask();
+    const laptop = () => dialog.getByRole('checkbox', { name: /^Laptop/ });
+    await expect(laptop()).not.toBeChecked();
+    await expect(dialog.getByRole('listitem').filter({ hasText: 'Laptop' })).toContainText('It was reported lost. Tick it only if you have it back.');
+    await expect(dialog.getByText('It was reported lost.')).toHaveCount(1);
+    for (const name of [/^Tablet/, /^desk/]) await expect(dialog.getByRole('checkbox', { name })).toBeChecked();
+    expect(await fits(page)).toBe(true);
+    await page.screenshot({ path: test.info().outputPath(`reported-lost-${width}.png`), fullPage: true });
+    // The person can keep it. Asked anew, it is not ticked again.
+    await laptop().check();
+    await expect(laptop()).toBeChecked();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    dialog = await ask();
+    await expect(laptop()).not.toBeChecked();
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page.getByLabel('Recovery code')).toHaveText('NEW1-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE');
+    expect(await removals(page)).toEqual(['fa']);
+  });
+}
+
 test('a removal is asked again when another device changed the list meanwhile, and a device that knows the others only since lately says so', async ({ page }) => {
   await open(page, 390, 'again');
   await page.getByRole('button', { name: 'Remove Lost phone' }).click();

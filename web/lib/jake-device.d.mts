@@ -24,8 +24,10 @@ export type JakeDeviceMemory = Record<string, JakeDeviceKnown>;
 /** One device the person is asked about before a removal, as this device knows it. */
 export type JakeDeviceStaying = JakeDeviceMember & { first_seen: number | null; since: boolean; renamed: JakeDeviceKnown['renamed'] | null };
 /** What a phone or browser remembers of Jake's key. */
-export type JakeDeviceKept = { keys: JakeDeviceKey[]; approver?: JakeDeviceId; members?: JakeDeviceMember[]; seen?: JakeDeviceSeen; known?: JakeDeviceMemory; listed?: boolean; floor?: number };
-export type JakeDeviceFollowed = { removed?: undefined; keys: JakeDeviceKey[]; members?: JakeDeviceMember[]; seen?: JakeDeviceSeen; known: JakeDeviceMemory; listed: boolean; floor: number; cannot: boolean; said: string | null };
+/** How long this device has had its newest key, in seconds, and when that was counted last. */
+export type JakeDeviceHad = { generation: number; seconds: number; at: number };
+export type JakeDeviceKept = { keys: JakeDeviceKey[]; approver?: JakeDeviceId; members?: JakeDeviceMember[]; seen?: JakeDeviceSeen; known?: JakeDeviceMemory; listed?: boolean; floor?: number; had?: JakeDeviceHad };
+export type JakeDeviceFollowed = { removed?: undefined; keys: JakeDeviceKey[]; members?: JakeDeviceMember[]; seen?: JakeDeviceSeen; known: JakeDeviceMemory; listed: boolean; floor: number; had?: JakeDeviceHad; cannot: boolean; said: string | null };
 type Send = (request: { op: string } & Record<string, unknown>) => Promise<{ nonce?: string; sealed?: string } | null | undefined>;
 type Local = { privateKey: CryptoKey | Uint8Array; publicHex: string };
 export declare const HOLDS: number;

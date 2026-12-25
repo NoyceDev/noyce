@@ -34,11 +34,13 @@ export type LostView = {
 /** `desktop` is the lost computer in Remote's list, `jake` the lost device among Jake's. */
 export type LostPress = { name: string; desktop?: string; jake?: string };
 
+/** In the place of an id: a device was lost and nobody can say which. The account writes it too, when it has no room for another name. */
+const UNNAMED = '0'.repeat(32);
 /**
  * In the place of Jake's id for the lost device, when it is not known whether it reads him. It may
  * be any of them then, so no computer takes the yes of one before the person said there whose it is.
  */
-export const MAY_READ_JAKE = '0'.repeat(32);
+export const MAY_READ_JAKE = UNNAMED;
 const LATER = 'Your account could not be reached. This is done as soon as it can be, also when you close this. Until then the lost device keeps its access.';
 const GONE = 'That device is not waiting any more, or it shows another code now.';
 const NO_YES = 'The yes of this device does not count: it does not read Jake, or it was reported lost. Say yes at the computer itself.';
@@ -71,12 +73,19 @@ const kept = <T,>(key: string): T | null => { try { return JSON.parse(localStora
 const store = (key: string, it: unknown) => { try { if (it) localStorage.setItem(key, JSON.stringify(it)); else localStorage.removeItem(key); } catch { /* storage unavailable */ } };
 const owedBy = (owner: string) => { const it = kept<Owed>(OWED); return it?.owner === owner ? it : null; };
 
-/** The computers that were reported lost. A phone never goes to one of them by itself. */
-export async function lostComputers(cloud: Cloud, owner: string): Promise<string[]> {
-  const marker = await lostMarker(cloud).catch(() => null);
-  if (marker && typeof marker === 'object') store(LOST, marker.desktops.length ? { owner, ids: marker.desktops } : null);
+/** What this phone was told before stays: whoever has the lost device is signed in too, and may have the account say less. */
+function stillLost(owner: string, told: string[]): string[] {
   const last = kept<{ owner: string; ids: string[] }>(LOST);
-  return last?.owner === owner ? last.ids : [];
+  const ids = [...new Set([...told, ...(last?.owner === owner ? last.ids : [])])];
+  if (ids.length) store(LOST, { owner, ids });
+  return ids;
+}
+
+/** The computers that were reported lost. A phone never goes to one of them by itself, and to none when the account cannot say which one it was. */
+export async function lostComputers(cloud: Cloud, owner: string): Promise<(id: string) => boolean> {
+  const marker = await lostMarker(cloud).catch(() => null);
+  const ids = stillLost(owner, marker && typeof marker === 'object' ? marker.desktops : []);
+  return (id) => ids.includes(id) || ids.includes(UNNAMED);
 }
 
 /** Sends the step. True when the account has it, false when it does not know the step yet. */
@@ -86,7 +95,7 @@ async function press(cloud: Cloud, it: Owed): Promise<boolean> {
   // Somebody ended this sign-in too, so what this device was asked to do is not its to do now.
   if (answer === 'ended') { store(OWED, null); throw new Error('This device was signed out itself. Sign in again, then look whether the lost device is still in the list.'); }
   store(OWED, null);
-  if (answer.desktops.length) store(LOST, { owner: it.owner, ids: answer.desktops });
+  stillLost(it.owner, answer.desktops);
   // The step took this device off every computer as well. It asks each of them anew, with a new
   // key; the messages that wait here stay. Jake's key is kept under its own name.
   const { data } = await cloud.from('spawnt_desktops').select('id').eq('user_id', it.owner);

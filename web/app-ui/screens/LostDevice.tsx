@@ -9,7 +9,7 @@ import { lostList, unclear, type JakeNamed, type Lost } from '../data/lost-list'
 import type { Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { ago } from '../ui/format';
-import { failed, KINDS, LeaveJake, type Leaving } from './JakeDevices';
+import { failed, KINDS, LeaveJake, leavingFrom, type Leaving } from './JakeDevices';
 import { Group, Row } from './Settings';
 
 /** What the lost device may still be signed in to, with the page where that is ended. */
@@ -231,7 +231,7 @@ function OffJake({ source, device, onClose }: { source: Source; device: { id: st
   const ask = useCallback(async (keep?: { id: string; key: string }[]) => {
     try {
       const next = await jakeDevices(source, 'remove', keep ? { device: device.id, keep } : { device: device.id });
-      setLeaving(next.confirm ? { confirm: next.confirm, out: [], again: next.again } : null);
+      setLeaving(leavingFrom(next));
       if (next.recovery_code) setCode(next.recovery_code);
       else if (!next.confirm) setNote(next.pending ?? next.note ?? `${device.name} was taken off Jake.`);
     } catch (e) {
