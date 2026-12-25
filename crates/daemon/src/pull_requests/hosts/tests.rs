@@ -112,13 +112,9 @@ async fn github_leaves_the_last_of_the_limit_to_others() {
         }),
     );
     let base = spawn(app).await;
-    let read = github(
-        Ok(source(Provider::Github, base)),
-        &[],
-        &repos(&["a/b"]),
-    )
-    .await
-    .expect("read");
+    let read = github(Ok(source(Provider::Github, base)), &[], &repos(&["a/b"]))
+        .await
+        .expect("read");
     assert!(read.wait > Duration::from_secs(800), "{:?}", read.wait);
 }
 

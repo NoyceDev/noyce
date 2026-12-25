@@ -289,7 +289,8 @@ fn one_failing_host_leaves_the_others_on_the_page() {
 fn a_phone_is_not_told_of_a_chat_that_is_not_shared() {
     let db = Database::open_in_memory().expect("db");
     assert!(crate::remote_scope::needs_remote_filter("pull_requests"));
-    let mut reply = json!({"type": "pull_requests", "pull_requests": [{"chat_id": "claude-code:x"}]});
+    let mut reply =
+        json!({"type": "pull_requests", "pull_requests": [{"chat_id": "claude-code:x"}]});
     crate::remote_scope::filter_remote_reply(&db, &mut reply);
     assert_eq!(reply["pull_requests"][0]["chat_id"], Value::Null);
     let asked = json!({"type": "pull_request_chat", "url": "https://github.com/a/b/pull/1", "session_id": "claude-code:x"});

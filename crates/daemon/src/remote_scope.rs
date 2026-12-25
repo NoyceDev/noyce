@@ -847,12 +847,7 @@ fn from_jake(item: &Value) -> bool {
 pub(crate) fn needs_remote_filter(kind: &str) -> bool {
     matches!(
         kind,
-        "approvals"
-            | "activity_feed"
-            | "running"
-            | "notices"
-            | "reopen_list"
-            | "pull_requests"
+        "approvals" | "activity_feed" | "running" | "notices" | "reopen_list" | "pull_requests"
     )
 }
 

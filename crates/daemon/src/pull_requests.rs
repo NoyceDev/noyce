@@ -511,7 +511,10 @@ fn awake(
 ) -> (Vec<PathBuf>, Vec<String>) {
     let (mut folders, mut asleep) = (Vec::new(), Vec::new());
     for (distro, folder) in wsl {
-        if running.iter().any(|name| name.eq_ignore_ascii_case(&distro)) {
+        if running
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&distro))
+        {
             folders.push(folder);
         } else {
             asleep.push(distro);
@@ -566,7 +569,8 @@ impl Board {
                             .unwrap_or_default();
                     (ask.wsl, asleep) = awake(wsl.into_values(), &running);
                 }
-                let read = hosts::read(&db, &ask, &Endpoints::live());
+                let endpoints = Endpoints::live();
+                let read = hosts::read(&db, &ask, &endpoints);
                 let result = tokio::time::timeout(READ_LIMIT, read)
                     .await
                     .unwrap_or_else(|_| Err(Failure::too_slow(ask.provider.name())));

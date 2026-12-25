@@ -426,10 +426,9 @@ async fn ask_github(way: &Way, query: &str) -> Result<Value, Failure> {
                 crate::worktree_session::run("gh", dir, &["api", "graphql", "-f", query.as_str()])
                     .await
                     .map_err(|error| match error {
-                        crate::worktree_session::WorktreeError::GitMissing => Failure::new(
-                            "sign_in",
-                            crate::repo_list::missing(Provider::Github),
-                        ),
+                        crate::worktree_session::WorktreeError::GitMissing => {
+                            Failure::new("sign_in", crate::repo_list::missing(Provider::Github))
+                        }
                         error => Failure::new("error", error.to_string()),
                     })?;
             // One repository it may not see makes `gh` fail, with the rest of the answer printed.
@@ -529,8 +528,7 @@ async fn github(
             if let (Some(remaining), Some(whole)) =
                 (limit["remaining"].as_u64(), limit["limit"].as_u64())
                 && remaining < whole / 10
-                && let Ok(reset) =
-                    chrono::DateTime::parse_from_rfc3339(&text(limit, "/resetAt"))
+                && let Ok(reset) = chrono::DateTime::parse_from_rfc3339(&text(limit, "/resetAt"))
             {
                 let secs = (reset.to_utc() - chrono::Utc::now()).num_seconds();
                 read.wait = read
@@ -696,8 +694,7 @@ async fn gitlab(source: &ListSource, repos: &BTreeSet<String>) -> Result<Read, F
 // Bitbucket
 
 fn bitbucket_pr(node: &Value, repo: &str, viewer: &str) -> Option<Pr> {
-    let is_viewer =
-        |user: &Value| !viewer.is_empty() && user["uuid"].as_str() == Some(viewer);
+    let is_viewer = |user: &Value| !viewer.is_empty() && user["uuid"].as_str() == Some(viewer);
     let participants = list(node, "/participants");
     let said = |state: &str| participants.iter().any(|p| p["state"] == state);
     let reviewers = list(node, "/reviewers");
