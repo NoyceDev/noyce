@@ -176,7 +176,7 @@ async fn when_it_is_not_known_which_one_was_lost_every_key_waits() {
 }
 
 #[tokio::test]
-async fn the_lost_device_cannot_make_a_computer_delete_what_it_has() {
+async fn the_lost_device_cannot_take_a_computer_s_keys_away() {
     // By a next key without the computer.
     let mut it = house().await;
     lose(&it.cloud, &[&it.laptop.id]);
@@ -201,7 +201,7 @@ async fn the_lost_device_cannot_make_a_computer_delete_what_it_has() {
     look(&it.cloud, &mut it.desk).await;
     assert_eq!(stays(&it.desk), None);
 
-    // One the person took off at another computer deletes what it has, as always.
+    // One the person took off at another computer has no keys any more, as always.
     let mut it = house().await;
     lose(&it.cloud, &[&it.laptop.id]);
     look(&it.cloud, &mut it.desk).await;
@@ -303,6 +303,26 @@ async fn a_device_let_in_since_counts_only_where_the_person_let_it_in() {
     look(&it.cloud, &mut it.tower).await;
     assert!(holds(&it.tower) && it.tower.asks.is_none());
     assert_eq!(generation(&it.tower), 3);
+}
+
+#[tokio::test]
+async fn what_the_desk_wrote_before_the_loss_makes_nobody_sure_of_the_lost_one() {
+    let mut it = house().await;
+    clock(&it.cloud, 0);
+    let mut new = device();
+    let code = begin(&it.cloud, &mut new, &me("new laptop"), at(0))
+        .await
+        .expect("code");
+    approve(&it.cloud, &mut it.desk, &code, at(1))
+        .await
+        .expect("approved");
+    // The desk let the laptop in itself, so it is sure of it, and wrote that down for the new one.
+    assert!(it.desk.known.trusts(&it.laptop.id));
+    lose(&it.cloud, &[&it.laptop.id]);
+    look(&it.cloud, &mut new).await;
+    assert!(holds(&new));
+    let known = sure(&new);
+    assert!(known.contains(&it.desk.id) && !known.contains(&it.laptop.id));
 }
 
 #[tokio::test]

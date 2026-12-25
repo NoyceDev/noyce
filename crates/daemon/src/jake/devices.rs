@@ -17,8 +17,9 @@
 //! so it can write such a list and make the next key. From then on this computer takes a key only
 //! from a device it knew before the first step, or that the person let in or confirmed here. A key
 //! of any other device waits for the person's answer ([`State::asks`]), and until then this
-//! computer keeps the key it has. The same holds for its own removal: it deletes what it has only
-//! when such a device says that it took it off.
+//! computer keeps the key it has. The same holds for its own removal: it gives up its keys only when
+//! such a device says that it took it off. What it keeps of him in words is not decided here
+//! ([`super::house`]).
 //!
 //! A phone or browser reaches this computer through Remote, and the keys of that connection pass
 //! through the account. So whoever runs the account may sit in the middle of it. What changes who
@@ -609,7 +610,7 @@ fn step(
     };
     if !names(&list, state, own) {
         // Every device with the key can write a list without this one. After a lost device this
-        // one deletes what it has only when a device it is sure of took it off.
+        // one gives up its keys only when a device it is sure of took it off.
         let said = list.took_off(&own.device, &state.sure(&list), key.generation());
         let removed = state.lost.step == 0 || said;
         return Err(if removed {
