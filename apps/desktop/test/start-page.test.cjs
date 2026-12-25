@@ -3,13 +3,14 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { readFileSync } = require('node:fs');
 const { spawn } = require('node:child_process');
+const { windowFolder } = require('./window-folder.cjs');
 const { isStartPage, startPage } = require('../dist/start-page.js');
 
 const failed = { is: 'failed', why: 'Noyce needs 1.2 GB <b>free</b>.', copy: 'December 25, 2026 at 2:03 PM' };
 
-test('the window shows the start page, the failure and its buttons before there is a daemon', { timeout: 20000 }, async () => {
+test('the window shows the start page, the failure and its buttons before there is a daemon', { timeout: 20000 }, async t => {
   const headless = process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
-  const args = [...(process.platform === 'linux' ? ['--no-sandbox'] : []), ...(headless ? ['--ozone-platform=headless'] : []), path.join(__dirname, 'start-electron.cjs')];
+  const args = [...(process.platform === 'linux' ? ['--no-sandbox'] : []), ...(headless ? ['--ozone-platform=headless'] : []), path.join(__dirname, 'start-electron.cjs'), windowFolder(t)];
   const child = spawn(require('electron'), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', data => { output += data; });

@@ -7,7 +7,10 @@ const dist = (name) => require(process.env.NOYCE_DESKTOP_TEST_DIST
   ? path.join(process.env.NOYCE_DESKTOP_TEST_DIST, name) : `../dist/${name}`);
 const { ZoomStore, PermissionStore, CookieClock, DownloadList, JsonFile, stepZoom, shortcutFor, setShellKeys, classifyLoadError, contextMenuItems, siteKey, BROWSER_PARTITION, DEFAULT_BROWSER_PROFILE_ID, normalizeBrowserProfileId, partitionForProfile } = dist('browser-profile.js');
 
-const tempFile = (name) => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-profile-')), name);
+const made = [];
+const tempDir = () => { made.push(fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-profile-'))); return made.at(-1); };
+const tempFile = (name) => path.join(tempDir(), name);
+test.after(() => { for (const dir of made) fs.rmSync(dir, { recursive: true, force: true }); });
 
 test('the default profile partition matches noyce-profile-default and custom profiles isolate cleanly', () => {
   assert.equal(DEFAULT_BROWSER_PROFILE_ID, 'default');
@@ -136,7 +139,7 @@ test('a burst of new cookies is saved as one atomic write, and quit flushes what
 });
 
 test('a failed save is reported instead of silently ignored', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noyce-profile-'));
+  const dir = tempDir();
   // A folder where the file should be makes every save fail.
   const file = path.join(dir, 'zoom.json');
   fs.mkdirSync(`${file}.tmp`);

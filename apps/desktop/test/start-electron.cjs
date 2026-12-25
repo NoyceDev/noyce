@@ -1,14 +1,12 @@
 // The start page in a real sandboxed window: it shows while the daemon starts, says when that
 // failed, and its buttons work although the page runs no script.
 const { app, BrowserWindow, session } = require('electron');
-const { mkdtempSync } = require('node:fs');
-const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { isAllowedResource } = require('../dist/security.js');
 const { handleLinks } = require('../dist/links.js');
 const { ChatsNotReady, connectBehindStartPage, isStartPage } = require('../dist/start-page.js');
 
-app.setPath('userData', mkdtempSync(path.join(tmpdir(), 'noyce-electron-test-')));
+app.setPath('userData', process.argv.at(-1));
 setTimeout(() => { console.error('Start page timed out'); app.exit(1); }, 15000);
 app.whenReady().then(async () => {
   const isolated = session.fromPartition('start-test');
