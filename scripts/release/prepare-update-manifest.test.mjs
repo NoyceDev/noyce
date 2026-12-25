@@ -34,7 +34,7 @@ test('manifest uses package version, actual installer hash, Windows x64, and and
     for (const part of [`${output}.prepared-part`, path.join(fixture, 'noyce-android-console-v1.0.0.json.prepared-part')]) writeFileSync(part, 'partial');
     const first = run();
     assert.equal(first.status, 0, first.stderr);
-    assert.match(first.stdout, /macOS, Linux and npm installs are told v1\.0\.0 is available/);
+    assert.match(first.stdout, /Run add-packages-to-manifest\.mjs next/);
     assert.equal(existsSync(`${output}.prepared-part`), false);
     const manifest = JSON.parse(readFileSync(output, 'utf8'));
     assert.equal(manifest.version, '1.0.0');

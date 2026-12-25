@@ -9,6 +9,7 @@ import { getNotificationPermission, keepPushSealed, requestNotificationPermissio
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Approval, Chat as ChatItem, DeleteChatOptions, Project, ProviderLimits, Source, Today } from '../data/source';
 import { StatusBar } from './StatusBar';
+import { UpdateNotice } from '../ui/UpdateNotice';
 import { costTotal, unpricedNote, compact, ago, reason } from '../ui/format';
 import { Icon, Mark } from '../ui/Icon';
 import { LoadingState, SkChat } from '../ui/Skeleton';
@@ -859,6 +860,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         <h1>Sign in to reach your desktop</h1>
         <p className="set-desc">Use the same account you signed in with on your computer.</p>
         <a className="btn primary lg" href="/auth">Sign in</a>
+        <UpdateNotice source={source} />
       </div>
     );
   }
@@ -1073,6 +1075,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         />
       )}
       {link === 'ready' && source.connection && <NotifyPrompt />}
+      <UpdateNotice source={source} />
       {link === 'ready' && <ApprovalBar source={source} chats={chats} his={jake.state?.chats} activeChat={route.view === 'jake' ? 'jake' : route.chatId} onOpen={(id) => (id === 'jake' ? go('jake') : go('chat', id))} />}
       {source.connection && <LinkPill id="link-pill" connection={source.connection} link={link} asOf={source.dataAsOf?.()} />}
       <div className="body" data-sidebar-open={sidebarOpen}>

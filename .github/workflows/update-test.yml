@@ -1,0 +1,152 @@
+name: Update test
+
+# Installs the previous version, updates it for real and looks at what the person ends up with: a changed
+# package, a normal update, going back, and a version that does not start (scripts/smoke/update-smoke.mjs,
+# android-update-smoke.mjs). The packages trust a key made in the run and are never shipped. Runs when the
+# updater changes, and in ci.yml with package=true, which every release waits for.
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - '.github/workflows/update-test.yml'
+      - 'crates/core/src/update.rs'
+      - 'crates/daemon/src/update.rs'
+      - 'crates/daemon/src/update/**'
+      - 'crates/platform/src/app_update.rs'
+      - 'apps/desktop/src/updater.ts'
+      - 'apps/desktop/src/main.ts'
+      - 'apps/desktop/installer/**'
+      - 'mobile/www/**'
+      - 'mobile/scripts/**'
+      - 'mobile/android/app/src/**'
+      - 'scripts/smoke/*update*'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # No debug information: the test packages only have to run, and Windows setups with it take minutes to pack.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  desktop:
+    name: update (${{ matrix.kind }}, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, kind: mac }
+          - { os: macos-15-intel, kind: mac }
+          - { os: ubuntu-22.04, kind: zip }
+          - { os: ubuntu-22.04, kind: deb }
+          - { os: windows-latest, kind: setup }
+          - { os: windows-11-arm, kind: setup }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Install Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The compiler release-build.yml uses, pinned and checksum-verified.
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') { throw 'Inno Setup download does not match its checksum.' }
+          $dir = Join-Path $env:RUNNER_TEMP 'innosetup'
+          Start-Process $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/PORTABLE=1', '/NOICONS', "/DIR=$dir" -Wait
+          "INNO_SETUP_COMPILER=$dir\ISCC.exe" | Out-File $env:GITHUB_ENV -Append
+      - name: Install the desktop tools
+        working-directory: apps/desktop
+        shell: bash
+        run: npm ci
+      - name: Build the versions to update between
+        shell: bash
+        run: node scripts/smoke/build-update-packages.mjs --kind ${{ matrix.kind }} --out update-packages
+      - name: Update, go back, and survive a version that does not start
+        shell: bash
+        env:
+          SMOKE_OUT: ${{ github.workspace }}/update-out
+        run: |
+          mkdir -p update-out
+          from=$(node -p "require('./apps/desktop/package.json').version")
+          to=$(node -p "'$from'.replace(/\d+$/, (patch) => Number(patch) + 1)")
+          case ${{ matrix.kind }} in setup) end=exe ;; deb) end=deb ;; *) end=zip ;; esac
+          run=(node scripts/smoke/update-smoke.mjs --kind ${{ matrix.kind }} --old "$PWD/update-packages/old.$end" --new "$PWD/update-packages/new.$end" --broken "$PWD/update-packages/broken.$end" --from "$from" --to "$to" --key update-packages/test-key.pem)
+          if [[ "$RUNNER_OS" == "Linux" ]]; then xvfb-run -a "${run[@]}"; else "${run[@]}"; fi
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-${{ matrix.kind }}-${{ matrix.os }}
+          overwrite: true
+          path: update-out
+          if-no-files-found: ignore
+
+  android:
+    name: update (android ${{ matrix.api }})
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Start an emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          tools=$ANDROID_HOME/cmdline-tools/latest/bin
+          image="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          (yes || true) | "$tools/sdkmanager" --install emulator platform-tools "platforms;android-36" "$image" > /dev/null
+          echo no | "$tools/avdmanager" create avd -n noyce -k "$image" --device pixel_6
+          nohup "$ANDROID_HOME/emulator/emulator" -avd noyce -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Build the versions to update between
+        env:
+          NOYCE_TEST_UPDATE_SERVER: http://localhost:8099
+        run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          mkdir -p update-packages
+          openssl genpkey -algorithm ed25519 -out update-packages/test-key.pem
+          export NOYCE_UPDATE_PUBLIC_KEY=$(openssl pkey -in update-packages/test-key.pem -pubout -outform DER | tail -c 32 | xxd -p -c 64)
+          cd mobile
+          npm ci
+          from=$(node -p "require('./package.json').version")
+          to=$(node -p "'$from'.replace(/\d+$/, (patch) => Number(patch) + 1)")
+          echo "TO=$to" >> "$GITHUB_ENV"
+          node scripts/build-apk.mjs --debug
+          (cd android && ./gradlew -q testDebugUnitTest)
+          sed -i "s/\"version\": \"$from\"/\"version\": \"$to\"/" package.json
+          node scripts/build-apk.mjs --debug
+          cp "dist/noyce-android-$from-debug.apk" ../update-packages/old.apk
+          cp "dist/noyce-android-$to-debug.apk" ../update-packages/new.apk
+          keytool -genkeypair -keystore ../update-packages/other.jks -storepass otherkey -keypass otherkey -alias other -keyalg RSA -dname CN=other
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$signer" sign --ks ../update-packages/other.jks --ks-pass pass:otherkey --out ../update-packages/foreign.apk ../update-packages/new.apk
+      - name: Update the app
+        env:
+          SMOKE_OUT: ${{ github.workspace }}/update-out
+        run: |
+          timeout 600 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          adb shell settings put global window_animation_scale 0
+          node scripts/smoke/android-update-smoke.mjs --old update-packages/old.apk --new update-packages/new.apk --foreign update-packages/foreign.apk --to "$TO" --key update-packages/test-key.pem
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-android-${{ matrix.api }}
+          overwrite: true
+          path: |
+            update-out
+            emulator.log
+          if-no-files-found: ignore

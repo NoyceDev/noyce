@@ -60,6 +60,8 @@ const binary = path.join(app, ...(kind === 'mac' ? ['Contents', 'Resources'] : [
 const DEBUG_PORT = 9334;
 const env = { ...process.env, NOYCE_HOME: home, NOYCE_UPDATE_MANIFEST_URL: `${origin}/latest.json` };
 delete env.NOYCE_AUTO_UPDATE;
+// Away from the agent logs of whoever runs this; macOS and Windows apps look elsewhere than HOME.
+if (process.platform === 'linux') env.HOME = home;
 
 function install() {
   if (kind === 'mac') { rmSync(app, { recursive: true, force: true }); run('ditto', ['-x', '-k', packages.old, '/Applications']); }
@@ -68,11 +70,18 @@ function install() {
   if (kind === 'setup') run(packages.old, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART']);
 }
 
+// Stands in for the person who types their password: this account may run dpkg through pkexec.
+function allowPassword() {
+  const rule = path.join(work, 'noyce-test.pkla');
+  writeFileSync(rule, `[Noyce update test]\nIdentity=unix-user:${os.userInfo().username}\nAction=org.freedesktop.policykit.exec\nResultAny=yes\nResultInactive=yes\nResultActive=yes\n`);
+  run('sudo', ['cp', rule, '/etc/polkit-1/localauthority/50-local.d/noyce-test.pkla']);
+}
+
 const installed = () => run(binary, ['--version']).trim().replace('noyce ', '');
 
 async function daemon(method, route, body) {
-  const { port, token, bearer_token: bearer } = JSON.parse(readFileSync(path.join(home, 'daemon.json'), 'utf8'));
-  const answer = await fetch(`http://127.0.0.1:${port}/api/v1/${route}`, { method, headers: { Authorization: `Bearer ${token ?? bearer}`, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  const { port, token } = JSON.parse(readFileSync(path.join(home, 'daemon.json'), 'utf8'));
+  const answer = await fetch(`http://127.0.0.1:${port}/api/v1/${route}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
   const said = await answer.json();
   if (!answer.ok) throw new Error(`${route}: ${JSON.stringify(said)}`);
   return said;
@@ -149,6 +158,14 @@ try {
   latest = signed(to, packages.new);
   await daemon('POST', 'update/check');
   await ready(to);
+  if (kind === 'deb') {
+    // Nobody can answer a password box here: the app must stay as it is, open.
+    await inWindow('window.noyceDesktop.restartToUpdate()');
+    await sleep(15_000);
+    if (installed() !== from || (await status()).current_version !== from || !appIsOpen()) throw new Error('A refused password changed something');
+    log('PASS without the password nothing changes and Noyce stays open');
+    allowPassword();
+  }
   await restartTo(to);
   if (installed() !== to) throw new Error(`On disk: ${installed()}`);
   if (kind === 'zip' && readFileSync(path.join(app, 'my-notes.txt'), 'utf8') !== 'mine') throw new Error("The person's own file is gone");
@@ -194,7 +211,7 @@ try {
   if (failed) {
     console.error(`FAIL ${failed}`);
     for (const file of ['updates/state.json', 'updates/started.json']) if (existsSync(path.join(home, file))) console.error(`${file}: ${readFileSync(path.join(home, file), 'utf8')}`);
-    if (process.env.SMOKE_OUT) cpSync(path.join(home, 'logs'), process.env.SMOKE_OUT, { recursive: true, force: true });
+    if (process.env.SMOKE_OUT && existsSync(path.join(home, 'logs'))) cpSync(path.join(home, 'logs'), process.env.SMOKE_OUT, { recursive: true, force: true });
   }
   close();
   server.close();

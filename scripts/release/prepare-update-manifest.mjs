@@ -1,11 +1,9 @@
 #!/usr/bin/env node
 // Prepare a local, unsigned manifest from reviewed Windows packaging output.
 //
-// Every install reads `version`: macOS and Linux desktops and npm installs compare it with their
-// own version and, when it is newer, say so with how to update (the downloads page, or
-// `npm install -g @noycedev/cli@latest`). `platforms` lists only installers the desktop can run
-// itself after verifying them, which today is the Windows x64 setup. Never add a macOS or Linux
-// archive here: a desktop would download a file it cannot install.
+// Every install reads `version`: npm, Homebrew and AUR installs compare it with their own version and, when
+// it is newer, say how to update. `platforms` lists the packages Noyce installs itself after verifying them:
+// the Windows x64 setup and the phone's console here, every other one from add-packages-to-manifest.mjs.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -62,7 +60,7 @@ try {
   };
   writeFileSync(temporary, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
   renameSync(temporary, output);
-  console.log(`Prepared unsigned v${version} manifest: Windows x64 updates in the app; macOS, Linux and npm installs are told v${version} is available. Sign and review before publication.`);
+  console.log(`Prepared unsigned v${version} manifest with the Windows x64 setup and the phone's console. Run add-packages-to-manifest.mjs next.`);
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Manifest preparation failed.');
   process.exitCode = 1;

@@ -35,6 +35,8 @@ import { Confirm } from '../ui/Confirm';
 import { CopyButton } from '../ui/Copy';
 import { checkRank, checkStatus, codeSegments, limitsRow, limitsStatus, placeLines, stepAction, stepState, type LimitsOverviewRow, type LimitsSource, type SetupStep } from '../ui/setup-steps';
 import { autoUpdateCopy, describeUpdate, type UpdateStatus } from '../ui/update-status';
+import { describeShellUpdate, runShellUpdate } from '../ui/shell-update';
+import { useShellUpdate } from '../ui/UpdateNotice';
 import { remoteTiming } from '../data/remote-timing';
 import { GenericCliSettings } from './GenericCliSettings';
 import { Appearance } from './AppearanceSettings';
@@ -1532,6 +1534,8 @@ function Diagnostics({ api }: { api: DesktopApi }) {
 }
 
 function RemoteAbout() {
+  const shell = useShellUpdate();
+  const shown = shell && describeShellUpdate(shell);
   const [summary, setSummary] = useState(() => remoteTiming.summary());
   const [autoUpdate, setAutoUpdate] = useState(() => {
     try { return localStorage.getItem('noyce_phone_auto_update') !== '0'; } catch { return true; }
@@ -1544,8 +1548,11 @@ function RemoteAbout() {
   return (
     <>
       <Group title="App updates">
-        <Row title="Update console automatically" desc="Checks the same noyce.dev manifest in the background and applies signed console updates on next open.">
-          <Switch label="Update console automatically" on={autoUpdate} onChange={toggleAutoUpdate} />
+        {shell && <Row title={`Noyce for Android ${shell.current}`} desc={<>{shown!.text}{shown!.error && <span className="desc-line error" role="alert">{shown!.error}</span>}</>}>
+          {shown!.action && <button type="button" className={`btn ${shown!.action.run === 'check' ? 'outline' : 'primary'}`} onClick={() => runShellUpdate(shown!.action!.run)}>{shown!.action.label}</button>}
+        </Row>}
+        <Row title="Update automatically" desc="Looks for a new version on noyce.dev when you open Noyce, checks its signature and downloads it. New screens show the next time you open Noyce.">
+          <Switch label="Update automatically" on={autoUpdate} onChange={toggleAutoUpdate} />
         </Row>
       </Group>
       <Group title="Remote timing">

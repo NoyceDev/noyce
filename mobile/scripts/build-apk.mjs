@@ -8,20 +8,26 @@
 // Optional:
 //   NOYCE_GOOGLE_SERVICES   path to google-services.json (Firebase push); never committed
 //   --debug                    unsigned-for-release debug build, for local testing
+//   NOYCE_TEST_UPDATE_SERVER   http://localhost:<port> a debug build takes its updates from (update test)
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export function prepareBuildWww({ wwwDir, buildDir, appJsPath, appCssPath, version, pubKey }) {
+export function prepareBuildWww({ wwwDir, buildDir, appJsPath, appCssPath, version, pubKey, testServer = '' }) {
   rmSync(buildDir, { recursive: true, force: true });
   cpSync(wwwDir, buildDir, { recursive: true });
   copyFileSync(appJsPath, path.join(buildDir, 'app-ui.js'));
   copyFileSync(appCssPath, path.join(buildDir, 'app.css'));
   const indexHtmlPath = path.join(buildDir, 'index.html');
-  const indexHtml = readFileSync(indexHtmlPath, 'utf8')
+  let indexHtml = readFileSync(indexHtmlPath, 'utf8')
     .replace(/<meta name="noyce-version" content="[^"]*">/, `<meta name="noyce-version" content="${version}">`)
     .replace(/<meta name="noyce-update-key" content="[^"]*">/, `<meta name="noyce-update-key" content="${pubKey}">`);
+  if (testServer) {
+    indexHtml = indexHtml
+      .replace('connect-src ', `connect-src ${testServer} `)
+      .replace('<title>', `<meta name="noyce-test-server" content="${testServer}">\n  <title>`);
+  }
   writeFileSync(indexHtmlPath, indexHtml);
 }
 
@@ -63,6 +69,7 @@ function main() {
       appCssPath: appCss,
       version,
       pubKey: (process.env.NOYCE_UPDATE_PUBLIC_KEY || '').trim(),
+      testServer: debug ? (process.env.NOYCE_TEST_UPDATE_SERVER || '').trim() : '',
     });
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
     execFileSync('npx', ['cap', 'sync', 'android'], { cwd: root, stdio: 'inherit', shell });

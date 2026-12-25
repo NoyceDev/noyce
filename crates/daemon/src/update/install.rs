@@ -71,20 +71,27 @@ pub async fn run(job: Job) -> bool {
     }
     let going_back = noyce_core::update::is_newer_version(&job.version, &job.from);
     let _ = std::fs::remove_file(started_file());
+    // Before the old version opens: the first thing it does is look for a newer one.
+    if going_back {
+        hold(&job.from, None).await;
+    }
+    // Someone who has quit Noyce learns it the next time they open it.
+    let reopen = || {
+        if !job.quitting {
+            let _ = install.open(false);
+        }
+    };
     let swapped = match put_in_place(&install, &job, prepared).await {
         Ok(swapped) => swapped,
         Err(why) => {
             hold(&job.version, Some(why)).await;
-            let _ = install.open(false);
+            reopen();
             return false;
         }
     };
     if started(&install, &job).await {
         if let Some(swapped) = swapped {
             swapped.finish();
-        }
-        if going_back {
-            hold(&job.from, None).await;
         }
         return true;
     }
@@ -95,7 +102,7 @@ pub async fn run(job: Job) -> bool {
     if let Err(error) = put_back(&install, &job, swapped).await {
         tracing::error!(%error, "could not put the old version back");
     }
-    let _ = install.open(false);
+    reopen();
     false
 }
 
@@ -200,10 +207,10 @@ async fn put_in_place(
     }
 }
 
-/// Runs the Windows setup without questions; it shows its progress and opens Noyce afterwards.
+/// Runs the Windows setup without questions; it shows its progress. The helper opens Noyce afterwards.
 async fn setup(package: &Path) -> Result<(), String> {
     let ran = tokio::process::Command::new(package)
-        .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH"])
+        .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
         .status()
         .await
         .map_err(|error| match error.raw_os_error() {
@@ -233,23 +240,15 @@ fn has_started(version: &str) -> bool {
 }
 
 async fn started(install: &Install, job: &Job) -> bool {
-    // The Windows setup opens Noyce itself.
-    let mut child = if install.kind == InstallKind::Setup {
-        None
-    } else {
-        match install.open(job.quitting) {
-            Ok(child) => Some(child),
-            Err(_) => return false,
-        }
+    let Ok(mut child) = install.open(job.quitting) else {
+        return false;
     };
     let deadline = tokio::time::Instant::now() + START_LIMIT;
     while tokio::time::Instant::now() < deadline {
         if has_started(&job.version) {
             return true;
         }
-        if let Some(open) = &mut child
-            && open.try_wait().ok().flatten().is_some()
-        {
+        if child.try_wait().ok().flatten().is_some() {
             // It may have said so just before it closed.
             return has_started(&job.version);
         }

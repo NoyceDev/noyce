@@ -11,19 +11,21 @@
 // checks the Windows x64 and arm64 noyce.exe embed the update public key, and copies the Windows
 // files from the release-build.yml run into web/public/downloads: Noyce-Setup.exe, Noyce-Setup-arm64.exe,
 // noyce.exe, Noyce-vX.Y.Z-windows-x64.zip, THIRD_PARTY_NOTICES.html and SHA256SUMS-vX.Y.Z.txt.
-// Then it writes an unsigned latest.json with the win32-x64 and win32-arm64 entries
-// (prepare-update-manifest.mjs, add-arm64-to-manifest.mjs). It never reads a private key, creates
+// Beside them it puts the macOS, Linux and command-line packages Noyce updates itself from (update-files.mjs)
+// and the Android app given with --android-apk. Then it writes an unsigned latest.json that names them all
+// (prepare-update-manifest.mjs, add-packages-to-manifest.mjs). It never reads a private key, creates
 // no tag and publishes nothing.
 //
 // Next: smoke-test the setup, sign latest.json (docs/release-signing.md), tag HEAD, then run
 // finish-cross-platform-release.mjs with the --package-run and --npm-run <id>@<attempt> values this prints.
 //
-// Usage: node scripts/release/prepare-windows-release.mjs [--package-run <id> --ci-run <id> --npm-run <id>] [--dry-run]
+// Usage: node scripts/release/prepare-windows-release.mjs [--package-run <id> --ci-run <id> --npm-run <id>] [--android-apk <file>] [--dry-run]
 import { execFileSync } from 'node:child_process';
-import { cpSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { constants } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { androidFile, updateFiles } from './update-files.mjs';
 import { ARTIFACTS, assertEmbedsKey, downloadArgs, assertNotReleased, assertRunBuilt, assertRunsBuilt, prepareFailureHint, RUN_WORKFLOWS, staleTagMessage, startRun, stopSignal, tempDir, tagCommitFromLsRemote, uncommittedChanges, updatePublicKey, waitForReleaseRuns, npmState, releaseState } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -40,6 +42,7 @@ function staleTagError(version, tagCommit, commit) {
   return new Error(staleTagMessage({ version, tagCommit, commit, name, release: releaseState(version), npm: npmState(name, version) }));
 }
 
+const androidApk = argValue('--android-apk');
 // --package-run, --ci-run and --npm-run (RUN_WORKFLOWS), each given to reuse a run or filled in as prepare starts it.
 const flags = Object.keys(RUN_WORKFLOWS);
 const runs = Object.fromEntries(flags.filter(argValue).map((flag) => [flag, argValue(flag)]));
@@ -82,6 +85,7 @@ try {
   const key = updatePublicKey();
   const { version } = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8'));
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
+  if (androidApk && (path.basename(androidApk) !== androidFile(version) || !existsSync(androidApk))) throw new Error(`Pass the signed ${androidFile(version)} to --android-apk.`);
   if (!dryRun) branch = `release/v${version}`;
   // latest.json and the Android console bundle are made from this checkout, so it must be the commit CI builds.
   const commit = git(['rev-parse', 'HEAD']);
@@ -132,24 +136,28 @@ try {
     // Cleared only here, so a --dry-run never empties a download another prepare is making.
     const work = tempDir(`noyce-windows-release-v${version}`);
     try {
-      execFileSync('gh', downloadArgs(runs['--package-run'], ARTIFACTS.windows, work), { cwd: root, stdio: 'inherit' });
-      // Artifacts belong to a run, not an attempt: a re-run started since it passed may have replaced them.
-      assertRunBuilt(runs['--package-run'], commit, RUN_WORKFLOWS['--package-run'], attempts['--package-run']);
+      for (const [run, wanted] of [['--package-run', ARTIFACTS.prepare], ['--npm-run', ARTIFACTS.cli]]) {
+        execFileSync('gh', downloadArgs(runs[run], wanted, work), { cwd: root, stdio: 'inherit' });
+        // Artifacts belong to a run, not an attempt: a re-run started since it passed may have replaced them.
+        assertRunBuilt(runs[run], commit, RUN_WORKFLOWS[run], attempts[run]);
+      }
       // Each setup is built in the same job as the noyce.exe beside it, which check-inputs.cjs ties to the staged copy.
       assertEmbedsKey(path.join(work, 'release-windows-x64', 'noyce.exe'), key);
       assertEmbedsKey(path.join(work, 'release-windows-arm64', 'noyce.exe'), key);
       // release-build.yml lists the Windows x64 files; take the whole artifact.
       cpSync(path.join(work, 'release-windows-x64'), downloads, { recursive: true });
-      cpSync(path.join(work, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe'), path.join(downloads, 'Noyce-Setup-arm64.exe'));
+      for (const { name, from } of Object.values(updateFiles(version))) cpSync(path.join(work, from), path.join(downloads, name));
+      if (androidApk) cpSync(androidApk, path.join(downloads, androidFile(version)));
+      else rmSync(path.join(downloads, androidFile(version)), { force: true });
     } finally {
       rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
     }
     node('prepare-update-manifest.mjs');
-    node('add-arm64-to-manifest.mjs');
-    log(`Windows files for v${version} are in web/public/downloads with an unsigned latest.json.`);
+    node('add-packages-to-manifest.mjs');
+    log(`The update files for v${version} are in web/public/downloads with an unsigned latest.json.`);
     log(`Next: smoke-test Noyce-Setup.exe, sign latest.json (docs/release-signing.md), tag ${commit} as v${version}, then run`);
     // finish refuses a run re-run since: its files would not be the ones checked here and signed.
-    log(`  node scripts/release/finish-cross-platform-release.mjs --package-run ${runs['--package-run']}@${attempts['--package-run']} --npm-run ${runs['--npm-run']}@${attempts['--npm-run']}`);
+    log(`  node scripts/release/finish-cross-platform-release.mjs --package-run ${runs['--package-run']}@${attempts['--package-run']} --npm-run ${runs['--npm-run']}@${attempts['--npm-run']}${androidApk ? ` --android-apk ${androidApk}` : ''}`);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : 'Preparing the Windows release failed.');

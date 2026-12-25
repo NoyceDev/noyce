@@ -61,6 +61,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { consoleBundleAt } from './android-console-bundle.mjs';
+import { androidFile, updateFiles } from './update-files.mjs';
 import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, npmState, parseRunAttempt, releaseState, tempDir, assertRunsBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -449,7 +450,7 @@ const key = updatePublicKey();
 version = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
 log('setup', `targeting v${version}`);
-const androidName = `noyce-android-${version}.apk`;
+const androidName = androidFile(version);
 if (process.argv.includes('--android-apk') && (!androidApk || path.basename(androidApk) !== androidName || !statSync(androidApk, { throwIfNoEntry: false })?.isFile())) {
   throw new Error(`Pass the signed ${androidName} to --android-apk.`);
 }
@@ -538,9 +539,11 @@ try {
   if (ensureConsoleBundle(consoleBundle, tagCommit, version)) log('assemble', `rebuilt ${path.basename(consoleBundle)} from ${tagCommit}`);
   const shipped = {
     'win32-x64': readFileSync(path.join(downloads, 'Noyce-Setup.exe')),
-    'win32-arm64': readFileSync(path.join(artifacts, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe')),
+    ...Object.fromEntries(Object.entries(updateFiles(version)).map(([key, { from }]) => [key, readFileSync(path.join(artifacts, from))])),
+    ...(androidApk ? { android: readFileSync(androidApk) } : {}),
     'android-console': readFileSync(consoleBundle),
   };
+  if (manifest.platforms.android && !androidApk) throw new Error(`latest.json offers ${androidName}: pass it to --android-apk.`);
   assertManifestInstallers(manifest, shipped);
   assertManifestSignatures(manifest, key, shipped);
 

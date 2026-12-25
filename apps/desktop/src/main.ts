@@ -188,7 +188,10 @@ async function say(type: 'info' | 'warning', message: string, detail: string, bu
   return (window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options)).response;
 }
 
-async function restartToUpdate(): Promise<boolean> {
+/** `fromTray`: the page says beside its button what the system will ask; the tray menu has no room for it. */
+async function restartToUpdate(fromTray = false): Promise<boolean> {
+  // The download may have ended after the last look, up to 30 seconds ago.
+  await refreshTrayMenu();
   const next = latestUpdateStatus?.available_version;
   const needs = latestUpdateStatus?.needs;
   if (needs === 'move') { await offerApplications(true); return false; }
@@ -196,10 +199,10 @@ async function restartToUpdate(): Promise<boolean> {
     await say('warning', 'Your account cannot replace Noyce here', `Noyce is in ${path.dirname(process.execPath)}, and your account may not change that folder. Ask the person who installed it to install Noyce ${next ?? ''} from noyce.dev/downloads. Noyce keeps running as it is.`);
     return false;
   }
-  if (needs === 'password' && await say('info', `Install Noyce ${next}?`, 'Your system asks for your password now, because Noyce was installed as a system package. Noyce then closes and opens again. If you cancel, nothing changes.', ['Continue', 'Not now']) !== 0) return false;
+  if (fromTray && needs === 'password' && await say('info', `Install Noyce ${next}?`, 'Your system asks for your password now, because Noyce was installed as a system package. Noyce then closes and opens again. If you cancel, nothing changes.', ['Continue', 'Not now']) !== 0) return false;
   const result = await handOverUpdate(false);
   if (!result?.launched) {
-    if (result) await say('warning', 'The update was not installed', `Noyce keeps running on version ${app.getVersion()}: ${result.reason}. You can try again in Settings > About, or get the newest version from noyce.dev/downloads.`);
+    if (installState === 'idle') await say('warning', 'The update was not installed', `Noyce keeps running on version ${app.getVersion()}: ${result?.reason ?? 'the downloaded update is missing or was changed'}. You can try again in Settings > About, or get the newest version from noyce.dev/downloads.`);
     return false;
   }
   quitting = true;
@@ -251,7 +254,7 @@ function runTrayAction(action: TrayAction): void {
   switch (action.kind) {
     case 'open': showWindow(); break;
     case 'quit': quitting = true; stopDaemon(); app.quit(); break;
-    case 'restart-to-update': void restartToUpdate(); break;
+    case 'restart-to-update': void restartToUpdate(true); break;
     case 'open-view': openView(action.view); break;
     case 'jake-pause':
       void daemonRequest(currentDaemonUrl, 'POST', '/api/v1/command', 3000, { type: 'jake', op: 'settings', settings: { paused: action.paused } }).then(() => refreshTrayMenu());
@@ -721,6 +724,8 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
       // installer; a refused installer stays staged and Noyce simply quits.
       exitInstallChecked = true;
       event.preventDefault();
+      // Getting it ready takes some seconds; the person is done with Noyce.
+      window?.hide();
       void handOverUpdate(true).finally(() => app.quit());
       return;
     }
@@ -740,6 +745,8 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
     if (!tray) app.quit();
   });
   app.whenReady().then(start).catch(() => {
+    // Nobody is there to read it: the update helper puts the old version back.
+    if (updateCheck) { app.exit(1); return; }
     dialog.showErrorBox('Noyce could not start', 'Check that the local daemon is installed and try again.');
     app.exit(1);
   });

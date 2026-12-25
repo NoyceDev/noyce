@@ -30,17 +30,21 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
  */
 export const RUN_WORKFLOWS = { '--package-run': 'release-build.yml', '--ci-run': 'ci.yml', '--npm-run': 'npm-release-build.yml' };
 
+const SHIPPED = [
+  'release-windows-x64', 'desktop-windows-11-arm-arm64', 'desktop-ubuntu-22.04-x64', 'desktop-macos-15-intel-x64', 'desktop-macos-15-arm64',
+  'native-aarch64-apple-darwin', 'native-x86_64-apple-darwin', 'native-aarch64-unknown-linux-gnu', 'native-x86_64-unknown-linux-gnu',
+];
+const CLI_ARCHIVES = ['cli-archive-win32-arm64', 'cli-archive-linux-x64-musl'];
+
 /**
- * The artifacts the release downloads: prepare takes `windows` from the release-build.yml run; finish takes
- * `release` from that run and `npm` from the npm-release-build.yml run. release-runs.test.mjs checks the workflows upload them.
+ * The artifacts the release downloads: prepare takes `prepare` from the release-build.yml run and `cli` from the
+ * npm-release-build.yml run; finish takes `release` and `npm` from the same runs. release-runs.test.mjs checks the workflows upload them.
  */
 export const ARTIFACTS = {
-  windows: ['release-windows-x64', 'release-windows-arm64', 'desktop-windows-11-arm-arm64'],
-  release: [
-    'release-windows-x64', 'desktop-windows-11-arm-arm64', 'desktop-ubuntu-22.04-x64', 'desktop-macos-15-intel-x64', 'desktop-macos-15-arm64',
-    'native-aarch64-apple-darwin', 'native-x86_64-apple-darwin', 'native-aarch64-unknown-linux-gnu', 'native-x86_64-unknown-linux-gnu',
-  ],
-  npm: ['npm-extra-win32-arm64', 'npm-extra-linux-x64-musl', 'cli-archive-win32-arm64', 'cli-archive-linux-x64-musl'],
+  prepare: [...SHIPPED, 'release-windows-arm64'],
+  cli: CLI_ARCHIVES,
+  release: SHIPPED,
+  npm: ['npm-extra-win32-arm64', 'npm-extra-linux-x64-musl', ...CLI_ARCHIVES],
 };
 
 /** `gh run download` arguments for `names` only. */

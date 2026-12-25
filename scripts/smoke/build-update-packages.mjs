@@ -54,6 +54,8 @@ try {
   copyFileSync(path.join(root, 'LICENSE'), path.join(desktop, 'staging', 'LICENSE'));
 } catch { mkdirSync(path.join(desktop, 'staging'), { recursive: true }); copyFileSync(path.join(root, 'LICENSE'), path.join(desktop, 'staging', 'LICENSE')); }
 copyFileSync(path.join(root, 'web/public/downloads/THIRD_PARTY_NOTICES.html'), path.join(desktop, 'staging', 'THIRD_PARTY_NOTICES.html'));
+// Electron downloads itself the first time it is asked for.
+run('node', ['-e', "require('electron')"], { cwd: desktop });
 run('node', ['desktop-notices.cjs'], { cwd: desktop });
 const main = path.join(desktop, 'dist', 'main.js');
 try {
