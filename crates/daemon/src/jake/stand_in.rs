@@ -3,7 +3,7 @@
 //! them on the real database), computers that reach it, and a time that moves only when a test
 //! says so.
 
-use super::account::{Seated, Storage};
+use super::account::{Seated, Storage, WAITING};
 use super::devices_cloud::{CloudError, bytea, hex, unhex};
 use super::house::{House, Moment, Seat, World};
 use super::sign_ins;
@@ -462,9 +462,10 @@ impl Storage for Line {
         }))
     }
 
-    fn waiting(&self) -> BoxFuture<'_, Result<Vec<Message>, CloudError>> {
-        Box::pin(self.ask("waiting", Vec::new(), |kept| {
+    fn waiting(&self, skip: usize) -> BoxFuture<'_, Result<Vec<Message>, CloudError>> {
+        Box::pin(self.ask("waiting", Vec::new(), move |kept| {
             let waits = kept.inbox.iter().filter(|it| !it.1);
+            let waits = waits.skip(skip).take(WAITING);
             Ok(waits.map(|it| it.0.clone()).collect())
         }))
     }

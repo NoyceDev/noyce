@@ -38,10 +38,10 @@ function server() {
   };
   it.say = (id, text) => it.put(`said/${id}`, { text, at });
   /** What the computer that writes says of all of it, with every change. */
-  it.all = async () => {
-    const name = await itemName(key, 'all');
+  it.all = async (with_ = key) => {
+    const name = await itemName(with_, 'all');
     const there = [...it.rows.values()].filter((row) => !row.deleted && row.name !== name);
-    return it.put('all', await sumOf(there.map((row) => createHash('sha256').update(row.sealed, 'hex').digest('hex'))));
+    return it.put('all', await sumOf(there.map((row) => createHash('sha256').update(row.sealed, 'hex').digest('hex'))), { with_ });
   };
   it.cloud = {
     holder: async () => { asks('holder'); return it.none ? null : { generation: it.generation, position: it.position, swept: it.swept }; },
@@ -186,10 +186,13 @@ test('an account that leaves things out takes nothing from this device', async (
   const row = await there.put('said/s4', { text: 'Message 4', at }, { all: version + 1 });
   const two = phoneOf(there);
   await two.jake.sync();
-  there.rows.delete(row.name);
+  // One that names no version takes nothing back.
+  const none = await there.put('said/s5', { text: 'Message 5', at }, { all: 'x' });
+  await two.jake.sync();
+  for (const it of [row, none]) there.rows.delete(it.name);
   there.swept = ++there.position;
   await two.jake.sync();
-  assert.deepEqual([await two.texts(), await two.note()], [[...all, 'Message 4'], OLDER_COPY]);
+  assert.deepEqual([await two.texts(), await two.note()], [[...all, 'Message 4', 'Message 5'], OLDER_COPY]);
   // The computer that has him writes it again, and this device goes along.
   there.rows = new Map(honest);
   there.rows.delete(await itemName(key, 'said/s1'));
@@ -198,6 +201,31 @@ test('an account that leaves things out takes nothing from this device', async (
   const again = phoneOf(there, { shelf: one.shelf });
   await again.jake.sync();
   assert.deepEqual([await again.texts(), await again.note()], [['Message 1, changed', 'Message 2', 'Message 3'], null]);
+});
+
+test('what a removed device said of the sum ends with its key', async () => {
+  // A version that nobody reaches, and what is no version.
+  for (const all of [Number.MAX_SAFE_INTEGER, 1e300, 1.5, 'x', [9], { a: 1 }]) {
+    const there = server();
+    await there.say('s1', 'Message 1');
+    await there.put('said/s2', { text: 'Message 2', at }, { all });
+    await there.all();
+    const one = phoneOf(there);
+    await one.jake.sync();
+    assert.deepEqual(await one.texts(), ['Message 1', 'Message 2']);
+    // It is removed, and the computer that has him seals everything with the next key. What it
+    // left is deleted, and the account has cleared that away.
+    there.generation = 3;
+    there.swept = there.rows.get(await itemName(key, 'all')).position + 1;
+    there.position += 1;
+    there.rows.delete(await itemName(key, 'said/s2'));
+    await there.put('said/s1', { text: 'Message 1', at }, { with_: next });
+    await there.all(next);
+    one.keys = newest;
+    one.jake.mustFollow = true;
+    await one.jake.sync();
+    assert.deepEqual([await one.texts(), await one.note()], [['Message 1'], null], JSON.stringify(all));
+  }
 });
 
 test('a server that rolls back, swaps or forges is noticed, and this device keeps what it had', async () => {

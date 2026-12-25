@@ -354,6 +354,7 @@ const OLDER: &str = "Your account answered with an older state of Jake than this
 const WRONG: &str = "Something of Jake's in your account was not written by one of your devices. This computer kept what it had.";
 const MISSING: &str = "Your account shows an older state of Jake: things this computer has are missing there, and nothing proves that you deleted them. They stay here, and the computer that has him writes them again.";
 const UNREAD: &str = "A message for Jake that waits in your account could not be read or kept here. It stays there. If you miss an answer, write it again.";
+const GIVEN_UP: &str = "A message for Jake waited in your account for 30 days and could not be read or kept here. It was given up. If you miss an answer, write it again.";
 const UNSENT: &str = "Something you left for Jake on this computer can no longer be sent. If you miss an answer, write it again.";
 const NEWER: &str =
     "A newer Noyce wrote something of Jake's that this one cannot read. Update Noyce here.";
@@ -1136,7 +1137,10 @@ impl House {
             // What went wrong the last time is said again when it still does. What was lost is
             // said only once.
             let mut state = self.state();
-            let stays = matches!(state.trouble.as_deref(), Some(UNREACHED | UNSENT));
+            let stays = matches!(
+                state.trouble.as_deref(),
+                Some(UNREACHED | UNSENT | GIVEN_UP)
+            );
             if state.failures > 0 && !stays {
                 state.trouble = None;
             }
@@ -1380,6 +1384,7 @@ impl House {
                         Err(error) => {
                             tracing::warn!("a message for Jake could not be kept: {error}");
                             waits.unread += 1;
+                            waits.stuck.extend(it.old.then_some(it.id));
                             continue;
                         }
                     };
@@ -1405,10 +1410,16 @@ impl House {
                 }
             }
         }
+        let now = self.world.now().at;
+        let gone = self.account.give_up(seat, epoch, waits.stuck, now).await?;
         let mut state = self.state();
         state.told.waiting = 0;
         state.changed = true;
-        if waits.newer > 0 {
+        if gone > 0 {
+            state.trouble = Some(GIVEN_UP.to_owned());
+        } else if state.trouble.as_deref() == Some(GIVEN_UP) {
+            // What still waits does not take its place: nobody might have seen it.
+        } else if waits.newer > 0 {
             state.trouble = Some(NEWER.to_owned());
         } else if waits.unread > 0 {
             state.trouble = Some(UNREAD.to_owned());
