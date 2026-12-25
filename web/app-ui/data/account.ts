@@ -914,7 +914,7 @@ export class AccountSource implements Source {
             language: preview.language,
             attachment: true,
             // The desktop reads a document; without it there is nothing to show.
-            ...(preview.kind === 'document' || !browserDraws(name) ? {} : ['image', 'svg', 'pdf'].includes(preview.kind)
+            ...(preview.kind === 'document' || preview.kind === 'binary' || !browserDraws(name) ? {} : ['image', 'svg', 'pdf'].includes(preview.kind)
               ? { data_url: `data:${mime};base64,${String(request.data_base64)}` }
               : { content: atob(String(request.data_base64)) }),
           };

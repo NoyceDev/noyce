@@ -290,6 +290,9 @@ enum Commands {
     #[command(hide = true)]
     ReadDocument {
         file: PathBuf,
+        /// A file inside it to read instead, and again for one inside that.
+        #[arg(long = "in", value_name = "NAME")]
+        within: Vec<String>,
         /// A picture inside it.
         #[arg(long)]
         entry: Option<String>,
@@ -460,6 +463,7 @@ async fn run() -> Result<()> {
         }
         Commands::ReadDocument {
             file,
+            within,
             entry,
             shown,
             copy,
@@ -471,7 +475,7 @@ async fn run() -> Result<()> {
                 None if copy => Piece::Copy,
                 None => Piece::Words,
             };
-            let read = extract(&file, piece).map_err(|why| anyhow::anyhow!("{CANNOT}{why}"))?;
+            let read = extract(&file, &within, piece).map_err(|why| anyhow::anyhow!("{CANNOT}{why}"))?;
             std::io::Write::write_all(&mut std::io::stdout(), &read).map_err(Into::into)
         }
         Commands::PtyHost {

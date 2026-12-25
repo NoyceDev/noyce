@@ -102,7 +102,7 @@ const VIEWERS: Record<FileKind, Viewer> = {
   svg: picture,
   pdf: (file, _text, { read }) => (file.dataUrl || read) && <PdfFile key={file.path} file={file} read={read} />,
   document: words,
-  binary: () => null,
+  binary: words,
 };
 
 /**
@@ -133,9 +133,9 @@ export function FileContents({ file, text, asCode = false, onLink, picture: load
   const shown = children ?? ((!asCode ? VIEWERS[kind] : kind === 'svg' ? words : code)(file, text, { onLink, picture: load, read, onEscape }) || null);
   if (!shown) return otherwise;
   return (
-    <div ref={root} className="file-body">
+    <><div ref={root} className="file-body">
       {shown}
       {SELECTS[kind] !== 'area' && <FileSelection root={root} path={file.path} language={file.language} note={note} editor={editor} />}
-    </div>
+    </div>{kind === 'binary' && otherwise}</>
   );
 }

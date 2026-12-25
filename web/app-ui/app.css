@@ -1690,6 +1690,11 @@ span.diff-ln { cursor: default; }
 .text-around { position: sticky; right: 8px; margin-left: auto; padding: 0 8px; background: var(--canvas); font: var(--t-small)/1.6 var(--font); }
 .doc-table [data-comment] { box-shadow: inset -3px 3px 0 -1px var(--warn); }
 .doc-formula { color: var(--muted); font-family: var(--mono); }
+.doc-file { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+@media (pointer: coarse) { .doc-file { min-height: 44px; } }
+.doc-file:hover { background: var(--hover); }
+.doc-file > :is(svg, .small) { flex: none; }
+:is(.doc-file, .doc-bar) > .small { margin: 0; }
 .doc-picture button { display: block; max-width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
 .doc-picture img { display: block; max-width: 100%; max-height: 420px; border-radius: var(--r-sm); }
 @container doc (max-width: 620px) {

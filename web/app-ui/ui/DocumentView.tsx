@@ -3,8 +3,8 @@
 // shape (crates/core/src/document.rs), so a new one needs nothing here. Nothing is parsed here and
 // everything is shown as text: a file cannot put a link, a script or a web address in this page.
 
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import { reason } from './format';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { bytes, reason } from './format';
 import { highlightLines } from './highlight';
 import { Icon } from './Icon';
 import { ImageViewer } from './ImageViewer';
@@ -24,6 +24,7 @@ type Block = { asides?: Aside[] } & (
   | { type: 'table'; title: string; rows: Row[] }
   | { type: 'code'; title: string; language: string; text: string }
   | { type: 'markdown'; text: string }
+  | { type: 'file'; name: string; entry: string; size?: number }
   | { type: 'picture'; alt: string; entry: string }
 );
 interface Column { name: string; holds?: string }
@@ -32,7 +33,7 @@ interface Fact { group: string; name: string; value: string }
 interface Doc { notes: string[]; facts: Fact[]; parts: Part[] }
 
 /** Asks the desktop for a piece of the document, a picture inside it (`''` is the file itself), or lines of a long text. */
-export type ReadDocument = (ask: { part?: number; from?: number; picture?: string; text?: true; find?: string }) => Promise<{ document?: unknown; picture?: unknown; window?: unknown }>;
+export type ReadDocument = (ask: { part?: number; from?: number; picture?: string; text?: true; find?: string; inside?: string[] }) => Promise<{ document?: unknown; picture?: unknown; window?: unknown }>;
 
 const size = (part: Part) => (part.grid?.length || part.blocks.length);
 /** `part` with the rows or blocks that come after what is there. */
@@ -126,13 +127,18 @@ function Picture({ alt, entry, read, onOpen }: { alt: string; entry: string; rea
   );
 }
 
-function BlockView({ block, read, onOpen, onLink }: { block: Block; read: ReadDocument; onLink: (event: React.MouseEvent) => void; onOpen: (picture: { src: string; entry: string }) => void }) {
+/** A file inside this one, in an archive or attached to an email. */
+interface Entered { name: string; entry: string }
+
+function BlockView({ block, read, onOpen, onEnter, onLink }: { block: Block; read: ReadDocument; onEnter: (file: Entered) => void; onLink: (event: React.MouseEvent) => void; onOpen: (picture: { src: string; entry: string }) => void }) {
   let body: ReactNode;
   let asides = block.asides ?? [];
   if (block.type === 'heading') body = <div className="doc-heading" role="heading" aria-level={Math.min(block.level + 1, 6)} data-level={Math.min(block.level, 4)}><Words runs={block.text} /></div>;
   else if (block.type === 'item') body = <div className="doc-item" style={{ marginLeft: `${1.2 + block.level * 1.4}em` }} data-ordered={block.ordered || undefined}><Words runs={block.text} /></div>;
   else if (block.type === 'text') body = <p><Words runs={block.text} /></p>;
-  else if (block.type === 'markdown') body = <MarkdownView text={block.text} onLink={onLink} inside />;
+  else if (block.type === 'file') {
+    body = <button type="button" className="doc-file" title={`Open ${block.name}`} onClick={() => onEnter(block)}><Icon name="file" size={14} /><span className="grow">{block.name}</span>{block.size != null && <span className="faint small">{bytes(block.size)}</span>}</button>;
+  } else if (block.type === 'markdown') body = <MarkdownView text={block.text} onLink={onLink} inside />;
   else if (block.type === 'code') {
     body = <div className="doc-code">{block.title && <p className="doc-caption">{block.title}</p>}<pre tabIndex={0} role="region" aria-label={block.title || 'Code'}><code dangerouslySetInnerHTML={{ __html: highlightLines(block.text, block.language).join('\n') }} /></pre></div>;
   } else if (block.type === 'picture') body = <Picture {...block} read={read} onOpen={onOpen} />;
@@ -147,12 +153,14 @@ function BlockView({ block, read, onOpen, onLink }: { block: Block; read: ReadDo
 const stay = (event: React.MouseEvent) => event.preventDefault();
 
 /** Shows what `read` finds in the file. `tools` go in the bar at the top. */
-export function DocumentView({ path, name, read, tools, onLink = stay }: { path: string; name: string; read: ReadDocument; tools?: ReactNode; onLink?: (event: React.MouseEvent) => void }) {
+export function DocumentView({ path, name, read, tools, onLink = stay, within }: { path: string; name: string; read: ReadDocument; tools?: ReactNode; /** Which file inside the one at `path` this is. */ within?: string[]; onLink?: (event: React.MouseEvent) => void }) {
   const [doc, setDoc] = useState<Doc | null>(null);
   const [at, setAt] = useState(0);
   const [failed, setFailed] = useState('');
   const [busy, setBusy] = useState(false);
   const [picture, setPicture] = useState<{ src: string; entry: string } | null>(null);
+  const [entered, setEntered] = useState<Entered | null>(null);
+  const inside = useMemo<ReadDocument>(() => (ask) => read({ ...ask, inside: [entered?.entry ?? '', ...(ask.inside ?? [])] }), [read, entered]);
   const page = useRef<HTMLDivElement>(null);
   const asked = useRef(new Set<string>());
 
@@ -169,7 +177,7 @@ export function DocumentView({ path, name, read, tools, onLink = stay }: { path:
       setFailed(reason(error, 'The desktop did not answer.'));
     }).finally(() => setBusy(false));
   }, [read]);
-  useEffect(() => { asked.current.clear(); setDoc(null); setAt(0); setPicture(null); load({}); }, [load]);
+  useEffect(() => { asked.current.clear(); setDoc(null); setAt(0); setPicture(null); setEntered(null); load({}); }, [load]);
 
   const part = doc?.parts[at];
   // A long file comes in pieces: this one is not here yet.
@@ -190,11 +198,15 @@ export function DocumentView({ path, name, read, tools, onLink = stay }: { path:
       </div>
     );
   }
+  if (entered) {
+    return <DocumentView path={path} name={entered.name} read={inside} within={[...(within ?? []), entered.name]} onLink={onLink}
+      tools={<button type="button" className="btn" onClick={() => setEntered(null)}><Icon name="back" size={14} /> {name}</button>} />;
+  }
   if (picture) {
     return (
       <div className="doc-view">
         <div className="doc-bar"><button type="button" className="btn" onClick={() => setPicture(null)}>Back to {name}</button></div>
-        <ImageViewer src={picture.src} alt={picture.entry.split('/').pop() ?? name} path={`${path}/${picture.entry}`} onEscape={() => setPicture(null)} autoFocus />
+        <ImageViewer src={picture.src} alt={picture.entry.split('/').pop() || name} path={[path, ...(within ?? []), picture.entry].filter(Boolean).join('/')} onEscape={() => setPicture(null)} autoFocus />
       </div>
     );
   }
@@ -209,6 +221,7 @@ export function DocumentView({ path, name, read, tools, onLink = stay }: { path:
   return (
     <div className="doc-view">
       {(tools || doc.parts.length > 1) && <div className="doc-bar">
+        {tools && within && tools}
         {doc.parts.length > 1 && <>
           <button type="button" className="icon-btn" aria-label={`Previous ${what}`} title={`Previous ${what}`} disabled={at === 0} onClick={() => go(at - 1)}><Icon name="chevronLeft" size={16} /></button>
           <Select aria-label={`Choose a ${what}`} value={String(at)} onValueChange={(value) => go(Number(value))}>
@@ -217,12 +230,11 @@ export function DocumentView({ path, name, read, tools, onLink = stay }: { path:
           <button type="button" className="icon-btn" aria-label={`Next ${what}`} title={`Next ${what}`} disabled={at === doc.parts.length - 1} onClick={() => go(at + 1)}><Icon name="chevronRight" size={16} /></button>
           <span className="faint small">{at + 1} of {doc.parts.length}</span>
         </>}
-        <span className="grow" />
-        {tools}
+        {!within && <><span className="grow" />{tools}</>}
       </div>}
       <div ref={page} className="doc-page" role="region" aria-label={`${name}, ${label(part)}`} tabIndex={0} data-kind={part.kind}
         data-page={part.kind === 'page' ? at + 1 : undefined}
-        data-place={part.kind === 'slide' ? `slide ${at + 1}` : sheet && part.name ? `${part.kind} ${part.name}` : undefined}>
+        data-place={[...(within ?? []), part.kind === 'slide' ? `slide ${at + 1}` : sheet && part.name ? `${part.kind} ${part.name}` : ''].filter(Boolean).join(', ') || undefined}>
         {doc.notes.map((note) => <p key={note} className="doc-note" role="note">{note}</p>)}
         {at === 0 && groups.map((group) => (
           <details key={group} className="doc-facts"><summary>{group}</summary>
@@ -238,7 +250,7 @@ export function DocumentView({ path, name, read, tools, onLink = stay }: { path:
         {part.rows != null && here >= part.total && <p className="faint">Showing the first {part.total.toLocaleString('en')} of {part.rows.toLocaleString('en')} rows. The agent can read the rest from the file.</p>}
         {table && !part.grid?.length && <p className="faint">This table has no rows.</p>}
         {sheet && <Beside asides={part.grid?.flatMap((row) => row.cells.flatMap((cell) => cell.asides ?? [])) ?? []} />}
-        {part.blocks.map((block, i) => <BlockView key={`${at}-${i}`} block={block} read={read} onOpen={setPicture} onLink={onLink} />)}
+        {part.blocks.map((block, i) => <BlockView key={`${at}-${i}`} block={block} read={read} onOpen={setPicture} onEnter={setEntered} onLink={onLink} />)}
         {!here && !asides.length && !table && <p className="faint">{busy ? 'Loading...' : `Nothing to read on this ${what === 'text' ? 'page' : what}.`}</p>}
         {failed && <LoadError what="the rest" reason={failed} recovery="Choose Retry." onRetry={() => load({ part: at, from: here })} compact />}
         {here > 0 && here < part.total && <p className="doc-more"><span className="faint">{sheet ? `Showing ${here} of ${part.total} rows that are not empty.` : `Showing the first ${here} of ${part.total} pieces.`}</span> <button type="button" className="btn" disabled={busy} onClick={() => load({ part: at, from: here })}>{busy ? 'Loading...' : 'Show more'}</button></p>}

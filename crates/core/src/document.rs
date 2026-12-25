@@ -152,6 +152,15 @@ pub enum Body {
         /// As it was written.
         text: String,
     },
+    /// A file inside the file: in an archive, or attached to an email.
+    File {
+        /// What it is called, with its folders.
+        name: String,
+        /// How to ask for it.
+        entry: String,
+        /// Its size in bytes, when the file says.
+        size: Option<u64>,
+    },
     /// A picture inside the file.
     Picture {
         /// Its description for people who cannot see it; empty for none.
@@ -528,6 +537,23 @@ pub fn words(runs: &[Run]) -> String {
     out
 }
 
+/// A size for people: `15 KB`, `3.2 MB`.
+#[must_use]
+pub fn bytes_said(bytes: u64) -> String {
+    let (unit, name) = match bytes {
+        0..1_000 => return format!("{bytes} bytes"),
+        1_000..1_000_000 => (1_000, "KB"),
+        1_000_000..1_000_000_000 => (1_000_000, "MB"),
+        _ => (1_000_000_000, "GB"),
+    };
+    let tenths = bytes / (unit / 10);
+    if tenths >= 100 {
+        format!("{} {name}", counted(tenths / 10))
+    } else {
+        format!("{}.{} {name}", tenths / 10, tenths % 10)
+    }
+}
+
 fn said_by(by: &str) -> String {
     if by.is_empty() {
         String::new()
@@ -573,6 +599,11 @@ fn block_text(out: &mut String, body: &Body) {
             writeln!(out, "{fence}{language}\n{}\n{fence}", text.trim_end())
         }
         Body::Markdown { text } => writeln!(out, "{}", text.trim_end()),
+        Body::File { name, size, .. } => {
+            let size = size.map(|it| format!(" ({})", bytes_said(it)));
+            writeln!(out, "- File: {name}{}", size.unwrap_or_default())
+        }
+        Body::Picture { alt, entry } if entry.is_empty() => writeln!(out, "[Picture: {alt}]"),
         Body::Picture { alt, entry } if alt.is_empty() => writeln!(out, "[Picture: {entry}]"),
         Body::Picture { alt, entry } => writeln!(out, "[Picture: {alt} ({entry})]"),
     };

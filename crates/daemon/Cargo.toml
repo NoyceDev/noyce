@@ -37,6 +37,8 @@ roxmltree = { workspace = true }
 async-imap = { workspace = true }
 mail-parser = { workspace = true }
 lettre = { workspace = true }
+sevenz-rust2 = { workspace = true }
+cfb = { workspace = true }
 lopdf = { workspace = true }
 flate2 = { workspace = true }
 parquet = { workspace = true }

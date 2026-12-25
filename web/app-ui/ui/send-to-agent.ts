@@ -19,8 +19,8 @@ export const SELECTS = {
   pdf: 'both',
   // Pictures inside it open in the picture viewer, which selects areas.
   document: 'text',
-  // Not shown at all (Open in external app instead), so there is nothing to select.
-  binary: null,
+  // What kind of file it is, or the list of files in it.
+  binary: 'text',
 } as const satisfies Record<string, 'text' | 'area' | 'both' | null>;
 export type FileKind = keyof typeof SELECTS;
 

@@ -1204,7 +1204,7 @@ export const UNSENT = "Noyce shows what is in this file once you send it. It is 
 /** Builds an isolated local preview for a file selected before send. */
 export async function previewLocalFile(file: File): Promise<Preview> {
   const { kind, language } = attachmentPreviewKind(file.name);
-  if (kind === 'document' || !browserDraws(file.name)) return { path: file.name, name: file.name, kind, language, truncated: false, inRepo: false, unsent: true };
+  if (kind === 'document' || kind === 'binary' || !browserDraws(file.name)) return { path: file.name, name: file.name, kind, language, truncated: false, inRepo: false, unsent: true };
   if (kind === 'image' || kind === 'svg' || kind === 'pdf') {
     return { unsent: true, path: file.name, name: file.name, kind, language, dataUrl: await readDataUrl(file), truncated: false, inRepo: false };
   }

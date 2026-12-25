@@ -128,6 +128,39 @@
     "reads": "The columns and the first 200 rows."
   },
   {
+    "group": "Email and archives",
+    "name": "Email",
+    "extensions": [
+      "eml",
+      "msg"
+    ],
+    "kind": "document",
+    "reads": "Who it is from and to, its text, and the files attached to it. Each one opens on its own."
+  },
+  {
+    "group": "Email and archives",
+    "name": "Saved web pages",
+    "extensions": [
+      "mht",
+      "mhtml"
+    ],
+    "kind": "document",
+    "reads": "The text and pictures of the page."
+  },
+  {
+    "group": "Email and archives",
+    "name": "Archives",
+    "extensions": [
+      "zip",
+      "tar",
+      "tgz",
+      "gz",
+      "7z"
+    ],
+    "kind": "document",
+    "reads": "The list of files in it. One file at a time is opened; nothing is unpacked to the disk."
+  },
+  {
     "group": "Pictures",
     "name": "PNG, JPEG, WebP and GIF",
     "extensions": [

@@ -45,7 +45,7 @@ startxref
 707
 %%EOF";
 
-const FILES: [&str; 12] = [
+const FILES: [&str; 17] = [
     "brief.docx",
     "talk.pptx",
     "budget.xlsx",
@@ -58,6 +58,11 @@ const FILES: [&str; 12] = [
     "logo.svg",
     "shop.db",
     "visits.parquet",
+    "goods.zip",
+    "goods.tar.gz",
+    "goods.7z",
+    "letter.eml",
+    "saved.mht",
 ];
 
 fn fixture(name: &str) -> PathBuf {
@@ -109,7 +114,12 @@ fn a_torn_or_changed_file_is_refused_or_read_and_never_a_crash() {
         let half = read(&whole[..whole.len() / 2]);
         match name.rsplit('.').next() {
             // Text has no end that could be missing, and SQLite reads the pages that are there.
-            Some("csv" | "tsv" | "html" | "db") => {}
+            Some("csv" | "tsv" | "html" | "db" | "eml" | "mht") => {}
+            // The files before the end are listed.
+            Some("gz") => assert!(
+                half.unwrap().notes[0].contains("end of this archive"),
+                "{name}"
+            ),
             // Half a PDF still has pages, and says that some may be missing.
             Some("pdf") => {
                 let notes = half.unwrap().notes;
@@ -140,8 +150,8 @@ fn a_file_noyce_cannot_read_says_why() {
     for (file, why) in [
         (&old, Unreadable::Old),
         (&locked, Unreadable::Locked),
-        (&other, Unreadable::Unknown),
-        (&odt, Unreadable::Unknown),
+        (&other, Unreadable::Damaged),
+        (&odt, Unreadable::Damaged),
         (&bomb, Unreadable::Damaged),
         (&b"just words".to_vec(), Unreadable::Damaged),
         (&Vec::new(), Unreadable::Damaged),
@@ -297,5 +307,174 @@ async fn the_console_gets_a_piece_at_a_time_and_the_pictures() {
     ] {
         let refused = ask("talk.pptx", json!({"picture": entry})).await;
         assert_eq!(refused["type"], "error", "{entry}");
+    }
+}
+
+fn within(name: &str, path: &[&str], piece: Piece<'_>) -> Result<Vec<u8>, Unreadable> {
+    let path: Vec<_> = path.iter().map(|it| (*it).to_owned()).collect();
+    extract(&fixture(name), &path, piece)
+}
+
+/// What a file inside a file says, or why not.
+fn said(name: &str, path: &[&str]) -> String {
+    let words = within(name, path, Piece::Words).unwrap();
+    let words: Result<Document, String> = serde_json::from_slice(&words).unwrap();
+    words.map_or_else(|why| why, |it| it.text("inside"))
+}
+
+#[test]
+fn one_file_in_an_archive_is_opened_and_none_is_written_anywhere() {
+    for archive in ["goods.zip", "goods.tar.gz", "goods.7z"] {
+        assert!(
+            said(archive, &["docs/brief.docx"]).contains("Opening"),
+            "{archive}"
+        );
+        assert!(
+            said(archive, &["docs/notes.md"]).contains("Buy **flour**."),
+            "{archive}"
+        );
+        assert!(
+            said(archive, &["shop.db"]).contains("daily visits"),
+            "{archive}"
+        );
+        assert!(
+            said(archive, &["blob.bin"]).contains(
+                "| SHA-256 | 785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9 |"
+            ),
+            "{archive}"
+        );
+        let photo = within(archive, &["photo.bmp"], Piece::Shown).unwrap();
+        assert_eq!(corners(&photo).len(), 3, "{archive}");
+        assert!(within(archive, &["not there"], Piece::Words).is_err());
+    }
+    // Its name is only a name.
+    for archive in ["goods.zip", "goods.tar.gz"] {
+        assert!(said(archive, &["../../escape.txt"]).contains("stays in the archive"));
+    }
+    let long = format!("a/{}end.txt", "very-long-folder-name/".repeat(6));
+    assert!(said("goods.tar.gz", &[&long]).contains("found"));
+    let deep = ["a"; DEEPEST + 1];
+    assert_eq!(
+        within("goods.zip", &deep, Piece::Words).err(),
+        Some(Unreadable::TooLarge)
+    );
+}
+
+/// 200 MB of zeros in 200 KB, and in an archive inside an archive.
+#[test]
+fn a_bomb_is_listed_and_not_unpacked() {
+    use std::io::Write as _;
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    for _ in 0..200 {
+        gzip.write_all(&vec![0; 1024 * 1024]).unwrap();
+    }
+    let gzip = gzip.finish().unwrap();
+    let listed = parse(&gzip, "zeros.gz").unwrap().text("a");
+    assert!(listed.contains("- File: zeros (209 MB)"), "{listed}");
+    assert_eq!(
+        inside(&gzip, "zeros.gz", "zeros").err(),
+        Some(Unreadable::TooLarge)
+    );
+}
+
+#[tokio::test]
+async fn an_email_comes_with_the_words_of_its_files() {
+    let made = made(&fixture("letter.eml"), "letter.eml").await;
+    let text = String::from_utf8_lossy(&made[0].1);
+    for words in [
+        "Bread for M\u{fc}nchen",
+        "Ana Mill <ana@example.com>",
+        "D\u{fc}sseldorf",
+        "[inserted by Ana: 10 March]",
+        "How much is the rye?",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    let shown = reply(&fixture("letter.eml"), &json!({"picture": "1"})).await;
+    assert!(
+        shown["picture"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png"),
+        "{shown}"
+    );
+    let answer = reply(&fixture("letter.eml"), &json!({"inside": ["4"]})).await;
+    assert!(
+        answer.to_string().contains("How much is the rye?"),
+        "{answer}"
+    );
+}
+
+/// An Outlook message; nothing here writes one but Outlook, so it is put together from streams.
+fn outlook() -> Vec<u8> {
+    use std::io::Write as _;
+    let mut file = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+    let wide = |it: &str| -> Vec<u8> { it.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let mut head = vec![0; 32];
+    head.extend([0x40, 0, 0x39, 0, 6, 0, 0, 0]);
+    head.extend(((1_767_342_600_i64 + 11_644_473_600) * 10_000_000).to_le_bytes());
+    file.create_storage("/__attach_version1.0_#00000000")
+        .unwrap();
+    for (name, bytes) in [
+        ("/__properties_version1.0", head),
+        ("/__substg1.0_0037001F", wide("Rye order")),
+        ("/__substg1.0_0C1A001F", wide("Zo\u{eb}")),
+        ("/__substg1.0_5D01001F", wide("zoe@example.com")),
+        ("/__substg1.0_0E04001F", wide("Ben")),
+        ("/__substg1.0_1000001F", wide("Two loaves.\r\n\r\nThanks")),
+        (
+            "/__attach_version1.0_#00000000/__substg1.0_3707001F",
+            wide("notes.md"),
+        ),
+        (
+            "/__attach_version1.0_#00000000/__substg1.0_37010102",
+            b"# Dark".to_vec(),
+        ),
+    ] {
+        file.create_stream(name).unwrap().write_all(&bytes).unwrap();
+    }
+    file.flush().unwrap();
+    file.into_inner().into_inner()
+}
+
+#[test]
+fn an_outlook_message_is_an_email() {
+    let bytes = outlook();
+    let text = parse(&bytes, "order.msg").unwrap().text("order.msg");
+    for words in [
+        "Subject: Rye order",
+        "Zo\u{eb} <zoe@example.com>",
+        "To: Ben",
+        "2026-01-02T08:30:00Z",
+        "Two loaves.\n\nThanks",
+        "- File: notes.md (6 bytes)",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    assert_eq!(
+        inside(&bytes, "order.msg", "1").unwrap(),
+        (b"# Dark".to_vec(), "notes.md".to_owned())
+    );
+    for end in (0..bytes.len()).step_by(61) {
+        let _ = parse(&bytes[..end], "order.msg");
+        let mut bent = bytes.clone();
+        bent[end] ^= 0x15;
+        let _ = parse(&bent, "order.msg");
+    }
+}
+
+#[tokio::test]
+async fn a_file_of_any_kind_says_what_it_is() {
+    let folder = tempfile::tempdir().unwrap();
+    for (name, bytes, kind) in [
+        ("setup.exe", &b"MZ\x90\0\x03\0"[..], "Program for Windows"),
+        ("what", &b"\0\x01\x02\xff"[..], "Not known"),
+    ] {
+        let path = folder.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(save_made(&path).await, [TEXT_SUFFIX]);
+        let text =
+            std::fs::read_to_string(folder.path().join(format!("{name}{TEXT_SUFFIX}"))).unwrap();
+        assert!(text.contains(kind) && text.contains("SHA-256"), "{text}");
     }
 }

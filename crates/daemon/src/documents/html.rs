@@ -318,7 +318,12 @@ impl Page {
                 }
             }
             "img" => {
-                if let Some(alt) = tag.attr("alt").filter(|it| !it.trim().is_empty()) {
+                let alt = tag.attr("alt").unwrap_or_default();
+                if self.tables.is_empty() {
+                    self.end();
+                    let (alt, entry) = (alt.trim().to_owned(), tag.attr("src").unwrap_or_default());
+                    self.blocks.push(Body::Picture { alt, entry }.into());
+                } else if !alt.trim().is_empty() {
                     flow(&mut self.text, &format!("[Picture: {}]", alt.trim()));
                 }
             }
@@ -399,8 +404,31 @@ impl Page {
     }
 }
 
-/// The blocks of a page or a piece of one.
+/// The blocks of a page or a piece of one, whose pictures are not at hand.
 pub(super) fn blocks(html: &str) -> Vec<Block> {
+    with_pictures(html, |_| None)
+}
+
+/// The blocks of a page. `find` tells what a picture it names is called in the file the page is
+/// from; of the others only their description is kept.
+pub(super) fn with_pictures(html: &str, find: impl Fn(&str) -> Option<String>) -> Vec<Block> {
+    let found = every_block(html).into_iter().filter_map(|mut it| {
+        if let Body::Picture { alt, entry } = &mut it.body {
+            match find(entry) {
+                Some(name) => *entry = name,
+                None if alt.is_empty() => return None,
+                None => {
+                    let text = plain(&format!("[Picture: {alt}]"));
+                    it.body = Body::Text { text };
+                }
+            }
+        }
+        Some(it)
+    });
+    found.collect()
+}
+
+fn every_block(html: &str) -> Vec<Block> {
     let mut page = Page::default();
     let mut rest = html;
     let mut hidden: Option<String> = None;

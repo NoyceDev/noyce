@@ -45,6 +45,7 @@ const SAMPLES: Record<string, Sample> = {
   image: { file: 'shots/login.png', data_url: png, area: /^Part of `shots\/login\.png` \(from \d+, \d+ to \d+, \d+ of 10 x 10 pixels\), attached as `login-area-\w+\.png`:$/ },
   svg: { file: 'art/logo.svg', data_url: svg(400, 200), words: 'Text', drag: cells, quote: '`art/logo.svg`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n', area: /^Part of `art\/logo\.svg` \(from \d+, \d+ to \d+, \d+ of 400 x 200 pixels\), attached as `logo-area-\w+\.png`:$/ },
   document: { file: 'plans/budget.xlsx', drag: cells, quote: '`plans/budget.xlsx`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
+  binary: { file: 'blob.bin', drag: cells, quote: '`blob.bin`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
   pdf: { file: 'spec.pdf', data_url: pdf('Total is 42'), drag: (file) => [file.locator('.pdf-text span').first(), file.locator('.pdf-text span').first()], quote: '`spec.pdf`, page 1:\n\n> Total is 42\n\n', area: /^Part of page 1 of `spec\.pdf`, attached as `spec-area-\w+\.png`:$/ },
 };
 

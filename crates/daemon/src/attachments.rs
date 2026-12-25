@@ -51,7 +51,6 @@ pub(crate) struct UploadAttachmentRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UploadError {
     BadRequest(&'static str),
-    UnsupportedType,
     TooLarge(&'static str),
     Io,
 }
@@ -60,7 +59,6 @@ impl UploadError {
     fn status_code(&self) -> StatusCode {
         match self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::UnsupportedType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Io => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -69,9 +67,6 @@ impl UploadError {
     fn message(&self) -> &'static str {
         match self {
             Self::BadRequest(msg) => msg,
-            Self::UnsupportedType => {
-                "Noyce cannot attach this kind of file. See the list of supported formats at noyce.dev/docs/file-formats"
-            }
             Self::TooLarge(msg) => msg,
             Self::Io => {
                 "Could not save the attachment in Noyce's data folder. Check that the disk has free space, then attach the file again"
@@ -104,22 +99,18 @@ fn sanitize_filename(raw: &str) -> Result<String, UploadError> {
     if base.is_empty() || base == "." || base == ".." {
         return Err(UploadError::BadRequest("Invalid attachment filename"));
     }
-    let mut clean = String::with_capacity(base.len().min(120));
-    for ch in base.chars().take(120) {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
-            clean.push(ch);
-        } else {
-            clean.push('_');
+    let clean = |text: &str, most: usize| -> String {
+        let keep = |it: char| it.is_ascii_alphanumeric() || matches!(it, '.' | '-' | '_');
+        let all = text.chars().take(most);
+        all.map(|it| if keep(it) { it } else { '_' }).collect()
+    };
+    // A long name keeps its end, which says what kind of file it is.
+    let clean = match base.rsplit_once('.') {
+        Some((stem, end)) if end.len() <= 20 => {
+            format!("{}.{}", clean(stem, 119 - end.len()), clean(end, 20))
         }
-    }
-    let ext = clean
-        .rsplit('.')
-        .next()
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    if noyce_core::file_formats::by_extension(&ext).is_none() {
-        return Err(UploadError::UnsupportedType);
-    }
+        _ => clean(&base, 120),
+    };
     Ok(clean)
 }
 
@@ -987,7 +978,8 @@ mod tests {
             "nothing is written inside the project"
         );
 
-        let rejected_ext = remote_command_in(
+        // A program is a file like any other: it is kept, never started.
+        let program = remote_command_in(
             &db,
             home.path().to_path_buf(),
             &json!({
@@ -1001,8 +993,8 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(rejected_ext["type"], "error");
-        assert_eq!(rejected_ext["request_id"], "req-2");
+        assert_eq!(program["type"], "attachment_ack");
+        assert_eq!(program["request_id"], "req-2");
     }
 
     #[tokio::test]

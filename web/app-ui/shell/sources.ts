@@ -4,10 +4,6 @@ import formats from '../../file-formats.json' with { type: 'json' };
 export const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 
 const KINDS = new Map(formats.flatMap((it) => it.extensions.map((extension) => [extension, it.kind] as const)));
-export const ALLOWED_ATTACHMENT_EXTENSIONS = new Set(KINDS.keys());
-
-/** For a file input's `accept`. */
-export const ATTACHMENT_ACCEPT = [...ALLOWED_ATTACHMENT_EXTENSIONS].map((it) => `.${it}`).join(',');
 
 export interface AttachmentLike {
   name: string;
@@ -26,7 +22,7 @@ function fileExtension(filename: string): string {
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
 }
 
-/** Validates incoming attachments against daemon extension, size, and duplicate rules. */
+/** Leaves out attachments that are empty, too large or there already. Any kind of file can be attached. */
 export function validateAttachmentFiles<T extends AttachmentLike>(
   existing: AttachmentLike[],
   incoming: T[],
@@ -39,11 +35,6 @@ export function validateAttachmentFiles<T extends AttachmentLike>(
     const key = `${file.name}\0${file.size}`;
     if (seen.has(key)) {
       errors.push(`${file.name} is already attached.`);
-      continue;
-    }
-    const ext = fileExtension(file.name);
-    if (!ext || !ALLOWED_ATTACHMENT_EXTENSIONS.has(ext)) {
-      errors.push(`${file.name} is not a supported file type.`);
       continue;
     }
     if (file.size === 0) {
@@ -64,7 +55,8 @@ export function validateAttachmentFiles<T extends AttachmentLike>(
 /** Maps an attachment filename to its isolated FileView preview kind and language. */
 export function attachmentPreviewKind(filename: string): { kind: string; language: string } {
   const ext = fileExtension(filename);
-  const kind = KINDS.get(ext) ?? 'text';
+  // The desktop finds out what a file of another name is.
+  const kind = KINDS.get(ext) ?? 'binary';
   const language = kind === 'markdown' || kind === 'json' || kind === 'csv' ? kind : kind === 'code' ? ext.replace('yml', 'yaml').replace(/^htm$/, 'html') : '';
   return { kind, language };
 }

@@ -3,7 +3,7 @@
 // and behave the same on desktop, web and phone because they go through the Source.
 import { sentFrom } from '../ui/touch-keyboard';
 import { Select, SelectOption } from '../ui/Select';
-import { ATTACHMENT_ACCEPT, validateAttachmentFiles } from './sources';
+import { validateAttachmentFiles } from './sources';
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { onMenuKey } from '../ui/roving';
 import { limitsForOrigin, noLimitsText, originName, originOfDistro } from '../data/limits-origin';
@@ -1293,7 +1293,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             }
           }}
         />
-        <input className="control-file" ref={picker} type="file" multiple hidden accept={ATTACHMENT_ACCEPT} onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
+        <input className="control-file" ref={picker} type="file" multiple hidden onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
         <div className="bar">
           <button type="button" className="icon-btn attach-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           {/* Logo and model only; limits are in the menu it opens. No agent says which model its default is. */}

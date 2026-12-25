@@ -1,0 +1,21 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# goods.zip
+
+What Noyce read in this file.
+
+6 files, 79 KB unpacked.
+
+- File: docs/brief.docx (4.0 KB)
+
+- File: docs/notes.md (24 bytes)
+
+- File: photo.bmp (28 KB)
+
+- File: shop.db (45 KB)
+
+- File: ../../escape.txt (27 bytes)
+
+- File: blob.bin (1.0 KB)

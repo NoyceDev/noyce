@@ -8,7 +8,7 @@ import { AxeBuilder, setTheme, test as base, expect } from './fixtures';
 // what the agent needs beside them, and shown. The files are made by fixtures/files/make.py.
 
 const fixtures = path.resolve(__dirname, '../../fixtures');
-const NAMES = ['bakery.ipynb', 'shop.db', 'visits.parquet', 'prices.csv', 'logo.svg', 'photo.tiff', 'photo.heic', 'page.html'];
+const NAMES = ['bakery.ipynb', 'shop.db', 'visits.parquet', 'prices.csv', 'logo.svg', 'photo.tiff', 'photo.heic', 'page.html', 'goods.zip', 'letter.eml'];
 
 const test = base.extend<object, { daemon: Daemon }>({
   daemon: [async ({}, use) => {
@@ -140,6 +140,30 @@ test('notebooks, data and pictures are attached with what the agent needs, and s
   await expect(photo.getByRole('button', { name: 'Select area' })).toBeVisible();
   await close(page);
 
+  const goods = await open(page, 'goods.zip');
+  await expect(goods.getByText('6 files,')).toBeVisible();
+  await goods.getByRole('button', { name: /docs\/brief\.docx/ }).click();
+  await expect(goods.getByRole('heading', { name: 'Opening' })).toBeVisible();
+  await quote(page, '.doc-page p');
+  await expect(page.locator('.composer textarea')).toHaveValue(/goods\.zip`, docs\/brief\.docx:/);
+  await page.locator('.composer textarea').fill('');
+  await goods.getByRole('button', { name: /goods\.zip$/ }).click();
+  await goods.getByRole('button', { name: /photo\.bmp/ }).click();
+  const inside = goods.getByRole('img', { name: 'photo.bmp' });
+  await expect.poll(() => inside.evaluate((it: HTMLImageElement) => it.naturalWidth)).toBeGreaterThan(0);
+  await goods.getByRole('button', { name: /goods\.zip$/ }).click();
+  await goods.getByRole('button', { name: /blob\.bin/ }).click();
+  await expect(goods.getByRole('cell', { name: '1.0 KB (1,024 bytes)' })).toBeVisible();
+  await close(page);
+
+  const letter = await open(page, 'letter.eml');
+  await expect(letter.getByText('From: Ana Mill <ana@example.com>')).toBeVisible();
+  const front = letter.getByRole('img', { name: 'The shop' });
+  await expect.poll(() => front.evaluate((it: HTMLImageElement) => it.naturalWidth)).toBeGreaterThan(0);
+  await letter.getByRole('button', { name: /The first question/ }).click();
+  await expect(letter.getByText('How much is the rye?')).toBeVisible();
+  await close(page);
+
   const phone = await open(page, 'photo.heic');
   await expect(opens ? phone.getByRole('button', { name: 'Select area' }) : phone.getByText('Nothing on this computer opens HEIC')).toBeVisible();
 });
@@ -184,7 +208,7 @@ test('the viewers fit a phone and pass WCAG AA in both themes', async ({ page, o
   for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(size);
     if (size.width < 720) await page.getByRole('button', { name: 'Back to chat' }).click();
-    for (const name of ['bakery.ipynb', 'shop.db', 'visits.parquet', 'prices.csv', 'photo.tiff']) {
+    for (const name of ['bakery.ipynb', 'shop.db', 'visits.parquet', 'prices.csv', 'photo.tiff', 'goods.zip', 'letter.eml']) {
       const file = await open(page, name);
       await expect(file.locator('.doc-block, .doc-table, .img-stage img, img').first()).toBeVisible();
       const over = await file.evaluate((el) => { const it = el.querySelector('.doc-page') ?? el; return it.scrollWidth - it.clientWidth; });

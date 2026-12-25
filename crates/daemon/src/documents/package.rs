@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::Read as _;
 
 /// Most files inside one file.
-const MAX_ENTRIES: usize = 20_000;
+pub(super) const MAX_ENTRIES: usize = 20_000;
 /// Most bytes one part of XML unpacks to.
 const MAX_XML: u64 = 32 * 1024 * 1024;
 /// Most bytes everything read out of one file unpacks to.
@@ -19,16 +19,22 @@ pub(super) const MAX_NODES: u32 = 3_000_000;
 /// Most levels anything is followed down.
 pub(super) const MAX_DEPTH: usize = 40;
 
-struct Entry {
+pub(super) struct Entry {
+    /// As it is written in the file.
+    pub(super) name: String,
+    pub(super) size: u64,
+    pub(super) locked: bool,
     at: usize,
     packed: usize,
-    deflated: bool,
+    method: usize,
 }
 
 /// An opened file.
 pub(super) struct Package<'a> {
     bytes: &'a [u8],
-    entries: HashMap<String, Entry>,
+    /// In the order of the file's own list.
+    pub(super) entries: Vec<Entry>,
+    names: HashMap<String, usize>,
     left: u64,
 }
 
@@ -69,49 +75,58 @@ impl<'a> Package<'a> {
             return Some(Err(Unreadable::TooLarge));
         }
         let mut at = number(bytes, end + 16, 4)?;
-        let mut entries = HashMap::new();
+        let (mut entries, mut names) = (Vec::new(), HashMap::new());
         for _ in 0..count {
             if bytes.get(at..at + 4)? != b"PK\x01\x02" {
                 return None;
             }
             let (name, extra) = (number(bytes, at + 28, 2)?, number(bytes, at + 30, 2)?);
             let comment = number(bytes, at + 32, 2)?;
-            if number(bytes, at + 8, 2)? & 1 == 1 {
-                return Some(Err(Unreadable::Locked));
-            }
-            let entry = Entry {
+            let start = at + 46;
+            let named = super::text::decode(bytes.get(start..start + name)?).0;
+            names.insert(named.trim_start_matches('/').to_lowercase(), entries.len());
+            entries.push(Entry {
+                name: named,
+                size: number(bytes, at + 24, 4)? as u64,
+                locked: number(bytes, at + 8, 2)? & 1 == 1,
                 at: number(bytes, at + 42, 4)?,
                 packed: number(bytes, at + 20, 4)?,
-                deflated: number(bytes, at + 10, 2)? == 8,
-            };
-            let start = at + 46;
-            let named = String::from_utf8_lossy(bytes.get(start..start + name)?);
-            entries.insert(named.trim_start_matches('/').to_lowercase(), entry);
+                method: number(bytes, at + 10, 2)?,
+            });
             at = start + name + extra + comment;
         }
         Some(Ok(Self {
             bytes,
             entries,
+            names,
             left: MAX_UNPACKED,
         }))
     }
 
     /// Up to `most` bytes of a part, and whether there were more. `None` when there is no such part.
     fn start_of(&mut self, name: &str, most: u64) -> Result<Option<(Vec<u8>, bool)>, Unreadable> {
-        let Some(entry) = self.entries.get(&name.to_lowercase()) else {
+        // Two names may differ only in their case; Office does not mind how it writes one.
+        let exact = self.entries.iter().position(|it| it.name == name);
+        let at = exact.or_else(|| self.names.get(&name.to_lowercase()).copied());
+        let Some(entry) = at.and_then(|it| self.entries.get(it)) else {
             return Ok(None);
         };
+        if entry.locked {
+            return Err(Unreadable::Locked);
+        }
         let head = |at| number(self.bytes, entry.at + at, 2).ok_or(Unreadable::Damaged);
         let start = entry.at + 30 + head(26)? + head(28)?;
         let packed = self.bytes.get(start..start + entry.packed);
         let packed = packed.ok_or(Unreadable::Damaged)?;
         let mut out = Vec::new();
         let most = most.min(self.left);
-        if entry.deflated {
+        if entry.method == 8 {
             let unpack = flate2::read::DeflateDecoder::new(packed);
             unpack.take(most + 1).read_to_end(&mut out)
-        } else {
+        } else if entry.method == 0 {
             packed.take(most + 1).read_to_end(&mut out)
+        } else {
+            return Err(Unreadable::Packed);
         }
         .map_err(|_| Unreadable::Damaged)?;
         let more = out.len() as u64 > most;
@@ -175,10 +190,10 @@ impl<'a> Package<'a> {
     }
 
     /// The part the whole file is about, such as `word/document.xml`.
-    pub(super) fn main(&mut self) -> Result<String, Unreadable> {
+    pub(super) fn main(&mut self) -> Result<Option<String>, Unreadable> {
         let rels = self.rels("")?;
         let main = rels.into_iter().find(|it| it.kind == "officeDocument");
-        main.map(|it| it.target).ok_or(Unreadable::Unknown)
+        Ok(main.map(|it| it.target))
     }
 
     /// The numbers behind a chart, as a table: one row for each category.

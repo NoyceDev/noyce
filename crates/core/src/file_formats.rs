@@ -48,6 +48,7 @@ const fn row(
 const TEXT: &str = "Text and code";
 const DOCUMENTS: &str = "Documents";
 const DATA: &str = "Data and notebooks";
+const MAIL: &str = "Email and archives";
 const PICTURES: &str = "Pictures";
 const PLAIN: &str = "text/plain";
 
@@ -75,6 +76,11 @@ pub const FORMATS: &[Format] = &[
     row(DATA, "SQLite", &["db", "sqlite", "sqlite3"], Document, "application/vnd.sqlite3",
         "Tables, their columns and definitions, and the first 200 rows of each. The file is never changed."),
     row(DATA, "Parquet", &["parquet"], Document, "application/vnd.apache.parquet", "The columns and the first 200 rows."),
+    row(MAIL, "Email", &["eml", "msg"], Document, "message/rfc822",
+        "Who it is from and to, its text, and the files attached to it. Each one opens on its own."),
+    row(MAIL, "Saved web pages", &["mht", "mhtml"], Document, "multipart/related", "The text and pictures of the page."),
+    row(MAIL, "Archives", &["zip", "tar", "tgz", "gz", "7z"], Document, "application/zip",
+        "The list of files in it. One file at a time is opened; nothing is unpacked to the disk."),
     row(PICTURES, "PNG, JPEG, WebP and GIF", &["png", "jpg", "jpeg", "webp", "gif"], Image, "",
         "The picture. Agents get a smaller copy of a very large one, and one that is turned the right way."),
     row(PICTURES, "SVG", &["svg"], Svg, "image/svg+xml", "The drawing, a PNG of it for agents, and the words in it."),

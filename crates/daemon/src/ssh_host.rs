@@ -1928,7 +1928,16 @@ mod tests {
     fn a_long_text_comes_in_the_same_pieces_as_here() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().to_string_lossy().into_owned();
-        let line = |it: u32| format!("{it} {}", if it.is_multiple_of(9) { "Fault: x" } else { "fine" });
+        let line = |it: u32| {
+            format!(
+                "{it} {}",
+                if it.is_multiple_of(9) {
+                    "Fault: x"
+                } else {
+                    "fine"
+                }
+            )
+        };
         let text: Vec<String> = (1..=2500).map(line).collect();
         let script = format!("{CONFINE}{WINDOW_SCRIPT}");
         for end in ["\n", ""] {

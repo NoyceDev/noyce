@@ -1,6 +1,6 @@
 """Writes the files beside it. Nothing in them comes from a real file.
 
-    uv run --with pyarrow --with pillow --with pillow-heif python make.py
+    uv run --with pyarrow --with pillow --with pillow-heif --with py7zr python make.py
 
 crates/daemon/src/documents/tests.rs says what has to come out of each, and
 web/e2e/files.spec.ts attaches and opens them.
@@ -10,6 +10,9 @@ import base64
 import io
 import json
 import sqlite3
+import tarfile
+import zipfile
+from email.message import EmailMessage
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -142,9 +145,78 @@ def texts():
     )
 
 
+def packed():
+    """An archive with a file of each kind that is opened from one, a name that wants out, and folders."""
+    import py7zr
+
+    plot = io.BytesIO()
+    drawing(90, 60).save(plot, "PNG")
+    PLOT = plot.getvalue()
+    WHEN = (2026, 1, 2, 3, 4, 6)
+    GOODS = {
+        "docs/brief.docx": (HERE / "../documents/brief.docx").read_bytes(),
+        "docs/notes.md": b"# Notes\n\nBuy **flour**.\n",
+        "photo.bmp": (HERE / "photo.bmp").read_bytes(),
+        "shop.db": (HERE / "shop.db").read_bytes(),
+        "../../escape.txt": b"This stays in the archive.\n",
+        "blob.bin": bytes(range(256)) * 4,
+    }
+    with zipfile.ZipFile(HERE / "goods.zip", "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr(zipfile.ZipInfo("docs/", WHEN), b"")
+        for name, data in GOODS.items():
+            info = zipfile.ZipInfo(name, WHEN)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            out.writestr(info, data)
+    with tarfile.open(HERE / "goods.tar.gz", "w:gz", format=tarfile.GNU_FORMAT) as out:
+        for name, data in GOODS.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            out.addfile(info, io.BytesIO(data))
+        long = tarfile.TarInfo("a/" + "very-long-folder-name/" * 6 + "end.txt")
+        long.size = 5
+        out.addfile(long, io.BytesIO(b"found"))
+    with py7zr.SevenZipFile(HERE / "goods.7z", "w") as out:
+        for name, data in GOODS.items():
+            if not name.startswith(".."):
+                out.writestr(data, name)
+
+    inner = EmailMessage()
+    inner["Subject"] = "The first question"
+    inner["From"] = "cem@example.com"
+    inner.set_content("How much is the rye?")
+    letter = EmailMessage()
+    letter["Subject"] = "Bread for M\u00fcnchen"
+    letter["From"] = "Ana Mill <ana@example.com>"
+    letter["To"] = "Ben <ben@example.com>, cem@example.com"
+    letter["Date"] = "Fri, 02 Jan 2026 09:30:00 +0100"
+    letter.set_content("Hello Ben,\n\nthe list is attached.\n\nAna")
+    letter.add_alternative(
+        "<p>Hello Ben,</p><p>the <b>list</b> is attached.</p><img src='cid:front' alt='The shop'><p>Ana</p>",
+        subtype="html",
+    )
+    letter.get_payload()[1].add_related(PLOT, "image", "png", cid="<front>")
+    letter.add_attachment((HERE / "prices.csv").read_bytes(), "text", "csv", filename="prices.csv")
+    letter.add_attachment(GOODS["docs/brief.docx"], "application", "octet-stream", filename="brief.docx")
+    letter.add_attachment(inner)
+    data = letter.as_bytes()
+    for at, part in enumerate(it for it in letter.walk() if it.is_multipart() and it.get_boundary()):
+        data = data.replace(part.get_boundary().encode(), b"=-part-%d" % at)
+    (HERE / "letter.eml").write_bytes(data)
+    (HERE / "saved.mht").write_text(
+        "From: <Saved by a browser>\nSubject: Opening hours\nMIME-Version: 1.0\n"
+        'Content-Type: multipart/related; type="text/html"; boundary="-=part"\n\n'
+        "---=part\nContent-Type: text/html\nContent-Location: https://example.com/hours\n\n"
+        "<html><head><title>x</title></head><body><h1>Opening hours</h1><p>From seven.</p>"
+        "<img src='https://example.com/a.png' alt='The door'></body></html>\n"
+        "---=part\nContent-Type: image/png\nContent-Transfer-Encoding: base64\n"
+        f"Content-Location: https://example.com/a.png\n\n{base64.b64encode(PLOT).decode()}\n---=part--\n"
+    )
+
+
 if __name__ == "__main__":
     pictures()
     notebook()
     database()
     parquet()
     texts()
+    packed()
