@@ -2064,6 +2064,129 @@ mod tests {
         }
     }
 
+    /// Files of a chat on a real host, the way the app sends and opens them: `NOYCE_LIVE_SSH`
+    /// (default `oracle-vm`) through the `ssh` in PATH. Run by hand (`--ignored`); needs `ffmpeg`.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "needs a real SSH host"]
+    async fn live_files_on_a_host() {
+        let chat = format!("noyce-live-{}", std::process::id());
+        let target = SshTarget {
+            id: "live".into(),
+            host: std::env::var("NOYCE_LIVE_SSH").unwrap_or_else(|_| "oracle-vm".into()),
+            user: None,
+            port: None,
+            cwd: "~".into(),
+            name: None,
+        };
+        let runner = HostRunner {
+            session_id: chat.clone(),
+            ..HostRunner::on(&target)
+        };
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let fixture = |name: &str| std::fs::read(fixtures.join(name)).unwrap();
+        let ask = |path: &str, more: Value| {
+            let mut request = json!({"path": path});
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            request
+        };
+
+        let (path, made) = copy_attachment(
+            &target,
+            &chat,
+            "brief.docx",
+            fixture("documents/brief.docx"),
+        )
+        .await
+        .unwrap();
+        println!("{path} {made:?}");
+        let folder = path.rsplit_once('/').unwrap().0.to_owned();
+        assert_eq!(made, [format!("{path}{}", crate::documents::TEXT_SUFFIX)]);
+        let read = document(&runner, &chat, &ask(&path, json!({})))
+            .await
+            .unwrap();
+        assert!(!read["document"]["parts"].as_array().unwrap().is_empty());
+
+        // An agent there cannot open a drawing: it gets a picture of it and its words.
+        let (_, made) = copy_attachment(&target, &chat, "logo.svg", fixture("files/logo.svg"))
+            .await
+            .unwrap();
+        assert_eq!(made.len(), 2, "{made:?}");
+
+        let log: String = (1..=2500).fold(String::new(), |all, it| all + &format!("line {it}\n"));
+        let (path, _) = copy_attachment(&target, &chat, "long.log", log.into_bytes())
+            .await
+            .unwrap();
+        let window = document(
+            &runner,
+            &chat,
+            &ask(&path, json!({"text": true, "from": 1001})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(window["window"]["lines"][0], json!([1001, "line 1001"]));
+        assert_eq!(window["window"]["total"], 2500);
+        let found = document(
+            &runner,
+            &chat,
+            &ask(&path, json!({"text": true, "find": "LINE 2499"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found["window"]["lines"], json!([[2499, "line 2499"]]));
+
+        let clip = tempfile::tempdir().unwrap();
+        let clip = clip.path().join("clip.mp4");
+        let ran = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=d=2:s=160x120:r=10",
+            ])
+            .arg(&clip)
+            .status();
+        assert!(ran.unwrap().success());
+        let (path, made) =
+            copy_attachment(&target, &chat, "clip.mp4", std::fs::read(&clip).unwrap())
+                .await
+                .unwrap();
+        let mut text = String::new();
+        for _ in 0..60 {
+            let ran = run_raw(&target, r#"cat -- "$1""#, &[&made[0]], None, TIMEOUT).await;
+            text = String::from_utf8(ran.map_err(|it| reply_text(&it)).unwrap().stdout).unwrap();
+            if !text.contains("still reading") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        println!("{text}");
+        assert!(text.contains(&format!("{path}.sheet-1.jpg")), "{text}");
+        let list = run_raw(&target, r#"ls -- "$1""#, &[&folder], None, TIMEOUT).await;
+        println!(
+            "{}",
+            String::from_utf8_lossy(&list.map_err(|it| reply_text(&it)).unwrap().stdout)
+        );
+        let frame = media(&runner, &chat, &ask(&path, json!({"frame": 1000})))
+            .await
+            .unwrap();
+        assert!(
+            frame["picture"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/")
+        );
+
+        assert!(folder.ends_with(&format!("/attachments/{chat}")));
+        let gone = run_raw(&target, r#"rm -r -- "$1""#, &[&folder], None, TIMEOUT).await;
+        assert_eq!(gone.map_err(|it| reply_text(&it)).unwrap().code, 0);
+    }
+
     #[test]
     fn listing_parser_skips_odd_lines_and_flags_more() {
         let (entries, more) = parse_listing("f 3 a.txt\nnonsense\nd sub\nf x bad\n", "", false);

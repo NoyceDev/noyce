@@ -94,4 +94,19 @@ mod tests {
             &folder.path().join("b.png")
         ));
     }
+
+    /// macOS opens these itself, so this runs everywhere the tests do on a Mac.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_makes_a_png_of_a_phone_picture() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["photo.heic", "photo.avif"] {
+            let picture = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/files")
+                .join(name);
+            let png = folder.path().join(name).with_extension("png");
+            assert!(system(&picture, &png), "{name}");
+            assert!(std::fs::read(&png).unwrap().starts_with(b"\x89PNG"));
+        }
+    }
 }

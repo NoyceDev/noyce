@@ -110,6 +110,19 @@ mod tests {
         assert_eq!(languages("List of available languages (1):\nosd\n"), "");
     }
 
+    /// macOS brings Vision, so this runs everywhere the tests do on a Mac.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_reads_the_words_in_a_picture() {
+        let picture = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/files/sign.png"
+        ));
+        let read = system(&[picture, picture]).unwrap();
+        assert_eq!(read.len(), 2);
+        assert!(read.iter().all(|it| it == "Closed on Monday"), "{read:?}");
+    }
+
     #[test]
     fn every_picture_has_its_words_or_none_do() {
         let read = pages("one\ntwo\n\u{c}\u{c}", 2).unwrap();
