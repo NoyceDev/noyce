@@ -11,6 +11,7 @@ pub mod join;
 pub mod keyring;
 mod list;
 mod load;
+pub mod lost;
 mod memory;
 mod mood;
 mod morning;

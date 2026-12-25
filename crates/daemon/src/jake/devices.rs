@@ -1645,6 +1645,16 @@ pub(crate) fn on() -> bool {
     noyce_core::env::var_os("JAKE_ACCOUNT").is_some_and(|value| value == "1")
 }
 
+/// Jake's keys on this computer for `account`, with the devices that read him by id and name.
+/// `None` when it has none that count. For saying and checking a yes (`account_devices::lost`).
+pub(crate) fn held(account: &str) -> Option<(Keyring, Vec<(String, String)>)> {
+    let state = on().then(|| load(&state_path()))?;
+    let ring = ring(&state).filter(|_| state.owner == account && state.stopped.is_none())?;
+    let members = state.members.devices.iter();
+    let members = members.map(|it| (it.id.clone(), it.name.clone())).collect();
+    Some((ring, members))
+}
+
 /// Whether Jake's devices reach the account from `home` (for `noyce doctor --network`).
 pub(crate) fn used_in(home: &Path) -> bool {
     on() && follows(&load(&home.join(STATE_FILE)))
