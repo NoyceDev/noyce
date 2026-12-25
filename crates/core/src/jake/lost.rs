@@ -17,8 +17,13 @@ use crate::remote_crypto::{RemoteKeyPair, encode_hex};
 use crate::spotify::constant_time_eq;
 
 /// How long a computer goes on with the devices it let in when it cannot ask the account whether
-/// one of them was lost since.
-pub const UNCHECKED_LIMIT_SECONDS: i64 = 15 * 60;
+/// one of them was lost since. `step` is how many times a device was reported lost: before the
+/// first time an outage of the account must not take Remote away, so it is as long as a sign-in
+/// lasts without being renewed.
+#[must_use]
+pub const fn unchecked_limit_seconds(step: i64) -> i64 {
+    if step > 0 { 15 * 60 } else { 60 * 60 }
+}
 
 /// A device that asks a computer to let it in, after the lost-device step number `step`.
 #[derive(Debug, Clone, Copy)]
@@ -167,6 +172,13 @@ mod tests {
             request: REQUEST,
             key,
         }
+    }
+
+    #[test]
+    fn an_outage_closes_remote_after_an_hour_and_sooner_once_a_device_was_lost() {
+        assert_eq!(unchecked_limit_seconds(0), 3600);
+        assert_eq!(unchecked_limit_seconds(1), 900);
+        assert_eq!(unchecked_limit_seconds(7), 900);
     }
 
     #[test]

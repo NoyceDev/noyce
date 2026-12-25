@@ -71,6 +71,7 @@ for (const [width, scheme] of [[1280, 'light'], [320, 'dark']] as const) {
       await expect(page.getByRole('link', { name, exact: true })).toHaveAttribute('href', /^https:\/\//);
     }
     await expect(page.getByText('With your recovery code he comes back')).toBeVisible();
+    await expect(page.getByText('that withdraws it on all your computers.')).toBeVisible();
     expect(await fits(page)).toBe(true);
     await clean(page);
     await page.screenshot({ path: test.info().outputPath(`after-${width}.png`), fullPage: true });
@@ -107,6 +108,9 @@ test('two computers of one name: which of Jake\u2019s it is has to be said', asy
   await expect(dialog).not.toContainText('Jake');
   await dialog.getByRole('button', { name: 'Remove it everywhere' }).click();
   await expect(page.getByText('desktop is signed out and off Remote.')).toBeVisible();
+  // It never read Jake, so nothing is said about the sign-ins the computers share.
+  await expect(page.getByText('Files and chats')).toBeVisible();
+  await expect(page.getByText('Sign-ins your computers share')).toHaveCount(0);
   expect(await sent(page)).toEqual([{ name: 'desktop', desktop: id('2') }]);
 });
 

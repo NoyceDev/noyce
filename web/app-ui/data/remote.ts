@@ -103,7 +103,7 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 /** Shown with the sign-in button: nobody pressed Sign out here. */
-const SIGNED_OUT_NOTE = 'This device was signed out: from another tab or device, or because its sign-in ran out. That also happens when a lost device is removed everywhere.';
+const SIGNED_OUT_NOTE = 'This device was signed out: from another tab or device, or because its sign-in ran out. That also happens when a lost device is removed everywhere. Messages still waiting here to be sent are then lost.';
 
 const notConnected = (state: LinkState) => new Error(state === 'approving'
   ? 'Your computer has not accepted this device yet. Open Noyce on it and choose Accept.'

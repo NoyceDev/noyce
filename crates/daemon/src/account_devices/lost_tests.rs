@@ -394,29 +394,32 @@ async fn a_computer_that_cannot_ask_for_too_long_closes_its_rooms_and_says_so() 
     if !in_temp_home("a_computer_that_cannot_ask_for_too_long_closes_its_rooms_and_says_so") {
         return;
     }
-    let (account, devices) = (account(Some(marker(0))).await, computer().await);
-    account.contact(&devices).await.expect("contact");
-    open_room(&devices, 'a').await;
-    account.set(|it| it.down = true).await;
-    assert!(account.contact(&devices).await.is_err());
     let ago = |seconds: i64| Some(chrono::Utc::now().timestamp() - seconds);
-    devices.state.lock().await.lost.checked_at = ago(UNCHECKED_LIMIT_SECONDS - 30);
-    assert!(account.contact(&devices).await.is_err());
-    assert_eq!(
-        devices.state.lock().await.rooms.len(),
-        1,
-        "a short outage closes nothing"
-    );
-    assert_eq!(devices.view().await["unchecked"], false);
+    // An hour while no device was ever lost, 15 minutes once one was.
+    for (step, minutes) in [(0, 60), (1, 15)] {
+        let (account, devices) = (account(Some(marker(step))).await, computer().await);
+        account.contact(&devices).await.expect("contact");
+        open_room(&devices, 'a').await;
+        account.set(|it| it.down = true).await;
+        assert!(account.contact(&devices).await.is_err());
+        devices.state.lock().await.lost.checked_at = ago(minutes * 60 - 30);
+        assert!(account.contact(&devices).await.is_err());
+        assert_eq!(
+            devices.state.lock().await.rooms.len(),
+            1,
+            "a short outage closes nothing"
+        );
+        assert_eq!(devices.view().await["unchecked"], false);
 
-    devices.state.lock().await.lost.checked_at = ago(UNCHECKED_LIMIT_SECONDS + 30);
-    assert!(account.contact(&devices).await.is_err());
-    assert!(devices.state.lock().await.rooms.is_empty());
-    assert_eq!(devices.view().await["unchecked"], true);
+        devices.state.lock().await.lost.checked_at = ago(minutes * 60 + 30);
+        assert!(account.contact(&devices).await.is_err());
+        assert!(devices.state.lock().await.rooms.is_empty());
+        assert_eq!(devices.view().await["unchecked"], true);
 
-    account.set(|it| it.down = false).await;
-    account.contact(&devices).await.expect("contact");
-    assert_eq!(devices.view().await["unchecked"], false);
+        account.set(|it| it.down = false).await;
+        account.contact(&devices).await.expect("contact");
+        assert_eq!(devices.view().await["unchecked"], false);
+    }
 }
 
 #[tokio::test]

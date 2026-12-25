@@ -109,7 +109,7 @@ export function LostDevice({ source, start }: { source: Source; start?: { id: st
             <button type="button" className="btn sm" aria-expanded={open} onClick={() => setOpen(!open)}>What is still on it</button>
           </Row>
         )}
-        {open && Boolean(view.step) && <StillOnIt here={source.kind === 'local'} left={left.length > 0} />}
+        {open && Boolean(view.step) && <StillOnIt here={source.kind === 'local'} left={left.length > 0} shared={Boolean(view.read_jake)} />}
         {error && <p className="set-row error small" role="alert">{error}</p>}
       </Group>
       {picking && <PickLost source={source} view={view} first={picking === true ? undefined : picking.id} onCancel={() => setPicking(null)} onTake={async (it) => { await take(it); if (alive.current) setPicking(null); }} />}
@@ -125,12 +125,13 @@ export function LostDevice({ source, start }: { source: Source; start?: { id: st
 }
 
 /** After the step: what Noyce cannot take back, and where the person can. */
-function StillOnIt({ here, left }: { here: boolean; left: boolean }) {
+function StillOnIt({ here, left, shared }: { here: boolean; left: boolean; shared: boolean }) {
   return (
     <>
       {AGENTS.map(([name, what, href, page]) => <Row key={name} title={name} desc={what}><Links to={[[page, href]]} /></Row>)}
       <Row title="Other agents" desc="Where an agent uses a key you pasted, delete that key at its provider and make a new one." />
       <Row title="Services Noyce was connected to" desc="Take Noyce off the list of apps there, then connect it again on your computers."><Links to={SERVICES} /></Row>
+      {shared && <Row title="Sign-ins your computers share" desc="A device that reads Jake also has the GitHub, GitLab, Linear, Jira and Bitbucket sign-ins your computers share. On a computer, sign out of each one in Settings, Integrations: that withdraws it on all your computers. The lost device can still have a copy, so take Noyce off the list of apps above too. Sign in again after that." />}
       <Row title="Files and chats" desc="The code, chats, SSH keys and saved passwords on it stay on it. Unless its disk was encrypted, replace those keys and passwords." />
       <Row title="No other device that reads Jake?" desc={`${left ? 'Above, Take it off needs a device that has his key. ' : ''}With your recovery code he comes back: on a computer, open Settings, Jake, Computers and phones, and choose Recovery code. Without the code, choose Start over there. That deletes the copy of him in your account; what is on your computers stays.${here ? '' : ' Both are done at a computer.'}`} />
     </>

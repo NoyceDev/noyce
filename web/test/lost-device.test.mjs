@@ -183,7 +183,12 @@ test('a phone with the key says yes for another device only when the code still 
 test('what is left to do on Jake is said by the devices that know him', async () => {
   const account = accountWith({ step: 1, jake_devices: [STRANGER, 'e'.repeat(32)] });
   const phone = phoneWith(account, [key(2)], [{ id: STRANGER, name: 'Laptop' }, { id: PHONE, name: 'Phone' }]);
-  assert.deepEqual((await phone.lostView(phone.source)).jake_left, [{ id: STRANGER, name: 'Laptop' }]);
+  const view = await phone.lostView(phone.source);
+  assert.deepEqual(view.jake_left, [{ id: STRANGER, name: 'Laptop' }]);
+  assert.equal(view.read_jake, true);
+  // One that was never among his has none of the sign-ins the computers share.
+  const other = phoneWith(accountWith({ step: 1, desktops: [LAPTOP] }), [key(2)]);
+  assert.equal((await other.lostView(other.source)).read_jake, false);
 });
 
 test('a computer and a device of Jake\u2019s become one line only when nothing else has that name', async () => {
