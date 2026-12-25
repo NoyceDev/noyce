@@ -87,7 +87,8 @@ test('a push keeps its message sealed for the page', async ({ page, context }) =
   await cdp.send('ServiceWorker.enable');
   await expect.poll(() => registrationId).not.toBe('');
   await cdp.send('ServiceWorker.deliverPushMessage', { origin: base, registrationId, data: JSON.stringify({ title: 'Noyce', body: 'Codex is done.', tag: 'chat:c1', data: { url: '/console#/chat/c1' }, sealed }) });
-  await expect.poll(() => page.evaluate(() => (window as unknown as { heard: unknown[] }).heard)).toEqual([{ type: 'noyce:push', url: '/console#/chat/c1' }]);
+  // It asks first whether this page shows the chat (`noyce:shows`). Nobody answers here, so it is shown.
+  await expect.poll(() => page.evaluate(() => (window as unknown as { heard: { type: string }[] }).heard.filter((it) => it.type === 'noyce:push'))).toEqual([{ type: 'noyce:push', url: '/console#/chat/c1' }]);
   const kept = await page.evaluate(() => new Promise<{ chat: string; sealed: string }[]>((resolve) => {
     const open = indexedDB.open('noyce-push', 1);
     open.onsuccess = () => { const get = open.result.transaction('key').objectStore('key').get('boxes'); get.onsuccess = () => { open.result.close(); resolve(get.result); }; };

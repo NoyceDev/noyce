@@ -44,7 +44,7 @@ for (const [width, scheme] of [[320, 'light'], [390, 'dark']] as const) {
     // By the keyboard too.
     await settings.focus();
     await page.keyboard.press('Enter');
-    const his = page.getByRole('region', { name: 'Jake\u2019s settings' });
+    const his = page.getByRole('main', { name: 'Jake\u2019s settings' });
     // A screen reader hears the sentence; nothing of his settings is shown or can be changed.
     await expect(his.getByRole('status').filter({ hasText: NEEDS_KEY })).toBeVisible();
     await expect(his.getByText('On my phone')).toHaveCount(0);
@@ -82,7 +82,7 @@ test('a phone without his key does not ask for him again and again', async ({ pa
 for (const width of [1440, 320]) {
   test(`at a computer that has his key, On my phone says who can read him then, at ${width} px`, async ({ page }) => {
     await open(page, width, 'light', 'computer');
-    const his = page.getByRole('region', { name: 'Jake\u2019s settings' });
+    const his = page.getByRole('main', { name: 'Jake\u2019s settings' });
     await expect(his.getByText('Text him from your phone. Only your devices that have his key can read him.')).toBeVisible();
     await expect(his.getByText(/Every device that is signed in/)).toHaveCount(0);
     expect(await fits(page)).toBe(true);

@@ -56,7 +56,7 @@ function Page() {
     <div className="app" style={{ display: 'flex', flexDirection: 'column', height: '100dvh' }}>
       <header ref={setBar} style={{ minHeight: 48 }} />
       {settings
-        ? <section className="set-content" aria-label="Jake's settings" style={{ overflow: 'auto' }}><JakeSettings source={source} connected={{}} onOpen={() => undefined} onMeet={() => undefined} />{!computer && <button type="button" className="btn outline" onClick={() => setSettings(false)}>Back to Jake</button>}</section>
+        ? <main className="set-content" aria-label={'Jake\u2019s settings'} style={{ overflow: 'auto' }}><JakeSettings source={source} connected={{}} onOpen={() => undefined} onMeet={() => undefined} />{!computer && <button type="button" className="btn outline" onClick={() => setSettings(false)}>Back to Jake</button>}</main>
         : <Jake source={source} bar={bar} onOpenChat={() => undefined} onOpenSettings={() => setSettings(true)} />}
     </div>
   );

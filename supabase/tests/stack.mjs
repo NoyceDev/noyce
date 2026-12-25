@@ -18,7 +18,8 @@ export const migration = (file) => readFileSync(new URL(file, FOLDER), 'utf8');
 const docker = (args, input) => execFileSync('docker', args, { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
 /** Why it cannot start here, or nothing. */
 export const missing = (() => {
-  try { docker(['version', '--format', '{{.Server.Version}}']); return ''; } catch { return 'Docker does not answer here, and these tests need an account service of their own'; }
+  const needs = 'these tests need an account service of their own';
+  try { return docker(['version', '--format', '{{.Server.Os}}']).trim() === 'linux' ? '' : `Docker here does not run Linux containers, and ${needs}`; } catch { return `Docker does not answer here, and ${needs}`; }
 })();
 const quiet = (args) => { try { docker(args); } catch { /* never started */ } };
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
