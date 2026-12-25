@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 
 /// Applies schema v26: the person's messages to Jake, and their lists.
 pub(crate) fn migrate_v26(conn: &mut Connection) -> Result<(), Error> {
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS jake_message (
             id TEXT PRIMARY KEY,
@@ -42,7 +42,7 @@ pub(crate) fn migrate_v26(conn: &mut Connection) -> Result<(), Error> {
 
 /// Applies schema v27: what a message answers, and reactions.
 pub(crate) fn migrate_v27(conn: &mut Connection) -> Result<(), Error> {
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS jake_reply (
             message_id TEXT PRIMARY KEY,
