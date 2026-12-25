@@ -275,7 +275,7 @@ test('nothing here can hold a file', async () => {
   // Every column without a fixed shape is sealed bytes, and those have limits (tested below).
   assert.equal(await admin.run(`select string_agg(table_name||'.'||column_name, ',' order by table_name) from information_schema.columns
     where table_schema='public' and table_name like 'noyce\\_jake\\_%' and data_type in ('bytea','json','jsonb');`),
-    'noyce_jake_inbox.sealed,noyce_jake_items.sealed,noyce_jake_keys.sealed');
+    'noyce_jake_holder.roster,noyce_jake_holder.farewell,noyce_jake_inbox.sealed,noyce_jake_items.sealed,noyce_jake_keys.sealed');
 });
 
 test('what a newer Noyce wrote is not written over by an older one', async () => {
@@ -446,13 +446,161 @@ test('deleting the account leaves no row, and nobody else loses any', async () =
   await assert.rejects(mine.s.run(device(mine.id, hex(16))), { code: '23503' });
 });
 
+const roster = (previous, { generation = 1, format = 1, sealed = bytes(60) } = {}) =>
+  `select public.noyce_jake_put_roster(${previous},${generation},${format},${sealed});`;
+const remove = (sender, gone, generation, to, previous = 0, { format = 1, sealed = bytes(60), recovery = {} } = {}) =>
+  `select public.noyce_jake_remove('${sender}','${gone}',${generation},'${JSON.stringify(Object.fromEntries(to.map((it) => [it, hex(120)])))}','${JSON.stringify(recovery)}',${previous},${format},${sealed});`;
+
+test('a waiting device lists its tag once, and what answers it cannot change its key', async () => {
+  const { id, one, s } = await jake();
+  const [fresh, tag, answer] = [hex(16), hex(32), hex(32)];
+  await s.run(`insert into public.noyce_jake_devices(user_id,id,kind,name,public_key,tag) values ('${id}','${fresh}','computer','New','${hex(32)}','${tag}');`);
+  assert.equal(await s.run(`select state, tag, answer is null from public.noyce_jake_devices where id='${fresh}';`), `waiting|${tag}|t`);
+  // A new code is a new row: the tag and the key it was made for are never changed in place.
+  await denied(s.run(`update public.noyce_jake_devices set tag='${hex(32)}' where id='${fresh}';`));
+  await denied(s.run(`update public.noyce_jake_devices set public_key='${hex(32)}' where id='${fresh}';`));
+  await s.run(`update public.noyce_jake_devices set answer='${answer}', answered_by='${one}', answered_generation=1, state='approved' where id='${fresh}';`);
+  assert.equal(await s.run(`select state, answer, answered_by, answered_generation from public.noyce_jake_devices where id='${fresh}';`), `approved|${answer}|${one}|1`);
+  // Only what a keyed hash, an id and a generation look like.
+  for (const bad of [`tag='${hex(16)}'`, `answer='${hex(32).toUpperCase()}'`, `answer='the code'`, `answered_by='laptop'`, `answered_generation=0`]) {
+    const sql = bad.startsWith('tag')
+      ? `insert into public.noyce_jake_devices(user_id,id,kind,name,public_key,tag) values ('${id}','${hex(16)}','phone','P','${hex(32)}','${hex(16)}');`
+      : `update public.noyce_jake_devices set ${bad} where id='${fresh}';`;
+    await assert.rejects(s.run(sql), { code: '23514' }, bad);
+  }
+  const other = await signedIn(await account());
+  await other.run(`update public.noyce_jake_devices set answer='${hex(32)}';`);
+  assert.equal(await s.run(`select answer from public.noyce_jake_devices where id='${fresh}';`), answer);
+});
+
+test('the list of devices is written one version at a time, with the current key generation', async () => {
+  const { one, two, phone, s } = await jake();
+  const row = () => s.run('select roster_version, roster_generation, roster_format, octet_length(roster) from public.noyce_jake_holder;');
+  assert.equal(await row(), '0|0|0|');
+  await s.run(roster(0));
+  assert.equal(await row(), '1|1|1|60');
+  // Two approved devices change it at once: one of them reads again.
+  await refused(s.run(roster(0)), 'wrong_version');
+  await refused(s.run(roster(2)), 'wrong_version');
+  // It does not need Jake: the computer that has him, another one and a phone all write it.
+  await s.run('select public.noyce_jake_release(1);');
+  await s.run(roster(1, { sealed: bytes(80) }));
+  assert.equal(await row(), '2|1|1|80');
+  // Not with an older key, and not with one that has not begun.
+  await refused(s.run(roster(2, { generation: 2 })), 'old_generation');
+  await s.run(keys(one, 2, true, [one, two, phone]));
+  await refused(s.run(roster(2)), 'old_generation');
+  await s.run(roster(2, { generation: 2, format: 2 }));
+  assert.equal(await row(), '3|2|2|60');
+  // What a newer Noyce wrote stays.
+  await refused(s.run(roster(3, { generation: 2 })), 'newer_format');
+  await refused(s.run(roster(3, { generation: 2, format: 0 })), 'newer_format');
+  await assert.rejects(s.run(roster(3, { generation: 2, format: 2, sealed: bytes(31) })), { code: '23514' });
+  await assert.rejects(s.run(roster(3, { generation: 2, format: 2, sealed: bytes(32801) })), { code: '23514' });
+  await s.run(roster(3, { generation: 2, format: 2, sealed: bytes(32800) }));
+  assert.equal(await row(), '4|2|2|32800');
+  // The row itself is written by nobody.
+  await denied(s.run(`update public.noyce_jake_holder set roster=${bytes(60)}, roster_version=9;`));
+  const other = await signedIn(await account());
+  await refused(other.run(roster(0)), 'not_set_up', 'PT404');
+  const anon = session();
+  await anon.run('set role anon;');
+  await denied(anon.run(roster(4, { generation: 2, format: 2 })));
+  await denied(anon.run(remove(one, two, 3, [one])));
+  await denied(anon.run('select public.noyce_jake_start_over();'));
+  assert.equal(await row(), '4|2|2|32800');
+});
+
+test('a device is removed, and the next key generation begins with its list in one step', async () => {
+  const { one, two, phone, s } = await jake();
+  const state = () => s.run(`select h.generation, h.holder, h.epoch, (select count(*) from public.noyce_jake_devices), (select count(*) from public.noyce_jake_keys where generation=2), (select count(*) from public.noyce_jake_keys where recipient='${two}'), h.roster_version, h.roster_generation, octet_length(h.roster), h.farewell_version, h.farewell_generation, octet_length(h.farewell) from public.noyce_jake_holder h;`);
+  await s.run(roster(0, { sealed: bytes(70) }));
+  const before = `1|${one}|1|3|0|1|1|1|70|0|0|`;
+  assert.equal(await state(), before);
+  // Nothing happens when a part of it is refused: the device stays, no generation began and the
+  // list is the one from before.
+  await refused(s.run(remove(one, hex(16), 2, [one, phone], 1)), 'unknown_device', 'PT404');
+  await refused(s.run(remove(one, two, 2, [one, two, phone], 1)), 'sealed_for_removed');
+  await refused(s.run(remove(one, two, 3, [one, phone], 1)), 'old_generation');
+  await refused(s.run(remove(hex(16), two, 2, [one, phone], 1)), 'unknown_device', 'PT404');
+  await refused(s.run(remove(one, two, 2, [one, phone], 0)), 'wrong_version');
+  await refused(s.run(remove(one, two, 2, [one, phone], 1, { format: 0 })), 'newer_format');
+  await assert.rejects(s.run(remove(one, two, 2, [one, hex(16)], 1)), { code: '23503' });
+  await assert.rejects(s.run(remove(one, two, 2, [one, phone], 1, { sealed: bytes(31) })), { code: '23514' });
+  // A recovery copy only for a generation that has begun.
+  const copy = () => s.run(`select encode(sealed,'hex') from public.noyce_jake_keys where generation=1 and recipient='recovery';`);
+  const [old, fresh] = [await copy(), hex(90)];
+  for (const bad of [{ 2: fresh }, { 0: fresh }, { one: fresh }, { '-1': fresh }]) {
+    await refused(s.run(remove(one, two, 2, [one, phone], 1, { recovery: bad })), 'old_generation');
+  }
+  assert.equal(await state(), before);
+  assert.equal(await copy(), old);
+  await s.run(remove(one, two, 2, [one, phone, 'recovery'], 1, { recovery: { 1: fresh } }));
+  // The new list is of the new generation. The one before it stays for a device that was off,
+  // and the old recovery code opens nothing that is still read.
+  assert.equal(await state(), `2|${one}|1|2|3|0|2|2|60|1|1|70`);
+  assert.equal(await copy(), fresh);
+  // What the removed device still has is of no use here.
+  await refused(s.run(put(1, hex(32), 0)), 'old_generation');
+  await refused(s.run(roster(2)), 'old_generation');
+  await refused(s.run(send(two, hex(16), { generation: 2 })), 'unknown_device', 'PT404');
+  await refused(s.run(keys(two, 2, false, [phone])), 'unknown_device', 'PT404');
+  // Twice is once: the second time there is no such device.
+  await refused(s.run(remove(one, two, 3, [one, phone], 2)), 'unknown_device', 'PT404');
+  // A device removes itself, and the one that has Jake loses him with it.
+  await s.run(remove(one, one, 3, [phone], 2, { sealed: bytes(64) }));
+  assert.equal(await state(), `3||2|1|2|0|3|3|64|2|2|60`);
+  assert.equal(await s.run(`select count(*) from public.noyce_jake_keys where generation=3;`), '1');
+  // Starting over leaves neither list.
+  await s.run('select public.noyce_jake_start_over();');
+  assert.equal(await s.run('select generation, roster_version, roster is null, farewell_version, farewell is null from public.noyce_jake_holder;'), '4|0|t|0|t');
+});
+
+test('starting over deletes Jake and nothing else, and no number is given out twice', async () => {
+  const mine = await jake();
+  const theirs = await jake();
+  for (const { id, phone, s } of [mine, theirs]) {
+    await s.run(put(1, hex(32), 0) + send(phone, hex(16)) + roster(0));
+    await s.run(`insert into public.spawnt_desktops(user_id,id) values ('${id}','${hex(16)}');
+      insert into public.noyce_credential_hosts(user_id,id,public_key) select user_id,id,'${hex(32)}' from public.spawnt_desktops where user_id='${id}';`);
+  }
+  const tables = ['noyce_jake_devices', 'noyce_jake_keys', 'noyce_jake_items', 'noyce_jake_inbox', 'noyce_jake_holder', 'spawnt_desktops', 'noyce_credential_hosts'];
+  const count = (id) => admin.run(`select concat_ws('|', ${tables.map((it) => `(select count(*) from public.${it} where user_id='${id}')`).join(', ')}, (select count(*) from auth.users where id='${id}'));`);
+  assert.equal(await count(mine.id), '3|4|1|1|1|1|1|1');
+  await mine.s.run('select public.noyce_jake_start_over();');
+  assert.equal(await count(mine.id), '0|0|0|0|1|1|1|1');
+  assert.equal(await count(theirs.id), '3|4|1|1|1|1|1|1');
+  // The counters went on, so the computer that had him cannot write with what it still holds, and
+  // the generation whose key a lost device has is no longer the current one.
+  assert.equal(await mine.s.run('select holder, epoch, generation, position, swept, items, bytes, roster_version, roster is null from public.noyce_jake_holder;'), '|3|2|1|1|0|0|0|t');
+  await mine.s.run(device(mine.id, mine.one));
+  await refused(mine.s.run(put(1, hex(32), 0)), 'old_epoch');
+  await refused(mine.s.run(roster(0)), 'old_generation');
+  await refused(mine.s.run(keys(mine.one, 1, true, [mine.one])), 'old_generation');
+  await refused(mine.s.run(keys(mine.one, 2, true, [mine.one])), 'old_generation');
+  // A first device again: the next generation, a new list, and Jake.
+  await mine.s.run(keys(mine.one, 3, true, [mine.one, 'recovery']));
+  await mine.s.run(roster(0, { generation: 3 }));
+  assert.equal(await mine.s.run(`select public.noyce_jake_take('${mine.one}',3);`), '4');
+  await mine.s.run(put(4, hex(32), 0, { generation: 3 }));
+  // Twice does no harm, and an account that never had him has nothing to start over.
+  await mine.s.run('select public.noyce_jake_start_over();');
+  await mine.s.run('select public.noyce_jake_start_over();');
+  assert.equal(await count(mine.id), '0|0|0|0|1|1|1|1');
+  const other = await signedIn(await account());
+  await refused(other.run('select public.noyce_jake_start_over();'), 'not_set_up', 'PT404');
+  assert.equal(await count(theirs.id), '3|4|1|1|1|1|1|1');
+});
+
 test('the migration can be run twice and the older checks still pass', async () => {
   const { s } = await jake();
-  await s.run(put(1, hex(32), 0));
+  await s.run(put(1, hex(32), 0) + roster(0));
   const run = (sql) => docker(['exec', '-i', '-e', `PGPASSWORD=${PASSWORD}`, DB, 'psql', '-Xq1', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'postgres', 'postgres'], sql);
-  const [file] = readdirSync(new URL('../migrations/', import.meta.url)).filter((it) => it.endsWith('_jake_in_the_account.sql'));
-  run(readFileSync(new URL(`../migrations/${file}`, import.meta.url)));
-  assert.equal(await s.run('select count(*) from public.noyce_jake_items;'), '1');
+  for (const end of ['_jake_in_the_account.sql', '_jake_devices.sql']) {
+    const [file] = readdirSync(new URL('../migrations/', import.meta.url)).filter((it) => it.endsWith(end));
+    run(readFileSync(new URL(`../migrations/${file}`, import.meta.url)));
+  }
+  assert.equal(await s.run('select count(*), (select roster_version from public.noyce_jake_holder) from public.noyce_jake_items;'), '1|1');
   run(readFileSync(new URL('account_devices.sql', import.meta.url)));
   run(readFileSync(new URL('notifications.sql', import.meta.url)));
 });
