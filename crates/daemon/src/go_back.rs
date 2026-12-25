@@ -262,7 +262,7 @@ async fn chat(db: &Db, id: &str, request: &Value) -> Result<Chat, String> {
     let launch = launch.ok_or_else(|| crate::HandoffError::ImportedSession.to_string())?;
     if crate::agent_for_model("@default", Some(&launch.agent)).is_none() {
         return Err(
-            "This agent runs in its own terminal, so only it can go back in the chat.".to_owned(),
+            "Noyce cannot go back in a chat with this agent. If it runs in a terminal, it may have a command of its own for it.".to_owned(),
         );
     }
     Ok(Chat {
