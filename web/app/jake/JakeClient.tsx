@@ -46,7 +46,7 @@ export default function JakeClient() {
         <h1 id="jake-title">Touch grass. <span className="jk-keep">Jake&apos;s got the code.</span></h1>
         <p>Text him what you need. He puts your coding agents on it, and nothing goes out until you say yes.</p>
         <TextJake onText={text} />
-        <p className="jk-fine">Windows, Mac, Linux and Android.<span className="jk-fine-more"> Free and open source.</span> <Link href="/downloads">Download</Link></p>
+        <p className="jk-fine">Windows, Mac, Linux and Android.<span className="jk-fine-more"> Free and open source.</span> <Link href="/downloads">Download</Link> · <Link href="/docs/jake">How he works</Link></p>
       </div>
       <JakeStage texting={texting} onClose={close} />
     </section>

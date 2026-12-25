@@ -9,6 +9,7 @@ import { Icon } from '../ui/Icon';
 import { ClearChat } from '../ui/jake/ClearChat';
 import { LoadingState } from '../ui/Skeleton';
 import { Select, SelectOption } from '../ui/Select';
+import { SectionHelp } from '../ui/SectionHelp';
 import { SkSettings } from '../ui/Skeleton';
 import { JakeComputers } from './JakeComputers';
 import { JakeKeep } from './JakeKeep';
@@ -71,6 +72,7 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   return (
     <>
       {(error || away) && <p className="error" role="alert">{error || away}</p>}
+      <SectionHelp doc="jake" topic="Jake">What he can do, what waits for your yes, and his limits.</SectionHelp>
       <Group>
         <Row title="Take on tickets" desc="Off, he still answers and reminds you."><Switch label="Take on tickets" on={value.enabled} onChange={(enabled) => void set({ enabled })} /></Row>
         <Row title="On my phone" desc={phone ? 'Changed at your computer.' : 'Text him from your phone.'}><Switch label="On my phone" on={value.on_phone} disabled={phone} onChange={(on_phone) => void set({ on_phone })} /></Row>
