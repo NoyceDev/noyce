@@ -1,5 +1,12 @@
+import path from 'node:path';
 import { AxeBuilder, expect, test } from './fixtures';
 import type { Page } from '@playwright/test';
+
+// The console of this checkout, whatever the test binary was built with.
+test.beforeEach(async ({ page }) => {
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
+});
 
 // The Overview has one Workers row; it opens the Workers pane, which lists one-task workers
 // (workers_*) and plans (orchestration_*) together, with New plan as its one main button.
@@ -210,7 +217,7 @@ test.describe('Workers', () => {
     await expect(plan).toContainText('0 of 2 workers done');
     await expect(plan).toContainText('Waiting for earlier workers');
     await expect(plan).not.toContainText('Checked 2 files');
-    await plan.getByRole('button', { name: 'Worker 1: Working. Show details.' }).click();
+    await plan.getByRole('button', { name: /^Worker 1\s*Working$/ }).click();
     await expect(plan).toContainText('Checked 2 files');
     await expect(plan.getByRole('button', { name: 'Worker 1: Working. Open its chat.' })).toBeVisible();
     await expect(overview.getByRole('button', { name: /^Workers: Running 1/ })).toBeVisible();
@@ -360,7 +367,7 @@ test.describe('Workers', () => {
       const plan = pane.getByRole('article', { name: 'Plan Export work' });
       const asked = (type: string) => seen.filter((r) => r.type === type);
 
-      await plan.getByRole('button', { name: /^Parser: Working/ }).click();
+      await plan.getByRole('button', { name: /^Parser\s*Working$/ }).click();
       await plan.getByRole('button', { name: 'Pause Parser', exact: true }).click();
       await expect.poll(() => asked('workers_pause')).toHaveLength(1);
       expect(asked('workers_pause')[0]).toMatchObject({ lead_id: lead, plan_id: 'plan-1', worker_id: 'w1' });
@@ -368,7 +375,7 @@ test.describe('Workers', () => {
       await expect(plan.getByRole('button', { name: 'Message Parser' })).toHaveCount(0);
 
       // Do not wait: what is not committed is said, and it is not a failure.
-      await plan.getByRole('button', { name: 'Pause Parser now' }).click();
+      await plan.getByRole('button', { name: 'Pause now: Parser' }).click();
       await expect.poll(() => asked('workers_pause')[1]).toMatchObject({ worker_id: 'w1', now: true });
       await expect(plan).toContainText('Paused. 42 files are not committed; they are still in its folder.');
       await expect(plan.getByRole('button', { name: 'Retry Parser' })).toHaveCount(0);
@@ -387,7 +394,7 @@ test.describe('Workers', () => {
       expect(asked('workers_resume')[0].plan_id).toBeUndefined();
       await expect(pane).toContainText('2 of 2 workers go on.');
       await pane.getByRole('button', { name: 'Pause all workers', exact: true }).click();
-      await expect(plan.getByRole('button', { name: 'Pause all now of Export work' })).toBeVisible();
+      await expect(plan.getByRole('button', { name: 'Pause now: Export work' })).toBeVisible();
     });
   }
 

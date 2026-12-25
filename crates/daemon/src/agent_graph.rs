@@ -1868,12 +1868,9 @@ pub(crate) fn build_all(
         for plan in &ctx.plans {
             use crate::orchestration::{PlanState, WorkerStatus};
             let active = matches!(plan.state, PlanState::Running | PlanState::PausedQuota)
-                || plan
-                    .workers
-                    .iter()
-                    .any(|step| {
-                        matches!(step.status, WorkerStatus::Running | WorkerStatus::Pausing)
-                    });
+                || plan.workers.iter().any(|step| {
+                    matches!(step.status, WorkerStatus::Running | WorkerStatus::Pausing)
+                });
             if !active {
                 continue;
             }

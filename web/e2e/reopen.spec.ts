@@ -1,4 +1,11 @@
+import path from 'node:path';
 import { AxeBuilder, expect, test } from './fixtures';
+
+// The console of this checkout, whatever the test binary was built with.
+test.beforeEach(async ({ page }) => {
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
+});
 
 // After a restart one quiet line says which chats were running. Nothing opens by itself.
 

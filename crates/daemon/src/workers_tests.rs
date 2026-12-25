@@ -1632,7 +1632,8 @@ async fn a_message_sets_a_finished_worker_to_work_and_its_report_counts_anew() {
     know_lead(&rig).await;
     rig.settings(|s| s.checks_command = "echo ok".into()).await;
     let worker = rig.start().await;
-    let checked = |w: &Worker| w.state == WorkerState::Finished && w.steps[0].state == StepState::Passed;
+    let checked =
+        |w: &Worker| w.state == WorkerState::Finished && w.steps[0].state == StepState::Passed;
     let done = rig.until(&worker.id, "first finish", checked).await;
     let tree = PathBuf::from(&done.worktree.path);
     std::fs::write(tree.join("one.txt"), "1\n").expect("work");
@@ -1646,7 +1647,10 @@ async fn a_message_sets_a_finished_worker_to_work_and_its_report_counts_anew() {
         .expect("a worker's chat");
     assert_eq!(id, worker.id);
     // Until the agent has the message, the worker stays as it was.
-    assert_eq!(rig.supervisor.get(&id).await.expect("worker").state, WorkerState::Finished);
+    assert_eq!(
+        rig.supervisor.get(&id).await.expect("worker").state,
+        WorkerState::Finished
+    );
     rig.supervisor.took_message(&id).await;
     let again = rig.supervisor.get(&id).await.expect("worker");
     assert_eq!(again.state, WorkerState::Running);
@@ -1657,22 +1661,40 @@ async fn a_message_sets_a_finished_worker_to_work_and_its_report_counts_anew() {
         rig.supervisor.tick().await;
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert_eq!(rig.supervisor.get(&id).await.expect("worker").state, WorkerState::Running);
+    assert_eq!(
+        rig.supervisor.get(&id).await.expect("worker").state,
+        WorkerState::Running
+    );
 
     std::fs::write(tree.join("two.txt"), "2\n").expect("work");
     std::fs::write(tree.join(REPORT_FILE), "Second round done\n").expect("report");
     let second = rig.until(&id, "second finish", checked).await;
-    assert!(second.report.as_deref().unwrap_or("").contains("Second round"));
+    assert!(
+        second
+            .report
+            .as_deref()
+            .unwrap_or("")
+            .contains("Second round")
+    );
     assert_eq!(pings(&rig, &id).await, ["finished", "finished-1"]);
 
     // The open pull request gets the new commits; there is no second one.
     rig.supervisor.open_pr(&id).await;
     let after = rig.supervisor.get(&id).await.expect("worker");
-    assert_eq!(after.steps[1].state, StepState::Passed, "{:?}", after.steps[1]);
+    assert_eq!(
+        after.steps[1].state,
+        StepState::Passed,
+        "{:?}",
+        after.steps[1]
+    );
     assert_eq!(rig.forge.created.lock().expect("created").len(), 1);
     let pushed = git(
         &rig.repo,
-        &["ls-tree", "--name-only", &format!("origin/{}", worker.worktree.branch)],
+        &[
+            "ls-tree",
+            "--name-only",
+            &format!("origin/{}", worker.worktree.branch),
+        ],
     );
     assert!(pushed.contains("two.txt"), "{pushed}");
     rig.cleanup(&worker).await;
@@ -1702,7 +1724,10 @@ fn a_message_taken_right_before_a_restart_still_sets_the_worker_to_work() {
     let mut worker: Worker = serde_json::from_str(&saved).expect("after the restart");
     take_message(&mut worker);
     assert_eq!(worker.state, WorkerState::Running);
-    assert_eq!((worker.error, worker.next, worker.base), (None, None, Some(base)));
+    assert_eq!(
+        (worker.error, worker.next, worker.base),
+        (None, None, Some(base))
+    );
     assert_eq!(worker.told, 1, "an ID used before is not used again");
 }
 
@@ -1714,7 +1739,10 @@ async fn the_main_chat_hears_once_that_a_worker_waits_for_the_person() {
     ) {
         return;
     }
-    let rig = rig("echo 'Do you trust the files in this folder?'; sleep 60", 300);
+    let rig = rig(
+        "echo 'Do you trust the files in this folder?'; sleep 60",
+        300,
+    );
     know_lead(&rig).await;
     let worker = rig.start().await;
     let waiting = rig
@@ -1726,7 +1754,11 @@ async fn the_main_chat_hears_once_that_a_worker_waits_for_the_person() {
     }
     assert_eq!(pings(&rig, &worker.id).await, ["waiting-trust"]);
     let guard = rig.supervisor.db.lock().await;
-    let text = guard.scheduled_messages("lead-1").expect("queue").remove(0).text;
+    let text = guard
+        .scheduled_messages("lead-1")
+        .expect("queue")
+        .remove(0)
+        .text;
     assert!(text.contains("Only the person can answer it"), "{text}");
     // The person's own notice stays.
     assert!(
@@ -1751,9 +1783,7 @@ async fn a_one_task_worker_answers_only_to_its_main_chat() {
     rig.until(&worker.id, "output", |w| w.last_line.contains("hello"))
         .await;
     let db = &rig.supervisor.db;
-    let ask = |kind: &str, lead: &str| {
-        json!({"type": kind, "lead_id": lead, "worker_id": worker.id, "text": "Go on"})
-    };
+    let ask = |kind: &str, lead: &str| json!({"type": kind, "lead_id": lead, "worker_id": worker.id, "text": "Go on"});
     for kind in ["workers_message", "workers_read", "workers_stop"] {
         let refused = remote_command(db, &ask(kind, "lead-2")).await;
         assert_eq!(refused["type"], "error", "{kind}: {refused}");
@@ -1762,18 +1792,27 @@ async fn a_one_task_worker_answers_only_to_its_main_chat() {
     // It keeps no transcript Noyce reads, so its screen is what there is.
     let read = remote_command(db, &ask("workers_read", "lead-1")).await;
     assert!(
-        read["screen"].as_str().unwrap_or("").contains("hello-from-worker"),
+        read["screen"]
+            .as_str()
+            .unwrap_or("")
+            .contains("hello-from-worker"),
         "{read}"
     );
     let stopped = remote_command(db, &ask("workers_stop", "lead-1")).await;
     assert_eq!(stopped["worker"]["state"], "stopped", "{stopped}");
     assert!(!probe_session(&worker.session_id).await.alive);
-    assert!(PathBuf::from(&worker.worktree.path).exists(), "its worktree stays");
+    assert!(
+        PathBuf::from(&worker.worktree.path).exists(),
+        "its worktree stays"
+    );
     let late = remote_command(db, &ask("workers_message", "lead-1")).await;
     assert_eq!(late["messages"][0]["delivery"], "failed", "{late}");
     let listed = remote_command(db, &json!({"type": "workers_list", "lead_id": "lead-1"})).await;
     for inner in ["told", "next", "base", "waiting", "digest"] {
-        assert!(listed["workers"][0].get(inner).is_none(), "{inner} is not for the console");
+        assert!(
+            listed["workers"][0].get(inner).is_none(),
+            "{inner} is not for the console"
+        );
     }
 }
 
@@ -1792,7 +1831,10 @@ async fn a_paused_worker_closes_its_agent_stays_paused_and_is_told_once() {
         .await;
     let id = worker.id.as_str();
     let chat = worker.session_id.as_str();
-    rig.supervisor.pause(id, "worker-lead-p", false).await.expect("pause");
+    rig.supervisor
+        .pause(id, "worker-lead-p", false)
+        .await
+        .expect("pause");
     {
         let guard = rig.supervisor.db.lock().await;
         assert!(crate::pause::holds(&guard, chat, "worker-lead-other"));
@@ -1802,10 +1844,16 @@ async fn a_paused_worker_closes_its_agent_stays_paused_and_is_told_once() {
     // The message that asks for it sets nothing to work again.
     rig.supervisor.expect_message(chat, "worker-lead-p").await;
     rig.supervisor.took_message(id).await;
-    assert_eq!(rig.supervisor.get(id).await.expect("worker").state, WorkerState::Pausing);
+    assert_eq!(
+        rig.supervisor.get(id).await.expect("worker").state,
+        WorkerState::Pausing
+    );
 
-    std::fs::write(Path::new(&worker.worktree.cwd).join(".noyce/worker/STATE.md"), "next: more\n")
-        .expect("note");
+    std::fs::write(
+        Path::new(&worker.worktree.cwd).join(".noyce/worker/STATE.md"),
+        "next: more\n",
+    )
+    .expect("note");
     std::fs::write(Path::new(&worker.worktree.path).join("left.txt"), "left").expect("work");
     let paused = rig
         .until(id, "paused", |w| w.state == WorkerState::Paused)
@@ -1813,7 +1861,10 @@ async fn a_paused_worker_closes_its_agent_stays_paused_and_is_told_once() {
     assert!(!probe_session(chat).await.alive, "its agent is closed");
     assert!(Path::new(&worker.worktree.path).join("left.txt").exists());
     let note = paused.pause.and_then(|it| it.note).expect("note");
-    assert_eq!(note, "Paused. 1 file is not committed; it is still in its folder.");
+    assert_eq!(
+        note,
+        "Paused. 1 file is not committed; it is still in its folder."
+    );
     // Not failed at the next look, nor after a restart: what is stored says it all.
     for _ in 0..3 {
         rig.supervisor.tick().await;
@@ -1821,18 +1872,30 @@ async fn a_paused_worker_closes_its_agent_stays_paused_and_is_told_once() {
     let after = rig.supervisor.get(id).await.expect("worker");
     assert_eq!((after.state, after.error), (WorkerState::Paused, None));
     assert_eq!(pings(&rig, id).await, ["paused"]);
-    assert!(rig.supervisor.retry(id).await.is_err(), "nothing starts it anew");
+    assert!(
+        rig.supervisor.retry(id).await.is_err(),
+        "nothing starts it anew"
+    );
 
     // It goes on.
     rig.supervisor.expect_message(chat, "worker-lead-q").await;
     rig.supervisor.took_message(id).await;
     let on = rig.supervisor.get(id).await.expect("worker");
     assert_eq!((on.state, on.pause), (WorkerState::Running, None));
-    rig.supervisor.pause(id, "worker-lead-r", true).await.expect("again");
-    rig.until(id, "paused again", |w| w.state == WorkerState::Paused).await;
+    rig.supervisor
+        .pause(id, "worker-lead-r", true)
+        .await
+        .expect("again");
+    rig.until(id, "paused again", |w| w.state == WorkerState::Paused)
+        .await;
     let stopped = rig.supervisor.stop(id).await.expect("stop");
     assert_eq!(stopped.state, WorkerState::Stopped);
-    assert!(rig.supervisor.pause(id, "worker-lead-s", false).await.is_err());
+    assert!(
+        rig.supervisor
+            .pause(id, "worker-lead-s", false)
+            .await
+            .is_err()
+    );
     rig.cleanup(&worker).await;
 }
 
@@ -1861,9 +1924,7 @@ async fn a_worker_whose_terminal_went_away_with_the_computer_is_paused_not_faile
             at_start: false,
         },
     );
-    let paused = rig
-        .until(&worker.id, "paused", |w| !w.state.active())
-        .await;
+    let paused = rig.until(&worker.id, "paused", |w| !w.state.active()).await;
     assert_eq!(paused.state, WorkerState::Paused);
     let note = paused.pause.and_then(|it| it.note).expect("note");
     assert!(note.contains("computer restarted"), "{note}");

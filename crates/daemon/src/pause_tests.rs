@@ -57,12 +57,7 @@ impl Host for Stand {
 
 fn git(dir: &Path, args: &[&str]) {
     let done = std::process::Command::new("git")
-        .args([
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.test",
-        ])
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
         .args(args)
         .current_dir(dir)
         .output()
@@ -111,7 +106,10 @@ async fn a_worker_is_stopped_once_its_turn_ended_with_a_new_note() {
         let host = stand(busy);
         write_state(dir.path(), "next: test it");
         let (seen, paused) = settle(&host, "chat", cwd, &asked, now).await;
-        assert!(!paused, "{busy:?}: one look says nothing about a still screen");
+        assert!(
+            !paused,
+            "{busy:?}: one look says nothing about a still screen"
+        );
         let (seen, paused) = settle(&host, "chat", cwd, &seen, now).await;
         assert!(paused, "{busy:?}");
         assert_eq!(host.stops.load(Ordering::SeqCst), 1);
@@ -144,7 +142,10 @@ async fn the_time_limit_and_pause_now_say_what_is_not_saved_and_touch_nothing() 
     let (seen, paused) = settle(&host, "chat", cwd, &at_once, Utc::now()).await;
     assert!(paused);
     let note = seen.note.expect("note");
-    assert!(note.contains("1 file is not committed; it is still"), "{note}");
+    assert!(
+        note.contains("1 file is not committed; it is still"),
+        "{note}"
+    );
     assert!(!note.contains("3 minutes"), "{note}");
 
     // Stopping while the first task is handed over would only start the agent again.
@@ -172,7 +173,9 @@ async fn the_time_limit_and_pause_now_say_what_is_not_saved_and_touch_nothing() 
     assert_eq!(gone.stops.load(Ordering::SeqCst), 0);
     assert_eq!(
         seen.note.as_deref(),
-        Some("Its agent closed when Noyce or the computer restarted. 1 file is not committed; it is still in its folder.")
+        Some(
+            "Its agent closed when Noyce or the computer restarted. 1 file is not committed; it is still in its folder."
+        )
     );
 }
 
@@ -248,17 +251,28 @@ async fn a_plan_of_every_agent_pauses_keeps_what_waits_and_goes_on() {
             json!({"plan_id": plan, "worker_id": "w1", "text": "One more thing"}),
         )
         .await;
-        assert_eq!(waiting["messages"][0]["delivery"], "failed", "{agent}: {waiting}");
+        assert_eq!(
+            waiting["messages"][0]["delivery"], "failed",
+            "{agent}: {waiting}"
+        );
         for _ in 0..3 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            assert_eq!(plan_now(&db, &plan).await.0, "pausing", "{agent}: the message is no work");
+            assert_eq!(
+                plan_now(&db, &plan).await.0,
+                "pausing",
+                "{agent}: the message is no work"
+            );
         }
 
         let host = stand(Some(false));
         let later = Utc::now() + chrono::Duration::seconds(181);
         crate::orchestration::settle_pauses(&db, &host, later).await;
         let (status, state, held, note) = plan_now(&db, &plan).await;
-        assert_eq!((status.as_str(), state.as_str(), held), ("paused", "running", true), "{agent}");
+        assert_eq!(
+            (status.as_str(), state.as_str(), held),
+            ("paused", "running", true),
+            "{agent}"
+        );
         assert!(note.starts_with("Paused."), "{agent}: {note}");
         // The main chat hears it once.
         crate::orchestration::settle_pauses(&db, &host, later).await;
@@ -282,9 +296,16 @@ async fn a_plan_of_every_agent_pauses_keeps_what_waits_and_goes_on() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let (status, state, held, _) = plan_now(&db, &plan).await;
-        assert_eq!((status.as_str(), state.as_str(), held), ("running", "running", false), "{agent}");
+        assert_eq!(
+            (status.as_str(), state.as_str(), held),
+            ("running", "running", false),
+            "{agent}"
+        );
         assert!(
-            passes(&db, 60, &shown, |it| it.typed.contains("Go on with your task")).await,
+            passes(&db, 60, &shown, |it| it
+                .typed
+                .contains("Go on with your task"))
+            .await,
             "{agent}: it is told to go on"
         );
         let again = ask(
@@ -294,7 +315,10 @@ async fn a_plan_of_every_agent_pauses_keeps_what_waits_and_goes_on() {
         )
         .await;
         assert!(
-            again["message"].as_str().expect("why").contains("already at work"),
+            again["message"]
+                .as_str()
+                .expect("why")
+                .contains("already at work"),
             "{agent}: {again}"
         );
         noyce_pty::remove_session_record(&chat);
@@ -321,7 +345,11 @@ async fn all_workers_of_a_chat_pause_together_and_a_failed_resume_says_why() {
     let (second, _) = plan_worker(&db, "lead-1", "opencode").await;
     let (other, _) = plan_worker(&db, "lead-2", "codex").await;
     let reply = ask(&db, "workers_pause", json!({"now": true})).await;
-    assert_eq!(reply["workers"].as_array().expect("workers").len(), 2, "{reply}");
+    assert_eq!(
+        reply["workers"].as_array().expect("workers").len(),
+        2,
+        "{reply}"
+    );
     // No waiting: the next look stops them, and nothing was sent.
     let host = stand(Some(true));
     crate::orchestration::settle_pauses(&db, &host, Utc::now()).await;
@@ -330,7 +358,11 @@ async fn all_workers_of_a_chat_pause_together_and_a_failed_resume_says_why() {
         assert_eq!(status, "paused");
         assert!(note.contains("no note on what is next"), "{note}");
     }
-    assert_eq!(plan_now(&db, &other).await.0, "running", "the other chat's worker goes on");
+    assert_eq!(
+        plan_now(&db, &other).await.0,
+        "running",
+        "the other chat's worker goes on"
+    );
 
     // Its folder is gone, so its agent cannot start: it stays paused and says why.
     let reply = ask(
@@ -339,7 +371,10 @@ async fn all_workers_of_a_chat_pause_together_and_a_failed_resume_says_why() {
         json!({"plan_id": first, "worker_id": "w1"}),
     )
     .await;
-    let why = reply["workers"][0]["message"].as_str().expect("why").to_owned();
+    let why = reply["workers"][0]["message"]
+        .as_str()
+        .expect("why")
+        .to_owned();
     let (status, _, _, note) = plan_now(&db, &first).await;
     assert_eq!(status, "paused", "{reply}");
     assert_eq!(note, why);

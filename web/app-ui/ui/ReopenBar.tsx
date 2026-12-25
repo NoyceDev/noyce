@@ -42,18 +42,19 @@ export function ReopenBar({ source }: { source: Source }) {
       .then(() => setList([])).catch((e: Error) => setFailed(`The line was not dismissed: ${reason(e, 'the computer did not answer')}. Try again.`));
   };
   const stuck = list.filter((c) => c.reason);
-  const name = (c: ClosedChat) => c.title || `${agentName(c.agent)} chat`;
+  const agent = (c: ClosedChat) => agentName(c.agent.replace(/^generic-cli:/, ''));
+  const name = (c: ClosedChat) => c.title || `${agent(c)} chat`;
   return (
     <section className="reopen-bar" aria-label="Chats that were running">
       <div className="reopen-line">
         <span className="grow" role="status">{reopenLine(list, opening)}</span>
         {!busy && <>
-          {list.some((c) => c.worker) && (
+          {list.some((c) => c.worker && chosen.includes(c.session_id)) && (
             <label className="reopen-check"><input className="control-check" type="checkbox" checked={goOn} onChange={(e) => setGoOn(e.target.checked)} />Let workers go on</label>
           )}
-          <button type="button" className="btn sm primary" disabled={!chosen.length} onClick={reopen}>{choosing ? `Reopen ${chosen.length}` : 'Reopen all'}</button>
+          <button type="button" className="btn sm outline" disabled={!chosen.length} onClick={reopen}>{choosing ? `Reopen ${chosen.length}` : 'Reopen all'}</button>
           <button type="button" className="btn sm outline" aria-expanded={choosing} aria-controls={id} onClick={() => { setChoosing((v) => !v); setLeft([]); }}>Choose</button>
-          <button type="button" className="icon-btn" aria-label="Dismiss" title="Dismiss. The chats stay in the sidebar, and each can be resumed there." onClick={dismiss}><Icon name="close" size={16} /></button>
+          <button type="button" className="icon-btn reopen-close" aria-label="Dismiss" title="Dismiss. The chats stay in the sidebar, and each can be resumed there." onClick={dismiss}><Icon name="close" size={16} /></button>
         </>}
       </div>
       {choosing && (
@@ -64,7 +65,7 @@ export function ReopenBar({ source }: { source: Source }) {
                 <input className="control-check" type="checkbox" checked={!left.includes(c.session_id)}
                   onChange={(e) => setLeft((now) => (e.target.checked ? now.filter((it) => it !== c.session_id) : [...now, c.session_id]))} />
                 <span className="grow ellipsis">{name(c)}</span>
-                <span className="meta">{agentName(c.agent)}{c.worker ? ', worker' : ''}</span>
+                <span className="meta">{agent(c)}{c.worker ? ', worker' : ''}</span>
               </label>
             </li>
           ))}

@@ -34,7 +34,7 @@ pub(crate) static WAKING: Mutex<()> = Mutex::const_new(());
 pub(crate) struct Pause {
     /// The message that asks for the pause: the only one the worker still gets.
     pub(crate) message: String,
-    asked_at: String,
+    pub(crate) asked_at: String,
     /// It is stopped at the next look, without waiting for the end of its turn.
     pub(crate) now: bool,
     /// Its first task is still being handed over; stopping in the middle would start it again.
@@ -42,9 +42,9 @@ pub(crate) struct Pause {
     /// Its agent closed with Noyce or the computer, and nobody asked for a pause.
     pub(crate) lost: bool,
     /// The note on what is next that was there before, to tell a new one from it.
-    state: Option<u64>,
+    pub(crate) state: Option<u64>,
     /// Its screen at the last look.
-    screen: Option<u64>,
+    pub(crate) screen: Option<u64>,
     /// What became of it, in plain words.
     pub(crate) note: Option<String>,
 }
@@ -134,7 +134,10 @@ pub(crate) async fn settle(
     let late = !pause.lost
         && DateTime::parse_from_rfc3339(&pause.asked_at)
             .is_ok_and(|at| (now - at.to_utc()).to_std().unwrap_or_default() >= LIMIT);
-    let saved = !pause.lost && state_of(cwd).await.is_some_and(|it| Some(it) != pause.state);
+    let saved = !pause.lost
+        && state_of(cwd)
+            .await
+            .is_some_and(|it| Some(it) != pause.state);
     let screen = crate::workers::digest_of(&probe.tail);
     let still = pause.screen.replace(screen) == Some(screen);
     let ended = !probe.alive || (saved && still && probe.busy != Some(true));
@@ -231,7 +234,9 @@ pub(crate) async fn resume(db: &Arc<Mutex<Database>>, request: &Value) -> Result
         match worker.state.as_str() {
             "paused" => {}
             "pausing" => {
-                return Err("It is still on its way to the pause. Try again in a moment.".to_owned());
+                return Err(
+                    "It is still on its way to the pause. Try again in a moment.".to_owned(),
+                );
             }
             "failed" => {
                 if let Some(why) = worker.closed {
@@ -260,7 +265,13 @@ pub(crate) async fn resume(db: &Arc<Mutex<Database>>, request: &Value) -> Result
     });
     let mut replies: Vec<Value> = found
         .iter()
-        .map(|it| row(it, "paused", "It is being started. Its status shows when it is at work."))
+        .map(|it| {
+            row(
+                it,
+                "paused",
+                "It is being started. Its status shows when it is at work.",
+            )
+        })
         .collect();
     let _ = tokio::time::timeout(crate::lead::ANSWER_WITHIN, async {
         while let Some((at, done)) = told.recv().await {

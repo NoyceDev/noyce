@@ -62,7 +62,11 @@ async fn try_deliver_now(db: &Arc<Mutex<Database>>, conversation: &str, id: &str
 }
 
 /// Status of a scheduled message, or `None` when it is gone.
-pub(crate) async fn message_status(db: &Arc<Mutex<Database>>, conversation: &str, id: &str) -> Option<String> {
+pub(crate) async fn message_status(
+    db: &Arc<Mutex<Database>>,
+    conversation: &str,
+    id: &str,
+) -> Option<String> {
     let conversation = conversation.to_owned();
     let id = id.to_owned();
     store(db, move |db| {
