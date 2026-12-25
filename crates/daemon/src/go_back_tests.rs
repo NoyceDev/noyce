@@ -1,6 +1,7 @@
 use super::*;
 use crate::remote::{CommandOrigin, dispatch, dispatch_with_origin};
 use crate::turn_files::tests::{CHAT, World, git};
+use chrono::DateTime;
 use noyce_core::{ChatEvent, ChatRole, SessionState};
 
 /// The chat `one` in the repository of [`World`], started by Noyce in Codex.
@@ -17,18 +18,22 @@ async fn world() -> World {
 }
 
 async fn replies(world: &World, event: &str) {
+    stored(world, event, ChatRole::Assistant, Utc::now()).await;
+}
+
+async fn stored(world: &World, event: &str, role: ChatRole, created_at: DateTime<Utc>) {
     let db = world.db.lock().await;
     db.insert_chat_event(&ChatEvent {
         event_id: event.into(),
         session_id: CHAT.into(),
         turn_index: db.newest_chat_seq().expect("seq") + 1,
-        role: ChatRole::Assistant,
+        role,
         content: event.into(),
-        created_at: Utc::now(),
+        created_at,
         tool_name: None,
         status: None,
     })
-    .expect("reply");
+    .expect("message");
 }
 
 /// Two turns: the first changes `a.txt` and makes `new.txt`, the second changes `a.txt` again
@@ -303,13 +308,12 @@ async fn files_stay_when_putting_them_back_would_not_be_safe() {
     assert!(why(look(&world, "second").await).contains("another branch"));
     git(&world.top, &["checkout", "-q", "main"]);
 
-    world.says(CHAT, "typed while it worked").await;
-    {
-        let db = world.db.lock().await;
-        let mut last = db.chat_turn_files("one").unwrap().pop().unwrap();
-        last.ended_at = Some(Utc::now());
-        db.save_turn_files(&last).unwrap();
-    }
+    // Times that do not depend on a clock that may be set back while this runs.
+    let mut last = world.turns(CHAT).await.pop().unwrap();
+    let typed = last.started_at + chrono::Duration::seconds(1);
+    last.ended_at = Some(typed + chrono::Duration::seconds(1));
+    world.db.lock().await.save_turn_files(&last).unwrap();
+    stored(&world, "typed while it worked", ChatRole::User, typed).await;
     assert!(why(look(&world, "typed while it worked").await).contains("was at work"));
 
     git(&world.top, &["add", "a.txt"]);

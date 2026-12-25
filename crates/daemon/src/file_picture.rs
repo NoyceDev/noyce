@@ -5,7 +5,8 @@
 //! points straight at a tree with up to three entries:
 //!
 //! - `files`: the checkout as Git would store it. New files are in it, ignored ones are not.
-//! - `exact`: the bytes on disk of files Git stores in another form (line endings, filters).
+//! - `exact`: the bytes on disk of changed files. Git may store them in another form (line
+//!   endings, filters), or write them back in one.
 //! - `ignored`: the names Git ignored, so putting files back never takes one away.
 //!
 //! Work inside submodules and other repositories inside the checkout is not part of a picture.
@@ -477,7 +478,7 @@ fn prepare(place: &Place, index: &str, changed: Vec<Vec<u8>>) -> Result<Vec<Vec<
     Ok(regular)
 }
 
-/// Stores the bytes on disk of those `files` Git keeps in another form, as a tree of their own.
+/// Stores the bytes on disk of the changed `files`, as a tree of their own.
 async fn exact(top: &Path, index: &str, files: &[Vec<u8>]) -> Result<Option<String>> {
     // Git reads this list by lines, so a name with a line break cannot be in it.
     let files: Vec<Vec<u8>> = files
@@ -488,23 +489,13 @@ async fn exact(top: &Path, index: &str, files: &[Vec<u8>]) -> Result<Option<Stri
     if files.is_empty() {
         return Ok(None);
     }
-    let list = each_ended(&files, b'\n');
-    let stored = ["hash-object", "--stdin-paths"];
-    let bytes = ["hash-object", "-w", "--no-filters", "--stdin-paths"];
-    let (stored, bytes) = tokio::try_join!(
-        line(top, Some(index), &stored, Some(list.clone())),
-        line(top, None, &bytes, Some(list)),
-    )?;
+    let store = ["hash-object", "-w", "--no-filters", "--stdin-paths"];
+    let bytes = line(top, None, &store, Some(each_ended(&files, b'\n'))).await?;
     let mut entries = Vec::new();
-    for ((path, stored), bytes) in files.iter().zip(stored.lines()).zip(bytes.lines()) {
-        if stored != bytes {
-            entries.extend_from_slice(format!("100644 {bytes}\t").as_bytes());
-            entries.extend_from_slice(path);
-            entries.push(0);
-        }
-    }
-    if entries.is_empty() {
-        return Ok(None);
+    for (path, bytes) in files.iter().zip(bytes.lines()) {
+        entries.extend_from_slice(format!("100644 {bytes}\t").as_bytes());
+        entries.extend_from_slice(path);
+        entries.push(0);
     }
     let index = format!("{index}-exact");
     // A second try starts from nothing.
@@ -618,7 +609,7 @@ async fn compare(
     git_capped(&place.top, None, &asked, None, cap).await
 }
 
-/// Files of `picture` whose bytes on disk Git stores in another form.
+/// The bytes on disk of the files that were changed when `picture` was taken.
 async fn exact_files(top: &Path, picture: &str) -> Result<BTreeMap<Vec<u8>, String>> {
     let tree = format!("{picture}:exact");
     if line(
@@ -785,6 +776,10 @@ pub(crate) async fn put_back(
     // is not as the picture of now has it.
     let switch = ["read-tree", "-m", "-u", &shot.picture.files, &target];
     let done = match git(top, Some(&shot.index), &switch, None).await {
+    // The person's index may know a file by an older time, as after files went back once. The
+    // switch would take it for changed; this compares what is in it.
+    let refresh = ["update-index", "-q", "--refresh"];
+    git(top, Some(&shot.index), &refresh, None).await?;
         Ok(_) => write_exact(place, goal, files).await,
         failed => failed.map(|_| ()),
     };

@@ -104,7 +104,7 @@ What this does not cover:
 - Files that Git ignores, submodules and repositories inside the repository are not in a picture. When files go back, those are never removed or written over.
 - A worktree is its own folder: only its files go back, and only an agent at work in that worktree is in the way.
 - WSL: Git and the agent's copy of its session run in the distro through `wsl.exe`, so permissions and symbolic links are kept as they are there.
-- Line endings follow the repository's own settings (`core.autocrlf`, `.gitattributes`). A file that was saved with other line endings than Git writes comes back with Git's.
+- Line endings follow the repository's own settings (`core.autocrlf`, `.gitattributes`). A file that had uncommitted changes comes back byte for byte; one that had none comes back with the line endings Git writes.
 - SSH machines: a chat there runs in a terminal and Noyce has neither its messages nor its files, so it has no changes per turn and no Edit from here.
 
 ## Finding agent CLIs

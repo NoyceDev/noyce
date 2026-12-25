@@ -445,12 +445,15 @@ async fn files_before(db: &Db, chat: &Chat) -> Result<Files, String> {
         .filter_map(|other| Some((other.before.as_ref()?, other.after.as_ref()?)))
         .collect();
     let unknown = here.len() < since.len();
-    let changed: Vec<_> = futures_util::stream::iter(here.iter().copied())
+    let asked: Vec<_> = here
+        .iter()
         .map(|(before, after)| pictures::differences(&place, before, after))
         .buffered(8)
         .collect()
         .await;
     let mut own = HashSet::new();
+        .collect();
+    let changed: Vec<_> = futures_util::stream::iter(asked)
     for files in changed {
         own.extend(files.map_err(told)?.into_iter().map(|file| file.path));
     }
@@ -484,7 +487,7 @@ async fn files_before(db: &Db, chat: &Chat) -> Result<Files, String> {
         left: paths(left).collect(),
         later: paths(later).collect(),
         unknown,
-        token: format!("{:x}", token.finalize()),
+        token: crate::remote_trust::hex(&token.finalize()),
     })
 }
 
