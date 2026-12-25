@@ -139,7 +139,8 @@ pub(crate) const CHAT_FIELDS: [&str; 5] = [
 ];
 
 fn refusal(kind: &str, message: &str) -> Value {
-    json!({"type": "error", "request_type": kind, "message": message})
+    let code = (message == NOT_SHARED).then_some("not_shared");
+    json!({"type": "error", "request_type": kind, "message": message, "code": code})
 }
 
 /// Why a request from a paired phone or browser must not run, or `None` when it may.
