@@ -345,6 +345,11 @@ fn a_suggested_message_goes_to_the_host_of_its_chat() {
     assert_ne!(named, suggestion);
     run("chat-1", &named);
     run("chat-1", suggestion);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !host.is_finished() {
+        assert!(std::time::Instant::now() < deadline, "nothing was sent");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let seen = host.join().expect("host");
     assert!(seen[0].starts_with("POST /suggestion "), "{}", seen[0]);
     assert!(seen[0].contains("Bearer h0st"));

@@ -985,7 +985,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
               })}
             </>
           )}
-          {chips && !noAgentFound && missingAgents.length > 0 && (
+          {/* Not before the terminal agents above are known: they would push this away under the pointer. */}
+          {chips && (genericClis || moreAgents) && !noAgentFound && missingAgents.length > 0 && (
             <>
               <hr />
               <button type="button" role="menuitem" className="menu-item" aria-expanded={moreAgents} onClick={() => setMoreAgents((open) => !open)}>
