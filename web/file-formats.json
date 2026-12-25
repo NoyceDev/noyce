@@ -89,6 +89,66 @@
     "reads": "Every sheet with values, formulas and comments."
   },
   {
+    "group": "Documents",
+    "name": "Word and PowerPoint 97 to 2003",
+    "extensions": [
+      "doc",
+      "ppt"
+    ],
+    "kind": "document",
+    "reads": "The words, comments and speaker notes. Pictures are left out."
+  },
+  {
+    "group": "Documents",
+    "name": "Excel 97 to 2003 and binary Excel",
+    "extensions": [
+      "xls",
+      "xlsb"
+    ],
+    "kind": "document",
+    "reads": "Every sheet with values and formulas."
+  },
+  {
+    "group": "Documents",
+    "name": "OpenDocument",
+    "extensions": [
+      "odt",
+      "ods",
+      "odp"
+    ],
+    "kind": "document",
+    "reads": "Text, tables, pictures, comments and footnotes, sheets with formulas, and slides with their notes."
+  },
+  {
+    "group": "Documents",
+    "name": "Rich Text",
+    "extensions": [
+      "rtf"
+    ],
+    "kind": "document",
+    "reads": "Text and tables. Pictures are left out."
+  },
+  {
+    "group": "Documents",
+    "name": "Electronic books",
+    "extensions": [
+      "epub"
+    ],
+    "kind": "document",
+    "reads": "The chapters in order, with their pictures."
+  },
+  {
+    "group": "Documents",
+    "name": "Apple Pages, Numbers and Keynote",
+    "extensions": [
+      "pages",
+      "numbers",
+      "key"
+    ],
+    "kind": "document",
+    "reads": "The preview in the file and the words Noyce finds, which may be incomplete. Export as PDF or Office for all of it."
+  },
+  {
     "group": "Data and notebooks",
     "name": "Jupyter notebooks",
     "extensions": [

@@ -14,14 +14,20 @@ mod cfb_file;
 mod csv;
 mod data;
 mod docx;
+mod epub;
 mod html;
+mod iwork;
+mod legacy;
 mod mail;
 mod notebook;
+mod odf;
 mod other;
 mod package;
 mod pdf;
 mod pictures;
 mod pptx;
+mod rtf;
+mod sheets;
 pub(crate) mod text;
 mod xlsx;
 
@@ -58,9 +64,9 @@ pub enum Unreadable {
     /// Broken, cut short or not what its name says.
     #[error("It is damaged or incomplete. Get the file again, or open and save it in its own app.")]
     Damaged,
-    /// Word 97 and the like.
+    /// Older than Word 97.
     #[error(
-        "It is in the format of Office 97 to 2003. Open it in its own app and save it as docx, pptx or xlsx."
+        "It is in a format from before Office 97. Open it in its own app and save it as docx, pptx or xlsx."
     )]
     Old,
     /// A limit was reached.
@@ -114,11 +120,13 @@ fn parse(bytes: &[u8], name: &str) -> Result<Document, Unreadable> {
         }
         let wide: Vec<u8> = "EncryptedPackage".bytes().flat_map(|it| [it, 0]).collect();
         let locked = bytes.windows(wide.len()).any(|it| it == wide);
-        return Err(if locked {
-            Unreadable::Locked
-        } else {
-            Unreadable::Old
-        });
+        if locked {
+            return Err(Unreadable::Locked);
+        }
+        return legacy::read(bytes);
+    }
+    if rtf::is(bytes) {
+        return rtf::read(bytes);
     }
     let head = &bytes[..bytes.len().min(1024)];
     if head.windows(5).any(|it| it == b"%PDF-") {
@@ -131,6 +139,14 @@ fn parse(bytes: &[u8], name: &str) -> Result<Document, Unreadable> {
         return other::read(bytes, name);
     }
     let mut package = package::Package::open(bytes)?;
+    match &*end {
+        "odt" | "odp" => return odf::read(&mut package),
+        "ods" if odf::is_locked(&mut package)? => return Err(Unreadable::Locked),
+        "ods" | "xlsb" => return sheets::read(bytes),
+        "epub" => return epub::read(&mut package),
+        "pages" | "numbers" | "key" => return iwork::read(&mut package),
+        _ => {}
+    }
     let main = package.main()?.ok_or(Unreadable::Damaged)?;
     match main.split('/').next() {
         Some("word") => docx::read(&mut package, &main),
@@ -142,7 +158,20 @@ fn parse(bytes: &[u8], name: &str) -> Result<Document, Unreadable> {
 
 /// Zip files that are read as one document.
 fn is_office(end: &str) -> bool {
-    matches!(end, "docx" | "pptx" | "xlsx")
+    matches!(
+        end,
+        "docx"
+            | "pptx"
+            | "xlsx"
+            | "xlsb"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "epub"
+            | "pages"
+            | "numbers"
+            | "key"
+    )
 }
 
 /// The file `entry` inside an archive or attached to an email, with its name.

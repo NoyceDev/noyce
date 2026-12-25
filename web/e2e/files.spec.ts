@@ -8,7 +8,8 @@ import { AxeBuilder, setTheme, test as base, expect } from './fixtures';
 // what the agent needs beside them, and shown. The files are made by fixtures/files/make.py.
 
 const fixtures = path.resolve(__dirname, '../../fixtures');
-const NAMES = ['bakery.ipynb', 'shop.db', 'visits.parquet', 'prices.csv', 'logo.svg', 'photo.tiff', 'photo.heic', 'page.html', 'goods.zip', 'letter.eml'];
+const NAMES = ['bakery.ipynb', 'shop.db', 'visits.parquet', 'prices.csv', 'logo.svg', 'photo.tiff', 'photo.heic', 'page.html', 'goods.zip', 'letter.eml',
+  'plan.odt', 'pitch.odp', 'costs.xls', 'note.rtf', 'bread.epub'];
 
 const test = base.extend<object, { daemon: Daemon }>({
   daemon: [async ({}, use) => {
@@ -164,6 +165,12 @@ test('notebooks, data and pictures are attached with what the agent needs, and s
   await expect(letter.getByText('How much is the rye?')).toBeVisible();
   await close(page);
 
+  for (const [name, words] of [['plan.odt', 'Plan for München'], ['pitch.odp', 'A bakery on the corner'], ['costs.xls', 'Flour'], ['note.rtf', 'Grüße aus München'], ['bread.epub', 'Start with rye.']]) {
+    const file = await open(page, name);
+    await expect(file.getByText(words, { exact: false }).first()).toBeVisible();
+    await close(page);
+  }
+
   const phone = await open(page, 'photo.heic');
   await expect(opens ? phone.getByRole('button', { name: 'Select area' }) : phone.getByText('Nothing on this computer opens HEIC')).toBeVisible();
 });
@@ -208,7 +215,7 @@ test('the viewers fit a phone and pass WCAG AA in both themes', async ({ page, o
   for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(size);
     if (size.width < 720) await page.getByRole('button', { name: 'Back to chat' }).click();
-    for (const name of ['bakery.ipynb', 'shop.db', 'visits.parquet', 'prices.csv', 'photo.tiff', 'goods.zip', 'letter.eml']) {
+    for (const name of ['bakery.ipynb', 'shop.db', 'visits.parquet', 'prices.csv', 'photo.tiff', 'goods.zip', 'letter.eml', 'plan.odt', 'bread.epub', 'costs.xls']) {
       const file = await open(page, name);
       await expect(file.locator('.doc-block, .doc-table, .img-stage img, img').first()).toBeVisible();
       const over = await file.evaluate((el) => { const it = el.querySelector('.doc-page') ?? el; return it.scrollWidth - it.clientWidth; });

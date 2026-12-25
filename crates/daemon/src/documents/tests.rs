@@ -1,6 +1,6 @@
 //! What comes out of the files in `fixtures/documents`, and that no file does harm.
 
-use super::package::tests::zip;
+use super::package::tests::{zip, zip_of};
 use super::*;
 
 /// A PDF of two pages.
@@ -45,7 +45,7 @@ startxref
 707
 %%EOF";
 
-const FILES: [&str; 17] = [
+const FILES: [&str; 23] = [
     "brief.docx",
     "talk.pptx",
     "budget.xlsx",
@@ -63,6 +63,12 @@ const FILES: [&str; 17] = [
     "goods.7z",
     "letter.eml",
     "saved.mht",
+    "plan.odt",
+    "pitch.odp",
+    "costs.ods",
+    "costs.xls",
+    "note.rtf",
+    "bread.epub",
 ];
 
 fn fixture(name: &str) -> PathBuf {
@@ -115,6 +121,11 @@ fn a_torn_or_changed_file_is_refused_or_read_and_never_a_crash() {
         match name.rsplit('.').next() {
             // Text has no end that could be missing, and SQLite reads the pages that are there.
             Some("csv" | "tsv" | "html" | "db" | "eml" | "mht") => {}
+            // Its words are there up to the end, and it says so.
+            Some("rtf") => assert!(
+                half.unwrap().notes[0].contains("end of this file"),
+                "{name}"
+            ),
             // The files before the end are listed.
             Some("gz") => assert!(
                 half.unwrap().notes[0].contains("end of this archive"),
@@ -148,7 +159,7 @@ fn a_file_noyce_cannot_read_says_why() {
     let bomb = "<!DOCTYPE a [<!ENTITY b 'b'>]><a><body><p>&b;</p></body></a>";
     let bomb = zip(&[("_rels/.rels", &rels("word/d.xml")), ("word/d.xml", bomb)]);
     for (file, why) in [
-        (&old, Unreadable::Old),
+        (&old, Unreadable::Damaged),
         (&locked, Unreadable::Locked),
         (&other, Unreadable::Damaged),
         (&odt, Unreadable::Damaged),
@@ -476,5 +487,212 @@ async fn a_file_of_any_kind_says_what_it_is() {
         let text =
             std::fs::read_to_string(folder.path().join(format!("{name}{TEXT_SUFFIX}"))).unwrap();
         assert!(text.contains(kind) && text.contains("SHA-256"), "{text}");
+    }
+}
+
+/// An Office 97 file of these streams.
+fn streams(all: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut file = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+    for (name, bytes) in all {
+        file.create_stream(name).unwrap().write_all(bytes).unwrap();
+    }
+    file.flush().unwrap();
+    file.into_inner().into_inner()
+}
+
+fn number(it: usize) -> [u8; 4] {
+    u32::try_from(it).unwrap().to_le_bytes()
+}
+
+/// A Word 97 file: a text in two pieces, a footnote and a comment.
+fn word(flags: u16) -> Vec<u8> {
+    let first: Vec<u8> = "Plan f\u{fc}r M\u{fc}nchen\r"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let second = b"See \x13 HYPERLINK \"https://example.com\" \x14the list\x15.\rRye\x074.50\x07\x07Paid.\rWhy?\r";
+    let count = first.len() / 2 + second.len();
+    let mut main = vec![0; 0x200];
+    main[2] = 0xc1;
+    main[0x0a..0x0c].copy_from_slice(&flags.to_le_bytes());
+    main[0x4c..0x50].copy_from_slice(&number(count - 11));
+    main[0x50..0x54].copy_from_slice(&number(6));
+    main[0x5c..0x60].copy_from_slice(&number(5));
+    main[0x1a6..0x1aa].copy_from_slice(&number(5 + 12 + 16));
+    let mut table = vec![2];
+    table.extend(number(12 + 16));
+    for it in [0, first.len() / 2, count] {
+        table.extend(number(it));
+    }
+    table.extend([0, 0]);
+    table.extend(number(0x200));
+    table.extend([0; 4]);
+    // One byte for a character: half the place, and marked.
+    table.extend(number(((0x200 + first.len()) * 2) | 0x4000_0000));
+    table.extend([0, 0]);
+    main.extend(&first);
+    main.extend(second);
+    streams(&[("/WordDocument", &main), ("/0Table", &table)])
+}
+
+/// A record of a PowerPoint file; `holds` when there are others in it.
+fn record(kind: u16, instance: u16, holds: bool, data: &[u8]) -> Vec<u8> {
+    let mut out = (instance << 4 | if holds { 0xf } else { 0 })
+        .to_le_bytes()
+        .to_vec();
+    out.extend(kind.to_le_bytes());
+    out.extend(number(data.len()));
+    out.extend(data);
+    out
+}
+
+/// A PowerPoint 97 file: one slide with its notes, and a slide of an older edition.
+fn slides(token: u32) -> Vec<u8> {
+    let page = |id: usize, slide: usize| {
+        let data = [number(id), number(0), number(0), number(slide), number(0)].concat();
+        record(1011, 0, false, &data)
+    };
+    let title = record(3999, 0, false, &number(0));
+    let list = [
+        page(2, 256),
+        title,
+        record(4008, 0, false, b"Bread\rand rolls"),
+    ]
+    .concat();
+    let list = record(4080, 0, true, &list);
+    let notes = record(4080, 2, true, &page(3, 256));
+    let document = record(1000, 0, true, &[list, notes].concat());
+    let wide = |it: &str| -> Vec<u8> { it.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let slide = record(
+        1006,
+        0,
+        true,
+        &record(4000, 0, false, &wide("Fresh from M\u{fc}nchen")),
+    );
+    let atom = record(1009, 0, false, &number(256));
+    let said = [atom, record(4008, 0, false, b"Say hello.")].concat();
+    let said = record(1008, 0, true, &said);
+    let old = record(1006, 0, true, &record(4008, 0, false, b"Deleted long ago"));
+    let mut all = old;
+    let mut places = Vec::new();
+    for it in [document, slide, said] {
+        places.push(all.len());
+        all.extend(it);
+    }
+    let directory = all.len();
+    let mut data = number(1 | 3 << 20).to_vec();
+    data.extend(places.into_iter().flat_map(number));
+    all.extend(record(6002, 0, false, &data));
+    let edit = all.len();
+    let data = [number(0), number(0), number(0), number(directory)].concat();
+    all.extend(record(4085, 0, false, &data));
+    let user = [
+        number(0x14).to_vec(),
+        token.to_le_bytes().to_vec(),
+        number(edit).to_vec(),
+    ];
+    let user = record(4086, 0, false, &user.concat());
+    streams(&[("/PowerPoint Document", &all), ("/Current User", &user)])
+}
+
+#[test]
+fn word_and_powerpoint_97_give_their_words() {
+    let plan = word(0);
+    let text = parse(&plan, "plan.doc").unwrap().text("plan.doc");
+    for words in [
+        "Plan f\u{fc}r M\u{fc}nchen",
+        "See the list.",
+        "Rye\t4.50",
+        "Paid.",
+        "Why?",
+        "Word 97 to 2003",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    assert!(!text.contains("HYPERLINK"), "{text}");
+    assert_eq!(
+        parse(&word(0x100), "plan.doc").err(),
+        Some(Unreadable::Locked)
+    );
+    let talk = slides(0xe391_c05f);
+    let text = parse(&talk, "talk.ppt").unwrap().text("talk.ppt");
+    for words in [
+        "Bread",
+        "and rolls",
+        "Fresh from M\u{fc}nchen",
+        "Say hello.",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    assert!(!text.contains("Deleted long ago"), "{text}");
+    assert_eq!(
+        parse(&slides(0xf3d1_c4df), "talk.ppt").err(),
+        Some(Unreadable::Locked)
+    );
+    for (name, bytes) in [("plan.doc", plan), ("talk.ppt", talk)] {
+        for end in (0..bytes.len()).step_by(37) {
+            let _ = parse(&bytes[..end], name);
+            let mut bent = bytes.clone();
+            bent[end] ^= 0x95;
+            let _ = parse(&bent, name);
+        }
+    }
+}
+
+/// A field of a protocol buffer that holds bytes.
+fn field(number: u8, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![number << 3 | 2, u8::try_from(data.len()).unwrap()];
+    out.extend(data);
+    out
+}
+
+#[test]
+fn an_apple_file_gives_its_preview_and_the_words_found() {
+    // One object of this kind.
+    let object = |kind: u16, data: &[u8]| {
+        let [low, high] = [kind & 0x7f | 0x80, kind >> 7].map(|it| u8::try_from(it).unwrap());
+        let info = [8, low, high, 0x18, u8::try_from(data.len()).unwrap()];
+        let head = field(2, &info);
+        [vec![u8::try_from(head.len()).unwrap()], head, data.to_vec()].concat()
+    };
+    let cell = |text: &str| field(3, &field(3, text.as_bytes()));
+    let part = [
+        object(
+            2001,
+            &field(3, "Plan f\u{fc}r M\u{fc}nchen\nRent first".as_bytes()),
+        ),
+        object(6005, &[cell("Rye"), cell("Rolls")].concat()),
+        object(77, b"not words"),
+    ]
+    .concat();
+    let packed = snap::raw::Encoder::new().compress_vec(&part).unwrap();
+    let size = number(packed.len());
+    let part = [&[0], &size[..3], &packed].concat();
+    let bytes = zip_of(&[("Index/Document.iwa", &part), ("preview.jpg", b"jpg")]);
+    let text = parse(&bytes, "plan.pages").unwrap().text("plan.pages");
+    for words in [
+        "Plan f\u{fc}r M\u{fc}nchen",
+        "Rent first",
+        "Words in a table: Rye; Rolls",
+        "Apple does not publish",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    // Until 2013 it was XML, or something else when there is a password.
+    let old = "<a xmlns:sf='x'><master-slide><sf:p>Click to edit</sf:p></master-slide><sf:p>Bread <b>and</b> rolls</sf:p></a>";
+    let text = parse(&zip(&[("index.apxl", old)]), "talk.key").unwrap();
+    let text = text.text("talk.key");
+    assert!(text.contains("Bread and rolls"), "{text}");
+    assert!(!text.contains("Click to edit"), "{text}");
+    assert_eq!(
+        parse(&zip(&[("index.xml", "\u{1}\u{2}")]), "plan.pages").err(),
+        Some(Unreadable::Locked)
+    );
+    for end in (0..bytes.len()).step_by(7) {
+        let _ = parse(&bytes[..end], "plan.pages");
+        let mut bent = bytes.clone();
+        bent[end] ^= 0x15;
+        let _ = parse(&bent, "plan.pages");
     }
 }

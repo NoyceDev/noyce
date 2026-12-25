@@ -1,0 +1,29 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# bread.epub
+
+What Noyce read in this file.
+
+Note: Chapters missing in this file: 1.
+
+## Book
+
+- Title: The Bread Book
+- Author: Ana Mill
+- Language: en
+
+## Flour
+
+### Flour
+
+Start with rye.
+
+[Picture: A loaf (OPS/front.png)]
+
+[Picture: Not fetched]
+
+## Section 2
+
+No heading here.

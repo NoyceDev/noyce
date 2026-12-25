@@ -39,6 +39,8 @@ mail-parser = { workspace = true }
 lettre = { workspace = true }
 sevenz-rust2 = { workspace = true }
 cfb = { workspace = true }
+calamine = { workspace = true }
+snap = { workspace = true }
 lopdf = { workspace = true }
 flate2 = { workspace = true }
 parquet = { workspace = true }

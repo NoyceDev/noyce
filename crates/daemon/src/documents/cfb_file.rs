@@ -38,6 +38,10 @@ impl<'a> Storage<'a> {
         })
     }
 
+    pub(super) fn has(&self, path: &str) -> bool {
+        self.streams.contains_key(path)
+    }
+
     /// The bytes of a stream.
     pub(super) fn read(&self, path: &str) -> Option<Vec<u8>> {
         let size = *self.streams.get(path)?;

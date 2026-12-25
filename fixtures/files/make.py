@@ -1,6 +1,6 @@
 """Writes the files beside it. Nothing in them comes from a real file.
 
-    uv run --with pyarrow --with pillow --with pillow-heif --with py7zr python make.py
+    uv run --with pyarrow --with pillow --with pillow-heif --with py7zr --with xlwt python make.py
 
 crates/daemon/src/documents/tests.rs says what has to come out of each, and
 web/e2e/files.spec.ts attaches and opens them.
@@ -213,6 +213,103 @@ def packed():
     )
 
 
+def opened(name, kind, files):
+    """An OpenDocument file or a book: a zip whose first entry says what it is."""
+    with zipfile.ZipFile(HERE / name, "w", zipfile.ZIP_DEFLATED) as out:
+        def put(path, data, pack=zipfile.ZIP_DEFLATED):
+            out.writestr(zipfile.ZipInfo(path, (2026, 1, 2, 9, 30, 0)), data, pack)
+
+        put("mimetype", kind, zipfile.ZIP_STORED)
+        for path, data in files.items():
+            put(path, data)
+
+
+def office():
+    """OpenDocument, Rich Text, a book and an Excel 97 file."""
+    import xlwt
+
+    picture = io.BytesIO()
+    drawing(60, 40).save(picture, "PNG")
+    names = " ".join(
+        f'xmlns:{it}="urn:oasis:names:tc:opendocument:xmlns:{it}:1.0"'
+        for it in ("office", "text", "table", "draw", "presentation")
+    ) + ' xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xlink="http://www.w3.org/1999/xlink"'
+    manifest = '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>'
+
+    def content(body):
+        return f'<office:document-content {names}><office:body>{body}</office:body></office:document-content>'
+
+    frame = '<draw:frame draw:name="Front"><draw:image xlink:href="Pictures/front.png"/></draw:frame>'
+    kind = "application/vnd.oasis.opendocument."
+    opened("plan.odt", kind + "text", {
+        "META-INF/manifest.xml": manifest,
+        "Pictures/front.png": picture.getvalue(),
+        "content.xml": content(
+            '<office:text><text:h text:outline-level="1">Plan for München</text:h>'
+            '<text:p>Rent<text:s text:c="3"/>first<text:note><text:note-citation>1</text:note-citation>'
+            "<text:note-body><text:p>Paid in advance.</text:p></text:note-body></text:note>.<office:annotation>"
+            "<dc:creator>Ana</dc:creator><text:p>Is this enough?</text:p></office:annotation></text:p>"
+            "<text:list><text:list-item><text:p>Oven</text:p><text:list><text:list-item><text:p>Two trays</text:p>"
+            "</text:list-item></text:list></text:list-item></text:list>"
+            "<table:table><table:table-row><table:table-cell table:number-columns-spanned=\"2\"><text:p>Costs</text:p>"
+            "</table:table-cell><table:covered-table-cell/></table:table-row><table:table-row><table:table-cell>"
+            "<text:p>Oven</text:p></table:table-cell><table:table-cell><text:p>1,200</text:p></table:table-cell>"
+            f"</table:table-row></table:table><text:p>{frame}</text:p></office:text>"
+        ),
+    })
+    opened("pitch.odp", kind + "presentation", {
+        "META-INF/manifest.xml": manifest,
+        "Pictures/front.png": picture.getvalue(),
+        "content.xml": content(
+            "<office:presentation><draw:page><draw:frame><draw:text-box><text:p>A bakery on the corner</text:p>"
+            f"</draw:text-box></draw:frame>{frame}<presentation:notes><draw:frame><draw:text-box>"
+            "<text:p>Say hello first.</text:p></draw:text-box></draw:frame></presentation:notes></draw:page>"
+            "<draw:page><draw:frame><draw:text-box><text:list><text:list-item><text:p>Bread</text:p></text:list-item>"
+            "</text:list></draw:text-box></draw:frame></draw:page></office:presentation>"
+        ),
+    })
+    opened("costs.ods", kind + "spreadsheet", {
+        "META-INF/manifest.xml": manifest,
+        "content.xml": content(
+            '<office:spreadsheet><table:table table:name="Costs"><table:table-row><table:table-cell '
+            'office:value-type="string"><text:p>Flour</text:p></table:table-cell><table:table-cell '
+            'office:value-type="float" office:value="42.5"><text:p>42.50</text:p></table:table-cell></table:table-row>'
+            '<table:table-row><table:table-cell office:value-type="string"><text:p>Twice</text:p></table:table-cell>'
+            '<table:table-cell table:formula="of:=[.B1]*2" office:value-type="float" office:value="85">'
+            "<text:p>85</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"
+        ),
+    })
+    (HERE / "note.rtf").write_bytes(
+        rb"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0 Arial;}}{\*\generator Hand;}\pard Gr\'fc\'dfe aus M\u252?nchen"
+        rb"\par {\b Open} from\~seven \emdash  every day.\par\trowd\cellx1000\cellx2000\pard\intbl Rye\cell 4.50\cell\row"
+        rb"\trowd\cellx1000\cellx2000\pard\intbl Rolls\cell 0.80\cell\row\pard {\pict\pngblip 89504e47}Emoji: \u-10179?\u-8704?\par}"
+    )
+    page = '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>x</title></head><body>{}</body></html>'
+    opened("bread.epub", "application/epub+zip", {
+        "META-INF/container.xml": '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        '<rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>',
+        "OPS/book.opf": '<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        "<metadata><dc:title>The Bread Book</dc:title><dc:creator>Ana Mill</dc:creator><dc:language>en</dc:language>"
+        '</metadata><manifest><item id="two" href="text/two.xhtml"/><item id="one" href="text/one%20first.xhtml"/>'
+        '<item id="gone" href="text/gone.xhtml"/></manifest><spine><itemref idref="one"/><itemref idref="two"/>'
+        '<itemref idref="gone"/></spine></package>',
+        "OPS/text/one first.xhtml": page.format("<h1>Flour</h1><p>Start with <b>rye</b>.</p>"
+                                                 '<img src="../front.png" alt="A loaf"/>'
+                                                 '<img src="https://example.com/spy.png" alt="Not fetched"/>'),
+        "OPS/text/two.xhtml": page.format("<p>No heading here.</p><script>alert(1)</script>"),
+        "OPS/front.png": picture.getvalue(),
+    })
+    book = xlwt.Workbook()
+    sheet = book.add_sheet("Costs")
+    sheet.write(0, 0, "Flour")
+    sheet.write(0, 1, 42.5)
+    sheet.write(1, 0, "Twice")
+    sheet.write(1, 1, xlwt.Formula("B1*2"))
+    sheet.write(2, 0, True)
+    book.add_sheet("Notes").write(4, 2, "München")
+    book.save(str(HERE / "costs.xls"))
+
+
 if __name__ == "__main__":
     pictures()
     notebook()
@@ -220,3 +317,4 @@ if __name__ == "__main__":
     parquet()
     texts()
     packed()
+    office()

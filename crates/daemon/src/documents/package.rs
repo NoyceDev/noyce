@@ -303,7 +303,7 @@ impl<'a> Package<'a> {
 }
 
 /// `target` as `folder` means it: `../media/a.png` or `/ppt/media/a.png`.
-fn resolve(folder: &str, target: &str) -> String {
+pub(super) fn resolve(folder: &str, target: &str) -> String {
     let mut path: Vec<&str> = if target.starts_with('/') {
         Vec::new()
     } else {
@@ -393,11 +393,16 @@ pub(super) mod tests {
 
     /// A zip archive of these files, packed.
     pub(in crate::documents) fn zip(files: &[(&str, &str)]) -> Vec<u8> {
+        let files: Vec<_> = files.iter().map(|it| (it.0, it.1.as_bytes())).collect();
+        zip_of(&files)
+    }
+
+    pub(in crate::documents) fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::Write as _;
         let (mut out, mut list) = (Vec::new(), Vec::new());
         for (name, text) in files {
             let mut pack = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
-            pack.write_all(text.as_bytes()).unwrap();
+            pack.write_all(text).unwrap();
             let packed = pack.finish().unwrap();
             let at = u32::try_from(out.len()).unwrap();
             let mut head = vec![20, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
