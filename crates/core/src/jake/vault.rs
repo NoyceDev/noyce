@@ -53,7 +53,8 @@ pub enum VaultError {
     /// Tampered with, or sealed for another place, account or device.
     #[error("could not be opened with Jake's key")]
     Unauthenticated,
-    /// The server gave an older copy than this device has seen, or another one with its version.
+    /// The server gave an older copy than this device has seen, another one with its version, or
+    /// something sealed with an older key than this device accepts there.
     #[error("the server returned an older copy")]
     Rollback,
     /// Written by a newer Noyce: it stays as it is.
@@ -135,6 +136,9 @@ pub struct Item {
 pub struct Seen {
     /// Newest version seen.
     pub version: i64,
+    /// Generation of the key that version was sealed with. A newer version never has a lower one:
+    /// a device that was removed still has the older keys.
+    pub generation: i64,
     /// SHA-256 of that version's sealed bytes, lowercase hex.
     pub digest: String,
     /// Whether this device could read it. If not, it must not write over it.
@@ -264,6 +268,18 @@ impl TrustedDevice {
             public,
         })
     }
+
+    /// Its id in the account.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Its public key, lowercase hex.
+    #[must_use]
+    pub fn key(&self) -> String {
+        encode_hex(&self.public)
+    }
 }
 
 impl Device {
@@ -369,16 +385,71 @@ impl JakeKey {
         }
     }
 
+    /// The first key of an account whose keys were all given up (the person started over) after
+    /// generation `last`: new in both parts, with the next number, so nothing written before can
+    /// pass for something written with it.
+    ///
+    /// # Errors
+    /// [`VaultError::Invalid`] when `last` is no generation.
+    pub fn after(last: i64, secret: [u8; 32], names: [u8; 32]) -> Result<Self, VaultError> {
+        if last < 0 {
+            return Err(VaultError::Invalid);
+        }
+        // `last` is what the account says: a number with nothing after it is no generation.
+        let next = last.checked_add(1).ok_or(VaultError::Invalid)?;
+        Ok(Self {
+            generation: counter(next)?,
+            secret,
+            names,
+        })
+    }
+
+    /// Whether `other` is this very key. Not for comparing with something a stranger chose.
+    pub(super) fn same(&self, other: &Self) -> bool {
+        self.generation == other.generation
+            && self.secret == other.secret
+            && self.names == other.names
+    }
+
+    /// Seals `content` with this key for `place`: one message between two devices that have it.
+    pub(super) fn seal_for(
+        &self,
+        place: &str,
+        salt: [u8; SALT],
+        content: &[u8],
+    ) -> Result<Vec<u8>, VaultError> {
+        let place = format!("{place}|{}", self.generation);
+        lock(&self.secret, &place, salt, content)
+    }
+
+    /// Opens what [`JakeKey::seal_for`] sealed for `place` with this very key.
+    pub(super) fn open_for(&self, place: &str, sealed: &[u8]) -> Result<Vec<u8>, VaultError> {
+        unlock(
+            &self.secret,
+            &format!("{place}|{}", self.generation),
+            sealed,
+        )
+    }
+
     /// The key of the generation after this one, for the devices that stay.
     ///
     /// # Errors
     /// [`VaultError::Invalid`] when `secret` is not new.
     pub fn next(&self, secret: [u8; 32]) -> Result<Self, VaultError> {
-        if secret == self.secret {
+        self.later(self.generation.saturating_add(1), secret)
+    }
+
+    /// The key of a later generation, for when the account's counter went on without this device:
+    /// somebody announced a generation and sealed nothing that anybody can open.
+    ///
+    /// # Errors
+    /// [`VaultError::Invalid`] when `generation` is not later or `secret` is not new.
+    pub fn later(&self, generation: i64, secret: [u8; 32]) -> Result<Self, VaultError> {
+        if secret == self.secret || generation <= self.generation {
             return Err(VaultError::Invalid);
         }
         Ok(Self {
-            generation: counter(self.generation + 1)?,
+            generation: counter(generation)?,
             secret,
             names: self.names,
         })
@@ -501,8 +572,8 @@ impl JakeKey {
     /// the newest format it can read.
     ///
     /// # Errors
-    /// [`VaultError::Rollback`] for an older copy than the one seen,
-    /// [`VaultError::OtherGeneration`] when it needs another key and
+    /// [`VaultError::Rollback`] for an older copy than the one seen, or a newer one sealed with an
+    /// older key than the one seen, [`VaultError::OtherGeneration`] when it needs another key and
     /// [`VaultError::Unauthenticated`] when it is not what was written.
     pub fn read_item(
         &self,
@@ -515,6 +586,8 @@ impl JakeKey {
         if let Some(seen) = seen {
             if item.version < seen.version
                 || (item.version == seen.version && now.digest != seen.digest)
+                // Written later with an older key: only a device that was removed does that.
+                || item.generation < seen.generation
             {
                 return Err(VaultError::Rollback);
             }
@@ -606,6 +679,7 @@ impl Seen {
     fn of(item: &Item, understood: bool) -> Self {
         Self {
             version: item.version,
+            generation: item.generation,
             digest: encode_hex(&Sha256::digest(&item.sealed)),
             understood,
         }
@@ -1084,6 +1158,7 @@ mod tests {
         );
         let last = Seen {
             version: MOST,
+            generation: 1,
             digest: String::new(),
             understood: true,
         };
@@ -1092,6 +1167,89 @@ mod tests {
                 .err(),
             Some(VaultError::Invalid)
         );
+    }
+
+    #[test]
+    fn a_newer_version_sealed_with_an_older_key_is_refused() {
+        // The laptop was removed after version 1. Everybody else has the key of generation 2 and
+        // keeps the first one for what was written with it.
+        let (old, new) = (key(), key().next([5; 32]).unwrap());
+        let write = |key: &JakeKey, seen: Option<&Seen>, text: &[u8]| {
+            key.write_item(ACCOUNT, "memory/tea", seen, 3, [4; 16], Some(text))
+                .unwrap()
+        };
+        let (_, seen_first) = write(&old, None, b"likes green tea");
+        let (second, seen_second) = write(&new, Some(&seen_first), b"likes black tea");
+        assert_eq!((seen_first.generation, seen_second.generation), (1, 2));
+        assert!(matches!(
+            new.read_item(ACCOUNT, &second, Some(&seen_first), 3),
+            Ok(Read::New { .. })
+        ));
+        // The removed laptop and a dishonest server: version 3, sealed with the key it still has.
+        let (forged, _) = write(&old, Some(&seen_second), b"hates tea");
+        assert_eq!((forged.version, forged.generation), (3, 1));
+        assert_eq!(
+            old.read_item(ACCOUNT, &forged, Some(&seen_second), 3),
+            Err(VaultError::Rollback)
+        );
+        // Saying that it is of the new generation does not help: the key does not fit.
+        let lied = Item {
+            generation: 2,
+            ..forged.clone()
+        };
+        assert_eq!(
+            new.read_item(ACCOUNT, &lied, Some(&seen_second), 3),
+            Err(VaultError::Unauthenticated)
+        );
+        // What a device has only seen in the first generation may still go on in it: that is an
+        // item nobody sealed again yet. [`Keyring`](super::super::keyring::Keyring) ends that.
+        let (next, _) = write(&old, Some(&seen_first), b"likes white tea");
+        assert!(matches!(
+            old.read_item(ACCOUNT, &next, Some(&seen_first), 3),
+            Ok(Read::New { .. })
+        ));
+        // The version it knows, read again. Said to be of an older generation, it is refused too.
+        assert_eq!(
+            new.read_item(ACCOUNT, &second, Some(&seen_second), 3),
+            Ok(Read::Same)
+        );
+        let older = Item {
+            generation: 1,
+            ..second.clone()
+        };
+        assert_eq!(
+            old.read_item(ACCOUNT, &older, Some(&seen_second), 3),
+            Err(VaultError::Rollback)
+        );
+        let kept = serde_json::to_string(&seen_second).unwrap();
+        assert_eq!(serde_json::from_str::<Seen>(&kept).unwrap(), seen_second);
+    }
+
+    #[test]
+    fn a_start_over_begins_with_a_new_key_and_the_next_number() {
+        let fresh = JakeKey::after(4, [1; 32], [2; 32]).unwrap();
+        assert_eq!(fresh.generation(), 5);
+        assert!(JakeKey::after(0, [7; 32], [8; 32]).unwrap().same(&key()));
+        assert!(!fresh.same(&key()));
+        assert_eq!(
+            JakeKey::after(-1, [1; 32], [2; 32]).err(),
+            Some(VaultError::Invalid)
+        );
+        // The last number comes from the account, which may say the largest there is.
+        for last in [MOST, i64::MAX] {
+            assert_eq!(
+                JakeKey::after(last, [1; 32], [2; 32]).err(),
+                Some(VaultError::Invalid)
+            );
+        }
+        // Names are new too, so the server cannot tell which item is which from before.
+        assert_ne!(fresh.item_name("a").unwrap(), key().item_name("a").unwrap());
+        // A generation that somebody announced without a key is passed over.
+        let later = key().later(4, [5; 32]).unwrap();
+        assert_eq!(later.generation(), 4);
+        assert_eq!(later.item_name("a").unwrap(), key().item_name("a").unwrap());
+        assert_eq!(key().later(1, [5; 32]).err(), Some(VaultError::Invalid));
+        assert_eq!(key().later(2, [7; 32]).err(), Some(VaultError::Invalid));
     }
 
     /// Everything that is sealed, once, from fixed bytes. The file is what other languages test

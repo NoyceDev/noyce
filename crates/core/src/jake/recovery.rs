@@ -17,6 +17,8 @@ const RANDOM: usize = 26;
 const CHECK: usize = 4;
 /// Characters in a group.
 const GROUP: usize = 5;
+/// What the check characters of a recovery code are made with.
+const LABEL: &str = "noyce-jake-recovery-check-v1";
 
 /// What was typed is not a recovery code: one or more characters are wrong or missing.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -68,37 +70,13 @@ impl RecoveryCode {
     /// [`Mistyped`] when a character is wrong, missing or in the wrong place. One mistake in a
     /// million is not noticed here; the key does not open then.
     pub fn parse(typed: &str) -> Result<Self, Mistyped> {
-        let typed: Zeroizing<String> = Zeroizing::new(
-            typed
-                .chars()
-                .filter(|it| it.is_alphanumeric())
-                .map(|it| match it.to_ascii_uppercase() {
-                    'O' => '0',
-                    'I' | 'L' => '1',
-                    it => it,
-                })
-                .collect(),
-        );
-        let (random, check) = typed.split_at_checked(RANDOM).ok_or(Mistyped)?;
-        let known = random.bytes().all(|it| LETTERS.contains(&it));
-        if !known || check != checked(random) {
-            return Err(Mistyped);
-        }
-        Ok(Self(Zeroizing::new(random.to_owned())))
+        read(typed, RANDOM, LABEL).map(Self).ok_or(Mistyped)
     }
 
     /// The code as it is shown and written down.
     #[must_use]
     pub fn shown(&self) -> Zeroizing<String> {
-        let all = Zeroizing::new(format!("{}{}", *self.0, checked(&self.0)));
-        let mut shown = Zeroizing::new(String::with_capacity(2 * all.len()));
-        for (at, letter) in all.chars().enumerate() {
-            if at > 0 && at % GROUP == 0 {
-                shown.push('-');
-            }
-            shown.push(letter);
-        }
-        shown
+        grouped(&self.0, LABEL)
     }
 
     /// Seals Jake's key with the code. Only somebody who has the code can do this, so a new
@@ -140,15 +118,49 @@ fn place(account: &str, generation: i64) -> Result<String, VaultError> {
     ))
 }
 
-fn letters(bytes: &[u8]) -> String {
+pub(super) fn letters(bytes: &[u8]) -> String {
     let letter = |it: &u8| char::from(LETTERS[usize::from(it % 32)]);
     bytes.iter().map(letter).collect()
 }
 
 /// The characters after the random ones. They say nothing about a code to who does not have it.
-fn checked(random: &str) -> String {
-    let hash = Sha256::digest(format!("noyce-jake-recovery-check-v1|{random}"));
+/// `label` says which kind of code it is, so one kind is never taken for another.
+fn checked(random: &str, label: &str) -> String {
+    let hash = Sha256::digest(format!("{label}|{random}"));
     letters(&hash[..CHECK])
+}
+
+/// A code as it is shown and written down: its random characters, then the check characters, in
+/// groups of five.
+pub(super) fn grouped(random: &str, label: &str) -> Zeroizing<String> {
+    let all = Zeroizing::new(format!("{random}{}", checked(random, label)));
+    let mut shown = Zeroizing::new(String::with_capacity(2 * all.len()));
+    for (at, letter) in all.chars().enumerate() {
+        if at > 0 && at % GROUP == 0 {
+            shown.push('-');
+        }
+        shown.push(letter);
+    }
+    shown
+}
+
+/// The random characters of a code a person typed, in capitals or not, with or without dashes and
+/// spaces, when it has `random` of them and the check characters that belong to them.
+pub(super) fn read(typed: &str, random: usize, label: &str) -> Option<Zeroizing<String>> {
+    let typed: Zeroizing<String> = Zeroizing::new(
+        typed
+            .chars()
+            .filter(|it| it.is_alphanumeric())
+            .map(|it| match it.to_ascii_uppercase() {
+                'O' => '0',
+                'I' | 'L' => '1',
+                it => it,
+            })
+            .collect(),
+    );
+    let (code, check) = typed.split_at_checked(random)?;
+    let known = code.bytes().all(|it| LETTERS.contains(&it));
+    (known && check == checked(code, label)).then(|| Zeroizing::new(code.to_owned()))
 }
 
 #[cfg(test)]
