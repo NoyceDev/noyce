@@ -23,6 +23,7 @@ allow = [
     "0BSD", # MIT without the notice; quoted_printable, through lettre.
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "bzip2-1.0.6", # BSD style; bzip2 in 7z archives, through sevenz-rust2.
     "ISC",
     "Zlib",
     "Unicode-3.0",

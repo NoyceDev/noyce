@@ -59,7 +59,7 @@ The built console lives in the repo as `crates/daemon/src/app-ui.js`. After chan
 cargo fmt --all                                            # format
 cargo clippy --workspace --all-targets -- -D warnings      # lint (CI gate)
 cargo test --workspace                                     # tests (CI gate)
-cargo deny check                                           # licenses/advisories (CI runs advisories, bans, sources)
+cargo deny check                                           # licenses/advisories (CI runs all of it)
 cargo run -p noyce -- <subcommand>                         # run the CLI
 
 node scripts/build-local-console.mjs                       # rebuild the embedded console (needs web/ npm ci)

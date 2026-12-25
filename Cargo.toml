@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "2.5.2"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.93"
 license-file = "LICENSE"
 repository = "https://github.com/NoyceDev/noyce"
 homepage = "https://noyce.dev"
@@ -65,11 +65,11 @@ async-imap = { version = "0.12", default-features = false, features = ["runtime-
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 # What a PDF says, for agents that cannot open one.
 # Lists and opens what is in 7z archives; pure Rust, without its encoder and encryption.
-sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["bzip2", "ppmd", "deflate"] }
+sevenz-rust2 = { version = "0.21.1", default-features = false, features = ["bzip2", "ppmd", "deflate"] }
 # The container of Office 97 files and Outlook messages.
 cfb = "0.17"
 # Spreadsheets of Excel 97, xlsb and OpenDocument.
-calamine = { version = "0.38", features = ["chrono"] }
+calamine = { version = "0.41", features = ["chrono"] }
 # Already here through parquet; the pieces of Pages, Numbers and Keynote files.
 snap = "1.1"
 # Already here through image; the black and white pages of scanned PDF files.
