@@ -2816,13 +2816,6 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
   border-top: 1px solid var(--line);
 }
 
-.pr-review-body {
-  margin: 0;
-  font-size: var(--t-small);
-  color: var(--text-2);
-  word-break: break-word;
-}
-
 .pr-field {
   display: flex;
   flex-direction: column;

@@ -25,9 +25,9 @@ test('the growing reply gives way in the drawing that brings the finished one, n
 
 test('stored or empty text keeps what is shown for a moment and shows nothing new', () => {
   const shown = { text: 'One.', last: 'a1' };
-  assert.deepEqual(nextGrowing(null, answer({ last: 'a1' }), 'One.'), { show: shown, leave: false });
-  assert.deepEqual(nextGrowing(shown, answer({ stored: true, last: 'a2' }), 'One. Two.'), { show: shown, leave: true });
-  assert.deepEqual(nextGrowing(shown, answer({ last: 'a1' }), ''), { show: shown, leave: true });
+  assert.deepEqual(nextGrowing(null, answer({ last: 'a1' }), 'One.'), shown);
+  assert.deepEqual(nextGrowing(shown, answer({ stored: true, last: 'a2' }), 'One. Two.'), shown);
+  assert.deepEqual(nextGrowing(shown, answer({ last: 'a1' }), ''), shown);
   // The last reply of the turn before is never shown as a new one.
-  assert.deepEqual(nextGrowing(null, answer({ stored: true, last: 'a1' }), 'Old.'), { show: null, leave: false });
+  assert.equal(nextGrowing(null, answer({ stored: true, last: 'a1' }), 'Old.'), null);
 });

@@ -720,7 +720,10 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         return;
       }
       if (detail.mode === 'replace') {
-        detail.was = text;
+        // An earlier message brought back unchanged is not what was typed: that is set aside.
+        const aside = recall.recalled ? recall.end() : null;
+        detail.was = aside?.text ?? text;
+        if (aside) setFiles(aside.files);
         put(detail.text);
         area.current?.focus();
         detail.result = Promise.resolve(true);

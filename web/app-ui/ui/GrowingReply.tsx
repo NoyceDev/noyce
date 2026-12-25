@@ -41,7 +41,7 @@ export function GrowingReply({ source, chat, messages, active, scroller, followi
       // Text someone is selecting stays as it is; the next answer brings the rest.
       const selection = window.getSelection();
       if (selection && !selection.isCollapsed && element.current?.contains(selection.anchorNode)) return;
-      setShown((now) => nextGrowing(now, answer, text).show);
+      setShown((now) => nextGrowing(now, answer, text));
       const leave = Boolean(answer.stored) || !text;
       if (leave && !leaving) leaving = window.setTimeout(() => setShown(null), STAY_MS);
       if (!leave) { window.clearTimeout(leaving); leaving = 0; }

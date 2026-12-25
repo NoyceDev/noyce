@@ -23,7 +23,7 @@ async function serve(page: Page) {
     return route.fulfill({
       status: 200,
       contentType: 'text/html',
-      body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><script>window.process={env:{}};</script><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>',
+      body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><script>window.process={env:{}};</script><link rel="stylesheet" href="/app.css"><style>#root{height:100%}</style></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>',
     });
   });
 }
@@ -94,7 +94,7 @@ test('phone (390px): reads saved chats offline with a composer that keeps messag
 
   // Open Settings -> Security to verify toggle (on by default), storage used, and Clear saved chats.
   await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
-  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Security' }).click();
 

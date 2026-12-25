@@ -17,7 +17,7 @@ async function open(page: Page, phone: boolean, query = '') {
     const at = new URL(route.request().url()).pathname;
     if (at === '/fixture.js') return route.fulfill({ contentType: 'application/javascript', body: await readFile(fixture.script, 'utf8') });
     if (at === '/app.css') return route.fulfill({ contentType: 'text/css', body: await readFile(path.resolve(__dirname, '../app-ui/app.css'), 'utf8') });
-    return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><script>window.process={env:{}};</script><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>' });
+    return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><script>window.process={env:{}};</script><link rel="stylesheet" href="/app.css"><style>#root{height:100%}</style></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>' });
   });
   await page.goto(`https://switch-computer.test/${query}`);
   if (phone) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
@@ -80,7 +80,7 @@ for (const phone of [true, false]) {
       await open(page, phone, '?computers');
       await expect(page.locator('#composer-input')).toBeVisible();
       if (phone) await page.locator('.titlebar').getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
-      await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Settings' }).click();
+      await page.getByRole('navigation', { name: phone ? 'Main' : 'Projects and chats' }).getByRole('button', { name: 'Settings' }).click();
       const settings = page.getByRole('dialog');
       await settings.getByRole('button', { name: 'Account', exact: true }).click();
       await settings.locator('.set-row', { hasText: 'flex-pilot-vcn' }).getByRole('button', { name: 'Switch' }).click();

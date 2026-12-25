@@ -2,6 +2,7 @@
 // that is sent takes its place in the conversation.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Chat, Source } from '../data/source';
+import { localInput } from '../ui/chat-place';
 import { when } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import type { ShowNotice } from '../ui/live';
@@ -15,8 +16,6 @@ const waits = (q: Queued) => ['pending', 'queued', 'delivering'].includes(q.stat
 const unsure = (q: Queued) => q.status === 'uncertain' || q.status === 'failed';
 /** Waiting for a set time, rather than for the agent to be free. */
 const scheduledLater = (q: Queued) => q.due_at * 1000 > Date.now() + 60000;
-/** A Unix time as the value a datetime-local field shows, in this device's time zone. */
-const localInput = (seconds: number) => { const d = new Date(seconds * 1000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 
 export function QueuedMessages({ source, chat, lastYours, newest, bubble, onSent, onTaken, onToast }: { source: Source; chat: Chat; /** Your newest message in the chat: a new one may be one that waited. */ lastYours?: string; /** The newest message shown: one that waits comes after it. */ newest: string | null; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string, seen: { last: string | null; at: number }) => void; /** The agent took one out of its own queue: the chat has it. */ onTaken: () => void; onToast: ShowNotice }) {
   const [items, setItems] = useState<Queued[]>([]);
@@ -200,7 +199,7 @@ export function QueuedMessages({ source, chat, lastYours, newest, bubble, onSent
 /** The words of a message that waits, being changed. */
 export function EditQueued({ q, timed, onCancel, onSave }: { q: Queued; timed: boolean; onCancel: () => void; onSave: (text: string, due_at?: number) => void }) {
   const [text, setText] = useState(q.text);
-  const [at, setAt] = useState(timed ? localInput(q.due_at) : '');
+  const [at, setAt] = useState(timed ? localInput(new Date(q.due_at * 1000)) : '');
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { const el = field.current; el?.focus(); el?.setSelectionRange(el.value.length, el.value.length); }, []);
   const time = Date.parse(at);

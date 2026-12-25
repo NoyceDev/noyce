@@ -1647,8 +1647,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       .then((r) => {
         const first = changesFromReply(r)[0];
         if (!first) setToast('This chat has no changes to show right now. Its edits may have been committed or undone.');
-        else if (first.pending) openPendingChange(first);
-        else setOpenDiff(first);
+        else openChange(first);
       })
       .catch((e: Error) => setToast(`Could not open the diff: ${reason(e, 'no answer')}. Open Changes in Overview to try again.`));
   };
@@ -1964,7 +1963,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       const reply = await source.command({ type: 'session_changes', session_id: chat.id }, 'session_changes', 30000);
       const first = changesFromReply(reply)[0];
       if (!first) throw new Error('This chat has no changes to show, so there is no diff to open.');
-      if (first.pending) openPendingChange(first); else setOpenDiff(first);
+      openChange(first);
     }
   };
   const runPaneAgent = async (request: PaneAgentRequest): Promise<BrowserReply> => {
@@ -2209,8 +2208,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       .then((r) => {
         const first = changesFromReply(r)[0];
         if (!first) setToast('This chat has no changes to show right now. Its edits may have been committed or undone.');
-        else if (first.pending) openPendingChange(first);
-        else setOpenDiff(first);
+        else openChange(first);
       })
       .catch((e: Error) => setToast(`Could not open the diff: ${reason(e, 'no answer')}. Open Changes in Overview to try again.`))
       .finally(() => onDiffOpened?.());
@@ -2409,7 +2407,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
           hasUnsavedFiles={dirtyFiles.length > 0}
           focusSearchSeq={gitFocusSeq}
           position={splitPanes.positions.git}
-          onOpenDiff={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))}
+          onOpenDiff={openChange}
           onRefresh={() => setChangesTick((t) => t + 1)}
           onSendFeedback={watchOnly ? undefined : (feedback) => act(() => source.send(chat.id, feedback).then(() => load()))}
           onOpenPr={openPrPane}
@@ -2451,7 +2449,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
         const diffTarget = targetChatFor('diff');
         const tools = {
           terminal: terminal && <TerminalPane key={terminal} source={source} chat={targetChatFor('terminal')} onClose={() => setTerminalKind(null)} layoutControl={<><PaneDragHandle pane="terminal" />{pinControl('terminal')}{toolControl}</>} />,
-          diff: openDiff && <DiffView key={openDiff.turn ? `turn ${openDiff.turn.id}` : diffTarget.id} readOnlyReason={openDiff.turn?.note} source={source} sessionId={diffTarget.id} change={openDiff} changes={openDiff.turn?.changes ?? sessionChanges} onSelectChange={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} width={diffWidth} onClose={() => setOpenDiff(null)} targets={reviewTargetList} chatTitle={diffTarget.title || diffTarget.project}
+          diff: openDiff && <DiffView key={openDiff.turn ? `turn ${openDiff.turn.id}` : diffTarget.id} readOnlyReason={openDiff.turn?.note} source={source} sessionId={diffTarget.id} change={openDiff} changes={openDiff.turn?.changes ?? sessionChanges} onSelectChange={openChange} width={diffWidth} onClose={() => setOpenDiff(null)} targets={reviewTargetList} chatTitle={diffTarget.title || diffTarget.project}
             onSendFeedback={(feedback, id, targetId) => act(() => deliverReview(targetId, feedback, id))} newChat={reviewNewChat} reviewNote={reviewNote}
             layoutControl={<><PaneDragHandle pane="diff" />{pinControl('diff')}{toolControl}</>} />,
         };
@@ -2571,7 +2569,7 @@ export function Chat({ source, chat, chats = null, limits, onOpenChat, onOpenJir
       {panelOpen && (
         <>
           <OverviewDivider layout={layout} />
-          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={(c) => (c.pending ? openPendingChange(c) : setOpenDiff(c))} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} terminalDisabled={conv.isOffline} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} onOpenDevice={openDevicePane} deviceOpen={devicePaneOpen} onOpenMachines={onOpenMachineSettings} onOpenAccount={onOpenAccountSettings} />
+          <Overview source={source} chat={chat} messages={messages} refreshKey={changesTick} position={layout.maximized ? undefined : splitPanes.positions.overview} layout={layout} onOpenChat={onOpenChat} openFile={openDiff?.file ?? null} onOpenFile={openChange} onChanges={setSessionChanges} onBranchInfo={handleBranchInfo} onPreview={openPreview} onUpdatePreview={updatePreview} onBrowser={openBrowser} onTerminal={openTerminal} agentTerminalOpen={terminal === 'agent'} workspaceTerminalOpen={workspaceShells.length > 0} terminalDisabled={conv.isOffline} onOpenPr={openPrPane} onOpenWorkers={openWorkersPane} onOpenGraph={() => openGraphPane(chat.id)} browserHidden={browserViews.length > 0 && browserViews.every((view) => view.hidden)} onOpenDevice={openDevicePane} deviceOpen={devicePaneOpen} onOpenMachines={onOpenMachineSettings} onOpenAccount={onOpenAccountSettings} />
         </>
       )}
       {lightbox?.dataUrl && <SendToAgent.Provider value={agentTarget(chat)}><Lightbox image={{ name: lightbox.name, path: lightbox.path, dataUrl: lightbox.dataUrl, gallery: lightbox.gallery, chatGallery: lightbox.chatGallery }} onClose={() => setLightbox(null)}

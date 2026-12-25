@@ -621,9 +621,9 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
   }, [source, refreshDesktopAccount]);
   const [searchMode, setSearchMode] = useState<PaletteMode | null>(null);
   const [focusEventId, setFocusEventId] = useState<string | null>(null);
-  // Activity's Open diff: which chat should open its diff, and a number that changes per request.
   // The Pull requests page's Open tab: which chat should open which pull request.
   const [prRequest, setPrRequest] = useState<{ chatId: string; number: number } | null>(null);
+  // Activity's Open diff: which chat should open its diff, and a number that changes per request.
   const [diffRequest, setDiffRequest] = useState<{ chatId: string; seq: number } | null>(null);
   const workspaceBridgeRef = useRef<WorkspaceBridge | null>(null);
   usePluginThemeSync(source);
