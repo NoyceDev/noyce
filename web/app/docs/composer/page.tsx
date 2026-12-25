@@ -4,7 +4,7 @@ import { pageMetadata } from "../../../lib/seo";
 export const metadata = pageMetadata(
   "/docs/composer",
   "Message Box: Models, Effort, Attachments, Send Later | Noyce",
-  "Pick the agent, model and thinking effort, choose where a chat runs, mention files, attach images, documents and videos, queue messages and send later."
+  "Pick the agent, model and thinking effort, choose where a chat runs, mention files, attach documents and videos, and send later."
 );
 
 export default function Page() {
