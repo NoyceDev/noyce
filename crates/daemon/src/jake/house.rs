@@ -1451,21 +1451,16 @@ pub(crate) fn house() -> Option<&'static Arc<House>> {
 }
 
 /// The first computer that takes him when the one that has him stops.
+#[allow(dead_code)] // The projects that are kept ready ask this; they are joined later.
 pub(crate) fn next_in_line() -> bool {
     house().is_some_and(|it| it.next_in_line())
 }
 
 /// What this computer is to the account.
+#[allow(dead_code)] // The sign-ins that are renewed ask this; they are joined later.
 pub(crate) fn standing() -> Standing {
     // Not started is not known: only a look can say that there is no account.
     house().map_or(Standing::Unknown, |it| it.standing())
-}
-
-/// Before Noyce stops or this computer sleeps: he is free for the next one at once.
-pub(crate) async fn stop() {
-    if let Some(house) = house() {
-        house.stop().await;
-    }
 }
 
 /// Keeps him in the account for as long as Noyce runs.

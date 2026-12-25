@@ -48,11 +48,6 @@ pub(super) fn client() -> Result<reqwest::Client, String> {
         .map_err(|_| "Noyce could not reach your account.".to_owned())
 }
 
-/// What the machines of one person share.
-pub(super) fn new_secret() -> Result<String, String> {
-    Ok(hex(&random::<32>()?))
-}
-
 /// A proof of `secret` for `what`.
 pub(super) fn proof(secret: &str, what: &str) -> String {
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
@@ -136,27 +131,18 @@ impl Link {
     }
 
     /// Forgets what the other machine knows this one by.
-    pub(super) fn forget(&self) {
+    fn forget(&self) {
         let _ = std::fs::remove_file(self.pass_file());
     }
 
     /// Asks the other machine something, after both proved that they know `secret`.
     pub(super) async fn ask(&self, secret: &str, request: Value) -> Result<Value, String> {
-        self.asks(secret, request, true).await
-    }
-
-    /// Asks a machine that may not know `secret` yet.
-    pub(super) async fn invite(&self, secret: &str, request: Value) -> Result<Value, String> {
-        self.asks(secret, request, false).await
-    }
-
-    async fn asks(&self, secret: &str, request: Value, member: bool) -> Result<Value, String> {
         let mut line = self.line.lock().await;
         let mut open = match line.take().filter(|it| it.used.elapsed() < FRESH) {
             Some(open) => open,
             None => self.open().await?,
         };
-        if member && !open.met {
+        if !open.met {
             self.meet(&mut open, secret).await?;
         }
         let reply = tokio::time::timeout(ANSWER, open.ask(secret, request)).await;
