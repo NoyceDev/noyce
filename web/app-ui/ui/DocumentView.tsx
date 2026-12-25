@@ -26,8 +26,8 @@ interface Part { kind: 'text' | 'page' | 'slide' | 'sheet'; name: string; hidden
 interface Fact { group: string; name: string; value: string }
 interface Doc { notes: string[]; facts: Fact[]; parts: Part[] }
 
-/** Asks the desktop for a piece of the document, or for a picture inside it. */
-export type ReadDocument = (ask: { part?: number; from?: number; picture?: string }) => Promise<{ document?: unknown; picture?: unknown }>;
+/** Asks the desktop for a piece of a document or a video, or for a picture inside it. */
+export type ReadFile = (ask: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 const size = (part: Part) => (part.grid?.length || part.blocks.length);
 /** `part` with the rows or blocks that come after what is there. */
@@ -96,7 +96,7 @@ function Grid({ rows, sheet = false, title }: { rows: Row[]; sheet?: boolean; ti
 }
 
 /** A picture in the document, fetched when it comes into view. */
-function Picture({ alt, entry, read, onOpen }: { alt: string; entry: string; read: ReadDocument; onOpen: (picture: { src: string; entry: string }) => void }) {
+function Picture({ alt, entry, read, onOpen }: { alt: string; entry: string; read: ReadFile; onOpen: (picture: { src: string; entry: string }) => void }) {
   const place = useRef<HTMLDivElement>(null);
   const [src, setSrc] = useState('');
   const [failed, setFailed] = useState('');
@@ -121,7 +121,7 @@ function Picture({ alt, entry, read, onOpen }: { alt: string; entry: string; rea
   );
 }
 
-function BlockView({ block, read, onOpen }: { block: Block; read: ReadDocument; onOpen: (picture: { src: string; entry: string }) => void }) {
+function BlockView({ block, read, onOpen }: { block: Block; read: ReadFile; onOpen: (picture: { src: string; entry: string }) => void }) {
   let body: ReactNode;
   let asides = block.asides ?? [];
   if (block.type === 'heading') body = <div className="doc-heading" role="heading" aria-level={Math.min(block.level + 1, 6)} data-level={Math.min(block.level, 4)}><Words runs={block.text} /></div>;
@@ -136,7 +136,7 @@ function BlockView({ block, read, onOpen }: { block: Block; read: ReadDocument; 
 }
 
 /** Shows what `read` finds in the file. `tools` go in the bar at the top. */
-export function DocumentView({ path, name, read, tools }: { path: string; name: string; read: ReadDocument; tools?: ReactNode }) {
+export function DocumentView({ path, name, read, tools }: { path: string; name: string; read: ReadFile; tools?: ReactNode }) {
   const [doc, setDoc] = useState<Doc | null>(null);
   const [at, setAt] = useState(0);
   const [failed, setFailed] = useState('');

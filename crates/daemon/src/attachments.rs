@@ -26,7 +26,7 @@ pub(crate) const MAX_FILE_BYTES: usize = 15 * 1024 * 1024;
 const MAX_SESSION_BYTES: u64 = 200 * 1024 * 1024;
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "gif", "txt", "md", "log", "json", "csv", "pdf", "docx", "pptx",
-    "xlsx",
+    "xlsx", "mp4", "mov", "webm", "mkv", "avi", "mp3", "wav", "m4a", "ogg", "flac", "srt", "vtt",
 ];
 /// Attachments are removed this long after they were added.
 pub(crate) const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -74,7 +74,7 @@ impl UploadError {
         match self {
             Self::BadRequest(msg) => msg,
             Self::UnsupportedType => {
-                "Unsupported attachment type (allowed: png, jpg, jpeg, webp, gif, txt, md, log, json, csv, pdf, docx, pptx, xlsx)"
+                "Unsupported attachment type (allowed: png, jpg, jpeg, webp, gif, txt, md, log, json, csv, pdf, docx, pptx, xlsx, mp4, mov, webm, mkv, avi, mp3, wav, m4a, ogg, flac, srt, vtt)"
             }
             Self::TooLarge(msg) => msg,
             Self::Io => {
@@ -217,9 +217,11 @@ struct Staged {
 }
 
 impl Staged {
-    /// Saves the text of a document beside it and returns the path the agent reads that at.
+    /// Saves the text of a document beside it and returns the path the agent reads that at. A
+    /// video or a recording is read in the background; its text says so until that is done.
     async fn text_path(&self) -> Option<String> {
-        let saved = crate::documents::save_text(&self.file).await;
+        let saved = crate::media::attach(&self.file, &self.path).await
+            || crate::documents::save_text(&self.file).await;
         saved.then(|| format!("{}{}", self.path, crate::documents::TEXT_SUFFIX))
     }
 }

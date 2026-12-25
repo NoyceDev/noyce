@@ -1684,6 +1684,24 @@ span.diff-ln { cursor: default; }
 .doc-formula { color: var(--muted); font-family: var(--mono); }
 .doc-picture button { display: block; max-width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
 .doc-picture img { display: block; max-width: 100%; max-height: 420px; border-radius: var(--r-sm); }
+.media-stage { position: relative; flex: 0 0 min(44%, 480px); min-height: 200px; display: flex; flex-direction: column; background: var(--raised); }
+.media-stage > :is(p, .sk-wrap) { margin: auto; }
+.media-stage video { flex: 1; min-height: 0; width: 100%; background: #000; }
+.doc-view > .media-stage:only-child { flex: 1; }
+.media-sound { flex: none; width: calc(100% - 2 * var(--s3)); height: 54px; margin: var(--s3); }
+.media-stage[data-kind="audio"] .media-sound { margin: auto var(--s3); }
+.media-progress { display: flex; align-items: center; gap: var(--s2); padding: 6px var(--s3); border-bottom: 1px solid var(--line); font-size: var(--t-small); }
+.media-progress progress { width: min(30%, 160px); accent-color: var(--accent); }
+.media-strip { flex: none; display: flex; overflow-x: auto; padding: 6px var(--s3); border-block: 1px solid var(--line); }
+.media-frames { display: flex; }
+.media-frames button { flex: none; padding: 2px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font-size: var(--t-small); font-variant-numeric: tabular-nums; cursor: pointer; }
+.media-frames button:hover { background: var(--hover); }
+.media-frames button[aria-pressed="true"] { background: var(--selected); color: var(--text); font-weight: 600; }
+.media-frames span { display: block; margin-bottom: 2px; border-radius: 4px; background: var(--raised) no-repeat; }
+.media-line { display: flex; gap: var(--s3); }
+.media-line > .media-time { flex: none; align-self: flex-start; min-width: 4.5em; text-align: left; font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; }
+.media-command { display: flex; align-items: flex-start; gap: 6px; }
+.media-command code { flex: 1; min-width: 0; padding: 4px 8px; border-radius: 4px; background: var(--raised); color: var(--text); overflow-wrap: anywhere; user-select: all; }
 @container doc (max-width: 620px) {
   .doc-page { padding: var(--s3) var(--s4); }
   .doc-block:has(> .doc-beside) { grid-template-columns: minmax(0, 1fr); }
@@ -3955,7 +3973,7 @@ html[data-resizing='true'] body { user-select: none; }
 }
 /* A slash command that answers outside the chat: what happened and where to look. */
 .composer-command-notice { border: 1px solid var(--line); border-radius: var(--r2, 8px); padding: var(--s2) var(--s3); margin-bottom: var(--s2); font-size: calc(13px * var(--text-scale, 1)); }
-.composer-command-notice p { margin: 0 0 var(--s2); }
+.composer-command-notice p { margin: 0 0 var(--s2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer-command-notice .row { display: flex; gap: var(--s2); flex-wrap: wrap; }
 .composer-command-notice .btn { min-height: 32px; }
 .command-limits { list-style: none; margin: 0 0 var(--s2); padding: 0; }

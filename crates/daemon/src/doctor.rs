@@ -1209,6 +1209,39 @@ async fn append_device_check(report: &mut DoctorReport) {
         fix: None,
         details: None,
     });
+    report.checks.push(media_check());
+}
+
+/// The programs that read video and sound. Nothing is wrong without them.
+fn media_check() -> DoctorCheck {
+    use noyce_platform::media_tools as tools;
+    let mut missing = Vec::new();
+    let mut say = |name: &str, found: bool, install: Vec<String>| {
+        if !found {
+            missing.extend(install);
+        }
+        format!("{name}: {}", if found { "found" } else { "missing" })
+    };
+    let there = tools::ffmpeg("ffmpeg").is_some() && tools::ffmpeg("ffprobe").is_some();
+    let model = matches!(tools::whisper_model(), Ok(Some(_)));
+    let parts = [
+        say("ffmpeg", there, vec![tools::ffmpeg_install()]),
+        say(
+            "whisper.cpp",
+            tools::whisper().is_some(),
+            vec![tools::whisper_install()],
+        ),
+        say("speech model", model, tools::model_install()),
+    ];
+    DoctorCheck {
+        id: "media_tools".into(),
+        label: "Video and sound (ffmpeg / whisper.cpp)".into(),
+        status: CheckStatus::Ok,
+        summary: parts.join("; "),
+        fix: (!missing.is_empty())
+            .then(|| format!("To read attached video and sound: {}", missing.join(" ; "))),
+        details: None,
+    }
 }
 
 async fn probe_headless_tools() -> HeadlessProbes {

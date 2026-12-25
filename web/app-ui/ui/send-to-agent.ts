@@ -18,6 +18,9 @@ export const SELECTS = {
   pdf: 'both',
   // Pictures inside it open in the picture viewer, which selects areas.
   document: 'text',
+  // One frame is a picture; what is said and what changes is text.
+  video: 'both',
+  audio: 'text',
   // Not shown at all (Open in external app instead), so there is nothing to select.
   binary: null,
 } as const satisfies Record<string, 'text' | 'area' | 'both' | null>;
@@ -99,11 +102,22 @@ export function areaName(path: string, stamp: string): string {
 }
 
 /** Says which part of which picture is attached. */
-export function areaQuote({ path, page, area, natural, file }: { path: string; page?: number; area: Area; natural: Size; file: string }): string {
+export function areaQuote({ path, page, place, area, natural, file }: { path: string; page?: number; /** Where in a video, such as "the frame at 0:01.25". */ place?: string; area: Area; natural: Size; file: string }): string {
   const where = page
     ? `page ${page} of ${span(path)}`
-    : `${span(path)} (from ${area.x}, ${area.y} to ${area.x + area.w}, ${area.y + area.h} of ${natural.w} x ${natural.h} pixels)`;
+    : `${place ? `${place} of ` : ''}${span(path)} (from ${area.x}, ${area.y} to ${area.x + area.w}, ${area.y + area.h} of ${natural.w} x ${natural.h} pixels)`;
   return `Part of ${where}, attached as ${span(file)}:\n\n`;
+}
+
+/** Says which frame of which video is attached. */
+export const frameQuote = (path: string, at: number, file: string): string => `The frame at ${clock(at)} of ${span(path)}, attached as ${span(file)}:\n\n`;
+
+/** A moment in a video as the sheets and the agent's text write it: 1250 is 0:01.25. */
+export function clock(ms: number): string {
+  const [hours, minutes] = [Math.floor(ms / 3600000), Math.floor(ms / 60000) % 60];
+  const seconds = String(Math.floor(ms / 1000) % 60).padStart(2, '0');
+  const rest = String(ms % 1000).padStart(3, '0').replace(/0$/, '');
+  return `${hours ? `${hours}:${String(minutes).padStart(2, '0')}` : minutes}:${seconds}.${rest}`;
 }
 
 const MOST = 2048;

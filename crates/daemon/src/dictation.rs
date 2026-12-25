@@ -4,14 +4,22 @@
 //! (no Browser Speech API), editable composer insertion, and explicit
 //! confirmation before terminal input.
 //!
-//! No local speech engine ships yet. `dictation_status` says so with
+//! No local speech engine ships with Noyce. `dictation_status` says so with
 //! `engine_available: false`, the app hides its Dictate button, and
 //! `dictation_transcribe` refuses instead of returning made-up text.
+//!
+//! What is said in an attached video or recording ([`transcript`]) is written down by whisper.cpp
+//! when the person installed it with a model. Nothing is downloaded or sent anywhere. It is the
+//! one place where speech becomes text; the Dictate button does not use it.
 
+use crate::media::Why;
+use noyce_core::media::{Cue, Info, Missing, cues};
 use noyce_core::redact::redact_chat_content;
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::path::Path;
+use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 
 const CONFIG_KEY: &str = "dictation_config";
@@ -75,6 +83,129 @@ fn ok(request: &Value, mut payload: Value) -> Value {
 /// so this always refuses: dictation never inserts text the user did not say.
 fn transcribe_local(_model: &str, _audio: &str) -> Result<String, String> {
     Err(NO_ENGINE.to_owned())
+}
+
+/// Longest recording that is listened to, in milliseconds.
+const LISTENED: u64 = 60 * 60 * 1000;
+/// Longest that takes.
+const PATIENCE: Duration = Duration::from_secs(30 * 60);
+/// Largest transcript that is read.
+const MAX_TRANSCRIPT: u64 = 8 * 1024 * 1024;
+
+/// Why there is no transcript.
+pub(crate) enum Silent {
+    /// A program or a model has to be installed.
+    Missing(Missing),
+    /// It did not work.
+    Failed(String),
+}
+
+/// Writes down what is said in `file` with whisper.cpp on this computer. Returns the name of the
+/// model, the words with their times, and what else there is to say about them.
+pub(crate) async fn transcript(
+    file: &Path,
+    info: &Info,
+    step: &(dyn Fn(&'static str, u8) + Send + Sync),
+) -> Result<(String, Vec<Cue>, Option<String>), Silent> {
+    use noyce_platform::media_tools as tools;
+    let missing = |text: &str, commands| {
+        Err(Silent::Missing(Missing {
+            text: text.to_owned(),
+            commands,
+        }))
+    };
+    let failed = |why: &str| {
+        Silent::Failed(format!(
+            "There is sound, but Noyce could not write down what is said. {why}"
+        ))
+    };
+    let (program, model) = (tools::whisper(), tools::whisper_model());
+    let model = match model {
+        Ok(model) => model,
+        Err(named) => {
+            return Err(failed(&format!(
+                "NOYCE_WHISPER_MODEL names {}, and there is no such file. Correct it, or remove it to use a model from the usual folders.",
+                named.display()
+            )));
+        }
+    };
+    let (program, model) = match (program, model) {
+        (Some(program), Some(model)) => (program, model),
+        (None, Some(_)) => {
+            return missing(
+                "There is sound, but no transcript: whisper.cpp (the program whisper-cli), which turns speech into text on this computer, is not installed. Install it with the command below, or attach subtitles (srt or vtt) with the same name.",
+                vec![tools::whisper_install()],
+            );
+        }
+        (Some(_), None) => {
+            return missing(
+                "There is sound, but no transcript: whisper.cpp is installed, but it has no speech model. The command below downloads one (about 150 MB) to where Noyce looks. NOYCE_WHISPER_MODEL can name a model somewhere else.",
+                tools::model_install(),
+            );
+        }
+        (None, None) => {
+            let mut commands = vec![tools::whisper_install()];
+            commands.extend(tools::model_install());
+            return missing(
+                "There is sound, but no transcript: whisper.cpp (the program whisper-cli), which turns speech into text on this computer, and its speech model are not installed. The commands below install the program and download a model (about 150 MB) to where Noyce looks. You can also attach subtitles (srt or vtt) with the same name.",
+                commands,
+            );
+        }
+    };
+    let name = model.file_stem().unwrap_or_default().to_string_lossy();
+    let name = name.trim_start_matches("ggml-").to_owned();
+    step("Writing down what is said", 0);
+    let work = tempfile::tempdir()
+        .map_err(|_| failed("Check that this computer's disk has free space."))?;
+    let sound = work.path().join("sound.wav");
+    let said = |why: Why| failed(&why.to_string());
+    crate::media::sound(file, LISTENED, &sound)
+        .await
+        .map_err(said)?;
+    let out = work.path().join("words");
+    let mut run = crate::media::command(&program);
+    // A model for English alone cannot tell which language it is.
+    let language = if name.contains(".en") { "en" } else { "auto" };
+    let threads = std::thread::available_parallelism().map_or(2, |it| it.get().div_ceil(2).min(8));
+    run.arg("-m").arg(&model).arg("-f").arg(&sound);
+    run.args(["-l", language, "-t", &threads.to_string()]);
+    run.args(["-ovtt", "-pp", "-of"]).arg(&out);
+    let progress = |line: &str| {
+        let percent = line.split_once("progress =").map(|(_, it)| it.trim());
+        if let Some(percent) = percent.and_then(|it| it.trim_end_matches('%').parse().ok()) {
+            step("Writing down what is said", percent);
+        }
+    };
+    let done = crate::media::watch_errors(&mut run, PATIENCE, &progress).await;
+    let done = done.map_err(|why| match why {
+        Why::Slow => {
+            failed("It took over 30 minutes, so Noyce stopped. A smaller speech model is quicker.")
+        }
+        _ => failed("whisper.cpp did not start. Install it again."),
+    })?;
+    let words = out.with_extension("vtt");
+    let small = std::fs::metadata(&words).is_ok_and(|it| it.len() <= MAX_TRANSCRIPT);
+    let text = std::fs::read(&words).ok().filter(|_| done && small);
+    let text = text.ok_or_else(|| {
+        failed(&format!(
+            "whisper.cpp stopped with an error. The model {name} may be damaged or made for another version: download it again, or update whisper.cpp."
+        ))
+    })?;
+    let mut cues = cues(&String::from_utf8_lossy(&text));
+    // Sounds are written in brackets: [Music], (wind), [BLANK_AUDIO].
+    cues.retain(|it| {
+        let text = it.text.as_str();
+        !(text.starts_with(['[', '(']) && text.ends_with([']', ')']))
+    });
+    let note = if cues.is_empty() {
+        Some(format!(
+            "The speech model ({name}) heard no words in the sound. It can miss quiet speech."
+        ))
+    } else {
+        (info.duration > LISTENED)
+            .then(|| "Only what is said in the first hour is written down.".to_owned())
+    };
+    Ok((name, cues, note))
 }
 
 pub(crate) async fn remote_command(db: &AsyncMutex<Database>, request: &Value) -> Value {

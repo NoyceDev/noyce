@@ -84,6 +84,7 @@ mod loopback_http;
 mod lsp;
 pub mod mcp_server;
 mod mcp_servers;
+pub mod media;
 pub mod model_catalog;
 pub mod onboarding;
 mod orchestration;

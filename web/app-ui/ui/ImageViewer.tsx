@@ -12,7 +12,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 
 /** With `onPrev`/`onNext` the viewer steps through a group: Left and Right (while the picture is
  * fitted), Page Up and Page Down, the toolbar buttons or a swipe. `position` reads like "3 of 8". */
-export function ImageViewer({ src, alt, path = alt, position, onPrev, onNext, onEscape, autoFocus = false }: { src: string; alt: string; /** The picture's path, said to the agent with an area of it. */ path?: string; position?: string; onPrev?: () => void; onNext?: () => void; onEscape?: () => void; autoFocus?: boolean }) {
+export function ImageViewer({ src, alt, path = alt, place, position, onPrev, onNext, onEscape, autoFocus = false }: { src: string; alt: string; /** The picture's path, said to the agent with an area of it. */ path?: string; /** Where in a video this picture is. */ place?: string; position?: string; onPrev?: () => void; onNext?: () => void; onEscape?: () => void; autoFocus?: boolean }) {
   const stage = useRef<HTMLDivElement>(null);
   // Load results are tied to the src they belong to, so a reset for a new picture can never
   // erase the result of one that already finished loading (small data URLs load before effects run).
@@ -186,7 +186,7 @@ export function ImageViewer({ src, alt, path = alt, position, onPrev, onNext, on
           onError={() => setFailedSrc(src)}
           style={{ width: natural?.w, height: natural?.h, transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px) scale(${scale})`, visibility: natural ? 'visible' : 'hidden' }}
         />
-        {selecting && natural && <AreaPicker path={path} natural={natural} drawing={src.startsWith('data:image/svg')} picture={() => image.current} autoFocus onDone={selected}
+        {selecting && natural && <AreaPicker path={path} place={place} natural={natural} drawing={src.startsWith('data:image/svg')} picture={() => image.current} autoFocus onDone={selected}
           style={{ width: natural.w * scale, height: natural.h * scale, transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px)` }} />}
       </div>
       {!(failed && !natural) && <div className="img-tools" role="toolbar" aria-label={browsing ? 'Images and zoom' : 'Zoom'}>

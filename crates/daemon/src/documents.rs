@@ -186,7 +186,7 @@ pub(crate) async fn keep(bytes: Vec<u8>) -> Option<tempfile::NamedTempFile> {
     kept.await.ok()?.ok()
 }
 
-fn text_path(file: &Path) -> PathBuf {
+pub(crate) fn text_path(file: &Path) -> PathBuf {
     let mut path = file.as_os_str().to_owned();
     path.push(TEXT_SUFFIX);
     PathBuf::from(path)

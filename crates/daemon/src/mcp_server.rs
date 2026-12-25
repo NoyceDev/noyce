@@ -27,7 +27,8 @@ noyce_device sees and drives the Android device or iOS Simulator bound to this c
 noyce_worker manages worker plans in worktrees. \
 noyce_github, noyce_gitlab, noyce_bitbucket, noyce_jira, noyce_linear, noyce_slack and noyce_discord read and update those services with the accounts this chat's profile connected in Noyce Settings; each write waits for the user's approval in Noyce unless they allowed it. \
 In a chat Noyce started, session_id can be left out: the tools use that chat. \
-The same features are in the noyce command line when it is installed: noyce browser, noyce session, noyce worktree, noyce worker, noyce schedule and noyce target (each has --help; destructive ones ask for --yes).";
+The same features are in the noyce command line when it is installed: noyce browser, noyce session, noyce worktree, noyce worker, noyce schedule and noyce target (each has --help; destructive ones ask for --yes). \
+noyce media reads a video or recording: sheets of its frames, what changes, a transcript, one exact frame.";
 
 /// Returns the MCP tool definitions exposed by `noyce mcp-server`.
 #[must_use]

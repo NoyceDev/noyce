@@ -243,7 +243,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
 
   /** Prepares the chosen repository on the chosen machine, then sends the message to the new chat. */
   const startRepo = async (text: string, options: SendOptions): Promise<boolean> => {
-    const { files, effort, profileId } = options;
+    const { files, effort, profileId, signal } = options;
     if (!repo) {
       setError('Choose a repository first, or pick a folder for the new chat.');
       return false;
@@ -292,7 +292,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const finished = await follow(started);
       if (finished.phase !== 'done' || !finished.session_id) return false;
       const id = finished.session_id;
-      const body = await withAttachments(source, id, text, files);
+      const body = await withAttachments(source, id, text, files, signal);
       try {
         if (source.sendWithReceipt) await source.sendWithReceipt(id, body, `ui-${crypto.randomUUID()}`);
         else await source.send(id, body);
@@ -320,7 +320,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     // The reason shows above the box; nothing starts in the wrong place instead.
     if (blocked) return false;
     if (startFrom === 'repo') return startRepo(text, sendOptions);
-    const { files, effort, profileId } = sendOptions;
+    const { files, effort, profileId, signal } = sendOptions;
     if (target.ssh) {
       const remote = REMOTE_AGENTS.find((a) => a.agent === agent);
       const name = remote?.name ?? AGENT_NAMES[agent] ?? agent;
@@ -353,7 +353,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       // but did reach the agent is not delivered twice when you press Send again.
       const sendIds = launched.current?.key === key ? launched.current.sendIds || {} : {};
       const deliver = async (id: string): Promise<string> => {
-        const body = await withAttachments(source, id, text, files);
+        const body = await withAttachments(source, id, text, files, signal);
         if (sent.has(id)) return body;
         try {
           sendIds[id] ||= `ui-${crypto.randomUUID()}`;

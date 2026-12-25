@@ -4,9 +4,10 @@
 
 import MarkdownIt from 'markdown-it';
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { DocumentView, type ReadDocument } from './DocumentView';
+import { DocumentView, type ReadFile } from './DocumentView';
 import { highlightLines, isCode } from './highlight';
 import { ImageViewer } from './ImageViewer';
+import { MediaView } from './MediaView';
 import { type LoadPicture, MarkdownHtml, picturesAsLinks } from './MarkdownHtml';
 import { PdfView } from './PdfView';
 import { type FileKind, SELECTS } from './send-to-agent';
@@ -72,7 +73,7 @@ function PageView({ name, text }: { name: string; text: string }) {
 }
 
 /** A PDF as its pages look, or the words Noyce reads in it: what an agent gets. */
-function PdfFile({ file, read }: { file: ShownFile; read?: ReadDocument }) {
+function PdfFile({ file, read }: { file: ShownFile; read?: ReadFile }) {
   const [words, setWords] = useState(!file.dataUrl);
   const tools = read && file.dataUrl && (
     <button type="button" className="img-chip" aria-pressed={words} title={words ? 'Show the pages as they look' : 'Show the words Noyce reads in this PDF'} onClick={() => setWords(!words)}>Text</button>
@@ -82,7 +83,7 @@ function PdfFile({ file, read }: { file: ShownFile; read?: ReadDocument }) {
 }
 
 export interface ShownFile { path: string; name: string; kind: string; language: string; dataUrl?: string }
-type Viewer = (file: ShownFile, text: string | null | undefined, more: { onLink?: (event: React.MouseEvent) => void; picture?: LoadPicture; read?: ReadDocument; onEscape?: () => void }) => ReactNode;
+type Viewer = (file: ShownFile, text: string | null | undefined, more: { onLink?: (event: React.MouseEvent) => void; picture?: LoadPicture; read?: ReadFile; onEscape?: () => void }) => ReactNode;
 
 const code: Viewer = (file, text) => text != null && <CodeView text={text} language={file.language} path={file.path} />;
 const picture: Viewer = (file, _text, { onEscape }) => file.dataUrl && <ImageViewer src={file.dataUrl} alt={file.name} path={file.path} onEscape={onEscape} />;
@@ -98,6 +99,8 @@ const VIEWERS: Record<FileKind, Viewer> = {
   svg: picture,
   pdf: (file, _text, { read }) => (file.dataUrl || read) && <PdfFile key={file.path} file={file} read={read} />,
   document: (file, _text, { read }) => read && <DocumentView path={file.path} name={file.name} read={read} />,
+  video: (file, _text, { read }) => <MediaView key={file.path} file={file} read={read} />,
+  audio: (file, _text, { read }) => <MediaView key={file.path} file={file} read={read} />,
   binary: () => null,
 };
 
@@ -113,8 +116,8 @@ export function FileContents({ file, text, asCode = false, onLink, picture: load
   onLink?: (event: React.MouseEvent) => void;
   /** Loads the pictures a Markdown file names. */
   picture?: LoadPicture;
-  /** Asks the desktop what a document says. Left out before the file is sent: only the desktop reads it. */
-  read?: ReadDocument;
+  /** Asks the desktop what a document says or a video shows. Left out before the file is sent: only the desktop reads it. */
+  read?: ReadFile;
   onEscape?: () => void;
   otherwise: ReactNode;
   /** Said with the lines, such as that the text has edits not saved yet. */

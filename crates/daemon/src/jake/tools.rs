@@ -281,6 +281,12 @@ async fn read_sent(args: &Value) -> Result<String, String> {
             });
             read.map_err(|why| format!("{why} A picture of the page can be read."))?
         }
+        // Its text is beside it, and names the pictures of its frames.
+        PreviewKind::Video | PreviewKind::Audio => {
+            let text = crate::documents::text_path(&path);
+            let text = tokio::fs::read_to_string(text).await;
+            text.map_err(|_| "Noyce has no text of it. Ask them to send it again.".to_owned())?
+        }
         _ => String::from_utf8(bytes).map_err(|_| "That kind of file cannot be read here.")?,
     };
     let page = args["page"].as_u64().unwrap_or(1).max(1);

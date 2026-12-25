@@ -44,11 +44,19 @@ const SAMPLES: Record<string, Sample> = {
   image: { file: 'shots/login.png', data_url: png, area: /^Part of `shots\/login\.png` \(from \d+, \d+ to \d+, \d+ of 10 x 10 pixels\), attached as `login-area-\w+\.png`:$/ },
   svg: { file: 'art/logo.svg', data_url: svg(400, 200), area: /^Part of `art\/logo\.svg` \(from \d+, \d+ to \d+, \d+ of 400 x 200 pixels\), attached as `logo-area-\w+\.png`:$/ },
   document: { file: 'plans/budget.xlsx', drag: (file) => [file.locator('[data-cell="1:1"]'), file.locator('[data-cell="2:2"]')], quote: '`plans/budget.xlsx`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
+  video: { file: 'shots/clip.mp4', drag: (file) => [file.getByText('Press the button'), file.getByText('Press the button')], quote: '`shots/clip.mp4`, at 0:01.25:\n\n> Press the button\n\n', area: /^Part of the frame at 0:00\.00 of `shots\/clip\.mp4` \(from \d+, \d+ to \d+, \d+ of 10 x 10 pixels\), attached as `clip-area-\w+\.png`:$/ },
+  audio: { file: 'memo.mp3', drag: (file) => [file.getByText('Press the button'), file.getByText('Press the button')], quote: '`memo.mp3`, at 0:01.25:\n\n> Press the button\n\n' },
   pdf: { file: 'spec.pdf', data_url: pdf('Total is 42'), drag: (file) => [file.locator('.pdf-text span').first(), file.locator('.pdf-text span').first()], quote: '`spec.pdf`, page 1:\n\n> Total is 42\n\n', area: /^Part of page 1 of `spec\.pdf`, attached as `spec-area-\w+\.png`:$/ },
 };
 
 /** What the desktop read in the document sample. */
 const SHEET = { notes: [], facts: [], parts: [{ kind: 'sheet', name: 'Costs', from: 0, total: 2, blocks: [], grid: [['Tea', '3'], ['Rye', '4']].map((row, i) => ({ number: i + 1, cells: row.map((it, c) => ({ column: c + 1, text: [it] })) })) }] };
+
+/** What the desktop read in the video and the recording. */
+const media = (video: boolean) => ({
+  type: 'media', reading: null, failed: null, changes: [], words: 'From the subtitles in this file.', sheets: 0, size: 9, plays: true,
+  media: { info: { duration: 2000, picture: video ? { width: 10, height: 10, rate: 10 } : null, sound: 'aac' }, plan: null, cues: [{ from: 1250, to: 2000, text: 'Press the button' }], notes: [], missing: [] },
+});
 
 /** Opens a chat Noyce started (it has a message box) whose reply links to every file given. */
 async function openChat(page: Page, openApp: () => Promise<void>, kinds: string[], { managed = true } = {}) {
@@ -65,6 +73,7 @@ async function openChat(page: Page, openApp: () => Promise<void>, kinds: string[
   await page.route('**/api/v1/command', (route) => {
     const body = route.request().postDataJSON();
     if (body.type === 'read_document') return route.fulfill({ json: { type: 'document', document: SHEET } });
+    if (body.type === 'read_media') return route.fulfill({ json: 'frame' in body ? { type: 'media', picture: png, at: body.frame } : media(body.path.endsWith('.mp4')) });
     if (body.type !== 'repo_file') return route.continue();
     const kind = kinds.find((it) => SAMPLES[it].file === body.path)!;
     const { file, content, data_url, language = '' } = SAMPLES[kind];

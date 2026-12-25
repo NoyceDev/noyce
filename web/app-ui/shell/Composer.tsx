@@ -11,6 +11,7 @@ import { agentRows, pickerRow, type CatalogAgent, type Model, type ModelCatalog,
 import { useDataChanged } from '../data/changes';
 import { leftTone, when, reason, shortModelName, claudeAliasLabel, claudeAliasOf, claudeModelName, rememberClaudeModel } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import type { Reading } from '../ui/attachment-upload';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePopoverFocus } from '../ui/popover-focus';
 import { commandFor, commandsRecovery, filterSlash, planCommand, planShell, shellCommand, shellModeSupported, shellQuery, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
@@ -765,6 +766,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   // Files of the send in flight: they leave the box at once, but Cancel stays until they are up.
   const [uploading, setUploading] = useState(false);
+  const [reading, setReading] = useState<Reading | null>(null);
   const showSchedule = Boolean(canSchedule && (compact || text.trim()));
   // In a narrow composer the less used controls fold into one More menu, so Send always fits.
   const foldExtras = ' bar-extra';
@@ -810,6 +812,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     }
     const controller = new AbortController();
     abortRef.current = controller;
+    controller.signal.addEventListener('reading', (event) => {
+      const { detail } = event as CustomEvent<Reading>;
+      if (detail.missing) setCommandNotice({ text: detail.text, terminal: false, limits: false });
+      else setReading(detail);
+    });
     const sentText = text;
     const sentFiles = files;
     const result = onSend(plan.action === 'send-shell' ? plan.command : value, { files, shell: plan.action === 'send-shell' ? true : undefined, dueAt, effort: effortOnLaunch ? effort : undefined, profileId: selectedProfile?.id, signal: controller.signal, sendNow });
@@ -829,6 +836,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       abortRef.current = null;
       setSending(false);
       setUploading(false);
+      setReading(null);
     }
     if (delivered) return;
     // Not sent (failed or cancelled): give the words back unless something new was typed.
@@ -1227,7 +1235,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </span>
           </div>
         )}
-        {sending && uploading && <div className="composer-upload-status"><span role="status">{connected ? 'Uploading files...' : 'Reconnecting before upload...'}</span><button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button></div>}
+        {sending && uploading && <div className="composer-upload-status"><span role="status">{!connected ? 'Reconnecting before upload...' : reading?.text ?? 'Uploading files...'}</span>{reading?.skip && <button type="button" className="btn sm" title="The agent can start now. It is told that Noyce is still reading this file." onClick={reading.skip}>Send now</button>}<button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button></div>}
         {modelsError && <p className="composer-file-error error" role="alert">{modelsError}</p>}
         {compact && limitLow && currentLeftPct != null && (
           <div className="composer-limit-row">

@@ -491,6 +491,21 @@ pub fn adb_executable() -> std::path::PathBuf {
         .unwrap_or_else(|| "adb".into())
 }
 
+/// A program that is no agent: PATH first, then the install folders Homebrew, winget and Scoop
+/// use, then `more`. A desktop app often gets a PATH without those.
+pub(crate) fn locate_program(
+    name: &str,
+    more: Vec<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    on_path_at(name).or_else(|| {
+        install_dirs_for(name)
+            .into_iter()
+            .chain(more)
+            .filter_map(noyce_core::env::user_path)
+            .find_map(|directory| find_executable_in(&directory, name))
+    })
+}
+
 fn on_path_at(name: &str) -> Option<std::path::PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|directory| !directory.as_os_str().is_empty())

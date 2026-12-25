@@ -1094,8 +1094,10 @@ pub(crate) async fn remote_command(
                 Err(_) => json!({"type": "error", "message": "Could not read workspace file"}),
             }
         }
-        // What a document says, for the viewer.
-        "read_document" => {
+        // What a document says or a video shows, for the viewer.
+        "read_document" | "read_media" => {
+            let shown = rel_path.clone();
+            let media = request_type == "read_media";
             let file = tokio::task::spawn_blocking(move || {
                 named_file(
                     &workspace,
@@ -1106,6 +1108,7 @@ pub(crate) async fn remote_command(
                 )
             });
             match file.await {
+                Ok(Ok(file)) if media => crate::media::reply(&file, &shown, request).await,
                 Ok(Ok(file)) => crate::documents::reply(&file, request).await,
                 Ok(Err(err)) => json!({"type": "error", "message": err.message()}),
                 Err(_) => json!({"type": "error", "message": "Could not read workspace file"}),

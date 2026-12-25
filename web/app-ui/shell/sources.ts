@@ -2,6 +2,7 @@ export const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 
 export const ALLOWED_ATTACHMENT_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'log', 'json', 'csv', 'pdf', 'docx', 'pptx', 'xlsx',
+  'mp4', 'mov', 'webm', 'mkv', 'avi', 'mp3', 'wav', 'm4a', 'ogg', 'flac', 'srt', 'vtt',
 ]);
 
 /** For a file input's `accept`. */
@@ -68,6 +69,8 @@ export function attachmentPreviewKind(filename: string): { kind: string; languag
   }
   if (ext === 'pdf') return { kind: 'pdf', language: '' };
   if (ext === 'docx' || ext === 'pptx' || ext === 'xlsx') return { kind: 'document', language: '' };
+  if (['mp4', 'mov', 'webm', 'mkv', 'avi'].includes(ext)) return { kind: 'video', language: '' };
+  if (['mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(ext)) return { kind: 'audio', language: '' };
   if (ext === 'json') return { kind: 'json', language: 'json' };
   if (ext === 'csv') return { kind: 'csv', language: 'csv' };
   return { kind: 'text', language: '' };

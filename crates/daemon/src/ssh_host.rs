@@ -989,6 +989,9 @@ pub(crate) async fn files_command(db: &Db, session_id: &str, request: &Value) ->
                     Err(reply) => reply,
                 }
             }
+            "read_media" => match media(&runner, session_id, request).await {
+                Ok(reply) | Err(reply) => reply,
+            },
             "read_document" => match document(&runner, session_id, request).await {
                 Ok(reply) | Err(reply) => reply,
             },
@@ -1175,6 +1178,43 @@ async fn preview(runner: &HostRunner, chat: &str, named: &str) -> Result<Value, 
 /// `read_document` for a file on the host: it is fetched and read here.
 async fn document(runner: &HostRunner, chat: &str, request: &Value) -> Result<Value, Value> {
     let named = request["path"].as_str().unwrap_or_default();
+    let bytes = fetch(runner, chat, named).await?;
+    let fail = |why: &str| json!({"type": "error", "message": why});
+    let file = crate::documents::keep(bytes).await;
+    let file = file.ok_or_else(|| fail(NO_ROOM))?;
+    Ok(crate::documents::reply(file.path(), request).await)
+}
+
+const NO_ROOM: &str =
+    "Noyce could not save the file to read it. Check that this computer's disk has free space.";
+
+/// `read_media` for a file on the host: it is fetched once and read here.
+async fn media(runner: &HostRunner, chat: &str, request: &Value) -> Result<Value, Value> {
+    let named = request["path"].as_str().unwrap_or_default();
+    let fail = |why: &str| json!({"type": "error", "message": why});
+    if !crate::media::reads(named) {
+        return Err(fail("That is not a video or a recording Noyce can read."));
+    }
+    let (folder, rel) = place(runner, chat, named);
+    let path = format!("{}/{}", folder.trim_end_matches('/'), clean(rel, false)?);
+    let target = &runner.target;
+    if request["again"] == true {
+        crate::media::forget_on_host(target, &path).await;
+    }
+    let job = match crate::media::read_on_host(target, &path) {
+        Some(job) => job,
+        None => {
+            let bytes = fetch(runner, chat, named).await?;
+            let attached = folder != runner_folder(runner);
+            let job = crate::media::from_host(target, &path, bytes, attached).await;
+            job.ok_or_else(|| fail(NO_ROOM))?
+        }
+    };
+    Ok(crate::media::answer(&job, request).await)
+}
+
+/// All bytes of a file on the host, up to the size of an attachment.
+async fn fetch(runner: &HostRunner, chat: &str, named: &str) -> Result<Vec<u8>, Value> {
     let (folder, rel) = place(runner, chat, named);
     let rel = clean(rel, false)?;
     let most = crate::attachments::MAX_FILE_BYTES as u64;
@@ -1186,9 +1226,7 @@ async fn document(runner: &HostRunner, chat: &str, request: &Value) -> Result<Va
             "It is over 15 MiB, too large to fetch from that machine. Save a smaller copy there.",
         ));
     }
-    let file = crate::documents::keep(bytes).await;
-    let file = file.ok_or_else(|| fail("Noyce could not save the file to read it. Check that this computer's disk has free space."))?;
-    Ok(crate::documents::reply(file.path(), request).await)
+    Ok(bytes)
 }
 
 async fn find_by_name(runner: &HostRunner, name: &str) -> Result<String, Value> {
@@ -1475,11 +1513,17 @@ async fn copy_attachment(
     name: &str,
     bytes: Vec<u8>,
 ) -> Result<(String, Option<String>), String> {
-    let document = crate::documents::reads(name).then(|| bytes.clone());
+    let media = crate::media::reads(name);
+    let read = (media || crate::documents::reads(name)).then(|| bytes.clone());
     let path = copy_file(target, session_id, name, bytes).await?;
+    if media {
+        let bytes = read.unwrap_or_default();
+        let text = crate::media::attach_on_host(target, &path, bytes).await;
+        return Ok((path, text));
+    }
     let saved = path.rsplit('/').next().unwrap_or(name);
     let mut text = None;
-    if let Some(bytes) = document
+    if let Some(bytes) = read
         && let Some(file) = crate::documents::keep(bytes).await
     {
         let words = crate::documents::text(file.path(), saved).await;
@@ -1489,6 +1533,30 @@ async fn copy_attachment(
         text = copied.ok();
     }
     Ok((path, text))
+}
+
+/// Writes a file at `path` on the host. Who reads it there gets the old one or the new one.
+pub(crate) async fn put_file(target: &SshTarget, path: &str, bytes: Vec<u8>) -> bool {
+    // Its chat may have been deleted with its folder meanwhile.
+    let script = r#"[ -d "${1%/*}" ] && cat > "$1.part" && mv -f -- "$1.part" "$1""#;
+    let patience = Duration::from_secs(120);
+    let ran = run_raw(target, script, &[path], Some(bytes), patience).await;
+    ran.is_ok_and(|it| it.code == 0)
+}
+
+/// The subtitles beside a video on the host (`clip.srt` or `clip.en.vtt` for `clip.mp4`): name
+/// and text.
+pub(crate) async fn subtitles(target: &SshTarget, path: &str) -> Option<(String, String)> {
+    let script = r#"for f in "$1.srt" "$1.vtt" "$1".*.srt "$1".*.vtt; do
+if [ -f "$f" ]; then printf '%s\n' "${f##*/}"; head -c 4194304 -- "$f"; exit 0; fi
+done"#;
+    let (stem, _) = path.rsplit_once('.')?;
+    let patience = Duration::from_secs(30);
+    let ran = run_raw(target, script, &[stem], None, patience).await;
+    let said = ran.ok().filter(|it| it.code == 0)?.stdout;
+    let said = String::from_utf8_lossy(&said);
+    let (name, text) = said.split_once('\n')?;
+    Some((name.to_owned(), text.to_owned()))
 }
 
 async fn copy_file(

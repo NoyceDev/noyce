@@ -49,6 +49,10 @@ fn classify_path(rel_path: &str) -> (&'static str, &'static str) {
         ("image", "image/svg+xml")
     } else if crate::documents::reads(&lower) && !lower.ends_with(".pdf") {
         ("document", "application/octet-stream")
+    } else if crate::media::reads(&lower) {
+        let policy = noyce_core::file_preview::classify(&lower, b"");
+        let video = policy.kind == noyce_core::file_preview::PreviewKind::Video;
+        (if video { "video" } else { "audio" }, policy.mime_type)
     } else {
         ("other", "text/plain")
     }

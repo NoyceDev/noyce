@@ -147,9 +147,11 @@ export function useCanSendArea(): boolean {
  * Lies exactly over a shown picture and takes a drag as an area of it. With the keyboard, Enter
  * places a box, arrow keys move it, Shift and arrow keys resize it, and Enter adds it.
  */
-export function AreaPicker({ path, page, natural, drawing = false, picture, style, autoFocus = false, onDone }: {
+export function AreaPicker({ path, page, place, natural, drawing = false, picture, style, autoFocus = false, onDone }: {
   path: string;
   page?: number;
+  /** Where in a video the picture is. */
+  place?: string;
   natural: Size;
   /** An SVG: cut out sharp at any size. */
   drawing?: boolean;
@@ -208,7 +210,7 @@ export function AreaPicker({ path, page, natural, drawing = false, picture, styl
     if (!blob) { to.notice('Could not cut out that area. Attach the whole picture instead.'); return; }
     const name = areaName(path, Date.now().toString(36));
     onDone();
-    put(areaQuote({ path, page, area, natural, file: name }), [new File([blob], name, { type: 'image/png' })]);
+    put(areaQuote({ path, page, place, area, natural, file: name }), [new File([blob], name, { type: 'image/png' })]);
   };
   const main = to.blocked ? to.side : to.add;
 

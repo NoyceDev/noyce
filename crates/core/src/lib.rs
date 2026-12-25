@@ -27,6 +27,7 @@ pub mod hibernation;
 pub mod integration;
 pub mod jake;
 pub mod ledger;
+pub mod media;
 pub mod model_display;
 pub mod notifications;
 pub mod place;

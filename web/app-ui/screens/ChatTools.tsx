@@ -23,7 +23,7 @@ import { GitConflicts } from '../ui/GitConflicts';
 import type { RepoState } from '../ui/git-actions';
 import { when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
-import type { ReadDocument } from '../ui/DocumentView';
+import type { ReadFile } from '../ui/DocumentView';
 import { FileContents } from '../ui/FileContents';
 import type { LoadPicture } from '../ui/MarkdownHtml';
 import { ImageViewer } from '../ui/ImageViewer';
@@ -564,9 +564,11 @@ export const loadPicture = (source: Source, chat: Chat, folder?: string): LoadPi
   return file?.dataUrl?.startsWith('data:image/') ? file.dataUrl : undefined;
 };
 
-/** Asks the desktop what the document at `path` says (DocumentView.tsx). */
-const loadDocument = (source: Source, chatId: string, path: string): ReadDocument => (ask) =>
-  source.command({ type: 'read_document', session_id: chatId, path, ...ask }, 'document', 60000).then(({ document, picture }) => ({ document, picture }));
+/** Asks the desktop what the document at `path` says (DocumentView.tsx), or shows and says in a video (MediaView.tsx). */
+const loadFile = (source: Source, chatId: string, { path, kind }: Preview): ReadFile => (ask) => {
+  const [type, answer] = kind === 'video' || kind === 'audio' ? ['read_media', 'media'] : ['read_document', 'document'];
+  return source.command({ type, session_id: chatId, path, ...ask }, answer, 60000);
+};
 
 /**
  * What a click on a link inside chat or file text does. The page itself never navigates: a web
@@ -636,7 +638,7 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const picture = useMemo(() => loadPicture(source, chat, folder), [source, chat.id, chat.hostedId, chat.workspace, folder]);
   const chatId = chat.hostedId || chat.id;
-  const read = useMemo(() => (preview.unsent ? undefined : loadDocument(source, chatId, preview.path)), [source, chatId, preview]);
+  const read = useMemo(() => (preview.unsent ? undefined : loadFile(source, chatId, preview)), [source, chatId, preview]);
   const prevPath = useRef(preview.path);
   useEffect(() => {
     if (prevPath.current !== preview.path) {
@@ -1204,7 +1206,7 @@ export const UNSENT = "Noyce shows what is in this file once you send it. It is 
 export async function previewLocalFile(file: File): Promise<Preview> {
   const { kind, language } = attachmentPreviewKind(file.name);
   if (kind === 'document') return { path: file.name, name: file.name, kind, language, truncated: false, inRepo: false, unsent: true };
-  if (kind === 'image' || kind === 'pdf') {
+  if (['image', 'pdf', 'video', 'audio'].includes(kind)) {
     return { unsent: true, path: file.name, name: file.name, kind, language, dataUrl: await readDataUrl(file), truncated: false, inRepo: false };
   }
   return { path: file.name, name: file.name, kind, language, content: await file.text(), truncated: false, inRepo: false, unsent: true };

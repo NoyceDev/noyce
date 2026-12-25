@@ -23,6 +23,10 @@ pub enum PreviewKind {
     Pdf,
     /// Word, PowerPoint or Excel file, read by Noyce ([`crate::document`]).
     Document,
+    /// Video, read by Noyce ([`crate::media`]) and played by the browser.
+    Video,
+    /// Sound, the same way.
+    Audio,
     /// Markdown rendered with the chat renderer.
     Markdown,
     /// JSON shown pretty-printed.
@@ -58,8 +62,16 @@ impl PreviewPolicy {
                 | PreviewKind::Svg
                 | PreviewKind::Pdf
                 | PreviewKind::Document
+                | PreviewKind::Video
+                | PreviewKind::Audio
                 | PreviewKind::Binary
         )
+    }
+
+    /// Whether it is video or sound, which the console asks for in pieces.
+    #[must_use]
+    pub const fn is_media(&self) -> bool {
+        matches!(self.kind, PreviewKind::Video | PreviewKind::Audio)
     }
 }
 
@@ -140,6 +152,16 @@ pub fn classify(name: &str, head: &[u8]) -> PreviewPolicy {
             let mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
             return policy(PreviewKind::Document, mime, "");
         }
+        "mp4" => return policy(PreviewKind::Video, "video/mp4", ""),
+        "mov" => return policy(PreviewKind::Video, "video/quicktime", ""),
+        "webm" => return policy(PreviewKind::Video, "video/webm", ""),
+        "mkv" => return policy(PreviewKind::Video, "video/x-matroska", ""),
+        "avi" => return policy(PreviewKind::Video, "video/x-msvideo", ""),
+        "mp3" => return policy(PreviewKind::Audio, "audio/mpeg", ""),
+        "wav" => return policy(PreviewKind::Audio, "audio/wav", ""),
+        "m4a" => return policy(PreviewKind::Audio, "audio/mp4", ""),
+        "ogg" => return policy(PreviewKind::Audio, "audio/ogg", ""),
+        "flac" => return policy(PreviewKind::Audio, "audio/flac", ""),
         _ => {}
     }
     let sniff = &head[..head.len().min(SNIFF_BYTES)];
@@ -171,7 +193,9 @@ pub fn classify(name: &str, head: &[u8]) -> PreviewPolicy {
 /// How many bytes to read for a file of `size`, and whether the result is truncated.
 #[must_use]
 pub fn read_budget(policy: &PreviewPolicy, size: u64) -> (u64, bool) {
-    if policy.is_inline_binary() {
+    if policy.is_media() {
+        (0, false)
+    } else if policy.is_inline_binary() {
         if size > INLINE_BYTES_CAP {
             (0, true)
         } else {
@@ -221,6 +245,10 @@ mod tests {
             ("plan.DOCX", PreviewKind::Document),
             ("talk.pptx", PreviewKind::Document),
             ("budget.xlsx", PreviewKind::Document),
+            ("clip.MP4", PreviewKind::Video),
+            ("clip.avi", PreviewKind::Video),
+            ("talk.m4a", PreviewKind::Audio),
+            ("talk.srt", PreviewKind::Text),
             ("README.md", PreviewKind::Markdown),
             ("data.json", PreviewKind::Json),
             ("rows.csv", PreviewKind::Csv),
@@ -262,6 +290,8 @@ mod tests {
             (INLINE_BYTES_CAP, false)
         );
         assert_eq!(read_budget(&image, INLINE_BYTES_CAP + 1), (0, true));
+        // A video is never sent whole with its name.
+        assert_eq!(read_budget(&classify("a.mp4", b""), 10), (0, false));
     }
 
     #[test]
