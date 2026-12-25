@@ -78,16 +78,19 @@ const state = (want, seconds) => until(`the update is ${want}`, async () => { co
 /** Presses a button of the app's own update notice. */
 const press = (label) => until(`the button ${label}`, () => page(`(() => { const b = [...document.querySelectorAll('[data-testid="update-notice"] button')].find((it) => it.textContent === ${JSON.stringify(label)}); b?.click(); return Boolean(b); })()`));
 
-/** Taps what Android itself shows, by its text or its class. */
-async function tap(match, seconds = 40) {
-  await until(`${match} is on the screen`, () => {
+/** Taps what Android itself shows, by its text or its class; again while it is still there, as a dialog that slides in misses a tap. */
+async function tap(match, { once = false } = {}) {
+  let tapped = false;
+  await until(`${match} is on the screen`, async () => {
     adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml');
     const node = adb('exec-out', 'cat', '/sdcard/ui.xml').match(/<node [^>]*>/g)?.find((it) => match.test(it));
-    if (!node) return false;
+    if (!node) return tapped;
     const [x1, y1, x2, y2] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number);
     adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1));
-    return true;
-  }, seconds);
+    tapped = true;
+    await sleep(1500);
+    return once;
+  });
 }
 const shot = (name) => { if (process.env.SMOKE_OUT) { mkdirSync(process.env.SMOKE_OUT, { recursive: true }); writeFileSync(path.join(process.env.SMOKE_OUT, `${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 * 1024 * 1024 })); } };
 
@@ -123,7 +126,7 @@ try {
   await state('allow');
   shot('2-allow');
   await press('Open the switch');
-  await tap(/checkable="true"/);
+  await tap(/checkable="true"/, { once: true });
   await sleep(1000);
   shot('3-switch');
   adb('shell', 'input', 'keyevent', 'BACK');
