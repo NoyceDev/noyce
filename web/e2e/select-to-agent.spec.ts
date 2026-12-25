@@ -30,20 +30,21 @@ function pdf(words: string): string {
 const svg = (w: number, h: number) => `data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#246"/><circle cx="${w / 2}" cy="${h / 2}" r="${h / 4}" fill="#fc6"/></svg>`).toString('base64')}`;
 const png = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNkYPhfz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC`;
 
-interface Sample { file: string; /** What to select in a page shown in a frame. */ framed?: string; content?: string; data_url?: string; language?: string; drag?: (file: Locator) => [Locator, Locator]; quote?: string; area?: RegExp }
+interface Sample { file: string; /** The button that shows the words of a picture. */ words?: string; /** What to select in a page shown in a frame. */ framed?: string; content?: string; data_url?: string; language?: string; drag?: (file: Locator) => [Locator, Locator]; quote?: string; area?: RegExp }
 const lines = (file: Locator): [Locator, Locator] => [file.locator('.cl code').nth(1), file.locator('.cl code').nth(2)];
+const cells = (file: Locator): [Locator, Locator] => [file.locator('[data-cell="1:1"]'), file.locator('[data-cell="2:2"]')];
 const text = { content: 'one\n  two\nthree\nfour\n', drag: lines };
 const SAMPLES: Record<string, Sample> = {
   text: { file: 'docs/notes.txt', ...text, quote: '`docs/notes.txt`, lines 2 to 3:\n\n```\n  two\nthree\n```\n\n' },
   code: { file: 'src/a.ts', ...text, language: 'typescript', quote: '`src/a.ts`, lines 2 to 3:\n\n```typescript\n  two\nthree\n```\n\n' },
   json: { file: 'a.json', ...text, language: 'json', quote: '`a.json`, lines 2 to 3:\n\n```json\n  two\nthree\n```\n\n' },
-  csv: { file: 'a.csv', ...text, quote: '`a.csv`, lines 2 to 3:\n\n```\n  two\nthree\n```\n\n' },
+  csv: { file: 'a.csv', content: 'Tea,3\nRye,4\n', drag: cells, quote: '`a.csv`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
   other: { file: 'a.weird', ...text, quote: '`a.weird`, lines 2 to 3:\n\n```\n  two\nthree\n```\n\n' },
   markdown: { file: 'README.md', content: '# Title\n\nFirst words\n\n- item a\n- item b\n', drag: (file) => [file.locator('.file-md p'), file.locator('.file-md li').last()], quote: '`README.md`, lines 3 to 6:\n\n> First words\n>\n> item a\n> item b\n\n' },
   html: { file: 'page.html', content: '<style>body{margin:20px;font:20px sans-serif}</style><p>Hello from a page</p><script>document.body.textContent="ran"</script>', framed: 'p', quote: '`page.html`:\n\n> Hello from a page\n\n' },
   image: { file: 'shots/login.png', data_url: png, area: /^Part of `shots\/login\.png` \(from \d+, \d+ to \d+, \d+ of 10 x 10 pixels\), attached as `login-area-\w+\.png`:$/ },
-  svg: { file: 'art/logo.svg', data_url: svg(400, 200), area: /^Part of `art\/logo\.svg` \(from \d+, \d+ to \d+, \d+ of 400 x 200 pixels\), attached as `logo-area-\w+\.png`:$/ },
-  document: { file: 'plans/budget.xlsx', drag: (file) => [file.locator('[data-cell="1:1"]'), file.locator('[data-cell="2:2"]')], quote: '`plans/budget.xlsx`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
+  svg: { file: 'art/logo.svg', data_url: svg(400, 200), words: 'Text', drag: cells, quote: '`art/logo.svg`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n', area: /^Part of `art\/logo\.svg` \(from \d+, \d+ to \d+, \d+ of 400 x 200 pixels\), attached as `logo-area-\w+\.png`:$/ },
+  document: { file: 'plans/budget.xlsx', drag: cells, quote: '`plans/budget.xlsx`, sheet Costs, cells A1 to B2:\n\n> Tea\t3\n> Rye\t4\n\n' },
   pdf: { file: 'spec.pdf', data_url: pdf('Total is 42'), drag: (file) => [file.locator('.pdf-text span').first(), file.locator('.pdf-text span').first()], quote: '`spec.pdf`, page 1:\n\n> Total is 42\n\n', area: /^Part of page 1 of `spec\.pdf`, attached as `spec-area-\w+\.png`:$/ },
 };
 
@@ -123,6 +124,7 @@ for (const [kind, sample] of Object.entries(SAMPLES)) {
   if (sample.quote) test(`text selected in a ${kind} file is quoted with its place`, async ({ page, openApp }) => {
     await openChat(page, openApp, [kind]);
     const file = await openFile(page, kind);
+    if (sample.words) await file.getByRole('button', { name: sample.words, exact: true }).click();
     if (sample.framed) await selectInFrame(page, file.locator('iframe'), sample.framed);
     else await dragOver(page, sample.drag!(file));
     const bar = page.getByRole('toolbar', { name: 'Selected text' });
