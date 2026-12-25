@@ -65,7 +65,9 @@ pub use rules::*;
 pub use sessions::*;
 pub use settings::PendingHandoff;
 pub use settings::*;
-pub use trajectory::{TrajectoryRows, read_trajectory, trajectory_max_generation};
+pub use trajectory::{
+    NewestStep, TrajectoryRows, newest_step, read_trajectory, trajectory_max_generation,
+};
 pub use usage_sync::{CloudSessionMeta, CloudUsageRecord, UsageSyncWatermark};
 pub use worktree_ports::{PortRange, WorktreePorts};
 
