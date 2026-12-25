@@ -741,7 +741,8 @@ fn agy_sandbox_note(db: &Database, folder: &str) -> Option<String> {
     Some(noyce_core::agent_cli::agy_no_sandbox_warning(&place))
 }
 
-fn folder_of(db: &Database, request: &Value) -> Result<String, Value> {
+/// The folder a request is about; `workspace` is its chat's (see [`chat_workspace`]).
+fn folder_of(db: &Database, request: &Value, workspace: Option<&Path>) -> Result<String, Value> {
     if let Some(folder) = request
         .get("folder")
         .or_else(|| request.get("repo"))
@@ -756,16 +757,23 @@ fn folder_of(db: &Database, request: &Value) -> Result<String, Value> {
         return Ok(folder.to_owned());
     }
     if let Some(id) = request.get("session_id").and_then(Value::as_str) {
-        return crate::workspace_files::resolve_session_workspace(db, id)
+        return workspace
             .map(|path| path.to_string_lossy().into_owned())
             // A level belongs to a folder path, so a chat whose folder is missing on disk right
             // now still reads the level saved for the folder it recorded.
-            .or_else(|_| recorded_folder(db, id).ok_or(()))
-            .map_err(|()| {
+            .or_else(|| recorded_folder(db, id))
+            .ok_or_else(|| {
                 failure("Noyce could not find this chat's folder. Reopen the chat and try again.")
             });
     }
     Ok(String::new())
+}
+
+/// The working folder of the chat a request names, looked up before the database lock is taken:
+/// its disk can be slow.
+async fn chat_workspace(db: &Arc<Mutex<Database>>, request: &Value) -> Option<PathBuf> {
+    let id = request.get("session_id").and_then(Value::as_str)?;
+    crate::workspace_files::session_workspace(db, id).await.ok()
 }
 
 /// The folder a chat recorded (its project root, or the folder Noyce launched it in), whether or
@@ -869,8 +877,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             else {
                 return failure("Choose Ask, Trust edits, Trust fully or Skip all permissions.");
             };
+            let workspace = chat_workspace(db, request).await;
             let guard = db.lock().await;
-            let folder = match folder_of(&guard, request) {
+            let folder = match folder_of(&guard, request, workspace.as_deref()) {
                 Ok(folder) if !folder.is_empty() => folder,
                 Ok(_) => return failure("Choose a project folder first."),
                 Err(reply) => return reply,
@@ -885,8 +894,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             report(&guard, &folder)
         }
         _ => {
+            let workspace = chat_workspace(db, request).await;
             let guard = db.lock().await;
-            match folder_of(&guard, request) {
+            match folder_of(&guard, request, workspace.as_deref()) {
                 Ok(folder) => report(&guard, &folder),
                 Err(reply) => reply,
             }
@@ -1021,11 +1031,11 @@ mod tests {
             .expect("launch");
         let request = json!({"type": "project_trust", "session_id": "host-x"});
         assert_eq!(
-            folder_of(&db, &request).expect("recorded folder"),
+            folder_of(&db, &request, None).expect("recorded folder"),
             "/gone/app"
         );
         let unknown = json!({"type": "project_trust", "session_id": "claude-code:none"});
-        assert!(folder_of(&db, &unknown).is_err());
+        assert!(folder_of(&db, &unknown, None).is_err());
     }
 
     #[test]

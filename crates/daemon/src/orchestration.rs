@@ -1521,15 +1521,11 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 .unwrap_or("");
             let repo_path = if !raw_repo.is_empty() {
                 match request.get("session_id").and_then(Value::as_str) {
-                    Some(sid) => {
-                        let guard = db.lock().await;
-                        crate::workspace_files::folder_named_by(&guard, sid, raw_repo)
-                    }
+                    Some(sid) => crate::workspace_files::folder_named(db, sid, raw_repo).await,
                     None => raw_repo.to_owned(),
                 }
             } else if let Some(sid) = request.get("session_id").and_then(Value::as_str) {
-                let guard = db.lock().await;
-                match crate::workspace_files::resolve_session_workspace(&guard, sid) {
+                match crate::workspace_files::session_workspace(db, sid).await {
                     Ok(p) => p.to_string_lossy().into_owned(),
                     Err(_) => return json!({"type":"error","message":"Missing repo_path"}),
                 }

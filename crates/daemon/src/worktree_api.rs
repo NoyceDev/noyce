@@ -122,7 +122,7 @@ struct JiraPending {
 /// The linked Jira issue is updated after the repository lock is released, so a slow Jira
 /// site can never block other merge, discard or pull-request actions.
 pub(crate) async fn perform(
-    db: &Mutex<Database>,
+    db: &Arc<Mutex<Database>>,
     root: &Path,
     id: &str,
     action: Action,
@@ -444,11 +444,9 @@ async fn chat_command(db: &Arc<Mutex<Database>>, request: &Value, id: &str) -> V
         let record = match find(db, &root, id).await {
             Ok(record) => Some(record),
             Err(_) => {
-                let workspace = {
-                    let db = db.lock().await;
-                    crate::workspace_files::resolve_session_workspace(&db, id).ok()
-                };
+                let workspace = crate::workspace_files::session_workspace(db, id).await;
                 workspace
+                    .ok()
                     .and_then(|workspace| noyce_pty::worktree_lane(&root, &workspace))
                     .and_then(|lane| wt::load_record(&root, &lane))
             }
@@ -678,7 +676,7 @@ async fn git_remote_command(
             crate::working_folder::shown(db, id).await
         }
         // Moves the work of the folder the chat was opened in to a worktree of its own.
-        "worktree_move" => crate::workspace_files::resolve_session_workspace(&*db.lock().await, id),
+        "worktree_move" => crate::workspace_files::session_workspace(db, id).await,
         _ => crate::working_folder::acted_on(db, id).await,
     };
     let (workspace, (profile_id, profile_name)) = {

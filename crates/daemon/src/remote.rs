@@ -7,9 +7,11 @@ use noyce_core::{EncryptedRemoteFrame, Project, Session};
 use noyce_store::Database;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError};
+use std::time::Instant;
 use thiserror::Error;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -3217,6 +3219,8 @@ pub(crate) async fn sync_bindings(db: &Arc<Mutex<Database>>) -> bool {
         let sessions =
             crate::reads::read_blocking(&db, |read| read.list_active_sessions(usize::MAX))?;
         let hosted = noyce_pty::list_active_sessions();
+        // Looks at the hosts' folders now, so the write below finds the answers ready.
+        let _ = session_bindings(&sessions, &hosted);
         sync_conversation_bindings(&db.blocking_lock(), &sessions, &hosted)
     })
     .await
@@ -4473,6 +4477,26 @@ pub(crate) fn live_hosted_native_ids(db: &Database) -> Vec<String> {
     native_ids
 }
 
+type Repository = (Option<PathBuf>, Option<String>);
+
+/// The repository and remote of a host's folder. Most callers hold the shared database lock and
+/// ask again and again, and the folder's disk can take seconds to answer: an answer is kept for
+/// half a minute, and [`sync_bindings`] asks before it takes the lock.
+fn repository_of(folder: &Path) -> Repository {
+    const KEPT: std::time::Duration = std::time::Duration::from_secs(30);
+    static ANSWERS: LazyLock<StdMutex<HashMap<PathBuf, (Instant, Repository)>>> =
+        LazyLock::new(StdMutex::default);
+    let answers = || ANSWERS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, known)) = answers().get(folder).filter(|(at, _)| at.elapsed() < KEPT) {
+        return known.clone();
+    }
+    let found = noyce_platform::resolve_git_repo_and_remote(folder);
+    let mut answers = answers();
+    answers.retain(|_, (at, _)| at.elapsed() < KEPT);
+    answers.insert(folder.to_owned(), (Instant::now(), found.clone()));
+    found
+}
+
 /// Resolves unique native/hosted pairs with repository discovery once per host.
 pub(crate) fn session_bindings<'s, 'h>(
     sessions: &'s [Session],
@@ -4505,7 +4529,7 @@ pub(crate) fn session_bindings<'s, 'h>(
                 other => other,
             };
             let path = Path::new(&record.repo_path);
-            let (root, remote) = noyce_platform::resolve_git_repo_and_remote(path);
+            let (root, remote) = repository_of(path);
             let root = root.as_deref().unwrap_or(path);
             let project = Project::from_origin(remote.as_deref(), &root.to_string_lossy(), None);
             let workspace_project = Project::from_origin(None, &record.repo_path, None);
@@ -6386,6 +6410,21 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn a_hosts_repository_is_not_looked_up_on_the_disk_every_time() {
+        let repo = tempfile::tempdir().expect("repo");
+        std::fs::create_dir(repo.path().join(".git")).expect("git folder");
+        std::fs::write(
+            repo.path().join(".git").join("config"),
+            "[remote \"origin\"]\n\turl = https://example.com/shop.git\n",
+        )
+        .expect("config");
+        let first = super::repository_of(repo.path());
+        assert!(first.1.as_deref().is_some_and(|url| url.contains("shop")));
+        std::fs::remove_dir_all(repo.path().join(".git")).expect("removed");
+        assert_eq!(super::repository_of(repo.path()), first);
     }
 
     #[test]

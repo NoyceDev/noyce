@@ -402,12 +402,10 @@ async fn workspace_terminal_base(
     db: &std::sync::Arc<tokio::sync::Mutex<noyce_store::Database>>,
     id: &str,
 ) -> Result<(String, String), (StatusCode, String)> {
-    let repo = {
-        let db = db.lock().await;
-        crate::workspace_files::resolve_session_workspace(&db, id)
-            .map(|path| path.to_string_lossy().into_owned())
-            .map_err(|message| (StatusCode::BAD_REQUEST, message.to_owned()))?
-    };
+    let repo = crate::workspace_files::session_workspace(db, id)
+        .await
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|message| (StatusCode::BAD_REQUEST, message.to_owned()))?;
     use sha2::Digest as _;
     let digest = sha2::Sha256::digest(format!("{id}:{repo}").as_bytes());
     let hash = digest
