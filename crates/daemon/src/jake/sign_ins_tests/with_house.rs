@@ -497,7 +497,6 @@ async fn a_computer_that_is_out_of_the_account() {
     assert_eq!(vm.login().await.as_deref(), Some("octo"));
     assert_eq!(service.asked(), 0);
     // Taken off his devices it gives them up.
-    // From then on it has a Jake of its own, as without an account.
     vm.pc.sit(Seat::Removed);
     run(&cloud, &[&vm.pc], 5).await;
     run(&cloud, &[&laptop.pc], 5).await;
@@ -505,6 +504,12 @@ async fn a_computer_that_is_out_of_the_account() {
     assert!(load_tokens(&vm.name, Provider::Github).unwrap().is_none());
     assert_eq!(laptop.login().await.as_deref(), Some("octo"));
     assert_eq!(record(&cloud)["status"], "ok");
+    // What the person connects there from then on is its own, and stays.
+    vm.sign_in("octo").await;
+    assert!(!vm.record().await.unwrap().shared);
+    let vm = vm.again().await;
+    run(&cloud, &[&laptop.pc, &vm.pc], 15).await;
+    assert_eq!(vm.login().await.as_deref(), Some("octo"));
 
     // The only one keeps them as its own, and renews them as before.
     let cloud = Cloud::new(1, 0);

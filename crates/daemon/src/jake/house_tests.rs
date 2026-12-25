@@ -1,6 +1,7 @@
 //! Who has Jake, played with whole computers against an account that is as the migrations make it.
 //! Time moves only here, so ten minutes take no time and every second is looked at.
 
+use super::super::accounts;
 use super::super::stand_in::{Cloud, Computer, id, on_its_own, run, seat, until};
 use super::*;
 use noyce_core::jake::{EventSource, OutboxState, TaskStatus, Template, TrustedAction};
@@ -738,8 +739,8 @@ async fn an_old_copy_waits_and_makes_room_without_a_question() {
 }
 
 #[tokio::test]
-async fn a_computer_that_was_taken_off_forgets_him_and_one_that_is_signed_out_does_not() {
-    alone!("a_computer_that_was_taken_off_forgets_him_and_one_that_is_signed_out_does_not");
+async fn a_computer_the_person_took_off_there_forgets_him_and_one_that_is_signed_out_does_not() {
+    alone!("a_computer_the_person_took_off_there_forgets_him_and_one_that_is_signed_out_does_not");
     let (cloud, one, two) = two().await;
     for seat in [Seat::SignedOut, Seat::Cannot] {
         two.sit(seat);
@@ -748,13 +749,164 @@ async fn a_computer_that_was_taken_off_forgets_him_and_one_that_is_signed_out_do
         assert!(two.house.elsewhere().1.is_some(), "it says what to do");
         assert_eq!(standings(&[&two]), [Standing::Unknown]);
     }
-    two.sit(Seat::Removed);
+    two.sit(Seat::Left);
     run(&cloud, &[&one], 1).await;
     assert!(two.second().await);
     assert!(two.rows().await.is_empty());
     assert_eq!(two.house.account.mark().owner, "");
     assert!(two.house.here(), "one of its own can begin there");
     assert!(cloud.read().contains_key("row/jake_message/first"));
+}
+
+/// The copies of him that were set aside in Noyce's folder.
+fn set_aside() -> Vec<String> {
+    let home = std::fs::read_dir(noyce_platform::noyce_home()).unwrap();
+    let copies = home.flatten().filter(|it| {
+        let name = it.file_name().to_string_lossy().into_owned();
+        name.starts_with("jake-before-") && name.ends_with(".json")
+    });
+    let read = copies.map(|it| std::fs::read_to_string(it.path()).unwrap());
+    read.collect()
+}
+
+/// Two computers that look after a mailbox, and what it is called.
+async fn with_a_mailbox() -> (Arc<Cloud>, Computer, Computer, &'static str) {
+    let (cloud, one, two) = two().await;
+    let mailbox = json!({
+        "accounts": [{"id": "mail-1", "user": "octo@example.org", "imap": "imap.example.org"}],
+        "secrets": {"mail-1": "a-password"},
+    });
+    accounts::settle(&one.db, mailbox).await.unwrap();
+    one.house.touched();
+    run(&cloud, &[&one, &two], 15).await;
+    assert_eq!(accounts::all(&*two.db.lock().await).unwrap().len(), 1);
+    accounts::secret("mail-1").await.unwrap();
+    (cloud, one, two, "mail-1")
+}
+
+/// Whoever has a device that still has his key can take every other one off, also with the step for
+/// a lost device, which signs the others out first.
+#[tokio::test]
+async fn taken_off_by_another_device_every_word_stays_and_he_can_start_over_from_it() {
+    alone!("taken_off_by_another_device_every_word_stays_and_he_can_start_over_from_it");
+    for signed_out_first in [false, true] {
+        let (cloud, one, two, mailbox) = with_a_mailbox().await;
+        let file = super::super::chat::folder().join("notes.txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "a file of his").unwrap();
+        let before = two.rows().await;
+        assert!(!before.is_empty());
+        if signed_out_first {
+            two.sit(Seat::SignedOut);
+            run(&cloud, &[&one, &two], 60).await;
+        }
+        two.sit(Seat::Removed);
+        run(&cloud, &[&one, &two], 60).await;
+        // Also after Noyce was started again.
+        let two = two.again().await;
+        run(&cloud, &[&one, &two], 60).await;
+        assert_eq!(two.rows().await, before);
+        assert!(two.knows("first").await && file.exists());
+        assert!(set_aside().is_empty());
+        assert!(!two.house.here() && two.house.must_end(), "he runs there");
+        let shown = two.house.shown();
+        assert_eq!(
+            (&shown["trouble"], &shown["taken_off"]),
+            (&json!(TAKEN_OFF), &json!(true))
+        );
+        assert_eq!(two.house.elsewhere().1.as_deref(), Some(TAKEN_OFF));
+        // The same while it shows a code, and after that.
+        two.sit(Seat::Cannot);
+        run(&cloud, &[&one, &two], 60).await;
+        assert_eq!(two.house.shown()["trouble"], TAKEN_OFF);
+        assert_eq!(two.rows().await, before);
+        // The mailbox is still named, and opens no more. Once: what is connected later stays.
+        assert_eq!(accounts::all(&*two.db.lock().await).unwrap().len(), 1);
+        accounts::secret(mailbox).await.unwrap_err();
+        assert_eq!(two.world.count("left false"), 1);
+        assert_eq!(standings(&[&two]), [Standing::Off]);
+
+        // Start over: the account is empty, with a new key that only this computer has.
+        drop(one);
+        {
+            let empty = Cloud::new(1, 0).kept().clone();
+            let mut kept = cloud.kept();
+            let (now, up) = (kept.now, kept.up);
+            *kept = empty;
+            kept.computers = vec![id(2)];
+            (kept.now, kept.up) = (now, up);
+        }
+        let mut new = seat(2, 2, 0, 1);
+        new.devices.retain(|it| it.id == id(2));
+        two.sit(Seat::In(Arc::new(new)));
+        run(&cloud, &[&two], 60).await;
+        assert!(two.house.here() && two.knows("first").await);
+        assert_eq!(two.house.shown()["taken_off"], false);
+        let there = cloud.read();
+        assert!(
+            before
+                .keys()
+                .all(|it| there.contains_key(&format!("row/{it}")))
+        );
+        // A mailbox without its password keeps nothing else from moving in.
+        assert_eq!(there["accounts"]["accounts"][0]["id"], mailbox);
+        assert_eq!(there["accounts"]["secrets"], json!({}));
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn let_in_again_it_asks_before_anything_takes_the_place_of_what_is_there() {
+    alone!("let_in_again_it_asks_before_anything_takes_the_place_of_what_is_there");
+    let (cloud, one, two) = two().await;
+    let Seat::In(place) = two.world.seat.lock().unwrap().clone() else {
+        unreachable!()
+    };
+    two.sit(Seat::Removed);
+    run(&cloud, &[&one, &two], 5).await;
+    // Whoever took it off emptied the account meanwhile.
+    one.change(|db| db.jake_drop_row("jake_message/first").unwrap())
+        .await;
+    run(&cloud, &[&one], 15).await;
+    two.sit(Seat::In(place));
+    for _ in 0..60 {
+        cloud.pass(Duration::from_secs(1));
+        assert!(one.second().await && two.second().await);
+    }
+    assert!(two.knows("first").await);
+}
+
+#[tokio::test]
+async fn the_button_deletes_what_he_left_there() {
+    alone!("the_button_deletes_what_he_left_there");
+    let (cloud, one, two, _) = with_a_mailbox().await;
+    let file = super::super::chat::folder().join("notes.txt");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "a file of his").unwrap();
+    two.sit(Seat::Removed);
+    run(&cloud, &[&one, &two], 5).await;
+    assert!(two.knows("first").await);
+    two.sit(Seat::Left);
+    run(&cloud, &[&one], 1).await;
+    assert!(two.second().await);
+    assert!(two.rows().await.is_empty() && !two.knows("first").await);
+    assert!(!file.exists() && set_aside().is_empty());
+    assert!(accounts::all(&*two.db.lock().await).unwrap().is_empty());
+    assert_eq!(two.house.shown()["taken_off"], false);
+    assert!(cloud.read().contains_key("row/jake_message/first"));
+}
+
+#[tokio::test]
+async fn signed_in_to_another_account_he_is_set_aside_first() {
+    alone!("signed_in_to_another_account_he_is_set_aside_first");
+    let (cloud, one, two, _) = with_a_mailbox().await;
+    two.sit(Seat::Other);
+    run(&cloud, &[&one], 1).await;
+    assert!(two.second().await);
+    assert!(two.rows().await.is_empty());
+    let kept = set_aside();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].contains("first") && !kept[0].contains("a-password"));
 }
 
 /// An account that is put back to an older state, by a mistake or on purpose.

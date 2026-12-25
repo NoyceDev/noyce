@@ -115,7 +115,8 @@ impl Account for Live {
     fn safe<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<Value>> {
         Box::pin(async move {
             let house = self.0.as_ref()?;
-            house.account.safe(&house.seat()?, name).await
+            let seat = house.seat()?;
+            house.account.safe(&seat, name).await
         })
     }
 

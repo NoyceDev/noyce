@@ -269,6 +269,8 @@ pub(super) struct Mark {
     pub follows: bool,
     /// The person keeps the Jake of this computer, so what the account has makes room for him.
     pub mine: bool,
+    /// Another device took this computer off, and it gave up what opens the person's services.
+    pub taken_off: bool,
 }
 
 #[derive(Default)]
@@ -402,6 +404,11 @@ impl Account {
         let mut seen = self.mark.lock().unwrap_or_else(PoisonError::into_inner);
         seen.clone_from(&mark);
         kept.mark = mark;
+    }
+
+    /// Forgets the sign-ins that were opened. On the disk they are sealed.
+    pub(super) fn lock_up(&self) {
+        self.held().clear();
     }
 
     /// Whether what is known here was sealed with this computer's keys. It was not after Jake was

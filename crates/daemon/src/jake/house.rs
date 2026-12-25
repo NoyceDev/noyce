@@ -83,7 +83,9 @@ pub(super) enum Seat {
     Without,
     /// Signed in to another account than the one it had his key in.
     Other,
-    /// The person took this computer out of his devices.
+    /// The person took this computer out of his devices, at this computer.
+    Left,
+    /// Another device did. Whoever has his key can do that, so it is no word of the person's.
     Removed,
     /// It does not have his newest key, or not yet.
     Cannot,
@@ -197,6 +199,8 @@ struct State {
     /// The person's order, and whether he stays on the first.
     order: Vec<JakeMachine>,
     stay: bool,
+    /// Where he was set aside when his time here is not over yet.
+    aside: Option<PathBuf>,
     trouble: Option<String>,
     /// How many items were written of how many, while there are many.
     progress: Option<(usize, usize)>,
@@ -315,6 +319,7 @@ const UNREACHED: &str = "Noyce cannot ask which computer Jake is on. Check the c
 const SIGNED_OUT: &str =
     "Jake is on your other computers. Sign in to Noyce here to go on with him.";
 const LEFT_BEHIND: &str = "Jake got a new key that did not reach this computer. Settings > Jake shows how to add it again.";
+const TAKEN_OFF: &str = "Another of your devices took this computer off Jake. What he had here is still here, and no other device can read it. He does not run here. Settings > Jake shows what you can do.";
 const COPY: &str =
     "Jake lives in your account now. Add this computer in Settings > Jake to go on with him here.";
 const MOVING: &str = "Jake is on his way to another computer. That takes less than a minute.";
@@ -372,6 +377,8 @@ impl House {
     pub(super) fn standing(&self) -> Standing {
         let state = self.state();
         match state.role {
+            // What the person connects here from then on is this computer's own.
+            Role::Away if self.account.mark().taken_off => Standing::Off,
             Role::Off => Standing::Off,
             Role::Away | Role::Unknown | Role::Arriving => Standing::Unknown,
             Role::Standby => Standing::Standby,
@@ -485,6 +492,7 @@ impl House {
         json!({
             "account": !matches!(state.role, Role::Off | Role::Away),
             "choose": choose,
+            "taken_off": state.role == Role::Away && self.account.mark().taken_off,
             "progress": progress,
             "me": me,
             "on": on,
@@ -600,7 +608,9 @@ impl House {
             return Ok(());
         }
         let mark = self.account.mark();
-        if mark.owner != seat.owner || !self.account.fits(seat).await {
+        // One that was taken off comes back as a new one: nothing in the account may take the place
+        // of what is here before the person said so.
+        if mark.taken_off || mark.owner != seat.owner || !self.account.fits(seat).await {
             self.account.forget(&seat.owner, &seat.me).await?;
         }
         self.account.unlock(seat).await;
@@ -678,24 +688,31 @@ impl House {
         let (role, trouble) = match seat {
             Seat::SignedOut if elsewhere => (Role::Away, Some(SIGNED_OUT)),
             // Its keys are gone, which says nothing about what the person wants.
-            Seat::Cannot | Seat::Without if elsewhere => (Role::Away, Some(LEFT_BEHIND)),
-            // One that was taken off, or left, forgets all that is his.
-            Seat::Removed | Seat::Other if elsewhere => {
-                let _one = self.moving.lock().await;
-                self.state().role = Role::Away;
-                self.world.end().await;
-                let gone = async {
-                    self.world.left(false).await?;
-                    super::account::clear(&self.db).await?;
-                    super::account::move_files(None).await;
-                    self.account.forget("", "").await
+            Seat::Cannot | Seat::Without if elsewhere => {
+                let why = if mark.taken_off {
+                    TAKEN_OFF
+                } else {
+                    LEFT_BEHIND
                 };
-                if let Err(error) = gone.await {
+                (Role::Away, Some(why))
+            }
+            // It loses what opens his services, and no word of his.
+            Seat::Removed if elsewhere => {
+                if !mark.taken_off
+                    && let Err(error) = self.give_up_access().await
+                {
                     // Tried again with the next look.
+                    tracing::warn!("Jake's sign-ins could not be taken off here: {error}");
+                    return;
+                }
+                (Role::Away, Some(TAKEN_OFF))
+            }
+            Seat::Left | Seat::Other if elsewhere => {
+                // Another account is no yes to delete him.
+                if let Err(error) = self.move_out(matches!(seat, Seat::Other)).await {
                     tracing::warn!("Jake could not leave this computer: {error}");
                     return;
                 }
-                self.state().ends = true;
                 (Role::Off, None)
             }
             _ if self.world.is_copy() => (Role::Away, Some(COPY)),
@@ -742,6 +759,37 @@ impl House {
             }
         }
         self.show(&before);
+    }
+
+    /// Another device took this computer off: what opens the person's services goes, once.
+    async fn give_up_access(&self) -> Result<(), String> {
+        let _one = self.moving.lock().await;
+        self.state().role = Role::Away;
+        self.world.end().await;
+        self.world.left(false).await?;
+        super::accounts::forget_passwords(&self.db).await?;
+        self.account.lock_up();
+        self.account.set_mark(|mark| mark.taken_off = true).await
+    }
+
+    /// This computer forgets all that is his. With `aside` a copy stays in Noyce's folder.
+    async fn move_out(&self, aside: bool) -> Result<(), String> {
+        let _one = self.moving.lock().await;
+        self.state().role = Role::Away;
+        self.world.end().await;
+        self.world.left(false).await?;
+        let mut kept = self.state().aside.clone();
+        if aside && kept.is_none() {
+            kept = Some(super::account::set_aside(&self.db).await?);
+            self.state().aside.clone_from(&kept);
+        }
+        super::account::clear(&self.db).await?;
+        super::account::move_files(kept.map(|it| it.with_extension("files"))).await;
+        self.account.forget("", "").await?;
+        let mut state = self.state();
+        state.aside = None;
+        state.ends = true;
+        Ok(())
     }
 
     async fn stay_apart(&self, last: bool) -> Result<(), String> {

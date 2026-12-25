@@ -2215,6 +2215,99 @@ async fn an_account_that_counts_to_the_end_breaks_nothing() {
     assert_eq!((a.stopped, generation(&a)), (Some(Stopped::Cannot), 1));
 }
 
+/// Only the person at the computer itself says that he leaves it with everything. A stolen phone
+/// can take a computer off the list, and can ask the computer over Remote to do it.
+#[tokio::test]
+async fn who_took_a_computer_off_is_known_there() {
+    // Another device wrote a list without it.
+    let (cloud, mut a, _) = first().await;
+    let mut b = joined(&cloud, &mut a, "laptop").await;
+    removes(&cloud, &mut a, &b.id).await.unwrap();
+    look(&cloud, &mut b).await;
+    assert!(matches!(seated(&b, OWNER), Seat::Removed));
+    // The button there, and it is remembered.
+    here(&cloud, &mut b, json!({"op": "forget"})).await;
+    let b: State = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+    assert!(matches!(seated(&b, OWNER), Seat::Left));
+
+    // A phone asks the computer to take itself off.
+    let phone = joined(&cloud, &mut a, "phone").await;
+    let gone = json!({"op": "remove", "device": a.id, "keep": keep_json(&phone, &[&a.id])});
+    let mut passed = Vec::new();
+    far(&cloud, &mut a, &phone, gone, &mut passed).await;
+    assert!(!holds(&a) && matches!(seated(&a, OWNER), Seat::Removed));
+
+    // The person does it there. The button is not for one that reads him.
+    let (cloud, mut a, _) = first().await;
+    let _phone = joined(&cloud, &mut a, "phone").await;
+    let reply = here(&cloud, &mut a, json!({"op": "forget"})).await;
+    assert!(reply["type"] == "error" && holds(&a));
+    let gone = json!({"op": "remove", "device": a.id, "keep": keep_json(&a, &[&a.id])});
+    here(&cloud, &mut a, gone).await;
+    assert!(!holds(&a) && matches!(seated(&a, OWNER), Seat::Left));
+
+    // Let in again and then taken off by another one, the old yes does not count.
+    let (cloud, mut a, _) = first().await;
+    let mut b = joined(&cloud, &mut a, "laptop").await;
+    let gone = json!({"op": "remove", "device": b.id, "keep": keep_json(&b, &[&b.id])});
+    here(&cloud, &mut b, gone).await;
+    look(&cloud, &mut a).await;
+    let code = begin(&cloud, &mut b, &me("laptop"), at(60)).await.unwrap();
+    approve(&cloud, &mut a, &code, at(61)).await.unwrap();
+    look_at(&cloud, &mut b, 62).await;
+    assert!(holds(&b));
+    removes(&cloud, &mut a, &b.id).await.unwrap();
+    look_at(&cloud, &mut b, 70).await;
+    assert!(matches!(seated(&b, OWNER), Seat::Removed));
+}
+
+/// What he had there is still there, so it does not become a computer he was never on, which
+/// answers every device that is signed in.
+#[tokio::test]
+async fn a_code_that_was_shown_does_not_open_what_a_removed_computer_kept() {
+    for runs_out in [false, true] {
+        let (cloud, mut a, _) = first().await;
+        let mut b = joined(&cloud, &mut a, "laptop").await;
+        removes(&cloud, &mut a, &b.id).await.unwrap();
+        look(&cloud, &mut b).await;
+        for at_second in [60, 5_000] {
+            clock(&cloud, at_second);
+            begin(&cloud, &mut b, &me("laptop"), at(at_second))
+                .await
+                .unwrap();
+            assert!(matches!(seated(&b, OWNER), Seat::Cannot));
+            if runs_out {
+                look_at(&cloud, &mut b, at_second + 700).await;
+            } else {
+                here(&cloud, &mut b, json!({"op": "cancel"})).await;
+            }
+            assert!(b.join.is_none());
+            // Also after a start of Noyce.
+            b = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+            assert!(matches!(seated(&b, OWNER), Seat::Cannot));
+        }
+        // It ends when the person deletes what is there, or starts over from it.
+        let mut over = b.clone();
+        here(&cloud, &mut b, json!({"op": "forget"})).await;
+        assert!(matches!(seated(&b, OWNER), Seat::Left));
+        begin(&cloud, &mut b, &me("laptop"), at(9_000))
+            .await
+            .unwrap();
+        here(&cloud, &mut b, json!({"op": "cancel"})).await;
+        assert!(matches!(seated(&b, OWNER), Seat::Without));
+        start_over(&cloud, &mut over, &me("laptop"), at(9_100))
+            .await
+            .unwrap();
+        assert!(matches!(seated(&over, OWNER), Seat::In(_)) && !over.was_in);
+    }
+    // One that never had his key is as before.
+    let (cloud, _, _) = first().await;
+    let mut new = device();
+    begin(&cloud, &mut new, &me("new"), at(0)).await.unwrap();
+    here(&cloud, &mut new, json!({"op": "cancel"})).await;
+    assert!(matches!(seated(&new, OWNER), Seat::Without));
+}
+
 #[tokio::test]
 async fn who_may_ask_for_what() {
     use Asked::{Far, Here, Key};
