@@ -664,7 +664,8 @@ impl Database {
         } else {
             format!(
                 "UNION ALL SELECT * FROM (SELECT * FROM matching m WHERE m.id NOT IN (SELECT id FROM newest)
-                    AND EXISTS (SELECT 1 FROM conversation_member c WHERE c.agent IS NOT NULL AND c.repo IS NOT NULL AND (c.native_id = m.id OR c.host_id = m.id))
+                    AND m.id IN (SELECT native_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL
+                        UNION ALL SELECT host_id FROM conversation_member WHERE agent IS NOT NULL AND repo IS NOT NULL)
                     ORDER BY m.last_event_at DESC LIMIT {own})"
             )
         };
@@ -731,7 +732,7 @@ impl Database {
         )?;
         let mut stmt = self.conn.prepare(
             &format!(r#"
-            WITH matching AS (
+            WITH matching AS MATERIALIZED (
                 SELECT s.*, p.name AS project_name,
                     CASE WHEN ({child_page} OR {hosted_tool_page} OR s.state = 'awaiting_approval' AND julianday(s.last_event_at) >= julianday(?7) OR (s.state IN ('thinking','tool') AND julianday(s.last_event_at) >= julianday(?8))) THEN 1 ELSE 0 END AS active_rank
                 FROM session s JOIN project p ON s.project_id = p.id
@@ -744,15 +745,23 @@ impl Database {
                     OR (?2 = 'idle' AND s.state = 'idle'))
             ), newest AS (
                 SELECT * FROM matching ORDER BY active_rank DESC, last_event_at DESC LIMIT ?5 OFFSET ?6
-            ), page AS (
+            ), page AS MATERIALIZED (
                 SELECT * FROM newest {own_rows}
+            ), sums AS (
+                -- Added up before the join: grouping the joined rows sorts every wide chat row once per usage record.
+                SELECT session_id, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+                    SUM(CASE WHEN cost_basis = 'unknown' THEN 0 ELSE cost_usd END) AS cost_usd,
+                    SUM(cache_read_tokens) AS cache_read, SUM(cache_write_5m_tokens + cache_write_1h_tokens) AS cache_write,
+                    MAX(context_window) AS context_window, COUNT(*) AS records,
+                    SUM(CASE WHEN cost_basis = 'unknown' THEN 1 ELSE 0 END) AS unpriced
+                FROM usage_record WHERE session_id IN (SELECT id FROM page) GROUP BY session_id
             )
             SELECT
                 s.id, s.agent, s.surface, s.project_name, s.model, s.state, s.started_at, s.last_event_at,
-                COALESCE(SUM(u.input_tokens), 0),
-                COALESCE(SUM(u.output_tokens), 0),
-                COALESCE(SUM(CASE WHEN u.cost_basis = 'unknown' THEN 0 ELSE u.cost_usd END), 0.0),
-                COALESCE(SUM(u.cache_read_tokens), 0),
+                COALESCE(u.input_tokens, 0),
+                COALESCE(u.output_tokens, 0),
+                COALESCE(u.cost_usd, 0.0),
+                COALESCE(u.cache_read, 0),
                 COALESCE(
                     -- Codex rows written before the adapter fix stored cumulative context here.
                     (SELECT CASE WHEN s.agent = 'codex' THEN u2.input_tokens + u2.output_tokens ELSE u2.context_tokens END
@@ -761,13 +770,13 @@ impl Database {
                 ),
                 COALESCE(
                     (SELECT u2.context_window FROM usage_record u2 WHERE u2.session_id = s.id ORDER BY u2.rowid DESC LIMIT 1),
-                    MAX(u.context_window)
+                    u.context_window
                 ),
                 s.title,
-                COUNT(u.dedup_key),
-                SUM(CASE WHEN u.cost_basis = 'unknown' THEN 1 ELSE 0 END),
-                COALESCE(SUM(u.input_tokens + u.output_tokens + CASE WHEN s.agent IN ('codex', 'gemini-cli') THEN 0
-                    ELSE u.cache_read_tokens + u.cache_write_5m_tokens + u.cache_write_1h_tokens END), 0),
+                COALESCE(u.records, 0),
+                u.unpriced,
+                COALESCE(u.input_tokens + u.output_tokens + CASE WHEN s.agent IN ('codex', 'gemini-cli') THEN 0
+                    ELSE u.cache_read + u.cache_write END, 0),
                 (SELECT kind FROM activity_event ae WHERE ae.session_id = s.id ORDER BY julianday(ae.timestamp) DESC, ae.id DESC LIMIT 1),
                 s.parent_session_id,
                 (SELECT tool_name FROM activity_event ae WHERE ae.session_id = s.id ORDER BY julianday(ae.timestamp) DESC, ae.id DESC LIMIT 1),
@@ -776,8 +785,7 @@ impl Database {
                 (SELECT COALESCE(x.cwd, CASE WHEN p.canonical_key = '/unknown' OR p.canonical_key LIKE 'scratch/%' THEN NULL ELSE p.repo_root END)
                  FROM session x LEFT JOIN project p ON p.id = x.project_id WHERE x.id = s.id)
             FROM page s
-            LEFT JOIN usage_record u ON s.id = u.session_id
-            GROUP BY s.id
+            LEFT JOIN sums u ON s.id = u.session_id
             ORDER BY s.active_rank DESC, s.last_event_at DESC
             "#),
         )?;

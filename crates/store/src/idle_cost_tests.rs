@@ -395,3 +395,30 @@ fn read_connections_map_the_file_and_the_writer_keeps_working_beside_them() {
         );
     }
 }
+
+/// The console reads the chat list after every change, and most of its time went into usage rows.
+#[test]
+fn the_chat_list_adds_up_usage_from_an_index_alone() {
+    let db = Database::open_in_memory().expect("database");
+    let list = include_str!("sessions.rs");
+    let from = list
+        .find("SELECT session_id, SUM(input_tokens)")
+        .expect("the sums");
+    let sums = &list[from..];
+    let sums = &sums[..sums.find("GROUP BY session_id").expect("end")];
+    let sums = sums.replace("(SELECT id FROM page)", "('one', 'two')");
+    let plan: Vec<String> = db
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sums} GROUP BY session_id"))
+        .expect("prepare")
+        .query_map([], |row| row.get(3))
+        .expect("plan")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    let plan = plan.join("; ");
+    assert!(
+        plan.contains("USING COVERING INDEX idx_usage_session_totals"),
+        "{plan}"
+    );
+    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+}

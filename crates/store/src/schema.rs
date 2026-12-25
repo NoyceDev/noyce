@@ -508,7 +508,9 @@ impl Database {
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_session_parent ON session(parent_session_id);
              CREATE INDEX IF NOT EXISTS idx_chat_event_role ON chat_event(session_id, role, turn_index, created_at);
-             CREATE INDEX IF NOT EXISTS idx_activity_latest ON activity_event(session_id, julianday(timestamp), id);",
+             CREATE INDEX IF NOT EXISTS idx_activity_latest ON activity_event(session_id, julianday(timestamp), id);
+             -- Every number the chat list adds up for a chat, so it reads no usage row.
+             CREATE INDEX IF NOT EXISTS idx_usage_session_totals ON usage_record(session_id, input_tokens, output_tokens, cost_usd, cost_basis, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, context_window);",
         )?;
         crate::profiles::migrate_v19(&mut self.conn)?;
         crate::profiles::migrate_v20(&mut self.conn)?;
