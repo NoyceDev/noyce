@@ -49,9 +49,19 @@ pub struct ScreenReply {
     number: u64,
     /// Rows went by unseen: nothing more is added to this message.
     lost: bool,
-    /// The last text given out, and how many screens in a row contradicted it.
+    /// The part given out to be shown, and how many screens in a row contradicted it.
     said: String,
     doubts: u8,
+    /// The text of the screen before.
+    before: String,
+}
+
+/// How much of `text` the screen before said too, by its letters and digits.
+fn agreed(text: &str, before: &str) -> usize {
+    let mut known = before.chars().filter(|c| c.is_alphanumeric());
+    text.char_indices()
+        .find(|(_, c)| c.is_alphanumeric() && known.next() != Some(*c))
+        .map_or(text.len(), |(at, _)| at)
 }
 
 fn plain(row: &Row) -> String {
@@ -133,6 +143,7 @@ impl ScreenReply {
                 if !same {
                     self.number += 1;
                     self.said.clear();
+                    self.before.clear();
                     self.doubts = 0;
                 }
                 self.rows = screen[at..end].to_vec();
@@ -146,16 +157,23 @@ impl ScreenReply {
             None => self.follow(&screen[..end]),
         }
         let text = markdown(&self.rows, cols);
+        let before = std::mem::replace(&mut self.before, text.clone());
         // Codex leaves rows out for a moment while it moves them up. One screen that takes back
         // what was shown is not believed; several in a row are.
-        let shown = &self.said[..released(&self.said)];
-        if !shown.is_empty() && !is_stored(shown, &text) && self.doubts < 3 {
+        let holds = self.said.is_empty() || is_stored(&self.said, &text);
+        if !holds && self.doubts < 3 {
             self.doubts += 1;
             return Seen::Unclear;
         }
         self.doubts = 0;
-        text.clone_into(&mut self.said);
-        Seen::Reply(self.number, text)
+        // It also draws new rows before the ones above them: only what two screens say counts.
+        let both = &text[..agreed(&text, &before)];
+        let shown = &both[..released(both)];
+        if holds && shown.len() < self.said.len() {
+            return Seen::Unclear;
+        }
+        shown.clone_into(&mut self.said);
+        Seen::Reply(self.number, both.to_owned())
     }
 
     /// Joins a screen that no longer shows the start to the rows known so far.
@@ -389,7 +407,7 @@ mod tests {
             "",
             "› Ask",
         ];
-        let (number, text) = reply(reader.read(&screen(&first), 12));
+        let (number, text) = twice(&mut reader, &first, 12);
         assert_eq!(text, "One two three\n\nSecond.");
         let next = [
             "› Go",
@@ -402,20 +420,23 @@ mod tests {
             "› Ask",
         ];
         assert_eq!(
-            reply(reader.read(&screen(&next), 12)),
+            twice(&mut reader, &next, 12),
             (number, "One two three\n\nSecond.\n\nThird.".into())
         );
         // Rows went by unseen: the text stays as it was, also when known rows come back.
         let gap = ["› Go", "  Ninth.", "", "  Tenth.", "", "› Ask"];
-        let held = reply(reader.read(&screen(&gap), 12));
+        let held = twice(&mut reader, &gap, 12);
         assert_eq!(held.1, "One two three\n\nSecond.\n\nThird.");
         assert_eq!(reply(reader.read(&screen(&next), 12)), held);
         // The next message is read again.
         let other = ["› Go", "• Other", "", "› Ask"];
-        assert_eq!(
-            reply(reader.read(&screen(&other), 12)),
-            (number + 1, "Other".into())
-        );
+        assert_eq!(twice(&mut reader, &other, 12), (number + 1, "Other".into()));
+    }
+
+    /// What the reader says when it has seen the screen twice.
+    fn twice(reader: &mut ScreenReply, rows: &[&str], cols: usize) -> (u64, String) {
+        reader.read(&screen(rows), cols);
+        reply(reader.read(&screen(rows), cols))
     }
 
     /// Codex 0.179 left four rows out for one frame while it moved them up.
@@ -424,8 +445,10 @@ mod tests {
         let mut reader = ScreenReply::default();
         let whole = ["• Start.", "  One is here.", "  Two is here.", "", "› Ask"];
         let gap = ["• Start.", "  Two is here.", "", "› Ask"];
-        let (number, text) = reply(reader.read(&screen(&whole), 80));
+        let (number, text) = twice(&mut reader, &whole, 80);
         assert_eq!(reader.read(&screen(&gap), 80), Seen::Unclear);
+        // The text stays as it is until two screens say all of it again.
+        assert_eq!(reader.read(&screen(&whole), 80), Seen::Unclear);
         assert_eq!(reply(reader.read(&screen(&whole), 80)), (number, text));
         for _ in 0..3 {
             assert_eq!(reader.read(&screen(&gap), 80), Seen::Unclear);
@@ -434,6 +457,35 @@ mod tests {
             reply(reader.read(&screen(&gap), 80)),
             (number, "Start.  \nTwo is here.".into())
         );
+    }
+
+    /// Codex 0.179 drew the next paragraph for one frame without the one before it.
+    #[test]
+    fn a_row_drawn_before_the_one_above_it_is_not_shown() {
+        let mut reader = ScreenReply::default();
+        let start = ["• Start.", "", "› Ask"];
+        let (number, text) = twice(&mut reader, &start, 80);
+        assert_eq!(text, "Start.");
+        let early = ["• Start.", "", "  Third.", "", "› Ask"];
+        let shown = reply(reader.read(&screen(&early), 80));
+        assert_eq!((shown.0, shown.1.trim()), (number, "Start."));
+        let whole = ["• Start.", "", "  Second.", "", "  Third.", "", "› Ask"];
+        let shown = reply(reader.read(&screen(&whole), 80));
+        assert_eq!((shown.0, shown.1.trim()), (number, "Start."));
+        // A reply that grows on every screen is shown one screen late.
+        let more = [
+            "• Start.",
+            "",
+            "  Second.",
+            "",
+            "  Third.",
+            "",
+            "  Fourth.",
+            "",
+            "› Ask",
+        ];
+        let shown = reply(reader.read(&screen(&more), 80));
+        assert_eq!(shown.1.trim(), "Start.\n\nSecond.\n\nThird.");
     }
 
     #[test]
