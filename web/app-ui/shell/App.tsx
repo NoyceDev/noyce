@@ -68,6 +68,7 @@ import { activeTab } from './active-tab';
 import { Running } from '../ui/Running';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
+import { AppBoundary, ViewBoundary } from '../ui/ErrorBoundary';
 import type { RemoteToggleState } from '../data/source';
 import { phoneChatsText, REMOTE_ON_LOCK, REMOTE_SWITCH, remoteToggleError } from '../ui/remote-toggle';
 import { usePref } from '../ui/prefs';
@@ -375,11 +376,19 @@ function NotifyPrompt() {
   );
 }
 
-/**
- * `embedded` keeps navigation in memory instead of the page URL, for the live demo on the
- * website's landing page.
- */
-export function App({ source, embedded = false, setupDemo = false, initialChat = null }: { source: Source; embedded?: boolean; setupDemo?: false | 'local' | 'wsl'; initialChat?: string | null }) {
+type AppProps = {
+  source: Source;
+  /** Keeps navigation in memory instead of the page URL, for the live demo on the website's landing page. */
+  embedded?: boolean;
+  setupDemo?: false | 'local' | 'wsl';
+  initialChat?: string | null;
+};
+
+export function App(props: AppProps) {
+  return <AppBoundary source={props.source}><AppFrame {...props} /></AppBoundary>;
+}
+
+function AppFrame({ source, embedded = false, setupDemo = false, initialChat = null }: AppProps) {
   const spotify = useSpotify(source, { enabled: source.kind === 'local' });
   const spotifyConnected = source.kind === 'local' && spotify.connected === true;
   useDismissMenus();
@@ -1092,6 +1101,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
             onDeleteChats={(list, options) => void deleteChats(list, options)} view={route.view} chatId={route.chatId} onNavigate={(v) => go(v)} onOpenChat={(id) => { setFocusEventId(null); go('chat', id); }} onSettings={() => openSettings()} />
         </div>
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
+        <ViewBoundary source={source} resetKey={routeKey} onReport={() => openSettings('Report a problem')}>
         {route.view === 'home' && (
           <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={ownChats?.filter((chat) => !chat.archived) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
@@ -1163,6 +1173,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
             />
           </main>
         )}
+        </ViewBoundary>
         {activityOpen && (
           <>
             <Resizer width={activityWidth} onChange={setActivityWidth} side="right" label="Resize activity" className="activity-resizer" />

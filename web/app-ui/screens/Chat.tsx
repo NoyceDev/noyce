@@ -11,7 +11,7 @@ import { beginPaneSwap, registerChatScroll, takePaneSwap, takeSwapScroll } from 
 import { applySwitchedChatPane, switchedSessionId } from './switchSession';
 import { chatMatches, conversationKey } from '../data/snapshot-chats';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
-import { Fragment, type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useViewportMenu } from '../ui/use-viewport-menu';
 import { limitsForOrigin, limitsOriginOfWorkspace, originOfWorkspace } from '../data/limits-origin';
@@ -24,6 +24,7 @@ import { Icon } from '../ui/Icon';
 import { JakeMark } from '../ui/jake/JakeFace';
 import { linkTone } from '../ui/link-status';
 import { Confirm } from '../ui/Confirm';
+import { MessageBoundary } from '../ui/ErrorBoundary';
 import { CopyButton, copyText } from '../ui/Copy';
 import { ExportChatMenu } from '../ui/ExportChat';
 import { revealActiveTab } from '../ui/tabStrip';
@@ -247,7 +248,7 @@ function queuedNow(chat: string, id: string, text: string, due_at?: number) {
 }
 
 /** Your message, with files attached in Noyce shown under it. */
-function UserMessage({ source, chat, m, his, tapped, onOpen, onImageLoaded, buildGallery, onToast }: { /** Shows its mark button. */ tapped: boolean; onToast: (text: string) => void; source: Source; chat: ChatT; m: Message; /** Jake wrote it. */ his?: boolean; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
+function UserMessage({ source, chatId, m, his, tapped, onOpen, onImageLoaded, buildGallery, onToast }: { /** Shows its mark button. */ tapped: boolean; onToast: (text: string) => void; source: Source; chatId: string; m: Message; /** Jake wrote it. */ his?: boolean; onOpen: (p: Preview) => void; onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void; buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined }) {
   const { body, files, images, names, side } = useMemo(() => {
     // A side chat's first message: the brief the desktop sent with it folds into a chip.
     const side = splitSideContext(m.text);
@@ -270,10 +271,10 @@ function UserMessage({ source, chat, m, his, tapped, onOpen, onImageLoaded, buil
     <div className="bubble-wrap" data-ask={m.id} data-event-id={m.id} data-tapped={tapped || undefined}>
       {his && <span className="said-by-jake"><JakeMark size={16} />Jake</span>}
       {side && <SideContextChip context={side}><ReplyMarkdown text={side.brief} /></SideContextChip>}
-      {images > 0 && <HistoryImages source={source} chatId={chat.id} eventId={m.id} count={images} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} names={names} label={`Pasted image, ${clock(m.at)}`} />}
+      {images > 0 && <HistoryImages source={source} chatId={chatId} eventId={m.id} count={images} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} names={names} label={`Pasted image, ${clock(m.at)}`} />}
       {body.trim() && <ClampedBubble text={body} />}
-      {files.length > 0 && <Attachments source={source} chat={chat} files={files} onOpen={onOpen} />}
-      <MessageMarks source={source} chatId={chat.id} eventId={m.id} onToast={onToast} />
+      {files.length > 0 && <Attachments source={source} chat={{ id: chatId }} files={files} onOpen={onOpen} />}
+      <MessageMarks source={source} chatId={chatId} eventId={m.id} onToast={onToast} />
     </div>
   );
 }
@@ -361,6 +362,59 @@ function HistoryImages({ source, chatId, eventId, count = 0, entries, onOpen, on
           : url === null ? null
           : <span key={`${slot.eventId}:${slot.index}`} className="attach-thumb sk" aria-label="Loading image" />;
       })}
+    </div>
+  );
+}
+
+type OpenImages = {
+  onOpen: (p: Preview) => void;
+  onImageLoaded?: (key: string, entry: { name: string; dataUrl: string }) => void;
+  buildGallery?: (clickedKey: string, scope: 'reply' | 'chat') => ImageGallery | undefined;
+};
+
+/** One entry of the transcript: your message, a reply, a thought or a group of tool steps. */
+function MessageRow({ b, ...props }: { b: Block } & Omit<Parameters<typeof MessageBody>[0], 'b'>) {
+  return <MessageBoundary source={props.source} text={b.kind === 'tools' ? '' : b.m.text}><MessageBody b={b} {...props} /></MessageBoundary>;
+}
+
+function MessageBody({ source, chatId, b, focusEventId, handoff, tapped, his, picture, onOpen, onImageLoaded, buildGallery, onToast }: OpenImages & {
+  source: Source;
+  chatId: string;
+  b: Block;
+  focusEventId: string | null;
+  /** The switch this message went out with. */
+  handoff: ReturnType<typeof useHandoff>;
+  /** Shows its mark button. */
+  tapped: boolean;
+  /** Jake wrote it. */
+  his: boolean;
+  picture: ReturnType<typeof loadPicture>;
+  onToast: (text: string) => void;
+}) {
+  if (b.kind === 'tools') {
+    return (
+      <div data-event-id={focusEventId && b.steps.some((s) => s.id === focusEventId) ? focusEventId : undefined}>
+        <ToolGroup source={source} chatId={chatId} steps={b.steps} images={b.images} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} />
+      </div>
+    );
+  }
+  if (b.kind === 'thought') return <ReplyMarkdown text={b.m.text} thought picture={picture} />;
+  if (b.m.role === 'user') {
+    return (
+      <>
+        {handoff && <HandoffNotice handoff={handoff} />}
+        <UserMessage source={source} chatId={chatId} m={b.m} tapped={tapped} his={his} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} onToast={onToast} />
+      </>
+    );
+  }
+  return (
+    <div className="reply" data-event-id={b.m.id} data-tapped={tapped || undefined}>
+      <ReplyMarkdown text={b.m.text} picture={picture} />
+      <div className="reply-meta">
+        <CopyButton text={b.m.text} label="Copy reply" />
+        <span title={new Date(b.m.at).toLocaleString()}>{stamp(b.m.at)}</span>
+        <MessageMarks source={source} chatId={chatId} eventId={b.m.id} onToast={onToast} />
+      </div>
     </div>
   );
 }
@@ -909,6 +963,7 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
     const from = Date.parse(handoff.at) - 5000;
     return messages?.find((m) => m.role === 'user' && Date.parse(m.at) >= from)?.id ?? null;
   }, [handoff, messages]);
+  const firstAsk = messages?.find((m) => m.role === 'user');
   useLayoutEffect(() => { if (toast) setNoteNewer(true); }, [toast]);
   useLayoutEffect(() => { if (error) setNoteNewer(false); }, [error]);
   // While the link comes back the box works as ever: what is sent then goes out once it is there.
@@ -952,36 +1007,13 @@ function Conversation({ conv, source, chat, limits, onChanged, focusEventId = nu
           {more && messages !== null && linkDown && <p className="older-note" role="status">Earlier messages are on your desktop.</p>}
           {loadError && messages !== null && <p className="notice" role="alert"><span className="grow">{loadError}</span><button type="button" className="btn sm" onClick={() => load()}>Retry</button></p>}
           {messages !== null && view.length === 0 && !loadError && chat.state !== 'running' && <p className="empty">{isRemoteChat(chat) ? 'This agent runs in its terminal on another machine: its replies show in the agent terminal, and you can type there.' : 'No messages yet. Say what you want to build.'}</p>}
-          {view.map((b, i) => b.kind === 'tools' ? (
-            <div key={`t${i}`} data-event-id={focusEventId && b.steps.some((s) => s.id === focusEventId) ? focusEventId : undefined}>
-              <ToolGroup source={source} chatId={chat.id} steps={b.steps} images={b.images} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} />
-            </div>
-          ) : b.kind === 'thought' ? (
-            <ReplyMarkdown key={b.m.id} text={b.m.text} thought picture={picture} />
-          ) : b.m.role === 'user' ? (
-            <Fragment key={b.m.id}>
-            {b.m.id === continuedAt && handoff && <HandoffNotice handoff={handoff} />}
-            <UserMessage
-              source={source}
-              chat={chat}
-              m={b.m}
-              tapped={tapped === b.m.id}
-              his={chat.byJake && !more && b.m === messages?.find((it) => it.role === 'user')}
-              onOpen={openPreview}
-              onImageLoaded={onImageLoaded}
-              buildGallery={buildGallery}
-              onToast={setToast}
-            />
-            </Fragment>
-          ) : (
-            <div key={b.m.id} className="reply" data-event-id={b.m.id} data-tapped={tapped === b.m.id || undefined}>
-              <ReplyMarkdown text={b.m.text} picture={picture} />
-              <div className="reply-meta">
-                <CopyButton text={b.m.text} label="Copy reply" />
-                <span title={new Date(b.m.at).toLocaleString()}>{stamp(b.m.at)}</span>
-                <MessageMarks source={source} chatId={chat.id} eventId={b.m.id} onToast={setToast} />
-              </div>
-            </div>
+          {view.map((b, i) => (
+            <MessageRow key={b.kind === 'tools' ? `t${i}` : b.m.id} source={source} chatId={chat.id} b={b}
+              focusEventId={focusEventId}
+              handoff={b.kind === 'message' && b.m.id === continuedAt ? handoff : null}
+              tapped={b.kind === 'message' && tapped === b.m.id}
+              his={b.kind === 'message' && Boolean(chat.byJake) && !more && b.m === firstAsk}
+              picture={picture} onOpen={openPreview} onImageLoaded={onImageLoaded} buildGallery={buildGallery} onToast={setToast} />
           ))}
 
           {(chat.state === 'running' || sentAt !== null) && !settled && approvals.length === 0 && !setup?.blocker && messages !== null && <Working source={source} chat={chat} messages={messages} />}
