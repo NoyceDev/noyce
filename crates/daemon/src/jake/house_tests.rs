@@ -231,6 +231,7 @@ async fn a_computer_without_a_connection_stops_before_the_next_one_starts() {
         let (on, why) = one.house.elsewhere();
         assert!(on.is_none() && why.as_deref() == Some(UNREACHED), "{why:?}");
         // What it did not get out is not lost: he is read back first, then it is written.
+        two.world.busy.store(true, Ordering::Relaxed);
         one.cut(false);
         run(&cloud, &[&one, &two], 10).await;
         assert_eq!(standings(&[&two]), [Standing::Holder]);
@@ -284,6 +285,20 @@ async fn a_changed_clock_gives_nobody_more_time() {
         until(&cloud, &[&one, &two], async || two.house.here()).await;
         run(&cloud, &[&one, &two], 60).await;
         assert!(two.house.here());
+
+        // With a connection he stays where he is, and both go on asking.
+        let (cloud, one, two) = self::two().await;
+        *one.world.clock.lock().unwrap() = chrono::Duration::hours(hours);
+        *two.world.clock.lock().unwrap() = chrono::Duration::hours(hours);
+        run(&cloud, &[&one, &two], 60).await;
+        let _ = (cloud.asked(&id(1)), cloud.asked(&id(2)));
+        run(&cloud, &[&one, &two], 60).await;
+        assert_eq!(
+            standings(&[&one, &two]),
+            [Standing::Holder, Standing::Standby]
+        );
+        assert_eq!(cloud.asked(&id(1)).len(), 6);
+        assert_eq!(cloud.asked(&id(2)).len(), 6);
     }
 }
 
@@ -469,7 +484,9 @@ async fn killed_at_any_step_of_a_send_the_next_one_knows_of_it() {
                     return;
                 }
                 step(OutboxState::Publishing, OutboxState::Published).await;
-                while one.second().await {}
+                while one.second().await {
+                    cloud.pass(Duration::from_secs(1));
+                }
             };
             tokio::select! {
                 () = one.line.dead.notified() => {}
@@ -527,7 +544,7 @@ async fn a_message_from_the_phone_counts_once_wherever_it_is_cut_off() {
                 cloud.leave(3, 22, &json!({"kind": "do", "request": {"op": "tick"}}));
                 *one.line.dies.lock().unwrap() = Some((request, after));
                 let killed = async || {
-                    for _ in 0..15 {
+                    for _ in 0..40 {
                         cloud.pass(Duration::from_secs(1));
                         if !one.second().await {
                             return true;

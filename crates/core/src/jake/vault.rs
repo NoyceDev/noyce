@@ -1476,10 +1476,9 @@ mod tests {
         assert_eq!(*proof, *first.proof(ACCOUNT).unwrap());
         // Another account, the next generation, another secret: another proof each time.
         assert_ne!(*proof, *first.proof(OTHER).unwrap());
-        assert_ne!(
-            *proof,
-            *first.next([7; 32]).unwrap().proof(ACCOUNT).unwrap()
-        );
+        // The same secret under the next number, as after the person started over.
+        let second = JakeKey::after(1, [7; 32], [8; 32]).unwrap();
+        assert_ne!(*proof, *second.proof(ACCOUNT).unwrap());
         assert_ne!(
             *proof,
             *JakeKey::first([6; 32], [8; 32]).proof(ACCOUNT).unwrap()

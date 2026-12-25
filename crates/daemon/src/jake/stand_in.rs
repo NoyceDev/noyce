@@ -194,6 +194,11 @@ impl Cloud {
 
     /// Leaves a message as a phone does.
     pub(super) fn leave(&self, from: u8, number: u8, content: &Value) -> String {
+        self.leave_as(from, number, 1, content)
+    }
+
+    /// The same from a Noyce that writes `format`.
+    pub(super) fn leave_as(&self, from: u8, number: u8, format: u32, content: &Value) -> String {
         let mut kept = self.kept();
         let ring = ring(kept.generation);
         let content = content.to_string();
@@ -201,7 +206,7 @@ impl Cloud {
             OWNER,
             &id(number),
             &id(from),
-            1,
+            format,
             [number; 16],
             content.as_bytes(),
         );

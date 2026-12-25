@@ -301,7 +301,7 @@ async fn what_none_of_the_persons_devices_wrote_changes_nothing_here() {
         .1
         .clone();
     type Lie<'a> = Box<dyn Fn(&mut Item) + 'a>;
-    let lies: [(&str, Lie); 5] = [
+    let lies: [(&str, Lie<'_>); 5] = [
         (
             "an older version again",
             Box::new(|it| *it = good(&names[0])),
@@ -422,7 +422,8 @@ async fn a_text_that_is_too_long_is_cut_and_says_so_and_the_rest_arrives() {
     let text = rows["jake_message/long"]["text"].as_str().unwrap();
     assert!(
         text.ends_with(CUT)
-            && text.len() > 100_000
+            // Six bytes of it are eight in the account.
+            && text.len() > MAX_ITEM / 8 * 6 - 1_000
             && long.starts_with(&text[..text.len() - CUT.len()])
     );
     assert_eq!(rows["jake_message/short"]["text"], "Hi");
@@ -479,8 +480,8 @@ async fn a_computer_that_was_off_for_long_learns_of_deletions_that_were_cleared_
     assert_eq!(copy["row/jake_message/m2"]["text"], "m2");
     // The same message once more starts as a new one.
     one.hears("m2").await;
-    let swept = cloud.kept().swept;
-    one.account.pull(&one.seat, swept).await.unwrap();
+    assert_eq!(one.push().await, Err(Trouble::Behind));
+    one.pull().await;
     one.push().await.unwrap();
     two.pull().await;
     assert!(two.rows().await.contains_key("jake_message/m2"));
@@ -549,9 +550,9 @@ async fn only_what_an_approved_device_left_is_read() {
     assert_eq!((&*waits[0].id, &*waits[0].from), (&*id(21), &*id(3)));
     assert_eq!(cloud.waiting(), 1, "the others are thrown away");
     // One from a newer Noyce waits for an update.
-    cloud.kept().inbox[0].0.format = 2;
+    cloud.leave_as(3, 24, 2, &say);
     let (waits, newer) = one.account.waiting(&one.seat, 1).await.unwrap();
-    assert_eq!((waits.len(), newer, cloud.waiting()), (0, 1, 1));
+    assert_eq!((waits.len(), newer, cloud.waiting()), (1, 1, 2));
 }
 
 #[tokio::test]

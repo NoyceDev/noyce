@@ -62,16 +62,11 @@ pub(super) struct Moment {
 impl Moment {
     /// Time that passed until `now`, sleep included.
     fn passed(self, now: Self) -> chrono::Duration {
-        self.steady(now).max(now.at - self.at)
+        self.waited(now).max(now.at - self.at)
     }
 
-    /// Time this computer was awake until `now`: what is waited for does not come in sleep.
+    /// Time to wait by. Not by the clock: set back by hours, it would end no wait for hours.
     fn waited(self, now: Self) -> chrono::Duration {
-        self.steady(now)
-            .min((now.at - self.at).max(chrono::Duration::zero()))
-    }
-
-    fn steady(self, now: Self) -> chrono::Duration {
         let passed = now.up.saturating_sub(self.up);
         chrono::Duration::from_std(passed).unwrap_or(chrono::Duration::MAX)
     }
