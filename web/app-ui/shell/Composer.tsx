@@ -704,10 +704,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     return () => window.removeEventListener(COMPOSER_HANDOFF, onHandoff);
   });
 
-  // Grow with the text up to the CSS max height.
+  // Grow with the text up to the CSS max height. The browser does it itself (field-sizing); setting
+  // the height here on every key moves the whole page and back under a resting pointer.
   useEffect(() => {
     const el = area.current;
-    if (!el) return;
+    if (!el || CSS.supports('field-sizing', 'content')) return;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   }, [text]);
@@ -781,7 +782,8 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       {showSchedule && <button type="button" role={optionsHere ? undefined : 'menuitem'} className="menu-item" onClick={() => setMenu('later')}><Icon name="clock" size={16} /><span className="grow">Send later</span></button>}
       {levels.length > 0 && <button type="button" role={optionsHere ? undefined : 'menuitem'} className="menu-item" onClick={() => setMenu('effort')}><Icon name="effort" size={16} /><span className="grow">Thinking effort</span></button>}
   </>;
-  const canSendNow = Boolean(sessionId && source.sendWithReceipt && (running || hasQueued) && (text.trim() || files.length) && !/^[!/$]/.test(text.trimStart()));
+  const sendNowOffered = Boolean(sessionId && source.sendWithReceipt && (running || hasQueued));
+  const canSendNow = sendNowOffered && Boolean(text.trim() || files.length) && !/^[!/$]/.test(text.trimStart());
   const send = async (dueAt?: number, sendNow = false) => {
     if (busy || sending || abortRef.current || disabled || (sendBlocked && !dueAt)) return;
     const value = text.trim();
@@ -1448,8 +1450,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </button>}
             <div className="options-folded">{foldedItems}</div>
           </div>}
-          {canSendNow && (
-            <button type="button" className="icon-btn send-now-btn" aria-keyshortcuts="Alt+Enter" aria-label="Send now" title="Send now (Alt+Enter): jumps the queue and may interrupt the current turn."
+          {/* Keeps its place while there is nothing to send, so the first letter moves nothing. */}
+          {sendNowOffered && (
+            <button type="button" className="icon-btn send-now-btn" data-idle={!canSendNow || undefined} aria-keyshortcuts="Alt+Enter" aria-label="Send now" title="Send now (Alt+Enter): jumps the queue and may interrupt the current turn."
               aria-describedby={sendBlocked ? sendBlockedBy : undefined} disabled={busy || sending || sendBlocked || disabled} onClick={() => void send(undefined, true)}><Icon name="send-now" size={17} /></button>
           )}
           {running && !text.trim() && files.length === 0 && onStop ? (

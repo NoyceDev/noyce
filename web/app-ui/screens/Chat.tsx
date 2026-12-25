@@ -722,6 +722,14 @@ function useConversation({ source, chat, limits, onChanged, onSwitchedSession, f
       keepFrom.current = null;
     } else if (atBottom.current) el.scrollTop = el.scrollHeight;
   }, [messages, chat.id, chat.hostedId]);
+  // The end stays in view when the message box takes a line, not at the next update from the agent.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver !== 'function') return undefined;
+    const watch = new ResizeObserver(() => { if (atBottom.current) el.scrollTop = el.scrollHeight; });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [chat.id]);
 
   const loadOlder = useCallback(() => {
     const first = messages?.[0];
