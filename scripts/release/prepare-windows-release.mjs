@@ -87,7 +87,7 @@ try {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
   if (androidApk && (path.basename(androidApk) !== androidFile(version) || !existsSync(androidApk))) throw new Error(`Pass the signed ${androidFile(version)} to --android-apk.`);
   if (!dryRun) branch = `release/v${version}`;
-  // latest.json and the Android console bundle are made from this checkout, so it must be the commit CI builds.
+  // latest.json is made from this checkout, so it must be the commit CI builds.
   const commit = git(['rev-parse', 'HEAD']);
   // finish rewrites the npm shim's tracked notices copy; a finish that stopped early leaves it changed.
   if (uncommittedChanges(root)) throw new Error('Working tree has uncommitted tracked changes.');

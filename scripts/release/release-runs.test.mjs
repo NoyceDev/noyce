@@ -394,7 +394,7 @@ test('uncommittedChanges skips only the files the release writes, so an edited i
   const repo = mkdtempSync(path.join(tmpdir(), 'noyce-clean-'));
   try {
     const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
-    const written = ['web/public/downloads/SHA256SUMS', 'web/public/downloads/SHA256SUMS-v1.0.0.txt', 'web/public/downloads/THIRD_PARTY_NOTICES.html', 'web/public/downloads/noyce-android-console-v1.0.0.json', 'npm/noyce/THIRD_PARTY_NOTICES.html'];
+    const written = ['web/public/downloads/SHA256SUMS', 'web/public/downloads/SHA256SUMS-v1.0.0.txt', 'web/public/downloads/THIRD_PARTY_NOTICES.html', 'npm/noyce/THIRD_PARTY_NOTICES.html'];
     git('init', '-q');
     mkdirSync(path.join(repo, 'web/public/downloads'), { recursive: true });
     mkdirSync(path.join(repo, 'npm/noyce'), { recursive: true });

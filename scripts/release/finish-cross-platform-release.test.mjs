@@ -8,8 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const { assertChecksums, assertListedSha256, assertUnlistedUnchanged, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, downloadRunFiles, ensureConsoleBundle, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, siteServes, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
-const { consoleBundle, consoleBundleAt } = await import('./android-console-bundle.mjs');
+const { assertChecksums, assertListedSha256, assertUnlistedUnchanged, assertManifestInstallers, assertManifestSignatures, assertNpmUnchanged, assertPublishedChecksumsKept, assertSignedManifest, checksumsPr, closeUnlessMerged, downloadRunFiles, leaveChecksumsBranch, publishRelease, releaseNotes, sha256Lines, siteServes, staleWebInstall } = await import('./finish-cross-platform-release.mjs');
 
 test('assertSignedManifest requires this version and at least one platform', () => {
   const manifest = { version: '2.1.2', platforms: { 'win32-x64': { sha256: 'bb'.repeat(32) } } };
@@ -19,12 +18,12 @@ test('assertSignedManifest requires this version and at least one platform', () 
 });
 
 test('assertManifestInstallers requires the signed installers to be the ones from the CI run', () => {
-  const bytes = { 'win32-x64': Buffer.from('x64'), 'win32-arm64': Buffer.from('arm64'), 'android-console': Buffer.from('{}') };
+  const bytes = { 'win32-x64': Buffer.from('x64'), 'win32-arm64': Buffer.from('arm64'), 'android': Buffer.from('{}') };
   const sha = (b) => createHash('sha256').update(b).digest('hex');
   // sign-update-manifest.mjs accepts an uppercase sha256, so this check does too.
   const manifest = { platforms: Object.fromEntries(Object.entries(bytes).map(([p, b]) => [p, { sha256: sha(b).toUpperCase() }])) };
   assert.doesNotThrow(() => assertManifestInstallers(manifest, bytes));
-  assert.throws(() => assertManifestInstallers(manifest, { 'android-console': Buffer.from('other') }), /android-console entry is not the file this release ships/);
+  assert.throws(() => assertManifestInstallers(manifest, { 'android': Buffer.from('other') }), /android entry is not the file this release ships/);
   assert.throws(() => assertManifestInstallers(manifest, { ...bytes, 'win32-x64': Buffer.from('other') }), /win32-x64/);
   assert.throws(() => assertManifestInstallers({ platforms: { 'win32-x64': manifest.platforms['win32-x64'] } }, bytes), /win32-arm64/);
 });
@@ -60,37 +59,6 @@ test('assertNpmUnchanged refuses an npm/ that changed after the tag', () => {
   }
 });
 
-test('consoleBundleAt rebuilds the bundle prepare wrote from the tag commit', () => {
-  const repo = mkdtempSync(path.join(tmpdir(), 'noyce-console-'));
-  try {
-    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
-    git('init', '-q');
-    mkdirSync(path.join(repo, 'crates/daemon/src'), { recursive: true });
-    mkdirSync(path.join(repo, 'web/app-ui'), { recursive: true });
-    writeFileSync(path.join(repo, 'crates/daemon/src/app-ui.js'), 'console.log("Böhm");\n');
-    writeFileSync(path.join(repo, 'web/app-ui/app.css'), 'body{}\n');
-    git('add', '-A');
-    git('commit', '-q', '-m', 'release');
-    const tag = git('rev-parse', 'HEAD');
-    const prepared = consoleBundle('2.3.3', readFileSync(path.join(repo, 'crates/daemon/src/app-ui.js'), 'utf8'), readFileSync(path.join(repo, 'web/app-ui/app.css'), 'utf8'));
-    writeFileSync(path.join(repo, 'web/app-ui/app.css'), 'body{color:red}\n');
-    git('commit', '-q', '-am', 'later');
-    assert.deepEqual(consoleBundleAt(tag, '2.3.3', repo), prepared);
-    assert.notDeepEqual(consoleBundleAt('HEAD', '2.3.3', repo), prepared);
-    // Missing (a failed checksums branch was left for main): rebuilt from the tag, so the signed sha256 still matches.
-    const file = path.join(repo, 'noyce-android-console-v2.3.3.json');
-    const manifest = { platforms: { 'android-console': { sha256: createHash('sha256').update(prepared).digest('hex') } } };
-    assert.equal(ensureConsoleBundle(file, tag, '2.3.3', repo), true);
-    assert.doesNotThrow(() => assertManifestInstallers(manifest, { 'android-console': readFileSync(file) }));
-    // Present: left as prepare wrote it.
-    writeFileSync(file, 'prepared');
-    assert.equal(ensureConsoleBundle(file, tag, '2.3.3', repo), false);
-    assert.equal(readFileSync(file, 'utf8'), 'prepared');
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-  }
-});
-
 test('assertManifestSignatures accepts only a manifest signed with the update public key', () => {
   const pair = () => {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -99,7 +67,7 @@ test('assertManifestSignatures accepts only a manifest signed with the update pu
   const release = pair();
   const other = pair();
   const signed = (key) => {
-    const manifest = { version: '2.3.3', platforms: { 'win32-x64': { sha256: 'ab'.repeat(32) }, 'android-console': { sha256: 'cd'.repeat(32) } } };
+    const manifest = { version: '2.3.3', platforms: { 'win32-x64': { sha256: 'ab'.repeat(32) }, 'android': { sha256: 'cd'.repeat(32) } } };
     for (const [platform, asset] of Object.entries(manifest.platforms)) {
       asset.signature = 'ee'.repeat(64);
       asset.asset_signature = sign(null, Buffer.from(`noyce-update-asset:v1\n2.3.3\n${platform}\n${asset.sha256}`), key).toString('hex');
@@ -109,17 +77,17 @@ test('assertManifestSignatures accepts only a manifest signed with the update pu
   };
   assert.doesNotThrow(() => assertManifestSignatures(signed(release.privateKey), release.hex));
   // Signed with another key, unsigned, or changed after signing: never deployed.
-  assert.throws(() => assertManifestSignatures(signed(other.privateKey), release.hex), /version_signature, win32-x64, android-console/);
+  assert.throws(() => assertManifestSignatures(signed(other.privateKey), release.hex), /version_signature, win32-x64, android/);
   const unsigned = signed(release.privateKey);
   delete unsigned.version_signature;
   delete unsigned.platforms['win32-x64'].asset_signature;
   assert.throws(() => assertManifestSignatures(unsigned, release.hex), /\(version_signature, win32-x64\)/);
   const swapped = signed(release.privateKey);
-  swapped.platforms['android-console'].sha256 = 'ff'.repeat(32);
-  assert.throws(() => assertManifestSignatures(swapped, release.hex), /\(android-console\)/);
+  swapped.platforms['android'].sha256 = 'ff'.repeat(32);
+  assert.throws(() => assertManifestSignatures(swapped, release.hex), /\(android\)/);
   const bumped = signed(release.privateKey);
   bumped.version = '2.3.4';
-  assert.throws(() => assertManifestSignatures(bumped, release.hex), /version_signature, win32-x64, android-console/);
+  assert.throws(() => assertManifestSignatures(bumped, release.hex), /version_signature, win32-x64, android/);
 });
 
 test('a manifest signed by sign-update-manifest.mjs passes every signature check, and a wrong signature fails', () => {
@@ -128,8 +96,8 @@ test('a manifest signed by sign-update-manifest.mjs passes every signature check
   const hex = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('hex');
   const dir = mkdtempSync(path.join(tmpdir(), 'noyce-sign-'));
   try {
-    const bytes = { 'win32-x64': Buffer.from('MZ installer'), 'android-console': Buffer.from('{"version":"2.3.3"}') };
-    const files = { 'win32-x64': 'Noyce-Setup.exe', 'android-console': 'noyce-android-console-2.3.3.json' };
+    const bytes = { 'win32-x64': Buffer.from('MZ installer'), 'android': Buffer.from('apk') };
+    const files = { 'win32-x64': 'Noyce-Setup.exe', 'android': 'noyce-android-2.3.3.apk' };
     const platforms = {};
     for (const [platform, b] of Object.entries(bytes)) {
       writeFileSync(path.join(dir, files[platform]), b);
@@ -197,23 +165,17 @@ test('assertChecksums stops an upload once a file differs from the SHA256SUMS ma
   }
 });
 
-test('assertUnlistedUnchanged checks the console bundle and the npm notices copy, which SHA256SUMS does not list', () => {
+test('assertUnlistedUnchanged checks the npm notices copy, which SHA256SUMS does not list', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'noyce-sums-'));
   try {
-    const bundle = path.join(dir, 'noyce-android-console-v1.0.0.json');
     const npmNotices = path.join(dir, 'npm-notices.html');
-    writeFileSync(bundle, '{}');
     writeFileSync(path.join(dir, 'THIRD_PARTY_NOTICES.html'), 'notices');
     writeFileSync(npmNotices, 'notices');
-    const manifest = { platforms: { 'android-console': { sha256: createHash('sha256').update('{}').digest('hex') } } };
-    assert.doesNotThrow(() => assertUnlistedUnchanged(dir, manifest, '1.0.0', npmNotices));
-    writeFileSync(bundle, '{"swapped":1}');
-    assert.throws(() => assertUnlistedUnchanged(dir, manifest, '1.0.0', npmNotices), /noyce-android-console-v1\.0\.0\.json changed after finish checked it/);
-    writeFileSync(bundle, '{}');
+    assert.doesNotThrow(() => assertUnlistedUnchanged(dir, npmNotices));
     writeFileSync(npmNotices, 'swapped');
-    assert.throws(() => assertUnlistedUnchanged(dir, manifest, '1.0.0', npmNotices), /npm-notices\.html changed after finish checked it/);
+    assert.throws(() => assertUnlistedUnchanged(dir, npmNotices), /npm-notices\.html changed after finish checked it/);
     rmSync(npmNotices);
-    assert.throws(() => assertUnlistedUnchanged(dir, manifest, '1.0.0', npmNotices), /npm-notices\.html changed/);
+    assert.throws(() => assertUnlistedUnchanged(dir, npmNotices), /npm-notices\.html changed/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -460,8 +422,7 @@ exit 0
   chmodSync(path.join(dir, 'gh'), 0o755);
   const PATH = process.env.PATH;
   process.env.PATH = `${dir}${path.delimiter}${PATH}`;
-  const recorded = ['web/public/downloads/SHA256SUMS', 'web/public/downloads/SHA256SUMS-v2.3.3.txt', 'web/public/downloads/THIRD_PARTY_NOTICES.html',
-    'web/public/downloads/noyce-android-console-v2.3.3.json', 'npm/noyce/THIRD_PARTY_NOTICES.html'];
+  const recorded = ['web/public/downloads/SHA256SUMS', 'web/public/downloads/SHA256SUMS-v2.3.3.txt', 'web/public/downloads/THIRD_PARTY_NOTICES.html', 'npm/noyce/THIRD_PARTY_NOTICES.html'];
   return {
     dir, clone, git,
     // What step 4 writes before step 5.

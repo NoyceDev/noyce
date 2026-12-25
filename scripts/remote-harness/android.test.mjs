@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
 
 const { findWebViewSocket, attachWithRetry, openSeededChat, expectOnePageAfter } = await import('./android.mjs');
-const { prepareBuildWww } = await import('../../mobile/scripts/build-apk.mjs');
 
 test('findWebViewSocket matches pid-specific socket at token boundary and rejects foreign sockets', () => {
   const unix = [
@@ -64,36 +60,6 @@ test('attachWithRetry waits for socket, forwards, connects, and logs diagnostics
     /could not attach to the app WebView/,
   );
   assert.ok(logs.some((l) => /webview_devtools_remote/.test(l) || /pid=/.test(l)));
-});
-
-test('prepareBuildWww writes patched index.html to build copy without modifying tracked mobile/www/index.html', () => {
-  const tmp = mkdtempSync(path.join(os.tmpdir(), 'noyce-apk-www-'));
-  try {
-    const www = path.join(tmp, 'www');
-    const buildWww = path.join(tmp, '.build-www');
-    mkdirSync(www, { recursive: true });
-    const origHtml = '<meta name="noyce-version" content="0.0.0"><meta name="noyce-update-key" content="">';
-    writeFileSync(path.join(www, 'index.html'), origHtml);
-    writeFileSync(path.join(tmp, 'app-ui.js'), '/* js */');
-    writeFileSync(path.join(tmp, 'app.css'), '/* css */');
-
-    prepareBuildWww({
-      wwwDir: www,
-      buildDir: buildWww,
-      appJsPath: path.join(tmp, 'app-ui.js'),
-      appCssPath: path.join(tmp, 'app.css'),
-      version: '2.1.2',
-      pubKey: 'abcd',
-    });
-
-    assert.equal(readFileSync(path.join(www, 'index.html'), 'utf8'), origHtml);
-    const builtHtml = readFileSync(path.join(buildWww, 'index.html'), 'utf8');
-    assert.match(builtHtml, /content="2\.1\.2"/);
-    assert.match(builtHtml, /content="abcd"/);
-    assert.equal(readFileSync(path.join(buildWww, 'app-ui.js'), 'utf8'), '/* js */');
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
 });
 
 test('openSeededChat opens the chat whose title is the seed prompt the stack writes to state.json', async () => {

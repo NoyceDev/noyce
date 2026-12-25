@@ -9,7 +9,7 @@
       "noyce.dev",
       "*.supabase.co"
     ],
-    "errorPath": "offline.html"
+    "errorPath": "index.html"
   },
   "android": {
     "backgroundColor": "#000000",

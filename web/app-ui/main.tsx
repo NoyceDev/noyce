@@ -1,6 +1,6 @@
 import { installTooltipGuard } from './ui/tooltip-guard';
 import { followKeyboard, installTouchKeyboard } from './ui/touch-keyboard';
-import { StrictMode, useEffect } from 'react';
+import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AccountSource } from './data/account';
 import { LocalSource } from './data/local';
@@ -24,20 +24,6 @@ function carryOverOlderState(): void {
   } catch { /* storage unavailable */ }
 }
 
-function notifyStagedBootOk(): void {
-  try {
-    const fn = (globalThis as { markStagedBootOk?: unknown }).markStagedBootOk;
-    if (typeof fn === 'function') fn();
-  } catch { /* ignore */ }
-}
-
-function BootRoot({ source }: { source: AccountSource | LocalSource }) {
-  useEffect(() => {
-    notifyStagedBootOk();
-  }, []);
-  return <App source={source} />;
-}
-
 function mount(): void {
   carryOverOlderState();
   showThemeMode();
@@ -51,7 +37,7 @@ function mount(): void {
   const source = root.dataset.source === 'account' ? new AccountSource() : new LocalSource();
   createRoot(root).render(
     <StrictMode>
-      <BootRoot source={source} />
+      <App source={source} />
     </StrictMode>,
   );
 }

@@ -281,9 +281,9 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
             Use::from(setup.update_check),
         ),
         entry(
-            "Phone console refresh",
+            "Phone app update check",
             &[&website],
-            "Android app only: checks the same noyce.dev update manifest for a signed console bundle and a new version of the app.",
+            "Android app only: checks the same noyce.dev update manifest for a new version of the app.",
             Use::from(setup.remote && setup.update_check),
         ),
         entry(
@@ -591,8 +591,8 @@ mod tests {
         let list = destinations(&endpoints(), &Setup::default());
         let entry = list
             .iter()
-            .find(|d| d.name == "Phone console refresh")
-            .expect("Phone console refresh is listed");
+            .find(|d| d.name == "Phone app update check")
+            .expect("Phone app update check is listed");
         assert_eq!(entry.hosts, vec!["noyce.dev"]);
         assert!(entry.purpose.contains("noyce.dev"));
         assert_eq!(entry.state, Use::Off);

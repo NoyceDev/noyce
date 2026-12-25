@@ -58,7 +58,7 @@ export function uncommittedChanges(cwd) {
   return execFileSync('git', [
     'status', '--porcelain', '--untracked-files=no', '--', '.',
     ':!web/public/downloads/SHA256SUMS*', ':!web/public/downloads/THIRD_PARTY_NOTICES.html',
-    ':!web/public/downloads/noyce-android-console-v*.json', ':!npm/noyce/THIRD_PARTY_NOTICES.html',
+    ':!npm/noyce/THIRD_PARTY_NOTICES.html',
   ], { cwd, encoding: 'utf8' }).trim();
 }
 
