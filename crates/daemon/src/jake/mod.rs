@@ -27,6 +27,7 @@ mod mail;
 mod memory;
 mod nudge;
 mod outbox;
+mod phone;
 mod places;
 mod remind;
 mod review;
