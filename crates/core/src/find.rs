@@ -942,8 +942,8 @@ mod tests {
             "[", "*a ", "_", "`", "``a` ", "> ", "- ", "|", "~~x", "<", "&", "![", "](", "\\",
             "a_ *b ",
         ] {
-            markdown_text(&bit.repeat(20_000));
-            markdown_text(&format!("{bit}\n").repeat(2_000));
+            let _ = markdown_text(&bit.repeat(20_000));
+            let _ = markdown_text(&format!("{bit}\n").repeat(2_000));
         }
         assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     }
@@ -954,8 +954,8 @@ mod tests {
         for case in serde_json::from_str::<Vec<serde_json::Value>>(all).expect("fixture") {
             let md = case["md"].as_str().expect("md");
             for (at, _) in md.char_indices() {
-                markdown_text(&md[at..]);
-                markdown_text(&md[..at]);
+                let _ = markdown_text(&md[at..]);
+                let _ = markdown_text(&md[..at]);
             }
         }
     }
