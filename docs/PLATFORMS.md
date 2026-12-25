@@ -161,6 +161,7 @@ Stop is offered for a container only while it runs and only when its Compose, De
 ## Android app
 
 - **Back:** Swiping back closes what is open, then goes from a chat to the list, and then puts the app in the background. It does not end it, so it is there at once when opened again.
+- **Browser engine:** The console needs Android System WebView 111 (March 2023) or newer, which the Play Store keeps up to date. On an older one the app says so and opens its Play Store page.
 - **Notifications:** A push is shown first. If the app is still in memory it then makes its link again and saves what is new, for up to 12 seconds. When Android has ended the app nothing is started in the background: opening it shows the saved chats, and connects.
 - **Stay connected:** Off until it is turned on in Settings > Notifications. It is a foreground service of the type `remoteMessaging` with an ongoing, silent notification. It starts only while the app is on screen, as Android requires, and ends when nothing works any more (While agents work), when it is turned off, or when the app is closed. The name of a chat is hidden on a locked screen that hides private notifications.
 - **Live update:** From Android 16 the notification asks to be shown as a live update. Whether and where it shows is up to the phone and its maker, and the person can turn it off. Older versions show the ordinary notification.

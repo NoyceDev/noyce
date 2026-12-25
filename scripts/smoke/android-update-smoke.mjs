@@ -4,6 +4,7 @@
 //   2. an app signed by somebody else is refused by Android;
 //   3. Android asks for its switch; closing its installer changes nothing;
 //   4. the update is installed, and the new version opens.
+// On an emulator whose browser engine is too old for the console it checks that the app says so instead.
 //
 //   node scripts/smoke/android-update-smoke.mjs --old <apk> --new <apk> --foreign <apk> --to 2.5.3 --key <pem> --site http://127.0.0.1:8098
 //
@@ -100,6 +101,13 @@ try {
   adb('install', oldApk);
   const from = installed();
   openApp();
+  // Android 11's own browser engine is older than the console needs; phones get a newer one from the Play Store.
+  if (await until('the app shows a page', () => page('Number(/Chrome\\/(\\d+)/.exec(navigator.userAgent)[1])')) < 111) {
+    await until('the app says what to update', () => page("document.body.innerText.includes('Update Android System WebView')"));
+    shot('old-webview');
+    log('PASS a phone with an old browser engine is told how to update it');
+    process.exit(0);
+  }
   await until('the app has its updater', () => page('Boolean(window.noyceShellUpdate)'));
   await sleep(6000);
   await page('void window.noyceShellUpdate.check({ manual: true })');

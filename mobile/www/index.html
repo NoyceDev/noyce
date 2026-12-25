@@ -1,4 +1,15 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Noyce</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#000000;color:#F5EEE5;font:16px system-ui,sans-serif;text-align:center;padding:16px}p{color:#ABA49B}button{margin-top:16px;padding:10px 18px;border-radius:8px;border:1px solid #2C2C2C;background:#0D0D0D;color:#F5EEE5;font:inherit}</style></head>
-<body><main><h1>Noyce is offline</h1><p>Connect to the internet to open Remote. Widgets keep showing the last snapshot.</p><button onclick="location.href='https://noyce.dev/console'">Try again</button></main></body></html>
+<body><main><h1>Noyce is offline</h1><p>Connect to the internet to open Remote. Widgets keep showing the last snapshot.</p><button>Try again</button></main>
+<script>
+// Also shown when Android's browser engine is older than the console needs (minWebViewVersion in capacitor.config.json).
+var go = 'https://noyce.dev/console';
+if (Number((/Chrome\/(\d+)/.exec(navigator.userAgent) || [])[1]) < 111) {
+  document.querySelector('h1').textContent = 'Update Android System WebView';
+  document.querySelector('p').textContent = 'Noyce draws its screens with it, and the one on this phone is too old. Update it in the Play Store, then close Noyce and open it again. Nothing in Noyce is lost.';
+  document.querySelector('button').textContent = 'Open the Play Store';
+  go = 'https://play.google.com/store/apps/details?id=com.google.android.webview';
+}
+document.querySelector('button').onclick = function () { location.href = go; };
+</script></body></html>
