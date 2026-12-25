@@ -239,12 +239,12 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       <button type="button" className="nav-row" title={collapsed ? "New chat" : undefined} aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
-      <button type="button" className="nav-row" title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-description={jakeLine} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeFace mood={jakeMood} outfit={jakeOutfit} size={18} close /></span><span className="nav-label">Jake</span></button>
+      <button type="button" className="nav-row" data-tab title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-description={jakeLine} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeFace mood={jakeMood} outfit={jakeOutfit} size={18} close /></span><span className="nav-label">Jake</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="running" size={18} /><span className="nav-label">Running</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
+      <button type="button" className="nav-row" data-tab title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
       <button type="button" className="nav-row" title={collapsed ? "Pull requests" : undefined} aria-label="Pull requests" aria-current={view === 'pulls' ? 'page' : undefined} onClick={() => onNavigate('pulls')}><Icon name="pull" size={18} /><span className="nav-label">Pull requests</span></button>
 
       <div className="sidebar-tree-wrap">
@@ -347,7 +347,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       </div>
       </div>
 
-      <button type="button" className="nav-row" title={collapsed ? "Settings" : undefined} aria-label="Settings" style={{ height: 40 }} onClick={onSettings}><Icon name="settings" size={18} /><span className="nav-label">Settings</span></button>
+      <button type="button" className="nav-row" data-tab title={collapsed ? "Settings" : undefined} aria-label="Settings" style={{ height: 40 }} onClick={onSettings}><Icon name="settings" size={18} /><span className="nav-label">Settings</span></button>
       {confirm && (
         <Confirm
           title={`Delete ${confirm.chats.length} ${confirm.chats.length === 1 ? 'chat' : 'chats'} in ${confirm.project}${confirm.at ? ` ${confirm.at}` : ''}?`}

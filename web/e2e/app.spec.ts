@@ -371,6 +371,22 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   expect(box?.width).toBe(390);
 });
 
+test('on a short phone the chats keep half of the drawer, and what the tabs have is not there twice', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 360, height: 560 });
+  await openApp();
+  const tabs = page.getByRole('navigation', { name: 'Main' });
+  await tabs.getByRole('button', { name: 'Chats' }).click();
+  const drawer = page.getByRole('navigation', { name: 'Projects and chats' });
+  await expect(drawer.getByRole('button', { name: 'Pull requests', exact: true })).toBeVisible();
+  for (const name of ['Jake', 'Tasks', 'Settings']) {
+    await expect(tabs.getByRole('button', { name })).toBeVisible();
+    await expect(drawer.getByRole('button', { name, exact: true })).toHaveCount(0);
+  }
+  const list = (await drawer.locator('.sidebar-tree-wrap').boundingBox())!;
+  expect(list.height).toBeGreaterThan(200);
+  expect(list.y + list.height).toBeLessThanOrEqual(560 - 64);
+});
+
 test('on a short phone screen the opened file list keeps its height and the overview scrolls instead', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 390, height: 560 });
   await openApp();

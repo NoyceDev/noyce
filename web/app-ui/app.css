@@ -1229,7 +1229,10 @@ a.btn { text-decoration: none; cursor: pointer; }
   .resizer { display: none; }
   .sidebar, .overview, .diff-pane { position: fixed; top: var(--top-bar); bottom: calc(64px + env(safe-area-inset-bottom)); left: 0; right: 0; width: auto !important; max-width: none; margin: 0; z-index: 30; border-radius: 0; background: var(--canvas); }
   .diff-pane { z-index: 31; }
-  .sidebar { z-index: 32; }
+  .sidebar { z-index: 32; overflow-y: auto; }
+  /* The tabs below have these; the room goes to the chats. */
+  .sidebar > .nav-row[data-tab] { display: none; }
+  .sidebar-tree-wrap { min-height: 220px; }
   .app:has(> .tabs[data-in-chat='true']) :is(.overview, .diff-pane) { bottom: env(safe-area-inset-bottom); }
   .panel { border-radius: 0; border-width: 0; box-shadow: none; }
   .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 64px; border-top: 1px solid var(--line); flex-shrink: 0; padding-bottom: env(safe-area-inset-bottom); }
