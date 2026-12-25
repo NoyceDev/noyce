@@ -406,3 +406,134 @@ fn a_document_is_read_in_a_process_of_its_own() {
     std::fs::write(&torn, "%PDF-1.4 torn").expect("write");
     assert!(read(&torn, None).starts_with(br#"{"Err":"It is damaged"#));
 }
+
+/// A command of this system's shell that says `word` and ends with 7.
+fn shell(word: &str) -> [String; 3] {
+    let (shell, flag, and) = if cfg!(windows) {
+        ("cmd", "/c", "&")
+    } else {
+        ("sh", "-c", ";")
+    };
+    [shell, flag, &format!("echo {word}{and} exit 7")].map(str::to_owned)
+}
+
+#[test]
+fn a_heavy_command_simply_runs_when_noyce_is_closed() {
+    let home = tempfile::tempdir().expect("home");
+    let turn = |args: &[String]| {
+        common::noyce(home.path())
+            .env("NOYCE_HOME", home.path())
+            .env_remove("NOYCE_TURN")
+            .args(["turn", "--"])
+            .args(args)
+            .output()
+            .expect("turn")
+    };
+    let started = std::time::Instant::now();
+    let ran = turn(&shell("built"));
+    assert_eq!(ran.status.code(), Some(7), "its own exit code");
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "built");
+    // What a crashed Noyce leaves behind names a port nobody listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|it| it.local_addr())
+        .expect("port")
+        .port();
+    let info = serde_json::json!({"pid": 1, "port": port, "token": "t", "started_at": ""});
+    std::fs::write(home.path().join("daemon.json"), info.to_string()).expect("info");
+    assert_eq!(turn(&shell("built")).status.code(), Some(7));
+    assert!(started.elapsed() < std::time::Duration::from_secs(8));
+    assert_eq!(
+        turn(&["no-such-command".to_owned()]).status.code(),
+        Some(127)
+    );
+}
+
+#[test]
+fn a_heavy_command_waits_for_its_turn_and_gives_its_place_back() {
+    use std::io::{Read as _, Write as _};
+    let home = tempfile::tempdir().expect("home");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    let port = listener.local_addr().expect("address").port();
+    let info = serde_json::json!({"pid": 1, "port": port, "token": "t", "started_at": ""});
+    std::fs::write(home.path().join("daemon.json"), info.to_string()).expect("info");
+    let noyce = std::thread::spawn(move || {
+        let mut asked = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("request");
+            let mut raw = String::new();
+            let mut buffer = [0_u8; 4096];
+            let request: serde_json::Value = loop {
+                let read = stream.read(&mut buffer).expect("read");
+                raw.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                let body = raw.split_once("\r\n\r\n").map(|(_, body)| body);
+                if let Some(request) = body.and_then(|it| serde_json::from_str(it).ok()) {
+                    break request;
+                }
+                assert!(read > 0, "a whole request: {raw}");
+            };
+            let reply = if asked.is_empty() {
+                serde_json::json!({"type": "turn", "go": false, "ahead": 1, "running": "cargo test"})
+            } else {
+                serde_json::json!({"type": "turn", "go": true})
+            }
+            .to_string();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", reply.len());
+            stream.write_all((head + &reply).as_bytes()).expect("reply");
+            let last = request["type"] == "turn_free";
+            asked.push(request);
+            if last {
+                break;
+            }
+        }
+        asked
+    });
+    let ran = common::noyce(home.path())
+        .env("NOYCE_HOME", home.path())
+        .env("NOYCE_HOST_SESSION_ID", "worker-1")
+        .env_remove("NOYCE_TURN")
+        .args(["turn", "--"])
+        .args(shell("built"))
+        .output()
+        .expect("turn");
+    assert_eq!(ran.status.code(), Some(7));
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert!(
+        said.contains("1 command is ahead. Running now: cargo test"),
+        "{said}"
+    );
+    let asked = noyce.join().expect("requests");
+    assert_eq!(asked[0]["type"], "turn_take");
+    assert_eq!(asked[0]["chat"], "worker-1");
+    assert!(asked.iter().all(|it| it["id"] == asked[0]["id"]));
+}
+
+/// The script a worker in WSL gets. Here `noyce` is a program of this system, not of Windows.
+#[cfg(unix)]
+#[test]
+fn the_wsl_script_runs_the_command_with_and_without_noyce() {
+    let home = tempfile::tempdir().expect("home");
+    for program in [env!("CARGO_BIN_EXE_noyce"), "/no/such/noyce"] {
+        let script =
+            include_str!("../../daemon/src/turn.sh").replace("@NOYCE@", &format!("'{program}'"));
+        let file = home.path().join("turn.sh");
+        std::fs::write(&file, script).expect("script");
+        // The isolated folders of `common::noyce`, for the `noyce` the script starts.
+        let isolated = common::noyce(home.path());
+        let mut command = std::process::Command::new("sh");
+        for (key, value) in isolated.get_envs() {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
+        let ran = command
+            .env("NOYCE_HOME", home.path())
+            .env_remove("NOYCE_TURN")
+            .arg(&file)
+            .args(shell("built"))
+            .output()
+            .expect("script");
+        assert_eq!(ran.status.code(), Some(7), "{program}: {ran:?}");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "built");
+    }
+}

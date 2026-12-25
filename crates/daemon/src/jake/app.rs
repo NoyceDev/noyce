@@ -84,7 +84,7 @@ const COMMANDS: &[Command] = &[
     ("workers_retry", "id!", None),
     (
         "workers_step",
-        "id! step!",
+        "id plan_id worker_id step!",
         Some("Go on with a worker's work"),
     ),
     ("workers_stop", "id lead_id plan_id worker_id", None),
@@ -96,7 +96,13 @@ const COMMANDS: &[Command] = &[
         Some("Throw away a worker's work"),
     ),
     ("orchestration_list", "", None),
+    ("turns_list", "lead_id", None),
     ("orchestration_cancel", "plan_id!", None),
+    (
+        "orchestration_budget",
+        "plan_id! budget_usd",
+        Some("Change the spending limit of a plan"),
+    ),
     (
         "orchestration_cleanup",
         "plan_id! force",

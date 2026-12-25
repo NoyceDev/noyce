@@ -32,7 +32,7 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   pane (screenshot, UI tree, taps, text, keys, install, launch, logs and crash checks). Install,
   launch, stop and clear data act only on the bound app.
 - `noyce_worker`: Hands work to other agents, each in its own git worktree and chat (`list`,
-  `status`, `create`, `run`, `cancel`, `message`, `read`, `stop`, `add`, `pause`, `resume`).
+  `status`, `create`, `run`, `cancel`, `message`, `read`, `stop`, `add`, `pause`, `resume`, `step`).
   `create` takes either a single-task `prompt` or a `workers` array
   with `id`, `label`, `agent`, `prompt`, and optional `model`, `effort` and `depends_on`.
   `create` requires a `title` and saves a draft; call `run` with its returned `plan_id` to
@@ -44,7 +44,14 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   marked as data. `stop` ends one worker and keeps its worktree; workers that wait for it are
   skipped. `add` puts more `workers` into a plan, also a finished one. `pause` lets one worker, all
   of a plan or all of the chat's workers end their step, commit and close (`now` does not wait);
-  `resume` goes on in the same chats, also after a restart. Only the chat that started a worker can
+  `resume` goes on in the same chats, also after a restart. When a worker has finished, Noyce runs
+  the project's checks in its worktree, for one-task workers and for each worker of a plan;
+  `steps` shows checks, pull request and merge. `step` (`checks`, `pr` or `merge`) takes one again:
+  an agent may run the checks, and `pr` and `merge` are refused unless the person turned on
+  automatic merging for the chat. `budget_usd` on `create` limits what a plan may use, and `spend`
+  shows what its agents reported: an estimate, with the workers whose cost is not known counted in
+  `unreported`. At 80 percent the main chat is told, at the limit nothing new starts, and only the
+  person can change it. `heavy_commands` in `list` shows the queue of `noyce turn`. Only the chat that started a worker can
   message, read, pause, resume or stop it: the server knows the calling chat, and no argument names
   it. A message answers no approval or question and raises no permission. `session_id` defaults to the calling chat (used as `lead_id` and to resolve `repo_path` when
   omitted). Never accepts permission-bypass flags. `create`, `run` and `cancel` require the

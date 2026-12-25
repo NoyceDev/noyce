@@ -45,12 +45,12 @@ const agents = [
 type Seen = Record<string, unknown>[];
 
 /** Answers worker and plan commands. A plan saved through the form comes back running on Run. */
-async function mockWorkers(page: Page, seen: Seen, singles = workersFixture()) {
+async function mockWorkers(page: Page, seen: Seen, singles = workersFixture(), turns: Record<string, unknown>[] = []) {
   let plans: Record<string, unknown>[] = [];
   await page.route('**/api/v1/command', async (route) => {
     const req = route.request().postDataJSON() as Record<string, unknown> | null;
     const type = String(req?.type ?? '');
-    if (!type.startsWith('workers_') && !type.startsWith('orchestration_')) { await route.continue(); return; }
+    if (!type.startsWith('workers_') && !type.startsWith('orchestration_') && type !== 'turns_list') { await route.continue(); return; }
     seen.push(req as Record<string, unknown>);
     const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     if (type === 'workers_list') return json({ type, workers: singles, agents, auto_merge: false });
@@ -71,9 +71,14 @@ async function mockWorkers(page: Page, seen: Seen, singles = workersFixture()) {
     if (type === 'workers_stop') return json({ type, ok: true, worker: { ...workersFixture()[0], state: 'stopped' } });
     if (type === 'workers_step') return json({ type, ok: true });
     if (type === 'orchestration_list') return json({ type, plans });
+    if (type === 'turns_list') return json({ type, turns });
+    if (type === 'orchestration_budget') {
+      plans = plans.map((plan) => ({ ...plan, budget_usd: req?.budget_usd, spend: { ...(plan.spend as object), level: 'below' } }));
+      return json({ type: 'orchestration_ack', plan: plans[0] });
+    }
     if (type === 'orchestration_create') {
       const workers = (req?.workers as Record<string, unknown>[]).map((w) => ({ ...w, status: 'pending', dispatched: false }));
-      const plan = { id: 'plan-1', title: req?.title, repo_path: req?.repo_path, max_concurrency: req?.max_concurrency, spent_usd: 0, state: 'draft', workers };
+      const plan = { id: 'plan-1', title: req?.title, repo_path: req?.repo_path, max_concurrency: req?.max_concurrency, state: 'draft', workers };
       plans = [plan];
       return json({ type: 'orchestration_ack', plan });
     }
@@ -281,7 +286,7 @@ test.describe('Workers', () => {
 
   /** A plan of this chat with two workers at work and one that waits for the first. */
   const steered = (list: Record<string, unknown>[], lead: string) => [...list, {
-    id: 'plan-1', title: 'Export work', repo_path: '/repo', max_concurrency: 2, spent_usd: 0, state: 'running', lead_id: lead,
+    id: 'plan-1', title: 'Export work', repo_path: '/repo', max_concurrency: 2, state: 'running', lead_id: lead,
     workers: [
       { id: 'w1', label: 'Parser', agent: 'codex', prompt: 'Write the parser', depends_on: [], status: 'running', dispatched: true, session_id: 'orch-1', last_message: { state: 'read', at: 1 } },
       { id: 'w2', label: 'Docs', agent: 'claude-code', prompt: 'Write the docs', depends_on: [], status: 'running', dispatched: true, session_id: 'orch-2' },
@@ -431,4 +436,61 @@ test.describe('Workers', () => {
     await expect(page.locator('[data-event-id="e2"]')).toBeVisible();
     await expect(page.locator('.from-main-chat')).toHaveCount(1);
   });
+
+  for (const phone of [false, true]) {
+    test(`${phone ? 'phone' : 'desktop'}: checks, pull request, merge and spending limit of a plan`, async ({ page, openApp }, testInfo) => {
+      if (phone) await page.setViewportSize({ width: 320, height: 800 });
+      const seen: Seen = [];
+      const turns = [
+        { id: 'a', state: 'running', command: 'cargo test', worker: 'Parser', seconds: 190 },
+        { id: 'b', state: 'waiting', command: null, worker: null, seconds: 20 },
+      ];
+      const mock = await mockWorkers(page, seen, [], turns);
+      const { pane } = await openWorkers(page, openApp, phone);
+      const lead = String(seen.find((r) => r.type === 'workers_list')?.lead_id);
+      const steps = (pr: string) => [step('checks', 'passed', '`npm test` passed in 12s.'), step('pr', pr), step('merge', 'pending')];
+      const done = (pr: string) => ({ id: 'w1', label: 'Parser', agent: 'codex', prompt: 'Write the parser', depends_on: [], status: 'completed', dispatched: true, session_id: 'orch-1', steps: steps(pr), pr_url: pr === 'passed' ? 'https://example.com/pull/7' : null, pr_number: pr === 'passed' ? 7 : null });
+      mock.updatePlans(() => [{
+        id: 'plan-1', title: 'Export work', repo_path: '/repo', max_concurrency: 2, state: 'running', lead_id: lead,
+        budget_usd: 5, spend: { usd: 5.1, trust: 'unknown', unreported: 1, level: 'reached' },
+        workers: [done('pending'), { id: 'w2', label: 'Docs', agent: 'claude-code', prompt: 'Write the docs', depends_on: [], status: 'starting', dispatched: true }],
+      }]);
+      await pane.getByRole('button', { name: /^Refresh/ }).click();
+      const plan = pane.getByRole('article', { name: 'Plan Export work' });
+      await expect(plan).toContainText('Starting');
+      await expect(plan.getByRole('list', { name: 'After it finished' })).toContainText('`npm test` passed in 12s.');
+      await expect(plan).toContainText('Used at least ~$5.10 of $5.00. The cost of 1 worker is not fully reported');
+      await expect(pane.getByRole('list', { name: 'Heavy commands in order' }).getByRole('listitem')).toHaveText([/cargo test \(Parser\), 3 min/, /A command of another chat/]);
+
+      // The person's click names no chat, so it is not taken for the agent's.
+      const asked = (type: string) => seen.filter((r) => r.type === type);
+      await expect(plan.getByRole('button', { name: 'Merge: Parser' })).toHaveCount(0);
+      await plan.getByRole('button', { name: 'Open PR: Parser' }).click();
+      await expect.poll(() => asked('workers_step')).toEqual([{ type: 'workers_step', plan_id: 'plan-1', worker_id: 'w1', step: 'pr' }]);
+      mock.updatePlans((list) => list.map((p) => ({ ...p, workers: [done('passed'), ...(p.workers as unknown[]).slice(1)] })));
+      await pane.getByRole('button', { name: /^Refresh/ }).click();
+      await expect(plan.getByRole('link', { name: 'View PR #7 of Parser' })).toBeVisible();
+      await plan.getByRole('button', { name: 'Merge: Parser' }).click();
+      await expect.poll(() => asked('workers_step')[1]).toMatchObject({ step: 'merge' });
+
+      expect((await new AxeBuilder({ page }).include('.wk-pane').analyze()).violations).toEqual([]);
+      await plan.getByRole('button', { name: 'Change limit: Export work' }).click();
+      const field = plan.getByRole('textbox', { name: 'Spending limit in US dollars' });
+      await expect(field).toBeFocused();
+      await field.fill('0');
+      await expect(plan.getByRole('button', { name: 'Save limit' })).toBeDisabled();
+      await field.fill('10');
+      if (phone) {
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        expect((await plan.getByRole('button', { name: 'Save limit' }).boundingBox())?.height).toBeGreaterThanOrEqual(44);
+      }
+      const axe = await new AxeBuilder({ page }).include('.wk-pane').analyze();
+      expect(axe.violations).toEqual([]);
+      await page.screenshot({ path: testInfo.outputPath('workers-plan-steps.png') });
+      await field.press('Enter');
+      await expect.poll(() => asked('orchestration_budget')).toEqual([{ type: 'orchestration_budget', plan_id: 'plan-1', budget_usd: 10 }]);
+      await expect(plan).toContainText('of $10.00');
+      await expect(field).toHaveCount(0);
+    });
+  }
 });

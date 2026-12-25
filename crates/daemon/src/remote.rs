@@ -2682,6 +2682,7 @@ async fn dispatch_request(
         Some(
             "orchestration_list"
             | "orchestration_add"
+            | "orchestration_budget"
             | "orchestration_create"
             | "orchestration_run"
             | "orchestration_cancel"
@@ -2712,6 +2713,9 @@ async fn dispatch_request(
         },
         Some("reopen_list" | "reopen_chats" | "reopen_dismiss") => {
             crate::reopen::command(db, &request).await
+        }
+        Some("turn_take" | "turn_free" | "turns_list") => {
+            crate::turns::remote_command(db, &request).await
         }
         Some(
             "workers_list"
