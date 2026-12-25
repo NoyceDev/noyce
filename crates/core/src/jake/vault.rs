@@ -763,9 +763,10 @@ impl JakeKey {
 }
 
 /// Whether a reader may have missed deletions. The server clears old ones away and says up to which
-/// position (`swept`); one that has read up to `position` only has to read everything again and
-/// drop what is no longer there. To ask again after the last page: with the position it started
-/// from, or, when it read everything, the newest position there was when it began.
+/// position (`swept`); one that has read up to `position` only has to read everything again. What is
+/// no longer there was deleted only if one of the person's devices says so, sealed: the server alone
+/// could leave out anything. To ask again after the last page: with the position it started from, or,
+/// when it read everything, the newest position there was when it began.
 #[must_use]
 pub fn missed(position: i64, swept: i64) -> bool {
     swept > position

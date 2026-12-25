@@ -60,7 +60,7 @@ impl Side {
 
     async fn pull(&self) -> Pulled {
         let swept = self.line.cloud.kept().swept;
-        self.account.pull(&self.seat, swept).await.unwrap()
+        self.account.pull(&self.seat, swept, false).await.unwrap()
     }
 
     async fn follow(&self) {
@@ -189,7 +189,7 @@ async fn a_sign_in_is_never_readable_on_the_disk() {
     assert_eq!(two.account.read(name), Some(value));
     two.account.send(&two.seat).await.unwrap();
     assert!(!two.account.is_leaving().await);
-    let (waits, _) = one.account.waiting(&one.seat, 1).await.unwrap();
+    let waits = one.account.waiting(&one.seat, 1).await.unwrap().all;
     assert_eq!((&*waits[0].from, &waits[0].content), (&*id(2), &request));
     clean();
 }
@@ -448,43 +448,175 @@ async fn a_computer_that_was_off_for_long_learns_of_deletions_that_were_cleared_
     }
     let cloud = Cloud::new(3, 1);
     let (one, two) = (Side::new(&cloud, 1), Side::new(&cloud, 2));
+    let on = Side::new(&cloud, 3);
     for it in ["m1", "m2", "m3"] {
         one.hears(it).await;
     }
+    let github = "connection/github";
+    let write = async |value| one.account.write(&one.seat, 1, github, value).await;
+    write(Some(json!("token"))).await.unwrap();
     one.push().await.unwrap();
     two.pull().await;
     one.with(|db| db.jake_drop_row("jake_message/m2").unwrap())
         .await;
+    write(None).await.unwrap();
     one.hears("m4").await;
     one.push().await.unwrap();
+    // This one was on all the time.
+    on.pull().await;
     {
         let mut kept = cloud.kept();
-        let gone = kept.items.iter().find(|it| it.1.deleted).unwrap().0;
+        let gone = kept.items.iter().filter(|it| it.1.deleted);
+        let gone = gone.map(|it| it.0).max().unwrap();
         kept.items.retain(|it| !it.1.deleted);
         kept.swept = gone;
     }
-    two.pull().await;
+    let pulled = two.pull().await;
+    assert!(!pulled.missing && !pulled.wrong);
     let there: Vec<String> = two.rows().await.into_keys().collect();
     assert_eq!(
         there,
         ["jake_message/m1", "jake_message/m3", "jake_message/m4"]
     );
-    // Nobody can prove such a deletion, so what it took is kept in a file.
-    let home = std::fs::read_dir(noyce_platform::noyce_home())
-        .unwrap()
-        .flatten();
-    let copy = home
-        .map(|it| it.path())
-        .find(|it| it.to_string_lossy().contains("jake-before-"));
-    let copy: Value = serde_json::from_slice(&std::fs::read(copy.unwrap()).unwrap()).unwrap();
-    assert_eq!(copy["row/jake_message/m2"]["text"], "m2");
-    // The same message once more starts as a new one.
+    assert_eq!(two.account.read(github), None);
+    // The same message once more starts as a new one, for those who know it as deleted too.
     one.hears("m2").await;
     assert_eq!(one.push().await, Err(Trouble::Behind));
     one.pull().await;
+    assert_eq!(one.push().await, Ok(1));
+    assert!(one.rows().await.contains_key("jake_message/m2"));
+    for it in [&two, &on] {
+        let pulled = it.pull().await;
+        assert!(!pulled.missing && !pulled.wrong);
+        assert!(it.rows().await.contains_key("jake_message/m2"));
+    }
+}
+
+/// A phone makes the same one: the value is in `web/test/jake-vault.test.mjs` too.
+#[test]
+fn what_all_of_it_is_has_one_sum_in_whatever_order_it_comes() {
+    let is = "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603";
+    assert_eq!(sum(["b", "a"].into_iter()), is);
+}
+
+/// The server may say of anything that it was deleted long ago. It cannot prove that.
+#[tokio::test]
+async fn an_account_that_leaves_things_out_takes_nothing_from_anyone() {
+    if !on_its_own(
+        "jake::account::tests::an_account_that_leaves_things_out_takes_nothing_from_anyone",
+    ) {
+        return;
+    }
+    let cloud = Cloud::new(3, 1);
+    let (one, two) = (Side::new(&cloud, 1), Side::new(&cloud, 2));
+    for it in ["m1", "m2", "m3", "m4"] {
+        one.hears(it).await;
+    }
+    let github = "connection/github";
+    one.account
+        .write(&one.seat, 1, github, Some(json!("token")))
+        .await
+        .unwrap();
     one.push().await.unwrap();
     two.pull().await;
-    assert!(two.rows().await.contains_key("jake_message/m2"));
+    let before = two.rows().await;
+    one.hears("m5").await;
+    one.push().await.unwrap();
+    let honest = cloud.kept().items.clone();
+    let before_it = honest.clone();
+    let out = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|it| hashed(it)).collect();
+        let mut kept = cloud.kept();
+        kept.items.retain(|it| !names.contains(&it.1.name));
+        kept.position += 1;
+        kept.swept = kept.position;
+    };
+    // Half of it, all of it, and only what would show it.
+    let half = ["row/jake_message/m1", "row/jake_message/m2", github];
+    let all: Vec<String> = cloud.read().into_keys().collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    for left_out in [&half[..], &all, &[&half[..], &[ALL]].concat()] {
+        cloud.kept().items = honest.clone();
+        out(left_out);
+        let pulled = two.pull().await;
+        assert!(pulled.missing);
+        let rows = two.rows().await;
+        assert!(before.iter().all(|it| rows.get(it.0) == Some(it.1)));
+        assert_eq!(two.account.read(github), Some(json!("token")));
+    }
+    // It shows a new message and holds back what goes with it, and then says that it was never
+    // more than before.
+    cloud.kept().items = honest.clone();
+    out(&[]);
+    two.pull().await;
+    one.pull().await;
+    one.hears("m6").await;
+    one.push().await.unwrap();
+    let honest = cloud.kept().items.clone();
+    let shown = |held_back: &str| {
+        let mut kept = cloud.kept();
+        kept.items.retain(|it| it.1.name != hashed(held_back));
+        let old = before_it.iter().find(|it| it.1.name == hashed(held_back));
+        kept.items.extend(old.cloned());
+    };
+    shown(ALL);
+    two.pull().await;
+    assert!(two.rows().await.contains_key("jake_message/m6"));
+    out(&["row/jake_message/m6"]);
+    assert!(two.pull().await.missing);
+    assert!(two.rows().await.contains_key("jake_message/m6"));
+    // The computer that has him says so as well, keeps all, and writes it again.
+    cloud.kept().items = honest;
+    out(&half);
+    let had = one.rows().await;
+    let one = one.again().await;
+    assert!(one.pull().await.missing);
+    assert_eq!(one.rows().await, had);
+    assert_eq!(one.account.read(github), Some(json!("token")));
+    assert_eq!(one.push().await, Ok(3));
+    let there = cloud.read();
+    assert!(half.iter().all(|it| there.contains_key(*it)));
+    // It counts from one there, and the other computer still goes along.
+    let pulled = two.pull().await;
+    assert!(!pulled.missing && !pulled.wrong);
+    one.with(|db| db.jake_message_failed("m1", "later").unwrap())
+        .await;
+    one.push().await.unwrap();
+    assert!(!two.pull().await.wrong);
+    assert_eq!(two.rows().await, one.rows().await);
+    assert_eq!(two.rows().await["jake_message/m1"]["error"], "later");
+}
+
+/// A computer that only follows finds something missing. When he comes to it, it is written again.
+#[tokio::test]
+async fn what_the_account_lost_is_written_again_by_the_next_one_that_has_him() {
+    if !on_its_own(
+        "jake::account::tests::what_the_account_lost_is_written_again_by_the_next_one_that_has_him",
+    ) {
+        return;
+    }
+    let cloud = Cloud::new(3, 1);
+    let (one, two) = (Side::new(&cloud, 1), Side::new(&cloud, 2));
+    one.hears("m1").await;
+    one.hears("m2").await;
+    one.push().await.unwrap();
+    two.pull().await;
+    {
+        let mut kept = cloud.kept();
+        kept.items
+            .retain(|it| it.1.name != hashed("row/jake_message/m1"));
+        kept.position += 1;
+        kept.swept = kept.position;
+    }
+    assert!(two.pull().await.missing);
+    let two = two.again().await;
+    let swept = cloud.kept().swept;
+    let pulled = two.account.pull(&two.seat, swept, true).await.unwrap();
+    assert!(pulled.missing && two.account.mark().doubt);
+    assert_eq!(two.push().await, Ok(1));
+    assert!(cloud.read().contains_key("row/jake_message/m1"));
+    let pulled = two.account.pull(&two.seat, swept, true).await.unwrap();
+    assert!(!pulled.missing && !two.account.mark().doubt);
 }
 
 /// Whoever was removed has the older keys and must not be able to read anything any more.
@@ -518,7 +650,7 @@ async fn with_a_new_key_everything_is_sealed_again() {
     assert_eq!(one.push().await, Ok(0));
     // One with the old key alone stops, and changes nothing.
     let swept = cloud.kept().swept;
-    let old = two.account.pull(&two.seat, swept).await;
+    let old = two.account.pull(&two.seat, swept, false).await;
     assert_eq!(old, Err(Trouble::Key));
     assert_eq!(two.rows().await.len(), 1);
     // With the new one it goes on, and what waited to be left is sealed with it.
@@ -529,7 +661,81 @@ async fn with_a_new_key_everything_is_sealed_again() {
     two.pull().await;
     assert_eq!(two.rows().await.len(), 2);
     two.account.send(&two.seat).await.unwrap();
-    assert_eq!(one.account.waiting(&one.seat, 1).await.unwrap().0.len(), 1);
+    let waits = one.account.waiting(&one.seat, 1).await.unwrap();
+    assert_eq!((waits.all.len(), waits.unread), (1, 0));
+}
+
+/// What a device knows after others were removed, everything was sealed again, and nothing older
+/// than `floor` is read any more.
+fn after_a_removal(me: u8, floor: i64) -> Seated {
+    let mut it = seat(me, 2, 0, 2);
+    it.ring.raise_floor(floor);
+    it
+}
+
+#[tokio::test]
+async fn what_waited_here_through_a_removal_arrives_once() {
+    if !on_its_own("jake::account::tests::what_waited_here_through_a_removal_arrives_once") {
+        return;
+    }
+    let cloud = Cloud::new(3, 1);
+    let (one, two) = (Side::new(&cloud, 1), Side::new(&cloud, 2));
+    let say = json!({"kind": "say", "id": "m1", "text": "Hi"});
+    two.account.leave(&two.seat, &id(7), &say).await.unwrap();
+    // It was off while the phone was removed, and hears of all of it at once.
+    cloud.kept().generation = 2;
+    let one = Side {
+        seat: after_a_removal(1, 2),
+        ..one
+    };
+    let two = Side {
+        seat: after_a_removal(2, 2),
+        ..two
+    };
+    let two = two.again().await;
+    for _ in 0..2 {
+        assert_eq!(two.account.send(&two.seat).await, Ok(0));
+    }
+    assert!(!two.account.is_leaving().await);
+    let waits = one.account.waiting(&one.seat, 1).await.unwrap();
+    assert_eq!((waits.all.len(), waits.unread), (1, 0));
+    let it = &waits.all[0];
+    assert_eq!((&*it.id, &*it.from, &it.content), (&*id(7), &*id(2), &say));
+    assert_eq!(one.account.taken(&one.seat, 1, &id(7)).await, Ok(true));
+    assert_eq!(cloud.waiting(), 0);
+}
+
+#[tokio::test]
+async fn what_waits_in_the_account_through_a_removal_is_read_or_stays() {
+    if !on_its_own(
+        "jake::account::tests::what_waits_in_the_account_through_a_removal_is_read_or_stays",
+    ) {
+        return;
+    }
+    let cloud = Cloud::new(3, 1);
+    let one = Side::new(&cloud, 1);
+    let say = json!({"kind": "say", "id": "m1", "text": "Hi"});
+    let ids =
+        |waits: &Waiting| -> Vec<String> { waits.all.iter().map(|it| it.id.clone()).collect() };
+    cloud.leave(2, 21, &say);
+    // The phone is removed. What it leaves is not listened to, with the key it had.
+    cloud.leave(3, 22, &say);
+    cloud.kept().generation = 2;
+    let seat = after_a_removal(1, 1);
+    let waits = one.account.waiting(&seat, 1).await.unwrap();
+    assert_eq!((ids(&waits), waits.unread), (vec![id(21)], 0));
+    assert_eq!(cloud.waiting(), 1);
+    // Once nothing older is read, whoever has that key could have written it. It is not believed,
+    // and it is not thrown away either: the person is told.
+    let seat = after_a_removal(1, 2);
+    let waits = one.account.waiting(&seat, 1).await.unwrap();
+    assert_eq!((waits.all.len(), waits.unread, cloud.waiting()), (0, 1, 1));
+    // The removed phone once more, in its own name.
+    cloud.kept().generation = 1;
+    cloud.leave(3, 23, &say);
+    cloud.kept().generation = 2;
+    let waits = one.account.waiting(&seat, 1).await.unwrap();
+    assert_eq!((waits.all.len(), waits.unread, cloud.waiting()), (0, 1, 1));
 }
 
 #[tokio::test]
@@ -545,14 +751,15 @@ async fn only_what_an_approved_device_left_is_read() {
     cloud.leave(8, 22, &say);
     cloud.leave(3, 23, &say);
     cloud.kept().inbox[2].0.sealed[30] ^= 1;
-    let (waits, newer) = one.account.waiting(&one.seat, 1).await.unwrap();
-    assert_eq!((waits.len(), newer), (1, 0));
-    assert_eq!((&*waits[0].id, &*waits[0].from), (&*id(21), &*id(3)));
+    let waits = one.account.waiting(&one.seat, 1).await.unwrap();
+    assert_eq!((waits.all.len(), waits.newer, waits.unread), (1, 0, 0));
+    let it = &waits.all[0];
+    assert_eq!((&*it.id, &*it.from), (&*id(21), &*id(3)));
     assert_eq!(cloud.waiting(), 1, "the others are thrown away");
     // One from a newer Noyce waits for an update.
     cloud.leave_as(3, 24, 2, &say);
-    let (waits, newer) = one.account.waiting(&one.seat, 1).await.unwrap();
-    assert_eq!((waits.len(), newer, cloud.waiting()), (1, 1, 2));
+    let waits = one.account.waiting(&one.seat, 1).await.unwrap();
+    assert_eq!((waits.all.len(), waits.newer, cloud.waiting()), (1, 1, 2));
 }
 
 #[tokio::test]
@@ -603,7 +810,7 @@ async fn an_item_is_written_once_and_whoever_follows_it_is_told() {
     write(Some(json!({"a": 1}))).await.unwrap();
     assert!(told(&his).await && !told(&other).await);
     write(Some(json!({"a": 1}))).await.unwrap();
-    assert_eq!(cloud.kept().position, 1, "the same again is no write");
+    assert_eq!(cloud.kept().position, 2, "the same again is no write");
     two.pull().await;
     assert!(told(&his).await);
     assert_eq!(two.account.read(name), Some(json!({"a": 1})));
