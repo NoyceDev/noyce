@@ -106,7 +106,7 @@ Open a changed file, comment on a line and send the review to the agent. Comment
 
 <h3>Pull requests</h3>
 
-See the state of a pull request, its checks and review threads, and send failing checks to the agent without leaving Noyce. Works with GitHub, GitLab and Bitbucket.
+See the state of a pull request, its checks and review threads, and send failing checks to the agent without leaving Noyce. One page lists the open pull requests of all your projects, with the ones waiting for your review. Works with GitHub, GitLab and Bitbucket.
 
 <a href="https://noyce.dev/docs">Learn more</a>
 

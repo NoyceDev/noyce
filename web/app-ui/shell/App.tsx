@@ -25,6 +25,8 @@ import { stepOf, useStepChat } from '../data/step-chat';
 import { announceChange, useDataChanged, wasDeleted, type DataTopic } from '../data/changes';
 import { useBusy } from '../ui/busy';
 import { drafts } from '../ui/drafts';
+import { draftFor, startText, type PullRequest } from '../data/pull-requests';
+import { seedComposer } from './Composer';
 import { BrowserPane, desktopBrowser } from '../ui/BrowserPane';
 import { OPEN_SPOTIFY_PANE, useSpotify } from '../ui/useSpotify';
 import { playOnThisComputer } from '../ui/spotify';
@@ -71,6 +73,7 @@ import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
 import { ProfileSwitcher } from '../ui/ProfileSwitcher';
 import { activateUnifiedProfile, listUnifiedProfiles, type UnifiedProfile } from '../data/profiles';
+import { PullRequests } from '../screens/PullRequests';
 import { Tasks } from '../screens/Tasks';
 import { activeTab } from './active-tab';
 import { Running } from '../ui/Running';
@@ -220,7 +223,7 @@ function DesktopRemotePill({
   );
 }
 
-type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts' | 'running' | 'jake'; chatId: string | null };
+type Route = { view: 'home' | 'chat' | 'insights' | 'automations' | 'browser' | 'compare' | 'tasks' | 'hosts' | 'running' | 'pulls' | 'jake'; chatId: string | null };
 
 const legacy = () => legacyLink(window.location.hash);
 
@@ -229,11 +232,14 @@ function readRoute(): Route {
   const [view, id] = hash.split('/');
   if (view === 'chat' && id) return { view: 'chat', chatId: decodeURIComponent(id) };
   if (view === 'compare' && id) return { view: 'compare', chatId: decodeURIComponent(id) };
-  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts' || view === 'running' || view === 'jake') return { view, chatId: null };
+  if (view === 'insights' || view === 'automations' || view === 'browser' || view === 'tasks' || view === 'hosts' || view === 'running' || view === 'pulls' || view === 'jake') return { view, chatId: null };
   // Old links: the phone's PRs & Linear tab is now Tasks.
   if (view === 'prs') return { view: 'tasks', chatId: null };
   return { view: 'home', chatId: null };
 }
+
+/** The unsent text of New chat (the Composer's own default key). */
+const NEW_CHAT_DRAFT = 'new';
 
 function hashGo(view: string, id?: string) {
   window.location.hash = id ? `#/${view}/${encodeURIComponent(id)}` : `#/${view}`;
@@ -613,6 +619,8 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
   const [searchMode, setSearchMode] = useState<PaletteMode | null>(null);
   const [focusEventId, setFocusEventId] = useState<string | null>(null);
   // Activity's Open diff: which chat should open its diff, and a number that changes per request.
+  // The Pull requests page's Open tab: which chat should open which pull request.
+  const [prRequest, setPrRequest] = useState<{ chatId: string; number: number } | null>(null);
   const [diffRequest, setDiffRequest] = useState<{ chatId: string; seq: number } | null>(null);
   const workspaceBridgeRef = useRef<WorkspaceBridge | null>(null);
   usePluginThemeSync(source);
@@ -675,6 +683,15 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
   const [projectsRead, setProjectsRead] = useState<'no' | 'yes' | 'failed'>('no');
   const [chatsError, setChatsError] = useState('');
   const [startIn, setStartIn] = useState<Project | null>(null);
+  // Start a chat on a pull request: the project and text New chat was opened with for it.
+  const [startOn, setStartOn] = useState<{ project: Project; url: string; text: string } | null>(null);
+  const startOnPull = (pr: PullRequest, project: Project) => {
+    const text = startText(pr);
+    seedComposer(NEW_CHAT_DRAFT, draftFor(text, drafts.get(NEW_CHAT_DRAFT), startOn?.text ?? ''));
+    setStartOn({ project, url: pr.url, text });
+    setStartIn(project);
+    go('home');
+  };
   // Translate an old-style link once, then keep the URL in the new form.
   useEffect(() => {
     if (embedded) return;
@@ -1074,6 +1091,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
           commands={[
             { id: 'nav-home', title: 'New chat', detail: 'Navigation', action: () => go('home') },
             { id: 'nav-tasks', title: 'Tasks', detail: 'Navigation', action: () => go('tasks') },
+            { id: 'nav-pulls', title: 'Pull requests', detail: 'Navigation', action: () => go('pulls') },
             { id: 'nav-hosts', title: 'Hosts', detail: 'Navigation', action: () => go('hosts') },
             { id: 'nav-jake', title: 'Jake', detail: 'Navigation', action: () => go('jake') },
             { id: 'nav-insights', title: 'Insights', detail: 'Navigation', action: () => go('insights') },
@@ -1176,12 +1194,13 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
         {sidebarOpen && <Resizer width={sidebarWidth} onChange={(w) => { if (shouldCollapseSidebar(w)) setSidebarOpen(false); else setSidebarWidth(w); }} side="left" label="Resize sidebar" />}
         <ViewBoundary source={source} resetKey={routeKey} onReport={() => openSettings('Report a problem')}>
         {route.view === 'home' && (
-          <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} source={source} name={name} chats={ownChats?.filter((chat) => !chat.archived && !isSnoozed(chat)) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
+          <Home key={startIn ? `${startIn.place?.kind === 'ssh' ? startIn.place.machine_id : ''}:${startIn.folder}` : 'home'} startIn={startIn} ownWorktree={startOn !== null && startOn.project === startIn} source={source} name={name} chats={ownChats?.filter((chat) => !chat.archived && !isSnoozed(chat)) ?? null} limits={limits} agent={agent} onAgent={setAgent} onOpenChat={(id) => go('chat', id)} onLaunched={(id, initial) => { setInitialLaunch(initial ? { chatId: id, ...initial } : null); if (startOn && initial?.prompt.includes(startOn.url)) { source.command({ type: 'pull_request_chat', url: startOn.url, session_id: id }, 'pull_request_chat').catch(() => undefined); setStartOn(null); } refresh(); setLaunchedAt(Date.now()); go('chat', id); }} onCompare={(a, b) => { refresh(); setLaunchedAt(Date.now()); go('compare', `${a},${b}`); }}
             checklist={setupBackend && !setup.open ? <SetupChecklist backend={setupBackend} mode={setup.mode} state={setup.state} chats={chats} onUpdate={setup.update} onOpen={(step) => startSetup(step)} /> : undefined} />
         )}
         {route.view === 'chat' && current && <Chat key={route.chatId || current.id} source={away?.source ?? source} chat={current} chats={chats} limits={limits} onOpenChat={(id) => go('chat', id)} onOpenJiraSettings={() => openSettings('Jira')} onOpenMachineSettings={source.kind === 'local' ? () => openSettings('Machines') : undefined} onOpenAccountSettings={() => openSettings('Account')} spotifyConnected={spotifyConnected} onOpenSpotifySettings={() => openSettings('Spotify')} panelOpen={panelOpen} onOpenPanel={away ? undefined : () => setPhonePanel(true)} onClosePanel={() => setPanelOpen(false)} layout={workspaceLayout} onChanged={refresh} onSwitchedSession={(nextId) => { if (nextId !== route.chatId && !chatMatches(current, nextId)) { if (current) shown.current = carrySwitchedChat(current, nextId); go('chat', nextId); } }} workspaceBridgeRef={workspaceBridgeRef} focusEventId={focusEventId} onFocused={() => setFocusEventId(null)}
           initialLaunch={initialLaunch && chatMatches(current, initialLaunch.chatId) ? initialLaunch : null}
           onInitialLaunchConsumed={consumeInitialLaunch}
+          openPrRequest={prRequest && chatMatches(current, prRequest.chatId) ? prRequest.number : null} onPrOpened={() => setPrRequest(null)}
           openDiffRequest={diffRequest && chatMatches(current, diffRequest.chatId) ? diffRequest.seq : null} onDiffOpened={() => setDiffRequest(null)} />}
         {route.view === 'chat' && !current && (
           <main className="panel chat-missing">{away?.error ? <p role="alert">{away.error}</p> : outOfReach && !away ? outOfReach : chats === null || away || shouldHoldNotFound(route.chatId, initialLaunch) ? <div style={{ width: 'min(720px, 100%)', margin: '0 auto', alignSelf: 'flex-start', padding: 28 }}><LoadingState loading error={chats === null && !away ? chatsError : ''} what="your chats" onRetry={refresh} skeleton={<SkChat />} /></div> : deletedOpen ? (
@@ -1208,6 +1227,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
             onNotice={setToast}
           />
         )}
+        {route.view === 'pulls' && <PullRequests source={source} onOpenChat={(id) => go('chat', id)} onOpenTab={(chatId, number) => { setPrRequest({ chatId, number }); go('chat', chatId); }} onStart={startOnPull} onOpenSettings={openSettings} />}
         {route.view === 'hosts' && (
           <MobileHosts
             source={source}

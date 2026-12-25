@@ -139,7 +139,7 @@ pub(crate) fn task_branch_name(provider: TaskProvider, key: &str, title: &str) -
     format!("task/{}-{key_part}-{suffix}", provider.as_str())
 }
 
-fn is_auth_revoked(text: &str) -> bool {
+pub(crate) fn is_auth_revoked(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("not logged")
         || lower.contains("auth login")

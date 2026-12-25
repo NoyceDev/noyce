@@ -102,6 +102,7 @@ pub mod pro;
 mod profiles;
 mod project_dir;
 mod project_trust;
+mod pull_requests;
 mod quick_actions;
 pub(crate) mod reads;
 mod receipts;

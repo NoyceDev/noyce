@@ -52,7 +52,7 @@ test('only reads are shared; changes and typed input are never deduplicated', ()
 });
 
 test('folder browsing, tasks and other list reads are not held or deduplicated as writes', () => {
-  for (const type of ['workspaces', 'tasks', 'task_preview', 'jira_issues', 'models', 'agent_commands', 'plugin_list', 'git_log', 'repo_list']) {
+  for (const type of ['workspaces', 'tasks', 'task_preview', 'jira_issues', 'models', 'agent_commands', 'plugin_list', 'git_log', 'repo_list', 'pull_requests']) {
     assert.equal(isWrite(type), false, type);
     assert.notEqual(dedupeKey({ type }, type), null, type);
   }

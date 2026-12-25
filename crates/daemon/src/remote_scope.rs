@@ -835,6 +835,11 @@ pub(crate) fn filter_remote_reply(db: &Database, reply: &mut Value) {
         Some("approvals" | "activity_feed") => ("items", "session_id"),
         Some("running" | "reopen_list") => ("chats", "session_id"),
         Some("notices") => ("notices", "conversation_id"),
+        // The pull request belongs to a project the phone lists; only its chat may be kept off.
+        Some("pull_requests") => {
+            crate::pull_requests::hide_chats(reply, |chat| chat_visible_to_remote(db, chat));
+            return;
+        }
         _ => return,
     };
     let jake = db.jake_settings().is_ok_and(|jake| jake.on_phone);
@@ -864,7 +869,7 @@ fn from_jake(item: &Value) -> bool {
 pub(crate) fn needs_remote_filter(kind: &str) -> bool {
     matches!(
         kind,
-        "approvals" | "activity_feed" | "running" | "notices" | "reopen_list"
+        "approvals" | "activity_feed" | "running" | "notices" | "reopen_list" | "pull_requests"
     )
 }
 
