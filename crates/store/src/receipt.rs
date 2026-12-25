@@ -26,7 +26,7 @@ pub enum Receipt {
 
 /// Applies schema v32: the receipts.
 pub(crate) fn migrate_v32(conn: &mut Connection) -> Result<(), Error> {
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS action_receipt (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,

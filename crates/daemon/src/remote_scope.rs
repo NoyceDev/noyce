@@ -234,6 +234,11 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
                 }
             }
         }
+        "chat_copies" => named.extend(
+            (request["session_ids"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        ),
         // Without a list it means every chat, also those this phone does not know about.
         "reopen_chats" | "reopen_dismiss" => match request["sessions"].as_array() {
             Some(ids) => named.extend(ids.iter().filter_map(Value::as_str).map(str::to_owned)),

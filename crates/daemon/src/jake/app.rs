@@ -635,6 +635,22 @@ async fn run(
                 &project
             });
         }
+        if question == DELETE {
+            let id = with.get("session_id").and_then(Value::as_str);
+            let chat = id.map(str::to_owned).into_iter().collect();
+            let copies = crate::api::copies_holding(db, chat).await;
+            if let Some(n) = copies.filter(|n| *n > 0) {
+                let copies = if n == 1 {
+                    "one copy"
+                } else {
+                    &format!("{n} copies")
+                };
+                let _ = write!(
+                    detail,
+                    "\nMessages from it are still in {copies} of your chats, which you can delete in Settings > About."
+                );
+            }
+        }
         yes(
             db,
             host,

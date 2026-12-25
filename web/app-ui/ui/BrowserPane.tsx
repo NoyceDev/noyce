@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Chat, Source } from '../data/source';
+import { useChatCopies } from './ChatCopies';
 import {
   AGENT_GRACE_MS, allowedBrowserUrl, bookmarkFor, browserAddress, browserViewBounds, classifyBrowserError,
   aboveNotices, clearCutoff, dedupeRecentSites, downloadStatus, groupHistory, moveBrowserTab, paneCovered,
@@ -544,7 +545,7 @@ export function BrowserPane({
     {notice && <p className="error browser-message" role="alert">{notice}</p>}
     {page === 'history' && <HistoryPanel library={library} onOpen={openHere} onClear={() => setClearing(true)} onBack={() => setPage('page')} />}
     {page === 'downloads' && <DownloadsPanel bridge={bridge} profileId={resolvedProfileId} onBack={() => setPage('page')} />}
-    {clearing && <ClearDataDialog library={library} bridge={bridge} profileId={resolvedProfileId} onDone={(message) => { setClearing(false); setNotice(''); setAgentStatus(message); void loadRecentSites(); }} onCancel={() => setClearing(false)} />}
+    {clearing && <ClearDataDialog source={source} library={library} bridge={bridge} profileId={resolvedProfileId} onDone={(message) => { setClearing(false); setNotice(''); setAgentStatus(message); void loadRecentSites(); }} onCancel={() => setClearing(false)} />}
     {!active && page === 'page' && <EmptyState size="fill" icon={<Icon name="globe" size={28} />} title="No tabs open" action={<button type="button" className="btn primary" onClick={add}>Open a tab</button>} />}
     {model.tabs.map((tab) => <BrowserTab key={`${resolvedProfileId}:${tab.id}`} tab={tab} restored={restored.has(tab.id)} nativeId={nativeId(tab.id)}
       visible={tab.id === model.active && !switcher && !hidden} native={page === 'page'} bridge={bridge} source={source} chat={chat}
@@ -1347,13 +1348,14 @@ function DownloadsPanel({ bridge, profileId, onBack }: { bridge?: BrowserBridge;
   </section>;
 }
 
-function ClearDataDialog({ library, bridge, profileId, onDone, onCancel }: { library: Library; bridge?: BrowserBridge; profileId: string; onDone: (message: string) => void; onCancel: () => void }) {
+function ClearDataDialog({ source, library, bridge, profileId, onDone, onCancel }: { source: Source; library: Library; bridge?: BrowserBridge; profileId: string; onDone: (message: string) => void; onCancel: () => void }) {
   const [range, setRange] = useState<'hour' | 'day' | 'week' | 'all'>('hour');
   const [history, setHistory] = useState(true);
   const [cookies, setCookies] = useState(false);
   const [cache, setCache] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
+  const inCopies = Boolean(useChatCopies(source.desktop).status?.copies.length);
   const cancel = useRef<HTMLButtonElement>(null);
   // A ref, so a new onCancel from the parent does not move focus back to Cancel.
   const cancelled = useRef(onCancel);
@@ -1389,7 +1391,7 @@ function ClearDataDialog({ library, bridge, profileId, onDone, onCancel }: { lib
       <div className="browser-ranges" role="group" aria-label="Time range">
         {ranges.map(([value, text]) => <button key={value} type="button" className="btn sm outline" aria-pressed={range === value} onClick={() => setRange(value)}>{text}</button>)}
       </div>
-      {toggle('Browsing history', history, setHistory, 'Pages you visited and their titles.')}
+      {toggle('Browsing history', history, setHistory, `Pages you visited and their titles.${inCopies ? ' Older ones may still be in the copies of your chats, which you can delete in Settings > About.' : ''}`)}
       {toggle('Cookies and site data', cookies, setCookies, bridge?.clearData ? 'Signs you out of sites. Sign-ins from before this version cannot be limited to a time range and stay unless you pick All time.' : 'Needs Noyce Desktop.', !bridge?.clearData)}
       {toggle('Cached files', cache, setCache, bridge?.clearData ? 'Saved copies of pages and images. Any range clears the whole cache.' : 'Needs Noyce Desktop.', !bridge?.clearData)}
       {problem && <p className="error" role="alert">{problem}</p>}

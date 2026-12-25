@@ -1,6 +1,7 @@
 import { type ReactNode, useRef, useState } from 'react';
 import type { Chat, DeleteChatOptions, Source } from '../data/source';
 import { Confirm } from './Confirm';
+import { useStillInCopies } from './ChatCopies';
 import { Icon } from './Icon';
 import { useBusy } from './busy';
 import { drafts } from './drafts';
@@ -35,6 +36,7 @@ export function ChatActions({ chat, source, onChanged, onFind, phoneItems }: {
   const [snoozing, setSnoozing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [deleteEverywhere, setDeleteEverywhere] = useState(false);
+  const inCopies = useStillInCopies(source, confirming ? [chat.id] : null);
   const [title, setTitle] = useState('');
   // One action at a time per chat: a second press (or Enter) while one runs does nothing.
   const actions = useBusy();
@@ -115,7 +117,7 @@ export function ChatActions({ chat, source, onChanged, onFind, phoneItems }: {
       {error && <p role="alert">{error}</p>}
     </div>
     {confirming && <Confirm title={`Delete ${chat.title}?`}
-      body={deleteBody(chat, deleteEverywhere)}
+      body={deleteBody(chat, deleteEverywhere) + inCopies}
       action={deleteEverywhere ? 'Delete everywhere' : 'Delete chat'}
       onCancel={() => { setConfirming(false); setDeleteEverywhere(false); trigger.current?.focus(); }}
       onConfirm={() => { const opts = deleteEverywhere ? { deleteEverywhere: true } : undefined; setConfirming(false); setDeleteEverywhere(false); void apply('delete', opts); }}>

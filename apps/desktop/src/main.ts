@@ -7,13 +7,13 @@ import { normalizeBrowserProfileId, setShellKeys } from './browser-profile';
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, realpath, rename, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import * as path from 'node:path';
 import { activationArguments, workspaceLaunchHash, daemonEnvironment, isAllowedResource, isAllowedSpotifyUri, isDaemonNavigation, trayTooltip, windowChrome } from './security';
 import { handleLinks } from './links';
-import { connectBehindStartPage, isStartPage } from './start-page';
-import { childRunning, claimNotices, dataHome, readDaemon, daemonRequest, startDaemon, type Notice } from './daemon-client';
+import { ChatsNotReady, connectBehindStartPage, isStartPage } from './start-page';
+import { childRunning, claimNotices, databaseNow, dataHome, readDaemon, daemonRequest, startDaemon, type Notice } from './daemon-client';
 import { cliStatus, installCli } from './cli-path';
 import { keepTypedText } from './typed-text';
 import { trayMood, trayPlayer } from './tray-jake';
@@ -123,11 +123,27 @@ function desktopLog(line: string): void {
 async function connectDaemon(): Promise<string> {
   const running = await readDaemon(dataHome());
   if (running) return running;
-  const url = await startDaemon(spawnDaemonBinary, () => readDaemon(dataHome()));
+  const url = await startDaemon(spawnDaemonBinary, () => readDaemon(dataHome()), undefined, undefined, () => databaseNow(dataHome()));
   if (url) return url;
   if (quitting) throw new Error('Noyce is quitting.');
+  const { problem, offer } = databaseNow(dataHome());
+  if (problem) {
+    desktopLog(`the local daemon did not start: ${problem}`);
+    throw new ChatsNotReady(problem, offer);
+  }
   desktopLog('the local daemon did not start or answer its health check in time');
   throw new Error('The local daemon could not be started. Check the installation and try again.');
+}
+
+/** Goes back to a copy of the chats while no daemon runs (`noyce copies use`). */
+async function goBackToCopy(name: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    execFile(noyceBinary(), ['copies', 'use', name], { cwd: app.getPath('home'), windowsHide: true, env: daemonEnvironment(process.env) }, (error, _out, said) => {
+      if (!error) { resolve(); return; }
+      desktopLog(`could not go back to the copy of the chats: ${said.trim() || error.message}`);
+      reject(new ChatsNotReady(`Noyce could not go back to the copy. ${said.replace(/^Error: /, '').trim()}`.trim(), databaseNow(dataHome()).offer));
+    });
+  });
 }
 
 async function refreshTray(url: string): Promise<void> {
@@ -424,7 +440,7 @@ async function start(): Promise<void> {
   });
   // The window opens at once and says that Noyce is starting; the console replaces it when the
   // daemon answers. A silent start has nothing to show.
-  const baseUrl = await (silent ? connectDaemon() : connectBehindStartPage(current, dark, connectDaemon, () => app.quit()));
+  const baseUrl = await (silent ? connectDaemon() : connectBehindStartPage(current, dark, connectDaemon, () => app.quit(), { updating: () => databaseNow(dataHome()).working, goBack: goBackToCopy }));
   let connectedUrl = baseUrl;
   daemonPort = Number(new URL(baseUrl).port || '80');
   const profileFor = (profileId?: unknown): BrowserProfile => {
@@ -783,11 +799,11 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
   app.on('window-all-closed', () => {
     if (!tray) app.quit();
   });
-  app.whenReady().then(start).catch(() => {
+  app.whenReady().then(start).catch(error => {
     if (quitting) return;
     // Nobody is there to read it: the update helper puts the old version back.
     if (updateCheck) { app.exit(1); return; }
-    dialog.showErrorBox('Noyce could not start', 'Check that the local daemon is installed and try again.');
+    dialog.showErrorBox('Noyce could not start', error instanceof ChatsNotReady ? error.message : 'Check that the local daemon is installed and try again.');
     app.exit(1);
   });
 }

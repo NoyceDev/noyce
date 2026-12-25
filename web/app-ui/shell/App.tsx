@@ -10,6 +10,7 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState }
 import type { Approval, Chat as ChatItem, DeleteChatOptions, Project, ProviderLimits, Source, Today } from '../data/source';
 import { StatusBar } from './StatusBar';
 import { UpdateNotice } from '../ui/UpdateNotice';
+import { CopyOffer } from '../ui/ChatCopies';
 import { costTotal, unpricedNote, compact, ago, reason } from '../ui/format';
 import { ReopenBar } from '../ui/ReopenBar';
 import { TidyBar } from '../ui/TidyBar';
@@ -1190,6 +1191,7 @@ function AppFrame({ source, embedded = false, setupDemo = false, initialChat = n
       )}
       {link === 'ready' && source.connection && <NotifyPrompt />}
       <UpdateNotice source={source} />
+      <CopyOffer source={source} />
       {link === 'ready' && <ApprovalBar source={source} chats={chats} his={jake.state?.chats} activeChat={route.view === 'jake' ? 'jake' : route.chatId} onOpen={(id) => (id === 'jake' ? go('jake') : go('chat', id))} />}
       {link === 'ready' && <ReopenBar source={source} />}
       {link === 'ready' && <TidyBar source={source} onToast={setToast} />}

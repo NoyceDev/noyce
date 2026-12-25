@@ -68,7 +68,7 @@ The advantage is a combination: keep familiar official CLI workflows, run severa
 
 ## Data, trust and limits
 
-Noyce-owned state is local by default, in `~/.noyce` (or `NOYCE_HOME`), including redacted conversation records. Redaction reduces exposure; it is not a confidentiality guarantee. Deleting Noyce history does not delete agent-owned logs, backups or forensic remnants. Local API security and Remote encryption are implemented controls, not independent certification. Account sync has a separate trust model from Remote. Agent CLIs contact their own providers. There is no telemetry; every other connection is opt-in or configurable (a problem report is sent only when the user presses Send), and `noyce doctor --network` lists them.
+Noyce-owned state is local by default, in `~/.noyce` (or `NOYCE_HOME`), including redacted conversation records. Redaction reduces exposure; it is not a confidentiality guarantee. Deleting Noyce history does not delete agent-owned logs, the copies of the database kept around updates (Settings > About lists and deletes them), backups or forensic remnants. Local API security and Remote encryption are implemented controls, not independent certification. Account sync has a separate trust model from Remote. Agent CLIs contact their own providers. There is no telemetry; every other connection is opt-in or configurable (a problem report is sent only when the user presses Send), and `noyce doctor --network` lists them.
 
 ## License and release state
 
