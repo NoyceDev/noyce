@@ -147,9 +147,9 @@ pub(crate) struct Connection {
     /// The one the person's computers share, and not only this computer's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
-    /// The renewal that was last left for the computer Jake is on.
+    /// When it was last left for the computer Jake is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offered: Option<u32>,
+    pub offered: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.

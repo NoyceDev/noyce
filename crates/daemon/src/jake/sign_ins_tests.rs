@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use tokio::sync::{Mutex, Notify};
 
+mod with_house;
+
 const GITHUB: &str = "connection/github";
 /// A new sign-in holds an hour and a renewed one eight, so this is due once.
 const SOON: i64 = 7200;
@@ -85,6 +87,8 @@ enum Mood {
     Silent,
     /// Renews, and the answer is lost.
     Lost,
+    /// Answers when the test says so.
+    Waits,
 }
 
 #[derive(Clone)]
@@ -93,6 +97,7 @@ struct Service {
     asked: Arc<AtomicUsize>,
     /// Rung when something goes no further, so a test can switch the computer off right there.
     stuck: Arc<Notify>,
+    goes_on: Arc<Notify>,
     mood: Arc<StdMutex<Mood>>,
     endpoints: Arc<StdMutex<Option<Endpoints>>>,
 }
@@ -122,6 +127,7 @@ impl Service {
             good: Arc::default(),
             asked: Arc::default(),
             stuck: Arc::default(),
+            goes_on: Arc::default(),
             mood: Arc::new(StdMutex::new(Mood::Fine)),
             endpoints: Arc::default(),
         };
@@ -146,6 +152,10 @@ impl Service {
                     let mood = *it.mood.lock().unwrap();
                     if mood == Mood::Silent {
                         stop(&it.stuck).await;
+                    }
+                    if mood == Mood::Waits {
+                        it.stuck.notify_one();
+                        it.goes_on.notified().await;
                     }
                     let old = body["refresh_token"].as_str().unwrap().to_owned();
                     if !it.good.lock().unwrap().remove(&old) {
@@ -196,23 +206,39 @@ impl Service {
     }
 }
 
-struct Computer {
+/// A computer's sign-ins, whatever account it has.
+struct Noyce {
     name: String,
     db: Arc<Mutex<Database>>,
-    side: Arc<Side>,
     service: Service,
+}
+
+struct Computer {
+    noyce: Noyce,
+    side: Arc<Side>,
+}
+
+impl std::ops::Deref for Computer {
+    type Target = Noyce;
+    fn deref(&self) -> &Noyce {
+        &self.noyce
+    }
+}
+
+fn save_profile(db: &Database, name: &str) {
+    let mut profile = noyce_core::profiles::Profile::default_personal("2026-12-26T00:00:00Z");
+    name.clone_into(&mut profile.id);
+    name.clone_into(&mut profile.name);
+    profile.is_default = false;
+    db.save_profile(&profile).unwrap();
+    db.set_active_profile_id(name).unwrap();
 }
 
 impl Computer {
     fn new(test: &str, name: &str, account: &Arc<Shared>, service: &Service) -> Self {
         let name = format!("signins-{test}-{name}");
         let db = Database::open_in_memory().unwrap();
-        let mut profile = noyce_core::profiles::Profile::default_personal("2026-12-26T00:00:00Z");
-        profile.id.clone_from(&name);
-        profile.name.clone_from(&name);
-        profile.is_default = false;
-        db.save_profile(&profile).unwrap();
-        db.set_active_profile_id(&name).unwrap();
+        save_profile(&db, &name);
         let side = Arc::new(Side {
             account: account.clone(),
             name: name.clone(),
@@ -223,12 +249,12 @@ impl Computer {
             stuck: service.stuck.clone(),
         });
         register(&name, side.clone());
-        Self {
+        let noyce = Noyce {
             name,
             db: Arc::new(Mutex::new(db)),
-            side,
             service: service.clone(),
-        }
+        };
+        Self { noyce, side }
     }
 
     fn believes(&self, standing: Standing) {
@@ -249,6 +275,16 @@ impl Computer {
             .clone_from(&self.name);
     }
 
+    /// Reads what others left, as the computer that has him does.
+    async fn reads_inbox(&self) {
+        let left = std::mem::take(&mut *self.side.account.left.lock().unwrap());
+        for request in left {
+            asked(&self.db, &self.name, &request).await.unwrap();
+        }
+    }
+}
+
+impl Noyce {
     async fn sign_in(&self, login: &str) {
         let endpoints = self.service.endpoints();
         let (_, url) = start(&self.db, Provider::Github, 41738, &endpoints)
@@ -304,14 +340,6 @@ impl Computer {
         let endpoints = self.service.endpoints();
         let token = access_token_with(&self.db, &self.name, Provider::Github, &endpoints).await?;
         Ok(token.expect("signed in").token)
-    }
-
-    /// Reads what others left, as the computer that has him does.
-    async fn reads_inbox(&self) {
-        let left = std::mem::take(&mut *self.side.account.left.lock().unwrap());
-        for request in left {
-            asked(&self.db, &self.name, &request).await.unwrap();
-        }
     }
 }
 
@@ -533,6 +561,27 @@ async fn signing_out_anywhere_signs_out_everywhere_and_says_so() {
     vm.sign_in("octo").await;
     laptop.reads_inbox().await;
     assert_eq!(laptop.login().await.as_deref(), Some("octo"));
+}
+
+#[tokio::test]
+async fn what_the_other_computer_did_not_do_is_left_again() {
+    let (_, account, laptop, vm) = two("again").await;
+    vm.sign_out().await.unwrap();
+    // The other one stopped right after it took the message.
+    account.left.lock().unwrap().clear();
+    vm.look(0).await;
+    assert!(account.left.lock().unwrap().is_empty());
+    {
+        let db = vm.db.lock().await;
+        let out = db.get_profile_pref(&vm.name, "connections_out");
+        let mut out: Value = serde_json::from_str(&out.unwrap().unwrap()).unwrap();
+        out["github"]["told"] = json!(chrono::Utc::now() - chrono::Duration::hours(2));
+        db.set_profile_pref(&vm.name, "connections_out", &out.to_string())
+            .unwrap();
+    }
+    vm.look(0).await;
+    laptop.reads_inbox().await;
+    assert!(laptop.record().await.is_none());
 }
 
 #[tokio::test]
