@@ -1392,6 +1392,12 @@ span.diff-ln { cursor: default; }
 .attachment .attach-preview:hover { color: var(--text); }
 .attachment .attach-thumb { width: 18px; height: 18px; object-fit: cover; border-radius: 3px; flex-shrink: 0; }
 .attachment .icon-btn { width: 24px; height: 24px; flex-shrink: 0; }
+/* A large paste: its words can go back into the message. On a narrow box the actions wrap under its name. */
+.attachment[data-paste] { flex-wrap: wrap; height: auto; min-height: 30px; }
+.attachment[data-paste] :is(.attach-preview, .ellipsis) { flex: 1 0 auto; }
+.attachment[data-paste] .attach-preview { height: auto; min-height: 28px; text-align: left; }
+.attachment .attach-inline { flex-shrink: 0; min-height: 28px; padding: 0 6px; border: 0; background: none; color: var(--text); font: inherit; text-decoration: underline; white-space: nowrap; cursor: pointer; }
+@media (pointer: coarse) { .attachment[data-paste] :is(.attach-inline, .attach-preview) { min-width: 44px; min-height: 44px; } .attachment[data-paste] .icon-btn { width: 44px; height: 44px; } }
 .composer[data-dragging="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); position: relative; }
 .composer-drop { padding: 6px 10px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-size: var(--t-small); font-weight: 500; text-align: center; }
 .composer-file-error { margin: 2px 0 4px; font-size: var(--t-small); }
