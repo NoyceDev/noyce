@@ -3,7 +3,8 @@
 // file goes in VIEWERS here and in SELECTS (send-to-agent.ts); neither compiles without the other.
 
 import MarkdownIt from 'markdown-it';
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef } from 'react';
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
+import { DocumentView, type ReadDocument } from './DocumentView';
 import { highlightLines, isCode } from './highlight';
 import { ImageViewer } from './ImageViewer';
 import { type LoadPicture, MarkdownHtml, picturesAsLinks } from './MarkdownHtml';
@@ -70,8 +71,18 @@ function PageView({ name, text }: { name: string; text: string }) {
   return <iframe key={text} ref={frame} className="file-frame file-page" title={name} srcDoc={text} sandbox="allow-same-origin" />;
 }
 
+/** A PDF as its pages look, or the words Noyce reads in it: what an agent gets. */
+function PdfFile({ file, read }: { file: ShownFile; read?: ReadDocument }) {
+  const [words, setWords] = useState(!file.dataUrl);
+  const tools = read && file.dataUrl && (
+    <button type="button" className="img-chip" aria-pressed={words} title={words ? 'Show the pages as they look' : 'Show the words Noyce reads in this PDF'} onClick={() => setWords(!words)}>Text</button>
+  );
+  if (words && read) return <DocumentView path={file.path} name={file.name} read={read} tools={tools} />;
+  return file.dataUrl && <PdfView path={file.path} name={file.name} src={file.dataUrl} tools={tools} />;
+}
+
 export interface ShownFile { path: string; name: string; kind: string; language: string; dataUrl?: string }
-type Viewer = (file: ShownFile, text: string | null | undefined, more: { onLink?: (event: React.MouseEvent) => void; picture?: LoadPicture; onEscape?: () => void }) => ReactNode;
+type Viewer = (file: ShownFile, text: string | null | undefined, more: { onLink?: (event: React.MouseEvent) => void; picture?: LoadPicture; read?: ReadDocument; onEscape?: () => void }) => ReactNode;
 
 const code: Viewer = (file, text) => text != null && <CodeView text={text} language={file.language} path={file.path} />;
 const picture: Viewer = (file, _text, { onEscape }) => file.dataUrl && <ImageViewer src={file.dataUrl} alt={file.name} path={file.path} onEscape={onEscape} />;
@@ -85,7 +96,8 @@ const VIEWERS: Record<FileKind, Viewer> = {
   html: (file, text) => text != null && <PageView name={file.name} text={text} />,
   image: picture,
   svg: picture,
-  pdf: (file) => file.dataUrl && <PdfView path={file.path} name={file.name} src={file.dataUrl} />,
+  pdf: (file, _text, { read }) => (file.dataUrl || read) && <PdfFile key={file.path} file={file} read={read} />,
+  document: (file, _text, { read }) => read && <DocumentView path={file.path} name={file.name} read={read} />,
   binary: () => null,
 };
 
@@ -93,7 +105,7 @@ const VIEWERS: Record<FileKind, Viewer> = {
  * The contents of `file`, or `otherwise` when Noyce cannot show it. `children` replaces the viewer
  * (the editor, a picture out of a group) and keeps the selection.
  */
-export function FileContents({ file, text, asCode = false, onLink, picture: load, onEscape, otherwise, note, editor, children }: {
+export function FileContents({ file, text, asCode = false, onLink, picture: load, read, onEscape, otherwise, note, editor, children }: {
   file: ShownFile;
   text?: string | null;
   /** Shows the file's text rather than what it draws. */
@@ -101,6 +113,8 @@ export function FileContents({ file, text, asCode = false, onLink, picture: load
   onLink?: (event: React.MouseEvent) => void;
   /** Loads the pictures a Markdown file names. */
   picture?: LoadPicture;
+  /** Asks the desktop what a document says. Left out before the file is sent: only the desktop reads it. */
+  read?: ReadDocument;
   onEscape?: () => void;
   otherwise: ReactNode;
   /** Said with the lines, such as that the text has edits not saved yet. */
@@ -112,7 +126,7 @@ export function FileContents({ file, text, asCode = false, onLink, picture: load
   const kind = file.kind in SELECTS ? (file.kind as FileKind) : 'other';
   // Selected text of another file must not linger over this one.
   useEffect(() => () => { window.getSelection()?.removeAllRanges(); }, [file.path]);
-  const shown = children ?? ((asCode ? code : VIEWERS[kind])(file, text, { onLink, picture: load, onEscape }) || null);
+  const shown = children ?? ((asCode ? code : VIEWERS[kind])(file, text, { onLink, picture: load, read, onEscape }) || null);
   if (!shown) return otherwise;
   return (
     <div ref={root} className="file-body">

@@ -1,0 +1,27 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# lease.pdf
+
+What Noyce read in this file.
+
+## Bookmarks
+
+- Rent by year: page 2
+
+## Page 1
+
+Lease
+
+The rent is 900 a month,
+due on the first.
+
+> Comment by Ben: Ask for 850.
+
+> Form field "tenant": Ana Mill
+
+## Page 2
+
+Year	Rent
+2027	10,800

@@ -14,7 +14,7 @@ import type { RepoChoice, RepoPrep } from '../ui/repo-prep';
 import { FileContents } from '../ui/FileContents';
 import { Lightbox } from '../ui/Lightbox';
 import { putInBox, SendToAgent } from '../ui/SendToAgent';
-import { attachmentPayload, FolderBrowser, previewLocalFile, withAttachments, type Preview } from './ChatTools';
+import { attachmentPayload, FolderBrowser, previewLocalFile, UNSENT, withAttachments, type Preview } from './ChatTools';
 import { reason } from '../ui/format';
 import { Confirm } from '../ui/Confirm';
 import { REMOTE_AGENTS } from '../shell/RemoteSession';
@@ -521,7 +521,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
                 <strong className="ellipsis">{preview.name}</strong>
                 <button type="button" className="btn" onClick={() => setPreview(null)}>Close</button>
               </div>
-              <FileContents file={preview} text={preview.content} otherwise={<p className="small faint">Noyce can&apos;t show this file type here. It is still attached, and the agent can read it once you send.</p>} />
+              <FileContents file={preview} text={preview.content} otherwise={<p className="small faint">{UNSENT}</p>} />
             </div>
           </div>
         )}</SendToAgent.Provider>}

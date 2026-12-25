@@ -1,7 +1,7 @@
 import type { Connection, Source } from '../data/source';
 
 // Keep the message body stable when a lost send receipt is retried with the same File objects.
-const uploaded = new WeakMap<File, { source: Source; host: string | undefined; chat: string; path: string }>();
+const uploaded = new WeakMap<File, { source: Source; host: string | undefined; chat: string; paths: string[] }>();
 
 function waitForConnection(connection: Connection | undefined, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(new Error('Upload cancelled.'));
@@ -54,7 +54,7 @@ export async function withAttachments(source: Source, chatId: string, text: stri
     await waitForConnection(source.connection, signal);
     if (source.connection?.desktopId !== host) throw new Error('The connected computer changed. Retry on the original computer.');
     const cached = uploaded.get(file);
-    if (cached?.source === source && cached.host === host && cached.chat === chatId) { paths.push(cached.path); continue; }
+    if (cached?.source === source && cached.host === host && cached.chat === chatId) { paths.push(...cached.paths); continue; }
     const dataUrl = await abortable(readDataUrl(file), signal);
     const data_base64 = dataUrl.split(',')[1] || '';
     // Reading a large file can outlast the foreground connection.
@@ -65,8 +65,10 @@ export async function withAttachments(source: Source, chatId: string, text: stri
       signal,
     );
     if (typeof reply.workspace_path !== 'string') throw new Error('The desktop did not confirm the uploaded file. Retry.');
-    uploaded.set(file, { source, host, chat: chatId, path: reply.workspace_path });
-    paths.push(reply.workspace_path);
+    // A document comes with a file of its words, for agents that cannot open it.
+    const saved = [reply.workspace_path, ...(typeof reply.text_path === 'string' ? [reply.text_path] : [])];
+    uploaded.set(file, { source, host, chat: chatId, paths: saved });
+    paths.push(...saved);
   }
   if (signal?.aborted) throw new Error('Upload cancelled.');
   const list = paths.map((p) => `- ${p}`).join('\n');

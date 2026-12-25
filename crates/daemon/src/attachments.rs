@@ -22,10 +22,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::Mutex;
 
-const MAX_FILE_BYTES: usize = 15 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: usize = 15 * 1024 * 1024;
 const MAX_SESSION_BYTES: u64 = 200 * 1024 * 1024;
 const ALLOWED_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "gif", "txt", "md", "log", "json", "csv", "pdf",
+    "png", "jpg", "jpeg", "webp", "gif", "txt", "md", "log", "json", "csv", "pdf", "docx", "pptx",
+    "xlsx",
 ];
 /// Attachments are removed this long after they were added.
 pub(crate) const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -73,7 +74,7 @@ impl UploadError {
         match self {
             Self::BadRequest(msg) => msg,
             Self::UnsupportedType => {
-                "Unsupported attachment type (allowed: png, jpg, jpeg, webp, gif, txt, md, log, json, csv, pdf)"
+                "Unsupported attachment type (allowed: png, jpg, jpeg, webp, gif, txt, md, log, json, csv, pdf, docx, pptx, xlsx)"
             }
             Self::TooLarge(msg) => msg,
             Self::Io => {
@@ -211,6 +212,16 @@ struct Staged {
     name: String,
     path: String,
     size: u64,
+    /// Where it is for this computer.
+    file: PathBuf,
+}
+
+impl Staged {
+    /// Saves the text of a document beside it and returns the path the agent reads that at.
+    async fn text_path(&self) -> Option<String> {
+        let saved = crate::documents::save_text(&self.file).await;
+        saved.then(|| format!("{}{}", self.path, crate::documents::TEXT_SUFFIX))
+    }
 }
 
 /// The attachment folder for `chat_id`: the chat's durable conversation id, so one chat keeps
@@ -278,6 +289,7 @@ fn stage_attachment(
         name: clean_name,
         path: agent_path(&dir.join(&stored_name), workspace),
         size: actual_size,
+        file: dir.join(&stored_name),
     })
 }
 
@@ -345,6 +357,7 @@ pub(crate) async fn post_handler(
         "mime_type": payload.mime_type,
         "size": staged.size,
         "workspace_path": staged.path,
+        "text_path": staged.text_path().await,
     })))
 }
 
@@ -392,6 +405,8 @@ async fn remote_command_in(db: &Arc<Mutex<Database>>, root: PathBuf, request: &V
             "mime_type": mime_type,
             "size": staged.size,
             "workspace_path": staged.path,
+            // What a document says, for agents that cannot open it. The message names both.
+            "text_path": staged.text_path().await,
         }),
         Err(message) => json!({
             "type": "error",

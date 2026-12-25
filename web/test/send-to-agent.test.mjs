@@ -13,7 +13,7 @@ const load=(path,requires={})=>{
   vm.runInNewContext(code,{module,exports:module.exports,require:(name)=>requires[name],Math,Date});
   return module.exports;
 };
-const {fileQuote,areaQuote,areaName,areaIn,moveArea,cropSize,SELECTS}=load('../app-ui/ui/send-to-agent.ts',{'./side-chat':load('../app-ui/ui/side-chat.ts')});
+const {fileQuote,areaQuote,areaName,areaIn,cellRange,columnName,moveArea,cropSize,SELECTS}=load('../app-ui/ui/send-to-agent.ts',{'./side-chat':load('../app-ui/ui/side-chat.ts')});
 const plain=(value)=>JSON.parse(JSON.stringify(value));
 
 test('code goes in a fence with its path and lines, spaces kept',()=>{
@@ -32,6 +32,13 @@ test('reading text (Markdown, PDF, a page) is quoted as words, with its lines or
   assert.equal(fileQuote({path:'README.md',text:'Hello\nthere',from:2,to:4}),'`README.md`, lines 2 to 4:\n\n> Hello\n> there\n\n');
   assert.equal(fileQuote({path:'spec.pdf',text:'Totals',page:2}),'`spec.pdf`, page 2:\n\n> Totals\n\n');
   assert.equal(fileQuote({path:'spec.pdf',text:'Totals',page:2,toPage:3}),'`spec.pdf`, pages 2 to 3:\n\n> Totals\n\n');
+});
+
+test('text from a slide or a sheet says which, and which cells',()=>{
+  assert.equal(fileQuote({path:'talk.pptx',text:'Fresh bread',place:'slide 3'}),'`talk.pptx`, slide 3:\n\n> Fresh bread\n\n');
+  assert.deepEqual([1,26,27,703].map(columnName),['A','Z','AA','AAA']);
+  assert.equal(cellRange([[2,7]]),'cell B7');
+  assert.equal(cellRange([[3,2],[1,4],[2,3]]),'cells A2 to C4');
 });
 
 test('the old side of a diff and unsaved edits are said, so line numbers are not misread',()=>{

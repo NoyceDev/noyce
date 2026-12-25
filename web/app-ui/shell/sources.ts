@@ -1,8 +1,11 @@
 export const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 
 export const ALLOWED_ATTACHMENT_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'log', 'json', 'csv', 'pdf',
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'log', 'json', 'csv', 'pdf', 'docx', 'pptx', 'xlsx',
 ]);
+
+/** For a file input's `accept`. */
+export const ATTACHMENT_ACCEPT = [...ALLOWED_ATTACHMENT_EXTENSIONS].map((it) => `.${it}`).join(',');
 
 export interface AttachmentLike {
   name: string;
@@ -64,10 +67,14 @@ export function attachmentPreviewKind(filename: string): { kind: string; languag
     return { kind: 'image', language: '' };
   }
   if (ext === 'pdf') return { kind: 'pdf', language: '' };
+  if (ext === 'docx' || ext === 'pptx' || ext === 'xlsx') return { kind: 'document', language: '' };
   if (ext === 'json') return { kind: 'json', language: 'json' };
   if (ext === 'csv') return { kind: 'csv', language: 'csv' };
   return { kind: 'text', language: '' };
 }
+
+/** What Noyce read in a document, saved beside it for the agent. People see the document. */
+const WORDS_FILE = '.noyce.md';
 
 /** Splits `Attached files:` blocks (each a header plus contiguous `- <path>` lines) from message text. */
 export function splitAttachmentsText(raw: string): { body: string; files: string[] } {
@@ -86,7 +93,7 @@ export function splitAttachmentsText(raw: string): { body: string; files: string
         j++;
       }
       if (blockFiles.length > 0) {
-        files.push(...blockFiles);
+        files.push(...blockFiles.filter((path) => !path.endsWith(WORDS_FILE)));
         if (kept.length > 0 && kept[kept.length - 1] === '' && (j >= lines.length || lines[j] === '')) {
           kept.pop();
         }

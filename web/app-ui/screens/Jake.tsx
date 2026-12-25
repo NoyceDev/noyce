@@ -24,7 +24,7 @@ import { Steps } from '../ui/jake/Steps';
 import { Lightbox, type LightboxImage } from '../ui/Lightbox';
 import { saveToDevice } from '../ui/save';
 import { AttachmentThumb, uniqueNames } from '../shell/Composer';
-import { ALLOWED_ATTACHMENT_EXTENSIONS, validateAttachmentFiles } from '../shell/sources';
+import { ATTACHMENT_ACCEPT, validateAttachmentFiles } from '../shell/sources';
 import type { Preview } from './ChatTools';
 import { ReplyMarkdown } from '../ui/ReplyMarkdown';
 import { Switch } from './Settings';
@@ -275,8 +275,6 @@ function Draft({ draft }: { draft: JakeDraft }) {
   );
 }
 
-const PICKS = [...ALLOWED_ATTACHMENT_EXTENSIONS].map((it) => `.${it}`).join(',');
-
 /** Finds messages in all of the conversation, or lists the important ones. */
 function Find({ source, onPick, onClose }: { source: Source; onPick: (it: JakeMessage) => void; onClose: () => void }) {
   const [text, setText] = useState('');
@@ -370,7 +368,7 @@ function Write({ onSend, onWake, answering, onAnswerNot }: { onSend: (text: stri
       {files.length > 0 && <ul className="attachments" aria-label="Attached files">{files.map((f) => <li key={f.name} className="attachment"><AttachmentThumb file={f} /><span className="ellipsis">{f.name}</span><button type="button" className="icon-btn" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((it) => it !== f))}><Icon name="close" size={13} /></button></li>)}</ul>}
       {problem && <p className="jake-error" role="alert">{problem}</p>}
       <div className="jake-write-line">
-        <input ref={pick} type="file" multiple hidden accept={PICKS} onChange={(e) => { add(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+        <input ref={pick} type="file" multiple hidden accept={ATTACHMENT_ACCEPT} onChange={(e) => { add(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
         <button type="button" className="jake-attach" aria-label="Attach files" title="Attach files" onClick={() => pick.current?.click()}><Icon name="attach" size={18} /></button>
         <textarea id="jake-text" ref={box} rows={1} value={text} placeholder="Message Jake" aria-label="Message Jake" enterKeyHint="send" onFocus={onWake} onChange={(e) => setText(e.target.value)}
           onPaste={(e) => { const pasted = Array.from(e.clipboardData.files); if (pasted.length) { e.preventDefault(); add(pasted); } }}

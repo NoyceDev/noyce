@@ -21,6 +21,8 @@ pub enum PreviewKind {
     Svg,
     /// PDF document.
     Pdf,
+    /// Word, PowerPoint or Excel file, read by Noyce ([`crate::document`]).
+    Document,
     /// Markdown rendered with the chat renderer.
     Markdown,
     /// JSON shown pretty-printed.
@@ -52,7 +54,11 @@ impl PreviewPolicy {
     pub const fn is_inline_binary(&self) -> bool {
         matches!(
             self.kind,
-            PreviewKind::Image | PreviewKind::Svg | PreviewKind::Pdf | PreviewKind::Binary
+            PreviewKind::Image
+                | PreviewKind::Svg
+                | PreviewKind::Pdf
+                | PreviewKind::Document
+                | PreviewKind::Binary
         )
     }
 }
@@ -122,6 +128,18 @@ pub fn classify(name: &str, head: &[u8]) -> PreviewPolicy {
         "webp" => return policy(PreviewKind::Image, "image/webp", ""),
         "svg" => return policy(PreviewKind::Svg, "image/svg+xml", ""),
         "pdf" => return policy(PreviewKind::Pdf, "application/pdf", ""),
+        "docx" => {
+            let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            return policy(PreviewKind::Document, mime, "");
+        }
+        "pptx" => {
+            let mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            return policy(PreviewKind::Document, mime, "");
+        }
+        "xlsx" => {
+            let mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            return policy(PreviewKind::Document, mime, "");
+        }
         _ => {}
     }
     let sniff = &head[..head.len().min(SNIFF_BYTES)];
@@ -200,6 +218,9 @@ mod tests {
             ("a.webp", PreviewKind::Image),
             ("logo.svg", PreviewKind::Svg),
             ("doc.pdf", PreviewKind::Pdf),
+            ("plan.DOCX", PreviewKind::Document),
+            ("talk.pptx", PreviewKind::Document),
+            ("budget.xlsx", PreviewKind::Document),
             ("README.md", PreviewKind::Markdown),
             ("data.json", PreviewKind::Json),
             ("rows.csv", PreviewKind::Csv),

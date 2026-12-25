@@ -233,7 +233,7 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
         _ => {}
     }
     // The conversation with Jake is open to the person's phone; its files are too, nothing else.
-    if matches!(kind, "upload_attachment" | "repo_file")
+    if matches!(kind, "upload_attachment" | "repo_file" | "read_document")
         && named.iter().any(|id| id == crate::jake::HERE)
     {
         let open =

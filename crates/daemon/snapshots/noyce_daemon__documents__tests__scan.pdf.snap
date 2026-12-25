@@ -1,0 +1,11 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# scan.pdf
+
+What Noyce read in this file.
+
+Note: This PDF has no text in it: its pages are pictures, such as a scan. Noyce cannot read words out of pictures yet.
+
+## Page 1
