@@ -31,6 +31,19 @@ export function pickActiveHost(hosts: PairedHost[], selectedId?: string | null, 
   return enabled.find((h) => h.online) ?? selected ?? enabled[0] ?? null;
 }
 
+/** Another computer to use while the selected one does not answer. */
+export interface SwitchOffer {
+  id: string;
+  name: string;
+  /** False when that computer still has to accept this device. */
+  approved: boolean;
+}
+
+/** The computers that could take over from `selectedId`: online with Remote on, the last seen first. */
+export function otherHostsOnline(hosts: PairedHost[], selectedId: string): PairedHost[] {
+  return hosts.filter((h) => h.id !== selectedId && h.online && h.remoteEnabled && !hostPaused(h));
+}
+
 /** Parses a `host_capabilities` daemon reply into typed platform + feature flags. */
 export function parseHostCapabilities(reply: Record<string, unknown> | null | undefined): HostCapabilities | null {
   if (!reply || reply.type !== 'host_capabilities' || typeof reply.platform !== 'string') return null;

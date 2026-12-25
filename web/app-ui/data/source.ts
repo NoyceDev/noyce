@@ -473,9 +473,9 @@ export interface DesktopApi {
   file(path: string): Promise<Blob>;
 }
 
-import type { HostCapabilities, PairedHost } from './host-selection';
+import type { HostCapabilities, PairedHost, SwitchOffer } from './host-selection';
 import type { Place } from './new-chat-place';
-export type { HostCapabilities, PairedHost };
+export type { HostCapabilities, PairedHost, SwitchOffer };
 
 /** How the account source reaches the desktop; absent for the local source. */
 export interface Connection {
@@ -490,6 +490,10 @@ export interface Connection {
   reconnect?(): void;
   /** Switches to another paired desktop host. */
   selectHost?(desktopId: string): void;
+  /** Another computer to ask about while the selected one does not answer; set once per outage. */
+  readonly switchOffer?: SwitchOffer | null;
+  /** Stays with the selected computer: nothing more is asked until it has answered and gone again. */
+  keepWaiting?(): void;
   /** Removes a desktop from the account (one that is gone or was set up again). */
   forgetHost?(desktopId: string): Promise<void>;
   onChange(fn: () => void): () => void;

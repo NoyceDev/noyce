@@ -58,6 +58,7 @@ import { demoBackend, desktopBackend } from '../data/onboarding';
 import { installLinkClicks } from '../ui/links';
 import { legacyLink } from '../ui/deep-link';
 import { linkTone, linkWord } from '../ui/link-status';
+import { SwitchComputer } from './SwitchComputer';
 import { LinkPill } from '../ui/LinkPill';
 import { LinkMenu } from '../ui/LinkMenu';
 import { freshState as freshSetupState, type StepId } from '../ui/setup-flow';
@@ -746,6 +747,12 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
     refreshDesktopAccount();
   }, [source, link, refreshDesktopAccount]);
   latestRefresh.current = refresh;
+  const switchComputer = (id: string) => {
+    source.connection?.selectHost?.(id);
+    // The open chat stays on the computer it is on.
+    if (route.view === 'chat') go('home');
+    refresh();
+  };
   // A message notice moves chats up the list and changes their status; limits, totals and projects
   // do not change with it, so only the chat list is read (the phone link carries every read).
   const chatsGate = useRef(newRefreshGate());
@@ -910,7 +917,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
           {source.connection && (switchRows.length && source.connection.selectHost ? <div role="group" aria-label="Computer">
             <div className="label">Computer</div>
             {switchRows.map((h) => <button key={h.id} type="button" className="menu-item" aria-current={h.current || undefined} disabled={h.disabled}
-              onClick={() => { close(); if (!h.current) { source.connection?.selectHost?.(h.id); refresh(); } }}>
+              onClick={() => { close(); if (!h.current) switchComputer(h.id); }}>
               <span className={`host-dot ${h.current ? linkTone(link) : h.status === 'Online' ? 'online' : 'offline'}`} aria-hidden="true" />
               <span className="grow ellipsis">{h.name}</span><span className="sub">{h.status}</span>
               {h.current && <Icon name="check" size={16} />}
@@ -929,7 +936,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
                 className="host-select"
                 aria-label="Active host"
                 value={hostSnap.id}
-                onValueChange={(nextValue) => { source.connection?.selectHost?.(nextValue); refresh(); }}
+                onValueChange={switchComputer}
               >
                 {hostSnap.hosts.map((h) => (
                   <SelectOption key={h.id} value={h.id} disabled={!h.remoteEnabled}>
@@ -1236,6 +1243,7 @@ export function App({ source, embedded = false, setupDemo = false, initialChat =
         </div>
       )}
       <Toast of={notice} />
+      {source.connection?.selectHost && <SwitchComputer connection={source.connection} onSwitch={switchComputer} />}
       <LinkMenu />
     </div>
   );
