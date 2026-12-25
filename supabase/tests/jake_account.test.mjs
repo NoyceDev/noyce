@@ -1,24 +1,19 @@
-// Jake in the account: the migration against a throwaway Postgres and Storage in Docker.
+// Jake in the account: the migration against a throwaway Postgres in Docker.
 //
 //   node --test supabase/tests/jake_account.test.mjs
 //
-// Starts its own containers on a private network, applies every migration in order, and removes
-// the containers, their volumes and the network again, also after a failure. It never connects to
-// a Supabase project. Needs Docker and Node 22; images that are missing are pulled by Docker.
+// Starts its own container on a random local port, applies every migration in order, and removes
+// the container and its volumes again, also after a failure. It never connects to a Supabase
+// project. Needs Docker and Node 22; the image is pulled by Docker when it is missing.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 
 const POSTGRES = 'public.ecr.aws/supabase/postgres:17.6.1.171';
-const STORAGE = 'public.ecr.aws/supabase/storage-api:v1.77.0';
-const RUN = `noyce-jake-test-${randomBytes(4).toString('hex')}`;
-const DB = `${RUN}-db`;
-const FILES = `${RUN}-files`;
+const DB = `noyce-jake-test-${randomBytes(4).toString('hex')}`;
 const PASSWORD = randomBytes(12).toString('hex');
-const SECRET = randomBytes(24).toString('hex');
-const BUCKET = 'noyce-jake-files';
 
 const docker = (args, input) => execFileSync('docker', args, { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -31,9 +26,9 @@ async function until(what, ready, ms = 60_000) {
 
 /** One database connection of its own. `run` answers rows as text and throws what Postgres refused. */
 class Session {
-  constructor(user = 'postgres') {
+  constructor() {
     this.child = spawn('docker', ['exec', '-i', '-e', `PGPASSWORD=${PASSWORD}`, DB, 'sh', '-c',
-      `exec psql -XqAt -v VERBOSITY=verbose -h 127.0.0.1 -U ${user} postgres 2>&1`]);
+      `exec psql -XqAt -v VERBOSITY=verbose -h 127.0.0.1 -U postgres postgres 2>&1`]);
     this.text = '';
     this.child.stdout.on('data', (it) => { this.text += it; this.heard?.(); });
   }
@@ -62,7 +57,7 @@ class Session {
 
 let admin;
 const open = [];
-function session(user) { const it = new Session(user); open.push(it); return it; }
+function session() { const it = new Session(); open.push(it); return it; }
 /** A connection the way a signed-in device has one. */
 async function signedIn(account) {
   const it = session();
@@ -102,32 +97,10 @@ async function jake() {
 const blocked = (pid) => until(`${pid} to wait`, async () =>
   await admin.run(`select 1 from pg_stat_activity where pid=${pid} and wait_event_type='Lock';`) === '1', 10_000);
 
-const token = (sub, role = 'authenticated') => {
-  const part = (it) => Buffer.from(JSON.stringify(it)).toString('base64url');
-  const body = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ sub, role, exp: Math.floor(Date.now() / 1000) + 600 })}`;
-  return `${body}.${createHmac('sha256', SECRET).update(body).digest('base64url')}`;
-};
-let storageUrl;
-const storage = (method, path, as, { body, headers } = {}) => fetch(`${storageUrl}/object/${path}`, {
-  method, body, headers: { Authorization: `Bearer ${token(as)}`, ...(body ? { 'Content-Type': 'application/octet-stream' } : {}), ...headers },
-});
-const stored = () => docker(['exec', FILES, 'sh', '-c', 'find /var/lib/storage -type f | wc -l']).trim();
-
 before(async () => {
-  docker(['network', 'create', RUN]);
-  docker(['run', '-d', '--name', DB, '--network', RUN, '-p', '127.0.0.1::5432', '-e', `POSTGRES_PASSWORD=${PASSWORD}`, POSTGRES]);
+  docker(['run', '-d', '--name', DB, '-p', '127.0.0.1::5432', '-e', `POSTGRES_PASSWORD=${PASSWORD}`, POSTGRES]);
   // It restarts once while it sets itself up; only the final server listens on TCP.
   await until('Postgres', () => docker(['exec', DB, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']));
-  const root = session('supabase_admin');
-  await root.run(`alter user supabase_storage_admin password '${PASSWORD}';`);
-  docker(['run', '-d', '--name', FILES, '--network', RUN, '-p', '127.0.0.1::5000',
-    '-e', `DATABASE_URL=postgres://supabase_storage_admin:${PASSWORD}@${DB}:5432/postgres`,
-    '-e', `AUTH_JWT_SECRET=${SECRET}`, '-e', `PGRST_JWT_SECRET=${SECRET}`,
-    '-e', `ANON_KEY=${token('', 'anon')}`, '-e', `SERVICE_KEY=${token('', 'service_role')}`,
-    '-e', 'STORAGE_BACKEND=file', '-e', 'FILE_STORAGE_BACKEND_PATH=/var/lib/storage', '-e', 'TENANT_ID=test',
-    '-e', 'STORAGE_S3_REGION=local', '-e', 'GLOBAL_S3_BUCKET=test', '-e', 'FILE_SIZE_LIMIT=52428800', STORAGE]);
-  storageUrl = `http://${docker(['port', FILES, '5000']).split('\n')[0].trim()}`;
-  await until('Storage', async () => (await fetch(`${storageUrl}/status`)).ok);
   admin = session();
   const folder = new URL('../migrations/', import.meta.url);
   for (const file of readdirSync(folder).filter((it) => it.endsWith('.sql')).sort()) {
@@ -138,8 +111,7 @@ before(async () => {
 
 function tidy() {
   for (const it of open.splice(0)) it.close();
-  for (const name of [FILES, DB]) try { docker(['rm', '-f', '-v', name]); } catch { /* never started */ }
-  try { docker(['network', 'rm', RUN]); } catch { /* never made */ }
+  try { docker(['rm', '-f', '-v', DB]); } catch { /* never started */ }
 }
 after(tidy);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { tidy(); process.exit(1); });
@@ -298,6 +270,14 @@ test('a reader never misses a write that commits late', async () => {
   assert.deepEqual(seen.sort(), names.sort());
 });
 
+test('nothing here can hold a file', async () => {
+  assert.equal(await admin.run("select count(*) from pg_policies where schemaname='storage';"), '0');
+  // Every column without a fixed shape is sealed bytes, and those have limits (tested below).
+  assert.equal(await admin.run(`select string_agg(table_name||'.'||column_name, ',' order by table_name) from information_schema.columns
+    where table_schema='public' and table_name like 'noyce\\_jake\\_%' and data_type in ('bytea','json','jsonb');`),
+    'noyce_jake_inbox.sealed,noyce_jake_items.sealed,noyce_jake_keys.sealed');
+});
+
 test('what a newer Noyce wrote is not written over by an older one', async () => {
   const { s } = await jake();
   const name = hex(32);
@@ -383,13 +363,14 @@ test('sizes and counts have limits', async () => {
   // A smaller version gives the space back.
   const name = await s.run('select name from public.noyce_jake_items;');
   await s.run(put(1, name, 1, { deleted: true, sealed: bytes(32) }));
-  assert.equal(await s.run('select items, bytes from public.noyce_jake_holder;'), '1|32');
+  assert.equal(await s.run('select items, gone, bytes from public.noyce_jake_holder;'), '0|1|32');
 
   // Full, told by the counters: nothing new, but what is there can still be changed and deleted.
   await admin.run(`update public.noyce_jake_holder set items=50000 where user_id='${id}';`);
   await refused(s.run(put(1, hex(32), 0)), 'full', 'PT413');
+  await admin.run(`update public.noyce_jake_holder set items=1 where user_id='${id}';`);
   await s.run(put(1, name, 2, { sealed: bytes(5000) }));
-  await admin.run(`update public.noyce_jake_holder set items=1, bytes=${64 * 1024 * 1024} where user_id='${id}';`);
+  await admin.run(`update public.noyce_jake_holder set bytes=${64 * 1024 * 1024} where user_id='${id}';`);
   await refused(s.run(put(1, hex(32), 0)), 'full', 'PT413');
   await s.run(put(1, name, 3, { deleted: true, sealed: bytes(32) }));
 
@@ -403,40 +384,42 @@ test('sizes and counts have limits', async () => {
   await refused(s.run(device(id, hex(16))), 'full', 'PT413');
 });
 
-test('files are private, never changed and limited', async () => {
+test('deleted items make room, and are cleared away without coming back', async () => {
   const { id, s } = await jake();
-  const path = `${BUCKET}/${id}/${hex(16)}`;
-  const body = randomBytes(1000);
-  assert.equal((await storage('POST', path, id, { body })).status, 200);
-  const read = await storage('GET', `authenticated/${path}`, id);
-  assert.deepEqual(Buffer.from(await read.arrayBuffer()), body);
-  const stranger = await account();
-  assert.notEqual((await storage('GET', `authenticated/${path}`, stranger)).status, 200);
-  assert.notEqual((await storage('DELETE', path, stranger)).status, 200);
-  assert.notEqual((await fetch(`${storageUrl}/object/public/${path}`)).status, 200);
-  // Not written over, not under another account or another kind of name, not by an account without devices.
-  const not = async (path, as, body) => assert.notEqual((await storage('POST', path, as, { body, headers: { 'x-upsert': 'true' } })).status, 200, path);
-  await not(path, id, randomBytes(10));
-  await not(`${BUCKET}/${id}/${hex(16)}`, stranger, body);
-  await not(`${BUCKET}/${stranger}/${hex(16)}`, stranger, body);
-  await not(`${BUCKET}/${id}/notes.txt`, id, body);
-  await not(`${BUCKET}/${id}/${hex(16)}/${hex(16)}`, id, body);
-  const most = 15 * 1024 * 1024 + 32;
-  await not(`${BUCKET}/${id}/${hex(16)}`, id, randomBytes(most + 1));
-  const largest = `${BUCKET}/${id}/${hex(16)}`;
-  assert.equal((await storage('POST', largest, id, { body: randomBytes(most) })).status, 200);
-  assert.equal((await storage('DELETE', largest, id)).status, 200);
-  assert.deepEqual(Buffer.from(await (await storage('GET', `authenticated/${path}`, id)).arrayBuffer()), body);
-  // The total: rows as Storage would have written them.
-  await admin.run(`insert into storage.objects(bucket_id,name,metadata) select '${BUCKET}','${id}/'||md5(n::text),'{"size":15728640}' from generate_series(1,20) n;`);
-  await not(`${BUCKET}/${id}/${hex(16)}`, id, body);
-  assert.equal(await s.run(`select count(*) from storage.objects where bucket_id='${BUCKET}';`), '21');
+  const old = hex(32), kept = hex(32);
+  await s.run(put(1, old, 0));
+  await s.run(put(1, old, 1, { deleted: true, sealed: bytes(32) }));
+  await s.run(put(1, kept, 0));
+  assert.equal(await s.run('select items, gone, bytes, swept from public.noyce_jake_holder;'), '1|1|72|0');
+  // Full of items that exist: one that is deleted makes room for one.
+  await admin.run(`update public.noyce_jake_holder set items=50000 where user_id='${id}';`);
+  await refused(s.run(put(1, hex(32), 0)), 'full', 'PT413');
+  await refused(s.run(put(1, old, 2)), 'full', 'PT413');
+  await s.run(put(1, kept, 1, { deleted: true, sealed: bytes(32) }));
+  await s.run(put(1, kept, 2));
+  assert.equal(await s.run('select items, gone from public.noyce_jake_holder;'), '50000|1');
+
+  // Years of deleted messages: the 20,001st clears away the oldest half.
+  await admin.run(`insert into public.noyce_jake_items(user_id,name,version,generation,format,epoch,position,deleted,sealed)
+      select '${id}', md5(n::text)||md5(n::text), 2, 1, 1, 1, 100+n, true, ${bytes(32)} from generate_series(1,19999) n;
+    update public.noyce_jake_holder set position=20099, items=1, gone=20000, bytes=20000*32+40 where user_id='${id}';`);
+  const last = hex(32);
+  await s.run(put(1, last, 0));
+  assert.equal(await s.run('select count(*) from public.noyce_jake_items where deleted;'), '20000');
+  await s.run(put(1, last, 1, { deleted: true, sealed: bytes(32) }));
+  assert.equal(await s.run(`select items, gone, bytes, swept from public.noyce_jake_holder;`), `1|10001|${10001 * 32 + 40}|10099`);
+  assert.equal(await s.run(`select count(*) filter (where not deleted), count(*) filter (where deleted), min(position) filter (where deleted), sum(octet_length(sealed)) from public.noyce_jake_items;`), `1|10001|10100|${10001 * 32 + 40}`);
+  // A computer that was off since before the deletion still has the item. It cannot write it back,
+  // and `swept` tells it that it missed deletions.
+  assert.equal(await s.run(`select count(*) from public.noyce_jake_items where name='${old}';`), '0');
+  await refused(s.run(put(1, old, 1)), 'wrong_version');
+  await refused(s.run(put(1, old, 2)), 'wrong_version');
 });
 
-test('deleting the account leaves no row, files included, and nobody else loses any', async () => {
+test('deleting the account leaves no row, and nobody else loses any', async () => {
   const mine = await jake();
   const theirs = await jake();
-  const bodies = [mine, theirs].map(async ({ id, phone, s }) => {
+  await Promise.all([mine, theirs].map(async ({ id, phone, s }) => {
     await s.run(put(1, hex(32), 0));
     await s.run(send(phone, hex(16)));
     await s.run(`insert into public.spawnt_desktops(user_id,id) values ('${id}','${hex(16)}');
@@ -447,32 +430,20 @@ test('deleting the account leaves no row, files included, and nobody else loses 
       insert into public.gnomcode_push_delivery(user_id,event_id) values ('${id}','e');
       insert into public.gnomcode_session_meta(user_id,session_id,agent,surface,project_name,started_at,last_event_at) values ('${id}','s','codex','cli','p',now(),now());
       insert into public.gnomcode_usage_record(user_id,dedup_key,session_id,"timestamp",model,cost_basis,pricing_version) values ('${id}','k','s',now(),'m','exact','1');`);
-    assert.equal((await storage('POST', `${BUCKET}/${id}/${hex(16)}`, id, { body: randomBytes(100) })).status, 200);
-  });
-  await Promise.all(bodies);
+  }));
   // Every table in public that has an owner, so one that is added later is not forgotten here.
   const tables = (await admin.run(`select table_name from information_schema.columns where table_schema='public' and column_name='user_id' order by 1;`)).split('\n');
   assert.equal(tables.length, 13);
   const rows = async (id) => (await admin.run(`${tables.map((it) => `select '${it}', count(*) from public.${it} where user_id='${id}'`).join(' union all ')}
-    union all select 'files', count(*) from storage.objects where name like '${id}/%' union all select 'users', count(*) from auth.users where id='${id}' order by 1;`))
+    union all select 'users', count(*) from auth.users where id='${id}' order by 1;`))
     .split('\n').map((it) => it.split('|')).map(([name, count]) => [name, Number(count)]);
   const kept = await rows(theirs.id);
   assert.ok(kept.every(([, count]) => count > 0), JSON.stringify(kept));
-  const files = stored();
   await mine.s.run('select public.delete_my_account();');
   assert.deepEqual((await rows(mine.id)).filter(([, count]) => count > 0), []);
   assert.deepEqual(await rows(theirs.id), kept);
-  // SQL cannot reach the store behind Storage: the sealed bytes stay there, without a name. Whoever
-  // deletes the account has to delete the files through the Storage API first.
-  assert.equal(stored(), files);
-  const [file] = (await admin.run(`select name from storage.objects where name like '${theirs.id}/%';`)).split('\n');
-  assert.equal((await storage('DELETE', `${BUCKET}/${file}`, theirs.id)).status, 200);
-  assert.ok(Number(stored()) < Number(files));
   // A sign-in that has not run out yet puts nothing back.
   await assert.rejects(mine.s.run(device(mine.id, hex(16))), { code: '23503' });
-  assert.notEqual((await storage('POST', `${BUCKET}/${mine.id}/${hex(16)}`, mine.id, { body: randomBytes(10) })).status, 200);
-  // The rest of Storage is still protected from being deleted by accident.
-  await denied(theirs.s.run('delete from storage.objects;'));
 });
 
 test('the migration can be run twice and the older checks still pass', async () => {

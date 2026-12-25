@@ -1,6 +1,7 @@
--- Jake in the account: his messages, memory, lists, tasks, settings and files, sealed so that only
--- the person's own devices can read them (crates/core/src/jake/vault.rs). The account holds public
--- keys, counters, sizes, times and ciphertext. Nothing in Noyce uses these tables yet.
+-- Jake in the account: his messages, memory, lists, tasks and settings, sealed so that only the
+-- person's own devices can read them (crates/core/src/jake/vault.rs). The account holds public
+-- keys, counters, sizes, times and ciphertext. Files are never kept here: a message only says which
+-- device has one. Nothing in Noyce uses these tables yet.
 --
 -- What the database enforces: rows belong to one account; whoever writes items holds the current
 -- epoch and names the version it replaces; positions are given out in the order writes become
@@ -11,17 +12,19 @@
 -- is signed in but not approved (a stolen password, for example) can read no content, and still can
 --   - see the devices with their names, which one runs him, and when and how much is written;
 --   - list itself, remove the others, and with them their sealed keys;
---   - take Jake, so the computer that runs him has to stop and take him back;
+--   - take Jake, so the computer that runs him has to stop and take him back, or write with the
+--     epoch it reads;
 --   - replace, or mark as deleted, items and waiting messages with bytes nobody can open, add
---     such messages, fill the limits and delete files;
+--     such messages, and fill the limits;
 --   - start a key generation or replace the recovery code's copy of the key with bytes nobody can
 --     open, so that writes wait until a real device starts another generation, and the code fails;
 --   - delete the whole account, as anybody signed in to it can.
 -- Devices notice bytes that were not sealed with Jake's key and keep their own copy. What limits
 -- the damage here: a public key and a device's sealed key cannot be changed in place (a device can
 -- be removed and listed again with another key, which the others notice, because they keep the key
--- they approved), items change one version at a time and only under a new epoch, which the computer
--- that runs him notices, and files cannot be written over.
+-- they approved), and items change one version at a time and under the current epoch, so the
+-- computer that runs him notices at its next write. Devices remember the recovery code's copy and
+-- notice when it is another one (noyce_core::jake::recovery).
 --
 -- Errors are for programs: the message is one word, and PT404, PT409 and PT413 become that HTTP
 -- status in the Data API.
@@ -47,8 +50,12 @@ create table if not exists public.noyce_jake_holder (
   epoch bigint not null default 0,
   generation bigint not null default 0,
   position bigint not null default 0,
+  -- Items that exist, deleted ones still listed, and the size of both.
   items integer not null default 0,
-  bytes bigint not null default 0
+  gone integer not null default 0,
+  bytes bigint not null default 0,
+  -- Deletions up to this position are no longer listed; see noyce_jake_put.
+  swept bigint not null default 0
 );
 
 -- Jake's key, sealed once per generation for each device and for the recovery code.
@@ -80,6 +87,7 @@ create table if not exists public.noyce_jake_items (
   primary key (user_id,name),
   unique (user_id,position)
 );
+create index if not exists noyce_jake_items_gone on public.noyce_jake_items (user_id,position) where deleted;
 
 create table if not exists public.noyce_jake_inbox (
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -154,6 +162,8 @@ end;
 $$;
 
 -- Takes Jake if nobody took him since `p_epoch` was read (0 the first time). Answers the new epoch.
+-- A program writes only with an epoch it got from its own call, never with one it read from the
+-- holder's row: noyce_jake_put checks the number, not who sends it.
 create or replace function public.noyce_jake_take(p_device text, p_epoch bigint)
 returns bigint
 language plpgsql
@@ -192,6 +202,13 @@ $$;
 --
 -- Positions come from the locked row and not from a sequence: a second write gets its number only
 -- after the first one is visible, so whoever read up to a position has not missed a lower one.
+--
+-- A deleted item stays as an empty row, so readers hear of it. From 20,000 of them on, the oldest
+-- half is cleared away and `swept` says up to which position. A device that has read less far may
+-- have missed one: it reads every item again and drops what is not among them. It compares `swept`
+-- again after its last page, because rows can go while it reads (noyce_core::jake::vault::missed).
+-- It cannot bring an item back by itself: it knows a version, and the row for it is gone. For the
+-- same reason a name that was deleted is never used for something new.
 create or replace function public.noyce_jake_put(
   p_epoch bigint, p_name text, p_previous bigint, p_generation bigint, p_format integer,
   p_deleted boolean, p_sealed bytea, p_inbox text default null
@@ -206,7 +223,10 @@ declare
   there record;
   known boolean;
   items_after integer;
+  gone_after integer;
   bytes_after bigint;
+  swept_after bigint;
+  cleared record;
 begin
   if mine.holder is null or mine.epoch is distinct from p_epoch then
     raise exception 'old_epoch' using errcode = 'PT409';
@@ -214,7 +234,7 @@ begin
   if mine.generation is distinct from p_generation then
     raise exception 'old_generation' using errcode = 'PT409';
   end if;
-  select version, format, octet_length(sealed) as size into there
+  select version, format, deleted, octet_length(sealed) as size into there
     from public.noyce_jake_items where user_id = mine.user_id and name = p_name;
   known := found;
   if (case when known then there.version else 0 end) is distinct from p_previous then
@@ -223,9 +243,11 @@ begin
   if known and there.format > p_format then
     raise exception 'newer_format' using errcode = 'PT409';
   end if;
-  items_after := mine.items + (case when known then 0 else 1 end);
+  items_after := mine.items + (case when p_deleted then 0 else 1 end) - (case when known and not there.deleted then 1 else 0 end);
+  gone_after := mine.gone + (case when p_deleted then 1 else 0 end) - (case when known and there.deleted then 1 else 0 end);
+  swept_after := mine.swept;
   bytes_after := mine.bytes + octet_length(p_sealed) - (case when known then there.size else 0 end);
-  -- 50,000 items and 64 MiB. A full account can still change items for smaller ones.
+  -- 50,000 items and 64 MiB. A full account can still delete, and change items for smaller ones.
   if (items_after > mine.items and items_after > 50000) or (bytes_after > mine.bytes and bytes_after > 67108864) then
     raise exception 'full' using errcode = 'PT413';
   end if;
@@ -241,8 +263,20 @@ begin
       raise exception 'already_taken' using errcode = 'PT409';
     end if;
   end if;
-  update public.noyce_jake_holder set position = mine.position + 1, items = items_after, bytes = bytes_after
-    where user_id = mine.user_id;
+  if gone_after > 20000 then
+    with old as (
+      select name from public.noyce_jake_items where user_id = mine.user_id and deleted order by position limit 10000
+    ), away as (
+      delete from public.noyce_jake_items i using old where i.user_id = mine.user_id and i.name = old.name
+      returning i.position, octet_length(i.sealed) as size
+    )
+    select count(*) as count, max(position) as last, sum(size) as size into cleared from away;
+    gone_after := gone_after - cleared.count;
+    bytes_after := bytes_after - cleared.size;
+    swept_after := cleared.last;
+  end if;
+  update public.noyce_jake_holder set position = mine.position + 1, items = items_after, gone = gone_after,
+    bytes = bytes_after, swept = swept_after where user_id = mine.user_id;
   return mine.position + 1;
 end;
 $$;
@@ -341,51 +375,14 @@ create policy jake_item_owner on public.noyce_jake_items for select to authentic
 drop policy if exists jake_inbox_owner on public.noyce_jake_inbox;
 create policy jake_inbox_owner on public.noyce_jake_inbox for select to authenticated using ((select auth.uid()) = user_id);
 
--- Sealed files, <account>/<file id>, at most 15 MiB and what sealing adds. Storage checks the size.
-insert into storage.buckets(id,name,public,file_size_limit)
-  values ('noyce-jake-files','noyce-jake-files',false,15728672)
-  on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit;
-
--- Whether the caller may add this file: its own folder, an account that has devices, and room left
--- (1,000 files, 300 MiB). Storage asks before it knows the size and does not lock, so files sent at
--- the same moment can each go over the total by themselves.
-create or replace function public.noyce_jake_file_fits(p_name text)
-returns boolean
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select p_name ~ ('^' || (select auth.uid())::text || '/[a-f0-9]{32}$')
-    and exists (select 1 from public.noyce_jake_devices where user_id = (select auth.uid()))
-    -- A range, so the index on bucket and name is used: '0' is the character after '/'.
-    and (
-      select count(*) < 1000 and coalesce(sum((metadata->>'size')::bigint),0) < 314572800
-      from storage.objects where bucket_id = 'noyce-jake-files'
-        and name collate "C" > (select auth.uid())::text || '/' and name collate "C" < (select auth.uid())::text || '0'
-    );
-$$;
-drop policy if exists jake_file_read on storage.objects;
-create policy jake_file_read on storage.objects for select to authenticated
-  using (bucket_id = 'noyce-jake-files' and (storage.foldername(name))[1] = (select auth.uid())::text);
-drop policy if exists jake_file_add on storage.objects;
-create policy jake_file_add on storage.objects for insert to authenticated
-  with check (bucket_id = 'noyce-jake-files' and public.noyce_jake_file_fits(name));
--- No update policy: a file is never written over.
-drop policy if exists jake_file_delete on storage.objects;
-create policy jake_file_delete on storage.objects for delete to authenticated
-  using (bucket_id = 'noyce-jake-files' and (storage.foldername(name))[1] = (select auth.uid())::text);
-
 revoke all on function public.noyce_jake_device_added(), public.noyce_jake_device_removed(), public.noyce_jake_lock()
   from public, anon, authenticated;
 revoke all on function public.noyce_jake_take(text,bigint), public.noyce_jake_release(bigint),
   public.noyce_jake_put(bigint,text,bigint,bigint,integer,boolean,bytea,text),
-  public.noyce_jake_send(text,text,bigint,integer,bytea), public.noyce_jake_put_keys(text,bigint,boolean,jsonb),
-  public.noyce_jake_file_fits(text) from public, anon;
+  public.noyce_jake_send(text,text,bigint,integer,bytea), public.noyce_jake_put_keys(text,bigint,boolean,jsonb) from public, anon;
 grant execute on function public.noyce_jake_take(text,bigint), public.noyce_jake_release(bigint),
   public.noyce_jake_put(bigint,text,bigint,bigint,integer,boolean,bytea,text),
-  public.noyce_jake_send(text,text,bigint,integer,bytea), public.noyce_jake_put_keys(text,bigint,boolean,jsonb),
-  public.noyce_jake_file_fits(text) to authenticated;
+  public.noyce_jake_send(text,text,bigint,integer,bytea), public.noyce_jake_put_keys(text,bigint,boolean,jsonb) to authenticated;
 
 comment on table public.noyce_jake_devices is 'Devices that may read Jake once the person approved them: name, kind and public key. No secrets. state is a note, not a permission.';
 comment on table public.noyce_jake_holder is 'Which computer runs Jake, and the epoch, key generation, position and size counters of the account.';
@@ -393,9 +390,7 @@ comment on table public.noyce_jake_keys is 'Jake''s key, sealed for one device o
 comment on table public.noyce_jake_items is 'Jake''s messages, memory, lists, tasks and settings. Names are keyed hashes and content is ciphertext.';
 comment on table public.noyce_jake_inbox is 'Messages waiting for the computer that runs Jake. Ciphertext only; emptied when taken.';
 
--- Delete my account also clears Jake (same function as 20261218120000, plus five tables and files).
--- SQL removes only the entries of files. The sealed bytes behind them go when they are deleted
--- through the Storage API, which has to happen before this is called.
+-- Delete my account also clears Jake (same function as 20261218120000, plus five tables).
 create or replace function public.delete_my_account()
 returns void
 language plpgsql
@@ -408,11 +403,6 @@ begin
   if me is null then
     raise exception 'Sign in to delete your account.' using errcode = '42501';
   end if;
-  -- Storage refuses deletes in SQL unless this is set; it is set back right after.
-  perform set_config('storage.allow_delete_query','true',true);
-  delete from storage.objects where bucket_id = 'noyce-jake-files'
-    and name collate "C" > me::text || '/' and name collate "C" < me::text || '0';
-  perform set_config('storage.allow_delete_query','false',true);
   delete from public.noyce_jake_inbox where user_id = me;
   delete from public.noyce_jake_items where user_id = me;
   delete from public.noyce_jake_keys where user_id = me;

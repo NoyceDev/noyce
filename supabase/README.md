@@ -13,7 +13,7 @@ Apply the files in `migrations/` once each, in filename order, in the project's 
 | `20261204120100_delete_my_account.sql` | The function behind Settings > Account > Delete my account. Apply after the usage backup migration. |
 | `20261215120000_desktop_accepting.sql` | `accepting` on desktops: whether that desktop's own Remote switch lets phones in now, so a phone can say Remote is off there. |
 | `20261218120000_credential_sync.sql` | Sign-in sync between a person's own Noyce hosts: public keys, version numbers and ciphertext only. Apply after the account-wide access and delete-my-account migrations. |
-| `20261225180000_jake_in_the_account.sql` | Storage for Jake: devices and their public keys, his key sealed for each device, which computer runs him, sealed items and waiting messages, and the private bucket `noyce-jake-files`. Public keys, counters and ciphertext only. No released Noyce uses it yet. Its header says what a signed-in device that was not approved could still do. Apply last: it replaces `delete_my_account()`. |
+| `20261225180000_jake_in_the_account.sql` | Storage for Jake: devices and their public keys, his key sealed for each device, which computer runs him, sealed items and waiting messages. Files are never stored. Public keys, counters and ciphertext only. No released Noyce uses it yet. Its header says what a signed-in device that was not approved could still do. Apply last: it replaces `delete_my_account()`. |
 
 Every table uses row-level security so an account sees only its own rows. Optional read-only check that RLS is on:
 
@@ -24,9 +24,7 @@ where schemaname = 'public'
   and tablename in ('spawnt_desktops', 'spawnt_device_requests');
 ```
 
-`delete_my_account()` removes the entries of a person's files but, as SQL, not the bytes behind them. Delete the files through the Storage API first.
-
-The files under `tests/` are for a disposable test database, not the production SQL Editor. `jake_account.test.mjs` starts its own Postgres and Storage in Docker, applies every migration, runs its checks with several connections at once, and removes the containers again:
+The files under `tests/` are for a disposable test database, not the production SQL Editor. `jake_account.test.mjs` starts its own Postgres in Docker, applies every migration, runs its checks with several connections at once, and removes the container again:
 
 ```sh
 node --test supabase/tests/jake_account.test.mjs
