@@ -1232,7 +1232,7 @@ a.btn { text-decoration: none; cursor: pointer; }
   .sidebar { z-index: 32; overflow-y: auto; }
   /* The tabs below have these; the room goes to the chats. */
   .sidebar > .nav-row[data-tab] { display: none; }
-  .sidebar-tree-wrap { min-height: 220px; }
+  .sidebar-tree-wrap { min-height: 160px; }
   .app:has(> .tabs[data-in-chat='true']) :is(.overview, .diff-pane) { bottom: env(safe-area-inset-bottom); }
   .panel { border-radius: 0; border-width: 0; box-shadow: none; }
   .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 64px; border-top: 1px solid var(--line); flex-shrink: 0; padding-bottom: env(safe-area-inset-bottom); }

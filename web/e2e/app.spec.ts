@@ -371,7 +371,7 @@ test('on a phone the chat list and overview open as full-width sheets', async ({
   expect(box?.width).toBe(390);
 });
 
-test('on a short phone the chats keep half of the drawer, and what the tabs have is not there twice', async ({ page, openApp }) => {
+test('on a short phone the chats keep a good part of the drawer, and what the tabs have is not there twice', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 360, height: 560 });
   await openApp();
   const tabs = page.getByRole('navigation', { name: 'Main' });
@@ -383,7 +383,7 @@ test('on a short phone the chats keep half of the drawer, and what the tabs have
     await expect(drawer.getByRole('button', { name, exact: true })).toHaveCount(0);
   }
   const list = (await drawer.locator('.sidebar-tree-wrap').boundingBox())!;
-  expect(list.height).toBeGreaterThan(200);
+  expect(list.height).toBeGreaterThan(160);
   expect(list.y + list.height).toBeLessThanOrEqual(560 - 64);
 });
 
