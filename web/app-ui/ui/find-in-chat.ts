@@ -105,6 +105,10 @@ export function places(pieces: string[], query: string): Place[] {
   return out;
 }
 
+/** What a search of this agent's chats cannot reach: Noyce keeps no replies of agents that only have a terminal. */
+export const notKept = (agent: string): string => (/^generic-cli(:|$)/.test(agent)
+  ? 'This agent runs in its terminal. Its replies are there and are not searched here.' : '');
+
 /** Searches messages held on this device: `texts` gives the pieces each one shows. */
 export function findHere(texts: { id: string; pieces: string[] }[], query: string, near: string | null): Found {
   const messages: [string, number][] = [];

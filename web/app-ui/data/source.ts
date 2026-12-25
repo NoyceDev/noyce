@@ -577,7 +577,7 @@ export interface Source {
    */
   messages(chatId: string, before?: string, limit?: number): Promise<Message[]>;
   /**
-   * Part of a chat from the event `id` on: that one, up to `lead` before it, and with it `limit` in all after.
+   * Part of a chat: up to `lead` messages before the event `id`, then `limit` from that one on.
    * Empty when the chat no longer has it.
    */
   messagesAround?(chatId: string, id: string, lead: number, limit: number): Promise<Message[]>;

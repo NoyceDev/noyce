@@ -3,9 +3,8 @@
 // highlights, so the messages themselves are never changed.
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Chat, Message, Source } from '../data/source';
-import { isRemoteChat } from '../data/machines';
 import type { ChatWindow } from './chat-window';
-import { APART, findHere, firstHit, foldQuery, type Found, type Hit, keptHit, numberOf, places, step } from './find-in-chat';
+import { APART, findHere, firstHit, foldQuery, type Found, type Hit, keptHit, notKept, numberOf, places, step } from './find-in-chat';
 import { Icon } from './Icon';
 import { replyHtml } from './ReplyMarkdown';
 import { isMacLike, splitSideContext } from './side-chat';
@@ -327,7 +326,7 @@ export function FindInChat({ source, chat, win, loaded, scroller, offline }: {
   const count = !found ? '' : none ? 'No results' : number ? `${number.toLocaleString()} of ${found.total.toLocaleString()}` : `${found.total.toLocaleString()} ${found.total === 1 ? 'result' : 'results'}`;
   const note = problem || partly
     || (older ? 'Older messages are still being read in, so there may be more.' : '')
-    || (found && isRemoteChat(chat) ? 'This agent runs on another machine. Its replies are in its terminal and are not searched here.' : '');
+    || (found ? notKept(chat.agent) : '');
   return (
     <div ref={bar} className="find-bar" role="search" aria-label="Find in this chat"
       onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }}>

@@ -28,7 +28,7 @@ test('the sample replies are drawn with the words Rust searches', () => {
 
 const { register } = await import('node:module');
 register('./ts-resolve-hook.mjs', import.meta.url);
-const { APART, findHere, firstHit, keptHit, numberOf, places, step } = await import(new URL('../app-ui/ui/find-in-chat.ts', import.meta.url));
+const { APART, findHere, firstHit, keptHit, notKept, numberOf, places, step } = await import(new URL('../app-ui/ui/find-in-chat.ts', import.meta.url));
 
 test('words are marked as Rust counts them, across the pieces of one line', () => {
   const at = (pieces, query) => places(pieces, query).map(({ from, to }) => [from.piece, from.at, to.piece, to.at]);
@@ -41,6 +41,11 @@ test('words are marked as Rust counts them, across the pieces of one line', () =
   // A letter whose small form is longer keeps every later place right.
   assert.deepEqual(at(['İİ foo'], 'FOO'), [[0, 3, 0, 6]]);
   assert.deepEqual(places(['text'], '  '), []);
+});
+
+test('a chat whose replies are only in a terminal says so, on this computer and on another', () => {
+  for (const agent of ['generic-cli', 'generic-cli:aider']) assert.match(notKept(agent), /not searched here/);
+  for (const agent of ['claude-code', 'codex', 'antigravity', 'opencode']) assert.equal(notKept(agent), '');
 });
 
 const found = { total: 9, skipped: 3, messages: [['b', 2], ['c', 1], ['d', 1]], next: 1 };
