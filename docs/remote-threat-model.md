@@ -44,6 +44,29 @@ One computer at a time runs Jake; the others hold a copy of what is his: message
 - **At rest:** the secret is in an owner-only file, passwords are in each computer's secret store.
 - **Leaving:** a computer taken off the list deletes its copy and its passwords when it hears of it. One that is off hears of it later, from the computer that has him. Change passwords and remove the device from the account when a computer is lost.
 
+## Jake in the account
+
+Not in a released Noyce yet. When it is on, what is Jake's is also kept in the Noyce account, sealed with a key that only the person's own devices have, so each of them has him. The account's server stores sealed bytes, and the names and public keys of the devices. It never gets a key or a code.
+
+- **The key:** 256 random bits, made on the first computer. It is sealed for each device with that device's own X25519 key, and for a recovery code that is shown once and stored nowhere.
+- **A new device** shows a code of 80 random bits that holds for ten minutes. The person types it on a device that has Jake and says yes once. The account keeps only keyed hashes made with the code. The new device takes the key only from the device whose answer its own code confirms. When Noyce is set up on a machine over SSH, no code is typed: both keys travel over the connection the person opened.
+- **A device's id is made from its key,** so no other key can ever stand under an id. Names are not protected that way, so each device remembers by itself the key, name and kind it first saw under each id, and when. It shows those, and says so when a list calls a device something else.
+- **Who may write:** being signed in is not enough. A device that has the current key makes a proof from it (an HMAC over a fixed label, the account and the key's generation). The account keeps the SHA-256 of that proof and asks for the proof with every change of Jake's. The proof travels in the request body and is never logged. Open without it are the three things nobody has a key for: listing a device that waits, the first key of an account that has none, and start over.
+- **Removing a device** starts the next key. First the device that removes shows every device that stays, as it remembers them itself, the ones the removed device could have added first, and asks whether all of them are the person's own. The next key is sealed only for the ones that were confirmed. The same call writes the closing list of the key that ends: who stays, sealed with that key, written once and never replaced. A device goes from one key to the next only through this list, one generation at a time: it has to find itself on it, and takes the next key only from a device the list names. A device that is not on it forgets its keys.
+- **What a removal does not do:** the removed device may still be signed in to the Noyce account, connected over Remote and connected to other services. Those are separate, and the screen says so after a removal. Noyce cannot end the sign-in of one device from another one yet: sign out on that device, and remove it under "Signed-in devices" in Settings.
+- **Start over** deletes Jake from the account: every key, every list of his devices, every closing list and everything sealed with them. Nothing on a computer is deleted; each keeps its own copy, and the first one begins a new key with what it has. Counters only go up, so nothing a device from before still holds passes for something new.
+- **At rest:** a computer keeps its keys and what it remembers of the other devices in an owner-only file. A phone or browser keeps them in the page's own storage on that device.
+
+What this does not protect against, in plain words:
+
+- **A phone or browser trusts noyce.dev.** They run the page that site serves (the Android app loads the same page), so whoever controls the site could read Jake's key there. A computer runs the installed program, and this does not hold for it. The step where a phone or browser asks to join says so.
+- **A device that is approved** can do what an approved device can until it is removed: read everything, let other devices in, remove others and start the next key. A stolen device that is still approved can add a device of its own. That is why a removal asks about every device that stays.
+- **A device that removes itself** made the next key, so it could have kept it. Remove a device you do not trust from another one.
+- **A dishonest server together with a removed device.** The server could put a closing list in place of the real one that the removed device made with the old key, which it still has. A device that was off at the time cannot tell the two apart. Ending this needs a record of who let whom in, signed with the devices' own keys. That is planned for after the launch and not built.
+- **Somebody who is only signed in** (a stolen password) reads nothing and changes nothing of Jake's. They can start over, which removes Jake from the account and nothing from the computers, and they can list waiting devices until the account's 32 places are full, which keeps new devices out for a quarter of an hour at a time.
+- **Names of items** are made with a key that does not change, so a removed device still sees which item changes and when, never what is in it.
+- **Jake's conversation over Remote** is not sealed with this key yet: whether a phone or browser reads it through a computer is decided by the switch "On my phone", as before.
+
 ## Notifications
 
 A push goes through the account's server and the push service of the device (Google, Apple, Mozilla or Microsoft). Both see the kind of event, the agent, the conversation's identifier, which of the account's computers sent it (its random id, which the account's directory has anyway) and a fixed sentence.

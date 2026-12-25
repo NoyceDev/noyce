@@ -567,9 +567,9 @@ fn opens(cloud: &Fake, code: &str) -> bool {
     let copies = world.keys.iter().filter(|it| it.recipient == RECOVERY);
     let newest = copies.max_by_key(|it| it.generation);
     let code = RecoveryCode::parse(code).ok();
-    newest.zip(code).is_some_and(|(row, code)| {
-        code.open_key(OWNER, row.generation, &row.sealed).is_ok()
-    })
+    newest
+        .zip(code)
+        .is_some_and(|(row, code)| code.open_key(OWNER, row.generation, &row.sealed).is_ok())
 }
 
 /// An account with a first device, and its recovery code.
@@ -980,7 +980,10 @@ async fn a_device_the_account_makes_up_is_no_device_of_jakes() {
     removes(&cloud, &mut a, &b.id).await.unwrap();
     assert_eq!(generation(&a), 2);
     assert_eq!(sealed_for(&cloud, 2), ids([&a.id, RECOVERY]));
-    assert!(!cloud.world().listed(&ghost.id), "a row that only waited stayed");
+    assert!(
+        !cloud.world().listed(&ghost.id),
+        "a row that only waited stayed"
+    );
 
     // A list nobody with Jake's key wrote: the one this device has stays.
     {
@@ -1178,7 +1181,10 @@ async fn a_removed_device_has_no_key_no_say_and_no_way_back() {
     cloud.world().put_keys(&kept.id, 3, true, &sealed).unwrap();
     for state in [&mut a, &mut b] {
         look(&cloud, state).await;
-        assert_eq!((generation(state), state.stopped), (2, Some(Stopped::Cannot)));
+        assert_eq!(
+            (generation(state), state.stopped),
+            (2, Some(Stopped::Cannot))
+        );
         assert_eq!(names_of(state), ["desk", "laptop"]);
     }
     *cloud.world() = honest;
@@ -1593,7 +1599,10 @@ async fn jake_is_set_up_once() {
     let (cloud, mut a, code) = first().await;
     // Pressed again at the device that set him up: done already, with the same code.
     assert_eq!(set_up(&cloud, &mut a, &me("desk"), at(1)).await, Ok(()));
-    assert_eq!((a.code.as_str(), cloud.world().keys.len()), (code.as_str(), 2));
+    assert_eq!(
+        (a.code.as_str(), cloud.world().keys.len()),
+        (code.as_str(), 2)
+    );
     // A second device that is signed in does not make a second Jake.
     let mut b = device();
     let was = b.id.clone();
@@ -1841,10 +1850,7 @@ async fn nothing_secret_is_shown_or_printed() {
     older.id = "01".repeat(16);
     identify(&mut older, OWNER).unwrap();
     assert!(ring(&older).is_none() && older.private != a.private);
-    assert_eq!(
-        older.id,
-        device_id(parse_key(&key_of(&older)).unwrap())
-    );
+    assert_eq!(older.id, device_id(parse_key(&key_of(&older)).unwrap()));
 }
 
 /// The numbers one computer has given out.
@@ -2199,10 +2205,7 @@ async fn an_account_that_counts_to_the_end_breaks_nothing() {
     // The account says the newest generation is the largest number there is.
     cloud.world().account().unwrap().generation = i64::MAX;
     let was = cloud.world().keys.len();
-    assert_eq!(
-        refused(removes(&cloud, &mut a, &b.id).await),
-        SAME_MOMENT
-    );
+    assert_eq!(refused(removes(&cloud, &mut a, &b.id).await), SAME_MOMENT);
     assert_eq!(a.members, before.0.members);
     assert!(a.owed.is_none());
     assert_eq!((generation(&a), cloud.world().keys.len()), (1, was));
@@ -2338,7 +2341,11 @@ async fn being_signed_in_changes_nothing_of_jakes() {
         .unwrap();
     let before = format!("{:?}", cloud.world());
     let key = JakeKey::after(1, [1; 32], [2; 32]).unwrap();
-    let one = hex(&theirs.device.seal_key(&key, &theirs.me, [3; 16]).unwrap().sealed);
+    let one = hex(&theirs
+        .device
+        .seal_key(&key, &theirs.me, [3; 16])
+        .unwrap()
+        .sealed);
     let list = Listing {
         version: 3,
         format: 1,
@@ -2394,7 +2401,11 @@ async fn being_signed_in_changes_nothing_of_jakes() {
     let mut forged = row(&stranger, &theirs, &me("mine"), None);
     forged.id.clone_from(&b.id);
     assert_eq!(cloud.list(&forged).await, Err(no("not_its_key")));
-    assert_eq!(format!("{:?}", cloud.world()), before, "the account changed");
+    assert_eq!(
+        format!("{:?}", cloud.world()),
+        before,
+        "the account changed"
+    );
 
     // What it can do is start over. That takes Jake out of the account and off no computer: the
     // desk keeps its keys, stops, and says so.
@@ -2448,12 +2459,16 @@ async fn rows_that_only_wait_fill_the_account_for_a_quarter_of_an_hour_at_most()
         .await
         .unwrap();
     assert!(!cloud.world().listed(&n.id));
-    round(&cloud, &mut n, &me("server"), at(1806)).await.unwrap();
+    round(&cloud, &mut n, &me("server"), at(1806))
+        .await
+        .unwrap();
     assert!(cloud.world().listed(&n.id));
     admit_by_hand(&cloud, &mut a, listed, at(1807))
         .await
         .unwrap();
-    round(&cloud, &mut n, &me("server"), at(1808)).await.unwrap();
+    round(&cloud, &mut n, &me("server"), at(1808))
+        .await
+        .unwrap();
     assert!(holds(&n));
 }
 
@@ -2464,7 +2479,12 @@ async fn a_new_device_is_handed_what_the_one_that_lets_it_in_knows() {
     let c = joined_at(&cloud, &mut b, "phone", 200).await;
     // The phone never saw the desk before today. It knows it from when the desk began, because
     // the desk told the laptop and the laptop told the phone.
-    let seen = |state: &State, id: &str| state.known.get(id).map(|it| it.first_seen - at(0).timestamp());
+    let seen = |state: &State, id: &str| {
+        state
+            .known
+            .get(id)
+            .map(|it| it.first_seen - at(0).timestamp())
+    };
     assert_eq!(
         (seen(&c, &a.id), seen(&c, &b.id), seen(&c, &c.id)),
         (Some(0), Some(101), Some(201))
@@ -2525,7 +2545,11 @@ async fn a_removal_asks_who_stays_and_seals_the_next_key_for_nobody_else() {
         .collect();
     assert_eq!(
         shown,
-        [("tablet", true, 400), ("laptop", false, 101), ("desk", false, 0)]
+        [
+            ("tablet", true, 400),
+            ("laptop", false, 101),
+            ("desk", false, 0)
+        ]
     );
     assert!(asked["confirm"]["alone_since"].is_null());
 
@@ -2567,9 +2591,13 @@ async fn a_removal_asks_who_stays_and_seals_the_next_key_for_nobody_else() {
     assert_eq!((generation(&b), names_of(&b)), (2, vec!["desk", "laptop"]));
     // The one that was only late can be let in again.
     clock(&cloud, 700);
-    let code = begin(&cloud, &mut late, &me("late"), at(700)).await.unwrap();
+    let code = begin(&cloud, &mut late, &me("late"), at(700))
+        .await
+        .unwrap();
     approve(&cloud, &mut b, &code, at(701)).await.unwrap();
-    round(&cloud, &mut late, &me("late"), at(702)).await.unwrap();
+    round(&cloud, &mut late, &me("late"), at(702))
+        .await
+        .unwrap();
     assert!(holds(&late));
 }
 
@@ -2680,7 +2708,10 @@ async fn a_yes_whose_answer_is_lost_is_finished_by_the_same_yes() {
         assert_eq!(sealed(&cloud), 1);
         // And once more: still one, and still a yes.
         let reply = here(&cloud, &mut a, yes.clone()).await;
-        assert_eq!((reply["approved"].as_str(), sealed(&cloud)), (Some("laptop"), 1));
+        assert_eq!(
+            (reply["approved"].as_str(), sealed(&cloud)),
+            (Some("laptop"), 1)
+        );
         // At another device the same code is somebody else's yes.
         let reply = here(&cloud, &mut c, yes).await;
         assert_eq!(reply["message"], ALREADY_IN);
@@ -2925,7 +2956,11 @@ async fn a_device_that_is_a_step_behind_follows_and_tries_again_by_itself() {
     assert_eq!(reply["again"], SAME_MOMENT);
     assert!(reply.get("removed").is_none() && b.owed.is_none());
     let stays = reply["confirm"]["staying"].as_array().unwrap();
-    assert_eq!(stays.len(), 2, "the device the other one removed is still shown");
+    assert_eq!(
+        stays.len(),
+        2,
+        "the device the other one removed is still shown"
+    );
     assert!(cloud.world().listed(&d.id));
     let gone = json!({"op": "remove", "device": d.id, "keep": keep_json(&b, &[&d.id])});
     let reply = here(&cloud, &mut b, gone).await;

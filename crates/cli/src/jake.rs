@@ -344,9 +344,8 @@ fn confirmed(confirm: &Value, typed: &str) -> Option<Value> {
         all.filter(|all| !all.is_empty())?
     };
     // This computer is the one that seals the new key: it is not one of the others.
-    let not_one = |at: &usize| {
-        !(1..=staying.len()).contains(at) || staying[at - 1]["id"] == confirm["me"]
-    };
+    let not_one =
+        |at: &usize| !(1..=staying.len()).contains(at) || staying[at - 1]["id"] == confirm["me"];
     if not_mine.iter().any(not_one) {
         return None;
     }
@@ -651,7 +650,9 @@ mod tests {
         );
         let gone = devices_text(&json!({"on": true, "state": "ready", "removed": "0b1c2d3e44ff"}));
         assert!(gone.starts_with("It was removed from Jake's devices."));
-        assert!(gone.contains("its sign-in to your Noyce account, Remote and connected services are separate"));
+        assert!(gone.contains(
+            "its sign-in to your Noyce account, Remote and connected services are separate"
+        ));
         let removed = devices_text(&json!({
             "on": true, "state": "ready", "recovery": "unsaved", "devices": [],
             "recovery_code": "AAAAA-BBBBB", "note": "Something to know.",
@@ -721,9 +722,15 @@ mod tests {
             let all = keep.as_array().cloned().unwrap_or_default();
             all.iter().map(|it| it["key"].to_string()).collect()
         };
-        assert_eq!(key(&confirmed(&confirm, " Yes\n").unwrap()), ["\"k3\"", "\"k2\"", "\"k1\""]);
+        assert_eq!(
+            key(&confirmed(&confirm, " Yes\n").unwrap()),
+            ["\"k3\"", "\"k2\"", "\"k1\""]
+        );
         // The ones that are not the person's are left out, and so removed with it.
-        assert_eq!(key(&confirmed(&confirm, "1").unwrap()), ["\"k2\"", "\"k1\""]);
+        assert_eq!(
+            key(&confirmed(&confirm, "1").unwrap()),
+            ["\"k2\"", "\"k1\""]
+        );
         assert_eq!(key(&confirmed(&confirm, "1, 2").unwrap()), ["\"k1\""]);
         // Anything else is no yes, and `--yes` is not asked: nothing is removed.
         for typed in ["", "no", "n", "4", "0", "3", "yes please", "1 x"] {

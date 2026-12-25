@@ -79,7 +79,14 @@ async fn a_removed_device_that_is_still_signed_in_gives_no_computer_a_key() {
     let list = kept.members.without(&kept.id);
     let written = |key: &JakeKey, name: &str, salt: u8| {
         let content = list.written();
-        let item = key.write_item(OWNER, name, None, roster::FORMAT, [salt; 16], Some(&content));
+        let item = key.write_item(
+            OWNER,
+            name,
+            None,
+            roster::FORMAT,
+            [salt; 16],
+            Some(&content),
+        );
         listing(&item.unwrap().0)
     };
     let forged = written(&next, roster::NAME, 5);
@@ -117,10 +124,7 @@ async fn a_removed_device_that_is_still_signed_in_gives_no_computer_a_key() {
         );
         let keys = Sealing {
             sender: kept.id.clone(),
-            keys: BTreeMap::from([(
-                2,
-                BTreeMap::from([(laptop.id.clone(), for_laptop.clone())]),
-            )]),
+            keys: BTreeMap::from([(2, BTreeMap::from([(laptop.id.clone(), for_laptop.clone())]))]),
             roster: forged.clone(),
             ..Sealing::default()
         };

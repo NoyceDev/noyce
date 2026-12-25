@@ -71,6 +71,7 @@ jobs:
               - 'web/**/!(SHA256SUMS*|THIRD_PARTY_NOTICES.html)'
               - 'fixtures/**'
               - 'scripts/**'
+              - 'supabase/**'
               - '.github/workflows/ci.yml'
             desktop:
               - 'apps/desktop/**'
@@ -307,6 +308,14 @@ jobs:
       - name: Install ffmpeg
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      # The account's SQL (supabase/migrations) against a Postgres of its own, in a container that
+      # is removed when it stops. The image is named by digest in supabase/tests/images.mjs. Only
+      # Linux runners run Linux containers, and once is enough. e2e/jake-account.spec.ts uses the
+      # same image and PostgREST in whichever Linux shard it falls; on Windows it says by name that
+      # it was skipped.
+      - name: Test the account's SQL against a real Postgres
+        if: runner.os == 'Linux' && matrix.shard == 1
+        run: node --test supabase/tests/*.test.mjs
       - name: Drive the real console against a fixture daemon
         working-directory: web
         run: npm run test:e2e -- --shard=${{ matrix.shard }}/${{ matrix.shards }}

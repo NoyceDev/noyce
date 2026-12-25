@@ -316,7 +316,7 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "Jake's devices",
             &[&supabase],
-            "Which of your devices may read Jake: their names and public keys, and Jake's key sealed for each of them and for your recovery code, looked at every 30 seconds. Your account stores only ciphertext it cannot open. Off unless Noyce was started with NOYCE_JAKE_ACCOUNT=1 and this computer has Jake's key or asked for it.",
+            "Which of your devices may read Jake: their names and public keys, the sealed lists of them, and Jake's key sealed for each of them and for your recovery code, looked at every 30 seconds. With each change goes a proof that this computer has his key; your account keeps a hash of it. Apart from the names and public keys, your account stores only ciphertext it cannot open. Off unless Noyce was started with NOYCE_JAKE_ACCOUNT=1 and this computer has Jake's key or asked for it.",
             Use::from(setup.jake_devices),
         ),
         entry(
