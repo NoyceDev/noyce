@@ -189,7 +189,7 @@ async fn reading_can_be_stopped_and_started_again() {
     let view = reply(&file, &shown, &json!({"stop": true})).await;
     assert!(view["reading"].is_null(), "{view}");
     assert!(
-        view["failed"].as_str().unwrap().contains("Try again"),
+        view["failed"].as_str().unwrap().contains("You stopped it"),
         "{view}"
     );
     let view = reply(&file, &shown, &json!({"again": true})).await;

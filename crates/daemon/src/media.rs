@@ -62,6 +62,7 @@ struct State {
     /// What is being done, and how far it is in percent. `None` when nothing goes on.
     now: Option<(&'static str, u8)>,
     failed: Option<String>,
+    stopped: bool,
     found: Option<Arc<Found>>,
     task: Option<AbortHandle>,
 }
@@ -163,6 +164,7 @@ impl Job {
             "type": "media",
             "reading": state.now.map(|(step, percent)| json!({"step": step, "percent": percent})),
             "failed": state.failed,
+            "stopped": state.stopped,
             "media": media,
             "changes": changes,
             "words": media.and_then(|it| it.words.as_ref()).map(Words::said),
@@ -387,9 +389,9 @@ async fn stop(job: &Job) {
         media
             .notes
             .push("Noyce was stopped before it had read all of this file.".to_owned());
-        if sheets.is_empty() {
-            locked(&job.state).failed =
-                Some("You stopped it. Choose Try again to read it.".to_owned());
+        locked(&job.state).stopped = true;
+        if media.info.is_none() {
+            locked(&job.state).failed = Some("You stopped it.".to_owned());
         }
         job.keep(media, sheets).await;
     }

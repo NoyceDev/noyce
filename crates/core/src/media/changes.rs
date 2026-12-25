@@ -120,6 +120,8 @@ struct Open {
     blank: bool,
     /// Frames since anything moved.
     calm: u64,
+    /// How much differs in the largest step from one frame to the next, and at which frame.
+    step: (usize, u64),
 }
 
 /// Looks at the frames of a video one after the other.
@@ -193,7 +195,8 @@ impl Watch {
             return;
         }
         let off = self.apart(&self.still, frame);
-        let moved = self.apart(&self.last, frame).count > self.of(CALM);
+        let step = self.apart(&self.last, frame).count;
+        let moved = step > self.of(CALM);
         self.last.copy_from_slice(frame);
         let seen = off.count >= self.of(SEEN);
         let blank = seen && blank(frame) && !blank_or_new(&self.still);
@@ -204,11 +207,15 @@ impl Watch {
                     most: off,
                     blank,
                     calm: 0,
+                    step: (step, now),
                 });
             }
             None => {}
             Some(open) => {
                 open.blank |= blank;
+                if step > open.step.0 {
+                    open.step = (step, now);
+                }
                 if seen {
                     open.most.count = open.most.count.max(off.count);
                     open.most.area = around(open.most.area, off.area);
@@ -243,6 +250,12 @@ impl Watch {
             ChangeKind::Scene
         } else {
             ChangeKind::Part
+        };
+        // Something small may move just before the picture is replaced.
+        let from = if what == ChangeKind::Scene {
+            self.time(open.step.1)
+        } else {
+            from
         };
         let change = self.change(from, to, what, open.most);
         // What came a moment ago is gone again: both together are one flash.

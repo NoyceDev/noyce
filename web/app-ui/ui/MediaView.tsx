@@ -18,6 +18,7 @@ interface Plan { from: number; every: number; frames: number; columns: number; r
 interface Found {
   reading: { step: string; percent: number } | null;
   failed: string | null;
+  stopped: boolean;
   media: {
     info: { duration: number; picture: { width: number; height: number; rate: number } | null; sound: string | null } | null;
     plan: Plan | null;
@@ -228,6 +229,7 @@ export function MediaView({ file, read }: { file: { path: string; name: string; 
           </div>
         ))}
         {!found.failed && media?.notes.map((it) => <p key={it} className="doc-note" role="note">{it}</p>)}
+        {!found.failed && found.stopped && <p><button type="button" className="btn sm" onClick={retry}>Read it again</button></p>}
         {media?.info && <p className="faint">{[`${clock(media.info.duration)} long`, media.info.picture && `${media.info.picture.width} x ${media.info.picture.height}`, media.info.picture && `about ${Math.round(media.info.picture.rate)} frames a second`, !media.info.sound && 'no sound'].filter(Boolean).join(', ')}{!found.plays && '. It is too large to play here; open it in another app to play it'}</p>}
         {media?.cues.length ? <section>
           <div className="doc-heading" role="heading" aria-level={3}>Transcript</div>

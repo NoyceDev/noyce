@@ -51,9 +51,9 @@ const test = base.extend<object, { setup: Setup; daemon: Daemon }>({
       const picture = ['-f', 'lavfi', '-i', 'testsrc=s=640x360:r=10:d=2[a];color=red:s=640x360:r=10:d=2[b];[a][b]concat'];
       const sound = ['-f', 'lavfi', '-i', 'sine=440:d=4'];
       // Chromium without the paid codecs plays webm.
-      make('screen.webm', ...picture, ...sound, '-pix_fmt', 'yuv420p');
+      make('screen.webm', ...picture, ...sound, '-c:a', 'libvorbis', '-pix_fmt', 'yuv420p');
       make('memo.mp3', ...sound);
-      await writeFile(path.join(folder, 'screen.srt'), '1\n00:00:02,000 --> 00:00:03,000\nNow it is red.\n');
+      await writeFile(path.join(folder, 'screen.srt'), '1\n00:00:02,500 --> 00:00:03,000\nNow it is red.\n');
     }
     await writeFile(path.join(folder, 'broken.mp4'), 'not a video');
     const daemon = await start(folder);
@@ -111,7 +111,7 @@ test('a screen recording gives the agent sheets and a transcript, and people the
   await expect.poll(sent, { timeout: 30000 }).toContain('Attached files:');
   const text = await textOf(sent(), 'screen.webm');
   expect(text).toContain('screen.webm.sheet-1.jpg');
-  expect(text).toContain('0:02.00: a new picture');
+  expect(text).toMatch(/0:02\.0\d*: a new picture/);
   expect(text).toContain('Now it is red.');
   expect(text).toMatch(/noyce(\.exe)?"? media frame "/);
 
@@ -119,9 +119,9 @@ test('a screen recording gives the agent sheets and a transcript, and people the
   await expect(file.getByRole('button', { name: 'Frame at 0:00.25' })).toBeVisible();
   const shown = file.locator('.img-stage img');
   await expect(shown).toHaveAttribute('alt', /frame at 0:00\.00/);
-  // A time in the transcript shows that frame at full size.
+  // A time in the transcript shows the frame that is on screen then, at full size. WebM rounds times.
   await file.locator('.media-line', { hasText: 'Now it is red.' }).getByRole('button').click();
-  await expect(shown).toHaveAttribute('alt', /frame at 0:02\.00/);
+  await expect(shown).toHaveAttribute('alt', /frame at 0:02\.[45]/);
   const colour = await shown.evaluate((it: HTMLImageElement) => {
     const canvas = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
     canvas.getContext('2d')!.drawImage(it, 320, 180, 1, 1, 0, 0, 1, 1);
@@ -131,7 +131,7 @@ test('a screen recording gives the agent sheets and a transcript, and people the
   expect(colour[2]).toBeGreaterThan(200);
   expect(colour[3]).toBeLessThan(60);
   await file.getByRole('button', { name: 'Next image' }).click();
-  await expect(shown).toHaveAttribute('alt', /frame at 0:02\.2/);
+  await expect(shown).toHaveAttribute('alt', /frame at 0:02\.[67]/);
 
   await file.getByRole('button', { name: 'Add frame to message' }).click();
   await expect(page.locator('.composer textarea')).toHaveValue(/^The frame at 0:02\.\d+ of `.*screen\.webm`, attached as `screen-frame-\d+\.jpg`:/);
@@ -144,7 +144,7 @@ test('a screen recording gives the agent sheets and a transcript, and people the
   await video.evaluate((it: HTMLVideoElement) => { it.pause(); it.currentTime = 1; });
   await expect.poll(() => video.evaluate((it: HTMLVideoElement) => it.seeking)).toBe(false);
   await file.getByRole('button', { name: 'Show this frame' }).click();
-  await expect(shown).toHaveAttribute('alt', /frame at 0:01\.00/);
+  await expect(shown).toHaveAttribute('alt', /frame at 0:0(0\.9|1\.0)/);
 
   // What an issue gets.
   const downloads: string[] = [];
@@ -171,6 +171,8 @@ test('speech is written down here, and the person can send before that is done o
   await expect(file.getByText('Noyce was stopped before it had read all of this file.')).toBeVisible();
   expect(await textOf(sent(), 'memo.mp3')).toContain('stopped before');
   await rm(slow);
+  await file.getByRole('button', { name: 'Read it again' }).click();
+  await expect(file.getByText('The page turns red.')).toBeVisible();
 });
 
 test('the transcript of a recording says it is made by a model', async ({ page, openApp, setup }) => {
@@ -206,7 +208,7 @@ test('the viewer fits a phone and passes WCAG AA in both themes', async ({ page,
       await expect(file.locator('.media-line').first()).toBeVisible();
       if (name === 'screen.webm') {
         await file.getByRole('button', { name: 'Frame at 0:00.50' }).click();
-        await expect(file.locator('.img-stage img')).toHaveAttribute('alt', /0:00\.50/);
+        await expect(file.locator('.img-stage img')).toHaveAttribute('alt', /0:00\.[45]/);
       }
       const over = await file.locator('.doc-view').evaluate((el) => el.scrollWidth - el.clientWidth);
       expect(over, name).toBeLessThanOrEqual(0);

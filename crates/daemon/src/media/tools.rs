@@ -217,14 +217,17 @@ pub(crate) async fn frames(
         drawn(file, info, from).await?
     };
     let skipped = seconds(from - start);
-    // At every step the frame that is shown then; the last one stays until the end.
-    let steps = |rate: &str| {
-        format!("fps={rate}:round=up:start_time={skipped},tpad=stop=-1:stop_mode=clone,setpts=N")
+    // A sheet has the frame that is shown at each step. What is compared has every frame, and the
+    // nearest step says best when it came. The last frame stays until the end.
+    let steps = |rate: &str, round: &str| {
+        format!(
+            "fps={rate}:round={round}:start_time={skipped},tpad=stop=-1:stop_mode=clone,setpts=N"
+        )
     };
     let graph = format!(
         "[0:V:0]split[a][b];[a]{},scale={wide}:{high}:flags=area,format=gray[x];[b]{},scale={}:{}:flags=area,format=rgb24[y]",
-        steps(&format!("{rate:.6}")),
-        steps(&format!("1000/{}", plan.every)),
+        steps(&format!("{rate:.6}"), "near"),
+        steps(&format!("1000/{}", plan.every), "up"),
         plan.width,
         plan.height,
     );
