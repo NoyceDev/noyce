@@ -116,21 +116,30 @@ pub fn seal(
         return Err(CredentialSyncError::TooLarge);
     }
     let salt = encode_hex(&salt);
-    let source = RemoteKeyPair::from_private(source_private);
-    let mut channel = RemoteChannel::new(
-        &source,
-        recipient_public,
+    let ciphertext = seal_in(
         &room(ctx, &salt)?,
-        PeerRole::Desktop,
-    )
-    .map_err(|_| CredentialSyncError::InvalidKey)?;
+        source_private,
+        recipient_public,
+        plaintext,
+    )?;
+    Ok(Sealed { salt, ciphertext })
+}
+
+/// Seals one message from the holder of `source_private` to that of `recipient_public`, with a key
+/// that is only used in `room`. The room has to be another one each time. Answers in hex.
+pub(crate) fn seal_in(
+    room: &str,
+    source_private: [u8; 32],
+    recipient_public: [u8; 32],
+    plaintext: &[u8],
+) -> Result<String, CredentialSyncError> {
+    let source = RemoteKeyPair::from_private(source_private);
+    let mut channel = RemoteChannel::new(&source, recipient_public, room, PeerRole::Desktop)
+        .map_err(|_| CredentialSyncError::InvalidKey)?;
     let frame = channel
         .seal(plaintext)
         .map_err(|_| CredentialSyncError::Unauthenticated)?;
-    Ok(Sealed {
-        salt,
-        ciphertext: frame.ciphertext,
-    })
+    Ok(frame.ciphertext)
 }
 
 /// Opens an envelope sealed for this host by the holder of `source_public`.
@@ -148,19 +157,29 @@ pub fn open(
     if !salt_ok || sealed.ciphertext.len() > 2 * (MAX_PLAINTEXT + 16) {
         return Err(CredentialSyncError::Unauthenticated);
     }
-    let recipient = RemoteKeyPair::from_private(recipient_private);
-    let mut channel = RemoteChannel::new(
-        &recipient,
-        source_public,
+    open_in(
         &room(ctx, &sealed.salt)?,
-        PeerRole::Phone,
+        recipient_private,
+        source_public,
+        sealed.ciphertext.clone(),
     )
-    .map_err(|_| CredentialSyncError::InvalidKey)?;
+}
+
+/// Opens what [`seal_in`] sealed in `room` with the key of `source_public`.
+pub(crate) fn open_in(
+    room: &str,
+    recipient_private: [u8; 32],
+    source_public: [u8; 32],
+    ciphertext: String,
+) -> Result<Vec<u8>, CredentialSyncError> {
+    let recipient = RemoteKeyPair::from_private(recipient_private);
+    let mut channel = RemoteChannel::new(&recipient, source_public, room, PeerRole::Phone)
+        .map_err(|_| CredentialSyncError::InvalidKey)?;
     channel
         .open(&EncryptedRemoteFrame {
             sequence_num: 1,
             nonce: first_nonce(),
-            ciphertext: sealed.ciphertext.clone(),
+            ciphertext,
         })
         .map_err(|_| CredentialSyncError::Unauthenticated)
 }

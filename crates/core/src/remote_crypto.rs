@@ -220,7 +220,7 @@ fn sequence_nonce(sequence: u32) -> [u8; 12] {
     nonce
 }
 
-fn mac(key: &[u8], data: &[u8]) -> Result<[u8; 32], RemoteCryptoError> {
+pub(crate) fn mac(key: &[u8], data: &[u8]) -> Result<[u8; 32], RemoteCryptoError> {
     let mut instance = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
         .map_err(|_| RemoteCryptoError::KeyDerivation)?;
     instance.update(data);
