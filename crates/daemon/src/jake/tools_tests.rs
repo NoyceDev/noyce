@@ -509,7 +509,7 @@ fn every_command_of_the_app_is_his_or_kept_for_the_person() {
         plugin_update     \
          \
          agent_graph_session  browser_library browser_poll browser_reply \
-        browser_waiting  chat_image  conflict_notify \
+        browser_waiting  chat_image chat_find  conflict_notify \
           dictation_transcribe folder_place  \
          lsp_cancel lsp_diagnostics pr_loop_draft review_drafts  \
         switch_target";
