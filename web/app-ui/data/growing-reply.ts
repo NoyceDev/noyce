@@ -6,11 +6,9 @@ export type Written = { hosted: boolean; at: number; /** Null: as before. */ tex
 /** A reply still being written, and the newest finished one it comes after. */
 export type Growing = { text: string; last: string | null };
 
-/** What to show after an answer; `leave` when it will be replaced or was given up, and may stay only a moment longer. */
-export function nextGrowing(now: Growing | null, answer: Written, text: string): { show: Growing | null; leave: boolean } {
-  if (!answer.stored && text) return { show: { text, last: answer.last ?? null }, leave: false };
-  return { show: now, leave: now !== null };
-}
+/** What to show after an answer: what is shown stays when it is stored or was given up. */
+export const nextGrowing = (now: Growing | null, answer: Written, text: string): Growing | null =>
+  (!answer.stored && text ? { text, last: answer.last ?? null } : now);
 
 /** Whether the finished message is in the chat: then it is shown instead, in the same drawing. */
 export function isFinished(growing: Growing, messages: readonly Message[]): boolean {
