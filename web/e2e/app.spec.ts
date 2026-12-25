@@ -1609,6 +1609,73 @@ test('only the newest messages load first, and earlier ones load as you scroll u
   await expect(page.locator('.chat-column').getByText('message number 100', { exact: true })).toHaveCount(1);
 });
 
+test('a chat that hit no limit says nothing about resuming when the check for it fails', async ({ page, openApp }) => {
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const it of body.sessions || []) it.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+  let failed = 0;
+  await page.route('**/api/v1/command', (route) => {
+    if (route.request().postDataJSON()?.type !== 'schedules') return route.fallback();
+    failed += 1;
+    return route.abort();
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  await expect.poll(() => failed).toBeGreaterThan(1);
+  await page.waitForTimeout(500);
+  await expect(page.locator('[aria-label="Resume on reset"]')).toHaveCount(0);
+});
+
+test('sending does not move a reader who scrolled up, and one press goes back to the newest message', async ({ page, openApp }) => {
+  await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
+  await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
+  const event = (n: number, text = `message number ${n}`) => ({ event_id: `e${n}`, session_id: 's', turn_index: n, role: n % 2 ? 'assistant' : 'user', content: text, tool_name: null, status: null, created_at: new Date(Date.UTC(2026, 10, 1, 0, 0, n)).toISOString() });
+  const all = Array.from({ length: 100 }, (_, i) => event(i + 1));
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({ json: all }));
+  await page.route(/\/api\/v1\/sessions\?page=1/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const it of body.sessions || []) it.managed = true;
+    return route.fulfill({ response, json: body });
+  });
+  let sent = 0;
+  await page.route(/\/api\/v1\/sessions\/[^/]+\/prompt$/, (route) => {
+    sent += 1;
+    all.push(event(100 + 2 * sent, (route.request().postDataJSON() as { text: string }).text));
+    return route.fulfill({ json: { status: 'sent' } });
+  });
+  await openApp();
+  await page.locator('.chat-row').first().click();
+  const chat = page.locator('.chat-scroll');
+  await expect(chat.getByText('message number 100', { exact: true })).toBeVisible();
+  const latest = page.getByRole('button', { name: 'Go to the latest message' });
+  await expect(latest).toHaveCount(0);
+
+  await chat.evaluate((el) => { el.scrollTop = 600; });
+  const box = page.locator('#composer-input');
+  await box.fill('one more thing');
+  await box.press('Enter');
+  await expect(chat.getByText('one more thing')).toHaveCount(1);
+  await expect.poll(() => sent).toBe(1);
+  await page.waitForTimeout(500);
+  expect(await chat.evaluate((el) => el.scrollTop)).toBe(600);
+  await expect(latest).toBeVisible();
+
+  if (process.env.CHAT_SHOTS) await page.screenshot({ path: `${process.env.CHAT_SHOTS}/latest-chat.png` });
+  await latest.click();
+  await expect(chat.getByText('one more thing')).toBeInViewport();
+  await expect(latest).toHaveCount(0);
+  // At the end, a message that is sent stays in view as before.
+  await box.fill('and this');
+  await box.press('Enter');
+  await expect(chat.getByText('and this')).toBeInViewport();
+  await expect(latest).toHaveCount(0);
+});
+
 test('the chat shows what the agent thought, groups its tool steps, and lists tool screenshots', async ({ page, openApp }) => {
   const at = (n: number) => new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString();
   await page.route(/\/api\/v1\/sessions\/[^/]+\/chat(\?.*)?$/, (route) => route.fulfill({
