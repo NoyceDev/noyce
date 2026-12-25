@@ -22,10 +22,15 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// The folder by its real path, in the form Git reads and writes on Windows too.
+fn real(home: &tempfile::TempDir) -> PathBuf {
+    crate::update::plain(home.path().canonicalize().expect("path"))
+}
+
 /// A repository with one commit: `kept.txt`, `edited.txt`, `gone.txt` and a rule for `*.log`.
 fn repo() -> (tempfile::TempDir, PathBuf) {
     let home = tempfile::tempdir().expect("dir");
-    let top = home.path().canonicalize().expect("path").join("app");
+    let top = real(&home).join("app");
     std::fs::create_dir(&top).expect("top");
     git_in(&top, &["init", "-q", "-b", "main"]);
     // Whatever this computer is set to, these repositories store what is on disk.
@@ -155,7 +160,7 @@ async fn a_picture_outlives_a_clean_up_of_the_repository_until_its_ref_goes() {
 #[tokio::test]
 async fn a_worktree_has_its_own_files_and_its_pictures_stay_when_it_is_removed() {
     let (home, top) = repo();
-    let tree = home.path().canonicalize().expect("path").join("tree");
+    let tree = real(&home).join("tree");
     let spelled = tree.to_string_lossy().into_owned();
     git_in(&top, &["worktree", "add", "-q", "-b", "side", &spelled]);
     write(&tree, "edited.txt", "in the worktree\n");
