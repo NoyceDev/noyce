@@ -300,7 +300,8 @@ async fn what_none_of_the_persons_devices_wrote_changes_nothing_here() {
         .unwrap()
         .1
         .clone();
-    let lies: [(&str, Box<dyn Fn(&mut Item)>); 5] = [
+    type Lie = Box<dyn Fn(&mut Item)>;
+    let lies: [(&str, Lie); 5] = [
         (
             "an older version again",
             Box::new(|it| *it = good(&names[0])),
@@ -478,10 +479,8 @@ async fn a_computer_that_was_off_for_long_learns_of_deletions_that_were_cleared_
     assert_eq!(copy["row/jake_message/m2"]["text"], "m2");
     // The same message once more starts as a new one.
     one.hears("m2").await;
-    one.account
-        .pull(&one.seat, cloud.kept().swept)
-        .await
-        .unwrap();
+    let swept = cloud.kept().swept;
+    one.account.pull(&one.seat, swept).await.unwrap();
     one.push().await.unwrap();
     two.pull().await;
     assert!(two.rows().await.contains_key("jake_message/m2"));

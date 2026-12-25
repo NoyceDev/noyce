@@ -345,7 +345,7 @@ impl Kept {
                 }
                 return Ok(json!(new));
             }
-            other => panic!("the account has no {other}"),
+            other => unreachable!("the account has no {other}"),
         }
         Ok(self.told())
     }
@@ -683,11 +683,11 @@ pub(super) async fn until(
     on: &[&Computer],
     ready: impl AsyncFn() -> bool,
 ) -> u64 {
-    for secs in 0..600 {
-        if ready().await {
-            return secs;
-        }
+    let mut secs = 0;
+    while !ready().await {
+        assert!(secs < 600, "it did not come to that in ten minutes");
         run(cloud, on, 1).await;
+        secs += 1;
     }
-    panic!("it did not come to that in ten minutes");
+    secs
 }

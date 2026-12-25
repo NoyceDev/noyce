@@ -98,7 +98,7 @@ async fn a_computer_that_waits_asks_one_small_question_every_ten_seconds() {
     alone!("a_computer_that_waits_asks_one_small_question_every_ten_seconds");
     let (cloud, one, two) = two().await;
     run(&cloud, &[&one, &two], 3).await;
-    (cloud.asked(&id(1)), cloud.asked(&id(2)));
+    let _ = (cloud.asked(&id(1)), cloud.asked(&id(2)));
     let position = cloud.kept().position;
     run(&cloud, &[&one, &two], 600).await;
     assert_eq!(cloud.asked(&id(2)), vec!["noyce_jake_home"; 60]);
