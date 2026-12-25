@@ -69,11 +69,13 @@ test('AccountSource signs out after removing the push address, even when removal
   '../../lib/widget-bridge':{publishWidgetSnapshot(){},clearWidgets(){},hasWidgets:()=>false},
   './remote':{RemoteLink:class{desktopId='';start(){}onChange(){}reconnect(){steps.push('reconnect');}}},
   './outbox':{Outbox:class{async reload(){}},clearOutbox:async()=>{steps.push('clearOutbox');}},
+  // Jake's key, as this device keeps it in memory to ask him sealed over Remote.
+  './jake-sealed':{JakeSealed:class{forget(){steps.push('forgetSealed');}ask(){return null;}}},
   '../ui/drafts':{drafts:{clearAll(){steps.push('clearDrafts');}}},
  };
  const context={exports:{},require:(name)=>modules[name]||{},console,setTimeout,clearTimeout};
  vm.runInNewContext(compile('../app-ui/data/account.ts'),context);
  const source=new context.exports.AccountSource();
  await source.account.signOut();
-  assert.deepEqual(steps,['removePush','forgetDevice','forgetJake','clearOutbox','clearDrafts','signOut local','reconnect']);
+  assert.deepEqual(steps,['removePush','forgetDevice','forgetSealed','forgetJake','clearOutbox','clearDrafts','signOut local','reconnect']);
 });
