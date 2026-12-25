@@ -980,6 +980,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* Under the field, as wide as the form, without widening it. */
 .pair-error { flex-basis: 100%; width: 0; min-width: 100%; margin: 0; }
 .pair-own { font-size: calc(14px * var(--text-scale, 1)); letter-spacing: 0.02em; padding: 4px 8px; user-select: all; white-space: nowrap; }
+/* A recovery code is longer than a narrow phone is wide: it breaks after a group. */
+.pair-own.wraps { white-space: normal; }
 .pair-warn { color: var(--warn); }
 
 /* Pages (Insights, Automations) */
