@@ -106,6 +106,17 @@ test('a daemon copy that exits early is started once more, then the wait ends at
   assert.equal(spawns, 2);
 });
 
+test('no daemon is started again once Noyce quits', async () => {
+  const { startDaemon } = require('../dist/daemon-client.js');
+  assert.equal(await startDaemon(() => null, async () => assert.fail('nothing to wait for'), 5000, 20), null);
+  let spawns = 0;
+  const quitsMeanwhile = () => (++spawns === 1 ? { exitedEarly: () => true } : null);
+  const began = Date.now();
+  assert.equal(await startDaemon(quitsMeanwhile, async () => null, 10_000, 20), null);
+  assert.equal(spawns, 2);
+  assert.ok(Date.now() - began < 5000, 'the wait ends with it');
+});
+
 test('only a started child that has not exited counts as running', async () => {
   const { childRunning } = require('../dist/daemon-client.js');
   const { spawn } = require('node:child_process');
