@@ -618,7 +618,11 @@ pub(crate) async fn clear_trust_at(path: std::path::PathBuf) -> Result<(), Remot
 }
 
 /// Keeps the key a paired phone made for its notifications.
-async fn save_push_key(db: &Arc<Mutex<Database>>, request: &Value, device: String) -> Value {
+pub(crate) async fn save_push_key(
+    db: &Arc<Mutex<Database>>,
+    request: &Value,
+    device: String,
+) -> Value {
     let word = |key: &str| request[key].as_str().unwrap_or_default().to_owned();
     let (kid, key) = (word("kid"), word("key"));
     let is_hex = crate::account_devices::is_hex;
@@ -706,6 +710,10 @@ async fn run_connection(
                 // Remote let this device in: that says it is signed in, nothing about Jake's key.
                 let far = crate::jake::devices::Asked::Far;
                 return crate::jake::devices::command(&db, &value, far).await;
+            }
+            if kind == "jake" {
+                // Once he is in the account, only what is sealed with his key is answered.
+                return crate::jake::sealed::command(&db, value, &device).await;
             }
             if let Some(refusal) = remote_device_refusal(&value) {
                 return refusal;
@@ -960,7 +968,9 @@ fn assemble_upload_chunk(buffer: &mut String, part: &Value) -> Result<Option<Val
     }
     let value: Value = serde_json::from_str(&std::mem::take(buffer)).map_err(|_| ())?;
     let kind = value.get("type").and_then(Value::as_str);
-    if !matches!(kind, Some("upload_attachment" | "jake_peer")) {
+    // A file for Jake comes sealed with his key, inside a request to him.
+    let to_jake = kind == Some("jake") && value["op"] == "sealed";
+    if !to_jake && !matches!(kind, Some("upload_attachment" | "jake_peer")) {
         return Err(());
     }
     Ok(Some(value))
@@ -1443,8 +1453,9 @@ pub(crate) async fn dispatch_with_origin(
         crate::remote_scope::remember_terminal(&asked, &response);
     }
     if origin == CommandOrigin::Remote && crate::remote_scope::needs_remote_filter(&kind) {
+        let his = crate::jake::sealed::came_sealed();
         response = crate::reads::read(db, move |guard| {
-            crate::remote_scope::filter_remote_reply(guard, &mut response);
+            crate::remote_scope::filter_remote_reply_for(guard, &mut response, his);
             response
         })
         .await
@@ -1458,8 +1469,10 @@ pub(crate) async fn dispatch_with_origin(
 /// then also checked by its real path there (`remote_scope::machine_link_refusal`).
 async fn remote_scope_refusal(db: &Arc<Mutex<Database>>, request: &Value) -> Option<Value> {
     let asked = request.clone();
+    // Read here: the check runs on another thread, which does not know who asked.
+    let his = crate::jake::sealed::came_sealed();
     let checked = crate::reads::read(db, move |guard| {
-        crate::remote_scope::remote_refusal(guard, &asked)
+        crate::remote_scope::remote_refusal_for(guard, &asked, his)
             .ok_or_else(|| crate::remote_scope::machine_folders(guard, &asked))
     })
     .await;

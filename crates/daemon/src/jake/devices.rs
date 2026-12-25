@@ -1651,6 +1651,22 @@ pub(crate) fn used_in(home: &Path) -> bool {
     on() && follows(&load(&home.join(STATE_FILE)))
 }
 
+/// Jake's keys on this computer, for what goes out over Remote ([`super::sealed`]): the account
+/// they belong to, and the keys. `None` when this computer never took his key from the account.
+/// No keys when it was removed or cannot follow to the newest one: it then has older keys at
+/// most, as a removed device has.
+pub(super) fn keys_here() -> Option<(String, Option<Keyring>)> {
+    if !on() {
+        return None;
+    }
+    let state = load(&state_path());
+    if state.stopped.is_some() {
+        return Some((state.owner, None));
+    }
+    let ring = ring(&state)?;
+    Some((state.owner, Some(ring)))
+}
+
 /// Whether this device has something to look for in the account: an answer to its code, the key
 /// from the device that lets it in, news for the keys it has, or a step it still owes.
 fn follows(state: &State) -> bool {

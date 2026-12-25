@@ -177,6 +177,7 @@ pub(crate) async fn once(
     };
     let (database, chat, id) = (Arc::clone(db), chat.to_owned(), id.to_owned());
     let work = crate::project_trust::carried(work);
+    let work = crate::jake::sealed::carried(work);
     tokio::spawn(async move {
         let reply = work.await;
         if let Some(ends) = ends {

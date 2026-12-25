@@ -32,6 +32,7 @@ mod places;
 mod projects_ready;
 mod remind;
 mod review;
+pub(crate) mod sealed;
 mod shell;
 pub(crate) mod sign_ins;
 mod spot;
@@ -51,6 +52,8 @@ mod far_tests;
 mod guest_tests;
 #[cfg(test)]
 mod outbox_tests;
+#[cfg(test)]
+mod sealed_tests;
 #[cfg(test)]
 #[cfg(unix)]
 mod shell_tests;

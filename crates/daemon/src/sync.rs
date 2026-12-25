@@ -551,11 +551,18 @@ async fn push_notifications_to_url(
     let paired = devices["devices"].as_array();
     keys.retain(|key| paired.is_some_and(|all| all.iter().any(|it| it["id"] == *key.device)));
     let desktop = devices["desktop_id"].as_str().unwrap_or_default();
+    // Once Jake is in the account, his words are sealed only for phones that showed his key.
+    let his = crate::jake::sealed::push_keys(&keys);
     for (notice, said) in pending {
+        let to = if notice.conversation_id == noyce_store::JAKE {
+            &his
+        } else {
+            &keys
+        };
         let response = client
             .post(format!("{base_url}/api/push/send"))
             .bearer_auth(&auth.access_token)
-            .json(&push_body(&notice, said.as_ref(), desktop, &keys))
+            .json(&push_body(&notice, said.as_ref(), desktop, to))
             .send()
             .await?;
         let status = response.status();
