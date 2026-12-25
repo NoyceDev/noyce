@@ -20,6 +20,8 @@ use tokio::sync::Mutex;
 type Db = Arc<Mutex<Database>>;
 
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// Seconds between looks while no turn is open and nothing changed.
+const REST: u8 = 5;
 /// Looks in a row an agent has to be quiet before its turn counts as over.
 const QUIET_LOOKS: u8 = 2;
 /// A turn whose prompt never shows up in the agent's own history ends after this long.
@@ -283,14 +285,45 @@ async fn compare(db: &Db, turn: &mut TurnFiles, picture: Option<Picture>) -> Res
 pub(crate) async fn serve(db: Db) {
     let mut ticker = tokio::time::interval(LOOK_EVERY);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut news = crate::changes::subscribe();
+    let (mut open, mut rested) = (true, 0);
     loop {
         ticker.tick().await;
-        look(&db).await;
+        let changed = is_news(&mut news);
+        if !is_due(open, changed, &mut rested) {
+            continue;
+        }
+        open = look(&db).await;
         clean_if_due(&db).await;
     }
 }
 
-async fn look(db: &Db) {
+/// Whether anything was announced since the last time.
+fn is_news(news: &mut tokio::sync::broadcast::Receiver<crate::changes::Change>) -> bool {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut any = false;
+    while !matches!(
+        news.try_recv(),
+        Err(TryRecvError::Empty | TryRecvError::Closed)
+    ) {
+        any = true;
+    }
+    any
+}
+
+/// A turn begins with something an agent wrote, which is announced. With none open, nothing else
+/// has to be asked of the database every second.
+const fn is_due(open: bool, changed: bool, rested: &mut u8) -> bool {
+    *rested += 1;
+    let due = open || changed || *rested >= REST;
+    if due {
+        *rested = 0;
+    }
+    due
+}
+
+/// Answers whether a turn is open, or may be.
+async fn look(db: &Db) -> bool {
     let read = reads::read(db, |db| {
         let mut open = Vec::new();
         for turn in db.open_turn_files()? {
@@ -300,9 +333,11 @@ async fn look(db: &Db) {
         Ok::<_, noyce_store::Error>((db.working_chats()?, open))
     });
     let Some(Ok((working, open))) = read.await else {
-        return;
+        return true;
     };
+    let mut any = !open.is_empty();
     let (began, over, missed) = judge(&mut seen(), working, open, Utc::now());
+    any |= !began.is_empty();
     for chat in began {
         spawn_begin(db, &chat, true);
     }
@@ -329,6 +364,7 @@ async fn look(db: &Db) {
             end(&db, turn, None, None).await;
         });
     }
+    any
 }
 
 /// From one look at the chats at work and the turns that go on (each with whether its message is
