@@ -502,33 +502,32 @@ mod tests {
     /// The owner's condition: pinned and snoozed chats must not make the list slower. Counted in
     /// SQLite's own steps, which are the same on a busy computer.
     #[test]
-    fn pinned_and_snoozed_chats_do_not_make_the_list_read_every_chat_again() {
-        const CHATS: usize = 2000;
-        let db = many(CHATS);
-        let steps = || crate::idle_cost_tests::counted(&db, 1, read_list);
-        let plain = steps();
-        for n in 1..=20 {
-            db.snooze_chat(
-                &format!("s{n}"),
-                Some(at("2026-12-26T09:00:00Z")),
-                false,
-                at(NOW),
-            )
-            .unwrap();
-        }
-        let snoozed = steps();
+    fn pinned_and_snoozed_chats_cost_the_list_next_to_nothing() {
+        // The steps of the plain list, and what 20 snoozed and then 20 pinned chats add. They are
+        // on the page already, so no row is added.
+        let added = |chats_in_all: usize| {
+            let db = many(chats_in_all);
+            let steps = || crate::idle_cost_tests::counted(&db, 1, read_list);
+            let plain = steps();
+            for n in 1..=20 {
+                let until = Some(at("2026-12-26T09:00:00Z"));
+                db.snooze_chat(&format!("s{n}"), until, false, at(NOW))
+                    .unwrap();
+            }
+            let snoozed = steps();
+            for n in 1..=20 {
+                db.pin_chat(&format!("s{n}"), true, at(NOW)).unwrap();
+            }
+            (plain, snoozed.abs_diff(plain), steps().abs_diff(plain))
+        };
+        let (few, many) = (added(1000), added(3000));
+        println!("plain, 20 snoozed, 20 pinned: {few:?} with 1000 chats, {many:?} with 3000");
+        assert!(few.1 < 50 && many.1 < 50, "snoozed: {few:?}, {many:?}");
+        // With pins each further chat may cost 2% more than without. It is 1%, for looking up the
+        // person's own chats among the pins; another pass over all chats took 6% and more.
         assert!(
-            snoozed.abs_diff(plain) < 50,
-            "snoozed {snoozed}, plain {plain}"
-        );
-        // These are on the page already, so all that is added is the search for them.
-        for n in 1..=20 {
-            db.pin_chat(&format!("s{n}"), true, at(NOW)).unwrap();
-        }
-        let pinned = steps();
-        assert!(
-            pinned < plain + CHATS as u64,
-            "pinned {pinned}, plain {plain}: every chat was read again"
+            (many.2 - few.2) * 50 < many.0 - few.0,
+            "pinned: {few:?}, {many:?}"
         );
     }
 
