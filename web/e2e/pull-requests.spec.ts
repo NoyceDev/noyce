@@ -122,7 +122,12 @@ for (const theme of ['light', 'dark'] as const) {
     await setTheme(page, theme);
     await page.evaluate(() => { window.location.hash = '#/pulls'; });
     await expect(page.locator('.pulls-row')).toHaveCount(3);
-    if (process.env.PULLS_SHOTS) await page.screenshot({ path: `${process.env.PULLS_SHOTS}/pulls-${theme}.png`, fullPage: true });
+    // The page fades in: colours are read once it is there.
+    await page.locator('.pulls-page').evaluate(async (el) => { for (let at: Element | null = el; at; at = at.parentElement) await Promise.all(at.getAnimations().map((it) => it.finished)); });
+    if (process.env.PULLS_SHOTS) for (const [width, height] of [[1280, 800], [320, 1500], [320, 700]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.screenshot({ path: `${process.env.PULLS_SHOTS}/pulls-${theme}-${width}-${height}.png` });
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
     expect(await page.locator('.pulls-page').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     for (const button of await page.locator('.pulls-page button').all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
