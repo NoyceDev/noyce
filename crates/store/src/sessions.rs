@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// What an agent finished a turn with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedMessage {
+    /// Its event in the chat.
+    pub id: String,
+    /// The agent that wrote it.
+    pub agent: String,
+    /// All of it.
+    pub text: String,
+    /// When.
+    pub at: DateTime<Utc>,
+}
+
 /// Enriched session item for UI list with project name and clean state.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionListItem {
@@ -190,25 +203,46 @@ impl Database {
     /// # Errors
     /// Returns [`Error`] if the query fails.
     pub fn finished_answer(&self, id: &str, since: DateTime<Utc>) -> Result<Option<String>, Error> {
+        Ok(self.finished_message(id, since)?.map(|it| it.text))
+    }
+
+    /// [`Self::finished_answer`] with what a phone needs to show it as the message it is.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if the query fails.
+    pub fn finished_message(
+        &self,
+        id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Option<FinishedMessage>, Error> {
         let root = self.conversation_id(id)?;
-        let last: Option<(String, String, DateTime<Utc>)> = self
+        let last: Option<(String, FinishedMessage)> = self
             .conn
             .query_row(
-                "SELECT session_id, content, created_at FROM chat_event
+                "SELECT session_id, event_id, content, created_at,
+                    (SELECT agent FROM session WHERE id=session_id) FROM chat_event
                  WHERE role='assistant' AND trim(content) <> '' AND session_id IN (
                     SELECT native_id FROM conversation_member WHERE conversation_id=?1
                     UNION SELECT ?2)
                  ORDER BY created_at DESC, turn_index DESC LIMIT 1",
                 [root.as_str(), id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    let message = FinishedMessage {
+                        id: row.get(1)?,
+                        text: row.get(2)?,
+                        at: row.get(3)?,
+                        agent: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    };
+                    Ok((row.get(0)?, message))
+                },
             )
             .optional()?;
-        let Some((session, text, _)) = last.filter(|(_, _, at)| *at > since) else {
+        let Some((session, message)) = last.filter(|(_, it)| it.at > since) else {
             return Ok(None);
         };
         // While it works, its newest message is only what it said on the way.
         let idle = self.session_state(&session)? == Some(SessionState::Idle);
-        Ok(idle.then_some(text))
+        Ok(idle.then_some(message))
     }
 
     /// Reads the last observed activity for incremental parsing.
