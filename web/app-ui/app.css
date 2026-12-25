@@ -4229,20 +4229,21 @@ html[data-resizing='true'] body { user-select: none; }
   .edit-from-label { display: inline; }
 }
 /* What a finished turn changed, and where the chat went back. */
-.turn-files { align-self: flex-start; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: -8px 0 0; padding: 4px 8px 4px 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font-size: var(--t-small); text-align: left; }
+.turn-files { align-self: flex-start; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: -8px 0 0; padding: 4px 8px 4px 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font-size: var(--t-small); text-align: left; white-space: normal; }
 button.turn-files { min-height: 32px; cursor: pointer; }
 button.turn-files:hover { color: var(--text); }
 button.turn-files:hover > span:first-of-type { text-decoration: underline; text-underline-offset: 2px; }
 .turn-files .diff-stat { display: inline; }
 .earlier { display: grid; gap: var(--s3); min-width: 0; }
 .earlier-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px var(--s3); }
-.earlier-open { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font-size: var(--t-small); text-align: left; cursor: pointer; }
+.earlier-open { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font-size: var(--t-small); text-align: left; white-space: normal; cursor: pointer; }
 .earlier-open:hover { color: var(--text); background: var(--hover); }
 .earlier-body { display: flex; flex-direction: column; gap: 20px; min-width: 0; padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--raised); }
 .earlier-body > .btn { align-self: center; }
 .earlier-body p { margin: 0; }
 /* Over the message box while a message is edited. */
-.edit-bar { display: grid; gap: var(--s2); margin-bottom: var(--s2); padding: var(--s2) var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--raised); color: var(--text-2); font-size: var(--t-small); overflow-wrap: anywhere; }
+.chat-composer > .edit-bar { margin-bottom: var(--s2); }
+.edit-bar { display: grid; gap: var(--s2); padding: var(--s2) var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--raised); color: var(--text-2); font-size: var(--t-small); overflow-wrap: anywhere; }
 .edit-bar p { margin: 0; }
 .edit-bar-head { display: flex; align-items: center; gap: var(--s2); }
 .edit-bar-head > svg { flex: none; }

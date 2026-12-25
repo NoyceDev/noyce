@@ -18,14 +18,20 @@ const LOOK = {
 
 type Mock = { files: unknown; why?: string; asked: Record<string, unknown>[]; sent: string[]; back: boolean; refuse?: string };
 
-async function openChat(page: Page, openApp: (hash?: string) => Promise<void>, more: Partial<Mock> = {}): Promise<Mock> {
-  const mock: Mock = { files: LOOK, asked: [], sent: [], back: false, ...more };
+/** The console as it is in this checkout, whatever the program under test has built in. */
+async function useBuiltConsole(page: Page) {
   await page.route('**/app/app.js', (route) => route.fulfill({ path: path.resolve(__dirname, '../../crates/daemon/src/app-ui.js'), contentType: 'text/javascript' }));
   await page.route('**/app/app.css', (route) => route.fulfill({ path: path.resolve(__dirname, '../app-ui/app.css'), contentType: 'text/css' }));
+}
+
+async function openChat(page: Page, openApp: (hash?: string) => Promise<void>, more: Partial<Mock> = {}): Promise<Mock> {
+  const mock: Mock = { files: LOOK, asked: [], sent: [], back: false, ...more };
+  await useBuiltConsole(page);
+  let id = '';
   await page.route(/\/api\/v1\/sessions(\?.*)?$/, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
-    for (const row of (Array.isArray(body) ? body : body.sessions) || []) { row.managed = true; row.status = 'idle'; row.live = { state: 'idle' }; }
+    for (const row of (Array.isArray(body) ? body : body.sessions) || []) { id ||= row.id; row.managed = true; row.status = 'idle'; row.live = { state: 'idle' }; }
     await route.fulfill({ response, json: body });
   });
   const shown = () => (mock.back ? [...FIRST, ...mock.sent.map((text, n) => event(`n${n}`, 'user', text, 10 + n))] : [...FIRST, ...SECOND]);
@@ -59,9 +65,11 @@ async function openChat(page: Page, openApp: (hash?: string) => Promise<void>, m
     if (body.type === 'chat_version') return reply({ id: 'back-1', events: SECOND, before: null });
     return route.fallback();
   });
+  // On a phone the list of chats is a closed drawer, so the chat is opened by its address.
   await openApp();
-  await page.locator('.chat-row').first().click();
-  await expect(page.getByText('Add a login page').first()).toBeVisible();
+  await expect.poll(() => id).not.toBe('');
+  await page.evaluate((chat) => { window.location.hash = `#/chat/${encodeURIComponent(chat)}`; }, id);
+  await expect(page.locator('.bubble', { hasText: 'Add a login page' })).toBeVisible();
   return mock;
 }
 
@@ -105,7 +113,7 @@ test('only the chat goes back: the words are edited, sent once, and the rest sta
   await boxOf(page).fill('Now make it green');
   await boxOf(page).press('Enter');
   await expect(chatOf(page).getByText('It is blue now.')).toHaveCount(0);
-  await expect(chatOf(page).getByText('Now make it green').first()).toBeVisible();
+  await expect(chatOf(page).locator('.bubble', { hasText: 'Now make it green' })).toBeVisible();
   await expect(bar).toHaveCount(0);
   await expect(boxOf(page)).toHaveValue('half a thought');
   expect(mock.asked.filter((it) => it.type === 'go_back').map((it) => [it.event_id, it.files])).toEqual([['e3', null]]);
@@ -172,10 +180,42 @@ test('without a picture the reason is said and the chat alone still goes back; a
   await expect.poll(() => mock.sent.length).toBe(1);
 });
 
+test('the switch in Settings asks before it removes what was kept', async ({ page, openApp }, testInfo) => {
+  const saved: Record<string, boolean>[] = [];
+  await page.route('**/api/v1/settings/features', async (route) => {
+    if (route.request().method() === 'POST') saved.push(route.request().postDataJSON());
+    await route.continue();
+  });
+  await useBuiltConsole(page);
+  await openApp('#settings');
+  const settings = page.getByRole('dialog');
+  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'General', exact: true }).click();
+  const keep = settings.getByRole('switch', { name: 'Keep the files of each turn' });
+  await expect(keep).toBeChecked();
+  await keep.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('switch.png') });
+  await keep.click();
+  const ask = page.getByRole('alertdialog', { name: 'Stop keeping the files of each turn?' });
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(keep).toBeChecked();
+  expect(saved).toEqual([]);
+  await keep.click();
+  await ask.getByRole('button', { name: 'Turn off and remove' }).click();
+  await expect(keep).not.toBeChecked();
+  expect(saved.at(-1)?.turn_pictures_enabled).toBe(false);
+  expect(saved.at(-1)?.agent_tools_enabled, 'the other switches stay').toBe(true);
+  await keep.click();
+  await expect.poll(() => saved.at(-1)?.turn_pictures_enabled).toBe(true);
+  await expect(ask).toHaveCount(0);
+});
+
 test.describe('on a phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 640 } });
   test('the button shows under the tapped message, and nothing is wider than the screen', async ({ page, openApp }, testInfo) => {
     await openChat(page, openApp);
+    // Its words wrap: the chat cuts off what is wider than itself.
+    const line = (await chatOf(page).locator('.turn-files').nth(1).locator('span').first().boundingBox())!;
+    expect(line.x + line.width).toBeLessThanOrEqual(320);
     const bubble = chatOf(page).locator('.bubble-wrap', { hasText: 'Now make it blue' });
     await bubble.locator('.bubble').tap();
     const button = bubble.getByRole('button', { name: 'Edit from here' });
@@ -184,6 +224,8 @@ test.describe('on a phone', () => {
     await button.tap();
     const bar = chatOf(page).getByRole('group', { name: 'Edit from here' });
     const files = bar.locator('label').nth(1);
+    const [over, box] = [(await bar.boundingBox())!, (await chatOf(page).locator('.composer').boundingBox())!];
+    expect(box.y - over.y - over.height, 'room between the bar and the message box').toBeGreaterThanOrEqual(6);
     expect((await files.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await files.tap();
     await page.screenshot({ path: testInfo.outputPath('phone-bar.png') });
@@ -192,8 +234,8 @@ test.describe('on a phone', () => {
     await expect(page.getByRole('alertdialog')).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('phone-ask.png') });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
-    const box = (await page.getByRole('alertdialog').boundingBox())!;
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(320);
+    const dialog = (await page.getByRole('alertdialog').boundingBox())!;
+    expect(dialog.x).toBeGreaterThanOrEqual(0);
+    expect(dialog.x + dialog.width).toBeLessThanOrEqual(320);
   });
 });
