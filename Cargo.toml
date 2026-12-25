@@ -44,6 +44,8 @@ zeroize = "1.9"
 getrandom = "0.4"
 qrcodegen = "1.8"
 libc = "0.2"
+# Unpacks the Linux desktop update and the Windows command, where no system tool can be counted on.
+zip = { version = "9.7.3", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 toml = "1.2"

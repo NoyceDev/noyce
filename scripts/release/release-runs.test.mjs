@@ -8,6 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { updateFiles } from './update-files.mjs';
 import { ARTIFACTS, assertBuiltCommit, assertRunBuilt, assertRunsBuilt, RUN_WORKFLOWS, cmdArgs, gotNoRunner, parseRunAttempt, assertNotReleased, assertEmbedsKey, newRun, pollForRun, prepareFailureHint, publishedState, releaseRunState, RunFailedError, runIdFromDispatch, staleTagMessage, startRun, stopSignal, tagCommitFromLsRemote, tempDir, uncommittedChanges, updatePublicKey, waitForReleaseRuns, waitForRun, releaseState } from './release-runs.mjs';
 
 const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
@@ -393,7 +394,7 @@ test('uncommittedChanges skips only the files the release writes, so an edited i
   const repo = mkdtempSync(path.join(tmpdir(), 'noyce-clean-'));
   try {
     const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
-    const written = ['web/public/downloads/SHA256SUMS', 'web/public/downloads/SHA256SUMS-v1.0.0.txt', 'web/public/downloads/THIRD_PARTY_NOTICES.html', 'web/public/downloads/noyce-android-console-v1.0.0.json', 'npm/noyce/THIRD_PARTY_NOTICES.html'];
+    const written = ['web/public/downloads/SHA256SUMS', 'web/public/downloads/SHA256SUMS-v1.0.0.txt', 'web/public/downloads/THIRD_PARTY_NOTICES.html', 'npm/noyce/THIRD_PARTY_NOTICES.html'];
     git('init', '-q');
     mkdirSync(path.join(repo, 'web/public/downloads'), { recursive: true });
     mkdirSync(path.join(repo, 'npm/noyce'), { recursive: true });
@@ -430,8 +431,9 @@ test('the workflows upload every artifact the release scripts download, and the 
   // Each set comes from the workflow of the run the scripts download it from.
   assert.equal(RUN_WORKFLOWS['--package-run'], 'release-build.yml');
   assert.equal(RUN_WORKFLOWS['--npm-run'], 'npm-release-build.yml');
-  for (const artifact of [...ARTIFACTS.windows, ...ARTIFACTS.release]) assert.ok(uploaded(releaseBuild, artifact), `release-build.yml does not upload ${artifact}`);
-  for (const artifact of ARTIFACTS.npm) assert.ok(uploaded(npm, artifact), `npm-release-build.yml does not upload ${artifact}`);
+  for (const artifact of [...ARTIFACTS.prepare, ...ARTIFACTS.release]) assert.ok(uploaded(releaseBuild, artifact), `release-build.yml does not upload ${artifact}`);
+  for (const { from } of Object.values(updateFiles('1.0.0'))) assert.ok([...ARTIFACTS.prepare, ...ARTIFACTS.cli].includes(from.split(/[\\/]/)[0]), `prepare does not download ${from}`);
+  for (const artifact of [...ARTIFACTS.npm, ...ARTIFACTS.cli]) assert.ok(uploaded(npm, artifact), `npm-release-build.yml does not upload ${artifact}`);
   assert.ok(!uploaded(releaseBuild, 'native-riscv64-unknown-linux-gnu') && !uploaded(releaseBuild, 'desktop-ubuntu-22.04-ia32'));
   // Each value exists on some entry, but not together: macos-15 with x64 builds no desktop-macos-15-arm64.
   const x64Only = releaseBuild.replace(/(- os: macos-15\n +arch: )arm64/, '$1x64');
@@ -439,7 +441,7 @@ test('the workflows upload every artifact the release scripts download, and the 
   assert.ok(!uploaded(x64Only, 'desktop-macos-15-arm64'));
   // Every artifact name the scripts use is one they download.
   const named = (script) => [...read(script).matchAll(/'((?:release-windows|desktop|native|npm-extra|cli-archive)-[\w.-]+)'/g)].map(([, name]) => name);
-  for (const name of named('./prepare-windows-release.mjs')) assert.ok(ARTIFACTS.windows.includes(name), `prepare uses ${name}`);
+  for (const name of named('./prepare-windows-release.mjs')) assert.ok(ARTIFACTS.prepare.includes(name), `prepare uses ${name}`);
   for (const name of named('./finish-cross-platform-release.mjs')) assert.ok([...ARTIFACTS.release, ...ARTIFACTS.npm].includes(name), `finish uses ${name}`);
   assert.ok(named('./finish-cross-platform-release.mjs').length >= 13);
 });
@@ -465,7 +467,7 @@ test('every release script run directly loads its imports', () => {
   for (const [script, args, message] of [
     ['prepare-windows-release.mjs', ['--package-run', '1', '--npm-run', '3'], /Pass all of --package-run, --ci-run, --npm-run, or none/],
     ['check-embedded-key.mjs', [], /Usage: node scripts\/release\/check-embedded-key\.mjs/],
-    ['add-arm64-to-manifest.mjs', [], /Usage: node scripts\/release\/add-arm64-to-manifest\.mjs/],
+    ['add-packages-to-manifest.mjs', [], /Usage: node scripts\/release\/add-packages-to-manifest\.mjs/],
   ]) {
     const { status, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL(`./${script}`, import.meta.url)), ...args], { encoding: 'utf8' });
     assert.equal(status, 1, script);

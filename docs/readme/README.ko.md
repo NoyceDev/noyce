@@ -65,7 +65,7 @@ irm https://noyce.dev/downloads/install.ps1 | iex
 Noyce-Setup.exe /VERYSILENT /TASKS="desktopicon,addtopath"
 ```
 
-Windows 설치 프로그램에는 Authenticode 서명이 없어서 SmartScreen이 경고할 수 있습니다. macOS 앱은 공증되지 않아 Gatekeeper가 확인을 요청할 수 있습니다. 데스크톱 앱이 스스로 업데이트를 설치하는 플랫폼은 Windows(x64와 ARM64)뿐입니다. Windows on ARM용 데스크톱 앱(Noyce-Setup-arm64.exe)은 ARM64용으로 네이티브 빌드되어 x64 에뮬레이션 없이 실행됩니다. Windows에서는 실행 중인 WSL 배포판을 읽어 그 안에서 에이전트를 실행합니다. 업데이트하거나 다시 설치해도 데이터는 `~/.noyce`에 그대로 남습니다. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
+Windows 설치 프로그램에는 Authenticode 서명이 없어서 SmartScreen이 경고할 수 있습니다. macOS 앱은 공증되지 않아 Gatekeeper가 확인을 요청할 수 있습니다. 데스크톱 앱은 Windows(x64와 ARM64), macOS, Linux에서 스스로 업데이트됩니다. Windows on ARM용 데스크톱 앱(Noyce-Setup-arm64.exe)은 ARM64용으로 네이티브 빌드되어 x64 에뮬레이션 없이 실행됩니다. Windows에서는 실행 중인 WSL 배포판을 읽어 그 안에서 에이전트를 실행합니다. 업데이트하거나 다시 설치해도 데이터는 `~/.noyce`에 그대로 남습니다. [noyce.dev/docs/install-unsigned](https://noyce.dev/docs/install-unsigned)
 
 </details>
 

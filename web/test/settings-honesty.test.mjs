@@ -57,23 +57,45 @@ test('about never claims the latest version before a check, and names the right 
 
   const npm = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'npm', update_command: NPM_UPDATE }, false);
   assert.match(npm.text, /Noyce 2\.1\.0 is available/);
-  assert.deepEqual(npm.action, { kind: 'command', command: 'npm install -g @noycedev/cli@latest' });
-  const brew = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'homebrew', update_command: 'brew upgrade noyce' }, false);
-  assert.deepEqual(brew.action, { kind: 'command', command: 'brew upgrade noyce' });
+  assert.deepEqual(npm.action, { kind: 'command', command: 'npm install -g @noycedev/cli@latest', run: false });
+  const brew = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'homebrew', update_command: 'brew upgrade noyce', can_run: true }, false);
+  assert.deepEqual(brew.action, { kind: 'command', command: 'brew upgrade noyce', run: true });
   const aur = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'aur', update_command: 'yay -S noyce-bin' }, false);
-  assert.deepEqual(aur.action, { kind: 'command', command: 'yay -S noyce-bin' });
+  assert.deepEqual(aur.action, { kind: 'command', command: 'yay -S noyce-bin', run: false });
 
   const mac = describeUpdate({ ...base, state: 'available', available_version: '2.1.0', method: 'download', update_url: 'https://noyce.dev/downloads' }, true);
   assert.match(mac.text, /Noyce 2\.1\.0 is available/);
   assert.deepEqual(mac.action, { kind: 'link', href: 'https://noyce.dev/downloads' });
 
   const win = describeUpdate({ ...base, state: 'ready', available_version: '2.1.0', method: 'in_app' }, true);
-  assert.deepEqual(win.action, { kind: 'restart' });
+  assert.deepEqual(win.action, { kind: 'restart', label: 'Restart to update' });
   assert.equal(describeUpdate({ ...base, state: 'downloading', available_version: '2.1.0' }, true).action.kind, 'check', 'no restart before the installer is verified');
   assert.match(autoUpdateCopy('npm').desc, /npm/);
   assert.match(autoUpdateCopy('homebrew').desc, /Homebrew/);
   assert.match(autoUpdateCopy('aur').desc, /AUR/);
   assert.match(autoUpdateCopy('in_app').desc, /downloads new versions/);
+});
+
+test('an update that needs the person says what to do before it starts', () => {
+  const ready = { current_version: '2.5.2', available_version: '2.5.3', auto_update_enabled: true, state: 'ready', method: 'in_app' };
+  const password = describeUpdate({ ...ready, needs: 'password' }, true);
+  assert.match(password.text, /asks for your password/);
+  assert.deepEqual(password.action, { kind: 'restart', label: 'Install update' });
+  assert.deepEqual(describeUpdate({ ...ready, needs: 'move' }, true).action, { kind: 'restart', label: 'Move to Applications' });
+  const access = describeUpdate({ ...ready, needs: 'access' }, true);
+  assert.match(access.text, /Ask the person who installed it/);
+  assert.equal(access.action.kind, 'link');
+  assert.match(describeUpdate(ready, true).text, /If it does not start, Noyce puts this version back/);
+});
+
+test('a version that did not work, or that the person went back from, waits and can be installed again', () => {
+  const status = { current_version: '2.5.2', available_version: '2.5.3', auto_update_enabled: true, state: 'available', method: 'in_app' };
+  const failed = describeUpdate({ ...status, held: { version: '2.5.3', failed: 'it did not start' } }, true);
+  assert.match(failed.text, /2\.5\.3 was not installed: it did not start\. You are on 2\.5\.2, and nothing was lost/);
+  assert.deepEqual(failed.action, { kind: 'install', label: 'Install 2.5.3' });
+  assert.match(describeUpdate({ ...status, held: { version: '2.5.3', failed: null } }, true).text, /You went back from Noyce 2\.5\.3/);
+  const back = describeUpdate({ ...status, state: 'ready', current_version: '2.5.10', available_version: '2.5.9' }, true);
+  assert.deepEqual(back.action, { kind: 'restart', label: 'Restart to go back' });
 });
 
 test('fixed wording: resume button name, presets that are not installed, no fake cloud sandbox, PR triggers off', () => {

@@ -23,8 +23,7 @@
 //      and SHA256SUMS-vX.Y.Z.txt over the complete set, and runs the repo's
 //      own gates (a local site build, check-release-versions.mjs --artifacts, npm/check-release.cjs,
 //      npm/smoke-release.cjs) — aborting on any failure, touching nothing further.
-//   5. Commits the two checksum files, the third-party notices and the Android
-//      console bundle on a fresh branch (never main directly), opens a PR,
+//   5. Commits the two checksum files, and the third-party notices on a fresh branch (never main directly), opens a PR,
 //      waits for its CI, and merges it once green.
 //   6. Creates the GitHub release (tag vX.Y.Z, the matching CHANGELOG.md
 //      section as notes, all assets attached).
@@ -60,7 +59,7 @@ import { mkdirSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { consoleBundleAt } from './android-console-bundle.mjs';
+import { androidFile, updateFiles } from './update-files.mjs';
 import { ARTIFACTS, assertEmbedsKey, cmdArgs, downloadArgs, npmState, parseRunAttempt, releaseState, tempDir, assertRunsBuilt, uncommittedChanges, updatePublicKey, waitForBranchCi, waitForRun } from './release-runs.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -176,17 +175,6 @@ export function closeUnlessMerged(prNumber) {
   try { run('gh', ['pr', 'close', prNumber, '--delete-branch']); } catch { log('release', `could not close checksums PR #${prNumber}; close it by hand`); }
 }
 
-/**
- * Writes the Android console bundle from the tag commit when `file` is missing, and returns whether it did. It is
- * untracked until the checksums PR merges, so leaving a failed checksums branch for main deletes it; the signed
- * manifest's sha256 still has to match the rebuilt bytes.
- */
-export function ensureConsoleBundle(file, tagCommit, version, cwd = root) {
-  if (existsSync(file)) return false;
-  writeFileSync(file, consoleBundleAt(tagCommit, version, cwd));
-  return true;
-}
-
 /** Leaves the checksums branch a run stopped during step 5 left checked out. */
 export function leaveChecksumsBranch(version, cwd = root) {
   // Back on main, this run reaches step 5 again and pushes onto that PR instead of stopping at the main check.
@@ -206,11 +194,10 @@ export function leaveChecksumsBranch(version, cwd = root) {
  */
 export function checksumsPr(version, cwd = root) {
   const git = (args) => run('git', args, { cwd });
-  // The notices and the Android console bundle come from the Windows preparation (prepare-windows-release.mjs);
+  // The notices come from the Windows preparation (prepare-windows-release.mjs);
   // the npm shim's tracked notices copy is written in step 2. Leaving any of them out would stop the next run's clean-tree check.
   const recorded = ['web/public/downloads/SHA256SUMS', `web/public/downloads/SHA256SUMS-v${version}.txt`,
-    'web/public/downloads/THIRD_PARTY_NOTICES.html', `web/public/downloads/noyce-android-console-v${version}.json`,
-    'npm/noyce/THIRD_PARTY_NOTICES.html'];
+    'web/public/downloads/THIRD_PARTY_NOTICES.html', 'npm/noyce/THIRD_PARTY_NOTICES.html'];
   // Merged checksums branches, locally and on origin; a re-run finds none left.
   const deleteChecksumsBranches = () => {
     const pattern = `chore/v${version}-checksums-*`;
@@ -221,7 +208,7 @@ export function checksumsPr(version, cwd = root) {
     }
   };
   if (!git(['status', '--porcelain', '--', ...recorded]).trim()) {
-    log('release', 'checksums, notices and console bundle already on main (re-run)');
+    log('release', 'checksums and notices already on main (re-run)');
     deleteChecksumsBranches();
   } else {
     const title = `chore(release): v${version} checksums`;
@@ -234,7 +221,7 @@ export function checksumsPr(version, cwd = root) {
     try {
       git(['checkout', '-B', branch]);
       git(['add', ...recorded]);
-      git(['commit', '-s', '-m', `${title}\n\nRecord SHA-256 checksums for all release assets, the third-party notices and the Android console bundle.`]);
+      git(['commit', '-s', '-m', `${title}\n\nRecord SHA-256 checksums for all release assets and the third-party notices.`]);
       git(['push', '--force', 'origin', branch]);
       if (open) {
         log('release', `checksums PR (reused): ${open.url}`);
@@ -364,19 +351,14 @@ export function assertPublishedChecksumsKept(version, fresh, cwd = root) {
 }
 
 /**
- * Throws unless the two files the checksums PR commits that SHA256SUMS does not list are unchanged: the Android console
- * bundle is the one the signed manifest names, and the npm shim's notices copy is `downloads`' THIRD_PARTY_NOTICES.html
- * (which assertChecksums checks). Third-party code runs after finish checked them, as for assertChecksums.
+ * Throws unless the npm shim's notices copy, which the checksums PR commits and SHA256SUMS does not list, is `downloads`'
+ * THIRD_PARTY_NOTICES.html (which assertChecksums checks). Third-party code runs after finish checked it, as for assertChecksums.
  */
-export function assertUnlistedUnchanged(downloads, manifest, version, npmNotices) {
-  const bundle = path.join(downloads, `noyce-android-console-v${version}.json`);
-  const changed = [];
-  try { assertManifestInstallers(manifest, { 'android-console': readFileSync(bundle) }); } catch { changed.push(bundle); }
-  if (!existsSync(npmNotices) || !readFileSync(npmNotices).equals(readFileSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html')))) changed.push(npmNotices);
-  if (changed.length) throw new Error(`${changed.join(', ')} changed after finish checked it; nothing more was uploaded.`);
+export function assertUnlistedUnchanged(downloads, npmNotices) {
+  if (!existsSync(npmNotices) || !readFileSync(npmNotices).equals(readFileSync(path.join(downloads, 'THIRD_PARTY_NOTICES.html')))) throw new Error(`${npmNotices} changed after finish checked it; nothing more was uploaded.`);
 }
 
-// The signed manifest must name the exact installers and console bundle this release ships.
+// The signed manifest must name the exact installers this release ships.
 export function assertManifestInstallers(manifest, bytesByPlatform) {
   for (const [platform, bytes] of Object.entries(bytesByPlatform)) {
     if (manifest?.platforms?.[platform]?.sha256?.trim().toLowerCase() !== createHash('sha256').update(bytes).digest('hex')) {
@@ -449,7 +431,7 @@ const key = updatePublicKey();
 version = JSON.parse(readFileSync(path.join(root, 'web/package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`web/package.json has a non-stable version: ${version}`);
 log('setup', `targeting v${version}`);
-const androidName = `noyce-android-${version}.apk`;
+const androidName = androidFile(version);
 if (process.argv.includes('--android-apk') && (!androidApk || path.basename(androidApk) !== androidName || !statSync(androidApk, { throwIfNoEntry: false })?.isFile())) {
   throw new Error(`Pass the signed ${androidName} to --android-apk.`);
 }
@@ -534,13 +516,12 @@ try {
   // The Windows x64 files come from this run too (release-build.yml lists them), and must be the installers the owner signed.
   const windowsX64 = path.join(artifacts, 'release-windows-x64');
   cpSync(windowsX64, downloads, { recursive: true });
-  const consoleBundle = path.join(downloads, `noyce-android-console-v${version}.json`);
-  if (ensureConsoleBundle(consoleBundle, tagCommit, version)) log('assemble', `rebuilt ${path.basename(consoleBundle)} from ${tagCommit}`);
   const shipped = {
     'win32-x64': readFileSync(path.join(downloads, 'Noyce-Setup.exe')),
-    'win32-arm64': readFileSync(path.join(artifacts, 'desktop-windows-11-arm-arm64', 'inno', 'arm64', 'Noyce-Setup-arm64.exe')),
-    'android-console': readFileSync(consoleBundle),
+    ...Object.fromEntries(Object.entries(updateFiles(version)).map(([key, { from }]) => [key, readFileSync(path.join(artifacts, from))])),
+    ...(androidApk ? { android: readFileSync(androidApk) } : {}),
   };
+  if (manifest.platforms.android && !androidApk) throw new Error(`latest.json offers ${androidName}: pass it to --android-apk.`);
   assertManifestInstallers(manifest, shipped);
   assertManifestSignatures(manifest, key, shipped);
 
@@ -645,7 +626,7 @@ try {
   // The site build ran web's npm dependencies: check what the checksums PR, the release and the deploy take from here.
   assertChecksums(downloads, checksumLines, version, { skip: [androidName] });
   const npmNotices = path.join(root, 'npm/noyce/THIRD_PARTY_NOTICES.html');
-  assertUnlistedUnchanged(downloads, manifest, version, npmNotices);
+  assertUnlistedUnchanged(downloads, npmNotices);
 
   // --- Step 5: checksums PR ---
   checksumsPr(version);
@@ -668,7 +649,7 @@ try {
     log('release', 'website already serves this release; skipping the deploy');
   } else {
     assertChecksums(downloads, checksumLines, version, { skip: [androidName] });
-    assertUnlistedUnchanged(downloads, manifest, version, npmNotices);
+    assertUnlistedUnchanged(downloads, npmNotices);
     // An exact version, the one the cut-release skill's manual deploy uses: npx runs whatever a range resolves to on the day.
     run('npx', ['vercel@69.5.0', 'deploy', '--prod', '--yes'], { cwd: root });
     // vercel can exit 0 without production serving this deploy (another linked project, a failed alias).

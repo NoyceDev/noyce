@@ -101,6 +101,65 @@ pub enum UpdateMethod {
     Homebrew,
     /// Installed from the AUR package `noyce-bin`: the person runs `update_command`.
     Aur,
+    /// The `noyce` command on its own, which replaces itself when the person runs `noyce update`.
+    Cli,
+}
+
+/// What a person has to do so that this copy can update itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateNeeds {
+    /// Give the system their password once per update (Linux packages).
+    Password,
+    /// Move the macOS app to Applications: it runs from its disk image or from Downloads.
+    Move,
+    /// Someone who may change the folder Noyce is in has to install it.
+    Access,
+}
+
+/// What this computer remembers about its own updates (`updates/state.json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateMemory {
+    /// The version that ran last.
+    pub last: Option<String>,
+    /// The version that ran before it, which the person can go back to.
+    pub before: Option<String>,
+    /// A version not to install by itself again.
+    pub held: Option<HeldUpdate>,
+}
+
+/// A version Noyce does not install by itself, until the person asks or a newer one is out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldUpdate {
+    /// The version.
+    pub version: String,
+    /// Why it did not work; none when the person went back from it.
+    pub failed: Option<String>,
+}
+
+impl UpdateMemory {
+    /// Notes that `version` is running now.
+    pub fn runs(&mut self, version: &str) {
+        if self.last.as_deref() != Some(version) {
+            self.before = self.last.replace(version.to_owned());
+        }
+        if self
+            .held
+            .as_ref()
+            .is_some_and(|held| !is_newer_version(version, &held.version))
+        {
+            self.held = None;
+        }
+    }
+
+    /// The version to go back to from `current`: an older one that ran before it.
+    #[must_use]
+    pub fn back_from(&self, current: &str) -> Option<&str> {
+        self.before
+            .as_deref()
+            .filter(|before| is_newer_version(before, current))
+    }
 }
 
 impl UpdateMethod {
@@ -112,10 +171,14 @@ impl UpdateMethod {
             Self::Npm => Some(NPM_UPDATE_COMMAND),
             Self::Homebrew => Some(HOMEBREW_UPDATE_COMMAND),
             Self::Aur => Some(AUR_UPDATE_COMMAND),
+            Self::Cli => Some(CLI_UPDATE_COMMAND),
             Self::InApp | Self::Download => None,
         }
     }
 }
+
+/// Command that updates the `noyce` command installed on its own.
+pub const CLI_UPDATE_COMMAND: &str = "noyce update";
 
 /// npm command that updates a CLI installed from npm.
 pub const NPM_UPDATE_COMMAND: &str = "npm install -g @noycedev/cli@latest";
@@ -148,6 +211,18 @@ pub struct UpdateStatus {
     /// How this copy updates: in the app, from the downloads page, or with a package manager.
     #[serde(default)]
     pub method: UpdateMethod,
+    /// What the person has to do so that this copy can update itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<UpdateNeeds>,
+    /// An older version this copy can go back to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_to: Option<String>,
+    /// The available version is not installed by itself, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldUpdate>,
+    /// Whether Noyce can run `update_command` itself.
+    #[serde(default)]
+    pub can_run: bool,
     /// Downloads page to open when `method` is `download`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_url: Option<String>,
@@ -174,6 +249,10 @@ impl UpdateStatus {
             last_checked_at: None,
             last_error: None,
             method: UpdateMethod::InApp,
+            needs: None,
+            back_to: None,
+            held: None,
+            can_run: false,
             update_url: None,
             update_command: None,
         }

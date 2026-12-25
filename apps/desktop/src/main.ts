@@ -5,7 +5,7 @@ import type { AgentJob } from './browser-agent';
 import { configureBrowserProfile, type BrowserProfile } from './browser-session';
 import { normalizeBrowserProfileId } from './browser-profile';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, realpath, rename, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
@@ -17,7 +17,7 @@ import { cliStatus, installCli } from './cli-path';
 import { trayMood, trayPlayer } from './tray-jake';
 import { formatTrayMenu, formatTrayTooltip, parseJake, type TrayAction, type TrayItem, type TrayProvider, type TrayRemoteStatus, type TraySession } from './tray-menu';
 import {retainNotification,repairNotificationShortcut} from './notifications';
-import { launchVerifiedInstaller, parseUpdateStatus, verifyStagedInstaller, type DesktopUpdateStatus, type InstallerLaunch } from './updater';
+import { helperArguments, parseUpdateStatus, startUpdateHelper, verifyStagedInstaller, type DesktopUpdateStatus, type InstallerLaunch } from './updater';
 import { getLoginItemEnabled, setLoginItemEnabled } from './autostart';
 
 let window: BrowserWindow | null = null;
@@ -32,17 +32,19 @@ let trayMenuKey = '';
 let trayLimitsTooltip: string | null = null;
 let trayStatusTooltip = 'Noyce';
 
+/** Closes every open question when Noyce quits. */
+const leaving = new AbortController();
+
 function stopDaemon(): void {
   // An exited child's PID may belong to another process by now; taskkill /T would stop its whole tree.
-  if (childRunning(spawnedDaemon)) {
-    try {
-      if (process.platform === 'win32' && spawnedDaemon.pid) {
-        spawn('taskkill', ['/F', '/T', '/PID', String(spawnedDaemon.pid)], { windowsHide: true, stdio: 'ignore' });
-      } else {
-        spawnedDaemon.kill('SIGTERM');
-      }
-    } catch { /* daemon already exited; nothing to stop */ }
-  }
+  if (!childRunning(spawnedDaemon)) { desktopLog('quitting: this app has no daemon of its own to stop'); return; }
+  try {
+    if (process.platform === 'win32' && spawnedDaemon.pid) {
+      spawn('taskkill', ['/F', '/T', '/PID', String(spawnedDaemon.pid)], { windowsHide: true, stdio: 'ignore' });
+    } else {
+      desktopLog(`quitting: daemon ${spawnedDaemon.pid} ${spawnedDaemon.kill('SIGTERM') ? 'was asked to stop' : 'did not take the signal'}`);
+    }
+  } catch (error) { desktopLog(`quitting: the daemon could not be stopped: ${(error as Error).message}`); }
 }
 
 function notify({title,body,to}: Notice): void {
@@ -73,7 +75,7 @@ async function offerCliOnce(parent: BrowserWindow): Promise<void> {
   if (state !== 'launched') { await writeFile(marker, 'launched').catch(() => {}); return; }
   await writeFile(marker, 'offered').catch(() => {});
   const mac = process.platform === 'darwin';
-  const { response } = await dialog.showMessageBox(parent, {
+  const { response } = await dialog.showMessageBox(parent, { signal: leaving.signal,
     type: 'question', buttons: ['Add command', 'Not now'], defaultId: 0, cancelId: 1,
     message: 'Use Noyce from your terminal?',
     detail: `Adds the noyce command at ${status.linkPath}.${mac ? ' macOS may ask for your password.' : ''} You can do this later in Settings > General.`,
@@ -82,7 +84,7 @@ async function offerCliOnce(parent: BrowserWindow): Promise<void> {
   try {
     await installCli(process.platform, app.getPath('home'), noyceBinary());
   } catch (error) {
-    await dialog.showMessageBox(parent, { type: 'warning', message: 'The noyce command was not added', detail: `${(error as Error).message} You can try again in Settings > General.` });
+    await dialog.showMessageBox(parent, { signal: leaving.signal, type: 'warning', message: 'The noyce command was not added', detail: `${(error as Error).message} You can try again in Settings > General.` });
   }
 }
 
@@ -154,39 +156,88 @@ let latestTrayTemplate: TrayItem[] | null = null;
 let trayMenuOpenedAt = 0;
 
 let latestUpdateStatus: DesktopUpdateStatus | null = null;
+// The update helper only tries whether this version opens: the person has quit Noyce.
+const updateCheck = process.argv.includes('--update-check');
 // idle: nothing started; launching: waiting for the OS to confirm; launched: the installer runs.
 let installState: 'idle' | 'launching' | 'launched' = 'idle';
 let exitInstallChecked = false;
 
 /**
- * Starts the verified staged installer, if there is one, and resolves true only
- * after the operating system confirms the process started. A missing or blocked
- * installer resolves with the reason so the caller can keep Noyce running.
+ * Hands the verified staged update to the helper, and resolves once it is ready to replace Noyce as
+ * soon as Noyce has quit. A refused update resolves with the reason, so the caller can keep running.
  */
-async function maybeInstallUpdateOnExit(): Promise<InstallerLaunch | null> {
+async function handOverUpdate(leaving: boolean): Promise<InstallerLaunch | null> {
   if (installState !== 'idle' || !latestUpdateStatus) return null;
-  const verified = verifyStagedInstaller(latestUpdateStatus, path.join(dataHome(), 'updates'));
+  const updates = path.join(dataHome(), 'updates');
+  const verified = verifyStagedInstaller(latestUpdateStatus, updates);
   if (!verified) return null;
   installState = 'launching';
-  const result = await launchVerifiedInstaller(verified);
+  let result: InstallerLaunch;
+  try {
+    // A copy: the update replaces the one inside the app, and Windows setup closes every noyce.exe.
+    const helper = path.join(updates, process.platform === 'win32' ? 'noyce-updater.exe' : 'noyce-updater');
+    await copyFile(noyceBinary(), helper);
+    result = await startUpdateHelper(helper, helperArguments(verified, latestUpdateStatus, app.getVersion(), noyceBinary(), leaving));
+  } catch (error) {
+    result = { launched: false, reason: error instanceof Error ? error.message : String(error) };
+  }
   installState = result.launched ? 'launched' : 'idle';
   return result;
 }
 
-async function restartToUpdate(): Promise<boolean> {
-  const result = await maybeInstallUpdateOnExit();
+async function say(type: 'info' | 'warning', message: string, detail: string, buttons = ['OK']): Promise<number> {
+  const options = { signal: leaving.signal, type, message, detail, buttons, defaultId: 0, cancelId: buttons.length - 1 };
+  return (window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options)).response;
+}
+
+/** `fromTray`: the page says beside its button what the system will ask; the tray menu has no room for it. */
+async function restartToUpdate(fromTray = false): Promise<boolean> {
+  // The download may have ended after the last look, up to 30 seconds ago.
+  await refreshTrayMenu();
+  const next = latestUpdateStatus?.available_version;
+  const needs = latestUpdateStatus?.needs;
+  if (needs === 'move') { await offerApplications(true); return false; }
+  if (needs === 'access') {
+    await say('warning', 'Your account cannot replace Noyce here', `Noyce is in ${path.dirname(process.execPath)}, and your account may not change that folder. Ask the person who installed it to install Noyce ${next ?? ''} from noyce.dev/downloads. Noyce keeps running as it is.`);
+    return false;
+  }
+  if (fromTray && needs === 'password' && await say('info', `Install Noyce ${next}?`, 'Your system asks for your password now, because Noyce was installed as a system package. Noyce then closes and opens again. If you cancel, nothing changes.', ['Continue', 'Not now']) !== 0) return false;
+  const result = await handOverUpdate(false);
   if (!result?.launched) {
-    if (result) {
-      const detail = `Noyce could not start the update installer because ${result.reason}. Noyce keeps running on the current version. Use Check now in Settings > About to download the update again, or install the latest version from noyce.dev/download.`;
-      if (window) void dialog.showMessageBox(window, { type: 'warning', message: 'The update did not start', detail });
-      else dialog.showErrorBox('The update did not start', detail);
-    }
+    if (installState === 'idle') await say('warning', 'The update was not installed', `Noyce keeps running on version ${app.getVersion()}: ${result?.reason ?? 'the downloaded update is missing or was changed'}. You can try again in Settings > About, or get the newest version from noyce.dev/downloads.`);
     return false;
   }
   quitting = true;
   stopDaemon();
   app.quit();
   return true;
+}
+
+/**
+ * macOS runs an app opened from its disk image or from Downloads out of a read-only place, where it
+ * cannot update itself. Asked once, and again when the person chooses to update.
+ */
+async function offerApplications(asked = false): Promise<void> {
+  if (process.platform !== 'darwin' || !app.isPackaged || app.isInApplicationsFolder()) return;
+  const mark = path.join(app.getPath('userData'), 'applications-offered');
+  if (!asked && existsSync(mark)) return;
+  await writeFile(mark, 'offered').catch(() => undefined);
+  const move = await say('info', 'Move Noyce to your Applications folder?', 'Noyce can only update itself from there. It closes, moves and opens again; your chats and settings stay.', ['Move to Applications', 'Not now']) === 0;
+  if (!move) return;
+  try {
+    app.moveToApplicationsFolder();
+  } catch (error) {
+    await say('warning', 'Noyce was not moved', `Quit Noyce, then drag it into the Applications folder in Finder and open it from there. ${error instanceof Error ? error.message : ''}`.trim());
+  }
+}
+
+/** Tells the update helper that this version opened its window; without it the helper puts the old version back. */
+async function sayStarted(): Promise<void> {
+  const folder = path.join(dataHome(), 'updates');
+  await mkdir(folder, { recursive: true });
+  const part = path.join(folder, 'started.json.part');
+  await writeFile(part, JSON.stringify({ version: app.getVersion() }));
+  await rename(part, path.join(folder, 'started.json'));
 }
 
 function openView(view: 'usage' | 'sessions' | 'settings' | 'jake' | `/chat/${string}`): void {
@@ -205,7 +256,7 @@ function runTrayAction(action: TrayAction): void {
   switch (action.kind) {
     case 'open': showWindow(); break;
     case 'quit': quitting = true; stopDaemon(); app.quit(); break;
-    case 'restart-to-update': void restartToUpdate(); break;
+    case 'restart-to-update': void restartToUpdate(true); break;
     case 'open-view': openView(action.view); break;
     case 'jake-pause':
       void daemonRequest(currentDaemonUrl, 'POST', '/api/v1/command', 3000, { type: 'jake', op: 'settings', settings: { paused: action.paused } }).then(() => refreshTrayMenu());
@@ -339,8 +390,13 @@ async function start(): Promise<void> {
   current.on('enter-html-full-screen', sendFullScreen);
   current.on('leave-html-full-screen', sendFullScreen);
   current.webContents.on('did-finish-load', sendFullScreen);
+  current.webContents.once('did-finish-load', () => {
+    void sayStarted().catch(error => desktopLog(`could not note that this version started: ${error}`)).then(() => {
+      if (updateCheck) { quitting = true; app.quit(); } else void offerApplications();
+    });
+  });
   current.once('ready-to-show', () => {
-    if (!process.argv.includes('--background')) showWindow();
+    if (!updateCheck && !process.argv.includes('--background')) showWindow();
   });
   // A link clicked in a chat opens in the system browser; the app window itself never leaves the daemon page.
   handleLinks(current.webContents, daemonPort, url => { void shell.openExternal(url).catch(() => {}); });
@@ -665,12 +721,14 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
     showWindow();
   });
   app.on('before-quit', event => {
-    if (!exitInstallChecked && installState === 'idle' && latestUpdateStatus) {
+    if (!exitInstallChecked && installState === 'idle' && latestUpdateStatus && !latestUpdateStatus.needs) {
       // Start a staged update once, and only quit after the OS confirms or refuses the
       // installer; a refused installer stays staged and Noyce simply quits.
       exitInstallChecked = true;
       event.preventDefault();
-      void maybeInstallUpdateOnExit().finally(() => app.quit());
+      // Getting it ready takes some seconds; the person is done with Noyce.
+      window?.hide();
+      void handOverUpdate(true).finally(() => app.quit());
       return;
     }
     quitting = true;
@@ -684,11 +742,17 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
       }
     }
     stopDaemon();
+    // macOS keeps an app with an open question, and an update would wait for it in vain: take the question
+    // away, and leave without macOS if something else, such as a file picker, still holds Noyce.
+    leaving.abort();
+    if (process.platform === 'darwin') setTimeout(() => process.kill(process.pid, 'SIGKILL'), 5000);
   });
   app.on('window-all-closed', () => {
     if (!tray) app.quit();
   });
   app.whenReady().then(start).catch(() => {
+    // Nobody is there to read it: the update helper puts the old version back.
+    if (updateCheck) { app.exit(1); return; }
     dialog.showErrorBox('Noyce could not start', 'Check that the local daemon is installed and try again.');
     app.exit(1);
   });

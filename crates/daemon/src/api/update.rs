@@ -22,13 +22,57 @@ pub(super) async fn update_status_handler(
         noyce_core::update::UpdateStateKind::Downloading
             | noyce_core::update::UpdateStateKind::Ready
     );
-    if !enabled && (staged || snapshot.last_checked_at.is_none()) {
+    if !enabled
+        && !crate::update::is_going_back(&snapshot)
+        && (staged || snapshot.last_checked_at.is_none())
+    {
         snapshot.state = noyce_core::update::UpdateStateKind::Disabled;
         snapshot.available_version = None;
         snapshot.downloaded_path = None;
         snapshot.sha256 = None;
     }
     Ok(Json(snapshot))
+}
+
+/// Goes back to the version that ran before this one, at the next restart.
+pub(super) async fn update_back_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<axum::response::Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    Ok(match crate::update::go_back().await {
+        Ok(status) => Json(status).into_response(),
+        Err(message) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": message })),
+        )
+            .into_response(),
+    })
+}
+
+/// Installs the version Noyce holds back, because the person asked for it.
+pub(super) async fn update_allow_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    Ok(Json(crate::update::allow_held(&state.db).await))
+}
+
+/// Runs the package manager that installed this copy.
+pub(super) async fn update_run_handler(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<axum::response::Response, StatusCode> {
+    validate_auth(&headers, &state.bearer_token)?;
+    Ok(match crate::update::install::run_manager().await {
+        Ok(said) => Json(serde_json::json!({ "updated": said })).into_response(),
+        Err(message) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": message })),
+        )
+            .into_response(),
+    })
 }
 
 pub(super) async fn update_check_handler(

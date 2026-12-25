@@ -329,7 +329,7 @@ export class LocalSource implements Source {
 
   readonly desktop = {
     get: <T,>(path: string) => get<T>(`/api/v1/${path}`),
-    post: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'POST', body ?? {}),
+    post: <T,>(path: string, body?: unknown, timeoutMs?: number) => send<T>(`/api/v1/${path}`, 'POST', body ?? {}, timeoutMs),
     put: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'PUT', body ?? {}),
     del: <T,>(path: string, body?: unknown) => send<T>(`/api/v1/${path}`, 'DELETE', body),
     file: async (path: string) => {

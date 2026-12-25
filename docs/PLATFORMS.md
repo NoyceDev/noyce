@@ -20,7 +20,19 @@ Agent habits use the shared Noyce MCP server on all three operating systems. Cla
 | Linux arm64 | Verified: native archive on an arm64 runner and packaged smoke | None | None |
 | Linux x64 musl | Verified: static binary, packaged smoke | None | None |
 
-Windows (x64 and ARM64) is the only platform whose desktop app installs updates itself. The update manifest carries the two Windows installers and `android-console`, the console the Android app downloads to stay current between APK updates; macOS, Linux, npm and Homebrew installs are told a new version exists and how to get it (the downloads page, `npm install -g @noycedev/cli@latest` or `brew upgrade noyce`). A Scoop install runs the Windows setup, so it updates in the app. A standalone CLI (release archive or `noyce.exe`) is pointed at the downloads page.
+The desktop app updates itself on Windows (x64 and ARM64), macOS and Linux. Each download is checked (SHA-256 and Ed25519 signature) before anything is replaced, the version it replaces is kept until the new one has started, and it comes back if the new one does not start. Settings > About can also go back to the version before. What differs:
+
+| Install | How it updates |
+| :--- | :--- |
+| Windows setup, Scoop | Runs the setup silently, without an administrator prompt. |
+| macOS app | Replaces its own app bundle. An app that runs from the disk image or a folder it may not change is asked to move to Applications first. |
+| Linux deb | Installs the new package through the system's password box (`pkexec`). Without it, Noyce points to the downloads page. |
+| Linux zip | Replaces its own folder. |
+| npm, Homebrew | Update now runs the package manager's own command; the command is shown too. npm on Windows cannot replace a running program, so there only the command is shown. |
+| CLI on its own (release archive, `noyce.exe`) | `noyce update`, and `noyce update --back`. |
+| AUR and builds from source | Noyce says that a new version exists; the helper or your own build updates it. |
+| Android app | Downloads the new APK, checks it and hands it to Android. Android asks once to allow installs from Noyce; from Android 12 on it asks nothing more, before that it asks each time. The console inside it updates by itself between APKs. |
+| iPhone and browsers | Always the current version. |
 
 ## Windows (x64 and ARM64)
 
@@ -149,6 +161,7 @@ Stop is offered for a container only while it runs and only when its Compose, De
 ## Android app
 
 - **Back:** Swiping back closes what is open, then goes from a chat to the list, and then puts the app in the background. It does not end it, so it is there at once when opened again.
+- **Browser engine:** The console needs Android System WebView 111 (March 2023) or newer, which the Play Store keeps up to date. On an older one the app says so and opens its Play Store page.
 - **Notifications:** A push is shown first. If the app is still in memory it then makes its link again and saves what is new, for up to 12 seconds. When Android has ended the app nothing is started in the background: opening it shows the saved chats, and connects.
 - **Stay connected:** Off until it is turned on in Settings > Notifications. It is a foreground service of the type `remoteMessaging` with an ongoing, silent notification. It starts only while the app is on screen, as Android requires, and ends when nothing works any more (While agents work), when it is turned off, or when the app is closed. The name of a chat is hidden on a locked screen that hides private notifications.
 - **Live update:** From Android 16 the notification asks to be shown as a live update. Whether and where it shows is up to the phone and its maker, and the person can turn it off. Older versions show the ordinary notification.

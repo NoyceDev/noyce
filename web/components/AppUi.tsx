@@ -4,6 +4,7 @@ import "../app-ui/app.css";
 import { useEffect, useState } from "react";
 import { AccountSource } from "../app-ui/data/account";
 import { App } from "../app-ui/shell/App";
+import { startShellUpdate } from "../app-ui/ui/shell-update";
 import AppLockGate from "./AppLockGate";
 import { applyTextSize, readTextSize, showThemeMode } from "../lib/theme";
 
@@ -45,6 +46,7 @@ export default function AppUi() {
   // never while the page is prerendered on the server.
   const [source, setSource] = useState<AccountSource | null>(null);
   useEffect(() => {
+    startShellUpdate();
     setSource(new AccountSource());
     // Dark unless the person chose otherwise; this also paints the Android status and navigation bars.
     showThemeMode();

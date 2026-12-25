@@ -57,6 +57,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(WidgetBridgePlugin.class);
+        registerPlugin(AppUpdatePlugin.class);
         // Read before anything below writes it: "bars" only exists if an earlier build already ran.
         boolean ranBefore = getSharedPreferences("bars", MODE_PRIVATE).contains("color");
         super.onCreate(savedInstanceState);
