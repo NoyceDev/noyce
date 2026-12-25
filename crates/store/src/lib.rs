@@ -46,6 +46,7 @@ mod schema;
 mod sessions;
 mod settings;
 mod trajectory;
+mod turn_files;
 mod usage_sync;
 mod worktree_ports;
 
@@ -66,6 +67,7 @@ pub use sessions::*;
 pub use settings::PendingHandoff;
 pub use settings::*;
 pub use trajectory::{TrajectoryRows, read_trajectory, trajectory_max_generation};
+pub use turn_files::TurnFiles;
 pub use usage_sync::{CloudSessionMeta, CloudUsageRecord, UsageSyncWatermark};
 pub use worktree_ports::{PortRange, WorktreePorts};
 

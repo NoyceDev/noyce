@@ -65,6 +65,7 @@ mod discord_settings;
 pub mod doctor;
 pub mod documents;
 pub mod features;
+mod file_picture;
 mod folders;
 pub(crate) mod forge;
 mod git_actions;
@@ -133,6 +134,7 @@ mod ssh_remote;
 mod support;
 pub mod sync;
 mod tasks;
+mod turn_files;
 mod unique_id;
 pub mod update;
 pub mod vendor_limits;
@@ -1203,6 +1205,7 @@ pub(crate) async fn deliver_conversation_prompt_locked(
         (prompt, false)
     };
     let worker_watches = orchestration::prompt_watch(db, &record.session_id).await;
+    turn_files::begin(db, id);
     noyce_pty::send_prompt(&record, &prompt)
         .await
         .map_err(|error| match error {
@@ -2009,6 +2012,7 @@ impl DaemonOrchestrator {
                 messages,
                 bot_inbound::serve(db.clone()),
                 running::serve(db.clone()),
+                turn_files::serve(db.clone()),
                 jake::serve(db.clone())
             );
         })

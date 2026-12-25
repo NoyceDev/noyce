@@ -915,6 +915,7 @@ impl Database {
             [&root],
         )?;
         crate::ledger::delete(&tx, &root)?;
+        crate::turn_files::orphan(&tx, &root)?;
         tx.execute(
             "DELETE FROM conversation_native_alias WHERE conversation_id=?1",
             [&root],
