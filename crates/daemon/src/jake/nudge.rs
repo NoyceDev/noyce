@@ -94,6 +94,8 @@ fn unread(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn said(id: &str, text: &str, about: Option<&str>, at: DateTime<Utc>) -> ThreadMessage {

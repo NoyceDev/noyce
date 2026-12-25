@@ -156,7 +156,7 @@ async fn a_sign_in_is_never_readable_on_the_disk() {
     let folder = tempfile::tempdir().unwrap();
     let cloud = Cloud::new(3, 1);
     let file = |name: &str| folder.path().join(name);
-    let side = |me, name| Side::on(&cloud, me, Database::open(file(name)).unwrap());
+    let side = |me, name| Side::on(&cloud, me, Database::open(&file(name)).unwrap());
     let (one, two) = (side(1, "one.db"), side(2, "two.db"));
     let value = json!({"refresh": TOKENS[0], "access": TOKENS[1]});
     one.hears("in the file, as a check of this test").await;

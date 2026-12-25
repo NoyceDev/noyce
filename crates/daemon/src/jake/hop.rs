@@ -818,6 +818,12 @@ fn origin(request: &Value, far: bool) -> CommandOrigin {
     }
 }
 
+/// Whether a request still means the same after it waited. A yes is only for the texts it names:
+/// the task may show others by now.
+fn may_wait(request: &Value) -> bool {
+    request["op"] != "approve" || request["seen"].is_object()
+}
+
 /// The rest of Noyce, as [`house`] needs it.
 pub(super) struct Noyce {
     db: Arc<Mutex<Database>>,
@@ -962,8 +968,7 @@ impl World for Noyce {
     fn ask(&self, from: String, request: Value, far: bool) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let request = account::at_home(request);
-            if request["op"] == "approve" && !request["seen"].is_object() {
-                // A yes that waited is only for the texts it names.
+            if !may_wait(&request) {
                 tracing::info!("a yes that names no text was not taken, from {from}");
                 return;
             }
@@ -1058,6 +1063,19 @@ mod tests {
         let known = json!({"type": "jake_peer", "said": {"is": "unknown"}});
         assert!(matches!(said("Mac mini", Ok(known)), Ok(Said::Unknown)));
         assert!(said("Mac mini", Ok(json!({}))).is_err());
+    }
+
+    #[test]
+    fn a_yes_that_waited_names_what_it_is_for() {
+        let yes = json!({"type": "jake", "op": "approve", "task": "NOY-1"});
+        assert!(!may_wait(&yes));
+        assert!(!may_wait(
+            &json!({"op": "approve", "task": "NOY-1", "seen": true})
+        ));
+        assert!(may_wait(
+            &json!({"op": "approve", "task": "NOY-1", "seen": {"title": "Fix it"}})
+        ));
+        assert!(may_wait(&json!({"op": "cancel", "task": "NOY-1"})));
     }
 
     /// A step that could not make its folder, or has not made it yet, started over every time the

@@ -384,9 +384,9 @@ impl Account {
     pub(super) async fn unlock(&self, seat: &Seated) {
         let kept = self.kept.lock().await;
         let held = |it: &&JakeItem| matches!(Place::of(&it.name), Place::Held);
-        let opened = kept.items.values().filter(held);
-        let opened = opened.filter_map(|it| Some((it.name.clone(), opened(seat, it)?)));
-        *self.held() = opened.collect();
+        let all = kept.items.values().filter(held);
+        let all = all.filter_map(|it| Some((it.name.clone(), opened(seat, it)?)));
+        *self.held() = all.collect();
     }
 
     pub(super) fn mark(&self) -> Mark {
