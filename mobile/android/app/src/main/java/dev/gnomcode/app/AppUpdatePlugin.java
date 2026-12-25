@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -31,6 +32,8 @@ import java.net.URL;
 import java.security.DigestInputStream;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Locale;
 
 /** Downloads a new version of this app, checks it and hands it to Android's own installer (web/app-ui/ui/shell-update.ts). */
@@ -39,6 +42,7 @@ public class AppUpdatePlugin extends Plugin {
     private static final String RELEASES = "https://github.com/NoyceDev/noyce/releases/download/";
     private static final String TEST_SERVER = "http://localhost:";
     private static final String RESULT = "dev.gnomcode.app.UPDATE_RESULT";
+    private static final String OTHER_SOURCE = "The installed Noyce comes from another source, so Android cannot update it. Get the app from noyce.dev/downloads.";
     private static final long MAX_BYTES = 128L * 1024 * 1024;
 
     private PluginCall installing;
@@ -105,6 +109,7 @@ public class AppUpdatePlugin extends Plugin {
                 if (apk().isFile() && sha256(apk()).equals(expected)) { call.resolve(); return; }
                 fetch(url, part);
                 if (!sha256(part).equals(expected)) throw new IOException("The download arrived damaged or changed, so it was thrown away. Try again.");
+                if (!sameSigner(part)) throw new IOException(OTHER_SOURCE);
                 if (!part.renameTo(apk())) throw new IOException("The update could not be saved. Check that the phone has free space.");
                 call.resolve();
             } catch (IOException | GeneralSecurityException error) {
@@ -113,6 +118,21 @@ public class AppUpdatePlugin extends Plugin {
                 part.delete();
             }
         }, "noyce-update").start();
+    }
+
+    /** Android refuses an app with another signature too, but from Android 14 on it closes Noyce before it looks. */
+    @SuppressWarnings("deprecation") // The replacement needs Android 9; Noyce also runs on 7 and 8.
+    private boolean sameSigner(File file) {
+        PackageManager packages = getContext().getPackageManager();
+        String own = getContext().getPackageName();
+        try {
+            PackageInfo next = packages.getPackageArchiveInfo(file.getPath(), PackageManager.GET_SIGNATURES);
+            PackageInfo now = packages.getPackageInfo(own, PackageManager.GET_SIGNATURES);
+            return next != null && own.equals(next.packageName) && next.signatures != null && now.signatures != null
+                && new HashSet<>(Arrays.asList(next.signatures)).equals(new HashSet<>(Arrays.asList(now.signatures)));
+        } catch (PackageManager.NameNotFoundException impossible) {
+            return false;
+        }
     }
 
     private static void fetch(String url, File to) throws IOException {
@@ -200,7 +220,7 @@ public class AppUpdatePlugin extends Plugin {
             case PackageInstaller.STATUS_FAILURE_BLOCKED: return "This phone, or Play Protect on it, blocked the install. Nothing was changed.";
             case PackageInstaller.STATUS_FAILURE_STORAGE: return "The phone has too little free space. Free some and try again.";
             case PackageInstaller.STATUS_FAILURE_CONFLICT:
-            case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE: return "The installed Noyce comes from another source, so Android cannot update it. Get the app from noyce.dev/downloads.";
+            case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE: return OTHER_SOURCE;
             default: return "Android did not install the update. Nothing was changed; try again.";
         }
     }

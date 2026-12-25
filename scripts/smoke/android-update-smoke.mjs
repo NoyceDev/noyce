@@ -78,21 +78,28 @@ const state = (want, seconds) => until(`the update is ${want}`, async () => { co
 /** Presses a button of the app's own update notice. */
 const press = (label) => until(`the button ${label}`, () => page(`(() => { const b = [...document.querySelectorAll('[data-testid="update-notice"] button')].find((it) => it.textContent === ${JSON.stringify(label)}); b?.click(); return Boolean(b); })()`));
 
-/** Taps what Android itself shows, by its text or its class; again while it is still there, as a dialog that slides in misses a tap. */
+/**
+ * Presses what Android itself shows, by its text or its class, until it is gone: a dialog that slides in
+ * misses a tap, and Android's installer ignores the taps of this emulator, so then the keyboard does it.
+ */
 async function tap(match, { once = false } = {}) {
-  let tapped = false;
-  await until(`${match} is on the screen`, async () => {
+  let taps = 0;
+  await until(`${match} is on the screen and can be pressed`, async () => {
     // The file of the last look stays when a look fails.
     adb('shell', 'rm', '-f', '/sdcard/ui.xml');
     adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml');
     const node = adb('exec-out', 'cat', '/sdcard/ui.xml').match(/<node [^>]*>/g)?.find((it) => match.test(it));
-    if (!node) return tapped;
-    const [x1, y1, x2, y2] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number);
-    adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1));
-    tapped = true;
+    if (!node) return taps > 0;
+    if (taps < 2) {
+      const [x1, y1, x2, y2] = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number);
+      adb('shell', 'input', 'tap', String((x1 + x2) >> 1), String((y1 + y2) >> 1));
+      taps += 1;
+    } else {
+      adb('shell', 'input', 'keyevent', /focused="true"/.test(node) ? 'ENTER' : 'TAB');
+    }
     await sleep(1500);
     return once;
-  });
+  }, 90);
 }
 const shot = (name) => { if (process.env.SMOKE_OUT) { mkdirSync(process.env.SMOKE_OUT, { recursive: true }); writeFileSync(path.join(process.env.SMOKE_OUT, `${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 * 1024 * 1024 })); } };
 
@@ -122,7 +129,13 @@ try {
 
   offered = { file: foreignApk, changed: false };
   await page('void window.noyceShellUpdate.check({ manual: true })');
-  await state('ready');
+  const foreign = await until('the other key is refused', async () => { const it = await update(); return it.state === 'error' && /another source/.test(it.error) && it; }, 90);
+  if (installed() !== from) throw new Error('An app signed by somebody else was installed');
+  log(`PASS an app signed with another key is refused before Android is asked (${foreign.error})`);
+
+  offered = { file: newApk, changed: false };
+  await page('void window.noyceShellUpdate.check({ manual: true })');
+  await state('ready', 90);
   shot('1-ready');
   await press('Install');
   await state('allow');
@@ -132,20 +145,10 @@ try {
   await sleep(1000);
   shot('3-switch');
   adb('shell', 'input', 'keyevent', 'BACK');
-  await tap(UPDATE);
-  const foreign = await until('Android refuses the other key', async () => { const it = await update(); return it.error && it; }, 90);
-  if (installed() !== from) throw new Error('An app signed by somebody else was installed');
-  log(`PASS an app signed with another key is refused (${foreign.error})`);
-
-  offered = { file: newApk, changed: false };
-  adb('shell', 'am', 'force-stop', APP);
-  openApp();
-  await state('ready', 90);
-  await press('Install');
-  shot('4-confirm');
   await tap(CANCEL);
   const closed = await until('closing the installer is explained', async () => { const it = await update(); return it.state === 'ready' && it.error && it; });
   if (!/Nothing was changed/.test(closed.error) || installed() !== from) throw new Error(closed.error);
+  shot('4-cancelled');
   log("PASS closing Android's installer changes nothing and the update stays ready");
 
   await press('Install');
@@ -158,12 +161,13 @@ try {
 } catch (error) {
   failed = error.stack;
   console.error(`FAIL ${failed}`);
-  try {
-    const said = adb('shell', 'logcat', '-d', '-v', 'time').split('\n');
-    if (process.env.SMOKE_OUT) writeFileSync(path.join(process.env.SMOKE_OUT, 'logcat.txt'), said.join('\n'));
-    console.error(said.filter((it) => /AndroidRuntime|ActivityManager.*(Killing|Force stopping|died|crash)|PackageInstaller|PackageManager.*(noyce|gnomcode)|INSTALL_/i.test(it)).slice(-60).join('\n'));
-  } catch { /* no phone */ }
   try { shot('failed'); console.error(JSON.stringify(await page('[location.href, document.body.innerText.slice(0, 300), window.noyceShellUpdate?.status]'))); } catch { /* the app is not open */ }
 }
+try {
+  const said = adb('shell', 'logcat', '-d', '-v', 'time').split('\n');
+  if (process.env.SMOKE_OUT) writeFileSync(path.join(process.env.SMOKE_OUT, 'logcat.txt'), said.join('\n'));
+  const telling = /AndroidRuntime|ActivityManager.*(Killing|Force stopping|died|crash)|PackageInstaller|INSTALL_|obscur|untrusted touch|Dropping/i;
+  if (failed) console.error(said.filter((it) => telling.test(it)).slice(-60).join('\n'));
+} catch { /* no phone */ }
 server.close();
 process.exit(failed ? 1 : 0);
