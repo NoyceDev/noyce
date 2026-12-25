@@ -12,6 +12,7 @@ import { Select, SelectOption } from '../ui/Select';
 import { SkSettings } from '../ui/Skeleton';
 import { JakeComputers } from './JakeComputers';
 import { JakeDevices } from './JakeDevices';
+import { JakeProjects } from './JakeProjects';
 import { AdvancedArea, Group, Row, Switch } from './Settings';
 
 type Mapping = { source: string; key: string; project_id: string };
@@ -118,6 +119,8 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
       <JakeComputers source={source} phone={phone} machines={machines} stay={value.stay} onState={take} />
 
       <JakeDevices source={source} />
+
+      <JakeProjects source={source} />
 
       <Group title="Watches">
         {SOURCES.map(([id, name, desc]) => {
