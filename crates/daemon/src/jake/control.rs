@@ -78,6 +78,9 @@ async fn answer(
         // Before it goes from one computer to the next.
         super::chats::may_ask(&request["request"])?;
     }
+    if op == "thread" || flag("looks") == Some(true) {
+        super::hop::looked();
+    }
     let mut looks = None;
     // The person sits at the computer it is about.
     match op.as_str() {

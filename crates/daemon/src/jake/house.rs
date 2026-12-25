@@ -6,7 +6,8 @@
 //!   him, he lives on this computer and nothing here asks anybody anything ([`Role::Off`]).
 //! - As the only computer it has him for good. It asks nothing on its own; only when a phone or
 //!   browser also has his key does it look every half minute whether something waits.
-//! - With several, the one that has him says so every ten seconds, and the others ask every three.
+//! - With several, the one that has him says so every ten seconds, and the others ask as often:
+//!   every three seconds only while it matters, such as when he is free or the person looks at him.
 //!
 //! Two tasks: [`House::tick`] asks who has him, and never waits for the other one;
 //! [`House::carry`] reads, writes, takes in what waits and hands him over.
@@ -15,7 +16,9 @@ use super::account::{Account, Mark, Seated, Storage, Told, Trouble, at_home};
 use crate::automation::store;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
-use noyce_core::jake::home::{Epoch, Freed, LEASE, LOOK, QUIET, RENEW, Turn, may_take, turn};
+use noyce_core::jake::home::{
+    Epoch, Freed, LEASE, LOOK, QUIET, RENEW, SILENT, Turn, may_take, turn,
+};
 use noyce_core::jake::vault::MAX_MESSAGE;
 use noyce_core::jake::{JakeMachine, JakeSettings};
 use noyce_store::Database;
@@ -36,6 +39,9 @@ const JOINED: i64 = ROUND + 15;
 const RESTS: i64 = 20;
 /// A better computer asks again for him after this long.
 const WISH_AGAIN: i64 = 600;
+/// After the person looked at him here, or something else that may bring news, this computer asks
+/// often for this long.
+const STIRRED: i64 = 60;
 /// Changes nobody announced are looked for this often.
 const LOOK_HERE: i64 = 60;
 /// More than this many to write, and the settings show how far it is.
@@ -113,6 +119,8 @@ pub(super) trait World: Send + Sync {
     /// A message the person left for him. `far`: from a phone or a browser. Answers the id it is
     /// kept under here.
     fn say<'a>(&'a self, message: &'a Value, far: bool) -> BoxFuture<'a, Result<String, String>>;
+    /// He is free: says so to the computers that answer, so none waits for its next look.
+    fn free(&self) -> BoxFuture<'_, ()>;
     /// A request one of his devices left for him.
     fn ask(&self, from: String, request: Value, far: bool) -> BoxFuture<'_, ()>;
 }
@@ -165,6 +173,10 @@ struct State {
     /// The account has no storage for him.
     missing: bool,
     told: Told,
+    /// The last computer that had him, and its epoch.
+    last: Option<(i64, String)>,
+    /// When the person looked at him here, or another computer said that he is free.
+    stirred: Option<Moment>,
     /// Since when he was seen free, and how that came.
     free: Option<(Freed, Moment)>,
     /// Since when this computer is one of his.
@@ -245,7 +257,9 @@ impl State {
             _ if self.missing => NOT_THERE,
             Role::Off | Role::Away => ROUND,
             Role::Unknown if self.alone => ROUND,
-            Role::Unknown | Role::Standby => LOOK,
+            Role::Unknown => LOOK,
+            Role::Standby if self.is_stirred(now) => LOOK,
+            Role::Standby => RENEW,
             Role::Arriving | Role::Holder if self.alone => {
                 // Only a device with his key can leave something or let another one in. The
                 // recovery code can too, but not today.
@@ -256,6 +270,20 @@ impl State {
             Role::Arriving | Role::Holder => RENEW,
         };
         asked.waited(now).num_seconds() >= every
+    }
+
+    /// Whether something may change soon for this computer, which waits. Asked for all day, a small
+    /// question every three seconds is a gigabyte a month.
+    fn is_stirred(&self, now: Moment) -> bool {
+        let lately = |it: Moment| it.waited(now).num_seconds() < STIRRED;
+        let me = self.seat.as_ref().map(|it| it.me.as_str());
+        let never = self.stay && self.order.first().map(|it| it.id.as_str()) != me;
+        let told = &self.told;
+        let silent = told.age_ms.is_none_or(|it| it > SILENT * 1_000);
+        self.sends
+            || self.stirred.is_some_and(lately)
+            || self.wished.is_some_and(|it| lately(it.1))
+            || (told.holder.is_none() || told.released || silent) && !never
     }
 
     /// Whether another computer has him and was heard of lately.
@@ -460,6 +488,18 @@ impl House {
     /// Something of his changed here.
     pub(super) fn touched(&self) {
         self.state().changed = true;
+    }
+
+    /// The person looks at him on this computer: what is new shows soon.
+    pub(super) fn looked(&self) {
+        self.state().stirred = Some(self.world.now());
+    }
+
+    /// The computer that had him says that he is free.
+    pub(super) fn called(&self) {
+        let mut state = self.state();
+        state.stirred = Some(self.world.now());
+        state.asked = None;
     }
 
     /// Looks at who has him, when it is time to. Called every second.
@@ -758,6 +798,9 @@ impl House {
             let mut state = self.state();
             state.failed = false;
             state.heard = Some(sent);
+            if let Some(on) = &told.holder {
+                state.last = Some((told.epoch, on.clone()));
+            }
             state.missing = false;
             state.choose = false;
             if matches!(state.trouble.as_deref(), Some(UNREACHED | OLDER)) {
@@ -834,7 +877,9 @@ impl House {
             return false;
         }
         let since = now.at - since.waited(now);
-        may_take(&state.order, &seat.me, state.stay, freed, since, now.at)
+        let by = state.last.as_ref().filter(|it| it.0 == state.told.epoch);
+        let by = by.map(|it| it.1.as_str());
+        may_take(&state.order, &seat.me, state.stay, freed, by, since, now.at)
     }
 
     /// This computer had a copy of him: what is here makes room for what the account has. His
@@ -1292,11 +1337,15 @@ impl House {
             tracing::warn!("Jake's last changes are not in the account yet: {why}");
         }
         let released = self.account.release(seat, epoch).await;
-        let mut state = self.state();
-        state.lose();
-        state.asked = None;
-        // It is not known whether that came through: the next look says it.
-        released
+        {
+            let mut state = self.state();
+            state.lose();
+            state.asked = None;
+        }
+        // Without an answer it is not known whether that came through: the next look says it.
+        released?;
+        let _ = tokio::time::timeout(LAST_WORK, self.world.free()).await;
+        Ok(())
     }
 
     /// This computer stops or goes to sleep: what is left is written, and he is free at once for
