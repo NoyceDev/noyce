@@ -1,18 +1,23 @@
 {
-  "about": "Made by crates/core/src/jake/lost.rs: the yes of a device with Jake's key, and the code a waiting device shows.",
+  "about": "Made by crates/core/src/jake/lost.rs: the yes of one of Jake's devices, and the code a waiting device shows.",
   "account": "6f1c0d6e-1111-4222-8333-944455556666",
   "step": 3,
   "computer": "0123456789abcdef0123456789abcdef",
   "request": "fedcba9876543210fedcba9876543210",
   "public_key": "a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209",
   "code": "CDXHP-WZ2BM",
-  "key": {
-    "generation": 2,
-    "secret": "0505050505050505050505050505050505050505050505050505050505050505",
-    "names": "0808080808080808080808080808080808080808080808080808080808080808"
+  "from": {
+    "id": "6815d5d7b27ed24007068a8e71f82894",
+    "private": "1616161616161616161616161616161616161616161616161616161616161616"
+  },
+  "to": {
+    "id": "2ac8b121c414caa44e665dd9550917bb",
+    "key": "bce059bf5b2ab7a91f3e863acf0c84d3ebbe04ca8490094b052b5b15afab1743"
   },
   "vouch": {
-    "generation": 2,
-    "proof": "5c44e034256c36edd79191d2326cabb4d12dab0136f5d22fc146b150664b7c8d"
+    "by": "6815d5d7b27ed24007068a8e71f82894",
+    "marks": {
+      "2ac8b121c414caa44e665dd9550917bb": "33170ea8495e90ba58a28012c61b308896826c215e"
+    }
   }
 }

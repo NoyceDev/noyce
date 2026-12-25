@@ -16,6 +16,11 @@
 //!   which the account keeps for good. It cannot write anything of Jake's either, because the
 //!   account asks for a proof made with the current key
 //!   ([`super::vault::JakeKey::proof`]).
+//! - **After a lost device** a device with Jake's key is not enough: the lost one has it too. From
+//!   then on a computer takes a next key, a yes ([`super::lost`]) and its own removal only from a
+//!   device it knew before that, or that the person let in or confirmed there
+//!   ([`Memory::trust`]). Who sealed a key and who said a yes is proven from device to device;
+//!   what a list says is not, because every device with the key can write one.
 //! - **A device that removes itself** made the next key, so it could keep it. Remove a device you
 //!   do not trust from another one.
 //! - **Somebody who is only signed in** (a stolen password) reads nothing and changes nothing of
@@ -43,7 +48,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::recovery::RecoveryCopy;
-use super::vault::{TrustedDevice, VaultError, device_id};
+use super::vault::{Device, TrustedDevice, VaultError, device_id};
 use crate::credential_sync::parse_key;
 
 /// What the list is called as an item. Never used for anything else.
@@ -85,9 +90,43 @@ pub struct Roster {
     /// starts as not saved on every device, whichever one showed it.
     #[serde(default)]
     pub saved: bool,
+    /// Only in a closing list: for each device that was taken off, the mark of the device that did
+    /// it ([`Roster::take_off`]). Every device with the key can write a list without another one;
+    /// this says who did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gone: BTreeMap<String, String>,
+}
+
+fn taken_off(generation: i64) -> String {
+    format!("taken-off|{generation}")
 }
 
 impl Roster {
+    /// Writes into the closing list of the key `generation` that `by` took `device` off.
+    ///
+    /// # Errors
+    /// [`VaultError::Invalid`] for a device whose key is none.
+    pub fn take_off(
+        &mut self,
+        device: &Member,
+        by: &Device,
+        generation: i64,
+    ) -> Result<(), VaultError> {
+        let mark = by.mark(&device.trusted()?, &taken_off(generation))?;
+        self.gone.insert(device.id.clone(), mark);
+        Ok(())
+    }
+
+    /// Whether one of `sure` took this device off, as the closing list of `generation` says.
+    #[must_use]
+    pub fn took_off(&self, me: &Device, sure: &[TrustedDevice], generation: i64) -> bool {
+        let mark = self.gone.get(me.as_trusted().id());
+        mark.is_some_and(|mark| {
+            sure.iter()
+                .any(|by| me.marked(by, &taken_off(generation), mark))
+        })
+    }
+
     /// The list as it is sealed.
     #[must_use]
     pub fn written(&self) -> Vec<u8> {
@@ -207,6 +246,10 @@ pub struct Known {
     /// What the list calls it now, when that is something else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed: Option<Renamed>,
+    /// After a lost device: whether a key or a yes of this one counts here without a question.
+    /// Nothing the account says sets it. See [`Memory::trust`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sure: bool,
 }
 
 /// One device the person is asked about before a removal, as this device knows it.
@@ -256,7 +299,29 @@ impl Memory {
             name: device.name.clone(),
             first_seen: now,
             renamed: None,
+            sure: false,
         });
+    }
+
+    /// From now on a key or a yes of this device counts here: it was among Jake's before a device
+    /// was lost, or the person said so. Nothing for a device that is not known.
+    pub fn trust(&mut self, id: &str) {
+        if let Some(known) = self.0.get_mut(id) {
+            known.sure = true;
+        }
+    }
+
+    /// The opposite, for one device, or for every one when it is not known which was lost.
+    pub fn doubt(&mut self, id: Option<&str>) {
+        for (it, known) in &mut self.0 {
+            known.sure &= id.is_some_and(|id| id != it);
+        }
+    }
+
+    /// Whether a key or a yes of this device counts here after a lost device.
+    #[must_use]
+    pub fn trusts(&self, id: &str) -> bool {
+        self.0.get(id).is_some_and(|it| it.sure)
     }
 
     /// Takes a list this device opened. Devices it sees for the first time are remembered as the
@@ -332,7 +397,8 @@ impl Memory {
             device.trusted()?;
         }
         for (id, known) in handed {
-            self.0.entry(id).or_insert(known);
+            let sure = known.sure;
+            self.0.entry(id).or_insert(known).sure |= sure;
         }
         Ok(())
     }
@@ -398,6 +464,7 @@ mod tests {
             floor: 1,
             recovery: vec![RecoveryCopy::of(1, b"sealed")],
             saved: false,
+            gone: BTreeMap::new(),
         }
     }
 
@@ -545,6 +612,63 @@ mod tests {
             Some(VaultError::Invalid)
         );
         assert!(new.get(&other.id).is_none());
+    }
+
+    #[test]
+    fn what_a_device_is_sure_of_comes_from_it_or_the_one_that_let_it_in_and_from_no_list() {
+        let mut memory = Memory::default();
+        let list = roster().with(phone()).unwrap();
+        memory.take(&list, 100);
+        assert!(!memory.trusts(&laptop().id) && !memory.trusts(&phone().id));
+        memory.trust(&laptop().id);
+        memory.trust("somebody else");
+        assert!(memory.trusts(&laptop().id) && !memory.trusts("somebody else"));
+        // A list that says it does nothing.
+        let mut said = serde_json::to_value(&list).unwrap();
+        said["devices"][1]["sure"] = true.into();
+        let said = Roster::read(said.to_string().as_bytes()).unwrap();
+        memory.take(&said, 200);
+        assert!(!memory.trusts(&phone().id));
+        // Handed from device to device it counts, also for one that was known before.
+        let mut new = Memory::default();
+        new.meet(&laptop(), 1);
+        new.inherit(&memory.handed(&list)).unwrap();
+        assert!(new.trusts(&laptop().id) && !new.trusts(&phone().id));
+        assert_eq!(new.get(&laptop().id).unwrap().first_seen, 1);
+        // One was lost, and then one nobody can name.
+        new.trust(&phone().id);
+        new.doubt(Some(&laptop().id));
+        assert!(!new.trusts(&laptop().id) && new.trusts(&phone().id));
+        new.doubt(None);
+        assert!(!new.trusts(&phone().id));
+        // Written as it was before: the word is there only when it says something.
+        assert!(!serde_json::to_string(&new).unwrap().contains("sure"));
+    }
+
+    #[test]
+    fn a_device_knows_who_took_it_off() {
+        let device = |private: u8| {
+            let id = member("computer", private).id;
+            Device::new("6f1c0d6e-1111-4222-8333-944455556666", &id, [private; 32]).unwrap()
+        };
+        let (desk, lost, me) = (device(1), device(2), device(3));
+        let mine = member("computer", 3);
+        let sure = [desk.as_trusted()];
+        let mut list = roster();
+        list.take_off(&mine, &desk, 4).unwrap();
+        let list = Roster::read(&list.written()).unwrap();
+        assert!(list.took_off(&me, &sure, 4));
+        // Not under another key, not to another device, and not by one this device is not sure of.
+        assert!(!list.took_off(&me, &sure, 5));
+        assert!(!list.took_off(&lost, &sure, 4));
+        assert!(!list.took_off(&me, &[], 4));
+        let mut forged = roster();
+        forged.take_off(&mine, &lost, 4).unwrap();
+        assert!(!forged.took_off(&me, &sure, 4));
+        assert!(
+            !roster().took_off(&me, &sure, 4),
+            "a list that does not say"
+        );
     }
 
     #[test]

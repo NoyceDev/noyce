@@ -66,6 +66,11 @@ pub(crate) enum DeviceAction {
         /// The start of its id, as `noyce jake device list` prints it.
         device: String,
     },
+    /// After a lost device: the new key this computer did not take was made by you.
+    Trust {
+        /// The start of its id, as `noyce jake device list` prints it.
+        device: String,
+    },
     /// Get Jake back on this computer. Asks for your recovery code, or reads it from standard input.
     Recover,
     /// Make a new recovery code. The old one stops working.
@@ -145,6 +150,7 @@ pub(crate) fn request(action: &JakeAction) -> (Value, bool) {
                 DeviceAction::Add => (ask("approve"), true),
                 // Its yes is typed after the devices that stay are shown, not passed.
                 DeviceAction::Remove { device } => (with("remove", "device", device), false),
+                DeviceAction::Trust { device } => (with("trust", "device", device), true),
                 DeviceAction::Recover => (ask("recover"), false),
                 DeviceAction::NewCode => (ask("recovery_new"), true),
                 DeviceAction::Saved => (ask("recovery_saved"), false),
@@ -193,6 +199,10 @@ pub(crate) fn devices_text(reply: &Value) -> String {
             "Your recovery code:\n\n{code}\n\nWrite it down and keep it away from this computer. It is shown once, and an older one no longer works.\nWith it and your account, Jake comes back when every device is gone. When it is saved: noyce jake device saved"
         );
     }
+    if reply["asks"].is_object() {
+        out.push_str(&asked_about(&reply["asks"]));
+        return out;
+    }
     let _ = writeln!(
         out,
         "{}",
@@ -236,6 +246,25 @@ pub(crate) fn devices_text(reply: &Value) -> String {
         let _ = writeln!(out, "{note}");
     }
     out
+}
+
+/// After a lost device: whose key this computer did not take, and the two answers.
+fn asked_about(by: &Value) -> String {
+    let id: String = by["id"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(8)
+        .collect();
+    let why = if by["lost"] == true {
+        "It was reported lost."
+    } else {
+        "A device was lost, and this computer does not know whether this one is yours."
+    };
+    format!(
+        "[WAIT] {} made a new key for Jake. {why} This computer did not take the key. It keeps what it has until you answer.\nTake it off: noyce jake device remove {id}\nIf that was you, with that device in your hands: noyce jake device trust {id} --yes\n",
+        named(by)
+    )
 }
 
 /// What a removal does not do. The step for a lost device, which also signs it out and takes it
@@ -409,8 +438,42 @@ pub(crate) async fn by_hand(payload: &mut Value, opts: &CtlGlobalOpts) -> Option
             None
         }
         "remove" => Some(remove(payload, opts).await),
+        "trust" => match find(payload, opts).await {
+            Ok(id) => {
+                payload["device"] = json!(id);
+                None
+            }
+            Err(said) => Some(said),
+        },
         _ => None,
     }
+}
+
+/// The id of the device the person named by the start of it: one that reads Jake, or the one this
+/// computer asks about.
+async fn find(payload: &Value, opts: &CtlGlobalOpts) -> Result<String, (i32, Value)> {
+    let look = json!({"type": "jake_devices", "op": "look"});
+    let (code, listed) = crate::ctl::send(look, false, opts).await;
+    if code != EXIT_OK {
+        return Err((code, listed));
+    }
+    let start = payload["device"].as_str().unwrap_or_default();
+    let devices = listed["data"]["devices"].as_array().cloned();
+    let mut found: Vec<String> = devices
+        .unwrap_or_default()
+        .iter()
+        .chain([&listed["data"]["asks"]])
+        .filter_map(|it| it["id"].as_str())
+        .filter(|id| start.len() >= 4 && id.starts_with(start))
+        .map(str::to_owned)
+        .collect();
+    found.sort();
+    found.dedup();
+    if let [id] = found.as_slice() {
+        return Ok(id.clone());
+    }
+    let message = "Name the device by the start of its id (four characters or more), as noyce jake device list prints it.";
+    Err(refused(message).unwrap_or((code, listed)))
 }
 
 /// Removes a device: finds it by the start of its id, shows who stays, and sends the removal with
@@ -424,22 +487,9 @@ async fn remove(payload: &Value, opts: &CtlGlobalOpts) -> (i32, Value) {
         }
         crate::ctl::send(request, false, opts)
     };
-    let (code, listed) = ask(json!({"op": "look"})).await;
-    if code != EXIT_OK {
-        return (code, listed);
-    }
-    let start = payload["device"].as_str().unwrap_or_default();
-    let devices = listed["data"]["devices"].as_array().cloned();
-    let found: Vec<String> = devices
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|it| it["id"].as_str())
-        .filter(|id| start.len() >= 4 && id.starts_with(start))
-        .map(str::to_owned)
-        .collect();
-    let [id] = found.as_slice() else {
-        let message = "Name the device by the start of its id (four characters or more), as noyce jake device list prints it.";
-        return refused(message).unwrap_or((code, listed));
+    let id = match find(payload, opts).await {
+        Ok(id) => id,
+        Err(said) => return said,
     };
     let mut request = json!({"op": "remove", "device": id});
     // Asked again only when another device changed who reads Jake meanwhile.
@@ -599,6 +649,14 @@ mod tests {
                 false
             )
         );
+        let device = "3f9a2c1e".to_owned();
+        assert_eq!(
+            ask(DeviceAction::Trust { device }),
+            (
+                json!({"type": "jake_devices", "op": "trust", "device": "3f9a2c1e"}),
+                true
+            )
+        );
         assert_eq!(ask(DeviceAction::StartOver).0["confirm"], "start over");
         for action in [DeviceAction::List, DeviceAction::SetUp, DeviceAction::Saved] {
             assert!(!ask(action).1);
@@ -637,6 +695,21 @@ mod tests {
                 when(1_800_000_000)
             )
         );
+        // After a lost device: both answers, and no way back that would pass the question by.
+        let asks = |lost: bool| {
+            let by =
+                json!({"id": "0b1c2d3e44ff", "name": "laptop", "kind": "computer", "lost": lost});
+            devices_text(&json!({"on": true, "state": "cannot", "asks": by}))
+        };
+        for part in [
+            "[WAIT] laptop (computer) 0b1c2d3e made a new key for Jake. It was reported lost.",
+            "noyce jake device remove 0b1c2d3e\n",
+            "noyce jake device trust 0b1c2d3e --yes\n",
+        ] {
+            assert!(asks(true).contains(part), "{part}");
+        }
+        assert!(asks(false).contains("does not know whether this one is yours"));
+        assert!(!asks(true).contains("recover"));
         let gone = devices_text(&json!({"on": true, "state": "ready", "removed": "0b1c2d3e44ff"}));
         assert!(gone.starts_with("It was removed from Jake's devices."));
         assert!(gone.contains(

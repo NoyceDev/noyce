@@ -3,7 +3,7 @@
 // account as a Supabase project runs it: its sign-in service, PostgREST and Postgres with the
 // real migrations (supabase/tests/stack.mjs). The thief has everything that was on the laptop:
 // its running Noyce with Jake's key, its browser with a connection to the other computer, their
-// tokens, and a browser that signs in again with one click. Needs Docker and a built noyce
+// tokens, and a browser that signs in again with one click. With the key it makes Jake's next one. Needs Docker and a built noyce
 // (NOYCE_BINARY). Nothing leaves this machine, and no Supabase project is touched.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -18,7 +18,7 @@ test.describe.configure({ mode: 'serial', timeout: 120_000 });
 type Json = Record<string, unknown>;
 type Signed = { access_token: string; refresh_token: string; expires_at: number };
 type Stand = { there: boolean; ms: number; state: string; reason: string; desktop: string; lost: string[]; signedIn: boolean; jake: number[] };
-type View = Json & { state?: string; me?: string; code?: string; devices?: { id: string; name: string }[]; confirm?: { staying: { id: string; key: string }[] }; removed?: string; generation?: number };
+type View = Json & { state?: string; me?: string; code?: string; devices?: { id: string; name: string }[]; confirm?: { staying: { id: string; key: string }[] }; removed?: string; generation?: number; phone?: { id: string; code: string }; asks?: { id: string; lost: boolean } | null };
 type Lost = Json & { signed_in: boolean; done?: boolean; step?: number; jake_left?: { id: string }[]; asking?: { id: string; name: string; code: string; computer: string }[]; computers?: { id: string }[] };
 type Stack = {
   url: string; key: string; password: string; admin: { run(sql: string): Promise<string> };
@@ -31,7 +31,7 @@ const [LAPTOP, TOWER] = ['a'.repeat(32), 'b'.repeat(32)];
 let on: Stack, relay: Away, me: { id: string; email: string };
 let laptop: Daemon, tower: Daemon;
 const signed: Record<string, Signed> = {};
-let laptopInJake = '';
+let laptopInJake = '', towerInJake = '', phoneInJake = '';
 /** What was measured, for the report of the run. */
 const measured: Json = {};
 
@@ -111,12 +111,16 @@ test('before: the laptop has Jake\u2019s key, and its browser opens the other co
   expect(asks.code, JSON.stringify(asks)).toBeTruthy();
   expect(await jake(laptop, 'approve', { code: asks.code })).toMatchObject({ type: 'jake_devices', state: 'ready' });
   await expect.poll(async () => (await jake(tower, 'look')).state, everywhere).toBe('ready');
+  towerInJake = (await jake(tower, 'state')).me!;
 
   // The phone was at the laptop last, and reads Jake too.
   expect(await phone.ask('go', { desktop: LAPTOP })).toMatchObject({ there: true, desktop: LAPTOP });
-  const mine = await phone.ask<View & { phone: { code: string } }>('jake', { op: 'join' });
-  expect(await jake(laptop, 'approve', { code: mine.phone.code })).toMatchObject({ state: 'ready' });
+  const mine = await phone.ask<View>('jake', { op: 'join' });
+  phoneInJake = mine.phone!.id;
+  expect(await jake(laptop, 'approve', { code: mine.phone!.code })).toMatchObject({ state: 'ready' });
   await expect.poll(async () => { await phone.ask('jake', { op: 'state' }); return (await phone.ask('state')).jake; }, everywhere).toEqual([1]);
+  // The tower has seen it before anything is lost.
+  await expect.poll(async () => (await jake(tower, 'look')).devices!.map((it) => it.id), everywhere).toContain(phoneInJake);
 
   expect(await browser.ask('go', { desktop: TOWER })).toMatchObject({ there: true, desktop: TOWER });
   expect(await phone.ask<Lost>('view')).toMatchObject({ signed_in: true, set_up: true, step: 0, asking: [], jake_left: [] });
@@ -163,15 +167,14 @@ test('the thief signs in again with one click, and no computer lets him in', asy
 
   const asks = await back.ask('go', { desktop: TOWER, until: 'code', ms: 30_000 });
   expect(asks.there, JSON.stringify(asks)).toBe(true);
-  // The person's phone asks there by itself too. Each shows its own code.
   await expect.poll(async () => (await waiting(tower)).map((it) => it.code), everywhere).toContain(codeIn(asks));
   const row = (await waiting(tower)).find((it) => it.code === codeIn(asks))!;
   const at = `/rest/v1/spawnt_device_requests?desktop_id=eq.${TOWER}&id=eq.${row.id}`;
 
-  // The laptop has a key of Jake's, but the one that was lost with it: it cannot say yes.
-  expect(await api(laptop, 'remote/lost', { type: 'vouch', computer: TOWER, device_id: row.id, code: row.code })).toMatchObject({ type: 'error', message: expect.stringContaining('newest key') });
-  // The thief writes to the account what a computer writes when it let somebody in, and a yes.
-  const wrote = await on.ask(at, { token: signed.back.access_token, method: 'PATCH', body: { state: 'approved', vouch: { generation: 2, proof: '0'.repeat(64) }, offer: { room: row.id, key: '1'.repeat(64), relay: `ws://${relay.url}/relay`, protocol_version: 3 } } });
+  // The laptop has Jake's key. It was reported lost, so it cannot say yes.
+  expect(await api(laptop, 'remote/lost', { type: 'vouch', computer: TOWER, device_id: row.id, code: row.code })).toMatchObject({ type: 'error', message: expect.stringContaining('was reported lost') });
+  // The thief writes to the account what a computer writes when it let somebody in, and a yes in the phone's name.
+  const wrote = await on.ask(at, { token: signed.back.access_token, method: 'PATCH', body: { state: 'approved', vouch: { by: phoneInJake, marks: { [towerInJake]: '0'.repeat(42) } }, offer: { room: row.id, key: '1'.repeat(64), relay: `ws://${relay.url}/relay`, protocol_version: 3 } } });
   expect(wrote.status).toBe(200);
   const still = await back.ask('go', { ms: 15_000 });
   expect(still.there, 'the tower did not let the thief in').toBe(false);
@@ -182,27 +185,53 @@ test('the thief signs in again with one click, and no computer lets him in', asy
   expect((await back.ask('go', { ms: 12_000 })).there).toBe(false);
 });
 
-test('the person\u2019s phone goes to the tower and not to the lost laptop, and is let in there with its code', async () => {
-  const asks = await phone.ask('go', { until: 'code', ms: 30_000 });
-  expect(asks, JSON.stringify(asks)).toMatchObject({ there: true, desktop: TOWER, lost: [LAPTOP] });
-  let mine: { id: string; code: string } | undefined;
-  await expect.poll(async () => { mine = (await waiting(tower)).find((it) => it.code === codeIn(asks)); return Boolean(mine); }, everywhere).toBe(true);
-  // A wrong code is not a yes.
-  expect(await api(tower, 'remote/devices', { type: 'let_in', device_id: mine!.id, code: 'AAAAA-AAAAA' })).toHaveProperty('error');
-  await api(tower, 'remote/devices', { type: 'let_in', device_id: mine!.id, code: mine!.code });
-  const there = await phone.ask('wait', { ms: 45_000 });
-  expect(there).toMatchObject({ there: true, desktop: TOWER });
-  measured.phone_in_after_yes_ms = there.ms;
+test('the person\u2019s phone goes to the tower and not to the lost laptop, and its own yes counts: the tower knew it before', async () => {
+  const there = await phone.ask('go', { ms: 45_000 });
+  expect(there, JSON.stringify(there)).toMatchObject({ there: true, desktop: TOWER, lost: [LAPTOP] });
+  measured.phone_in_by_its_own_yes_ms = there.ms;
 });
 
-test('the laptop is taken off Jake, and from then on a device with his new key says yes for another', async () => {
+test('the lost laptop lets its browser read Jake and makes his next key, and the tower takes none of it', async () => {
+  // The step took the laptop off the account's list, so it came back with Remote off. At the laptop
+  // the thief can turn it on and say yes to anything. A wrong code is none there either.
+  expect(await api(laptop, 'remote/devices', { type: 'enable_account_access', remote_access_confirmed: true })).toMatchObject({ account_access: true });
+  const asks = await back.ask('go', { desktop: LAPTOP, until: 'code', ms: 30_000 });
+  expect(asks.there, JSON.stringify(asks)).toBe(true);
+  let row: { id: string; code: string } | undefined;
+  await expect.poll(async () => { row = (await waiting(laptop)).find((it) => it.code === codeIn(asks)); return Boolean(row); }, everywhere).toBe(true);
+  expect(await api(laptop, 'remote/devices', { type: 'let_in', device_id: row!.id, code: 'AAAAA-AAAAA' })).toHaveProperty('error');
+  await api(laptop, 'remote/devices', { type: 'let_in', device_id: row!.id, code: row!.code });
+  expect(await back.ask('wait', { ms: 45_000 })).toMatchObject({ there: true, desktop: LAPTOP });
+  const its = (await back.ask<View>('jake', { op: 'join' })).phone!;
+  expect(await jake(laptop, 'approve', { code: its.code })).toMatchObject({ state: 'ready' });
+  await expect.poll(async () => { await back.ask('jake', { op: 'state' }); return (await back.ask('state')).jake; }, everywhere).toEqual([1]);
+
+  // It is one of Jake's devices now and says its own yes. The tower did not know it before the loss.
+  const again = await back.ask('go', { desktop: TOWER, until: 'code', ms: 30_000 });
+  expect(again.there, JSON.stringify(again)).toBe(true);
+  const wrote = (await on.ask(`/rest/v1/spawnt_device_requests?desktop_id=eq.${TOWER}&select=vouch`, { token: signed.back.access_token })).body as unknown as { vouch: { by: string } | null }[];
+  expect(wrote.map((it) => it.vouch?.by)).toContain(its.id);
+
+  // The laptop starts the next key, which it has and the tower was given too.
+  const keep = (await jake(laptop, 'remove', { device: its.id })).confirm!.staying.map(({ id, key }) => ({ id, key }));
+  expect(await jake(laptop, 'remove', { device: its.id, keep })).toMatchObject({ removed: its.id, generation: 2 });
+  const asked = await jake(tower, 'look');
+  expect(asked, JSON.stringify(asked)).toMatchObject({ state: 'cannot', generation: 1, asks: { id: laptopInJake, lost: true } });
+  const now = (await waiting(tower)).find((it) => it.code === codeIn(again))!;
+  expect(await api(laptop, 'remote/lost', { type: 'vouch', computer: TOWER, device_id: now.id, code: now.code })).toMatchObject({ type: 'error' });
+  expect((await back.ask('go', { ms: 12_000 })).there).toBe(false);
+  // The person's phone stays connected meanwhile.
+  expect(await phone.ask('wait', { ms: 5_000 })).toMatchObject({ there: true, desktop: TOWER });
+});
+
+test('the laptop is taken off Jake at the tower, which goes on, and one of his devices says yes for another', async () => {
   expect((await api<Lost>(tower, 'remote/lost')).jake_left!.map((it) => it.id)).toEqual([laptopInJake]);
   const question = await jake(tower, 'remove', { device: laptopInJake });
   const keep = question.confirm!.staying.map(({ id, key }) => ({ id, key }));
   expect(keep).toHaveLength(2);
-  expect(await jake(tower, 'remove', { device: laptopInJake, keep })).toMatchObject({ removed: laptopInJake, generation: 2 });
+  expect(await jake(tower, 'remove', { device: laptopInJake, keep })).toMatchObject({ removed: laptopInJake, state: 'ready', generation: 3, asks: null });
   expect((await api<Lost>(tower, 'remote/lost')).jake_left).toEqual([]);
-  await expect.poll(async () => { await phone.ask('jake', { op: 'look' }); return (await phone.ask('state')).jake.at(-1); }, everywhere).toBe(2);
+  await expect.poll(async () => { await phone.ask('jake', { op: 'look' }); return (await phone.ask('state')).jake.at(-1); }, everywhere).toBe(3);
 
   // A new tablet of the person's: the phone says yes, nobody walks to the tower.
   signed.tablet = await on.signIn(me);
@@ -220,8 +249,8 @@ test('the laptop is taken off Jake, and from then on a device with his new key s
   expect(relay.outside).toContain('noyce.dev:443');
   expect(there.ms).toBeLessThan(20_000);
 
-  // The laptop's Noyce follows nothing: it has the old key, and cannot say yes with it now either.
-  expect((await jake(laptop, 'look')).generation).not.toBe(2);
+  // The laptop's Noyce follows nothing any more, and still cannot say yes.
+  expect((await jake(laptop, 'look')).generation).not.toBe(3);
   const thief = (await waiting(tower))[0];
   if (thief) expect(await api(laptop, 'remote/lost', { type: 'vouch', computer: TOWER, device_id: thief.id, code: thief.code })).toMatchObject({ type: 'error' });
   expect((await back.ask('go', { ms: 8_000 })).there).toBe(false);

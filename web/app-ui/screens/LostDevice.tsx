@@ -118,7 +118,7 @@ export function LostDevice({ source, start }: { source: Source; start?: { id: st
         <Confirm tone="primary" title={`Let ${saying.name} open ${saying.computer_name}?`} action="Let it in" busyAction="Letting in..."
           body={`Is ${saying.code} on the screen of the device in your hand? If it shows another code, or none, somebody else is asking.`}
           onCancel={() => setSaying(null)}
-          onConfirm={() => letInFrom(source, saying).then((next) => { setView(next); setError(''); }, (e: unknown) => setError(failed(e))).finally(() => setSaying(null))} />
+          onConfirm={() => letInFrom(source, saying).then((next) => { setView(next); setError(''); setSaid(`You said yes to ${saying.name}. ${saying.computer_name} lets it in within a minute if it knew this device before the loss. If not, say yes at ${saying.computer_name} itself.`); }, (e: unknown) => setError(failed(e))).finally(() => setSaying(null))} />
       )}
     </>
   );

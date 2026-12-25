@@ -6,9 +6,10 @@
 //! - Every contact with the account starts with [`AccountDevices::learn`]. A step this computer
 //!   has not seen closes every room at once and forgets every device it ever let in.
 //! - From then on a device comes in only after a yes: at this computer
-//!   ([`AccountDevices::let_in`]), or from a device with Jake's newest key ([`Vouch`]). What the
-//!   account stores, and what is said over a room, can make a computer ask and never make it let
-//!   somebody in.
+//!   ([`AccountDevices::let_in`]), or from one of Jake's devices that this computer is sure of
+//!   ([`Vouch`]): it knew that one before the step, or the person let it in or confirmed it here.
+//!   Having Jake's key is not enough, because the lost device has it. What the account stores, and
+//!   what is said over a room, can make a computer ask and never make it let somebody in.
 //! - A computer that cannot ask the account for [`unchecked_limit_seconds`] cannot know whether a
 //!   device was lost since. It closes its rooms and says so, until the account answers again. That
 //!   is an hour, and 15 minutes once a device of this account was lost.
@@ -19,12 +20,13 @@
 //! signed-in device in as it always did.
 
 use super::{AccountDevices, Request, State, close_device, is_hex, save_state, uuid_owner};
+use crate::jake::devices::{Standing, standing};
 use crate::remote::RemoteError;
 use crate::sync::CloudAuth;
-use noyce_core::jake::keyring::Keyring;
 use noyce_core::jake::lost::{
     Asking, Vouch, agent_words, device_code, is_code_of, unchecked_limit_seconds,
 };
+use noyce_core::jake::vault::TrustedDevice;
 use noyce_core::notifications::{NotificationEventKind, RedactedNotificationPayload};
 use noyce_store::Database;
 use serde::{Deserialize, Serialize};
@@ -40,14 +42,12 @@ const QUIET_SECONDS: i64 = 10 * 60;
 /// lost device could otherwise fill the person's screen.
 const TELL_AGAIN_SECONDS: i64 = 10 * 60;
 
-/// What this computer knows about lost devices. The first three are saved with the devices.
+/// What this computer knows about lost devices. The first two are saved with the devices.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Known {
     /// The newest step this computer acted on; 0 before anybody used it.
     pub step: i64,
-    /// A yes counts only with a key of Jake's after this generation.
-    pub jake_after: i64,
     /// Sign-ins up to this moment were told, in seconds since 1970.
     pub told: i64,
     /// When the account last answered, once it knows the step at all.
@@ -80,8 +80,6 @@ struct Marker {
     #[serde(default)]
     jake_devices: Vec<String>,
     #[serde(default)]
-    jake_after: i64,
-    #[serde(default)]
     sessions: Vec<SignIn>,
 }
 
@@ -105,8 +103,8 @@ enum Answer {
 pub(super) enum Yes {
     /// The person's, at this computer. Also what every signed-in device has before the first step.
     Here,
-    /// A device's with Jake's key of this generation.
-    Vouched(i64),
+    /// One of Jake's devices', by its id among them.
+    Vouched(String),
     NotYet,
 }
 
@@ -137,13 +135,26 @@ async fn call(
     }
 }
 
-/// Jake's keys on this computer. Reads a small file.
-async fn jakes(owner: &str) -> Option<(Keyring, Vec<(String, String)>)> {
+/// This computer among Jake's devices. Reads a small file.
+async fn jakes(owner: &str) -> Option<Standing> {
     let owner = owner.to_owned();
-    tokio::task::spawn_blocking(move || crate::jake::devices::held(&owner))
+    tokio::task::spawn_blocking(move || standing(&owner))
         .await
         .ok()
         .flatten()
+}
+
+/// The computers a yes of this one is for: which of Jake's one in Remote is, only that one knows.
+fn others(jake: &Standing) -> Vec<TrustedDevice> {
+    let all = jake.members.iter();
+    all.filter(|it| it.kind == "computer" && it.id != jake.id)
+        .filter_map(|it| it.trusted().ok())
+        .collect()
+}
+
+/// Whether a yes of this computer can count on another one.
+fn may_vouch(jake: &Standing, marker: &Marker) -> bool {
+    !marker.jake_devices.contains(&jake.id)
 }
 
 async fn tell(db: &Arc<Mutex<Database>>, id: &str, title: &str, message: &str) {
@@ -162,8 +173,9 @@ async fn tell(db: &Arc<Mutex<Database>>, id: &str, title: &str, message: &str) {
 }
 
 impl State {
-    /// Whether this device may come in, and by whose yes. `keys` are Jake's on this computer.
-    pub(super) fn yes(&self, request: &Request, keys: Option<&Keyring>) -> Yes {
+    /// Whether this device may come in, and by whose yes. `jake` is this computer among Jake's
+    /// devices.
+    pub(super) fn yes(&self, request: &Request, jake: Option<&Standing>) -> Yes {
         if self.lost.step == 0 {
             return Yes::Here;
         }
@@ -171,20 +183,14 @@ impl State {
             .approved
             .get(&request.id)
             .filter(|it| it.public_key == request.public_key);
-        let Some(keys) = keys else {
-            // Without Jake's key here only the person's own yes counts.
-            return match known {
-                Some(known) if known.vouched.is_none() => Yes::Here,
-                _ => Yes::NotYet,
-            };
-        };
-        let newest = keys.generation();
-        match known.map(|it| it.vouched) {
+        // Until Jake's devices here have heard of this step they do not say whom to be sure of.
+        let jake = jake.filter(|it| it.step >= self.lost.step);
+        let sure = jake.map_or(&[] as &[TrustedDevice], |it| it.sure.as_slice());
+        match known.map(|it| &it.vouched) {
             Some(None) => return Yes::Here,
-            // Jake's next key was made because a device was removed. That one may have said this
-            // yes, so it is asked for again.
-            Some(Some(generation)) if generation == newest && generation > self.lost.jake_after => {
-                return Yes::Vouched(generation);
+            // Its yes holds for as long as the one that said it counts.
+            Some(Some(by)) if sure.iter().any(|it| it.id() == by) => {
+                return Yes::Vouched(by.clone());
             }
             _ => {}
         }
@@ -199,9 +205,9 @@ impl State {
             request: &request.id,
             key: &request.public_key,
         };
-        match vouch {
-            Some(vouch) if asking.vouched(keys.newest(), self.lost.jake_after, &vouch) => {
-                Yes::Vouched(newest)
+        match (jake, vouch) {
+            (Some(jake), Some(vouch)) if asking.vouched(&jake.me, sure, &vouch) => {
+                Yes::Vouched(vouch.by)
             }
             _ => Yes::NotYet,
         }
@@ -216,12 +222,12 @@ impl State {
     }
 }
 
-/// Jake's keys for deciding who comes in, or `None` when nobody has to be asked.
-pub(super) async fn keys_for(state: &State) -> Option<Keyring> {
+/// Whose yes counts here, or `None` when nobody has to be asked.
+pub(super) async fn jake_for(state: &State) -> Option<Standing> {
     if state.lost.step == 0 {
         return None;
     }
-    jakes(&state.owner).await.map(|(keys, _)| keys)
+    jakes(&state.owner).await
 }
 
 impl AccountDevices {
@@ -292,8 +298,9 @@ impl AccountDevices {
             state.waiting.clear();
             state.lost.step = marker.step;
             state.lost.told = marker.at.map_or(now, |it| it.timestamp());
-            state.lost.jake_after = state.lost.jake_after.max(marker.jake_after);
             save_state(&state).await?;
+            // They have to hear of it before a yes of one of them counts.
+            crate::jake::devices::look();
             crate::changes::notify(crate::changes::DEVICES, Vec::new());
             if state.account_access {
                 notices.push((
@@ -340,15 +347,28 @@ impl AccountDevices {
                 save_state(&state).await?;
             }
             let lost = state.lost.jake_devices.clone();
-            if !lost.is_empty()
-                && let Some((_, members)) = jakes(&state.owner).await
-                && let Some((_, name)) = members.iter().find(|(id, _)| lost.contains(id))
-            {
+            let jake = jakes(&state.owner).await;
+            let left = jake.as_ref().and_then(|it| {
+                let mut members = it.members.iter();
+                members.find(|it| lost.contains(&it.id))
+            });
+            if let Some(left) = left {
                 notices.push((
                     format!("lost-device:jake:{}", state.lost.step),
                     "Still to do for the lost device",
                     format!(
-                        "“{name}” can still read Jake. Take it off in Settings > Devices, under “Remove a device everywhere”."
+                        "“{}” can still read Jake. Take it off in Settings > Devices, under “Remove a device everywhere”.",
+                        left.name
+                    ),
+                ));
+            }
+            if let Some(by) = jake.and_then(|it| it.asks) {
+                notices.push((
+                    format!("lost-device:key:{}", by.id),
+                    "Jake waits for your answer",
+                    format!(
+                        "“{}” made a new key for Jake, and this computer did not take it. Say whether that was you in Settings > Jake, under Computers and phones.",
+                        by.name
                     ),
                 ));
             }
@@ -553,7 +573,7 @@ const NO_NAME: &str = "Say which device you lost.";
 const NOT_SET_UP: &str =
     "Your Noyce account cannot do this yet. Update Noyce on this computer, or try again later.";
 const LATER: &str = "Your account could not be reached. Noyce does this as soon as it is online again. Keep this computer on, or press the button again.";
-const NO_YES: &str = "This device does not have Jake's newest key, so its yes does not count on another computer. Let the device in at that computer.";
+const NO_YES: &str = "The yes of this computer does not count on another one, because it does not read Jake or was reported lost. Let the device in at that computer.";
 const GONE: &str = "That device is not waiting any more. Compare the code again.";
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -613,23 +633,18 @@ impl AccountDevices {
         )
         .await
         .unwrap_or_default();
-        let held = jakes(&auth.user_id).await;
-        let left: Vec<Value> = held
+        let jake = jakes(&auth.user_id).await;
+        let left: Vec<Value> = jake
             .iter()
-            .flat_map(|(_, members)| members)
-            .filter(|(id, _)| {
-                marker
-                    .as_ref()
-                    .is_some_and(|it| it.jake_devices.contains(id))
+            .flat_map(|it| &it.members)
+            .filter(|it| {
+                let lost = marker.as_ref().map(|marker| &marker.jake_devices);
+                lost.is_some_and(|lost| lost.contains(&it.id))
             })
-            .map(|(id, name)| json!({"id": id, "name": name}))
+            .map(|it| json!({"id": it.id, "name": it.name}))
             .collect();
-        let may_vouch = |marker: &Marker| {
-            held.as_ref()
-                .is_some_and(|(keys, _)| keys.generation() > marker.jake_after)
-        };
-        let asking = match &marker {
-            Some(marker) if marker.step > 0 && may_vouch(marker) => {
+        let asking = match (&marker, &jake) {
+            (Some(marker), Some(jake)) if marker.step > 0 && may_vouch(jake, marker) => {
                 asking_elsewhere(client, auth, me.as_deref(), &computers).await
             }
             _ => Vec::new(),
@@ -721,10 +736,8 @@ impl AccountDevices {
             Ok(_) => return Err(NOT_SET_UP),
             Err(_) => return Err(LATER),
         };
-        let (keys, _) = jakes(&auth.user_id).await.ok_or(NO_YES)?;
-        if keys.generation() <= marker.jake_after {
-            return Err(NO_YES);
-        }
+        let jake = jakes(&auth.user_id).await;
+        let jake = jake.filter(|it| may_vouch(it, &marker)).ok_or(NO_YES)?;
         let which = format!(
             "spawnt_device_requests?user_id=eq.{}&desktop_id=eq.{computer}&id=eq.{device}",
             auth.user_id
@@ -745,7 +758,7 @@ impl AccountDevices {
             request: &device,
             key,
         };
-        let vouch = asking.vouch(keys.newest()).map_err(|_| GONE)?;
+        let vouch = asking.vouch(&jake.me, &others(&jake)).map_err(|_| GONE)?;
         client
             .patch(format!(
                 "{}/rest/v1/{which}&public_key=eq.{key}",
@@ -791,10 +804,10 @@ async fn asking_elsewhere(
 pub(crate) enum Entry {
     /// Nobody has to say yes, or the account could not be asked.
     Open,
-    /// The yes this computer writes for itself: it has Jake's key, so nobody has to walk there.
-    Own(Value),
-    /// Only the person can say yes, comparing this code.
-    Person(String),
+    /// Somebody has to. `own` is the yes this computer writes for itself when it is one of Jake's
+    /// devices: it counts where that one is known, so nobody has to walk there. Elsewhere the
+    /// person says yes, comparing `code`.
+    Asks { own: Option<Value>, code: String },
 }
 
 /// Asks what a request of this computer at `computer` needs.
@@ -811,11 +824,6 @@ pub(crate) async fn entry(
     if marker.step == 0 {
         return Entry::Open;
     }
-    let person = || Entry::Person(device_code(key));
-    let held = jakes(&auth.user_id).await;
-    let Some((keys, _)) = held.filter(|(keys, _)| keys.generation() > marker.jake_after) else {
-        return person();
-    };
     let asking = Asking {
         account: &auth.user_id,
         step: marker.step,
@@ -823,10 +831,13 @@ pub(crate) async fn entry(
         request,
         key,
     };
-    let vouch = asking.vouch(keys.newest()).ok();
-    vouch
-        .and_then(|it| serde_json::to_value(it).ok())
-        .map_or_else(person, Entry::Own)
+    let jake = jakes(&auth.user_id).await;
+    let own = jake
+        .filter(|it| may_vouch(it, &marker))
+        .and_then(|it| asking.vouch(&it.me, &others(&it)).ok())
+        .and_then(|it| serde_json::to_value(it).ok());
+    let code = device_code(key);
+    Entry::Asks { own, code }
 }
 
 // A sign-in that was ended from another device.

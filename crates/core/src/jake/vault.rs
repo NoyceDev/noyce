@@ -25,6 +25,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::credential_sync::{open_in, seal_in, valid_host_id};
 use crate::remote_crypto::{PeerRole, RemoteChannel, RemoteKeyPair, decode_hex, encode_hex, mac};
 
+/// What is sealed in a mark: a word in JSON, as the browser's side of Remote seals it.
+const MARK: &[u8] = b"\"yes\"";
 /// Largest item: a message, a list, a task, the settings.
 pub const MAX_ITEM: usize = 256 * 1024;
 /// Largest message waiting for him.
@@ -358,6 +360,30 @@ impl Device {
             .map_err(|_| VaultError::Unauthenticated)
     }
 
+    /// The room of one mark. Everything it says is in the name, so nothing has to be sent but the
+    /// tag, and the same mark is always the same bytes.
+    fn mark_room(&self, sender: &str, recipient: &str, said: &str) -> String {
+        let place = format!("{}|{sender}|{recipient}|{said}", self.account);
+        format!("noyce-jake-mark-v1|{}", encode_hex(&Sha256::digest(place)))
+    }
+
+    /// Says `said` to one device, so that it alone can tell who said it. Jake's key cannot do that:
+    /// every device has the same one.
+    ///
+    /// # Errors
+    /// [`VaultError::Invalid`] when the keys cannot be used.
+    pub fn mark(&self, to: &TrustedDevice, said: &str) -> Result<String, VaultError> {
+        let room = self.mark_room(&self.id, &to.id, said);
+        seal_in(&room, *self.private, to.public, MARK).map_err(|_| VaultError::Invalid)
+    }
+
+    /// Whether `from` said exactly `said` to this device.
+    #[must_use]
+    pub fn marked(&self, from: &TrustedDevice, said: &str, mark: &str) -> bool {
+        let room = self.mark_room(&from.id, &self.id, said);
+        open_in(&room, *self.private, from.public, mark.to_owned()).is_ok_and(|it| it == MARK)
+    }
+
     /// The room of one envelope. Hashed, because the browser's side of Remote takes names of up to
     /// 128 characters.
     fn room(&self, generation: i64, sender: &str, recipient: &str, salt: &[u8]) -> String {
@@ -528,11 +554,6 @@ impl JakeKey {
             &self.secret,
             &format!("noyce-jake-proof-v1|{account}|{}", self.generation),
         )
-    }
-
-    /// What only a device with the key of this generation can make for `place`, and check.
-    pub(super) fn sign(&self, place: &str) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-        derive(&self.secret, place)
     }
 
     /// What the account keeps of [`JakeKey::proof`]: its SHA-256. Whoever starts a generation
