@@ -203,7 +203,8 @@ try {
     quit();
     await until('the update is installed on quit', () => installed() === to, 120);
     await until('Noyce stays closed', () => !appIsOpen(), 90);
-    if (existsSync(path.join(kind === 'mac' ? path.dirname(app) : app, '.noyce-update'))) throw new Error('The old version was not removed');
+// The helper keeps the old version until it has seen the new one start.
+    await until('the old version is removed', () => !existsSync(path.join(kind === 'mac' ? path.dirname(app) : app, '.noyce-update')), 90);
     log('PASS quitting installs the waiting update and leaves Noyce closed');
   }
 } catch (error) {

@@ -22,6 +22,8 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode appVersionCode
         versionName appVersion
+        // What the app's own updates are signed with (build-apk.mjs); without it they are never downloaded.
+        resValue 'string', 'noyce_update_key', (System.getenv('NOYCE_UPDATE_PUBLIC_KEY') ?: '').trim()
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

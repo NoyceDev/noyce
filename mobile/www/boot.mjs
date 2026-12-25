@@ -1,20 +1,8 @@
 import { createIdbBundleStage, monitorStagedBoot, refreshConsoleBundle, selectBootBundle } from './bundle-refresh.mjs';
-import { createShellUpdate } from './shell-update.mjs';
 
 const currentVersion = document.querySelector('meta[name="noyce-version"]')?.content || '0.0.0';
 const publicKeyHex = document.querySelector('meta[name="noyce-update-key"]')?.content || '';
 const stage = createIdbBundleStage();
-
-// Only a debug build has a test address here (build-apk.mjs); every other one reads noyce.dev.
-const testServer = document.querySelector('meta[name="noyce-test-server"]')?.content;
-const plugin = globalThis.Capacitor?.Plugins?.AppUpdate;
-if (plugin && publicKeyHex) {
-  globalThis.noyceShellUpdate = createShellUpdate({
-    plugin,
-    publicKeyHex,
-    testServer,
-  });
-}
 
 function loadBundled() {
   const link = document.createElement('link');
@@ -70,10 +58,7 @@ async function boot() {
 
   setTimeout(() => {
     void refreshConsoleBundle({ currentVersion, publicKeyHex, stage });
-    void globalThis.noyceShellUpdate?.check();
   }, 3000);
-  // An app left open for days looks again when the person comes back to it.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) void globalThis.noyceShellUpdate?.check(); });
 }
 
 void boot();

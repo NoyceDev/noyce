@@ -32,6 +32,9 @@ let trayMenuKey = '';
 let trayLimitsTooltip: string | null = null;
 let trayStatusTooltip = 'Noyce';
 
+/** Closes every open question when Noyce quits. */
+const leaving = new AbortController();
+
 function stopDaemon(): void {
   // An exited child's PID may belong to another process by now; taskkill /T would stop its whole tree.
   if (childRunning(spawnedDaemon)) {
@@ -73,7 +76,7 @@ async function offerCliOnce(parent: BrowserWindow): Promise<void> {
   if (state !== 'launched') { await writeFile(marker, 'launched').catch(() => {}); return; }
   await writeFile(marker, 'offered').catch(() => {});
   const mac = process.platform === 'darwin';
-  const { response } = await dialog.showMessageBox(parent, {
+  const { response } = await dialog.showMessageBox(parent, { signal: leaving.signal,
     type: 'question', buttons: ['Add command', 'Not now'], defaultId: 0, cancelId: 1,
     message: 'Use Noyce from your terminal?',
     detail: `Adds the noyce command at ${status.linkPath}.${mac ? ' macOS may ask for your password.' : ''} You can do this later in Settings > General.`,
@@ -82,7 +85,7 @@ async function offerCliOnce(parent: BrowserWindow): Promise<void> {
   try {
     await installCli(process.platform, app.getPath('home'), noyceBinary());
   } catch (error) {
-    await dialog.showMessageBox(parent, { type: 'warning', message: 'The noyce command was not added', detail: `${(error as Error).message} You can try again in Settings > General.` });
+    await dialog.showMessageBox(parent, { signal: leaving.signal, type: 'warning', message: 'The noyce command was not added', detail: `${(error as Error).message} You can try again in Settings > General.` });
   }
 }
 
@@ -184,7 +187,7 @@ async function handOverUpdate(leaving: boolean): Promise<InstallerLaunch | null>
 }
 
 async function say(type: 'info' | 'warning', message: string, detail: string, buttons = ['OK']): Promise<number> {
-  const options = { type, message, detail, buttons, defaultId: 0, cancelId: buttons.length - 1 };
+  const options = { signal: leaving.signal, type, message, detail, buttons, defaultId: 0, cancelId: buttons.length - 1 };
   return (window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options)).response;
 }
 
@@ -740,9 +743,10 @@ if (process.platform === 'win32' && process.argv.some(arg => arg.startsWith('--s
       }
     }
     stopDaemon();
-    // macOS keeps a window with an open question or file picker, and Noyce with it: it would sit there
-    // hidden, and an update would wait for it in vain.
-    if (process.platform === 'darwin') setTimeout(() => app.exit(0), 3000).unref();
+    // macOS keeps an app with an open question, and an update would wait for it in vain: take the question
+    // away, and leave without macOS if something else, such as a file picker, still holds Noyce.
+    leaving.abort();
+    if (process.platform === 'darwin') setTimeout(() => process.kill(process.pid, 'SIGKILL'), 5000);
   });
   app.on('window-all-closed', () => {
     if (!tray) app.quit();

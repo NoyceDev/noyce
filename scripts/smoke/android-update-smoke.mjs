@@ -5,10 +5,11 @@
 //   3. Android asks for its switch; closing its installer changes nothing;
 //   4. the update is installed, and the new version opens.
 //
-//   node scripts/smoke/android-update-smoke.mjs --old <apk> --new <apk> --foreign <apk> --to 2.5.3 --key <pem>
+//   node scripts/smoke/android-update-smoke.mjs --old <apk> --new <apk> --foreign <apk> --to 2.5.3 --key <pem> --site http://127.0.0.1:8098
 //
-// --foreign is the new app signed with another key. All are debug builds that take their updates from
-// http://localhost:8099 (NOYCE_TEST_UPDATE_SERVER in mobile/scripts/build-apk.mjs), reached over adb.
+// --foreign is the new app signed with another key; --site is the built website (next start). All apps are
+// debug builds that open http://localhost:8099 (NOYCE_TEST_SITE in mobile/scripts/build-apk.mjs) over adb:
+// this script, which passes the website on and answers for the release files itself.
 import { execFileSync } from 'node:child_process';
 import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -16,7 +17,7 @@ import http from 'node:http';
 import path from 'node:path';
 
 const arg = (name) => { const i = process.argv.indexOf(name); if (i < 0) throw new Error(`Missing ${name}`); return process.argv[i + 1]; };
-const [oldApk, newApk, foreignApk, to] = [arg('--old'), arg('--new'), arg('--foreign'), arg('--to')];
+const [oldApk, newApk, foreignApk, to, site] = [arg('--old'), arg('--new'), arg('--foreign'), arg('--to'), arg('--site')];
 const key = createPrivateKey(readFileSync(arg('--key')));
 const APP = 'dev.gnomcode.app';
 const PORT = 8099;
@@ -26,12 +27,17 @@ const log = (line) => console.log(`${new Date().toISOString().slice(11, 19)} ${l
 
 let offered = { file: newApk, changed: false };
 const server = http.createServer((req, res) => {
+  if (!['/downloads/latest.json', '/noyce.apk'].includes(req.url)) {
+    const { 'accept-encoding': _, ...headers } = req.headers;
+    const passed = http.request(site + req.url, { method: req.method, headers }, (answer) => { res.writeHead(answer.statusCode, answer.headers); answer.pipe(res); });
+    passed.on('error', () => res.destroy());
+    return void req.pipe(passed);
+  }
   const bytes = readFileSync(offered.file);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  if (req.url.startsWith('/latest.json')) {
+  if (req.url !== '/noyce.apk') {
     const asset_signature = sign(null, Buffer.from(`noyce-update-asset:v1\n${to}\nandroid\n${sha256}`), key).toString('hex');
-    return res.end(JSON.stringify({ version: to, platforms: { android: { url: `http://localhost:${PORT}/noyce.apk`, sha256, asset_signature } } }));
+    return void res.end(JSON.stringify({ version: to, platforms: { android: { url: `http://localhost:${PORT}/noyce.apk`, sha256, asset_signature } } }));
   }
   if (offered.changed) bytes[bytes.length >> 1] ^= 1;
   res.end(bytes);
@@ -139,7 +145,7 @@ try {
 } catch (error) {
   failed = error.stack;
   console.error(`FAIL ${failed}`);
-  try { shot('failed'); console.error(JSON.stringify(await update())); } catch { /* the app is not open */ }
+  try { shot('failed'); console.error(JSON.stringify(await page('[location.href, document.body.innerText.slice(0, 300), window.noyceShellUpdate?.status]'))); } catch { /* the app is not open */ }
 }
 server.close();
 process.exit(failed ? 1 : 0);

@@ -1,6 +1,6 @@
 // Says that a new version is ready, wherever the person is in Noyce, and installs it with one
 // press. "Later" hides it until the next version. The words come from describeUpdate (desktop)
-// and from the Android app's own updater (mobile/www/shell-update.mjs).
+// and from the Android app's own updater (shell-update.ts).
 import { useEffect, useState } from 'react';
 import type { Source } from '../data/source';
 import { describeShellUpdate, runShellUpdate, shellUpdate, type ShellUpdateStatus } from './shell-update';

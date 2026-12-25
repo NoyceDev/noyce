@@ -33,7 +33,7 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.Locale;
 
-/** Downloads a new version of this app, checks it and hands it to Android's own installer (mobile/www/shell-update.mjs). */
+/** Downloads a new version of this app, checks it and hands it to Android's own installer (web/app-ui/ui/shell-update.ts). */
 @CapacitorPlugin(name = "AppUpdate")
 public class AppUpdatePlugin extends Plugin {
     private static final String RELEASES = "https://github.com/NoyceDev/noyce/releases/download/";
@@ -59,11 +59,12 @@ public class AppUpdatePlugin extends Plugin {
         results = null;
     }
 
-    /** The version of the installed app; the console inside it may be newer. */
+    /** The version of the installed app (the console it shows may be newer), and the key its updates are signed with. */
     @PluginMethod
     public void info(PluginCall call) {
         try {
-            call.resolve(new JSObject().put("version", getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0).versionName));
+            call.resolve(new JSObject().put("version", getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0).versionName)
+                .put("key", getContext().getString(R.string.noyce_update_key)));
         } catch (PackageManager.NameNotFoundException impossible) {
             call.reject("unknown version");
         }
