@@ -512,6 +512,11 @@ mod tests {
         // See `workspace_files::is_folder`: a folder of this name answers after two seconds.
         let folder = dir.path().join("slow-disk");
         std::fs::create_dir(&folder).expect("folder");
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&folder)
+            .status();
+        assert!(git.expect("git").success());
         shared
             .lock()
             .await
