@@ -123,7 +123,7 @@ async function together() {
 const holder = (account: Account) => account.sql('select epoch, released from public.noyce_jake_holder;');
 
 test('a computer that is killed is followed within 45 seconds, and gets him back when it is there again', async () => {
-  test.setTimeout(240_000);
+  test.setTimeout(300_000);
   const { account, one, two, clean } = await together();
   try {
     // What the person says on either computer is on both. He answers nothing: there is no agent.
@@ -132,14 +132,15 @@ test('a computer that is killed is followed within 45 seconds, and gets him back
     await two.say('three');
     await seconds('a message left on the other computer', async () => await one.knows('three') === 1, 8);
 
-    // The idle cost, on the wire: small questions, and nothing written.
-    await wait(4_000);
+    // The idle cost, on the wire: small questions, and nothing written. This test looked at his
+    // chat until now, and a computer asks more often for a minute after that.
+    await wait(66_000);
     const [from, position] = [account.asked.length, account.sql('select position from public.noyce_jake_holder;')];
-    await wait(15_000);
+    await wait(21_000);
     const asked = account.asked.slice(from);
     const waits = asked.filter((it) => it.who === 'two').map((it) => it.path);
     expect(new Set(waits)).toEqual(new Set(['rpc/noyce_jake_home']));
-    expect(waits.length).toBeLessThanOrEqual(6);
+    expect(waits.length).toBeLessThanOrEqual(3);
     expect(new Set(asked.filter((it) => it.who === 'one').map((it) => it.path))).toEqual(new Set(['rpc/noyce_jake_beat']));
     expect(account.sql('select position from public.noyce_jake_holder;')).toBe(position);
 

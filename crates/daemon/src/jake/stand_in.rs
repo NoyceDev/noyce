@@ -547,6 +547,11 @@ impl World for Here {
         Box::pin(async { Ok(()) })
     }
 
+    fn free(&self) -> BoxFuture<'_, ()> {
+        self.note("free");
+        Box::pin(async {})
+    }
+
     fn say<'a>(&'a self, message: &'a Value, _: bool) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             let word = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
