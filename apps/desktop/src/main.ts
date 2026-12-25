@@ -412,9 +412,11 @@ async function start(): Promise<void> {
     });
   };
   current.webContents.on('did-finish-load', consoleLoaded);
-  current.once('ready-to-show', () => {
-    if (!silent) showWindow();
-  });
+  // Whichever comes first: the console can take the start page's place before it is painted, and
+  // then `ready-to-show` comes only with the console.
+  const showFirst = (): void => { if (!silent && !current.isVisible()) showWindow(); };
+  current.once('ready-to-show', showFirst);
+  current.webContents.once('did-finish-load', showFirst);
   // A link clicked in a chat opens in the system browser; the app window itself never leaves the daemon page.
   handleLinks(current.webContents, () => daemonPort, url => { void shell.openExternal(url).catch(() => {}); });
   current.on('close', event => {
