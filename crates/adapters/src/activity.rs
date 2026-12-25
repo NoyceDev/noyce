@@ -70,10 +70,12 @@ pub(crate) fn summarize_arguments(arguments: &Value) -> String {
 /// those of a command, as in `echo "a"` or `"my tool" "a"`, are part of it.
 fn unquoted(text: &str) -> std::borrow::Cow<'_, str> {
     let text = text.trim();
-    if let Ok(said) = serde_json::from_str::<String>(text) {
+    // `"C:\temp\new.exe"` is a path in quotes, not JSON with a tab and a line break in it.
+    if let Ok(said) = serde_json::from_str::<String>(text)
+        && !said.contains(char::is_control)
+    {
         return said.into();
     }
-    // A Windows path in quotes is no JSON.
     match text.strip_prefix('"').and_then(|it| it.strip_suffix('"')) {
         Some(inside) if !inside.contains('"') => inside.into(),
         _ => text.into(),
@@ -297,7 +299,9 @@ mod tests {
             assert_eq!(said(own), own);
         }
         assert_eq!(said(r#""npm run \"build\"""#), r#"npm run "build""#);
-        assert_eq!(said(r#""C:\Users\a\x.ts""#), r"C:\Users\a\x.ts");
+        for path in [r"C:\Users\a\x.ts", r"C:\temp\new.exe"] {
+            assert_eq!(said(&format!("\"{path}\"")), path);
+        }
         assert_eq!(said(r#""""#), "");
     }
 
