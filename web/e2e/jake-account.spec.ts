@@ -317,14 +317,17 @@ test('over Remote the phone reads Jake only under his key: sealed, each request 
   expect((await onPhone('replay')).refusal).toBe('jake_session');
   // Notifications. The phone gives the computer the key for every chat's, in the open as it
   // always did. Its own key for what Jake writes goes beside it sealed with his key, and that
-  // one alone is what the computer keeps for his words.
+  // one alone is what the computer keeps for his words: as it came, so its file shows no key,
+  // and only his key opens what is in it.
   expect((await onPhone('push')).type).toBe('push_key');
-  const sealsWith = async () => Object.values(JSON.parse(await readFile(path.join(one.home, 'jake-push-readers.json'), 'utf8').catch(() => '{}')) as Record<string, { secret: string }>).map((it) => it.secret);
-  await expect.poll(sealsWith).toHaveLength(1);
+  const file = () => readFile(path.join(one.home, 'jake-push-readers.json'), 'utf8').catch(() => '{}');
+  const came = async () => Object.values(JSON.parse(await file()) as Record<string, Record<string, unknown>>);
+  await expect.poll(came).toHaveLength(1);
   const keys = await onPhone('keys') as unknown as { chats: string; own: string[] };
   expect(keys.own).toHaveLength(1);
-  expect(await sealsWith()).toEqual(keys.own);
   expect(keys.own).not.toContain(keys.chats);
+  for (const key of [keys.chats, ...keys.own]) expect(await file()).not.toContain(key);
+  expect(await onPhone('inside', (await came())[0])).toMatchObject({ type: 'jake', op: 'push_key', key: keys.own[0] });
   // It takes no longer than before he was in the account.
   const after = await onPhone('timed', { n: 20, request: ASK });
   expect(after.sent).toBe(20);

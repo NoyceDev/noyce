@@ -47,7 +47,7 @@ const { deviceProof } = await import('../lib/remote-device.ts');
 const { supabase } = await import('../lib/supabase.ts');
 const { jakeDevices } = await import('../app-ui/data/jake-devices.ts');
 const { JakeSealed } = await import('../app-ui/data/jake-sealed.ts');
-const { numberOf, openAnswer, sealRequest } = await import('../lib/jake-remote.mjs');
+const { numberOf, openAnswer, openWith, sealRequest } = await import('../lib/jake-remote.mjs');
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The account's list of computers is a stand-in, as in phone-link.mjs. Jake's tables are not:
@@ -131,8 +131,13 @@ async function push() {
   notifies = true;
   return link.request({ type: 'push_key', ...chats }, 'push_key', undefined, 30_000);
 }
+/** What is inside a request of this phone that the computer kept as it came: only his key opens it. */
+async function inside({ computer, phone, sealed }) {
+  const mine = records.get('jake');
+  return JSON.parse(await openWith('ask', mine.keys.at(-1), mine.offer.owner_id, { computer, phone }, sealed));
+}
 const ops = {
-  pair: () => paired(), kept: async () => kept(), jake, timed, raw, push,
+  pair: () => paired(), kept: async () => kept(), jake, timed, raw, push, inside,
   // This phone's keys for notifications, for the test to look for on the computer.
   keys: async () => ({ chats: chats.key, own: [...own.values()] }),
   plain: (request) => send(request, request.type),
