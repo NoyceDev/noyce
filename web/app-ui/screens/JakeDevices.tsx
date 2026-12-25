@@ -1,8 +1,9 @@
 // Settings > Jake > Who can read him: the devices that have his key. A new one shows a code;
 // a device that has him lets it in with that code and one yes. The rules are the computer's
-// (crates/daemon/src/jake/devices.rs); a phone keeps its own key (data/jake-devices.ts).
+// (crates/daemon/src/jake/devices.rs); a phone keeps its own key (data/jake-devices.ts). A
+// removal first shows every device that stays, as this device itself knows it, and asks.
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { jakeDevices, type JakeDevice, type JakeDevicesView } from '../data/jake-devices';
+import { jakeDevices, type JakeConfirm, type JakeDevice, type JakeDevicesView, type JakeRenamed } from '../data/jake-devices';
 import type { Source } from '../data/source';
 import { Confirm } from '../ui/Confirm';
 import { Icon } from '../ui/Icon';
@@ -10,8 +11,18 @@ import { Group, Row } from './Settings';
 
 type Asked = { title: string; body: string; action: string; danger?: boolean; typed?: string; op: string; more?: Record<string, unknown> };
 type Code = { title: string; code: string };
+/** A removal the person is asked about: the devices that stay, and the ones they said are not theirs. */
+type Leaving = { confirm: JakeConfirm; out: string[]; again?: string };
 const CONFIRM = 'start over';
 const KINDS: Record<string, string> = { computer: 'Computer', phone: 'Phone', browser: 'Browser' };
+// What a removal does not do. The step for a lost device, which also signs it out and takes it off
+// Remote and connected services, will be offered next to this sentence.
+const ONLY_JAKE = 'This removed it from Jake only: its sign-in to your Noyce account, Remote and connected services are separate.';
+const NOT_YOU = 'If that was not you, look at Who can read him on a second device first, and remove there what is not yours.';
+const FROM_SITE = 'This page comes from noyce.dev, so a phone or browser trusts that site with Jake. A computer with Noyce installed does not.';
+/** A time this device keeps, in seconds since 1970, in the person's own time. */
+const when = (seconds: number) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const listedAs = (it?: JakeRenamed | null) => (it ? ` The list in your account calls it "${it.name}" since ${when(it.since)}.` : '');
 const failed = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Noyce did not answer. Try again.');
 
 /** How long a code still holds, in words. */
@@ -31,6 +42,7 @@ export function JakeDevices({ source }: { source: Source }) {
   const [said, setSaid] = useState('');
   const [now, setNow] = useState(() => Date.now());
   const [recovering, setRecovering] = useState(false);
+  const [leaving, setLeaving] = useState<Leaving | null>(null);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
 
@@ -75,22 +87,32 @@ export function JakeDevices({ source }: { source: Source }) {
     if (next?.recovery_code) setShown({ title, code: next.recovery_code });
     return next;
   };
+  // At a computer the code stays in what it answers until the person says that it is saved, so
+  // one that was made while the account's answer was lost is shown too.
+  const showing = view.recovery_code ? { title: shown?.title ?? 'Your recovery code', code: view.recovery_code } : shown;
   const confirm = async () => {
     if (!asked) return;
-    const next = asked.op === 'approve' ? await ask('approve', asked.more)
-      : await codeFrom(asked.op === 'remove' ? 'Your recovery code has changed' : 'Your new recovery code', asked.op, asked.more);
+    const next = asked.op === 'approve' ? await ask('approve', asked.more) : await codeFrom('Your new recovery code', asked.op, asked.more);
     setSaid(next?.approved ? `${next.approved} can read Jake now.` : '');
     setAsked(null);
     setTyped('');
+  };
+  const gone = (name: string) => `${name} was removed from Jake's devices. Each device that stays gets the new key when it next looks. ${ONLY_JAKE}`;
+  // Nothing is removed before the person has seen who stays. Pressed again while a removal is
+  // not finished, it finishes that one.
+  const remove = async (it: JakeDevice, keep?: { id: string; key: string }[]) => {
+    const next = await codeFrom('Your recovery code has changed', 'remove', keep ? { device: it.id, keep } : { device: it.id });
+    setLeaving(next?.confirm ? { confirm: next.confirm, out: [], again: next.again } : null);
+    setSaid(next?.removed ? gone(it.name) : '');
   };
 
   return (
     <Group title="Who can read him">
       {view.state === 'signed_out' && <Row title="Sign in first" desc={note ?? 'Jake is kept in your Noyce account, sealed for your devices.'} />}
 
-      {shown && (
-        <Row title={shown.title} desc="Write it down and keep it away from your devices. It is shown once. With it and your account, Jake comes back when every device is gone.">
-          <code className="pair-own wraps" aria-label="Recovery code">{shown.code}</code>
+      {showing && (
+        <Row title={showing.title} desc="Write it down and keep it away from your devices. With it and your account, Jake comes back when every device is gone.">
+          <code className="pair-own wraps" aria-label="Recovery code">{showing.code}</code>
           <button type="button" className="btn sm primary" disabled={busy} onClick={() => void ask('recovery_saved').then((next) => { if (next) setShown(null); })}>I saved it</button>
         </Row>
       )}
@@ -106,14 +128,11 @@ export function JakeDevices({ source }: { source: Source }) {
       {mine === 'arriving' && <Row title="Getting Jake's key" desc={<span role="status">From the computer that set this one up. This takes a moment.</span>} />}
 
       {reads && devices.map((it) => (
-        <Row key={it.id} title={name(it)} desc={KINDS[it.kind] ?? 'Device'}>
-          {may && <button type="button" className="icon-btn" aria-label={`Remove ${it.name}`} title="Remove" disabled={busy} onClick={() => setAsked({
-            danger: true, action: 'Remove', op: 'remove', more: { device: it.id },
-            title: `Stop ${it.name} from reading Jake?`,
-            body: devices.length > 1 ? 'Your other devices get a new key, and you get a new recovery code. The one you have stops working.' : 'It is the only device that reads him. He stays sealed in your account, and comes back only with your recovery code.',
-          })}><Icon name="close" size={15} /></button>}
+        <Row key={it.id} title={name(it)} desc={`${KINDS[it.kind] ?? 'Device'}.${it.removing ? ' Being removed.' : ''}${listedAs(it.listed_as)}`}>
+          {may && <button type="button" className="icon-btn" aria-label={`Remove ${it.name}`} title="Remove" disabled={busy} onClick={() => void remove(it)}><Icon name="close" size={15} /></button>}
         </Row>
       ))}
+      {view.pending && <p className="set-row set-desc" role="status">{view.pending}</p>}
 
       {reads && may && <AddDevice busy={busy} onFind={async (typedCode) => {
         const found = (await jakeDevices(source, 'find', { code: typedCode })).device;
@@ -121,17 +140,23 @@ export function JakeDevices({ source }: { source: Source }) {
       }} />}
       {said && <p className="set-row set-desc" role="status">{said}</p>}
 
-      {!waiting && !shown && mine !== 'ready' && view.state !== 'signed_out' && (phone ? (
-        <Row title={mine === 'behind' ? 'This device has an old key' : 'This device cannot read Jake yet'} desc={!view.phone?.account ? 'Sign in to your Noyce account on this device first.' : mine === 'behind' ? 'A device was removed, and this one did not get the new key. Show a code here and type it on a computer that has him.' : 'Show a code here and type it on a computer that has him. There: Settings, Jake, Who can read him, Add a device.'}>
+      {!waiting && !showing && mine !== 'ready' && view.state !== 'signed_out' && (phone ? (
+        <Row title={mine === 'cannot' ? 'This device can no longer follow Jake' : mine === 'behind' ? 'This device does not have the newest key yet' : 'This device cannot read Jake yet'}
+          desc={!view.phone?.account ? 'Sign in to your Noyce account on this device first.'
+            : mine === 'cannot' ? `The next key did not reach it: it may have been removed, or Jake was started over. ${NOT_YOU} To read him here again, show a code and type it on a computer that has him.`
+            : mine === 'behind' ? 'It looks again by itself. If this stays, show a code here and type it on a computer that has him.'
+            : `Show a code here and type it on a computer that has him. There: Settings, Jake, Who can read him, Add a device. ${FROM_SITE}`}>
           {view.phone?.account && <button type="button" className="btn sm outline" disabled={busy} onClick={() => void ask('join')}>Show a code</button>}
         </Row>
       ) : mine === 'none' && !view.account_has_jake ? (
-        <Row title="Keep Jake in your account" desc="Sealed with a key that only your devices have, so he is there on each of them. Noyce cannot read him. This computer is the first.">
+        <Row title="Keep Jake in your account" desc="Sealed with a key that only your devices have, so he is there on each of them. Noyce cannot read him. A phone or browser opens him in a page that comes from noyce.dev, so it trusts that site with Jake; a computer with Noyce installed does not. This computer is the first.">
           <button type="button" className="btn sm primary" disabled={busy} onClick={() => void codeFrom('Your recovery code', 'set_up')}>Set up</button>
         </Row>
       ) : (
         <Row title={mine === 'removed' ? 'This computer was removed' : mine === 'cannot' ? 'This computer can no longer follow Jake' : 'This computer cannot read Jake yet'}
-          desc={mine === 'cannot' ? 'It may have been removed, or Jake was started over. Add it again from a device that has him.' : 'Show a code here and type it on a device that has him. Or use your recovery code.'}>
+          desc={mine === 'cannot' ? `The next key did not reach it: it may have been removed, or Jake was started over. It keeps what it has. ${NOT_YOU} Ways back: a code from a device that has him, your recovery code, or Start over.`
+            : mine === 'removed' ? `A device that has Jake took it off. ${NOT_YOU} Then show a code here and type it on a device that has him, or use your recovery code.`
+            : 'Show a code here and type it on a device that has him. Or use your recovery code.'}>
           <button type="button" className="btn sm outline" disabled={busy} onClick={() => void ask('join')}>Show a code</button>
           <button type="button" className="btn sm" disabled={busy} aria-expanded={recovering} onClick={() => setRecovering(!recovering)}>Recovery code</button>
         </Row>
@@ -141,15 +166,16 @@ export function JakeDevices({ source }: { source: Source }) {
         setView(next); setRecovering(false);
       }} />}
 
-      {reads && recovery !== 'none' && !shown && (
-        <Row title="Recovery code" desc={<span role="status">{recovery === 'lost' ? 'The recovery copy in your account is not the one your devices made. Make a new code.' : recovery === 'unsaved' ? 'Your recovery code has changed. Save the new one.' : 'With it and your account, Jake comes back when every device is gone.'}</span>}>
-          {may && <button type="button" className="btn sm outline" disabled={busy} onClick={() => setAsked({ title: 'Make a new recovery code?', body: 'The one you have stops working. The new one is shown once.', action: 'Make a new code', op: 'recovery_new' })}>New code</button>}
+      {reads && recovery !== 'none' && !showing && (
+        <Row title="Recovery code" desc={<span role="status">{recovery === 'lost' ? 'The recovery copy in your account is not the one your devices made. Make a new code.' : recovery === 'unsaved' ? 'Your recovery code is not marked as saved. If you wrote it down, say so. If you did not see it, make a new one.' : 'With it and your account, Jake comes back when every device is gone.'}</span>}>
+          {may && recovery === 'unsaved' && <button type="button" className="btn sm" disabled={busy} onClick={() => void ask('recovery_saved')}>I saved it</button>}
+          {may && <button type="button" className="btn sm outline" disabled={busy} onClick={() => setAsked({ title: 'Make a new recovery code?', body: 'The one you have keeps working until the new one is shown. From then on only the new one opens Jake.', action: 'Make a new code', op: 'recovery_new' })}>New code</button>}
         </Row>
       )}
 
       {(view.state === 'ready' || view.account_has_jake) && view.asked === 'here' && (
-        <Row title="Start over" desc="For when every device and the recovery code are gone. Deletes Jake from your account: his key and everything sealed with it. Your account and your chats stay.">
-          <button type="button" className="btn sm danger" disabled={busy} onClick={() => setAsked({ danger: true, typed: CONFIRM, title: 'Delete Jake from your account?', body: `What he knows in your account cannot be read again by any device. This ${here} begins a new key. To remove only one device, use Remove next to it. Type "${CONFIRM}" to go on.`, action: 'Start over', op: 'start_over', more: { confirm: CONFIRM } })}>Start over</button>
+        <Row title="Start over" desc="For when every device and the recovery code are gone. Deletes Jake from your account: every key, every list of his devices and everything sealed with them. Nothing on a computer is deleted. Your account and your chats stay.">
+          <button type="button" className="btn sm danger" disabled={busy} onClick={() => setAsked({ danger: true, typed: CONFIRM, title: 'Delete Jake from your account?', body: `The copy of him in your account cannot be read again by any device. Each computer keeps its own copy, and this ${here} begins a new key with what it has. Every other device has to be added again. To remove only one device, use Remove next to it. Type "${CONFIRM}" to go on.`, action: 'Start over', op: 'start_over', more: { confirm: CONFIRM } })}>Start over</button>
         </Row>
       )}
 
@@ -165,7 +191,50 @@ export function JakeDevices({ source }: { source: Source }) {
           )}
         </Confirm>
       )}
+      {leaving && (
+        <Confirm tone="danger" title={`Stop ${leaving.confirm.device.name} from reading Jake?`} action="Remove" busyAction="Removing..."
+          body={leaving.confirm.staying.length ? 'These devices stay. Each gets his new key when it next looks, and you get a new recovery code: the one you have stops working.' : 'It is the only device that reads him. He stays sealed in your account, and comes back only with your recovery code.'}
+          onCancel={() => setLeaving(null)}
+          onConfirm={() => remove({ ...leaving.confirm.device, me: false }, leaving.confirm.staying.filter((it) => !leaving.out.includes(it.id)).map(({ id, key }) => ({ id, key })))}>
+          {leaving.confirm.staying.length > 0 && <WhoStays leaving={leaving} here={here} onOut={(out) => setLeaving({ ...leaving, out })} />}
+        </Confirm>
+      )}
     </Group>
+  );
+}
+
+/**
+ * The devices that stay after a removal, each as this device itself knows it: its name, its kind
+ * and when it was first seen here. The ones the removed device could have added come first and
+ * are marked. One that is unticked is removed in the same step.
+ */
+function WhoStays({ leaving: { confirm, out, again }, here, onOut }: { leaving: Leaving; here: string; onOut: (out: string[]) => void }) {
+  return (
+    <fieldset className="who-stays">
+      <legend>Are all of these yours?</legend>
+      {again && <p role="alert">{again}</p>}
+      <ul>
+        {confirm.staying.map((it) => {
+          // This device is not in doubt, and the computer that makes the new key has to stay for it.
+          const fixed = it.id === confirm.me ? `this ${here}` : it.id === confirm.by ? 'makes the new key' : '';
+          const seen = it.id === confirm.me ? '' : it.first_seen ? `First seen here ${when(it.first_seen)}.` : 'Not seen here before.';
+          return (
+            <li key={it.id}>
+              <label>
+                <input type="checkbox" checked={!out.includes(it.id)} disabled={Boolean(fixed)} onChange={(e) => onOut(e.target.checked ? out.filter((id) => id !== it.id) : [...out, it.id])} />
+                <span>
+                  <span className="who-stays-name">{it.name}</span>
+                  <span className="set-desc">{KINDS[it.kind] ?? 'Device'}{fixed && `, ${fixed}`}. {seen}{listedAs(it.renamed)}</span>
+                  {it.since && <span className="who-stays-check">Check this one: {confirm.device.name} could have added it.</span>}
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+      {confirm.alone_since != null && <p>This {here} knows the others only since {when(confirm.alone_since)}. If you can, remove from one you have used longer.</p>}
+      <p>A device you untick is removed too. One that was added after this list was made is removed as well; it can be added again.</p>
+    </fieldset>
   );
 }
 

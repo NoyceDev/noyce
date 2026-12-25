@@ -57,9 +57,9 @@ test('export reads every account table for this user only, page by page',async()
   assert.equal(out.usage_history_backup.usage_records.length,1500);
   assert.deepEqual(out.notifications.push_addresses,[{endpoint:'https://push.example/a',updated_at:'t'}]);
   const reads=log.filter(e=>e[0]==='read');
-  assert.deepEqual([...new Set(reads.map(e=>e[1]))].sort(),['gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_session_meta','gnomcode_usage_record','noyce_credential_hosts','noyce_credential_items','noyce_jake_devices','noyce_jake_holder','noyce_jake_inbox','noyce_jake_items','noyce_jake_keys','spawnt_desktops','spawnt_device_requests']);
+  assert.deepEqual([...new Set(reads.map(e=>e[1]))].sort(),['gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_session_meta','gnomcode_usage_record','noyce_credential_hosts','noyce_credential_items','noyce_jake_closed','noyce_jake_devices','noyce_jake_holder','noyce_jake_inbox','noyce_jake_items','noyce_jake_keys','spawnt_desktops','spawnt_device_requests']);
   // Jake's part is there, and empty for an account that never had him.
-  assert.deepEqual(out.jake,{devices:[],state:[],sealed_keys:[],sealed_items:[],waiting_messages:[]});
+  assert.deepEqual(out.jake,{devices:[],state:[],sealed_keys:[],sealed_items:[],waiting_messages:[],sealed_closing_lists:[]});
   assert.ok(reads.every(e=>e[3]===JSON.stringify([['user_id','user-1']])));
   assert.deepEqual(reads.filter(e=>e[1]==='gnomcode_usage_record').map(e=>e[4]),[0,1000]);
   assert.equal(reads.find(e=>e[1]==='gnomcode_push_subscription')[2],'endpoint,updated_at');
@@ -134,7 +134,7 @@ test('with a service key the route deletes only the caller rows, then the sign-i
   const {call,log}=loadRoute({account:USER,rpcError:{code:'PGRST202'},env:{SUPABASE_SERVICE_ROLE_KEY:'service-key'},tableErrors:{gnomcode_session_meta:{code:'42P01'}}});
   assert.equal((await call({email:'me@example.com'})).status,200);
   const deletes=log.filter(e=>e[0]==='delete');
-  assert.deepEqual(deletes.map(e=>e[1]),['noyce_jake_inbox','noyce_jake_items','noyce_jake_keys','noyce_jake_devices','noyce_jake_holder','noyce_credential_items','noyce_credential_hosts','gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_usage_record','gnomcode_session_meta','spawnt_device_requests','spawnt_desktops']);
+  assert.deepEqual(deletes.map(e=>e[1]),['noyce_jake_inbox','noyce_jake_items','noyce_jake_keys','noyce_jake_devices','noyce_jake_closed','noyce_jake_holder','noyce_credential_items','noyce_credential_hosts','gnomcode_push_delivery','gnomcode_push_subscription','gnomcode_usage_record','gnomcode_session_meta','spawnt_device_requests','spawnt_desktops']);
   assert.ok(deletes.every(e=>e[2]==='user_id' && e[3]==='user-1'));
   assert.deepEqual(log.at(-1),['deleteUser','user-1']);
 });
@@ -200,21 +200,32 @@ test('what is stored of Jake is owner-only, written through functions and leaves
   assert.match(body(sql),/revoke all on function public\.delete_my_account\(\) from public, anon;/);
 });
 
-test('letting a device in adds no table, and a signed-in device writes only its tag and an answer',()=>{
+test('letting a device in gives a signed-in device no table of Jake to write, and deleting the account clears the one it adds',()=>{
   const sql=readFileSync(new URL('../../supabase/migrations/20261225210000_jake_devices.sql',import.meta.url),'utf8');
-  // Everything new hangs from the rows deleting the account already clears.
-  assert.doesNotMatch(sql,/create table/);
-  assert.deepEqual(sql.match(/alter table public\.(\w+)/g),['alter table public.noyce_jake_devices','alter table public.noyce_jake_holder']);
-  assert.deepEqual(sql.match(/grant (insert|update|delete|all)[^;]*;/g),[
-    'grant insert (tag) on public.noyce_jake_devices to authenticated;',
-    'grant update (answer, answered_by, answered_generation) on public.noyce_jake_devices to authenticated;',
-  ]);
-  // The list, a removal and starting over go through functions that act on the caller's own rows.
+  // One table: the closing list of each key that ended. It is read by its owner and written by nobody directly.
+  assert.deepEqual([...sql.matchAll(/create table if not exists public\.(\w+)/g)].map(m=>m[1]),['noyce_jake_closed']);
+  assert.match(sql,/alter table public\.noyce_jake_closed enable row level security;/);
+  assert.match(sql,/revoke all on public\.noyce_jake_closed from anon, authenticated;\s*grant select on public\.noyce_jake_closed to authenticated;/);
+  assert.match(sql.slice(sql.indexOf('create or replace function public.delete_my_account()')),/delete from public\.noyce_jake_closed where user_id = me;/);
+  // Nothing of Jake's is written directly any more: the rights the step before gave on devices go, and none comes.
+  assert.match(sql,/revoke insert, update, delete on public\.noyce_jake_devices from authenticated;/);
+  assert.equal(sql.match(/grant (insert|update|delete|all)[^;]*;/g),null);
+  // Every write is a function that acts on the caller's own rows.
   const functions=[...sql.matchAll(/create or replace function public\.(\w+)\(/g)].map(m=>m[1]);
-  assert.deepEqual(functions,['noyce_jake_put_roster','noyce_jake_remove','noyce_jake_start_over']);
+  assert.deepEqual(functions,['noyce_jake_proven','noyce_jake_list','noyce_jake_first','noyce_jake_put_roster','noyce_jake_seal','noyce_jake_remove','noyce_jake_start_over','noyce_jake_take','noyce_jake_release','noyce_jake_put','noyce_jake_send','delete_my_account']);
   assert.equal(sql.match(/security definer/g).length,functions.length);
   assert.equal(sql.match(/set search_path = ''/g)?.length,functions.length);
-  for(const name of functions)assert.match(sql,new RegExp(`revoke all on function[^;]*public\\.${name}\\([^;]*from public, anon;`));
+  // Nobody who is not signed in calls one, the check of the proof is called by the others only, and so are
+  // the functions of the step before that asked for no proof.
+  const granted=sql.match(/grant execute on function ([^;]*) to authenticated;/g).join(' ');
+  for(const name of functions.filter(it=>it!=='noyce_jake_proven')){
+    assert.match(sql,new RegExp(`revoke all on function[^;]*public\\.${name}\\([^;]*from public, anon;`));
+    assert.match(granted,new RegExp(`public\\.${name}\\(`),name);
+  }
+  assert.match(sql,/revoke all on function public\.noyce_jake_take\(text,bigint\)[^;]*public\.noyce_jake_put_keys\(text,bigint,boolean,jsonb\),\s*public\.noyce_jake_proven\(bytea\) from public, anon, authenticated;/);
+  assert.doesNotMatch(granted,/noyce_jake_proven|noyce_jake_put_keys|noyce_jake_take\(text|noyce_jake_release\(bigint|noyce_jake_put\(bigint|noyce_jake_send\(text,text,bigint/);
+  // The proof goes into nothing that is said back.
+  assert.doesNotMatch(sql,/raise exception[^;]*p_proof/);
   assert.doesNotMatch(sql,/storage\.(buckets|objects)/);
 });
 

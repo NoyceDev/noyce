@@ -30,7 +30,7 @@ export async function exportAccountData(now = new Date()): Promise<string> {
   if (error || !data.user) throw new Error('your sign-in has ended; sign in again');
   const user = data.user;
   const id = user.id;
-  const [desktops, devices, sessions, usage, push, deliveries, syncHosts, syncItems, jakeDevices, jakeState, jakeKeys, jakeItems, jakeInbox] = await Promise.all([
+  const [desktops, devices, sessions, usage, push, deliveries, syncHosts, syncItems, jakeDevices, jakeState, jakeKeys, jakeItems, jakeInbox, jakeClosed] = await Promise.all([
     rows('spawnt_desktops', id, '*', ['id']),
     rows('spawnt_device_requests', id, '*', ['desktop_id', 'id']),
     rows('gnomcode_session_meta', id, '*', ['session_id']),
@@ -47,6 +47,7 @@ export async function exportAccountData(now = new Date()): Promise<string> {
     rows('noyce_jake_keys', id, '*', ['generation', 'recipient']),
     rows('noyce_jake_items', id, '*', ['name']),
     rows('noyce_jake_inbox', id, '*', ['id']),
+    rows('noyce_jake_closed', id, '*', ['generation']),
   ]);
   return JSON.stringify({
     format: 'noyce-account-export',
@@ -65,7 +66,7 @@ export async function exportAccountData(now = new Date()): Promise<string> {
     usage_history_backup: { sessions, usage_records: usage },
     notifications: { push_addresses: push, recent_deliveries: deliveries },
     sign_in_sync: { hosts: syncHosts, encrypted_sign_ins: syncItems },
-    jake: { devices: jakeDevices, state: jakeState, sealed_keys: jakeKeys, sealed_items: jakeItems, waiting_messages: jakeInbox },
+    jake: { devices: jakeDevices, state: jakeState, sealed_keys: jakeKeys, sealed_items: jakeItems, waiting_messages: jakeInbox, sealed_closing_lists: jakeClosed },
   }, null, 2);
 }
 
