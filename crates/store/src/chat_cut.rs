@@ -67,6 +67,9 @@ pub struct GoBack<'a> {
     pub launch: &'a ConversationLaunch,
 }
 
+/// From when until when.
+pub type Span = (DateTime<Utc>, DateTime<Utc>);
+
 /// One of the person's messages that a chat shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownMessage {
@@ -95,7 +98,7 @@ pub struct ChatCut {
     pub undo: Option<String>,
 }
 
-/// Part of schema v34: the places a person went back to.
+/// Part of schema v33: the places a person went back to.
 pub(crate) fn create(conn: &Connection) -> Result<(), Error> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS chat_cut (
@@ -365,7 +368,7 @@ impl Database {
     ///
     /// # Errors
     /// Returns [`Error`] if the store cannot be read.
-    pub fn times_gone_back(&self, id: &str) -> Result<Vec<(DateTime<Utc>, DateTime<Utc>)>, Error> {
+    pub fn times_gone_back(&self, id: &str) -> Result<Vec<Span>, Error> {
         let root = self.conversation_id(id)?;
         let mut statement = self
             .conn
@@ -432,6 +435,13 @@ mod tests {
         } else {
             ChatRole::User
         };
+        db.conn
+            .execute(
+                "INSERT OR IGNORE INTO session(id,agent,surface,project_id,model,title,state,started_at,last_event_at,cwd)
+                 SELECT ?1,agent,surface,project_id,model,title,state,started_at,last_event_at,cwd FROM session WHERE id='codex:a'",
+                [session],
+            )
+            .unwrap();
         db.insert_chat_event(&ChatEvent {
             event_id: format!("{session}/{text}"),
             session_id: session.into(),

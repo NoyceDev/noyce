@@ -76,9 +76,9 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<TurnFiles> {
     })
 }
 
-/// Applies schema v34: the pictures of the files at each turn, and the places a person went back
+/// Applies schema v33: the pictures of the files at each turn, and the places a person went back
 /// to. Turns made before have none.
-pub(crate) fn migrate_v34(conn: &mut Connection) -> Result<(), Error> {
+pub(crate) fn migrate_v33(conn: &mut Connection) -> Result<(), Error> {
     let step = conn.savepoint()?;
     step.execute_batch(
         "CREATE TABLE IF NOT EXISTS turn_files (
@@ -107,7 +107,7 @@ pub(crate) fn migrate_v34(conn: &mut Connection) -> Result<(), Error> {
     )?;
     crate::chat_cut::create(&step)?;
     step.execute(
-        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (34, datetime('now'))",
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (33, datetime('now'))",
         [],
     )?;
     step.commit()?;
@@ -418,26 +418,26 @@ mod tests {
     }
 
     #[test]
-    fn v34_upgrades_a_database_without_the_pictures_and_may_run_twice() {
+    fn v33_upgrades_a_database_without_the_pictures_and_may_run_twice() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("v33.sqlite");
+        let path = folder.path().join("v32.sqlite");
         drop(Database::open(&path).unwrap());
         Connection::open(&path)
             .unwrap()
-            .execute_batch("DROP TABLE turn_files; DROP TABLE chat_cut; DELETE FROM schema_migrations WHERE version=34;")
+            .execute_batch("DROP TABLE turn_files; DROP TABLE chat_cut; DELETE FROM schema_migrations WHERE version=33;")
             .unwrap();
         let mut db = Database::open(&path).unwrap();
         let kept = turn("t", "chat", 5);
         db.save_turn_files(&kept).unwrap();
         // Again, inside another step that is still open: a savepoint can do that.
         db.conn.execute_batch("BEGIN").unwrap();
-        migrate_v34(&mut db.conn).unwrap();
+        migrate_v33(&mut db.conn).unwrap();
         db.conn.execute_batch("COMMIT").unwrap();
         assert_eq!(db.turn_files("t").unwrap(), Some(kept));
         let stored: i64 = db
             .conn
             .query_row(
-                "SELECT count(*) FROM schema_migrations WHERE version=34",
+                "SELECT count(*) FROM schema_migrations WHERE version=33",
                 [],
                 |row| row.get(0),
             )
