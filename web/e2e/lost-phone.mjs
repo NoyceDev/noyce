@@ -30,6 +30,8 @@ const indexedDB = { open: () => answer({
 Object.assign(globalThis, {
   localStorage: { getItem: (k) => local.get(k) ?? null, setItem: (k, v) => local.set(k, String(v)), removeItem: (k) => local.delete(k) },
   matchMedia: () => ({ matches: true }),
+  document: Object.assign(new EventTarget(), { hidden: false, visibilityState: 'visible' }),
+  window: Object.assign(new EventTarget(), { setInterval, clearInterval, location: new URL(account) }),
   indexedDB,
 });
 
@@ -38,6 +40,7 @@ const { supabase } = await import('../lib/supabase.ts');
 const { jakeDevices } = await import('../app-ui/data/jake-devices.ts');
 const { letInFrom, lostView, removeEverywhere } = await import('../app-ui/data/lost-device.ts');
 const link = new RemoteLink();
+let started = false;
 const source = { kind: 'account', demo: false, desktop: null, connection: link, command: (request, reply, timeout = 20_000) => link.request(request, reply, undefined, timeout) };
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 /** Whether the computer answers a question, not only that a line is open. */
@@ -51,7 +54,9 @@ const ops = {
   },
   /** Goes to a computer, or to the one it picks itself, and says where it stands after at most `ms`. */
   async go({ desktop, ms = 20_000, until = 'ready' }) {
-    if (desktop && desktop !== link.desktopId) link.selectHost(desktop); else link.reconnect();
+    // As the app does it, which is also where it listens for being signed out.
+    if (!started) { started = true; if (desktop) localStorage.setItem('noyce-active-host', desktop); link.start(); }
+    else if (desktop && desktop !== link.desktopId) link.selectHost(desktop); else link.reconnect();
     return ops.wait({ ms, until });
   },
   async wait({ ms = 20_000, until = 'ready' }) {

@@ -61,14 +61,17 @@ function accountWith({ step = 0, jake_after = 0, desktops = [], jake_devices = [
   return it;
 }
 
-/** A phone or browser with Jake's `keys` that is signed in to `account`. */
-function phoneWith(account, keys = [], members = []) {
+/** A phone or browser with Jake's `keys` that is signed in to `account`. `now` is what a look at the account brings it. */
+function phoneWith(account, keys = [], members = [], now = null) {
   const stored = new Map(), forgot = [], link = { reconnects: 0 };
   const modules = {
     '../../lib/supabase': { supabase: account.supabase }, '../../lib/lost-device.mjs': lib,
     '../../lib/remote-device': { forgetDevice: async (...which) => { forgot.push(which); } },
     '../../lib/notifications': { forgetPushKid: () => { forgot.push('address'); } },
-    './jake-devices': { keptJake: async who => (who === owner && keys.length ? { id: PHONE, keys, members } : null) },
+    './jake-devices': {
+      keptJake: async who => (who === owner && keys.length ? { id: PHONE, keys, members } : null),
+      ownKey: async look => { if (look && now) ({ keys, members } = now); },
+    },
   };
   const exports = {};
   const localStorage = { getItem: name => stored.get(name) ?? null, setItem: (name, value) => stored.set(name, value), removeItem: name => stored.delete(name) };
@@ -189,6 +192,22 @@ test('what is left to do on Jake is said by the devices that know him', async ()
   // One that was never among his has none of the sign-ins the computers share.
   const other = phoneWith(accountWith({ step: 1, desktops: [LAPTOP] }), [key(2)]);
   assert.equal((await other.lostView(other.source)).read_jake, false);
+});
+
+test('a phone nobody opened Jake\u2019s devices on since the loss looks for itself', async () => {
+  const publicKey = 'ab'.repeat(32);
+  const account = accountWith({ step: 1, jake_after: 1, jake_devices: [STRANGER], requests: [{ desktop_id: TOWER, id: PHONE, public_key: publicKey, name: 'Tablet', state: 'pending', revoked: false, vouch: null }] });
+  // It never read the list: it learns that the laptop is still on it.
+  const before = phoneWith(account, [key(1)], undefined, { keys: [key(1)], members: [{ id: STRANGER, name: 'Laptop' }] });
+  assert.deepEqual((await before.lostView(before.source)).jake_left, [{ id: STRANGER, name: 'Laptop' }]);
+  // Another device took it off meanwhile, so there is a new key: this phone's yes counts at once.
+  const now = { keys: [key(1), key(2)], members: [{ id: PHONE, name: 'Phone' }] };
+  const phone = phoneWith(account, [key(1)], [], now);
+  const view = await phone.lostView(phone.source);
+  assert.deepEqual([view.jake_left, view.asking.map(it => it.name)], [[], ['Tablet']]);
+  const other = phoneWith(account, [key(1)], [], now);
+  assert.equal(await other.lostEntry(other.cloud, owner, TOWER, PHONE, publicKey), 'own');
+  assert.equal(account.tables.spawnt_device_requests[0].vouch.generation, 2);
 });
 
 test('a computer and a device of Jake\u2019s become one line only when nothing else has that name', async () => {

@@ -41,7 +41,7 @@ class Computer {
       ...process.env, PATH: path.join(home, 'bin'), NOYCE_HOME: home, HOME: home, USERPROFILE: home,
       CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex'), NOYCE_DISABLE_WSL: '1', NOYCE_AUTO_UPDATE: '0',
       NOYCE_SUPABASE_URL: account.url(who), NOYCE_SUPABASE_KEY: account.key, NOYCE_TEST_ALLOW_LOOPBACK_HTTP: '1',
-      NOYCE_REMOTE_RELAY_URL: `ws://${cloud.url}/relay`, NOYCE_TEST_LEASE_API: `http://${cloud.url}`, COMPUTERNAME: who.toUpperCase(),
+      NOYCE_REMOTE_RELAY_URL: `ws://${cloud.url}/relay`, NOYCE_TEST_LEASE_API: `http://${cloud.url}`, HTTPS_PROXY: `http://${cloud.url}`, COMPUTERNAME: who.toUpperCase(),
     });
     try { await it.start(); } catch (error) { await it.remove(); throw error; }
     return it;

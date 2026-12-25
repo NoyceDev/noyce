@@ -20,7 +20,7 @@ const body = async (request: IncomingMessage) => {
   return parts.length ? JSON.parse(Buffer.concat(parts).toString('utf8')) : null;
 };
 
-export interface Away { url: string; leases: Map<string, Row>; cut(on: boolean): void; slow(ms: number): void; stop(): void }
+export interface Away { url: string; leases: Map<string, Row>; /** Where a computer wanted to go outside this machine. */ outside: string[]; cut(on: boolean): void; slow(ms: number): void; stop(): void }
 
 /** The account's directory and the relay. `cut` takes the relay away, `slow` holds every answer for so long. Plain http, which a release build refuses. */
 export async function startCloud(): Promise<Away> {
@@ -43,6 +43,8 @@ export async function startCloud(): Promise<Away> {
       if (done.next) leases.set(lease[1], done.next);
       return reply(done.status, done.body);
     }
+    // What an account answers that nobody ran the lost device's migration on.
+    if (url.pathname.startsWith('/rest/v1/rpc/noyce_lost_')) return reply(404, { code: 'PGRST202', message: 'Could not find the function in the schema cache' });
     const rows = tables[url.pathname.replace('/rest/v1/', '')];
     if (!rows) return reply(200, []);
     const is = [...url.searchParams].filter(([, value]) => value.startsWith('eq.'));
@@ -55,6 +57,9 @@ export async function startCloud(): Promise<Away> {
     if (request.method === 'DELETE') tables[url.pathname.replace('/rest/v1/', '')] = rows.filter((row) => !found.includes(row));
     return reply(200, found);
   })().catch(() => response.destroy()));
+  // The computers' proxy for everything outside (`HTTPS_PROXY`): it notes the address and goes nowhere.
+  const outside: string[] = [];
+  server.on('connect', (request, socket) => { outside.push(request.url ?? ''); socket.destroy(); });
   const sockets = new WebSocketServer({ noServer: true });
   server.on('upgrade', (request, socket, head) => {
     const url = new URL(request.url ?? '/', 'http://relay');
@@ -73,6 +78,7 @@ export async function startCloud(): Promise<Away> {
   return {
     url,
     leases,
+    outside,
     cut(on) { gone = on; if (on) for (const room of rooms.values()) for (const ws of room.values()) ws.close(); },
     slow(ms) { late = ms; },
     stop() { server.closeAllConnections(); server.close(); },
@@ -98,6 +104,7 @@ export async function startComputer(cloud: Away, id: string, name: string, more:
       NOYCE_TEST_ALLOW_LOOPBACK_HTTP: '1',
       NOYCE_REMOTE_RELAY_URL: `ws://${cloud.url}/relay`,
       NOYCE_TEST_LEASE_API: `http://${cloud.url}`,
+      HTTPS_PROXY: `http://${cloud.url}`,
       COMPUTERNAME: name,
       ...more.env,
     },

@@ -6,7 +6,7 @@ import { supabase } from '../../lib/supabase';
 import { deviceCode, vouch } from '../../lib/lost-device.mjs';
 import { forgetDevice } from '../../lib/remote-device';
 import { forgetPushKid } from '../../lib/notifications';
-import { keptJake, type JakeKept } from './jake-devices';
+import { keptJake, ownKey, type JakeKept } from './jake-devices';
 import type { Source } from './source';
 
 export type LostComputer = { id: string; name: string; last_seen_at?: string | null };
@@ -110,6 +110,13 @@ export function finishLost(cloud: Cloud, owner: string): Promise<boolean> {
   return finishing;
 }
 
+/**
+ * What this device has of Jake, as of now. He gets a new key when the lost device is taken off
+ * him, and nobody may have opened his devices here since: without this look the phone would not
+ * say what is left to do, and its yes would not count.
+ */
+const newestJake = async (owner: string) => { await ownKey(true).catch(() => null); return keptJake(owner); };
+
 const mayVouch = (jake: JakeKept | null, marker: Marker) => {
   const newest = jake?.keys.at(-1);
   return newest && newest.generation > marker.jake_after ? newest : null;
@@ -122,7 +129,7 @@ const mayVouch = (jake: JakeKept | null, marker: Marker) => {
  * yes for: the one in the account may have been put there by somebody else. Null when no device
  * was ever lost, or the account does not say.
  */
-export async function lostEntry(cloud: Cloud, owner: string, computer: string, request: string, publicKey?: string, jake = keptJake): Promise<{ code: string } | 'own' | 'anew' | null> {
+export async function lostEntry(cloud: Cloud, owner: string, computer: string, request: string, publicKey?: string, jake = newestJake): Promise<{ code: string } | 'own' | 'anew' | null> {
   const marker = await lostMarker(cloud).catch(() => null);
   if (!marker || typeof marker !== 'object' || marker.step < 1) return null;
   if (!publicKey) {
@@ -149,7 +156,7 @@ async function phoneView(): Promise<LostView> {
   const marker = await lostMarker(supabase).catch(() => null);
   if (marker === null) return { ...more, set_up: true, offline: true };
   if (marker === 'none' || marker === 'ended') return { ...more, set_up: false };
-  const jake = await keptJake(owner).catch(() => null);
+  const jake = marker.step > 0 ? await newestJake(owner).catch(() => null) : null;
   const computers = ((await supabase.from('spawnt_desktops').select('id,name,last_seen_at').eq('user_id', owner)).data ?? []) as LostComputer[];
   const asking: LostWaiting[] = [];
   if (marker.step > 0 && mayVouch(jake, marker)) {
@@ -199,7 +206,7 @@ export async function letInFrom(source: Source, it: LostWaiting): Promise<LostVi
   if (!far(source)) return source.desktop!.post<LostView>('remote/lost', { type: 'vouch', computer: it.computer, device_id: it.id, code: it.code });
   const owner = await signedIn();
   const marker = owner ? await lostMarker(supabase) : null;
-  const key = owner && marker && typeof marker === 'object' ? mayVouch(await keptJake(owner), marker) : null;
+  const key = owner && marker && typeof marker === 'object' ? mayVouch(await newestJake(owner), marker) : null;
   if (!owner || !key || !marker || typeof marker !== 'object') throw new Error(NO_YES);
   const rows = () => supabase.from('spawnt_device_requests');
   const { data, error } = await rows().select('public_key,revoked').eq('user_id', owner).eq('desktop_id', it.computer).eq('id', it.id).maybeSingle();

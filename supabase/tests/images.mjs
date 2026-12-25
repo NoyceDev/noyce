@@ -9,9 +9,11 @@ export const POSTGREST = 'public.ecr.aws/supabase/postgrest:v16.6@sha256:5ce030c
 /** The sign-in service. About 50 MB unpacked. Only `lost_device.test.mjs` starts it. */
 export const GOTRUE = 'public.ecr.aws/supabase/gotrue:v2.197.0@sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b';
 /**
- * For a test without the sign-in service: its table of sign-ins as the migrations ask it. To be
- * run as `supabase_admin`, before them. A token of such a test names a row of it in `session_id`.
+ * For a test without the sign-in service: what that leaves in the database and the migrations ask,
+ * its table of sign-ins and who asks, out of one JSON setting. To be run as `supabase_admin`,
+ * before them. A token of such a test names a row of the table in `session_id`.
  */
 export const SIGN_INS = `create table if not exists auth.sessions (id uuid primary key, user_id uuid not null references auth.users(id) on delete cascade, created_at timestamptz default now(), user_agent text);
   alter table auth.refresh_tokens add column if not exists session_id uuid;
-  grant all on auth.sessions, auth.refresh_tokens to postgres;`;
+  grant all on auth.sessions, auth.refresh_tokens to postgres;
+  create or replace function auth.uid() returns uuid language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claim.sub',true),''),(nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub'))::uuid $$;`;
