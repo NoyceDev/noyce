@@ -184,6 +184,8 @@ class MockAccountSource implements Source {
       }
       throw new Error('Not opened yet');
     }
+    // This desktop has no sign-in sync, which Settings asks for under Account.
+    if (request.type === 'credential_sync') throw new Error('Unknown command');
     return { type: String(request.type || 'ok') };
   }
 }
