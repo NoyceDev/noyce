@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 /// How long an ended task is still listed.
 const LISTED: chrono::Duration = chrono::Duration::days(7);
 
-pub(crate) const NOT_ON_PHONE: &str = "Jake is not on your phone yet. In Noyce on your computer, open Settings > Jake and turn on Use Jake from my phone.";
+pub(crate) const NOT_ON_PHONE: &str = "Jake is not on your phone yet. In Noyce on your computer, open Settings > Jake and turn on On my phone.";
 const ONLY_AT_COMPUTER: &str =
     "What Jake may do without asking is chosen in Noyce on your computer.";
 

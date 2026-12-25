@@ -133,6 +133,8 @@ try {
   adb('shell', 'input', 'keyevent', 'BACK');
   // From Android 12 on an app updates itself without a question. Noyce closes; the person opens it again.
   await until('the new version is installed', () => installed() === to, 120);
+  // Android stops the app once more when it clears the old version away, some 0.1 s after this.
+  await sleep(3000);
   openApp();
   await until('the new version opens', async () => (await update()).current === to, 90);
   shot('4-updated');

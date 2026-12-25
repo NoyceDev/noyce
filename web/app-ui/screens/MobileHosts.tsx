@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { hostPaused, type PairedHost } from '../data/host-selection';
 import type { RemoteToggleState, Source } from '../data/source';
-import { REMOTE_ON_LOCK, REMOTE_SWITCH, REMOTE_SWITCH_PLACE, remoteToggleRunner, type RemoteTogglePatch } from '../ui/remote-toggle';
+import { REMOTE_ON_LOCK, REMOTE_SWITCH, REMOTE_SWITCH_PLACE, phoneChatsText, remoteToggleRunner, type RemoteTogglePatch } from '../ui/remote-toggle';
 import { announceChange } from '../data/changes';
 import { Icon } from '../ui/Icon';
 import { hostOfflineStatus } from '../ui/link-status';
@@ -139,9 +139,9 @@ export function MobileHosts({
               <Row
                 title={canToggle ? REMOTE_SWITCH : `Remote access (${remoteToggle.host_name || 'this computer'})`}
                 desc={!canToggle
-                  ? `Shared chats on this computer can be reached from here. To see another chat here, turn on Show on phone in its Overview on that computer. To turn Remote off, use ${REMOTE_SWITCH_PLACE} in Noyce on that computer.`
+                  ? `${remoteToggle.share_all ? 'Every chat on that computer shows here, except those turned off there.' : 'The chats picked on that computer show here. To see another one, turn on Show on phone in its Overview there.'} To turn Remote off, use ${REMOTE_SWITCH_PLACE} in Noyce on that computer.`
                   : remoteToggle.effective_enabled
-                    ? 'Your phone can reach the chats you share with Remote.'
+                    ? phoneChatsText(remoteToggle.share_all)
                     : 'Off: no phone push notifications or Remote connections leave this computer.'}
               >
                 {canToggle && (

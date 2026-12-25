@@ -69,7 +69,7 @@ import { Running } from '../ui/Running';
 import { MobileHosts } from '../screens/MobileHosts';
 import { Switch } from '../screens/Settings';
 import type { RemoteToggleState } from '../data/source';
-import { REMOTE_ON_LOCK, REMOTE_SWITCH, remoteToggleError } from '../ui/remote-toggle';
+import { phoneChatsText, REMOTE_ON_LOCK, REMOTE_SWITCH, remoteToggleError } from '../ui/remote-toggle';
 import { usePref } from '../ui/prefs';
 import { limitsOriginOfWorkspace } from '../data/limits-origin';
 import { usePopoverFocus } from '../ui/popover-focus';
@@ -113,7 +113,7 @@ function DesktopRemotePill({
   }, [open]);
   usePopoverFocus(open, () => wrapRef.current?.querySelector<HTMLElement>('.desktop-remote-popover'));
 
-  const update = async (patch: { enabled?: boolean; auto_on_lock?: boolean }) => {
+  const update = async (patch: { enabled?: boolean; auto_on_lock?: boolean; share_all?: boolean }) => {
     if (!source.setRemoteToggle || busy) return;
     setBusy(true);
     setToggleError('');
@@ -170,7 +170,7 @@ function DesktopRemotePill({
               <strong>{REMOTE_SWITCH}</strong>
               <div className="set-desc">
                 {remoteToggle.effective_enabled
-                  ? 'Your phone can reach the chats you share with Remote.'
+                  ? phoneChatsText(remoteToggle.share_all)
                   : 'Off: no phone access and no push notifications.'}
               </div>
             </div>

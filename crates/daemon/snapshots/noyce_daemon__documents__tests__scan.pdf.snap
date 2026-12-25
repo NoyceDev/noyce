@@ -1,0 +1,11 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# scan.pdf
+
+What Noyce read in this file.
+
+Note: No text on these pages: 1. The reason: they are empty or their pictures have no words that Noyce finds.
+
+## Page 1

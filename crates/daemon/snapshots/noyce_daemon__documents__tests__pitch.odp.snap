@@ -1,0 +1,19 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# pitch.odp
+
+What Noyce read in this file.
+
+## Slide 1
+
+A bakery on the corner
+
+[Picture: Front (Pictures/front.png)]
+
+> Speaker notes: Say hello first.
+
+## Slide 2
+
+- Bread

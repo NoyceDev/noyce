@@ -66,7 +66,7 @@ export default function Page() {
       <section>
         <h2>{"Set up new worktrees with a recipe"}</h2>
         <p>{"A new worktree lacks files Git ignores, such as .env, and installed dependencies. Add a recipe to the repository and Noyce prepares each new worktree. Create .noyce/worktree.yaml with up to three lists:"}</p>
-        <pre><code>{"copy:\n  - .env.local\nsetup:\n  - npm ci\ntabs:\n  - terminal\n  - file:README.md"}</code></pre>
+        <pre tabIndex={0}><code>{"copy:\n  - .env.local\nsetup:\n  - npm ci\ntabs:\n  - terminal\n  - file:README.md"}</code></pre>
         <ul>
           <li>{"copy: files or folders to copy from your main checkout. Paths must be relative and stay inside the repository."}</li>
           <li>{"setup: commands to run in the new worktree. Each one may run for up to 5 minutes."}</li>

@@ -156,7 +156,7 @@ async fn raw(
         .kill_on_drop(true);
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            ActionError::from(WorktreeError::GitMissing)
+            ActionError::from(WorktreeError::not_found(dir))
         } else {
             ActionError::new("git", error.to_string())
         }

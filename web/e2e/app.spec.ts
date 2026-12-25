@@ -2340,7 +2340,7 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
   await openApp();
   await page.locator('.chat-row').first().click();
 
-  // Keyboard upload via Attach files button + file chooser (unsupported + valid markdown + duplicate)
+  // Keyboard upload via Attach files button + file chooser (empty + valid markdown + duplicate)
   const attachBtn = page.getByRole('button', { name: 'Attach files' });
   // The composer can re-render while the chat opens, which drops a focus set too early; retry until the focus sticks.
   await expect(async () => {
@@ -2352,11 +2352,11 @@ test('sources: validation, isolated markdown/pdf/image previews before send, can
     page.keyboard.press('Enter'),
   ]);
   await chooser1.setFiles([
-    { name: 'bad.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('MZ') },
+    { name: 'bad.txt', mimeType: 'text/plain', buffer: Buffer.from('') },
     { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Safe\n\n<script>window.__xss=1</script>\n[bad](javascript:alert(1))') },
     { name: 'spec.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF') },
   ]);
-  await expect(page.locator('.composer-file-error')).toContainText('bad.exe is not a supported file type.');
+  await expect(page.locator('.composer-file-error')).toContainText('bad.txt is empty.');
 
   // Duplicate check
   const [chooser2] = await Promise.all([

@@ -86,7 +86,9 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
-const NOT_CONNECTED = 'Your desktop is not connected.';
+const notConnected = (state: LinkState) => new Error(state === 'approving'
+  ? 'Your computer has not accepted this device yet. Open Noyce on it and choose Accept.'
+  : 'Your desktop is not connected.');
 const LOST = 'Connection lost';
 
 const LINK_ID_KEY = 'noyce-link-id';
@@ -311,7 +313,7 @@ export class RemoteLink {
    */
   request(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
     if (this.state !== 'ready') {
-      if (!canWait(value.type)) return Promise.reject(new Error(NOT_CONNECTED));
+      if (!canWait(value.type)) return Promise.reject(notConnected(this.state));
       return this.back().then(() => this.request(value, type, match, timeoutMs));
     }
     const write = isWrite(value.type);
@@ -354,7 +356,7 @@ export class RemoteLink {
         if (!waited && (this.state === 'connecting' || this.state === 'finding')) return;
         clearTimeout(timer);
         this.listeners.delete(look);
-        if (this.state === 'ready') resolve(); else reject(new Error(NOT_CONNECTED));
+        if (this.state === 'ready') resolve(); else reject(notConnected(this.state));
       };
       const look = () => settle();
       const timer = setTimeout(() => settle(true), QUIET_MS);
@@ -382,7 +384,7 @@ export class RemoteLink {
 
   protected dispatch(value: Record<string, unknown>, type: string, match?: (r: Reply) => boolean, timeoutMs = 15000): Promise<Reply> {
     return new Promise((resolve, reject) => {
-      if (this.state !== 'ready') return reject(new Error(NOT_CONNECTED));
+      if (this.state !== 'ready') return reject(notConnected(this.state));
       // The desktop echoes this back, so a reply is matched to the request that asked for it. Two
       // requests of one type about one chat (two files in the editor) answer out of order when the
       // desktop reads them concurrently, and `type` alone would hand one the other's answer.

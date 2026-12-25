@@ -48,7 +48,15 @@ fn classify_path(rel_path: &str) -> (&'static str, &'static str) {
     } else if lower.ends_with(".svg") {
         ("image", "image/svg+xml")
     } else {
-        ("other", "text/plain")
+        use noyce_core::file_preview::{PreviewKind, classify};
+        let policy = classify(&lower, b"");
+        match policy.kind {
+            PreviewKind::Document => ("document", "application/octet-stream"),
+            PreviewKind::Image => ("image", policy.mime_type),
+            PreviewKind::Video => ("video", policy.mime_type),
+            PreviewKind::Audio => ("audio", policy.mime_type),
+            _ => ("other", "text/plain"),
+        }
     }
 }
 
@@ -243,6 +251,10 @@ pub(crate) async fn sources_command(db: &Arc<Mutex<Database>>, request: &Value) 
         let mut files: Vec<String> = Vec::new();
         for text in db.blocking_lock().conversation_messages_with_files(&id)? {
             for path in noyce_core::file_preview::attached_files(&text) {
+                // Its document is in the list too.
+                if noyce_core::file_preview::is_made(path) {
+                    continue;
+                }
                 if !files.iter().any(|it| it == path) {
                     files.push(path.to_owned());
                 }

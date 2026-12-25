@@ -661,7 +661,7 @@ export class LocalSource implements Source {
     return get<import('./source').RemoteToggleState>('/api/v1/remote/toggle');
   }
 
-  async setRemoteToggle(patch: { enabled?: boolean; auto_on_lock?: boolean }): Promise<import('./source').RemoteToggleState> {
+  async setRemoteToggle(patch: { enabled?: boolean; auto_on_lock?: boolean; share_all?: boolean }): Promise<import('./source').RemoteToggleState> {
     return send<import('./source').RemoteToggleState>('/api/v1/remote/toggle', 'POST', patch);
   }
 

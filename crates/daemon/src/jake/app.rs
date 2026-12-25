@@ -113,6 +113,12 @@ const COMMANDS: &[Command] = &[
     ("reveal_file", "session_id! path!", None),
     ("repo_files", "session_id! path recursive", None),
     ("repo_file", "session_id! path!", None),
+    (
+        "read_document",
+        "session_id! path! part from text find inside",
+        None,
+    ),
+    ("read_media", "session_id! path! text again stop", None),
     ("artifacts", "session_id!", None),
     ("session_changes", "session_id! path", None),
     ("git_repo_state", "session_id!", None),
@@ -275,7 +281,7 @@ const COMMANDS: &[Command] = &[
     ("setup", "session_id!", None),
     (
         "remote_toggle_set",
-        "enabled auto_on_lock",
+        "enabled auto_on_lock share_all",
         Some("Change Remote for this computer"),
     ),
     ("profiles", "", None),
@@ -475,6 +481,8 @@ fn of_folder(command: &str) -> bool {
     [
         "git_",
         "repo_file",
+        "read_document",
+        "read_media",
         "session_changes",
         "artifacts",
         "pr_review_",

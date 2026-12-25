@@ -346,11 +346,11 @@ impl Database {
         }
 
         if filters.remote_exposed_only {
-            where_clauses.push(format!(
-                "({} OR (s.parent_session_id IS NOT NULL AND {}))",
-                crate::conversation::REMOTE_EXPOSED_SQL.replace("{id}", "s.id"),
-                crate::conversation::REMOTE_EXPOSED_SQL.replace("{id}", "s.parent_session_id"),
-            ));
+            let (clause, listed) = self
+                .remote_exposed_conversations()?
+                .condition(bind_values.len() + 1);
+            where_clauses.push(clause);
+            bind_values.push(listed.into());
         }
 
         let where_sql = where_clauses.join(" AND ");
@@ -1530,6 +1530,34 @@ mod tests {
             .expect("shared");
         assert_eq!(shared.total, 2);
         assert!(shared.hits.iter().all(|hit| hit.chat_id != "private"));
+
+        // Every chat shared: new and old ones, but none turned off by hand and never Jake's own.
+        let open = |id: &str| db.is_conversation_remote_exposed(id).expect("open");
+        let found = || {
+            let only = ChatSearchFilters {
+                remote_exposed_only: true,
+                ..Default::default()
+            };
+            db.search_chat_messages("deploy", &only)
+                .expect("found")
+                .total
+        };
+        db.set_remote_shares_all(true).expect("all");
+        assert!(open("private") && open("helper") && open("not-seen-yet"));
+        assert_eq!(found(), 3);
+        db.set_conversation_remote_exposed("shared", false)
+            .expect("off");
+        assert!(!open("shared") && !open("helper") && open("private"));
+        assert_eq!(found(), 1);
+        db.conn
+            .execute_batch("INSERT INTO jake_session(run_id,kind,agent,started_at) VALUES ('private','chat','claude-code','2026-11-01T10:00:00Z');")
+            .expect("his");
+        assert!(!open("private"));
+        assert_eq!(found(), 0);
+        db.set_remote_shares_all(false).expect("picked");
+        assert!(!open("private") && !open("not-seen-yet"));
+        db.set_conversation_remote_exposed("shared", true)
+            .expect("on");
 
         db.enqueue_message(&QueuedMessage {
             id: "q1".into(),

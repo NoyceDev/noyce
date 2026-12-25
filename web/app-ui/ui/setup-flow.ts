@@ -207,7 +207,7 @@ export function firstChatAgent(selected: string[], verdicts: Record<string, Verd
   return order.find((k) => verdicts[k]?.canStart) ?? null;
 }
 
-export type PhoneStatus = { signedIn: boolean; email: string | null; access: boolean; devices: number };
+export type PhoneStatus = { signedIn: boolean; email: string | null; access: boolean; devices: number; /** null until chosen */ shareAll: boolean | null };
 
 export function phoneDone(p: PhoneStatus | null): boolean {
   return Boolean(p && p.signedIn && p.access && p.devices > 0);

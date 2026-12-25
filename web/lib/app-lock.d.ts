@@ -26,3 +26,5 @@ export function clearAppLockState(): void;
 export function markSessionUnlocked(now?: number): void;
 export function lockSessionNow(): void;
 export function isSessionUnlocked(state: AppLockState, now?: number): boolean;
+export const APP_LOCK_EVENT: string;
+export function notifyLockChanged(): void;

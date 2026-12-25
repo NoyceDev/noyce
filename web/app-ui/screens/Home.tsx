@@ -14,7 +14,7 @@ import type { RepoChoice, RepoPrep } from '../ui/repo-prep';
 import { FileContents } from '../ui/FileContents';
 import { Lightbox } from '../ui/Lightbox';
 import { putInBox, SendToAgent } from '../ui/SendToAgent';
-import { attachmentPayload, FolderBrowser, previewLocalFile, withAttachments, type Preview } from './ChatTools';
+import { attachmentPayload, FolderBrowser, previewLocalFile, UNSENT, withAttachments, type Preview } from './ChatTools';
 import { reason } from '../ui/format';
 import { Confirm } from '../ui/Confirm';
 import { REMOTE_AGENTS } from '../shell/RemoteSession';
@@ -63,7 +63,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     source.command({ type: 'folder_place', folder: picked, ...(distro ? { distro } : {}) }, 'folder_place')
       .then((r) => ({ folder: typeof r.folder === 'string' && r.folder ? r.folder : picked, place: r.place as Place | undefined }), () => ({ folder: picked, place: undefined }))
       .then(({ folder: path, place: where }) => ({ id: path, name: path.split(/[\\/]/).filter(Boolean).pop() || path, folder: path, archived: false, ...(where ? { place: where } : {}) }));
-  const useFolder = (picked: string) => { void placed(picked, target.distro).then(chooseFolder); };
+  const browsedTo = (picked: string) => { void placed(picked, target.distro).then(chooseFolder); };
   // A chat asked for in a folder the list did not name (an old link, a folder set up in setup).
   useEffect(() => {
     if (!startIn || startIn.place) return;
@@ -243,7 +243,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
 
   /** Prepares the chosen repository on the chosen machine, then sends the message to the new chat. */
   const startRepo = async (text: string, options: SendOptions): Promise<boolean> => {
-    const { files, effort, profileId } = options;
+    const { files, effort, profileId, signal } = options;
     if (!repo) {
       setError('Choose a repository first, or pick a folder for the new chat.');
       return false;
@@ -292,7 +292,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       const finished = await follow(started);
       if (finished.phase !== 'done' || !finished.session_id) return false;
       const id = finished.session_id;
-      const body = await withAttachments(source, id, text, files);
+      const body = await withAttachments(source, id, text, files, signal);
       try {
         if (source.sendWithReceipt) await source.sendWithReceipt(id, body, `ui-${crypto.randomUUID()}`);
         else await source.send(id, body);
@@ -320,7 +320,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
     // The reason shows above the box; nothing starts in the wrong place instead.
     if (blocked) return false;
     if (startFrom === 'repo') return startRepo(text, sendOptions);
-    const { files, effort, profileId } = sendOptions;
+    const { files, effort, profileId, signal } = sendOptions;
     if (target.ssh) {
       const remote = REMOTE_AGENTS.find((a) => a.agent === agent);
       const name = remote?.name ?? AGENT_NAMES[agent] ?? agent;
@@ -353,7 +353,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
       // but did reach the agent is not delivered twice when you press Send again.
       const sendIds = launched.current?.key === key ? launched.current.sendIds || {} : {};
       const deliver = async (id: string): Promise<string> => {
-        const body = await withAttachments(source, id, text, files);
+        const body = await withAttachments(source, id, text, files, signal);
         if (sent.has(id)) return body;
         try {
           sendIds[id] ||= `ui-${crypto.randomUUID()}`;
@@ -497,7 +497,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           projects={projectsLoaded ? foldersFor(projects, target) : null}
           onProject={chooseFolder}
           onBrowse={target.ssh ? undefined : () => {
-            if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && useFolder(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));
+            if (nativePicker && !target.distro) source.chooseFolder().then((path) => path && browsedTo(path)).catch((e: Error) => setError(`Could not open the folder picker: ${reason(e, 'no answer')}. Type the folder instead.`));
             else setBrowsing(true);
           }}
           busy={busy}
@@ -521,7 +521,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
                 <strong className="ellipsis">{preview.name}</strong>
                 <button type="button" className="btn" onClick={() => setPreview(null)}>Close</button>
               </div>
-              <FileContents file={preview} text={preview.content} otherwise={<p className="small faint">Noyce can&apos;t show this file type here. It is still attached, and the agent can read it once you send.</p>} />
+              <FileContents file={preview} text={preview.content} otherwise={<p className="small faint">{UNSENT}</p>} />
             </div>
           </div>
         )}</SendToAgent.Provider>}
@@ -529,7 +529,7 @@ export function Home({ source, name, chats, limits, agent, onAgent, onOpenChat, 
           onCancel={() => setNoTmux(null)} onConfirm={() => { const { text, files, folder: there } = noTmux; setNoTmux(null); void startRemote(text, false, files, there); }} />}
         {trustAsk && <ProjectTrustDialog source={source} folder={trustAsk.folder} name={trustAsk.name} mode="first" initial={trustAsk.state}
           onCancel={() => { trustAsk.resolve(false); setTrustAsk(null); }} onDone={() => { trustAsk.resolve(true); setTrustAsk(null); }} />}
-        {browsing && <FolderBrowser source={source} start={browseStart(source.kind, target.distro)} onClose={() => setBrowsing(false)} onPick={(path) => { useFolder(path); setBrowsing(false); }} />}
+        {browsing && <FolderBrowser source={source} start={browseStart(source.kind, target.distro)} onClose={() => setBrowsing(false)} onPick={(path) => { browsedTo(path); setBrowsing(false); }} />}
       </div>
     </main>
   );

@@ -1,0 +1,11 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# goods.fig
+
+What Noyce read in this file.
+
+Note: Figma does not publish how its files are written, so Noyce shows only the preview in it, if there is one. To give an agent the design, export its frames from Figma as PNG, SVG or PDF.
+
+[Picture: The preview in the file]

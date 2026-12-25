@@ -72,7 +72,7 @@ test('a tampered payload or signature, a wrong key or a wrong provider is refuse
   const [body,sig]=s.split('.');
   const forged=Buffer.from(JSON.stringify({...JSON.parse(Buffer.from(body,'base64url')),port:8080})).toString('base64url');
   assert.equal(state.verifyState(KEY,`${forged}.${sig}`,'github',NOW).reason,'signature');
-  assert.equal(state.verifyState(KEY,`${body}.${sig.slice(0,-2)}AA`,'github',NOW).reason,'signature');
+  assert.equal(state.verifyState(KEY,`${body}.${sig[0]==='A'?'B':'A'}${sig.slice(1)}`,'github',NOW).reason,'signature');
   assert.equal(state.verifyState('x'.repeat(40),s,'github',NOW).reason,'signature');
   assert.equal(state.verifyState(KEY,s,'gitlab',NOW).reason,'provider');
   for(const bad of [undefined,'',body,`${body}.${sig}.x`,'a b.c','x'.repeat(2000)])assert.equal(state.verifyState(KEY,bad,'github',NOW).reason,'malformed',String(bad).slice(0,20));

@@ -1,5 +1,5 @@
 // A small confirmation dialog for destructive actions. Cancel is focused first.
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ButtonHTMLAttributes, type ReactNode, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useFocusTrap } from './focus-trap';
 
@@ -46,4 +46,29 @@ export function Confirm({ title, body, action, onConfirm, onCancel, tone = 'dang
       </div>
     </div>, document.body
   );
+}
+
+/** A button for something that cannot be brought back: it says what goes, and asks first. */
+export function AskButton({ title, body, action, onConfirm, ...button }: { title: string; body: string; action: string; onConfirm: () => void | Promise<unknown> } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <>
+      <button type="button" {...button} onClick={() => setAsking(true)} />
+      {asking && <Confirm title={title} body={body} action={action} onCancel={() => setAsking(false)} onConfirm={() => { setAsking(false); void onConfirm(); }} />}
+    </>
+  );
+}
+
+/** For something that can be brought back: it goes at once, and a line offers it back. */
+export function useUndo(): { offer: (text: string, undo: () => void) => void; line: ReactNode } {
+  const [last, setLast] = useState<{ text: string; undo: () => void } | null>(null);
+  return {
+    offer: (text, undo) => setLast({ text, undo }),
+    line: last && (
+      <div className="set-row" role="status">
+        <span className="grow">{last.text}</span>
+        <button type="button" className="btn sm outline" onClick={() => { last.undo(); setLast(null); }}>Undo</button>
+      </div>
+    ),
+  };
 }

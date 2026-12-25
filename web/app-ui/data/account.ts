@@ -17,7 +17,7 @@ import {
   type OfflineSave,
   type OfflineScope,
 } from './offline-history';
-import { attachmentPreviewKind } from '../shell/sources';
+import { attachmentPreviewKind, browserDraws } from '../shell/sources';
 import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { drafts } from '../ui/drafts';
@@ -107,7 +107,7 @@ export class AccountSource implements Source {
   private chatCursors = new Map<string, { desktopId: string; cursor: string; lastTurn?: number; lastSeq?: number; messages: Message[] }>();
   /** The account and computer the list, cursor, titles and saved-copy state below belong to. */
   private host: OfflineScope = { owner: '', desktopId: '' };
-  /** Chats on the selected computer that exist but are not shared with Remote; null until it says. */
+  /** Chats on the selected computer that exist but are not shown on phones; null until it says. */
   private unsharedCount: number | null = null;
   /** The last live chat list request failed (timed out or errored), so an empty list says nothing. */
   private chatsFailed = false;
@@ -188,7 +188,7 @@ export class AccountSource implements Source {
     return this.saveFailures.values().next().value;
   }
 
-  /** How many chats on the selected computer are not shared with Remote, once it has said. */
+  /** How many chats on the selected computer are not shown on phones, once it has said. */
   remoteSharing(): { unshared: number; failed?: boolean } | null {
     this.syncHost();
     if (this.chatsFailed) return { unshared: this.unsharedCount ?? 0, failed: true };
@@ -913,7 +913,8 @@ export class AccountSource implements Source {
             kind: preview.kind,
             language: preview.language,
             attachment: true,
-            ...(preview.kind === 'image'
+            // The desktop reads a document or a video; without it there is nothing to show.
+            ...(['document', 'binary', 'video', 'audio'].includes(preview.kind) || !browserDraws(name) ? {} : ['image', 'svg', 'pdf'].includes(preview.kind)
               ? { data_url: `data:${mime};base64,${String(request.data_base64)}` }
               : { content: atob(String(request.data_base64)) }),
           };
@@ -1035,7 +1036,7 @@ export class AccountSource implements Source {
     return reply as unknown as import('./source').RemoteToggleState;
   }
 
-  async setRemoteToggle(patch: { enabled?: boolean; auto_on_lock?: boolean }): Promise<import('./source').RemoteToggleState> {
+  async setRemoteToggle(patch: { enabled?: boolean; auto_on_lock?: boolean; share_all?: boolean }): Promise<import('./source').RemoteToggleState> {
     const reply = await this.command({ type: 'remote_toggle_set', ...patch }, 'remote_toggle');
     return reply as unknown as import('./source').RemoteToggleState;
   }

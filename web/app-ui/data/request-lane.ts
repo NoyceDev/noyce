@@ -14,7 +14,7 @@ export const LOW = 2;
 export const MAX_BULK_IN_FLIGHT = 4;
 
 const READ_ONLY = new Set([
-  'sessions', 'chat', 'session_changes', 'provider_usage', 'insights', 'agent_graph', 'repo_files', 'repo_file', 'changes',
+  'sessions', 'chat', 'session_changes', 'provider_usage', 'insights', 'agent_graph', 'repo_files', 'repo_file', 'read_document', 'read_media', 'changes',
   'artifacts', 'chat_sources', 'host_capabilities', 'approvals', 'git_pr_status', 'git_repo_state', 'git_branches', 'git_stashes', 'worktree_status',
   'conflicts', 'workers_list', 'workers_of', 'workers_settings', 'running', 'profiles', 'quick_actions', 'notification_settings',
   'project_trust_get', 'project_trust', 'schedules', 'terminal_shells', 'workspace_terminals', 'ssh_targets', 'generic_clis',

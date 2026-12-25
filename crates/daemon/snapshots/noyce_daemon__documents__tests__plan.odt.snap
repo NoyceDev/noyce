@@ -1,0 +1,24 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# plan.odt
+
+What Noyce read in this file.
+
+### Plan for München
+
+Rent   first[1].
+
+> Footnote 1: Paid in advance.
+
+> Comment by Ana: Is this enough?
+
+- Oven
+   - Two trays
+
+| Costs [merged, 2 wide and 1 high] |  |
+| --- | --- |
+| Oven | 1,200 |
+
+[Picture: Front (Pictures/front.png)]

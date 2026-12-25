@@ -148,6 +148,10 @@ fn settings(db: &Database, request: &Value) -> Result<Settings, String> {
             .to_owned()
     };
     let (name, mut repo, prompt) = (text("name"), text("repo"), text("prompt"));
+    // An agent in WSL names its folder as Linux does.
+    if let Some(chat) = request.get("session_id").and_then(Value::as_str) {
+        repo = crate::workspace_files::folder_named_by(db, chat, &repo);
+    }
     if name.is_empty() {
         return Err("Give the task a name.".into());
     }

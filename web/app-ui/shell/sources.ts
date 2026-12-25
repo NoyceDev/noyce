@@ -1,8 +1,9 @@
+// Every format Noyce reads, written by crates/core/src/file_formats.rs.
+import formats from '../../file-formats.json' with { type: 'json' };
+
 export const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 
-export const ALLOWED_ATTACHMENT_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'log', 'json', 'csv', 'pdf',
-]);
+const KINDS = new Map(formats.flatMap((it) => it.extensions.map((extension) => [extension, it.kind] as const)));
 
 export interface AttachmentLike {
   name: string;
@@ -21,7 +22,7 @@ function fileExtension(filename: string): string {
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
 }
 
-/** Validates incoming attachments against daemon extension, size, and duplicate rules. */
+/** Leaves out attachments that are empty, too large or there already. Any kind of file can be attached. */
 export function validateAttachmentFiles<T extends AttachmentLike>(
   existing: AttachmentLike[],
   incoming: T[],
@@ -34,11 +35,6 @@ export function validateAttachmentFiles<T extends AttachmentLike>(
     const key = `${file.name}\0${file.size}`;
     if (seen.has(key)) {
       errors.push(`${file.name} is already attached.`);
-      continue;
-    }
-    const ext = fileExtension(file.name);
-    if (!ext || !ALLOWED_ATTACHMENT_EXTENSIONS.has(ext)) {
-      errors.push(`${file.name} is not a supported file type.`);
       continue;
     }
     if (file.size === 0) {
@@ -59,15 +55,17 @@ export function validateAttachmentFiles<T extends AttachmentLike>(
 /** Maps an attachment filename to its isolated FileView preview kind and language. */
 export function attachmentPreviewKind(filename: string): { kind: string; language: string } {
   const ext = fileExtension(filename);
-  if (ext === 'md') return { kind: 'markdown', language: 'markdown' };
-  if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp' || ext === 'gif') {
-    return { kind: 'image', language: '' };
-  }
-  if (ext === 'pdf') return { kind: 'pdf', language: '' };
-  if (ext === 'json') return { kind: 'json', language: 'json' };
-  if (ext === 'csv') return { kind: 'csv', language: 'csv' };
-  return { kind: 'text', language: '' };
+  // The desktop finds out what a file of another name is.
+  const kind = KINDS.get(ext) ?? 'binary';
+  const language = kind === 'markdown' || kind === 'json' || kind === 'csv' ? kind : kind === 'code' ? ext.replace('yml', 'yaml').replace(/^htm$/, 'html') : '';
+  return { kind, language };
 }
+
+/** Whether browsers draw this picture; the others the desktop makes a PNG or JPEG of. */
+export const browserDraws = (filename: string) => !/\.(heic|heif|tiff?)$/i.test(filename);
+
+/** What Noyce saves beside a file for the agent: its words, or a picture it can open. People see the file. */
+const MADE_FILE = /\.noyce\.(md|png|jpg)$/;
 
 /** Splits `Attached files:` blocks (each a header plus contiguous `- <path>` lines) from message text. */
 export function splitAttachmentsText(raw: string): { body: string; files: string[] } {
@@ -86,7 +84,7 @@ export function splitAttachmentsText(raw: string): { body: string; files: string
         j++;
       }
       if (blockFiles.length > 0) {
-        files.push(...blockFiles);
+        files.push(...blockFiles.filter((path) => !MADE_FILE.test(path)));
         if (kept.length > 0 && kept[kept.length - 1] === '' && (j >= lines.length || lines[j] === '')) {
           kept.pop();
         }

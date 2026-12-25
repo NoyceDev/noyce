@@ -56,7 +56,7 @@ export default function Page() {
     >
       <section>
         <h2>{"The manifest"}</h2>
-        <pre><code>{MANIFEST}</code></pre>
+        <pre tabIndex={0}><code>{MANIFEST}</code></pre>
         <ul>
           <li>{"id: 2 to 48 lowercase letters, digits and single hyphens. It names the plugin's folder, so it must be unique."}</li>
           <li>{"name (up to 60 characters), version (MAJOR.MINOR.PATCH), description (up to 200), author (up to 80)."}</li>
@@ -93,7 +93,7 @@ export default function Page() {
           <li>{"theme.get (permission theme.read): { mode, colors } with the current values of the colour tokens."}</li>
         </ul>
         <p>{"A call the manifest does not have permission for is answered with ok: false and an error naming the permission to add. There are no calls that change Noyce, send messages or read files or secrets."}</p>
-        <pre><code>{PANEL}</code></pre>
+        <pre tabIndex={0}><code>{PANEL}</code></pre>
       </section>
       <section>
         <h2>{"Testing and publishing"}</h2>

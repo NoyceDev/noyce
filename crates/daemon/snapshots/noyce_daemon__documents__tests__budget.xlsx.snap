@@ -1,0 +1,47 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# budget.xlsx
+
+What Noyce read in this file.
+
+## Named ranges
+
+- Totals: Costs!$D$2:$D$3
+
+## Sheet Costs
+
+|  | A | B | C | D | E |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Item | Price | Count | Total | Bought |
+| 2 | Flour | 12.5 | 4 | 50 (=B2*C2) | 2026-12-25 |
+| 3 | Yeast | 0.3 | 10 | 3 (like D2: =B2*C2) |  |
+| 4 |  |  |  | not worked out yet (=SUM(Totals)) |  |
+| 6 | Open until the end of March [merged, 5 wide and 1 high] |  |  |  |  |
+
+> Comment by Ben on "B2": Cheaper at the mill?
+
+Chart: Costs so far
+
+|  | Total |
+| --- | --- |
+| Flour | 50 |
+| Yeast | 3 |
+
+## Sheet Visits
+
+|  | A | B |
+| --- | --- | --- |
+| 1 | 1 | visit 1 |
+| 2 | 2 | visit 2 |
+| 3 | 3 | visit 3 |
+| 4 | 4 | visit 4 |
+| 5 | 5 | visit 5 |
+| 6 | 6 | visit 6 |
+
+## Sheet Margins (hidden)
+
+|  | C |
+| --- | --- |
+| 7 | TRUE |

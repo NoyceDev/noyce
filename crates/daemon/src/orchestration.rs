@@ -1520,7 +1520,13 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 .map(str::trim)
                 .unwrap_or("");
             let repo_path = if !raw_repo.is_empty() {
-                raw_repo.to_owned()
+                match request.get("session_id").and_then(Value::as_str) {
+                    Some(sid) => {
+                        let guard = db.lock().await;
+                        crate::workspace_files::folder_named_by(&guard, sid, raw_repo)
+                    }
+                    None => raw_repo.to_owned(),
+                }
             } else if let Some(sid) = request.get("session_id").and_then(Value::as_str) {
                 let guard = db.lock().await;
                 match crate::workspace_files::resolve_session_workspace(&guard, sid) {

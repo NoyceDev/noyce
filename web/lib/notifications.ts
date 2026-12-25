@@ -30,6 +30,16 @@ export function getNotificationPermission(): NotificationStatus {
   return window.Notification.permission;
 }
 
+/** Whether alerts really reach this device: allowed, and with an address the account can send to. */
+export async function deviceNotificationsOn(): Promise<boolean> {
+  if (getNotificationPermission() !== 'granted') return false;
+  if (nativePush()) return true;
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    return Boolean(await registration?.pushManager.getSubscription());
+  } catch { return false; }
+}
+
 /** Check if currently running in installed standalone PWA mode */
 export function isStandalonePWA(): boolean {
   if (typeof window === 'undefined') return false;

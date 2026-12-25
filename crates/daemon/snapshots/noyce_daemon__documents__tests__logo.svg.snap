@@ -1,0 +1,14 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# logo.svg
+
+What Noyce read in this file.
+
+## Drawing
+
+- Title: Shop sign
+- Description: A blue sign with the name of the shop
+
+Rye and more

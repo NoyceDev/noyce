@@ -114,12 +114,15 @@ export function JakeOnboarding({ source, state, onState }: { source: Source; sta
             <h1 id="meet-title" ref={title} tabIndex={-1}>{TITLE[step][0]}</h1>
             <p>{TITLE[step][1]}</p>
             {step === 'watch' && (
+              <>
               <div className="meet-picks">
                 {SOURCES.map(([id, name, desc]) => {
                   const on = value.sources.includes(id);
                   return <Pick key={id} on={on} name={name} desc={desc} onClick={() => { setAt(0); void set((now) => ({ sources: now.sources.includes(id) ? now.sources.filter((it) => it !== id) : [...now.sources, id] })); }} />;
                 })}
               </div>
+              {value.sources.some((id) => id !== 'github' && id !== 'ci') && <p className="set-desc">What is not connected yet starts once you connect it in Settings &gt; Jake.</p>}
+              </>
             )}
             {step === 'agents' && (
               <>
@@ -137,7 +140,7 @@ export function JakeOnboarding({ source, state, onState }: { source: Source; sta
             {step === 'ask' && (
               <div className="meet-picks">
                 <Pick on={sends} disabled={phone && !sends} name="Open pull requests" desc={phone && !sends ? 'Allowed at your computer.' : 'Finished and checked work goes up for review.'} onClick={() => { setAt(STEP_AT.ask); if (sends) void run('trust', () => ({ action: 'pr_ready', on: false })); else setAsking(true); }} />
-                <Pick on={value.on_phone} disabled={phone} name="Reach you on your phone" desc="Text me, and say yes or no, from a paired phone." onClick={() => void set((now) => ({ on_phone: !now.on_phone }))} />
+                <Pick on={value.on_phone} disabled={phone} name="Reach you on your phone" desc="Text me, and say yes or no, from a paired phone. Turn on notifications on the phone too, or I cannot ring." onClick={() => void set((now) => ({ on_phone: !now.on_phone }))} />
               </div>
             )}
             {step === 'ready' && (

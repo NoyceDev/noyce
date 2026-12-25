@@ -108,7 +108,8 @@ pub(crate) fn effective_enabled(db: &Database) -> bool {
 
 /// Whether `conversation_or_session_id` should be exposed to paired Remote/mobile clients.
 ///
-/// Headless hosts expose all chats; interactive desktops expose only explicitly marked chats.
+/// Headless hosts expose all chats; interactive desktops only the marked ones, or all when the
+/// person chose that.
 #[must_use]
 pub(crate) fn chat_visible_to_remote(db: &Database, conversation_or_session_id: &str) -> bool {
     if crate::byovm::is_headless_mode() {
@@ -119,7 +120,7 @@ pub(crate) fn chat_visible_to_remote(db: &Database, conversation_or_session_id: 
 }
 
 /// Said to a phone that names a chat the computer has not shared.
-pub(crate) const NOT_SHARED: &str = "This chat is not shared with Remote. To open it here, share it from Noyce on your computer: open the chat there and turn on Show on phone in its Overview.";
+pub(crate) const NOT_SHARED: &str = "This chat is not shown on your phone. In Noyce on your computer, open the chat and turn on Show on phone in its Overview, or show all your chats in Settings > Devices and phone.";
 /// Said to a phone that tries to turn Remote access on or off.
 pub(crate) const TOGGLE_FROM_REMOTE: &str = "Remote access can only be turned on or off on the computer. In Noyce there, use Settings > Devices and phone > Use this desktop from your phone.";
 /// Said to a phone that tries to share a chat.
@@ -233,8 +234,10 @@ pub(crate) fn remote_refusal(db: &Database, request: &Value) -> Option<Value> {
         _ => {}
     }
     // The conversation with Jake is open to the person's phone; its files are too, nothing else.
-    if matches!(kind, "upload_attachment" | "repo_file")
-        && named.iter().any(|id| id == crate::jake::HERE)
+    if matches!(
+        kind,
+        "upload_attachment" | "repo_file" | "read_document" | "read_media"
+    ) && named.iter().any(|id| id == crate::jake::HERE)
     {
         let open =
             crate::byovm::is_headless_mode() || db.jake_settings().is_ok_and(|jake| jake.on_phone);
@@ -845,6 +848,8 @@ pub(crate) fn status_json(db: &Database) -> Value {
         "type": "remote_toggle",
         "enabled": settings.enabled,
         "auto_on_lock": settings.auto_on_lock,
+        // None until the person has chosen.
+        "share_all": db.remote_shares_all().unwrap_or(None),
         "screen_locked": locked,
         "effective_enabled": effective,
         "headless": crate::byovm::is_headless_mode(),
@@ -866,7 +871,7 @@ pub(crate) fn with_account_access(mut status: Value, account_access: bool) -> Va
     status
 }
 
-/// Applies optional `enabled`, `auto_on_lock`, and `screen_locked` fields and returns updated JSON.
+/// Applies optional `enabled`, `auto_on_lock`, `share_all` and `screen_locked` fields and returns updated JSON.
 pub(crate) fn apply_update(db: &Database, payload: &Value) -> Result<Value, String> {
     let mut settings = load_settings(db);
     let mut dirty = false;
@@ -877,6 +882,11 @@ pub(crate) fn apply_update(db: &Database, payload: &Value) -> Result<Value, Stri
     if let Some(auto_on_lock) = payload.get("auto_on_lock").and_then(Value::as_bool) {
         settings.auto_on_lock = auto_on_lock;
         dirty = true;
+    }
+    if let Some(all) = payload.get("share_all").and_then(Value::as_bool) {
+        db.set_remote_shares_all(all)
+            .map_err(|e| format!("Could not save which chats your phone shows: {e}"))?;
+        crate::changes::notify(crate::changes::CHATS, Vec::new());
     }
     if let Some(screen_locked) = payload.get("screen_locked").and_then(Value::as_bool) {
         set_screen_locked(screen_locked);

@@ -2,7 +2,7 @@
 // the agent. The library is served by Noyce (/vendor) and loaded the first time a PDF is opened;
 // it runs no scripts from the file and fetches nothing.
 
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { AreaPicker, useCanSendArea } from './SendToAgent';
 import { LoadError, SkImage } from './Skeleton';
@@ -22,7 +22,8 @@ function loadLibrary(): Promise<PdfLib> {
 
 const bytesOf = (dataUrl: string) => Uint8Array.from(atob(dataUrl.slice(dataUrl.indexOf(',') + 1)), (c) => c.charCodeAt(0));
 
-export function PdfView({ path, name, src }: { path: string; name: string; src: string }) {
+/** `tools` go at the end of the bar. */
+export function PdfView({ path, name, src, tools }: { path: string; name: string; src: string; tools?: ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [pdf, setPdf] = useState<{ lib: PdfLib; doc: Pdf; pages: Shape[] } | null>(null);
   const [failed, setFailed] = useState('');
@@ -76,6 +77,7 @@ export function PdfView({ path, name, src }: { path: string; name: string; src: 
             <PdfPage key={i} lib={pdf.lib} doc={pdf.doc} number={i + 1} shape={shape} scale={scale} path={path} selecting={selecting} onSelected={() => setSelecting(false)} />
           ))}
       </div>
+      {failed && tools && <div className="img-tools">{tools}</div>}
       {pdf && <div className="img-tools" role="toolbar" aria-label="Zoom">
         <button type="button" className="icon-btn" aria-label="Zoom out" title="Zoom out" disabled={zoom <= 0.5} onClick={() => setZoom((z) => z / 1.25)}><Icon name="minus" size={16} /></button>
         <span className="img-percent" aria-live="polite">{Math.round(zoom * 100)}%</span>
@@ -85,6 +87,7 @@ export function PdfView({ path, name, src }: { path: string; name: string; src: 
           <span className="img-sep" aria-hidden="true" />
           <button type="button" className="img-chip" aria-pressed={selecting} title="Select part of a page and send it to the agent" onClick={() => { window.getSelection()?.removeAllRanges(); setSelecting((on) => !on); }}><Icon name="area" size={15} />Select area</button>
         </>}
+        {tools}
       </div>}
     </div>
   );

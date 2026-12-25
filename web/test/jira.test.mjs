@@ -108,7 +108,7 @@ test('JiraPicker and SessionToolbar wire compact badge, JQL inside form, and set
   assert.match(toolbar, /onOpenSettings\?:/, 'SessionToolbar accepts onOpenSettings');
   assert.match(toolbar, /onOpenSettings=\{onOpenSettings\}/, 'SessionToolbar forwards onOpenSettings to JiraPicker');
   const jiraSettings = settings.slice(settings.indexOf('function JiraSettings'));
-  assert.match(jiraSettings, /btn danger[^>]*onClick=\{disconnect\}/, 'Disconnect uses danger button styling');
+  assert.match(jiraSettings, /<AskButton className="btn danger[^>]*onConfirm=\{disconnect\}/, 'Disconnect uses danger button styling');
   assert.match(jiraSettings, /<FormResult/, 'JiraSettings uses shared FormResult');
   assert.match(picker, /id="jira-model-select"/, 'JiraPicker exposes model selector alongside agent');
   assert.match(picker, /source\.launch\(agent,\s*targetFolder,\s*pickedModel \|\| undefined/, 'JiraPicker passes picked model to launch');

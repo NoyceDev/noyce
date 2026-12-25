@@ -11,6 +11,7 @@ import { agentRows, pickerRow, type CatalogAgent, type Model, type ModelCatalog,
 import { useDataChanged } from '../data/changes';
 import { leftTone, when, reason, shortModelName, claudeAliasLabel, claudeAliasOf, claudeModelName, rememberClaudeModel } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import type { Reading } from '../ui/attachment-upload';
 import { LoadingState, SkRows } from '../ui/Skeleton';
 import { usePopoverFocus } from '../ui/popover-focus';
 import { commandFor, commandsRecovery, filterSlash, planCommand, planShell, shellCommand, shellModeSupported, shellQuery, slashOptions, slashQuery, type AgentCommand, type CommandHost, type QuickAction } from './slash-menu';
@@ -111,7 +112,7 @@ export function AttachmentThumb({ file }: { file: File }) {
     setUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
   }, [file]);
-  if (url) return <img src={url} alt="" className="attach-thumb" />;
+  if (url) return <img src={url} alt="" className="attach-thumb" onError={() => setUrl(null)} />;
   return <Icon name="file" size={14} />;
 }
 
@@ -294,6 +295,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
   // Remove runs once: the ref stops a second press that lands before the button is disabled.
   const profileRemoving = useRef('');
   const [removingProfile, setRemovingProfile] = useState('');
+  const [askRemove, setAskRemove] = useState<{ id: string; label: string } | null>(null);
   // The Options button: it opens the account profile popover too, so focus returns to it.
   const profileTrigger = useRef<HTMLButtonElement>(null);
   const folderTrigger = useRef<HTMLButtonElement>(null);
@@ -765,6 +767,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
 
   // Files of the send in flight: they leave the box at once, but Cancel stays until they are up.
   const [uploading, setUploading] = useState(false);
+  const [reading, setReading] = useState<Reading | null>(null);
   const showSchedule = Boolean(canSchedule && (compact || text.trim()));
   // In a narrow composer the less used controls fold into one More menu, so Send always fits.
   const foldExtras = ' bar-extra';
@@ -810,6 +813,11 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
     }
     const controller = new AbortController();
     abortRef.current = controller;
+    controller.signal.addEventListener('reading', (event) => {
+      const { detail } = event as CustomEvent<Reading>;
+      if (detail.missing) setCommandNotice({ text: detail.text, terminal: false, limits: false });
+      else setReading(detail);
+    });
     const sentText = text;
     const sentFiles = files;
     const result = onSend(plan.action === 'send-shell' ? plan.command : value, { files, shell: plan.action === 'send-shell' ? true : undefined, dueAt, effort: effortOnLaunch ? effort : undefined, profileId: selectedProfile?.id, signal: controller.signal, sendNow });
@@ -829,6 +837,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
       abortRef.current = null;
       setSending(false);
       setUploading(false);
+      setReading(null);
     }
     if (delivered) return;
     // Not sent (failed or cancelled): give the words back unless something new was typed.
@@ -1227,7 +1236,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             </span>
           </div>
         )}
-        {sending && uploading && <div className="composer-upload-status"><span role="status">{connected ? 'Uploading files...' : 'Reconnecting before upload...'}</span><button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button></div>}
+        {sending && uploading && <div className="composer-upload-status"><span role="status">{!connected ? 'Reconnecting before upload...' : reading?.text ?? 'Uploading files...'}</span>{reading?.skip && <button type="button" className="btn sm" title="The agent can start now. It is told that Noyce is still reading this file." onClick={reading.skip}>Send now</button>}<button type="button" className="btn sm" aria-label="Cancel upload" onClick={() => abortRef.current?.abort()}>Cancel</button></div>}
         {modelsError && <p className="composer-file-error error" role="alert">{modelsError}</p>}
         {compact && limitLow && currentLeftPct != null && (
           <div className="composer-limit-row">
@@ -1293,7 +1302,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             }
           }}
         />
-        <input className="control-file" ref={picker} type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.log,.json,.csv,.pdf" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
+        <input className="control-file" ref={picker} type="file" multiple hidden onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
         <div className="bar">
           <button type="button" className="icon-btn attach-btn" aria-label="Attach files" onClick={() => picker.current?.click()}><Icon name="attach" size={17} /></button>
           {/* Logo and model only; limits are in the menu it opens. No agent says which model its default is. */}
@@ -1343,7 +1352,7 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
             <p className="faint small">A chat keeps the profile it starts with, also when it resumes. To use another account, start a new chat.</p>
             {selectedProfile && <div className="profile-current">
               <span className="faint small ellipsis" title={selectedProfile.config_root}>{selectedProfile.config_root}</span>
-              <button type="button" className="btn sm outline" disabled={removingProfile !== ''} onClick={() => { void removeProfile(selectedProfile.id); }}>{removingProfile === selectedProfile.id ? 'Removing...' : 'Remove'}</button>
+              <button type="button" className="btn sm outline" disabled={removingProfile !== ''} onClick={() => setAskRemove(selectedProfile)}>{removingProfile === selectedProfile.id ? 'Removing...' : 'Remove'}</button>
             </div>}
             <div className="profile-new" role="group" aria-label="Add a profile">
               <div className="profile-new-head">Add a profile</div>
@@ -1456,6 +1465,9 @@ export function Composer({ source, limits, agent, model = null, onAgent, project
         {compactResult && onOpenTerminal && <button type="button" className="btn sm" onClick={onOpenTerminal}>Open agent terminal</button>}
       </div>}
       {compactError && <p className="error small" role="alert">{compactError}</p>}
+      {askRemove && <Confirm title={`Remove the profile ${askRemove.label}?`}
+        body="Noyce forgets this account's name and folder. The folder itself, its sign-in and its chats stay, so you can add it again."
+        action="Remove" onConfirm={() => { setAskRemove(null); void removeProfile(askRemove.id); }} onCancel={() => setAskRemove(null)} />}
       {compactConfirm && <Confirm title="Compact context?" tone="primary"
         body="Ask the agent to summarize its context. This can use your agent quota. Noyce keeps your conversation history."
         action="Compact now" disabled={compactBlocked}

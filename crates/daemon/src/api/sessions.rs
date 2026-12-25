@@ -1482,6 +1482,7 @@ fn list_session_rows(
             s.device_name = Some(host.clone());
         }
     }
+    let shared = db.remote_exposed_conversations().unwrap_or_default();
     // Each row says whether Noyce can send to it, by the same rule the phone's rows use. A
     // conversation that moved to another agent is one chat: only its current member is listed.
     let sessions: Vec<serde_json::Value> = sessions
@@ -1552,7 +1553,11 @@ fn list_session_rows(
                 db.chat_presentation(&s.id)
                     .is_ok_and(|(_, archived)| archived)
             );
-            let remote_exposed = db.is_conversation_remote_exposed(&s.id).unwrap_or(false);
+            let remote_exposed = if s.parent_session_id.is_some() {
+                db.is_conversation_remote_exposed(&s.id).unwrap_or(false)
+            } else {
+                shared.contains(&root)
+            };
             row["remote_exposed"] = serde_json::json!(remote_exposed);
             if let Some(subagents) = row
                 .get_mut("subagents")

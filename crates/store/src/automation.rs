@@ -1079,7 +1079,8 @@ mod tests {
             .expect("b");
         assert_eq!(db.make_queue_due("chat").expect("due"), 3);
         let order: Vec<String> = db
-            .due_messages(now)
+            // The queue was made due by the clock, which may have moved on since `now`.
+            .due_messages(Utc::now().timestamp())
             .expect("due")
             .into_iter()
             .map(|m| m.text)

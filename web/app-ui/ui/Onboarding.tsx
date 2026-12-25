@@ -20,6 +20,7 @@ import {
   listedTerminalAgents, locationLabel, nextStep, noAgentsNudge, phoneDone, previousStep, setupSteps, terminalVerdict, verdict, agentKeyOf,
   type ChecklistItem, type GateMode, type OnboardingState, type PhoneStatus, type ProviderStatus, type StepId, type TerminalAgent, type Verdict,
 } from './setup-flow';
+import { PHONE_CHATS, phoneChatsText } from './remote-toggle';
 
 /** Event that opens setup from anywhere (Settings, Run setup again). */
 export const OPEN_SETUP_EVENT = 'noyce:open-setup';
@@ -127,7 +128,7 @@ function AgentSteps({ provider }: { provider: ProviderStatus }) {
               )}
               {action.kind === 'link' && (
                 <div className="setup-cmd">
-                  /* External: a download page, which must open in the system browser. */ <a className="btn outline sm" data-external href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${provider.name}, opens in your browser`}>Open download page <Icon name="external" size={13} /></a>
+                  {/* External: a download page, which must open in the system browser. */}<a className="btn outline sm" data-external href={action.href} target="_blank" rel="noopener noreferrer" aria-label={`Download ${provider.name}, opens in your browser`}>Open download page <Icon name="external" size={13} /></a>
                   <span className="set-desc">{action.what}</span>
                 </div>
               )}
@@ -560,8 +561,18 @@ function PhoneStep({ backend, heading, onSignIn }: { backend: OnboardingBackend;
     },
     {
       id: 'access', done: p.access, title: 'Let your phone use this computer',
-      desc: p.access ? 'On. Devices signed in to your account can open chats here.' : 'When on, any device signed in to your account can open chats here.',
+      desc: p.access ? 'On for devices signed in to your account.' : 'When on, devices signed in to your account can open chats on this computer.',
       action: p.access ? undefined : <button type="button" className="btn outline" disabled={!p.signedIn || busy !== ''} onClick={() => void act('access', () => backend.enablePhoneAccess())}>{busy === 'access' ? 'Turning on...' : 'Turn on'}</button>,
+    },
+    {
+      id: 'chats', done: p.shareAll !== null, title: PHONE_CHATS,
+      desc: p.shareAll === null ? 'Which chats may your phone show? You can change this later in Settings.' : phoneChatsText(p.shareAll),
+      action: p.shareAll === null && p.access ? (
+        <>
+          <button type="button" className="btn outline" disabled={busy !== ''} onClick={() => void act('chats', () => backend.showChats(true))}>All my chats</button>
+          <button type="button" className="btn outline" disabled={busy !== ''} onClick={() => void act('chats', () => backend.showChats(false))}>Only ones I pick</button>
+        </>
+      ) : undefined,
     },
     {
       id: 'device', done: p.devices > 0, title: 'Sign in on your phone',

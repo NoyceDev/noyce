@@ -473,7 +473,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
           <div className="set-card">
             <Row
               title="Default channel"
-              desc="Channel used when a project does not have its own override."
+              desc={settings.has_secret ? 'Channel used when a project does not have its own override.' : 'Connect Slack above first, then choose where messages go.'}
             >
               <div className="slack-actions">
                 <ChannelPicker
@@ -576,7 +576,7 @@ export function SlackSettings({ api }: { api: DesktopApi }) {
         <div className="set-card">
           <Row
             title="Enable Slack notifications"
-            desc="Only event metadata is sent (project, agent, status, and link). Chat content, prompts, and file contents are never sent."
+            desc={`${settings.has_secret ? '' : 'Connect Slack above first. '}Sends the project, agent, status and a link. Your chats and files are never sent.`}
           >
             <Switch
               label="Enable Slack notifications"

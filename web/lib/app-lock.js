@@ -197,3 +197,10 @@ export function isSessionUnlocked(state, now = Date.now()) {
     return false;
   }
 }
+
+/** Told to every open part of the page when the lock is set, changed or taken off. */
+export const APP_LOCK_EVENT = 'noyce-app-lock-change';
+
+export function notifyLockChanged() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(APP_LOCK_EVENT));
+}

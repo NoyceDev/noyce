@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent, type InputHTMLAttribu
 import { askJake, type JakeAccount, type JakeMachines, type JakeState } from '../data/jake';
 import { useDataChanged } from '../data/changes';
 import type { Model, Source } from '../data/source';
-import { Confirm } from '../ui/Confirm';
+import { AskButton, Confirm, useUndo } from '../ui/Confirm';
 import { agentName } from '../ui/format';
 import { Icon } from '../ui/Icon';
 import { ClearChat } from '../ui/jake/ClearChat';
@@ -44,6 +44,8 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
   const [error, setError] = useState('');
   const [models, setModels] = useState<Model[]>([]);
   const [asking, setAsking] = useState<{ action: string; name: string } | null>(null);
+  const undo = useUndo();
+  const undoStart = useUndo();
   const take = (state: JakeState) => { setValue(state.settings as unknown as JakeSettings); setAccounts(state.accounts ?? []); setMachines(state.machines ?? {}); setAway(state.away ?? ''); };
   const load = useCallback(() => {
     setError('');
@@ -134,17 +136,19 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
             <Select aria-label={`What to do with ${it.key}`} value={value.templates[it.project_id] ?? 'implement_only'} onValueChange={(how) => void set({ templates: { ...value.templates, [it.project_id]: how } })}>
               {HOW.map(([id, name]) => <SelectOption key={id} value={id}>{name}</SelectOption>)}
             </Select>
-            <Remove name={it.key} onClick={() => void set({ mappings: value.mappings.filter((other) => other !== it) })} />
+            <Remove name={it.key} onClick={() => { undo.offer(`Removed ${it.key}.`, () => void set({ mappings: value.mappings })); void set({ mappings: value.mappings.filter((other) => other !== it) }); }} />
           </Row>
         ))}
+        {undo.line}
         <AddMapping places={places} onAdd={(it) => set({ mappings: [...value.mappings.filter((other) => other.source !== it.source || other.key.toLowerCase() !== it.key.toLowerCase()), it] })} />
       </Group>
 
       <Group title="Starts without asking">
         {value.auto_start.map((it, at) => {
           const what = it.source === 'ci' ? 'Failed checks on a main branch' : `${it.source ? nameOf(it.source) : 'All'} tickets${it.label ? ` labelled ${it.label}` : ''}`;
-          return <Row key={at} title={what} desc={`In ${place(it.project_id)}`}><Remove name={what} onClick={() => void set({ auto_start: value.auto_start.filter((_, i) => i !== at) })} /></Row>;
+          return <Row key={at} title={what} desc={`In ${place(it.project_id)}`}><Remove name={what} onClick={() => { undoStart.offer(`Removed: ${what}.`, () => void set({ auto_start: value.auto_start })); void set({ auto_start: value.auto_start.filter((_, i) => i !== at) }); }} /></Row>;
         })}
+        {undoStart.line}
         <AddRule places={places} onAdd={(it) => set({ auto_start: [...value.auto_start, it] })} />
         {value.auto_start.length > 0 && <Count title="Most in a day" value={value.daily_auto_start_cap} min={0} max={100} onSave={(it) => set({ daily_auto_start_cap: it ?? 5 })} />}
       </Group>
@@ -206,7 +210,7 @@ function Desk({ source, phone, accounts, onState, onRemove }: { source: Source; 
   const page = APP_PASSWORDS[typed.user.split('@')[1]?.trim().toLowerCase() ?? ''];
   return (
     <Group title="Calendar and mail">
-      {accounts.map((it) => <Row key={it.id} title={it.name} desc={has(it)}><Remove name={it.name} onClick={() => onRemove(it.id)} /></Row>)}
+      {accounts.map((it) => <Row key={it.id} title={it.name} desc={has(it)}><Remove name={it.name} ask={{ title: `Remove ${it.name}?`, body: 'Jake stops reading it, and its saved password or link is deleted from this computer. Your mail and calendar themselves do not change.' }} onClick={() => onRemove(it.id)} /></Row>)}
       {adding ? (
         <form className="set-row jake-desk" aria-label={adding === 'mail' ? 'Add mail and calendar' : 'Add a calendar link'} aria-busy={busy} onSubmit={connect}>
           {adding === 'mail' ? <>
@@ -249,7 +253,7 @@ function TalkPlace({ name, source, phone, on, missing, onOpen, onRemove }: { nam
   const desc = error || (on ? 'Linked to you alone.' : code ? `Send your ${name} bot this in a direct message, within ten minutes.` : missing ? 'Needs your own bot there first.' : phone ? 'Linked at your computer.' : 'In a direct message with your bot.');
   return (
     <Row title={name} desc={<span role="status">{desc}</span>}>
-      {on ? <Remove name={name} onClick={onRemove} />
+      {on ? <Remove name={name} ask={{ title: `Unlink ${name}?`, body: `Jake stops answering you in ${name}. To link it again you send your bot a new code.` }} onClick={onRemove} />
         : code ? <output className="jake-code" aria-label={`Code for ${name}`}>jake {code}</output>
           : missing ? <button type="button" className="btn sm outline" aria-label={`Set up ${name}`} onClick={onOpen}>Set up</button>
             : !phone && <button type="button" className="btn sm outline" aria-label={`Link ${name}`} onClick={link}>Link</button>}
@@ -257,8 +261,11 @@ function TalkPlace({ name, source, phone, on, missing, onOpen, onRemove }: { nam
   );
 }
 
-function Remove({ name, onClick }: { name: string; onClick: () => void }) {
-  return <button type="button" className="icon-btn" aria-label={`Remove ${name}`} title="Remove" onClick={onClick}><Icon name="close" size={15} /></button>;
+/** Removes a row: at once, or after `ask` when it cannot be brought back. */
+function Remove({ name, ask, onClick }: { name: string; ask?: { title: string; body: string }; onClick: () => void }) {
+  const button = { className: 'icon-btn', 'aria-label': `Remove ${name}`, title: 'Remove', children: <Icon name="close" size={15} /> };
+  if (!ask) return <button type="button" {...button} onClick={onClick} />;
+  return <AskButton {...button} title={ask.title} body={ask.body} action="Remove" onConfirm={onClick} />;
 }
 
 /** A time of day, saved when the person leaves it: half of a typed one is a time too. */

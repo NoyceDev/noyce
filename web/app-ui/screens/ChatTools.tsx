@@ -1,9 +1,10 @@
+import { shownName } from '../ui/send-to-agent';
 import { readDataUrl } from '../ui/attachment-upload';
 export { withAttachments } from '../ui/attachment-upload';
 import { buildListGallery, cacheBounded, type ImageGallery } from '../data/image-gallery';
 import { MetaState } from '../ui/MetaState';
 import { agentTerminalAvailable, terminalNote } from './terminal-note';
-import { attachmentPreviewKind, collectSessionSources, splitAttachmentsText } from '../shell/sources';
+import { attachmentPreviewKind, browserDraws, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
 import { openLink } from '../ui/links';
 import { isRemoteChat } from '../shell/RemoteSession';
@@ -23,6 +24,7 @@ import { GitConflicts } from '../ui/GitConflicts';
 import type { RepoState } from '../ui/git-actions';
 import { when, reason } from '../ui/format';
 import { Icon } from '../ui/Icon';
+import type { ReadFile } from '../ui/DocumentView';
 import { FileContents } from '../ui/FileContents';
 import type { LoadPicture } from '../ui/MarkdownHtml';
 import { ImageViewer } from '../ui/ImageViewer';
@@ -144,7 +146,7 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
         setBusy(true);
         source.command({ type: 'plan_mode', session_id: chat.id, on: !on }, 'plan_mode_ack')
           .then(onChanged)
-          .catch((e: Error) => onError(`Could not ${on ? 'turn off' : 'turn on'} plan mode: ${e.message}`))
+          .catch((e: Error) => onError(`Could not ${on ? 'turn off' : 'turn on'} plan mode: ${reason(e, 'no answer')}. Nothing changed; try again.`))
           .finally(() => setBusy(false));
       }}>
       <Icon name="plan" size={15} /><span className="sr-only">{label}</span>
@@ -385,7 +387,7 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
     setError('Reattaching...');
     source.command({ type: 'ssh_reattach', session_id: terminalId }, 'ssh_reattached', 60000)
       .then(() => announceSshAttached(terminalId))
-      .catch((e: Error) => setError(`Could not reattach: ${e.message}`));
+      .catch((e: Error) => setError(`Could not reattach: ${reason(e, 'no answer')}. The shell may have ended; open a new one.`));
   };
 
   return (
@@ -444,7 +446,7 @@ function ShellMenu({ source, chatId, onNew }: { source: Source; chatId: string; 
     setFallback(shell);
     source.command({ type: 'terminal_shell_default', session_id: chatId, shell }, 'terminal_shell_default')
       .then(() => setMessage('Saved. New terminals in this project open this shell; open ones keep running.'))
-      .catch((e: Error) => { setFallback(before); setMessage(`Could not save the default: ${e.message}`); });
+      .catch((e: Error) => { setFallback(before); setMessage(`Could not save the default: ${reason(e, 'no answer')}. The one before is still used; try again.`); });
   };
   return (
     <span ref={box} style={{ position: 'relative' }}>
@@ -523,7 +525,7 @@ export function TerminalPane({ source, chat, workspace = false, terminalId, labe
 
 /* ---------- Files and artifacts ---------- */
 
-export interface Preview { /** Found by name before a large folder's search finished. */ searchIncomplete?: boolean; path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** Images in the opening scope, with keys that restore thumbnail focus. */ gallery?: ImageGallery; chatGallery?: ImageGallery }
+export interface Preview { /** Found by name before a large folder's search finished. */ searchIncomplete?: boolean; path: string; name: string; kind: string; language: string; content?: string; dataUrl?: string; revision?: string; truncated: boolean; /** A file in the chat's folder: it can be edited and opened in an IDE. */ inRepo?: boolean; /** Chosen for the next message; the desktop does not have it yet. */ unsent?: boolean; /** Images in the opening scope, with keys that restore thumbnail focus. */ gallery?: ImageGallery; chatGallery?: ImageGallery }
 
 /** Opens a file in the chat's folder for the file pane; rejects when it is not there. */
 export function openWorkspaceFile(source: Source, chatId: string, path: string, lookupByName = false): Promise<Preview> {
@@ -561,6 +563,12 @@ export const loadPicture = (source: Source, chat: Chat, folder?: string): LoadPi
   const path = absoluteFile(href, chat) ?? resolveWorkspacePath(href, folder);
   const file = path ? await openWorkspaceFile(source, chat.hostedId || chat.id, path) : null;
   return file?.dataUrl?.startsWith('data:image/') ? file.dataUrl : undefined;
+};
+
+/** Asks the desktop what the document at `path` says (DocumentView.tsx), or shows and says in a video (MediaView.tsx). */
+const loadFile = (source: Source, chatId: string, { path, kind }: Preview): ReadFile => (ask) => {
+  const [type, answer] = kind === 'video' || kind === 'audio' ? ['read_media', 'media'] : ['read_document', 'document'];
+  return source.command({ type, session_id: chatId, path, ...ask }, answer, 120000);
 };
 
 /**
@@ -630,6 +638,8 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
   // Not the chat itself: it is a new object on every refresh, and the pictures would load again.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const picture = useMemo(() => loadPicture(source, chat, folder), [source, chat.id, chat.hostedId, chat.workspace, folder]);
+  const chatId = chat.hostedId || chat.id;
+  const read = useMemo(() => (preview.unsent ? undefined : loadFile(source, chatId, preview)), [source, chatId, preview, revision]);
   const prevPath = useRef(preview.path);
   useEffect(() => {
     if (prevPath.current !== preview.path) {
@@ -725,11 +735,11 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
     void source.command({ type: 'lsp_cancel', session_id: chat.id, request_id: requestId }, 'lsp_cancel_ack').catch(() => undefined);
   };
   return (
-    <section className="panel diff-pane" style={{ width }} aria-label={`File ${preview.name}`}>
+    <section className="panel diff-pane" style={{ width }} aria-label={`File ${shownName(preview.path)}`}>
       {tabs}
       <header className="diff-head">
         {layoutControl}
-        <span className="grow ellipsis" title={shown?.name ?? preview.path}><b>{shown?.name ?? preview.name}</b>{!shown && preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
+        <span className="grow ellipsis" title={shown?.name ?? preview.path}><b>{shown?.name ?? shownName(preview.path)}</b>{!shown && preview.path !== preview.name && <span className="faint"> {preview.path}</span>}</span>
         {preview.chatGallery && preview.chatGallery.items.length > (preview.gallery?.items.length ?? 0) && (
           <Select aria-label="Image browsing scope" value={scope} onValueChange={(value) => {
             setImageKey(shown?.focusKey);
@@ -747,12 +757,13 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
           </>
         ) : (
           <>
-            {(preview.kind === 'markdown' || preview.kind === 'html') && saved != null && <button type="button" className="btn" aria-pressed={source_} onClick={() => setSource((v) => !v)}>{source_ ? 'Preview' : 'Source'}</button>}
+            {(['markdown', 'html'].includes(preview.kind) || (preview.kind === 'csv' && !preview.unsent)) && saved != null && <button type="button" className="btn" aria-pressed={source_} onClick={() => setSource((v) => !v)}>{source_ ? 'Preview' : 'Source'}</button>}
+            {(preview.kind === 'svg' || preview.kind === 'image') && read && (!shown || shown.dataUrl === preview.dataUrl) && <button type="button" className="btn" aria-pressed={source_} title={source_ ? 'Show the picture' : 'Show the words in this picture'} onClick={() => setSource((v) => !v)}>Text</button>}
             {canEdit && <button type="button" className="btn" onClick={() => { setDraft(saved ?? ''); setNote(''); }}>Edit</button>}
             {preview.inRepo && !isRemoteChat(chat) && <button type="button" className="btn file-ide" aria-label="Open in IDE" title="Open in IDE" onClick={openIde}><Icon name="external" size={15} /><span>Open in IDE</span></button>}
             {(preview.dataUrl || saved != null) && <button type="button" className="icon-btn" aria-label="Save to device" title="Save to device" onClick={() => {
-              const name = shown?.name ?? preview.name;
-              void saveToDevice(name, { dataUrl: shown?.dataUrl ?? preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file.' : r === 'shared' ? '' : `Saved ${name}.`));
+              const name = shown?.name ?? shownName(preview.path);
+              void saveToDevice(name, { dataUrl: shown?.dataUrl ?? preview.dataUrl, text: saved }).then((r) => setNote(r === 'failed' ? 'Could not save this file. Check that this device has free space, then try again.' : r === 'shared' ? '' : `Saved ${name}.`));
             }}><Icon name="download" size={16} /></button>}
           </>
         )}
@@ -763,8 +774,8 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         <button type="button" className="btn" disabled={busy} onClick={() => (dirty ? setAsk('reload') : reload())}>Reload from disk</button>
       </>}</p>}
       {ask && <Confirm
-        title={ask === 'overwrite' ? `Overwrite ${preview.name}?` : ask === 'reload' ? 'Reload from disk?' : 'Discard your edits?'}
-        body={ask === 'overwrite' ? 'The version on disk is replaced with your edits. Changes made on disk since you opened the file are lost.' : `Your unsaved edits to ${preview.name} are deleted. This cannot be undone.`}
+        title={ask === 'overwrite' ? `Overwrite ${shownName(preview.path)}?` : ask === 'reload' ? 'Reload from disk?' : 'Discard your edits?'}
+        body={ask === 'overwrite' ? 'The version on disk is replaced with your edits. Changes made on disk since you opened the file are lost.' : `Your unsaved edits to ${shownName(preview.path)} are deleted. This cannot be undone.`}
         action={ask === 'overwrite' ? 'Overwrite' : 'Discard edits'}
         onCancel={() => setAsk(null)}
         onConfirm={() => { const a = ask; setAsk(null); if (a === 'overwrite') save(true); else if (a === 'reload') reload(); else { setDraft(null); setNote(''); } }}
@@ -773,13 +784,14 @@ export function FileView({ source, chat, preview, width, onClose, onOpenFile, on
         onLink={(e) => followLink(e, { source, chat, folder, onOpen: (p) => onOpenFile?.(p), onBrowser: onOpenUrl, onError: setNote })}
         picture={picture}
         onEscape={preview.gallery ? closeAndRefocus : undefined}
-        otherwise={<OpenExternalFile source={source} sessionId={chat.id} path={preview.path} remote={isRemoteChat(chat)} />}>
+        read={read}
+        otherwise={preview.unsent ? <p className="ov-empty small faint">{UNSENT}</p> : <OpenExternalFile source={source} sessionId={chat.id} path={preview.path} remote={isRemoteChat(chat)} />}>
         {draft != null
           ? <MonacoEditor value={draft} language={preview.language} path={preview.path} readOnly={busy} diagnostics={diagnostics} selected={editorPick} onChange={(value) => { diagnosticRequest.current = ''; setDiagnostics([]); setDraft(value); }} onSave={() => save()} />
-          : shown && gallery ? <ImageViewer src={shown.dataUrl} alt={shown.name} path={shown.dataUrl === preview.dataUrl ? preview.path : shown.name} autoFocus position={gallery.items.length > 1 ? `${shownIndex + 1} of ${gallery.items.length}` : undefined} onPrev={gallery.items.length > 1 ? () => step(-1) : undefined} onNext={gallery.items.length > 1 ? () => step(1) : undefined} onEscape={closeAndRefocus} />
+          : shown && gallery && !source_ ? <ImageViewer src={shown.dataUrl} alt={shown.name} path={shown.dataUrl === preview.dataUrl ? preview.path : shown.name} autoFocus position={gallery.items.length > 1 ? `${shownIndex + 1} of ${gallery.items.length}` : undefined} onPrev={gallery.items.length > 1 ? () => step(-1) : undefined} onNext={gallery.items.length > 1 ? () => step(1) : undefined} onEscape={closeAndRefocus} />
           : undefined}
       </FileContents>
-      {preview.truncated && <p className="term-note">Showing the start of a large file. Open it in your IDE to edit it.</p>}
+      {preview.truncated && saved != null && <p className="term-note">This file is too large to edit here. Open it in your IDE to edit it.</p>}
     </section>
   );
 }
@@ -1189,13 +1201,17 @@ export function ActionsSection({ source, chat, branch, onDone }: { source: Sourc
 
 /* ---------- Attachments ---------- */
 
+/** Said for a file only the desktop can read, before it is there. */
+export const UNSENT = "Noyce shows what is in this file once you send it. It is attached, and the agent can read it then.";
+
 /** Builds an isolated local preview for a file selected before send. */
 export async function previewLocalFile(file: File): Promise<Preview> {
   const { kind, language } = attachmentPreviewKind(file.name);
-  if (kind === 'image' || kind === 'pdf') {
-    return { path: file.name, name: file.name, kind, language, dataUrl: await readDataUrl(file), truncated: false, inRepo: false };
+  if (kind === 'document' || kind === 'binary' || !browserDraws(file.name)) return { path: file.name, name: file.name, kind, language, truncated: false, inRepo: false, unsent: true };
+  if (['image', 'svg', 'pdf', 'video', 'audio'].includes(kind)) {
+    return { unsent: true, path: file.name, name: file.name, kind, language, dataUrl: await readDataUrl(file), truncated: false, inRepo: false };
   }
-  return { path: file.name, name: file.name, kind, language, content: await file.text(), truncated: false, inRepo: false };
+  return { path: file.name, name: file.name, kind, language, content: await file.text(), truncated: false, inRepo: false, unsent: true };
 }
 
 /** Saves files in Noyce's data folder on the desktop (never in the project) and returns the message to send. */
@@ -1328,14 +1344,14 @@ export function Attachments({ source, chat, files, onOpen }: { source: Source; c
           setMissing((m) => ({ ...m, [path]: true }));
           setFailed('Connect to your desktop to view this attachment.');
         } else {
-          setFailed(`Could not open ${path.split(/[\\/]/).pop() || path}: ${reason(e, 'no answer')}. It may have been moved or deleted.`);
+          setFailed(`Could not open ${shownName(path)}: ${reason(e, 'no answer')}. It may have been moved or deleted.`);
         }
       });
   };
   return (
     <div className="attachments">
       {files.map((path) => {
-        const name = path.split(/[\\/]/).pop() || path;
+        const name = shownName(path);
         if (thumbs[path]) {
           return <button key={path} type="button" className="attach-thumb" title={name} onClick={() => open(path)}><img src={thumbs[path]} alt={name} /></button>;
         }

@@ -93,6 +93,10 @@ test('Bitbucket settings saves workspace/username/token, tests connection, and s
   await expect(page.getByRole('alert')).toContainText('HTTP 401');
 
   await page.getByRole('button', { name: 'Remove credentials' }).click();
+  const ask = page.getByRole('alertdialog', { name: 'Remove the Bitbucket sign-in?' });
+  await expect(ask).toContainText('The saved API token is deleted from this computer.');
+  expect(saved.configured, 'nothing is removed before the answer').toBe(true);
+  await ask.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(page.getByText('Bitbucket credentials removed.')).toBeVisible();
 });
 

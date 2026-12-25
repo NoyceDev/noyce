@@ -27,7 +27,8 @@ noyce_device sees and drives the Android device or iOS Simulator bound to this c
 noyce_worker manages worker plans in worktrees. \
 noyce_github, noyce_gitlab, noyce_bitbucket, noyce_jira, noyce_linear, noyce_slack and noyce_discord read and update those services with the accounts this chat's profile connected in Noyce Settings; each write waits for the user's approval in Noyce unless they allowed it. \
 In a chat Noyce started, session_id can be left out: the tools use that chat. \
-The same features are in the noyce command line when it is installed: noyce browser, noyce session, noyce worktree, noyce worker, noyce schedule and noyce target (each has --help; destructive ones ask for --yes).";
+The same features are in the noyce command line when it is installed: noyce browser, noyce session, noyce worktree, noyce worker, noyce schedule and noyce target (each has --help; destructive ones ask for --yes). \
+noyce media reads a video or recording: sheets of its frames, what changes, a transcript, one exact frame.";
 
 /// Returns the MCP tool definitions exposed by `noyce mcp-server`.
 #[must_use]
@@ -625,7 +626,7 @@ async fn call_tool(
             };
             format_device_tool_reply(reply)
         }
-        "noyce_automation" => automation_call(db, args, daemon()).await,
+        "noyce_automation" => automation_call(db, args, host, daemon()).await,
         "noyce_running" => {
             let kind = args.get("kind").unwrap_or(&Value::Null);
             let kind = if kind.is_null() && args.get("kind").is_none() {
@@ -1274,12 +1275,17 @@ fn automation_payload(args: &Value) -> Result<(String, Value), String> {
 async fn automation_call(
     db: &Arc<AsyncMutex<Database>>,
     args: &Value,
+    host_session: Option<&str>,
     endpoint: Option<Endpoint>,
 ) -> Value {
-    let (action, payload) = match automation_payload(args) {
+    let (action, mut payload) = match automation_payload(args) {
         Ok(pair) => pair,
         Err(message) => return tool_err(&message),
     };
+    // The chat that asks: its folder names are spelled as its own system spells them.
+    if let Some(chat) = host_session {
+        payload["session_id"] = json!(chat);
+    }
     let reply = if let Some(endpoint) = endpoint {
         call_daemon_command(&endpoint, &payload, "automation").await
     } else if action == "run_job" {
@@ -1679,7 +1685,10 @@ async fn run_worktree_tool(
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned)
             {
-                Some(path) => path,
+                Some(path) => {
+                    let guard = db.lock().await;
+                    crate::workspace_files::folder_named_by(&guard, &session_id, &path)
+                }
                 None => {
                     let guard = db.lock().await;
                     match crate::workspace_files::resolve_session_workspace(&guard, &session_id) {

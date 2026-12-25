@@ -1,0 +1,21 @@
+---
+source: "../../../noyce/crates/daemon/src/documents/tests.rs"
+expression: read.text(name)
+---
+# lease-scan.pdf
+
+What Noyce read in this file.
+
+Note: Read from a scan, may contain mistakes: pages 1, 2, 3.
+
+## Page 1
+
+900 by 400, 3% dark
+
+## Page 2
+
+900 by 400, 3% dark
+
+## Page 3
+
+900 by 400, 1% dark

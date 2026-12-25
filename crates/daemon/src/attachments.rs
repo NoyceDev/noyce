@@ -22,11 +22,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::Mutex;
 
-const MAX_FILE_BYTES: usize = 15 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: usize = 15 * 1024 * 1024;
 const MAX_SESSION_BYTES: u64 = 200 * 1024 * 1024;
-const ALLOWED_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "gif", "txt", "md", "log", "json", "csv", "pdf",
-];
 /// Attachments are removed this long after they were added.
 pub(crate) const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How often the automation loop prunes old attachments.
@@ -54,7 +51,6 @@ pub(crate) struct UploadAttachmentRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UploadError {
     BadRequest(&'static str),
-    UnsupportedType,
     TooLarge(&'static str),
     Io,
 }
@@ -63,7 +59,6 @@ impl UploadError {
     fn status_code(&self) -> StatusCode {
         match self {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::UnsupportedType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Io => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -72,9 +67,6 @@ impl UploadError {
     fn message(&self) -> &'static str {
         match self {
             Self::BadRequest(msg) => msg,
-            Self::UnsupportedType => {
-                "Unsupported attachment type (allowed: png, jpg, jpeg, webp, gif, txt, md, log, json, csv, pdf)"
-            }
             Self::TooLarge(msg) => msg,
             Self::Io => {
                 "Could not save the attachment in Noyce's data folder. Check that the disk has free space, then attach the file again"
@@ -107,22 +99,18 @@ fn sanitize_filename(raw: &str) -> Result<String, UploadError> {
     if base.is_empty() || base == "." || base == ".." {
         return Err(UploadError::BadRequest("Invalid attachment filename"));
     }
-    let mut clean = String::with_capacity(base.len().min(120));
-    for ch in base.chars().take(120) {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
-            clean.push(ch);
-        } else {
-            clean.push('_');
+    let clean = |text: &str, most: usize| -> String {
+        let keep = |it: char| it.is_ascii_alphanumeric() || matches!(it, '.' | '-' | '_');
+        let all = text.chars().take(most);
+        all.map(|it| if keep(it) { it } else { '_' }).collect()
+    };
+    // A long name keeps its end, which says what kind of file it is.
+    let clean = match base.rsplit_once('.') {
+        Some((stem, end)) if end.len() <= 20 => {
+            format!("{}.{}", clean(stem, 119 - end.len()), clean(end, 20))
         }
-    }
-    let ext = clean
-        .rsplit('.')
-        .next()
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    if ext.is_empty() || !ALLOWED_EXTENSIONS.contains(&ext.as_str()) {
-        return Err(UploadError::UnsupportedType);
-    }
+        _ => clean(&base, 120),
+    };
     Ok(clean)
 }
 
@@ -211,6 +199,26 @@ struct Staged {
     name: String,
     path: String,
     size: u64,
+    /// Where it is for this computer.
+    file: PathBuf,
+}
+
+impl Staged {
+    /// Saves what the agent needs of it beside it and says so in `reply`. A video or a
+    /// recording is read in the background; its text says so until that is done.
+    async fn name_made(&self, mut reply: Value) -> Value {
+        let made = if crate::media::attach(&self.file, &self.path).await {
+            vec![crate::documents::TEXT_SUFFIX]
+        } else {
+            crate::documents::save_made(&self.file).await
+        };
+        let made: Vec<_> = made
+            .iter()
+            .map(|end| format!("{}{end}", self.path))
+            .collect();
+        crate::documents::name_made(&mut reply, &made);
+        reply
+    }
 }
 
 /// The attachment folder for `chat_id`: the chat's durable conversation id, so one chat keeps
@@ -278,6 +286,7 @@ fn stage_attachment(
         name: clean_name,
         path: agent_path(&dir.join(&stored_name), workspace),
         size: actual_size,
+        file: dir.join(&stored_name),
     })
 }
 
@@ -339,13 +348,14 @@ pub(crate) async fn post_handler(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|err| err.status_code())?;
 
-    Ok(Json(json!({
+    let reply = json!({
         "session_id": session_id,
         "filename": staged.name,
         "mime_type": payload.mime_type,
         "size": staged.size,
         "workspace_path": staged.path,
-    })))
+    });
+    Ok(Json(staged.name_made(reply).await))
 }
 
 /// Handles E2EE Remote `upload_attachment` requests.
@@ -384,15 +394,20 @@ async fn remote_command_in(db: &Arc<Mutex<Database>>, root: PathBuf, request: &V
     )
     .await
     {
-        Ok(staged) => json!({
-            "type": "attachment_ack",
-            "session_id": session_id,
-            "request_id": request_id,
-            "filename": staged.name,
-            "mime_type": mime_type,
-            "size": staged.size,
-            "workspace_path": staged.path,
-        }),
+        // What a document says, for agents that cannot open it. The message names both.
+        Ok(staged) => {
+            staged
+                .name_made(json!({
+                    "type": "attachment_ack",
+                    "session_id": session_id,
+                    "request_id": request_id,
+                    "filename": staged.name,
+                    "mime_type": mime_type,
+                    "size": staged.size,
+                    "workspace_path": staged.path,
+                }))
+                .await
+        }
         Err(message) => json!({
             "type": "error",
             "message": message,
@@ -968,7 +983,8 @@ mod tests {
             "nothing is written inside the project"
         );
 
-        let rejected_ext = remote_command_in(
+        // A program is a file like any other: it is kept, never started.
+        let program = remote_command_in(
             &db,
             home.path().to_path_buf(),
             &json!({
@@ -982,8 +998,8 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(rejected_ext["type"], "error");
-        assert_eq!(rejected_ext["request_id"], "req-2");
+        assert_eq!(program["type"], "attachment_ack");
+        assert_eq!(program["request_id"], "req-2");
     }
 
     #[tokio::test]

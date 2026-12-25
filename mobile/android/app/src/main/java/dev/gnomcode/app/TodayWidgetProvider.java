@@ -23,7 +23,7 @@ public class TodayWidgetProvider extends AppWidgetProvider {
         String scope = WidgetData.scopeBadge(snap);
         String money = today == null ? "" : WidgetData.money(today);
         String cost = money.isEmpty() ? "--" : money;
-        String tokens = today == null ? (snap == null ? "Open Noyce to fill this in" : "No usage yet today") : WidgetData.compact(today.optLong("tokens")) + " tokens" + WidgetData.costNote(today);
+        String tokens = today == null ? (snap == null ? "Open Noyce while your computer is on" : "No usage yet today") : WidgetData.compact(today.optLong("tokens")) + " tokens" + WidgetData.costNote(today);
         String agents = snap == null
             ? ""
             : WidgetData.isRemoteOff(snap) && n == 0

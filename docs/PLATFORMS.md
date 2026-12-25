@@ -8,6 +8,8 @@ What Noyce 2.x verifies per operating system and architecture. Marketing pages, 
 
 Reasoning effort and explicit compaction share the Rust launch/host paths on Windows, macOS and Linux. New WSL and SSH chats keep their existing provider defaults because the local model catalog does not establish remote CLI capabilities. WSL-hosted native compact commands use the existing host input transport. SSH sessions and generic terminal agents without a known native control adapter keep controls hidden; use their agent terminal. OpenCode has a native compact command, but its generic terminal launch does not expose structured context controls. No real-agent or physical macOS/Linux verification is implied by unit or browser tests.
 
+HEIC, HEIF and AVIF pictures are opened by what the computer has, never by a bundled decoder: Windows imaging (needs HEIF Image Extensions and HEVC Video Extensions, or AV1 Video Extension for AVIF, from the Microsoft Store), `sips` on macOS, and `heif-dec`, `heif-convert`, `avifdec` or ImageMagick where installed, which is how Linux opens them. Without one, the viewer and the agent get a message that says what to install. The words in scanned PDF pages and pictures are also read by what the computer has: Windows text recognition in the languages of the person's language settings, Vision on macOS (not yet checked on a Mac), and `tesseract` on Linux or where the system has none; without one, the message says what to install. All other file formats are read the same way on every system.
+
 Agent habits use the shared Noyce MCP server on all three operating systems. Claude Code and Codex use their existing per-launch Noyce tools connection; Antigravity uses its existing Noyce MCP integration. OpenCode and other terminal agents need an existing user-configured Noyce MCP connection. Without one, habits stay saved but cannot reach that agent. Habits do not add integration entries or change agent configuration files. Clients must consume MCP server instructions; these requests are not enforced. Project matching follows the same folder aliases, subfolders and Git worktree resolution as project trust, with the most specific override winning.
 
 | Platform | CLI and daemon | Desktop package | Signing |
@@ -79,6 +81,21 @@ One table in `crates/core/src/agent_cli.rs` names each agent's program, its inst
 - SSH machines: the machine check runs the same folder and nvm scan in a login shell, and starts the agent by its absolute path, adding its folder first only when the machine's PATH lacks it.
 - An agent that is there but cannot work reads "Needs reinstalling" with the file and the command that replaces it, never "Sign-in required" or ready: its `--version` fails, or (Codex) the `codex-code-mode-host` program it runs commands with is missing, as when only the `codex` file was copied. Checked for every agent on SSH machines, and for Claude Code, Codex, Antigravity and OpenCode on this computer and in WSL.
 - Setup opens by itself while it was never finished and no agent can start a chat (installed and not signed out) on this computer, in a WSL distro that holds a project, or on an SSH machine; a stopped distro counts as nothing found. A sign-in Noyce cannot read (OpenCode) counts as unknown, never as missing.
+
+## Video and sound
+
+Noyce reads attached video and sound with programs the person installs. It bundles and downloads none of them. A missing one is said with its install command in the message box, the viewer, the agent's text and `noyce doctor`.
+
+| Platform | `ffmpeg` and `ffprobe` | `whisper-cli` (whisper.cpp, only for speech without subtitles) |
+| :--- | :--- | :--- |
+| Windows | `PATH`, then the winget, Scoop and Chocolatey folders and `C:\ffmpeg\bin`. `winget install Gyan.FFmpeg` | `PATH`, Scoop, `%USERPROFILE%\whisper.cpp`. `scoop install whisper-cpp` |
+| macOS | `PATH`, then the Homebrew and MacPorts folders. `brew install ffmpeg` | `PATH`, Homebrew, `~/whisper.cpp`. `brew install whisper.cpp` |
+| Linux | `PATH`, then the Homebrew and snap folders. The command of the package manager that is there (apt, dnf, pacman, zypper, apk) | `PATH`, Homebrew, `~/whisper.cpp`. `brew install whisper.cpp` |
+
+- **Speech model:** `NOYCE_WHISPER_MODEL`, else the largest `ggml-*.bin` up to 600 MB in `<NOYCE_HOME>/models`, `~/.cache/whisper.cpp`, `~/whisper.cpp/models` or beside the program.
+- **WSL chats:** the Windows programs read the file, and the agent gets its paths and the `noyce media` command in `/mnt/c/...` form.
+- **SSH chats:** the file is read on this computer and the sheets and text are copied to the host. The agent there gets no `noyce media` command, because the host may have no Noyce.
+- **Tests:** CI reads real files with ffmpeg on Linux; the same tests are listed as ignored or skipped on Windows and macOS. A stand-in with whisper.cpp's command line covers the transcript there.
 
 ## New chat from a repository
 
