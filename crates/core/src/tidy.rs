@@ -135,6 +135,52 @@ impl WorktreeFacts {
     }
 }
 
+/// What would be gone for good with a worktree. `None` means that Git could not tell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorktreeLoss {
+    /// Commits that no other branch it is measured against has.
+    pub commits: Option<u64>,
+    /// Changed and new files that are not committed.
+    pub files: Option<u64>,
+}
+
+impl WorktreeLoss {
+    /// Everything in it was counted, so a person can decide about it.
+    #[must_use]
+    pub const fn known(self) -> bool {
+        self.commits.is_some() && self.files.is_some()
+    }
+
+    /// Certainly nothing would be lost.
+    #[must_use]
+    pub fn nothing(self) -> bool {
+        self.commits == Some(0) && self.files == Some(0)
+    }
+}
+
+/// The files named by `git status --porcelain=v2 -z`, each once.
+#[must_use]
+pub fn changed_files(status: &str) -> Vec<&str> {
+    let mut entries = status.split('\0');
+    let mut files = Vec::new();
+    while let Some(entry) = entries.next() {
+        // Fields before the name; a renamed file is followed by the name it had.
+        let fields = match entry.as_bytes().first() {
+            Some(b'1') => 9,
+            Some(b'2') => {
+                entries.next();
+                10
+            }
+            Some(b'u') => 11,
+            Some(b'?') => 2,
+            _ => continue,
+        };
+        // An entry that cannot be read is still a change.
+        files.push(entry.splitn(fields, ' ').nth(fields - 1).unwrap_or(entry));
+    }
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +257,35 @@ mod tests {
         assert!(!one(|it| it.queued = true));
         assert!(!one(|it| it.worker = true));
         assert!(!one(|it| it.unfinished = true));
+    }
+
+    #[test]
+    fn a_loss_is_only_ruled_out_when_everything_was_counted() {
+        let loss = |commits, files| WorktreeLoss { commits, files };
+        assert!(loss(Some(0), Some(0)).nothing());
+        assert!(loss(Some(3), Some(0)).known() && !loss(Some(3), Some(0)).nothing());
+        assert!(!loss(Some(0), Some(1)).nothing());
+        for open in [loss(None, Some(0)), loss(Some(0), None)] {
+            assert!(!open.known() && !open.nothing());
+        }
+    }
+
+    #[test]
+    fn every_kind_of_change_is_counted_once_with_its_whole_name() {
+        let status = [
+            "1 .M N... 100644 100644 100644 aaa aaa my notes.txt",
+            "2 R. N... 100644 100644 100644 aaa aaa R100 new name.txt",
+            "old name.txt",
+            "u UU N... 100644 100644 100644 100644 aaa bbb ccc both.txt",
+            "? fresh file.txt",
+            "",
+        ]
+        .join("\0");
+        assert_eq!(
+            changed_files(&status),
+            ["my notes.txt", "new name.txt", "both.txt", "fresh file.txt"]
+        );
+        assert!(changed_files("").is_empty());
     }
 
     #[test]

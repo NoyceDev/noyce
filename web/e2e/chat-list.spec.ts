@@ -1,4 +1,5 @@
 // Pin, snooze and archive with Undo, against the real daemon, and the offer to remove worktrees.
+import Axe from '@axe-core/playwright';
 import { type Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { startDaemon } from './daemon';
@@ -123,4 +124,59 @@ test('merged worktrees are only removed after the person looked at them', async 
   await expect(bar).toBeHidden();
   expect(sent).toEqual([{ remove: ['two'] }]);
   await expect(page.locator('.chat-toast')).toContainText('1 worktree removed.');
+});
+
+test('unfinished work is named in the confirmation, and never chosen beforehand', async ({ page, openApp }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  const sent: unknown[] = [];
+  const row = (id: string, over: object) => ({ session_id: id, title: `Chat ${id}`, worker: false, branch: `noyce/${id}`, base_branch: 'main', path: `/wt/${id}`, asleep: false, exists: true, made: 3, commits: 0, files: 0, safe: true, seen: { session_id: id, commit: 'abcdef1234567890', changes: `print-${id}` }, ...over });
+  let rows = [row('merged', {}), row('open', { commits: 3, files: 5, safe: false }), row('unknown', { commits: null, files: null, safe: false, seen: null })];
+  await page.route('**/api/v1/tidy/worktrees/*/size', (route) => route.fulfill({ json: { bytes: 1_400_000 } }));
+  await page.route('**/api/v1/tidy/worktrees/all', (route) => route.fulfill({ json: { worktrees: rows } }));
+  await page.route('**/api/v1/tidy/worktrees', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { worktrees: [] } });
+    sent.push(route.request().postDataJSON());
+    rows = rows.slice(2);
+    return route.fulfill({ json: { removed: ['merged', 'open'].map((id) => ({ session_id: id, branch: `noyce/${id}`, commit: 'abcdef1234567890' })), failed: [] } });
+  });
+  await openApp();
+  await sidebarOf(page).getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'General', exact: true }).click();
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  const list = page.getByRole('dialog', { name: 'Worktrees on this computer' });
+  await expect(list).toContainText('3 commits that are not merged, 5 changed files not committed');
+  await expect(list).toContainText('1.4 MB');
+  const box = (name: string) => list.getByRole('checkbox', { name: new RegExp(`^Chat ${name}`) });
+  await expect(box('unknown')).toBeDisabled();
+  await expect(list.locator('input:checked')).toHaveCount(0);
+  await list.getByRole('button', { name: 'Select those with nothing to lose' }).click();
+  await expect(box('merged')).toBeChecked();
+  await expect(box('open')).not.toBeChecked();
+  await box('open').check();
+  await list.getByRole('button', { name: 'Delete 2...' }).click();
+
+  const ask = page.getByRole('alertdialog', { name: 'Delete 2 worktrees and their unfinished work?' });
+  await expect(ask.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expect(ask.getByRole('list', { name: 'Lost for good' })).toHaveText('Chat open: 3 commits that are not merged and 5 changed or new files');
+  await expect(ask).toContainText('cannot be brought back');
+  const go = ask.getByRole('button', { name: 'Delete 2 worktrees and their unfinished work' });
+  await expect(go).toHaveClass(/danger-solid/);
+  // Escape closes the confirmation only.
+  await page.keyboard.press('Escape');
+  await expect(ask).toBeHidden();
+  await expect(list).toBeVisible();
+  expect(sent).toEqual([]);
+  await list.getByRole('button', { name: 'Delete 2...' }).click();
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    expect((await new Axe({ page }).include('.modal.confirm').analyze()).violations).toEqual([]);
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
+  const size = (await go.boundingBox())!;
+  expect(size.x).toBeGreaterThanOrEqual(0);
+  expect(size.x + size.width).toBeLessThanOrEqual(320);
+  expect(size.height).toBeGreaterThanOrEqual(44);
+  await go.click();
+  await expect(list).toContainText('noyce/open deleted. Its last commit was abcdef123456.');
+  expect(sent).toEqual([{ delete: ['merged', 'open'].map((id) => ({ session_id: id, commit: 'abcdef1234567890', changes: `print-${id}` })) }]);
 });

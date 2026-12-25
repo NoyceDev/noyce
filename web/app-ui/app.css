@@ -2640,6 +2640,15 @@ span.cf-chip { cursor: default; display: inline-flex; align-items: center; }
 .pinned-badge { display: inline-flex; flex-shrink: 0; color: var(--muted); }
 .snooze-note { max-width: 260px; white-space: normal; }
 
+/* Old worktrees, what each holds, and what is lost with it */
+.worktree-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.worktree-row { display: flex; align-items: center; gap: var(--s3); min-height: 44px; padding: var(--s2); border-radius: var(--r-sm); cursor: pointer; }
+.worktree-row:has(:disabled) { cursor: default; }
+.worktree-row > .grow { display: grid; min-width: 0; }
+.worktree-holds, .worktree-said { color: var(--muted); }
+.worktree-said { margin: 0 0 var(--s1); overflow-wrap: anywhere; }
+.worktree-lost { max-height: 30vh; overflow-y: auto; color: var(--danger); }
+
 /* Session hibernation badge & banner */
 .hibernated-badge {
   display: inline-flex;

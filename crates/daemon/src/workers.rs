@@ -608,6 +608,19 @@ pub(crate) fn lead_of(db: &Database, chat: &str) -> Result<Option<String>, noyce
     Ok(None)
 }
 
+/// The chats of workers that run or are paused, and of plans that still run. `None` when that
+/// cannot be read.
+pub(crate) fn sessions_in_work(db: &Database) -> Option<std::collections::HashSet<String>> {
+    let mut ids = crate::orchestration::sessions_in_work(db).ok()?;
+    ids.extend(
+        load_all(db)
+            .into_iter()
+            .filter(|it| it.state.active() || it.state == WorkerState::Paused)
+            .map(|it| it.session_id),
+    );
+    Some(ids)
+}
+
 /// Maps every known worker session id (both one-task workers and orchestration plan workers) to
 /// its preferred short display label.
 pub(crate) fn chat_labels(db: &Database) -> std::collections::HashMap<String, String> {

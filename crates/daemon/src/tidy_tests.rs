@@ -280,3 +280,119 @@ async fn only_merged_and_clean_worktrees_are_offered_and_each_is_checked_again()
         assert!(Path::new(&kept.path).is_dir(), "{}", kept.branch);
     }
 }
+
+/// What the list shows of `id`, or `None` when it is not in it.
+async fn shown(db: &Arc<Mutex<Database>>, root: &Path, id: &str) -> Option<Value> {
+    crate::tidy_review::list(db, root, |_| false)
+        .await
+        .into_iter()
+        .find(|it| it["session_id"] == id)
+}
+
+fn confirmed(row: &Value) -> Decision {
+    Decision {
+        delete: vec![serde_json::from_value(row["seen"].clone()).expect("seen")],
+        ..Decision::default()
+    }
+}
+
+#[tokio::test]
+async fn unfinished_work_only_goes_as_the_person_saw_it() {
+    let repo = repo();
+    let root = tempfile::tempdir().expect("root");
+    let ids = ["merged", "unmerged", "dirty"];
+    let db = chats(repo.path(), &ids.map(|id| (id, 0, SessionState::Idle)));
+    worktree(root.path(), repo.path(), "merged", true).await;
+    let unmerged = worktree(root.path(), repo.path(), "unmerged", false).await;
+    let dirty = worktree(root.path(), repo.path(), "dirty", true).await;
+    let note = Path::new(&dirty.path).join("note.txt");
+    std::fs::write(&note, "one").expect("change");
+
+    let see = async |id| shown(&db, root.path(), id).await.expect("listed");
+    let merged = see("merged").await;
+    assert_eq!(
+        (&merged["safe"], &merged["made"]),
+        (&json!(true), &json!(1))
+    );
+    let first = see("unmerged").await;
+    assert_eq!(
+        (&first["safe"], &first["commits"], &first["files"]),
+        (&json!(false), &json!(1), &json!(0))
+    );
+    let changed = see("dirty").await;
+    assert_eq!(
+        (&changed["commits"], &changed["files"]),
+        (&json!(0), &json!(1))
+    );
+    // Noyce by itself still offers the merged one only.
+    let offers = find_offers(&db, root.path()).await;
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].session_id, "merged");
+
+    let decide = async |decision, busy| decide(&db, root.path(), decision, busy).await;
+    let kept = async |decision, busy: fn(&WorktreeRecord) -> bool, why: &str| {
+        let done = decide(decision, busy).await;
+        assert_eq!(done["removed"], json!([]));
+        let message = done["failed"][0]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(why), "{message}");
+    };
+    // Without what was seen, with another commit, and with an agent in it.
+    let bare = Decision {
+        remove: vec!["unmerged".into()],
+        ..Decision::default()
+    };
+    kept(bare, |_| false, "not merged").await;
+    kept(confirmed(&first), |_| true, "Stop this session").await;
+    std::fs::write(Path::new(&unmerged.path).join("more.txt"), "x").expect("more");
+    sh(Path::new(&unmerged.path), &["add", "-A"]);
+    sh(Path::new(&unmerged.path), &["commit", "-q", "-m", "more"]);
+    kept(confirmed(&first), |_| false, "changed after").await;
+    // The same file is changed as before, but not in the same way.
+    std::fs::write(&note, "two, longer").expect("again");
+    kept(confirmed(&changed), |_| false, "changed after").await;
+    assert!(Path::new(&unmerged.path).is_dir() && note.is_file());
+
+    let now = see("unmerged").await;
+    assert_eq!(now["commits"], json!(2));
+    let done = decide(confirmed(&now), |_| false).await;
+    assert_eq!(done["failed"], json!([]));
+    assert_eq!(done["removed"][0]["branch"], json!(unmerged.branch));
+    let commit = done["removed"][0]["commit"].as_str().expect("commit");
+    assert!(!Path::new(&unmerged.path).exists());
+    // Somebody who knows Git can still get the commits back.
+    sh(repo.path(), &["cat-file", "-e", commit]);
+    assert!(shown(&db, root.path(), "unmerged").await.is_none());
+    let done = decide(confirmed(&see("dirty").await), |_| false).await;
+    assert_eq!(done["removed"][0]["branch"], json!(dirty.branch));
+    assert!(!note.exists());
+}
+
+#[tokio::test]
+async fn commits_on_no_branch_count_and_what_git_cannot_tell_is_not_chosen() {
+    let repo = repo();
+    let root = tempfile::tempdir().expect("root");
+    let ids = ["loose", "lost", "fresh"];
+    let db = chats(repo.path(), &ids.map(|id| (id, 0, SessionState::Idle)));
+    let loose = worktree(root.path(), repo.path(), "loose", true).await;
+    let path = Path::new(&loose.path);
+    sh(path, &["checkout", "-q", "--detach"]);
+    std::fs::write(path.join("loose.txt"), "more").expect("more");
+    sh(path, &["commit", "-qam", "loose"]);
+    let lost = worktree(root.path(), repo.path(), "lost", true).await;
+    std::fs::write(Path::new(&lost.path).join(".git"), "gitdir: /none").expect("break");
+    wt::create(root.path(), repo.path(), "fresh", None)
+        .await
+        .expect("fresh");
+    let see = async |id| shown(&db, root.path(), id).await.expect("listed");
+    assert_eq!(see("loose").await["commits"], json!(1));
+    let lost = see("lost").await;
+    assert_eq!(
+        (&lost["seen"], &lost["safe"]),
+        (&json!(null), &json!(false))
+    );
+    let fresh = see("fresh").await;
+    assert_eq!((&fresh["safe"], &fresh["made"]), (&json!(true), &json!(0)));
+    // One with an agent in it is not in the list at all.
+    let busy = crate::tidy_review::list(&db, root.path(), |_| true).await;
+    assert!(busy.is_empty());
+}

@@ -1,10 +1,12 @@
 // What Noyce tidies in the chat list by itself. All of it is off until it is turned on here.
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { DesktopApi } from '../data/source';
 import { SkInline } from '../ui/Skeleton';
 import { reason } from '../ui/format';
 
 import { Group, Row, Segmented, Switch } from './Settings';
+import { WorktreeReview } from './WorktreeReview';
 
 type Tidy = { archive_after_days: number | null; offer_worktrees: boolean };
 const DAYS = [3, 7, 14, 30];
@@ -12,6 +14,7 @@ const DAYS = [3, 7, 14, 30];
 export function TidySettings({ api }: { api: DesktopApi }) {
   const [value, setValue] = useState<Tidy | null>(null);
   const [error, setError] = useState('');
+  const [reviewing, setReviewing] = useState(false);
   const load = useCallback(() => {
     setError('');
     api.get<Tidy>('settings/tidy').then(setValue).catch((e: Error) => setError(`These settings could not be read: ${reason(e, 'the computer did not answer')}.`));
@@ -41,6 +44,10 @@ export function TidySettings({ api }: { api: DesktopApi }) {
       <Row title="Offer to remove merged worktrees" desc="Looks once an hour for worktrees Noyce made on this computer that are merged and have no uncommitted changes. Noyce asks before it removes any.">
         {value ? <Switch label="Offer to remove merged worktrees" on={value.offer_worktrees} onChange={(on) => save({ offer_worktrees: on })} /> : waits}
       </Row>
+      <Row title="Worktrees on this computer" desc="See what every old worktree holds, and delete the ones you choose, merged or not.">
+        <button type="button" className="btn outline" onClick={() => setReviewing(true)}>Review</button>
+      </Row>
+      {reviewing && createPortal(<WorktreeReview api={api} onClose={() => setReviewing(false)} />, document.body)}
       {error && <p className="error small" role="alert">{error}</p>}
     </Group>
   );

@@ -298,7 +298,7 @@ async fn archive_finished(
 }
 
 /// The folder can be read without starting a WSL distribution that is stopped.
-fn awake(folder: &Path) -> bool {
+pub(crate) fn awake(folder: &Path) -> bool {
     let text = folder.to_string_lossy().replace('/', "\\").to_lowercase();
     let Some(distro) = ["\\\\wsl.localhost\\", "\\\\wsl$\\"]
         .iter()
@@ -350,7 +350,7 @@ async fn facts(record: &WorktreeRecord) -> WorktreeFacts {
         own_branch: wt::git(path, &["symbolic-ref", "--short", "-q", "HEAD"])
             .await
             .is_ok_and(|branch| branch.trim() == record.branch),
-        clean: wt::git(path, &["status", "--porcelain"])
+        clean: wt::git(path, &["status", "--porcelain", "--untracked-files=normal"])
             .await
             .ok()
             .map(|changes| changes.trim().is_empty()),
@@ -382,6 +382,8 @@ async fn find_offers(db: &Arc<Mutex<Database>>, root: &Path) -> Vec<Offer> {
         // Workers' worktrees have a cleanup of their own, in the Workers pane.
         if kept.contains(&id)
             || workers.contains_key(&id)
+            // First: looking for its agents reads the folder, which would start a stopped WSL.
+            || !awake(Path::new(&record.repo))
             || wt::in_use(&record)
             || !spent(&record).await
         {
@@ -454,6 +456,8 @@ pub(crate) async fn worktrees_get_handler(
 pub(crate) struct Decision {
     remove: Vec<String>,
     keep: Vec<String>,
+    /// Worktrees to delete with whatever is in them, each with what the person was shown.
+    delete: Vec<crate::tidy_review::Seen>,
 }
 
 /// `POST /api/v1/tidy/worktrees`: removes the worktrees the person chose and stops offering
@@ -465,7 +469,7 @@ pub(crate) async fn worktrees_post_handler(
 ) -> Result<Json<Value>, StatusCode> {
     validate_auth(&headers, &state.bearer_token)?;
     Ok(Json(
-        decide(&state.db, &wt::managed_root(), decision, wt::in_use).await,
+        decide(&state.db, &wt::managed_root(), decision, wt::may_be_in_use).await,
     ))
 }
 
@@ -494,8 +498,20 @@ async fn decide(
             Err(why) => failed.push(json!({"session_id": id, "message": why.to_string()})),
         }
     }
+    for seen in &decision.delete {
+        let id = &seen.session_id;
+        match crate::worktree_api::remove_seen(db, root, seen, busy).await {
+            Ok((branch, commit)) => {
+                removed.push(json!({"session_id": id, "branch": branch, "commit": commit}));
+            }
+            Err(why) => failed.push(json!({"session_id": id, "message": why.to_string()})),
+        }
+    }
     pace().offers.retain(|it| {
-        !decision.keep.contains(&it.session_id) && !decision.remove.contains(&it.session_id)
+        let id = &it.session_id;
+        !decision.keep.contains(id)
+            && !decision.remove.contains(id)
+            && !decision.delete.iter().any(|seen| seen.session_id == *id)
     });
     json!({"removed": removed, "failed": failed})
 }
