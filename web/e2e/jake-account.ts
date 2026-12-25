@@ -7,7 +7,7 @@
 //
 // Two containers, both removed by Docker itself when they stop, each with a memory limit and
 // named by digest (supabase/tests/images.mjs). Without Docker the tests that need it are skipped
-// by name with the reason; in CI that is a failure, because there they have to run.
+// by name with the reason; in CI on Linux that is a failure, because there they have to run.
 import { execFileSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -24,7 +24,11 @@ const hex = (bytes: number) => randomBytes(bytes).toString('hex');
 
 /** Why the account cannot be started here, or nothing. */
 export function missing(): string {
-  try { docker(['version', '--format', '{{.Server.Version}}']); return ''; } catch { return 'Docker does not answer here, and this test needs a Postgres and a PostgREST of its own'; }
+  const needs = 'this test needs a Postgres and a PostgREST of its own';
+  try {
+    // A Windows runner has Docker too, for Windows containers only.
+    return docker(['version', '--format', '{{.Server.Os}}']).trim() === 'linux' ? '' : `Docker here does not run Linux containers, and ${needs}`;
+  } catch { return `Docker does not answer here, and ${needs}`; }
 }
 
 /** One request that passed the door. `body` is what was sent, for comparing its shape; it is never printed. */
@@ -72,7 +76,8 @@ function signed(secret: string, claims: Record<string, unknown>) {
  */
 export async function startAccount(directory: string): Promise<Account> {
   const none = missing();
-  if (none && process.env.CI) throw new Error(`${none}. In CI it has to run.`);
+  // CI runs it on Linux (ci.yml, console e2e). There a skip would be a test nobody ran.
+  if (none && process.env.CI && process.platform === 'linux') throw new Error(`${none}. In CI on Linux it has to run.`);
   test.skip(Boolean(none), none);
   const { POSTGRES, POSTGREST } = await import('../../supabase/tests/images.mjs');
   const [db, password, secret] = [`noyce-jake-e2e-${hex(4)}`, hex(12), hex(32)];
