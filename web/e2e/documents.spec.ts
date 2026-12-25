@@ -68,7 +68,7 @@ test('each document is attached with its text for the agent and shown with all t
   const sent = await attached(page, openApp);
   // Every document has its text beside it, which any agent can read.
   const paths = sent.split('Attached files:\n')[1].split('\n').map((line) => line.slice(2));
-  expect(paths.map((it) => it.replace(/^.*\/[0-9a-f]+-/, ''))).toEqual(NAMES.flatMap((name) => [name, `${name}.noyce.md`]));
+  expect(paths.map((it) => it.replace(/^.*[\\/][0-9a-f]+-/, ''))).toEqual(NAMES.flatMap((name) => [name, `${name}.noyce.md`]));
   const texts = await Promise.all(paths.filter((it) => it.endsWith('.md')).map((it) => readFile(it, 'utf8')));
   expect(paths[0].startsWith(daemon.home)).toBe(true);
   expect(texts[0]).toContain('[inserted by Ana: 10 March]');
