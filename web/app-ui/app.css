@@ -297,11 +297,12 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 }
 .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 16px; box-shadow: var(--shadow-panel); min-width: 0; }
 
-/* Back to the newest message: over the end of the chat, so nothing moves when it comes and goes. */
-.to-latest { position: relative; z-index: 6; height: 0; display: flex; justify-content: center; }
+/* Back to the newest message: over the end of the chat, so nothing moves when it comes and goes.
+   Below the message box (2), whose menus open over it. */
+.to-latest { position: relative; z-index: 1; height: 0; display: flex; justify-content: center; }
 .to-latest button { position: absolute; bottom: 10px; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 14px 0 10px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--raised); color: var(--text); font: 500 var(--t-small) / 1 var(--font); white-space: nowrap; cursor: pointer; }
 .to-latest button::after { content: ''; position: absolute; inset: -6px 0; }
-.jake-talk .to-latest { position: absolute; inset: auto 0 calc(var(--write) + var(--s3)); }
+.jake-talk .to-latest { position: absolute; z-index: 6; inset: auto 0 calc(var(--write) + var(--s3)); }
 /* The link to the desktop, when there is none: over the page, so nothing moves when it comes and goes. */
 .link-pill { position: relative; z-index: 20; height: 0; display: flex; justify-content: center; }
 .link-pill-word { position: absolute; top: 2px; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--hairline); border-radius: 999px; background: var(--raised); color: var(--text-2); font: inherit; font-size: calc(12px * var(--text-scale, 1)); line-height: 18px; white-space: nowrap; cursor: pointer; animation: link-in 0.2s ease-out; }
@@ -1392,6 +1393,12 @@ span.diff-ln { cursor: default; }
 .attachment .attach-preview:hover { color: var(--text); }
 .attachment .attach-thumb { width: 18px; height: 18px; object-fit: cover; border-radius: 3px; flex-shrink: 0; }
 .attachment .icon-btn { width: 24px; height: 24px; flex-shrink: 0; }
+/* A large paste: its words can go back into the message. On a narrow box the actions wrap under its name. */
+.attachment[data-paste] { flex-wrap: wrap; height: auto; min-height: 30px; }
+.attachment[data-paste] :is(.attach-preview, .ellipsis) { flex: 1 0 auto; }
+.attachment[data-paste] .attach-preview { height: auto; min-height: 28px; text-align: left; }
+.attachment .attach-inline { flex-shrink: 0; min-height: 28px; padding: 0 6px; border: 0; background: none; color: var(--text); font: inherit; text-decoration: underline; white-space: nowrap; cursor: pointer; }
+@media (pointer: coarse) { .attachment[data-paste] :is(.attach-inline, .attach-preview) { min-width: 44px; min-height: 44px; } .attachment[data-paste] .icon-btn { width: 44px; height: 44px; } }
 .composer[data-dragging="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); position: relative; }
 .composer-drop { padding: 6px 10px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-size: var(--t-small); font-weight: 500; text-align: center; }
 .composer-file-error { margin: 2px 0 4px; font-size: var(--t-small); }
