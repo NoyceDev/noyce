@@ -10,6 +10,15 @@ test('failed and user-dismissed notifications release their references',()=>{
  for(const event of ['failed','close']){const retained=new Set(),toast=new EventEmitter();retainNotification(toast,retained,()=>{},'win32');toast.emit(event,{reason:'userCanceled'});assert.equal(retained.size,0);}
 });
 
+test('a chat shows one notification: its newest replaces the last, and nobody else\'s',()=>{
+ const {retainNotification}=require('../dist/notifications');const retained=new Set(),closed=[];
+ const show=(name,to)=>{const it=new EventEmitter();it.close=()=>{closed.push(name);it.emit('close',{reason:'applicationHidden'});};retainNotification(it,retained,()=>{},'win32',to);return it;};
+ show('a1','codex:a');show('b1','codex:b');show('a2','codex:a');const a3=show('a3','codex:a');
+ assert.deepEqual(closed,['a1','a2']);assert.equal(retained.size,2);
+ a3.emit('click');show('a4','codex:a');assert.deepEqual(closed,['a1','a2'],'a read one is not closed again');
+ show('j1','jake');show('j2','jake');show('n1','');show('n2','');assert.deepEqual(closed,['a1','a2'],'reminders and notices without a chat stay');
+});
+
 test('notification registration repairs only a shortcut targeting this app',()=>{
  const {repairNotificationShortcut}=require('../dist/notifications');let written;
  const links={readShortcutLink:()=>({target:'C:\\App\\Noyce.exe'}),writeShortcutLink:(...args)=>{written=args;return true}};

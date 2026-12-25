@@ -52,7 +52,7 @@ function notify({title,body,to}: Notice): void {
   const jake=app.isPackaged?path.join(process.resourcesPath,'jake-192.png'):path.resolve(__dirname,'../../../web/public/icons/jake-192.png');
   const notification=new Notification({title,body,...(to==='jake'?{icon:jake}:{})});
   const open=()=>{if(to)openView(to==='jake'?'jake':`/chat/${encodeURIComponent(to)}`);else showWindow();};
-  retainNotification(notification,retainedNotifications,open,process.platform);
+  retainNotification(notification,retainedNotifications,open,process.platform,to);
   notification.show();
 }
 

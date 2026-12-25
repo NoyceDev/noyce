@@ -84,3 +84,15 @@ test('sealed words are passed on as they are, and only when they fit',()=>{
  for(const bad of ['x',null,{short:box},{[kid]:'not base64!'},{[kid]:'A'.repeat(3000)},{[kid]:7}])assert.equal(ask(bad),null);
  assert.equal(ask(Object.fromEntries(Array.from({length:9},(_,i)=>[String(i).repeat(32),box]))),null);
 });
+
+test('a chat has one notification, and a reminder is never replaced',()=>{
+ const ctx={exports:{},URL};vm.runInNewContext(code(),ctx);const policy=ctx.exports;
+ const tag=(event_id,conversation_id,event)=>policy.parsePushNotificationRequest({event_id,kind:'agent_event',conversation_id,event}).tag;
+ assert.equal(tag('turn-1','codex:a','turn_finished'),tag('approval-2','codex:a','approval_waiting'));
+ assert.equal(tag('turn-1','codex:a'),tag('turn-2','codex:a'),'also from an older computer');
+ assert.notEqual(tag('turn-1','codex:a'),tag('turn-1','codex:b'));
+ assert.equal(tag('jake-1','jake','jake'),tag('jake-2','jake','jake'));
+ assert.notEqual(tag('reminder-1','jake','jake'),tag('jake-2','jake','jake'));
+ assert.notEqual(tag('reminder-1','jake','jake'),tag('reminder-2','jake','jake'));
+ assert.notEqual(tag('limit-1','','limit_low'),tag('limit-2','','limit_low'));
+});

@@ -38,6 +38,12 @@ function cleanPushField(value:unknown,maxLength:number):string | null {
 
 export const PUSH_KEY_ID=/^[0-9a-f]{32}$/;
 
+/** A device shows one notification per tag: a chat's newest takes the place of its last one. What the person asked for
+ * at a time (a reminder, the morning note) keeps its own, so nothing newer hides it unseen. */
+function pushTag(eventId:string,conversation:unknown):string {
+  return conversation && !/^(reminder|morning)-/.test(eventId)?`chat:${conversation}`:eventId;
+}
+
 function sealedWords(value:unknown):Sealed | null {
   if(value===undefined)return {};
   if(!value || typeof value!=='object')return null;
@@ -63,7 +69,7 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
       event_id:raw.event_id,
       title:'Noyce',
       body:'An agent needs your attention or finished its turn. Open Noyce for details.',
-      tag:raw.event_id,
+      tag:pushTag(raw.event_id,raw.conversation_id),
       data:{url:targetUrl},
       sealed
     };
@@ -75,7 +81,7 @@ export function parsePushNotificationRequest(value:unknown):ParsedPushRequest | 
     event_id:raw.event_id,
     title:raw.event==='jake'?'Jake':'Noyce',
     body:EVENTS[raw.event](agent || 'An agent'),
-    tag:raw.event_id,
+    tag:pushTag(raw.event_id,raw.conversation_id),
     data:{url:targetUrl,event:raw.event},
     sealed
   };

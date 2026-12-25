@@ -1,10 +1,15 @@
 import type { Notification, ShortcutDetails } from 'electron';
 
-export function retainNotification(notification:Notification,retained:Set<Notification>,onClick:()=>void,platform:NodeJS.Platform):void {
+/** The notification each chat shows now. */
+const latest=new Map<string,Notification>();
+
+export function retainNotification(notification:Notification,retained:Set<Notification>,onClick:()=>void,platform:NodeJS.Platform,chat=''):void {
+  // A chat has one notification: its newest takes the place of the last one. Jake's stay, as one may be a reminder.
+  if(chat && chat!=='jake'){const last=latest.get(chat);latest.set(chat,notification);if(last && retained.delete(last))last.close();}
   // A collected toast is removed from Action Center, even after its banner times out.
   if(retained.size>=128){const oldest=retained.values().next().value;if(oldest)retained.delete(oldest);}
   retained.add(notification);
-  const release=()=>{retained.delete(notification);};
+  const release=()=>{retained.delete(notification);if(latest.get(chat)===notification)latest.delete(chat);};
   notification.once('click',()=>{onClick();release();});
   notification.once('failed',release);
   notification.on('close',event=>{
