@@ -480,21 +480,6 @@ As aprovações dependem do que o provedor expõe. Observar um agente não prova
 - **Números honestos.** Cada contagem de tokens, custo e limite é guardada com a forma como foi medida. As estimativas dizem isso em palavras claras, e o que um agente não informa aparece como não informado.
 - **Remoto criptografado.** O acesso por celular e navegador passa por um relay criptografado de ponta a ponta. Ele ainda não passou por uma revisão de segurança independente.
 
-## Comparação com outras ferramentas
-
-Uma comparação de capacidades com ferramentas de código aberto parecidas. As capacidades mudam com frequência, então confira cada projeto antes de confiar em uma linha.
-
-| Recurso | Noyce | ccusage | CodexBar | Happy | Vibe Kanban |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Uso e custo a partir dos logs do agente | Sim | Sim | Sim | Não | Parcial |
-| Janelas de limite ao vivo | Sim | Parcial | Sim | Não | Não |
-| Iniciar e retomar agentes | Sim | Não | Não | Parcial | Sim |
-| Transferência para outro agente quando um limite acaba | Sim | Não | Não | Não | Não |
-| Controle por celular ou navegador, criptografado de ponta a ponta | Sim | Não | Não | Sim | Parcial |
-| Windows e Linux | Sim | Sim | Foco em macOS | Varia | Sim |
-
-O Noyce é mais novo que as ferramentas de propósito único, e os caminhos de Remote e de transferência tiveram menos uso real. Mais detalhes em [docs/comparison.md](../../docs/comparison.md).
-
 ## Perguntas frequentes
 
 <details>

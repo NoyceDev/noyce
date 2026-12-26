@@ -115,7 +115,7 @@ Approvals depend on what the provider exposes. Observing an agent does not prove
 - **It never raises permissions by itself.** Skipping an agent's permission prompts is your choice per project, never something a schedule, a bot or Jake turns on.
 - **Remote is end-to-end encrypted.** The relay cannot read it. It has not had an independent security review.
 
-More in [platform support](docs/PLATFORMS.md), [the Remote threat model](docs/remote-threat-model.md) and [how Noyce compares](docs/comparison.md).
+More in [platform support](docs/PLATFORMS.md) and [the Remote threat model](docs/remote-threat-model.md).
 
 ## Contributing
 

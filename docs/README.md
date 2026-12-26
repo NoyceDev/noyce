@@ -4,7 +4,6 @@ Public documentation for Noyce. The project's engineering rules are in [AGENTS.m
 
 - [Product brief](PRODUCT.md): what Noyce is, what exists, and its boundaries.
 - [Everything Noyce does](FEATURES.md): the full feature list, with clips.
-- [How Noyce compares](comparison.md): feature comparison with similar tools.
 - [Contributing](CONTRIBUTING.md): workflow, local gates and DCO sign-off.
 - [Platform support](PLATFORMS.md): what CI verifies and what is not verified per OS.
 - [Release update signing](release-signing.md): how the daemon verifies updates (Ed25519), and key custody.
