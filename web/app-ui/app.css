@@ -299,7 +299,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); 
 
 /* Back to the newest message: over the end of the chat, so nothing moves when it comes and goes.
    Below the message box (2), whose menus open over it. */
-.to-latest { position: relative; z-index: 1; height: 0; display: flex; justify-content: center; }
+.to-latest { position: relative; z-index: 3; height: 0; display: flex; justify-content: center; }
 .to-latest button { position: absolute; bottom: 10px; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 14px 0 10px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--raised); color: var(--text); font: 500 var(--t-small) / 1 var(--font); white-space: nowrap; cursor: pointer; }
 .to-latest button::after { content: ''; position: absolute; inset: -6px 0; }
 .jake-talk .to-latest { position: absolute; z-index: 6; inset: auto 0 calc(var(--write) + var(--s3)); }
@@ -412,6 +412,10 @@ a.btn { text-decoration: none; cursor: pointer; }
 .nav-row + .nav-row { margin-top: 2px; }
 .section-head { height: 36px; display: flex; align-items: center; margin-top: 18px; padding: 0 6px 0 14px; color: var(--faint); font-size: var(--t-small); }
 .section-head span { flex: 1; }
+.section-head .devices-toggle { display: inline-flex; align-items: center; gap: 5px; padding-inline: 7px; white-space: nowrap; }
+.section-head .devices-toggle[aria-pressed='true'] { color: var(--accent); background: var(--accent-tint, var(--selected)); }
+.shared-chats-note { padding: 6px 14px; color: var(--faint); font-size: var(--t-small); }
+
 .tree { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-bottom: var(--s2); }
 .folder { height: 34px; width: 100%; display: flex; align-items: center; gap: 10px; padding: 0 14px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); text-align: left; }
 .folder:hover { background: var(--hover); }
@@ -681,6 +685,20 @@ a.btn { text-decoration: none; cursor: pointer; }
 .chat-column :is(.inline-ask, .notice) { overflow-wrap: anywhere; }
 .notice { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
 .notice .set-desc { color: inherit; opacity: 0.9; }
+.quota-banner { display: block; container-type: inline-size; margin-inline: auto; max-width: 780px; }
+.quota-banner-row { display: flex; align-items: center; gap: var(--s2); }
+.quota-banner-copy { flex: 1; margin: 0; line-height: 1.45; }
+.quota-banner-copy strong { font-weight: 600; }
+.quota-banner .quota-switch { white-space: nowrap; }
+.quota-banner .quota-close { flex: 0 0 36px; min-height: 36px; color: inherit; }
+.quota-banner-actions { display: flex; flex-wrap: wrap; gap: var(--s1); border-top: 1px solid var(--warn-line); margin-top: var(--s2); padding-top: var(--s2); }
+.quota-banner-actions .btn { display: inline-flex; align-items: center; gap: 5px; color: inherit; }
+@container (max-width: 520px) {
+  .quota-banner-row { flex-wrap: wrap; align-items: flex-start; }
+  .quota-banner-copy { flex: 1 0 calc(100% - 44px); }
+  .quota-banner .quota-switch { order: 2; }
+}
+
 .notice .btn.primary { background: var(--warn); color: var(--on-warn, #1a1200); }
 .settings .notice { margin-bottom: var(--s4); }
 .error { color: var(--danger); margin: 0; }

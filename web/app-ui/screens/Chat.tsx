@@ -1,3 +1,4 @@
+import { QuotaBanner } from './QuotaBanner';
 import { ResumeOnReset } from '../ui/ResumeOnReset';
 import { type Block, blocks, type Step } from './chat-blocks';
 import { planWorkspaceShells, workspaceShellFailure } from './workspace-shell';
@@ -26,7 +27,7 @@ import { limitsForOrigin, limitsOriginOfWorkspace, originOfWorkspace } from '../
 import { CHAT_PAGE, errorCode, isBusyRefusal, type QuestionAnswer, type Approval, type Change, type GitBranch, type Chat as ChatT, type Message, type Model, type ProviderLimits, type Source, type HandoffPrepare } from '../data/source';
 import { HandoffSummaryDialog } from '../ui/HandoffSummaryDialog';
 import { HandoffNotice, MessageMarks, StateSection, useHandoff } from '../ui/ChatState';
-import { ago, agentName, stamp, when, reason } from '../ui/format';
+import { ago, agentName, stamp, reason } from '../ui/format';
 import { QuestionCard } from '../ui/QuestionCard';
 import { ToLatest } from '../ui/ToLatest';
 import { Icon } from '../ui/Icon';
@@ -1018,6 +1019,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
   } = conv;
   // Said only when the computer takes its time: a copy from last time is on screen meanwhile.
   const catchingUp = useSlowLoading(messages !== null && !fresh && !loadError, 1000);
+  const quotaPreference = `quota-banner:${source.connection?.desktopId ?? 'local'}:${agentLimits?.provider ?? chat.agent}:${agentLimits?.account ?? ''}`;
   // Not the chat itself: it is a new object on every refresh, and the pictures would load again.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const picture = useMemo(() => loadPicture(source, chat), [source, chat.id, chat.hostedId, chat.workspace]);
@@ -1183,11 +1185,9 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
           ))}
 
           {switchStatus && !pendingHandoff && <div className="notice" role="status"><progress className="handoff-progress" aria-label={switchStatus} /><span>{switchStatus}</span></div>}
-          {next && (
-            <div className="notice" role="status">
-              <span className="grow">{agentLimits?.name} runs out around {when(agentLimits?.headline?.runsOutAt ?? null)} (est.). {next.name} has {Math.round(next.headline?.leftPct ?? 0)}% left.</span>
-              <SwitchButton targetName={next.name} busy={switching} onSwitch={() => void beginSwitch(next.provider, undefined, true)} />
-            </div>
+          {agentLimits && (
+            <QuotaBanner key={quotaPreference} preference={quotaPreference} current={agentLimits} next={next}
+              switching={switching} onSwitch={(provider) => void beginSwitch(provider, undefined, true)} />
           )}
           {(!watchOnly || chat.agent === 'generic-cli') && !isRemoteChat(chat) && <AgentEnded key={`exit-${conversationKey(chat)}`} source={source} chat={chat} onResumed={() => { load(); onChanged?.(); }} onError={setError} />}
           <SpendLimitNotice source={source} chatId={chat.id} />
@@ -2567,14 +2567,6 @@ async function firstModelId(source: Source, agent: string): Promise<string> {
   if (picked) return picked;
   const models = await source.models().catch(() => []);
   return models.find((m) => m.agent === agent && m.id !== '@default')?.id ?? '@default';
-}
-
-function SwitchButton({ targetName, busy, onSwitch }: { targetName: string; busy: boolean; onSwitch: () => void }) {
-  return (
-    <button type="button" className="btn primary" disabled={busy} onClick={onSwitch}>
-      {busy ? 'Switching...' : `Switch to ${targetName}`}
-    </button>
-  );
 }
 
 const GIT_LETTER: Record<string, string> = { modified: 'M', added: 'A', untracked: 'U', deleted: 'D', renamed: 'R', copied: 'C', conflicted: '!' };
