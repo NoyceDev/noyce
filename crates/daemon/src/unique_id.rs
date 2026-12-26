@@ -21,6 +21,24 @@ fn after(last: &Mutex<i64>, now: i64) -> i64 {
     *last
 }
 
+/// `prefix` and six digits, for an ID that people see and that branches are named by. `taken` says
+/// which ones there are already: six digits alone are not enough to never meet one of them.
+pub(crate) fn short_id(prefix: &str, taken: impl Fn(&str) -> bool) -> String {
+    // Microseconds, which every clock counts.
+    free_id(prefix, unique_nanos() / 1_000, taken)
+}
+
+fn free_id(prefix: &str, from: i64, taken: impl Fn(&str) -> bool) -> String {
+    let mut number = from.rem_euclid(1_000_000);
+    loop {
+        let id = format!("{prefix}-{number:06}");
+        if !taken(&id) {
+            return id;
+        }
+        number = (number + 1) % 1_000_000;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -32,5 +50,15 @@ mod tests {
         assert_eq!(after(&last, 5_000), 5_001);
         assert_eq!(after(&last, 3_000), 5_002);
         assert_eq!(after(&last, 9_000), 9_000);
+    }
+
+    #[test]
+    fn a_short_id_is_never_one_that_is_there_already() {
+        assert_eq!(free_id("plan", 7_000_005, |_| false), "plan-000005");
+        let there = ["plan-999999", "plan-000000"];
+        assert_eq!(
+            free_id("plan", 999_999, |id| there.contains(&id)),
+            "plan-000001"
+        );
     }
 }

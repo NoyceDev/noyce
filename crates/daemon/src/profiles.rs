@@ -768,7 +768,7 @@ fn validate_save_root(agent: &str, config_root: &str) -> Result<String, String> 
     noyce_platform::validate_profile_root(agent, trimmed, None)
 }
 
-fn make_profile_id(label: &str) -> String {
+fn make_profile_id(label: &str, taken: impl Fn(&str) -> bool) -> String {
     let slug: String = label
         .chars()
         .filter_map(|c| {
@@ -784,11 +784,7 @@ fn make_profile_id(label: &str) -> String {
         .collect();
     let slug = slug.trim_matches('-');
     let prefix = if slug.is_empty() { "profile" } else { slug };
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() % 1_000_000)
-        .unwrap_or(0);
-    format!("{prefix}-{nanos:06}")
+    crate::unique_id::short_id(prefix, taken)
 }
 
 fn normalize_agents_map(
@@ -1373,19 +1369,21 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 Ok(root) => root,
                 Err(msg) => return json!({"type": "error", "message": msg}),
             };
+            let db = db.lock().await;
+            let known = db.list_provider_profiles().unwrap_or_default();
+            let taken = |id: &str| known.iter().any(|it| it.id == id);
             let id = request
                 .get("id")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && s.len() <= 64)
-                .map_or_else(|| make_profile_id(label), ToOwned::to_owned);
+                .map_or_else(|| make_profile_id(label, taken), ToOwned::to_owned);
             let profile = ProviderProfile {
                 id,
                 label: label.to_owned(),
                 agent: agent.to_owned(),
                 config_root,
             };
-            let db = db.lock().await;
             match db.save_provider_profile(profile) {
                 Ok(saved) => json!({
                     "type": "save_profile_ack",

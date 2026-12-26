@@ -4,6 +4,7 @@
 
 ### Fixes
 
+- On a Mac, two worker plans could get the same number, and their workers were then mixed up. Every plan and every profile now gets a number of its own.
 - A computer on which Jake is off, such as a server that only runs agents, no longer puts its unused Jake in your account before the one you talk to.
 - The database step for accounts also works when it is pasted on Windows.
 - Jake names a computer whose name looks like a key, instead of hiding it.

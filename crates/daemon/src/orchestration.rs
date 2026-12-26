@@ -2545,19 +2545,22 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
             if let Err(msg) = validate_dag(&workers) {
                 return json!({"type":"error","message":msg});
             }
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() % 1_000_000)
-                .unwrap_or(0);
             let lead_id = request
                 .get("session_id")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|id| !id.is_empty())
                 .map(ToOwned::to_owned);
+            let _plans = PLANS_LOCK.lock().await;
+            let guard = db.lock().await;
+            let mut plans = match load_plans(&guard) {
+                Ok(p) => p,
+                Err(msg) => return json!({"type":"error","message":msg}),
+            };
+            let taken = |id: &str| plans.iter().any(|it| it.id == id);
             let plan = OrchestrationPlan {
                 lead_id,
-                id: format!("plan-{nanos:06}"),
+                id: crate::unique_id::short_id("plan", taken),
                 title: crate::tasks::sanitize_task_text(title, 100),
                 repo_path: repo_path.to_owned(),
                 max_concurrency,
@@ -2567,11 +2570,6 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                 workers,
                 archived: false,
                 hold: false,
-            };
-            let guard = db.lock().await;
-            let mut plans = match load_plans(&guard) {
-                Ok(p) => p,
-                Err(msg) => return json!({"type":"error","message":msg}),
             };
             plans.push(plan.clone());
             if let Err(msg) = save_plans(&guard, &plans) {
