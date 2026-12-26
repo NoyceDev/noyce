@@ -2,10 +2,23 @@
 
 ## 2.6.0 - 2026-12-26
 
-<!-- JAKE -->
-Go back in a chat, watch replies while they are written, and let workers finish their work.
+Jake lives in your account and goes on when a computer goes off. Go back in a chat, watch replies while they are written, and let workers finish their work.
 
 ### New
+
+**Jake**
+
+- Jake is no longer tied to one computer. Signed in, he is kept in your Noyce account, sealed with a key that only your own devices have. Only your devices can read him. Without an account he stays on one computer, as before.
+- When the computer he is on goes off, another one of yours goes on with him: the same conversation, memory, reminders and tasks. You choose which computer comes first in Settings > Jake.
+- A new computer or phone is let in once, with a code, on a device that already has him. A recovery code brings him back when every device is gone.
+- Your GitHub, GitLab, Bitbucket, Linear, Jira, calendar and mail sign-ins go with him, so you connect them once.
+- Your recent projects are kept ready on the computer that is next in line. Settings shows how much room they take and can remove them.
+<!-- JAKE: two jobs at once -->
+- He knows your computers and what is on them. Ask for work on a project that is only on another one, and he copies it to his own first. When that cannot be, he says why.
+- With every computer off, your phone still shows the conversation. What you write waits until one is back.
+- Remove a lost device everywhere: its sign-in, Remote and Jake's key end in one place, and Noyce lists what you still have to end yourself.
+- Take a computer off Jake, and it loses his sign-ins at once. His words stay on it until you delete them there, so a stolen phone cannot erase him.
+- A guide says what he can do, what he cannot do and where his limits are. It is linked in Settings > Jake and on his page.
 
 **Chats**
 
@@ -86,6 +99,8 @@ Go back in a chat, watch replies while they are written, and let workers finish 
 - Newsletters and automatic mail were shown as people waiting for an answer.
 - The good morning says what happened, one line for each thing.
 - After you cleared the chat the screen was black.
+- Reminders, good morning, quiet hours and the calendar went by the clock of the computer he runs on, wrong on a server set to another time zone. They go by yours now.
+- He never answered when Codex asked about new or changed hooks as it started. He goes on without those hooks.
 
 **Everything else**
 
@@ -94,6 +109,7 @@ Go back in a chat, watch replies while they are written, and let workers finish 
 - Every empty page says what will be there and what to do next.
 - Approvals, or a small window, could squeeze the chat list to nothing. Jake, Tasks and Settings were on the phone twice.
 - "Reopen your chats" came up while Noyce was still connecting. A failed check was shown in red at once although it repeats by itself.
+- A user name or token in a project's Git address was kept in Noyce's database and could be shown. It is no longer kept, and old ones are taken out.
 - A slow disk held up approvals and everything else.
 - After an update Windows kept showing the old icon.
 - The window opens at once and says that Noyce is starting. Noyce finds its service again within 5 seconds after a restart.
