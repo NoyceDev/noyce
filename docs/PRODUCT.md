@@ -65,7 +65,7 @@ Claude Code, Codex and Antigravity are first-class: discovery, history, hosted l
 
 ## Why someone might choose it
 
-The advantage is a combination: keep familiar official CLI workflows, run several agents in isolated worktrees, review their changes and pull requests in one place, see cross-agent usage in which an estimate never looks exact, carry bounded context between agents, and reach the machine from a phone. Local-first operation suits developers who want control over data provenance. These are hypotheses, not evidence of uniqueness; see [comparison.md](comparison.md).
+The advantage is a combination: keep familiar official CLI workflows, run several agents in isolated worktrees, review their changes and pull requests in one place, see cross-agent usage in which an estimate never looks exact, carry bounded context between agents, and reach the machine from a phone. Local-first operation suits developers who want control over data provenance. These are hypotheses, not evidence of uniqueness.
 
 ## Data, trust and limits
 
