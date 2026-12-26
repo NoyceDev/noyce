@@ -136,6 +136,9 @@ async function openWorkers(page: Page, openApp: () => Promise<void>, phone: bool
   if (phone) await page.getByRole('button', { name: /^(Show sidebar|Back to chats)$/ }).click();
   const row = page.locator('.chat-row').first();
   await expect(row).toBeVisible();
+  // The pane's first read lets the chat itself go first, and the tests take the chat's id from it.
+  const read = Promise.all(['workers_list', 'orchestration_list', 'turns_list'].map((type) =>
+    page.waitForResponse((r) => r.url().endsWith('/api/v1/command') && r.request().postDataJSON()?.type === type)));
   await row.click();
   if (phone) await page.getByRole('button', { name: 'Show overview' }).click();
   const overview = page.getByRole('complementary', { name: 'Overview' });
@@ -144,6 +147,7 @@ async function openWorkers(page: Page, openApp: () => Promise<void>, phone: bool
   await overview.getByRole('button', { name: /^Workers/ }).click();
   const pane = page.getByRole('region', { name: 'Workers' });
   await expect(pane).toBeVisible();
+  await read;
   return { overview, pane };
 }
 
