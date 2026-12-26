@@ -108,6 +108,8 @@ export const desktopBrowser = () => typeof window === 'undefined' ? undefined
 /** The browser pane. While `hidden` (after Close preview) it keeps its tabs and pages and shows no page view. */
 /** How long an agent's action is announced on the pane before it runs, so it can be declined. */
 const AGENT_HOLD_MS = 2000;
+/** How long a page may go on loading after it opened before an agent works with what is there. */
+const SETTLE_MS = 10_000;
 
 function readStoredTabs(key: string, legacyKey: string, initialUrl: string) {
   const initial = { tabs: [{ id: crypto.randomUUID(), url: allowedBrowserUrl(initialUrl) ? initialUrl : '' }] };
@@ -766,11 +768,19 @@ function BrowserTab({ tab, restored, nativeId, visible, native, bridge, source, 
       setNavigation((state) => ({ ...state, loading: true, loadProgress: 0.25, error: '', errorCode: '', errorCategory: '' }));
       reportInfo.current(tab.url ? siteLabel(tab.url) : siteLabel(url), '', true);
       await opening;
-      const result = await bridge.state(nativeId);
+      let result = await bridge.state(nativeId);
+      // A page may replace the load we asked for with its own (a check on the first visit, a redirect
+      // in the page): it is still loading then, not failed.
+      for (const until = Date.now() + SETTLE_MS; result.loading && !result.error && Date.now() < until;) {
+        // Each look takes the page's events with it.
+        handleEvents.current(result.events);
+        await new Promise((resolve) => { window.setTimeout(resolve, 250); });
+        result = await bridge.state(nativeId);
+      }
       handleEvents.current(result.events);
       setNavigation(result);
       reportInfo.current(result.title ?? '', result.favicon ?? '', result.loading);
-      if (allowedBrowserUrl(result.url) && !result.error && !result.loading) {
+      if (allowedBrowserUrl(result.url) && !result.error) {
         remember(result);
         reportUrl.current(result.url);
         if (!editing.current) setDraft(result.url);

@@ -258,6 +258,29 @@ for (const width of [1440, 390]) {
   });
 }
 
+test('a page that reloads itself while an agent opens it counts as open', async ({ page, openApp, daemon }) => {
+  await prepareBrowser(page);
+  // Reddit's first visit: the load Noyce asked for is replaced by the page's own, still running when open answers.
+  await page.addInitScript(() => {
+    const bridge = (window as unknown as { noyceDesktop: { browser: Record<string, (...args: never[]) => Promise<unknown>> } }).noyceDesktop.browser;
+    const { open, state } = bridge;
+    let settled = 0;
+    bridge.open = async (...args) => { settled = Date.now() + 1500; return open(...args); };
+    bridge.state = async (...args) => ({ ...await state(...args) as object, loading: Date.now() < settled });
+  });
+  await openApp();
+  const poll = page.waitForRequest((request) => request.method() === 'POST'
+    && request.url().endsWith('/api/v1/command') && request.postDataJSON().type === 'browser_poll');
+  await page.locator('.chat-row').first().click();
+  const sessionId = (await poll).postDataJSON().session_id;
+  const reply = await page.request.post(`${daemon.base}/api/v1/command`, {
+    headers: { Authorization: `Bearer ${daemon.token}` },
+    data: { type: 'browser_agent', session_id: sessionId, action: 'open', url: 'http://localhost:4175/demo' },
+  });
+  expect(await reply.json()).toMatchObject({ type: 'browser_agent', result: { url: 'http://localhost:4175/demo' } });
+  await expect(page.getByRole('region', { name: 'Browser preview' }).getByText(/did not load/)).toHaveCount(0);
+});
+
 test('the New tab button sits right after the last tab and stays in view when the tabs overflow', async ({ page, openApp }) => {
   await prepareBrowser(page);
   await openApp();
