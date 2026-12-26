@@ -237,8 +237,17 @@ impl SourceAdapter for ClaudeAdapter {
             }
 
             let initial_ts = parsed_ts.unwrap_or_else(Utc::now);
+            // Claude makes room by itself also while nobody uses the chat, and says so right after.
+            // The same notice comes within a turn, when a summary made earlier is used for it.
+            let compacted_idle = (obj.get("tag").and_then(Value::as_str)
+                == Some("compacted_while_away"))
+            .then(|| {
+                let text = obj.get("content").and_then(Value::as_str);
+                !text.is_some_and(|it| it.starts_with("Compacted using a summary"))
+            });
             // Claude tries again, makes room by itself or takes a message only within a turn.
             let mid_turn = queued
+                || compacted_idle == Some(false)
                 || match obj.get("subtype").and_then(Value::as_str) {
                     Some("api_error") => true,
                     Some("compact_boundary") => {
@@ -288,6 +297,9 @@ impl SourceAdapter for ClaudeAdapter {
             }
             if !project.is_unassigned() {
                 sess.project_id.clone_from(&project.id);
+            }
+            if compacted_idle == Some(true) {
+                sess.state = SessionState::Idle;
             }
             let ts = sess.last_event_at;
 
@@ -1293,6 +1305,33 @@ mod tests {
             let batch = ClaudeAdapter::new().parse(&FileCtx::default(), line(rest).as_bytes());
             assert_eq!(batch.sessions.first().map(|it| it.state), state, "{rest}");
         }
+    }
+
+    /// Issue: Claude Code compacts a chat that is left alone, and the chat then said Working for
+    /// good: every message to it waited for the end of a turn that never ran. The same notice also
+    /// comes inside a turn, when Claude uses such a summary for the message it just got.
+    #[test]
+    fn a_chat_compacted_while_idle_stays_idle() {
+        let bytes = include_bytes!("../../../fixtures/claude-code/v2.1.358/idle-compaction.jsonl");
+        let lines: Vec<&[u8]> = bytes.split_inclusive(|byte| *byte == b'\n').collect();
+        let states = |chunks: &[std::ops::Range<usize>]| -> Vec<_> {
+            let mut adapter = ClaudeAdapter::new();
+            let read = chunks.iter().map(|chunk| {
+                let batch = adapter.parse(&FileCtx::default(), &lines[chunk.clone()].concat());
+                batch.sessions[0].state
+            });
+            read.collect()
+        };
+        let (idle, thinking) = (SessionState::Idle, SessionState::Thinking);
+        // The turn, the compaction while idle, a message, and the compaction in its turn.
+        assert_eq!(
+            states(&[0..3, 3..7, 7..8, 8..12]),
+            [idle, idle, thinking, thinking]
+        );
+        assert_eq!(states(&[0..7, 7..12]), [idle, thinking]);
+        // The notice alone, when a read ended just before it.
+        assert_eq!(states(&[0..6, 6..7, 7..11, 11..12])[1], idle);
+        assert_eq!(states(&[0..6, 6..7, 7..11, 11..12])[3], thinking);
     }
 
     /// Issue: a subagent that handed its report back stayed "Working · Using SubagentHandback"
