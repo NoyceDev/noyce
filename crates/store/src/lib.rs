@@ -229,7 +229,10 @@ impl Database {
     /// # Errors
     /// Returns [`Error`] if the file cannot be opened.
     pub fn open_migrated(path: &Path) -> Result<Self, Error> {
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
+        // A transaction that reads first and writes later is refused at once when another
+        // connection wrote in between: no timeout helps it. So each asks for its turn as it begins.
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
