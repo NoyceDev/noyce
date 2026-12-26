@@ -705,6 +705,9 @@ pub(super) async fn answers(db: &Arc<Mutex<Database>>) -> Result<(), String> {
             by.entry(on.clone()).or_default().push(it);
         }
     }
+    if by.is_empty() {
+        return Ok(());
+    }
     let all = others(db).await?;
     let asked = by.into_iter().filter_map(|(on, chats)| {
         let machine = all.iter().find(|it| it.id == on)?.clone();
