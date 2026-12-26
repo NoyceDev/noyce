@@ -6,7 +6,8 @@ import { MetaState } from '../ui/MetaState';
 import { agentTerminalAvailable, terminalNote } from './terminal-note';
 import { attachmentPreviewKind, browserDraws, collectSessionSources, splitAttachmentsText } from '../shell/sources';
 import { OpenExternalFile } from '../ui/OpenExternalFile';
-import { openLink } from '../ui/links';
+import { openLink, showLinkMenu } from '../ui/links';
+import { linksOnRow } from '../ui/terminal-links.mjs';
 import { isRemoteChat } from '../shell/RemoteSession';
 // Everything a chat can do beyond messages: the agent terminal, files, artifacts, the
 // queue and schedules, folder setup, resume and worktree actions. Every call goes through
@@ -176,7 +177,11 @@ export function PlanModeToggle({ source, chat, on, onChanged, onError }: { sourc
 
 type XTerm = { options: { theme?: Record<string, string> }; open: (el: HTMLElement) => void; write: (d: Uint8Array | string, callback?: () => void) => void; scrollToBottom: () => void; reset: () => void; dispose: () => void; onData: (fn: (d: string) => void) => void; cols: number; rows: number; resize: (cols: number, rows: number) => void; loadAddon: (a: unknown) => void; modes?: { applicationCursorKeysMode?: boolean };
   attachCustomKeyEventHandler: (fn: (e: KeyboardEvent) => boolean) => void; getSelection: () => string; hasSelection: () => boolean; clearSelection: () => void; paste: (text: string) => void;
-  input: (data: string) => void; textarea?: HTMLTextAreaElement };
+  input: (data: string) => void; textarea?: HTMLTextAreaElement;
+  buffer: { active: { getLine: (y: number) => { isWrapped: boolean; getCell: (x: number) => { getChars: () => string } | undefined } | undefined } };
+  registerLinkProvider: (provider: { provideLinks: (line: number, give: (links: TermLink[] | undefined) => void) => void }) => void };
+type TermLink = { text: string; range: { start: { x: number; y: number }; end: { x: number; y: number } } } & TermLinkActs;
+type TermLinkActs = { activate: (event: MouseEvent, url: string) => void; hover: (event: MouseEvent, url: string) => void; leave: () => void };
 
 /** Keys a phone keyboard lacks, with what each sends (arrows depend on the terminal's cursor mode). */
 const TERM_KEYS: { key: string; label: string; name: string }[] = [
@@ -306,10 +311,30 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
     loadXterm().then((x) => {
       if (!alive || !host.current) return;
       const colors = () => { const { color, backgroundColor } = getComputedStyle(host.current!); return { background: backgroundColor, foreground: color, cursor: color }; };
-      term = new x.Terminal({ fontSize: 13 * Number(readTextSize()), fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: colors() });
+      // The address under the pointer, for the right-click menu.
+      let pointed = '';
+      const links: TermLinkActs = {
+        // Over Settings or a sheet a chat's Browser pane would open out of sight.
+        activate: (event, url) => { if (event.button === 0) openLink(url, { external: modifierHeld(event) || Boolean(hostEl?.closest('[aria-modal="true"], [role="dialog"]')) }); },
+        hover: (_, url) => { pointed = url; if (hostEl) hostEl.title = 'Click to open. Ctrl or Cmd and click for your own browser, right-click for more.'; },
+        leave: () => { pointed = ''; hostEl?.removeAttribute('title'); },
+      };
+      term = new x.Terminal({ fontSize: 13 * Number(readTextSize()), fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', cursorBlink: true, convertEol: false, theme: colors(), linkHandler: links });
       stopTheme = watchEffectiveTheme(() => { if (term && host.current) term.options.theme = colors(); });
       if (x.FitAddon) { fit = new x.FitAddon.FitAddon(); term.loadAddon(fit); }
       term.open(host.current);
+      term.registerLinkProvider({
+        provideLinks: (line, give) => {
+          const cols = term?.cols ?? 0;
+          const row = (y: number) => {
+            const it = term?.buffer.active.getLine(y);
+            // One character for each cell: what takes more room is never part of an address.
+            return it && { wrapped: it.isWrapped, text: Array.from({ length: cols }, (_, x) => { const c = it.getCell(x)?.getChars() ?? ''; return c.length === 1 ? c : ' '; }).join('') };
+          };
+          const found = linksOnRow(row, line - 1, cols);
+          give(found.length ? found.map((it) => ({ ...links, text: it.url, range: { start: { x: it.start.x + 1, y: it.start.y + 1 }, end: { x: it.end.x + 1, y: it.end.y + 1 } } })) : undefined);
+        },
+      });
       const pane = host.current.closest('[data-pane]');
       if (pane) paneObserver.observe(pane, { attributes: true, attributeFilter: ['style'] });
       observer.observe(host.current, { box: 'border-box' });
@@ -359,7 +384,15 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
         }
         return true;
       });
-      onContextMenu = (e: MouseEvent) => { e.preventDefault(); if (!copySelection()) pasteClipboard(); };
+      // On a Mac xterm selects the word under a right-click; what counts is what was selected before.
+      let selected = false;
+      onContextMenu = (e: MouseEvent) => {
+        if (e.eventPhase === Event.CAPTURING_PHASE) { selected = Boolean(term?.hasSelection()); return; }
+        e.preventDefault();
+        if (pointed && !selected) showLinkMenu(pointed, e.clientX, e.clientY);
+        else if (!copySelection()) pasteClipboard();
+      };
+      host.current.addEventListener('contextmenu', onContextMenu, true);
       host.current.addEventListener('contextmenu', onContextMenu);
       transport = startTerminalTransport({
         source,
@@ -385,7 +418,7 @@ export function XTermView({ source, terminalId }: { source: Source; terminalId: 
         transport?.reattach();
       };
     }).catch((e: Error) => setError(e.message));
-    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; transport?.stop(); observer.disconnect(); paneObserver.disconnect(); stopTheme(); if (onContextMenu) hostEl?.removeEventListener('contextmenu', onContextMenu); term?.dispose(); };
+    return () => { alive = false; sendKey.current = () => undefined; reattach.current = () => undefined; retryInput.current = () => undefined; transport?.stop(); observer.disconnect(); paneObserver.disconnect(); stopTheme(); if (onContextMenu) { hostEl?.removeEventListener('contextmenu', onContextMenu, true); hostEl?.removeEventListener('contextmenu', onContextMenu); } term?.dispose(); };
   }, [source, terminalId, pushReady]);
   // An SSH chat reattached from its chat card: connect again without another tap.
   useEffect(() => {

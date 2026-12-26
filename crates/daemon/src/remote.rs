@@ -1815,10 +1815,27 @@ async fn dispatch_request(
             if !["today", "7d", "30d", "month", "all"].contains(&range) {
                 return json!({"type":"error","message":"Choose today, 7d, 30d, month or all."});
             }
-            let range = range.to_owned();
-            match crate::reads::read(db, move |guard| crate::sync::remote_insights(guard, &range))
-                .await
+            let (asked, days) = (range.to_owned(), request["days"] == true);
+            let from = request["from"].as_str().map(str::to_owned);
+            if from
+                .as_ref()
+                .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_err())
             {
+                return json!({"type":"error","message":"`from` is not a time."});
+            }
+            let read = crate::reads::read(db, move |guard| {
+                let mut reply = crate::sync::remote_insights(guard, &asked, from.as_deref())?;
+                if days {
+                    reply["days"] = json!(guard.usage_days()?);
+                }
+                Ok::<_, noyce_store::Error>(reply)
+            });
+            match read.await {
+                // Only a person asks for all computers; they ask each other for their own.
+                Some(Ok(reply)) if request["everywhere"] == true => {
+                    let only = request["computer"].as_str();
+                    crate::insights::everywhere(db, reply, range, only).await
+                }
                 Some(Ok(reply)) => reply,
                 _ => {
                     json!({"type":"error","message":"Could not read usage on this computer. Try again."})

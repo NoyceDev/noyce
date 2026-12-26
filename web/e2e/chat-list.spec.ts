@@ -179,3 +179,18 @@ test('unfinished work is named in the confirmation, and never chosen beforehand'
   await expect(list).toContainText('noyce/open deleted. Its last commit was abcdef123456.');
   expect(sent).toEqual([{ delete: ['merged', 'open'].map((id) => ({ session_id: id, commit: 'abcdef1234567890', changes: `print-${id}` })) }]);
 });
+
+test('the open chat is one shape with its menu, and rows do not touch', async ({ page, openApp }) => {
+  await openApp('#/home');
+  const rows = sidebarOf(page).locator('.chat-row-wrap');
+  await rows.first().locator('.chat-row').click();
+  await expect(rows.first().locator('.chat-row')).toHaveAttribute('aria-current', 'page');
+  const look = await rows.first().evaluate((row) => {
+    const style = getComputedStyle(row), menu = row.querySelector('summary')!.getBoundingClientRect(), box = row.getBoundingClientRect();
+    return { filled: style.backgroundColor !== 'rgba(0, 0, 0, 0)', corners: new Set([style.borderTopLeftRadius, style.borderBottomLeftRadius, style.borderTopRightRadius]).size, menuInside: menu.left >= box.left && menu.right <= box.right + 0.5 };
+  });
+  expect(look).toEqual({ filled: true, corners: 1, menuInside: true });
+  // This project has one chat: a copy of its row is the next one.
+  const gap = await rows.first().evaluate((row) => { const next = row.cloneNode(true) as HTMLElement; row.after(next); return next.getBoundingClientRect().top - row.getBoundingClientRect().bottom; });
+  expect(gap).toBeGreaterThanOrEqual(1);
+});

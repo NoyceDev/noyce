@@ -474,6 +474,18 @@ export interface Insights extends Cost {
   streak: number;
   agents: (Cost & { name: string; planUsd: number; multiplier: number | null })[];
   projects: (Cost & { name: string; chats: number; tokens: number })[];
+  /** The person's computers, where there are several. */
+  computers?: InsightsComputer[];
+}
+
+/** One of the computers Insights adds up. */
+export interface InsightsComputer {
+  id: string;
+  name: string;
+  /** Whether it answered now. */
+  on: boolean;
+  /** One that did not counts as it was then; null when it never told what it used. */
+  as_of: string | null;
 }
 
 /** The desktop's settings API. Local on the desktop; relayed over encrypted Remote elsewhere. */
@@ -647,7 +659,8 @@ export interface Source {
   deleteChat(id: string, options?: DeleteChatOptions): Promise<void>;
   /** Which agent to suggest if `current` runs out, from the user's fallback order (Rust). */
   suggestion(current: Agent): Promise<Agent | null>;
-  insights(range: Range): Promise<Insights>;
+  /** All computers of the person together, or the one with this id. */
+  insights(range: Range, computer?: string): Promise<Insights>;
   /**
    * One request in the desktop's command protocol (the same one encrypted Remote speaks),
    * resolved by the reply of type `reply`. Files, artifacts, the agent terminal, attachments,
@@ -729,6 +742,42 @@ export function projectTotals(rows: ProjectReportRow[]): Insights['projects'] {
     .sort((a, b) => b.usd - a.usd)
     .slice(0, 12)
     .map(({ name, chats, tokens, usd, priced, unpriced, counted }) => ({ name, chats, tokens, ...(counted ? reportCost(usd, priced, unpriced) : reportCost(usd)) }));
+}
+
+/** What the daemon says about usage, as the Insights page shows it. */
+export function insightsFrom(raw: object): Insights {
+  type Totals = { total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number };
+  const said = raw as {
+    timeline?: Totals & { total_tokens?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: (Totals & { provider: string })[] };
+    roi_by_provider?: { provider: string; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[];
+    activity_heatmap?: { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
+    projects?: ProjectReportRow[];
+    computers?: InsightsComputer[];
+  };
+  const t = said.timeline || {};
+  const heat = said.activity_heatmap;
+  const roi = new Map((said.roi_by_provider || []).map((r) => [r.provider, r]));
+  return {
+    tokens: t.total_tokens ?? 0,
+    ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis),
+    cacheSavedUsd: t.total_cache_savings_usd ?? 0,
+    days: (heat?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
+    activeDays: heat?.stats.active_days ?? 0,
+    streak: heat?.stats.current_streak ?? 0,
+    agents: (t.providers || []).map((p) => {
+      const r = roi.get(p.provider);
+      return { name: p.provider, ...reportCost(p.total_cost_usd, p.priced_turns, p.unpriced_turns), planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
+    }),
+    projects: projectTotals(said.projects || []),
+    computers: said.computers,
+  };
+}
+
+/** Whose usage the widgets show, or null for that of one computer. One that never told what it used is not in it. */
+export function countedComputers(computers: InsightsComputer[] | undefined): string | null {
+  if (!computers || computers.length < 2) return null;
+  const counted = computers.filter((it) => it.on || it.as_of).length;
+  return counted === computers.length ? 'All computers' : `${counted} of ${computers.length} computers`;
 }
 
 /** Why Stop had nothing to stop. An agent waiting on a question in its terminal is not working, and

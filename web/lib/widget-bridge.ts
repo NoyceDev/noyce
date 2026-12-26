@@ -27,6 +27,8 @@ export type WidgetWaitingItem = {
 
 export type WidgetMeta = {
   host_name?: string | null;
+  /** Whose usage it is, when it is not that of `host_name` alone. */
+  usage_of?: string | null;
   profile_name?: string | null;
   remote_enabled?: boolean | null;
   headless?: boolean | null;
@@ -110,6 +112,7 @@ export function widgetSnapshot(
   return {
     generated_at: generatedAt,
     host_name: meta?.host_name || null,
+    usage_of: meta?.usage_of || null,
     profile_name: meta?.profile_name || null,
     remote_enabled: meta?.remote_enabled ?? true,
     headless: Boolean(meta?.headless),

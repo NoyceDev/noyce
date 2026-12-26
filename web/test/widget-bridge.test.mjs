@@ -120,3 +120,10 @@ test('an older copy never replaces a newer one, and signing out empties the widg
     assert.equal(sent.length, 3);
   } finally { delete globalThis.localStorage; delete globalThis.Capacitor; }
 });
+
+test('says whose usage it is when it is that of several computers', () => {
+  const snap = (usage_of) => widgetSnapshot('2026-11-28T10:00:00Z', heatmap, quota, sessions, undefined, { host_name: 'Laptop', usage_of });
+  assert.equal(snap('All computers').usage_of, 'All computers');
+  assert.equal(snap('All computers').host_name, 'Laptop', 'what waits is on this computer alone');
+  assert.equal(snap(null).usage_of, null);
+});

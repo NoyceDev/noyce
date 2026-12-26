@@ -111,6 +111,23 @@ fn peer(machine: &JakeMachine) -> Result<Arc<Peer>, String> {
     Ok(peers.entry(desktop.to_owned()).or_insert_with(new).clone())
 }
 
+/// This computer and the person's other ones, as far as Jake knows them.
+pub(crate) fn computers() -> Option<(JakeMachine, Vec<JakeMachine>)> {
+    let seat = house().and_then(|it| it.seat())?;
+    let (mut me, others): (Vec<_>, Vec<_>) = seat.computers().partition(|it| it.id == seat.me);
+    Some((me.pop()?, others))
+}
+
+/// Whether there is a way to ask `machine`. A new one says so a little after it is linked.
+pub(crate) fn reachable(machine: &JakeMachine) -> bool {
+    peer(machine).is_ok()
+}
+
+/// Asks another computer what a phone could ask it.
+pub(crate) async fn ask_computer(machine: &JakeMachine, request: Value) -> Result<Value, String> {
+    peer(machine)?.ask(request).await
+}
+
 /// What only his computers know, for each other. The account never gets it.
 fn secret() -> Result<String, String> {
     let seat = house().and_then(|it| it.seat());

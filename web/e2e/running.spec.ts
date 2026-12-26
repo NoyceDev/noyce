@@ -178,6 +178,8 @@ for (const width of [1440, 390]) {
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     await expect(here.getByText('Agent "Review the PR" finished')).toBeVisible();
     await expect(here.getByText('running, about 3m')).toBeVisible();
+    // Nothing is read again here, and the time still goes on.
+    await expect(here.getByText(/^running, about 3m [2-9]s$/)).toBeVisible();
     await expect(here.getByText('127.0.0.1:3000')).toBeVisible();
     await expect(here.getByText('could not read this chat', { exact: false })).toBeVisible();
     await wsl.getByRole('button', { name: /^shop/ }).click();

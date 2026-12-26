@@ -2405,8 +2405,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
     match request.get("type").and_then(Value::as_str) {
         Some("orchestration_list") => {
             let pending = crate::approvals::global().pending();
-            let guard = db.lock().await;
-            match load_plans(&guard) {
+            // It adds up what every worker used, which takes a while: not on the connection that
+            // everything else waits for.
+            crate::reads::read(db, move |guard| match load_plans(guard) {
                 Ok(mut plans) => {
                     let sessions: Vec<String> = plans
                         .iter()
@@ -2415,7 +2416,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                         .filter_map(|w| w.session_id.clone())
                         .collect();
                     let messages = crate::lead::last_messages(
-                        &guard,
+                        guard,
                         &sessions.iter().map(String::as_str).collect::<Vec<_>>(),
                     );
                     let enriched: Vec<Value> = plans
@@ -2432,9 +2433,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                                         let live = crate::workers::derive_attention(
                                             true,
                                             w.needs_user_kind.as_deref() == Some("stalled"),
-                                            crate::workers::lookup_session_state(&guard, sid),
+                                            crate::workers::lookup_session_state(guard, sid),
                                             crate::workers::pending_request_kind(
-                                                &guard, &pending, sid,
+                                                guard, &pending, sid,
                                             ),
                                             delivery_failed,
                                             &[],
@@ -2460,7 +2461,7 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                                 obj.insert("needs_user_count".into(), json!(needs_user_count));
                                 obj.remove("limit_told");
                                 if !plan.archived {
-                                    let spend = crate::plan_spend::of(&guard, plan);
+                                    let spend = crate::plan_spend::of(guard, plan);
                                     obj.insert("spend".into(), json!(spend));
                                 }
                                 let open = !matches!(obj["state"].as_str(), Some("cancelled"))
@@ -2488,7 +2489,9 @@ pub(crate) async fn remote_command(db: &Arc<Mutex<Database>>, request: &Value) -
                     json!({"type":"orchestration_list","plans":enriched})
                 }
                 Err(msg) => json!({"type":"error","message":msg}),
-            }
+            })
+            .await
+            .unwrap_or_else(|| json!({"type":"error","message":"Could not read the worker plans."}))
         }
         Some("orchestration_add") => add_workers(db, request)
             .await

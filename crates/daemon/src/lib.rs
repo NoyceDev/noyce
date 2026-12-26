@@ -84,6 +84,7 @@ mod handoff_brief;
 pub mod handoff_eval;
 pub mod hibernation;
 mod host_watch;
+mod insights;
 pub(crate) mod integration_tools;
 mod interrupt;
 

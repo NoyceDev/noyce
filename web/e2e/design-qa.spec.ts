@@ -325,6 +325,29 @@ async function mountApp(
     { mode: theme },
   );
 
+  const usage = () => ({
+    timeline: {
+      total_tokens: data.stress ? 14_820_000 : 842_000,
+      total_cost_usd: data.stress ? 72.4 : 4.18,
+      cost_basis: 'exact',
+      total_cache_savings_usd: data.stress ? 19.6 : 1.12,
+      providers: [
+        { provider: 'codex', total_cost_usd: data.stress ? 42.1 : 2.6 },
+        { provider: 'claude-code', total_cost_usd: data.stress ? 24.8 : 1.58 },
+        { provider: 'antigravity', total_cost_usd: data.stress ? 5.5 : 0 },
+      ],
+    },
+    roi_by_provider: [
+      { provider: 'codex', spend_usd: 42.1, plan_usd: 20, monthly_plan_usd: 20, multiplier: 2.1 },
+      { provider: 'claude-code', spend_usd: 24.8, plan_usd: 20, monthly_plan_usd: 20, multiplier: 1.24 },
+    ],
+  });
+  const usageByProject = () => data.projects.map((p, idx) => ({
+    name: p.name,
+    sessions: (idx + 1) * 3,
+    total_tokens: 180_000 * (idx + 1),
+    cost_usd: 2.15 * (idx + 1),
+  }));
   await page.route(`${origin}/**`, async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -410,44 +433,14 @@ async function mountApp(
       const range = url.searchParams.get('range');
       if (range && range !== 'all') {
         return route.fulfill({
-          json: data.projects.map((p, idx) => ({
-            name: p.name,
-            sessions: (idx + 1) * 3,
-            total_tokens: 180_000 * (idx + 1),
-            cost_usd: 2.15 * (idx + 1),
-          })),
+          json: usageByProject(),
         });
       }
       return route.fulfill({ json: data.projects });
     }
-    if (pathname === '/api/v1/report') {
-      return route.fulfill({
-        json: {
-          timeline: {
-            total_tokens: data.stress ? 14_820_000 : 842_000,
-            total_cost_usd: data.stress ? 72.4 : 4.18,
-            cost_basis: 'exact',
-            total_cache_savings_usd: data.stress ? 19.6 : 1.12,
-            providers: [
-              { provider: 'codex', total_cost_usd: data.stress ? 42.1 : 2.6 },
-              { provider: 'claude-code', total_cost_usd: data.stress ? 24.8 : 1.58 },
-              { provider: 'antigravity', total_cost_usd: data.stress ? 5.5 : 0 },
-            ],
-          },
-          roi_by_provider: [
-            { provider: 'codex', spend_usd: 42.1, plan_usd: 20, monthly_plan_usd: 20, multiplier: 2.1 },
-            { provider: 'claude-code', spend_usd: 24.8, plan_usd: 20, monthly_plan_usd: 20, multiplier: 1.24 },
-          ],
-        },
-      });
-    }
-    if (pathname === '/api/v1/activity/heatmap') {
-      return route.fulfill({
-        json: {
-          days: makeHeatmapDays(),
-          stats: { active_days: data.stress ? 142 : 48, current_streak: data.stress ? 19 : 7 },
-        },
-      });
+    if (pathname === '/api/v1/report') return route.fulfill({ json: usage() });
+    if (pathname === '/api/v1/command' && route.request().postDataJSON?.()?.type === 'insights') {
+      return route.fulfill({ json: { type: 'insights', ...usage(), activity_heatmap: { days: makeHeatmapDays(), stats: { active_days: data.stress ? 142 : 48, current_streak: data.stress ? 19 : 7 } }, projects: usageByProject() } });
     }
     if (pathname === '/api/v1/approvals') {
       return route.fulfill({ json: { items: suppressGlobalApprovals ? [] : data.approvals } });

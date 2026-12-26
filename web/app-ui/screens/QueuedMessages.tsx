@@ -1,7 +1,8 @@
 // The messages that wait for the agent, at the end of the chat as greyed bubbles of yours. One
 // that is sent takes its place in the conversation.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Chat, Source } from '../data/source';
+import { notInChatYet } from '../data/chat-tail';
+import type { Chat, Message, Source } from '../data/source';
 import { localInput } from '../ui/chat-place';
 import { when } from '../ui/format';
 import { Icon } from '../ui/Icon';
@@ -17,7 +18,7 @@ const unsure = (q: Queued) => q.status === 'uncertain' || q.status === 'failed';
 /** Waiting for a set time, rather than for the agent to be free. */
 const scheduledLater = (q: Queued) => q.due_at * 1000 > Date.now() + 60000;
 
-export function QueuedMessages({ source, chat, lastYours, newest, bubble, onSent, onTaken, onToast }: { source: Source; chat: Chat; /** Your newest message in the chat: a new one may be one that waited. */ lastYours?: string; /** The newest message shown: one that waits comes after it. */ newest: string | null; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string, seen: { last: string | null; at: number }) => void; /** The agent took one out of its own queue: the chat has it. */ onTaken: () => void; onToast: ShowNotice }) {
+export function QueuedMessages({ source, chat, saved, lastYours, newest, bubble, onSent, onTaken, onToast }: { source: Source; chat: Chat; /** What the agent has in the chat. */ saved: Message[]; /** Your newest message in the chat: a new one may be one that waited. */ lastYours?: string; /** The newest message shown: one that waits comes after it. */ newest: string | null; /** Draws a message as the chat does. */ bubble: (text: string) => ReactNode; /** One left the queue for the agent. */ onSent: (text: string, seen: { last: string | null; at: number }) => void; /** The agent took one out of its own queue: the chat has it. */ onTaken: () => void; onToast: ShowNotice }) {
   const [items, setItems] = useState<Queued[]>([]);
   const [native, setNative] = useState<NativeQueueItem[]>([]);
   const [mode, setMode] = useState(chat.sendNowMode);
@@ -147,9 +148,12 @@ export function QueuedMessages({ source, chat, lastYours, newest, bubble, onSent
       .finally(() => setSendingAll(false));
   };
 
-  const waiting = items.filter(waits).length;
+  // One whose delivery is not confirmed stays: the person is asked about it.
+  const listed = new Set(notInChatYet(items.filter((it) => waits(it) && !scheduledLater(it)), saved, seen.current));
+  const shownItems = items.filter((it) => !waits(it) || scheduledLater(it) || listed.has(it));
+  const waiting = shownItems.filter(waits).length;
   const sendNow = sendNowLabel(mode);
-  if (!some && !note && !problem) return null;
+  if (!shownItems.length && !native.length && !(some && failed) && !note && !problem) return null;
   return (
     <div ref={box} className="queued-list" role="group" aria-label="Queued messages">
       {failed && <LoadError what="queued messages" reason="the desktop did not answer" onRetry={load} compact />}
@@ -165,7 +169,7 @@ export function QueuedMessages({ source, chat, lastYours, newest, bubble, onSent
           <div className="queued-foot"><span className="queued-when"><Icon name="terminal" size={13} />In the agent’s own queue</span></div>
         </div>
       ))}
-      {items.map((q) => {
+      {shownItems.map((q) => {
         const timed = scheduledLater(q);
         if (editing === q.id) return <EditQueued key={q.id} q={q} timed={timed} onCancel={() => setEditing(null)} onSave={(text, due_at) => run('update_schedule', q.id, { text, ...(due_at ? { due_at } : {}) })} />;
         return (

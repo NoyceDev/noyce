@@ -268,6 +268,12 @@ test('phone Insights and Limits read the desktop over the link and never show a 
     assert.deepEqual((await source.limits()).map((p) => p.provider), ['codex']);
     assert.ok(asked.includes('insights') && asked.includes('provider_usage'));
 
+    // All computers together, or the one that was chosen; a snapshot cannot stand for that one.
+    const requests = [];
+    source.link.request = async (req) => { requests.push(req); throw new Error('That computer is off.'); };
+    await assert.rejects(source.insights('7d', 'vm'), /That computer is off/);
+    assert.deepEqual(requests, [{ type: 'insights', range: '7d', everywhere: true, computer: 'vm' }]);
+
     // The desktop does not answer and publishes no usage: say so, never 0 tokens.
     source.link.request = async () => { throw new Error('Your desktop did not answer.'); };
     await assert.rejects(source.insights('30d'), /not available/);

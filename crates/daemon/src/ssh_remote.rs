@@ -213,6 +213,11 @@ pub(crate) fn machine_terminal_id(target: &SshTarget) -> String {
     format!("machine-terminal-{hash}")
 }
 
+/// Whether the host `id` is a machine's own shell, which is no chat.
+pub(crate) fn is_machine_terminal(id: &str) -> bool {
+    id.starts_with("machine-terminal-")
+}
+
 fn machine_terminal_tmux(id: &str) -> String {
     format!("noyce-term-m{}", id.trim_start_matches("machine-terminal-"))
 }

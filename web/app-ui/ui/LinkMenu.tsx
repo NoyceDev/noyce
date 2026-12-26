@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { copyText } from './Copy';
 import { Icon } from './Icon';
-import { openExternalLink, openLink, paneAvailable, webLinkOf } from './links';
+import { onLinkMenu, openExternalLink, openLink, paneAvailable, webLinkOf } from './links';
 import { useTransientNotice } from './live';
 import { Toast, toastIsProblem } from './Toast';
 
@@ -26,7 +26,8 @@ export function LinkMenu() {
       setMenu({ url: link.url, x: keyboard ? box.left : event.clientX, y: keyboard ? box.bottom : event.clientY });
     };
     document.addEventListener('contextmenu', onContext);
-    return () => document.removeEventListener('contextmenu', onContext);
+    const stop = onLinkMenu((at) => { returnTo.current = document.activeElement as HTMLElement | null; setMenu(at); });
+    return () => { document.removeEventListener('contextmenu', onContext); stop(); };
   }, []);
   const close = (restore = false) => { setMenu(null); if (restore) returnTo.current?.focus?.(); };
   useEffect(() => {

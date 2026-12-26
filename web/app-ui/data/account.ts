@@ -19,7 +19,7 @@ import {
   type OfflineScope,
 } from './offline-history';
 import { attachmentPreviewKind, browserDraws } from '../shell/sources';
-import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, projectTotals, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
+import { ReadFailure, CHAT_PAGE, modelCatalogOf, type ModelCatalog, isHiddenProject, insightsFrom, countedComputers, type InsightsComputer, reportCost, type ProjectReportRow, type ProviderModels, type ActivityDismissRequest, type ActivityFeedPage, type ActivityFeedQuery, activityDismissBody, type Agent, type Approval, type Change, type Chat, type DeleteChatOptions, type DesktopApi, type Insights, type Message, type Model, type Project, type ProviderLimits, type Range, type Reply, type Source, type Today, type Trust, nothingToStop, type ApprovalWire, approvalFromWire, type QuestionAnswer, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { diffStats } from './local';
 import { drafts } from '../ui/drafts';
 import type { HostCapabilities } from './host-selection';
@@ -566,7 +566,7 @@ export class AccountSource implements Source {
     const host = this.link.desktopId || '';
     if (this.widgetUsage?.host !== host || Date.now() - this.widgetUsage.at > 300_000) {
       const ask = (request: Record<string, unknown>, reply: string) => this.link.request(request, reply, undefined, 60000).catch(() => null);
-      const [usage, limits] = await Promise.all([ask({ type: 'insights', range: 'today' }, 'insights'), ask({ type: 'provider_usage' }, 'provider_usage')]);
+      const [usage, limits] = await Promise.all([ask({ type: 'insights', range: 'today', everywhere: true }, 'insights'), ask({ type: 'provider_usage' }, 'provider_usage')]);
       if ((this.link.desktopId || '') !== host || (!usage && !limits)) return;
       this.widgetUsage = { host, at: Date.now(), usage, limits };
     }
@@ -579,6 +579,7 @@ export class AccountSource implements Source {
     });
     publishWidgetSnapshot(new Date().toISOString(), usage?.activity_heatmap as Sent[1], quota as unknown as Sent[2], [], usage?.timeline as Sent[4], {
       host_name: this.link.desktopName || null,
+      usage_of: countedComputers(usage?.computers as InsightsComputer[] | undefined),
       waiting: chats.filter((c) => c.state === 'waiting' && !c.archived).map((c) => ({ agent: c.agent, project: c.project })),
       jake: this.widgetJake,
     }, true);
@@ -1121,50 +1122,28 @@ export class AccountSource implements Source {
     return typeof r.agent === 'string' ? (r.agent as Agent) : null;
   }
 
-  async insights(range: Range): Promise<Insights> {
-    type Timeline = NonNullable<NonNullable<Snapshot['timelines']>[string]>;
-    type Roi = NonNullable<NonNullable<Snapshot['roi_by_timeline']>[string]['roi_by_provider']>;
-    let t: Timeline | undefined;
-    let roiList: Roi = [];
-    let heat: Snapshot['activity_heatmap'];
-    let reported: ProjectReportRow[] | undefined;
-    let sessions: RawSession[] = [];
+  async insights(range: Range, computer?: string): Promise<Insights> {
     // Over a live link the desktop answers for itself, so Insights does not depend on the
     // published snapshot, which is off unless usage is published to the account.
+    const ask = { type: 'insights', range, everywhere: true, ...(computer ? { computer } : {}) };
     const live = this.live
-      ? await this.link.request({ type: 'insights', range }, 'insights', undefined, 60000).catch(() => null)
+      ? await this.link.request(ask, 'insights', undefined, 60000).catch((error: unknown) => { if (computer) throw error; return null; })
       : null;
-    if (live?.timeline) {
-      t = live.timeline as Timeline;
-      roiList = (live.roi_by_provider as Roi | undefined) || [];
-      heat = live.activity_heatmap as Snapshot['activity_heatmap'];
-      reported = live.projects as ProjectReportRow[] | undefined;
-    } else {
-      const s = await this.snap();
-      t = s.timelines?.[range];
-      roiList = s.roi_by_timeline?.[range]?.roi_by_provider || [];
-      heat = s.activity_heatmap;
-      // Desktops from 1.4.1 send the real per-range totals; older ones only the newest sessions.
-      reported = s.projects_by_timeline?.[range];
-      sessions = s.sessions || [];
-    }
+    if (live?.timeline) return insightsFrom(live);
+    // The snapshot is of one computer: it cannot stand for the one that was chosen.
+    if (computer) throw new Error(USAGE_UNAVAILABLE);
+    const s = await this.snap();
+    const timeline = s.timelines?.[range];
     // No reading is not zero usage: say it is not available instead of showing 0 tokens.
-    if (!t) throw new Error(USAGE_UNAVAILABLE);
-    const roi = new Map(roiList.map((r) => [r.provider, r]));
-    const projects = projectTotals(reported || sessions.map((row) => ({ name: row.project_name || 'No project', sessions: 1, total_tokens: row.total_tokens, cost_usd: row.total_cost_usd, priced_turns: row.priced_turns, unpriced_turns: row.unpriced_turns })));
-    return {
-      tokens: t.total_tokens ?? 0,
-      ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis),
-      cacheSavedUsd: t.total_cache_savings_usd ?? 0,
-      days: (heat?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
-      activeDays: heat?.stats.active_days ?? 0,
-      streak: heat?.stats.current_streak ?? 0,
-      agents: (t.providers || []).map((p) => {
-        const r = roi.get(p.provider);
-        return { name: p.provider, ...reportCost(p.total_cost_usd, p.priced_turns, p.unpriced_turns), planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
-      }),
-      projects,
-    };
+    if (!timeline) throw new Error(USAGE_UNAVAILABLE);
+    return insightsFrom({
+      timeline,
+      roi_by_provider: s.roi_by_timeline?.[range]?.roi_by_provider,
+      activity_heatmap: s.activity_heatmap,
+      // Desktops from 1.4.1 send the real per-range totals; older ones only the newest sessions.
+      projects: s.projects_by_timeline?.[range]
+        || (s.sessions || []).map((row) => ({ name: row.project_name || 'No project', sessions: 1, total_tokens: row.total_tokens, cost_usd: row.total_cost_usd, priced_turns: row.priced_turns, unpriced_turns: row.unpriced_turns })),
+    });
   }
 
   async searchMessages(query: string, filters: import('./source').MessageSearchFilters = {}): Promise<import('./source').MessageSearchPage> {

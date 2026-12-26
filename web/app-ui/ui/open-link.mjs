@@ -8,6 +8,9 @@ import { allowedBrowserUrl } from './browser-tabs.mjs';
 /** Hosts whose sign-in, account and pairing pages must run in the person's own browser. */
 const SIGN_IN_PATHS = /^\/(?:login|log-in|signin|sign-in|signup|sign-up|account|auth|oauth|pair|device|sso|logout)(?:\/|$)/i;
 const SIGN_IN_HOSTS = new Set(['noyce.dev', 'www.noyce.dev', 'relay.noyce.dev', 'github.com', 'gitlab.com', 'accounts.google.com', 'login.microsoftonline.com']);
+/** A sign-in request of any service: the person is signed in in their own browser, and some services refuse an embedded one. */
+const asksToSignIn = (url) => /^(?:accounts?|auth|login|signin|sso)\./i.test(url.hostname) || (url.searchParams.has('client_id') && url.searchParams.has('redirect_uri'))
+  || /\/oauth2?\/(?:authorize|auth|device)\b/i.test(url.pathname);
 const DOWNLOAD_FILE = /\.(?:dmg|exe|msi|pkg|apk|aab|deb|rpm|appimage|zip|tar|tgz|gz|7z|rar|iso)$/i;
 
 /**
@@ -22,6 +25,7 @@ export function linkRoute(url, options = {}) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'ignore';
   if (options.external || !options.pane || !allowedBrowserUrl(parsed.href)) return 'external';
   if (SIGN_IN_HOSTS.has(parsed.hostname.toLowerCase()) && (SIGN_IN_PATHS.test(parsed.pathname) || /^\/(?:login|sessions?)\b/i.test(parsed.pathname))) return 'external';
+  if (asksToSignIn(parsed)) return 'external';
   if (DOWNLOAD_FILE.test(parsed.pathname)) return 'external';
   return 'pane';
 }

@@ -928,6 +928,7 @@ fn hosted_session_rows_readonly(
     let by_jake = db.jake_runs().unwrap_or_default();
     let records: Vec<serde_json::Value> = hosted
         .iter()
+        .filter(|record| !crate::ssh_remote::is_machine_terminal(&record.session_id))
         .filter(|record| {
             db.conversation_target(&record.session_id)
                 .ok()
@@ -2215,6 +2216,35 @@ mod tests {
                 super::hosted_session_rows_readonly(&db, &[], &[record(agent)]).expect("rows");
             assert_eq!(rows["sessions"][0]["can_switch_model"], can, "{agent}");
         }
+    }
+
+    /// The shell Settings > Machines opens runs like a terminal agent, and was listed as a chat
+    /// named after its folder ("~").
+    #[test]
+    fn a_machines_terminal_is_no_chat() {
+        let db = Database::open_in_memory().expect("db");
+        let record = |id: &str| noyce_pty::SessionRecord {
+            session_id: id.into(),
+            agent: "generic-cli".into(),
+            repo_path: "ssh://box/~".into(),
+            model: None,
+            host_pid: 1,
+            child_pid: 2,
+            port: 1,
+            token: "fixture".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            native_id: None,
+            first_input_at: None,
+        };
+        let hosted = [record("machine-terminal-57a32e25e89063a6"), record("ssh-1")];
+        let rows = super::hosted_session_rows_readonly(&db, &[], &hosted).expect("rows");
+        let listed: Vec<_> = rows["sessions"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["session_id"].as_str().expect("id"))
+            .collect();
+        assert_eq!(listed, ["ssh-1"]);
     }
 
     #[test]

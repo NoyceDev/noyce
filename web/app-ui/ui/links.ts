@@ -38,6 +38,20 @@ export function openLink(url: string, options: { external?: boolean; pane?: Pane
   else if (route === 'external') openExternalLink(url);
 }
 
+const LINK_MENU = 'noyce:link-menu';
+type MenuAt = { url: string; x: number; y: number };
+
+/** Opens the right-click menu for an address that is no element of the page, as in a terminal. */
+export function showLinkMenu(url: string, x: number, y: number): void {
+  window.dispatchEvent(new CustomEvent<MenuAt>(LINK_MENU, { detail: { url, x, y } }));
+}
+
+export function onLinkMenu(show: (at: MenuAt) => void): () => void {
+  const heard = (event: Event) => show((event as CustomEvent<MenuAt>).detail);
+  window.addEventListener(LINK_MENU, heard);
+  return () => window.removeEventListener(LINK_MENU, heard);
+}
+
 /** The web address an element links to, or null for anything else. */
 export function webLinkOf(target: EventTarget | null): { anchor: HTMLAnchorElement; url: string } | null {
   const anchor = (target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
