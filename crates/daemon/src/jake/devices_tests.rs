@@ -383,6 +383,8 @@ enum Lost {
     Answer,
     /// The account says that the caller does not have the current key.
     Unproven,
+    /// The account says that the list has another version: another device wrote it first.
+    Version,
     /// Another device removes one first. Then it arrives.
     Late,
 }
@@ -432,6 +434,7 @@ impl<'a> Between<'a> {
                 Err(CloudError::Failed)
             }
             Lost::Unproven => Err(CloudError::Unproven),
+            Lost::Version => Err(no("wrong_version")),
             Lost::Late => {
                 if let Some((mut other, id)) = self.other.take() {
                     removes(self.real, &mut other, &id)
@@ -3140,14 +3143,17 @@ async fn a_code_is_shown_only_once_the_account_lists_the_device() {
 
 #[tokio::test]
 async fn a_device_that_is_a_step_behind_follows_and_tries_again_by_itself() {
-    // The account says once that this device is behind: the second try is its own, and the
-    // person sees one yes.
-    let (cloud, mut a, _) = first().await;
-    let mut n = device();
-    let code = begin(&cloud, &mut n, &me("laptop"), at(0)).await.unwrap();
-    let between = Between::once(&cloud, "seal", Lost::Unproven);
-    let reply = here(&between, &mut a, json!({"op": "approve", "code": code})).await;
-    assert_eq!(reply["approved"], "laptop");
+    // The account says once that this device is behind, because the key moved on or because
+    // another device wrote the list first: the second try is its own, and the person sees one
+    // yes.
+    for behind in [Lost::Unproven, Lost::Version] {
+        let (cloud, mut a, _) = first().await;
+        let mut n = device();
+        let code = begin(&cloud, &mut n, &me("laptop"), at(0)).await.unwrap();
+        let between = Between::once(&cloud, "seal", behind);
+        let reply = here(&between, &mut a, json!({"op": "approve", "code": code})).await;
+        assert_eq!(reply["approved"], "laptop", "{behind:?}");
+    }
 
     // For real: the desk removes a device while the laptop lets one in. The laptop's call
     // arrives with the proof of the key that just ended.
