@@ -8709,6 +8709,24 @@ mod remote_sharing_tests {
     #[tokio::test]
     async fn remote_search_lists_and_counts_only_shared_chats() {
         let db = fixture();
+        {
+            // Exactly the private one. Counted first: every list asked for below also takes in the
+            // hosted chats that other tests of this process save.
+            let db = db.lock().await;
+            let sessions = db.list_active_sessions(usize::MAX).expect("sessions");
+            let ask = json!({"limit":50});
+            let list = super::build_sessions_page(
+                &db,
+                &sessions,
+                &[],
+                &ask,
+                None,
+                "",
+                CommandOrigin::Remote,
+            )
+            .expect("page");
+            assert_eq!(list["unshared_count"], 1, "{list}");
+        }
         let local = dispatch(&db, json!({"type":"search","query":"deploy"})).await;
         assert_eq!(local["total"], 3, "{local}");
         let found = remote(&db, json!({"type":"search","query":"deploy"})).await;
@@ -8758,23 +8776,6 @@ mod remote_sharing_tests {
 
         let list = remote(&db, json!({"type":"sessions","limit":50})).await;
         assert!(list["unshared_count"].as_u64() >= Some(1), "{list}");
-        {
-            // Without the hosted chats other tests of this process save: exactly the private one.
-            let db = db.lock().await;
-            let sessions = db.list_active_sessions(usize::MAX).expect("sessions");
-            let ask = json!({"limit":50});
-            let list = super::build_sessions_page(
-                &db,
-                &sessions,
-                &[],
-                &ask,
-                None,
-                "",
-                CommandOrigin::Remote,
-            )
-            .expect("page");
-            assert_eq!(list["unshared_count"], 1, "{list}");
-        }
         let local_list = dispatch(&db, json!({"type":"sessions","limit":50})).await;
         assert!(local_list.get("unshared_count").is_none(), "{local_list}");
     }

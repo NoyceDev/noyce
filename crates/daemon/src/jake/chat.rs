@@ -236,11 +236,24 @@ pub(super) fn react_back(db: &Database, emoji: &str) -> Result<String, String> {
     Ok("Done.".to_owned())
 }
 
+/// A task and its drafts as the person saw them.
+type Seen = StdMutex<Option<(String, Vec<OutboxRow>)>>;
+
 /// The draft the person's last message may have been a yes to, as they saw it.
-static SAID_YES: StdMutex<Option<(String, Vec<OutboxRow>)>> = StdMutex::new(None);
+#[cfg(not(test))]
+static SAID_YES: Seen = StdMutex::new(None);
+#[cfg(test)]
+thread_local! {
+    /// Tests run beside each other, each with a Jake of its own.
+    static SAID_YES: &'static Seen = Box::leak(Box::default());
+}
 
 fn said_yes() -> std::sync::MutexGuard<'static, Option<(String, Vec<OutboxRow>)>> {
-    SAID_YES.lock().unwrap_or_else(PoisonError::into_inner)
+    #[cfg(test)]
+    let it = SAID_YES.with(|it| *it);
+    #[cfg(not(test))]
+    let it = &SAID_YES;
+    it.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What the person saw of this task when they said yes, once.
@@ -1271,7 +1284,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_typed_yes_answers_the_one_card_that_waits_and_a_draft_once() {
-        let _alone = SAYS_YES.lock().await;
         let shared = super::super::control::tests::jake().await;
         {
             let db = shared.lock().await;
@@ -1312,10 +1324,9 @@ mod tests {
             .await
             .unwrap();
         let asks = "Like this?";
-        let said = shared
-            .lock()
-            .await
-            .jake_add_own("s1", SAID, asks, Utc::now());
+        // His last message, also when this computer's clock steps back meanwhile.
+        let last = Utc::now() + chrono::Duration::seconds(5);
+        let said = shared.lock().await.jake_add_own("s1", SAID, asks, last);
         said.unwrap();
         let send = json!({"op":"send","task":"NOY-1"});
         let send = async || {
@@ -1323,6 +1334,8 @@ mod tests {
         };
         assert!(send().await.unwrap_err().starts_with("Not sent"));
         say("yes-0005", "yes please").await;
+        // Another test writes to its own Jake at this moment.
+        std::thread::spawn(|| *said_yes() = None).join().unwrap();
         assert!(take_yes("NOY-2").is_none());
         assert!(take_yes("NOY-1").is_some() && take_yes("NOY-1").is_none());
         *said_yes() = Some(("NOY-1".into(), Vec::new()));
@@ -1330,12 +1343,8 @@ mod tests {
         assert!(take_yes("NOY-1").is_none(), "they wrote something else");
     }
 
-    /// What a yes was for is kept once for the whole process.
-    static SAYS_YES: Mutex<()> = Mutex::const_new(());
-
     #[tokio::test]
     async fn a_yes_that_waited_answers_nothing_and_arrives_once() {
-        let _alone = SAYS_YES.lock().await;
         let shared = super::super::control::tests::jake().await;
         {
             let db = shared.lock().await;
