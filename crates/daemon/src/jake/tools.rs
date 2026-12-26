@@ -15,7 +15,7 @@ use noyce_core::jake::{
     TaskStatus, Template, Wanted, WantedStep, branch_for, forget, map_project, memory_items,
     remember, search_memory,
 };
-use noyce_core::redact::redact_chat_content;
+use noyce_core::redact::{redact_chat_content, redact_chat_content_but};
 use noyce_store::{Database, JakeTask, ListItem};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -169,7 +169,10 @@ pub(super) async fn run(
     } else {
         return Err(ONLY_JAKE.to_owned());
     };
-    let mut answer = redact_chat_content(&answer);
+    let machines = db.lock().await.jake_settings().unwrap_or_default().machines;
+    let mut names: Vec<String> = machines.into_iter().map(|it| it.name).collect();
+    names.push(crate::bot_lease::machine_name());
+    let mut answer = redact_chat_content_but(&answer, &names);
     if let Some((end, _)) = answer.char_indices().nth(MAX_ANSWER) {
         answer.truncate(end);
         answer.push_str("\n(There is more.)");
