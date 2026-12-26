@@ -14,6 +14,7 @@ Jake lives in your account and goes on when a computer goes off. Go back in a ch
 - Your GitHub, GitLab, Bitbucket, Linear, Jira, calendar and mail sign-ins go with him, so you connect them once.
 - Your recent projects are kept ready on the computer that is next in line. Settings shows how much room they take and can remove them.
 - Ask for one thing on your laptop and another on your server in the same message, and he starts both at once.
+- He can write in a chat whose agent does everything without asking, once you said yes for that chat. His message is on your side there, with his mark. You can take it back in Settings > Jake.
 - He knows your computers and what is on them. Ask for work on a project that is only on another one, and he copies it to his own first. When that cannot be, he says why.
 - With every computer off, your phone still shows the conversation. What you write waits until one is back.
 - Remove a lost device everywhere: its sign-in, Remote and Jake's key end in one place, and Noyce lists what you still have to end yourself.
@@ -94,6 +95,9 @@ Jake lives in your account and goes on when a computer goes off. Go back in a ch
 
 **Jake**
 
+- He said a chat runs on your phone when it was only shown there. He says which computer it runs on now, WSL and SSH machines too.
+- He took a question without a question mark for a statement.
+- He called a chat idle while its agent waited for jobs in the background.
 - What is stopped, sent or failed was still listed under Working on.
 - Merge conflicts and failed checks stayed in the brief after they were solved.
 - Newsletters and automatic mail were shown as people waiting for an answer.

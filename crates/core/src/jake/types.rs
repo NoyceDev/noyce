@@ -460,6 +460,19 @@ pub struct JakeSettings {
     /// entry without that time is dropped on reading.
     #[serde(deserialize_with = "confirmed_only")]
     pub trusted: BTreeMap<TrustedAction, DateTime<Utc>>,
+    /// Chats whose agent does everything without asking, and in which the person lets him write.
+    pub writes_in: Vec<WritesIn>,
+}
+
+/// The person's yes to Jake writing in one chat with full access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WritesIn {
+    /// The chat's id.
+    pub chat: String,
+    /// What it was called when they said yes.
+    pub title: String,
+    /// When they said yes.
+    pub since: DateTime<Utc>,
 }
 
 fn confirmed_only<'de, D: Deserializer<'de>>(
@@ -511,6 +524,7 @@ impl Default for JakeSettings {
             max_worktrees: 5,
             user_active_secs: 120,
             trusted: BTreeMap::new(),
+            writes_in: Vec::new(),
         }
     }
 }

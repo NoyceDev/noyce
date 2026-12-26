@@ -4,7 +4,7 @@ use noyce_core::running::TaskMonitor;
 use noyce_platform::listening_ports;
 use noyce_store::Database;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
@@ -162,13 +162,10 @@ fn inputs(
             })
             .unwrap_or_else(|| "unknown".into());
         let place = match ssh {
-            Some(s) => {
-                let name = crate::ssh::load_targets(db)
-                    .into_iter()
-                    .find(|t| t.id == s.target_id)
-                    .map_or_else(|| s.target_id.clone(), |t| crate::ssh::machine_name(&t));
-                (format!("ssh:{}", s.target_id), name)
-            }
+            Some(s) => (
+                format!("ssh:{}", s.target_id),
+                machine_name(db, &s.target_id),
+            ),
             None => ("computer".into(), String::new()),
         };
         out.push(ChatInput {
@@ -215,6 +212,49 @@ fn inputs(
         }
     }
     Ok(out)
+}
+
+fn machine_name(db: &Database, target: &str) -> String {
+    crate::ssh::load_targets(db)
+        .into_iter()
+        .find(|it| it.id == target)
+        .map_or_else(|| target.to_owned(), |it| crate::ssh::machine_name(&it))
+}
+
+/// The SSH machine the chat `host` runs on.
+pub(crate) fn machine_of(db: &Database, host: &str) -> Option<String> {
+    let all = crate::ssh_remote::load_sessions(db);
+    let it = all.into_iter().find(|it| it.session_id == host)?;
+    Some(machine_name(db, &it.target_id))
+}
+
+/// How many background jobs the agents of `chats` say still run, by chat. One without is left out.
+pub(crate) async fn jobs_running(
+    db: &Arc<Mutex<Database>>,
+    chats: Vec<String>,
+) -> BTreeMap<String, usize> {
+    let mut asked = Vec::new();
+    {
+        let hosted = noyce_pty::list_active_sessions();
+        let db = db.lock().await;
+        for chat in chats {
+            let found = inputs(&db, Some(&chat), &hosted).unwrap_or_default();
+            asked.extend(found.into_iter().map(|it| (chat.clone(), it)));
+        }
+    }
+    let read = tokio::task::spawn_blocking(move || {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut out = BTreeMap::new();
+        for (chat, input) in asked {
+            let (tasks, _) = chat_tasks(&input, &now);
+            let running = tasks.iter().filter(|it| it.state == "running").count();
+            if running > 0 {
+                *out.entry(chat).or_default() += running;
+            }
+        }
+        out
+    });
+    read.await.unwrap_or_default()
 }
 
 /// Each log's jobs, kept between reads until Noyce ingests more of it.

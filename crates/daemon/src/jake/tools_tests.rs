@@ -108,6 +108,10 @@ async fn he_uses_the_chats_of_the_person_and_tells_what_came_back() {
     says(Assistant, "It divides by zero.", -10, SessionState::Idle).await;
     let seen = chat(list).await.unwrap();
     assert!(seen.contains("Empty carts (id codex:cart)"), "{seen}");
+    // Which computer it runs on is one thing, that the phone shows it another.
+    let here = super::spot::own_name(&*db.lock().await);
+    assert!(seen.contains(&format!("runs on {here}")), "{seen}");
+    assert!(!seen.contains("on their phone"), "{seen}");
     let seen = chat(json!({"op":"list","text":"nothing like it"})).await;
     assert_eq!(seen.unwrap(), "There is no such chat.");
     let read = chat(json!({"op":"read","chat":"empty carts"}))
@@ -158,6 +162,128 @@ async fn he_uses_the_chats_of_the_person_and_tells_what_came_back() {
     let done = [on_it, &size, &ok, "Done: Empty carts.\n\nFixed."];
     assert_eq!(news().await, done);
     assert_eq!(news().await, done, "told once");
+}
+
+#[test]
+fn a_chat_says_where_it_runs_and_what_still_runs_in_it() {
+    let row =
+        |repo: &str, shown: bool| json!({"state":"idle","repo_path":repo,"remote_exposed":shown});
+    let says = |row: &Value, jobs| super::chats::standing(row, jobs, "OMEN", Some("vm"));
+    assert_eq!(says(&row("C:/shop", false), 0), "idle, runs on OMEN");
+    let wsl = row(r"\\wsl.localhost\Ubuntu\home\a\shop", true);
+    let all = "waits for 2 jobs it runs in the background, runs on OMEN in WSL Ubuntu, can also be opened on their phone";
+    assert_eq!(says(&wsl, 2), all);
+    assert_eq!(
+        says(&row("ssh://me@vm/srv/shop", false), 0),
+        "idle, runs on vm"
+    );
+    let busy = json!({"state":"tool","repo_path":"/shop"});
+    assert_eq!(says(&busy, 2), "tool, runs on OMEN");
+}
+
+/// A chat whose agent does everything without asking: one yes of the person opens it to him,
+/// a no or their own settings close it, and he can never open it himself.
+#[tokio::test]
+async fn he_writes_in_a_chat_with_full_access_after_one_yes_that_can_be_taken_back() {
+    use crate::approvals::global;
+    use noyce_core::approval::{Decider, Decision};
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    {
+        let db = db.lock().await;
+        db.jake_add_session("his-write", None, "chat", "codex")
+            .unwrap();
+    }
+    let chat = json!({"id":"claude-code:release","title":"2.6.0"});
+    let may = async || {
+        let mut asked = None;
+        super::chats::may_write(&db, "his-write", &chat, "Is it done?", &mut asked).await
+    };
+    let decided = async |decision| {
+        let said = async {
+            loop {
+                let mut all = global().pending();
+                all.retain(|it| it.session_id == "his-write");
+                if let Some(card) = all.pop() {
+                    assert!(card.summary.contains("2.6.0"), "{}", card.summary);
+                    let detail = card.detail.as_deref().unwrap_or_default();
+                    assert!(detail.contains("Is it done?"), "{detail}");
+                    assert!(detail.contains("without asking"), "{detail}");
+                    global()
+                        .decide(&card.id, decision, Decider::Console)
+                        .unwrap();
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::join!(may(), said).0
+    };
+    decided(Decision::Deny).await.unwrap_err();
+    decided(Decision::Allow).await.unwrap();
+    // Asked once: no card, no wait.
+    let again = tokio::time::timeout(std::time::Duration::from_secs(2), may());
+    again.await.expect("asked again").unwrap();
+    let kept = db.lock().await.jake_settings().unwrap().writes_in;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (&*kept[0].chat, &*kept[0].title),
+        ("claude-code:release", "2.6.0")
+    );
+    // Another chat was not meant.
+    let other = json!({"id":"claude-code:other","title":"Other"});
+    assert!(!super::chats::writes_in(&*db.lock().await, &other));
+    // He cannot open one himself, and nobody can from a settings page: only take it back.
+    let mine = json!({"command":"jake_settings","with":{"change":{"writes_in":[]}}});
+    ask(&db, "his-write", "noyce_app", mine).await.unwrap_err();
+    let set = async |writes_in: Value| {
+        let request = json!({"type":"jake","op":"settings","settings":{"writes_in":writes_in}});
+        crate::remote::dispatch(&db, request).await
+    };
+    let more = json!([kept[0], {"chat":"claude-code:other","title":"Other","since":Utc::now()}]);
+    assert_eq!(set(more).await["type"], "error");
+    assert_ne!(set(json!([])).await["type"], "error");
+    assert!(!super::chats::writes_in(&*db.lock().await, &chat));
+}
+
+/// What he wrote in a chat of the person's is on their side there, marked as his, once.
+#[tokio::test]
+async fn what_he_wrote_in_a_chat_is_marked_and_the_same_words_of_the_person_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let db = db.lock().await;
+    let now = Utc::now();
+    super::chats::wrote(&db, "codex:cart", "Is it  done?", now).unwrap();
+    let said = |id: &str, after: i64, text: &str| {
+        let event = noyce_core::ChatEvent {
+            event_id: id.into(),
+            session_id: "codex:cart".into(),
+            turn_index: after,
+            role: noyce_core::ChatRole::User,
+            content: text.into(),
+            tool_name: None,
+            status: None,
+            created_at: now + chrono::Duration::seconds(after),
+        };
+        (after, event)
+    };
+    let mut rows = vec![
+        said("before", -600, "Is it done?"),
+        said("his", 3, "Is it done?"),
+        said("theirs", 900, "Is it done?"),
+        said("else", 4, "Go on"),
+    ];
+    super::chats::mark(&db, "codex:cart", &mut rows);
+    let marked: Vec<_> = rows
+        .iter()
+        .filter(|it| it.1.status.as_deref() == Some(super::chats::FROM_JAKE))
+        .map(|it| it.1.event_id.as_str())
+        .collect();
+    assert_eq!(marked, ["his"]);
+    let mut rows = vec![said("lies", 5, "Go on")];
+    rows[0].1.status = Some(super::chats::FROM_JAKE.into());
+    super::chats::mark(&db, "codex:cart", &mut rows);
+    assert_eq!(rows[0].1.status, None, "only what is on record counts");
 }
 
 #[tokio::test]

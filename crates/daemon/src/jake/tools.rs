@@ -159,7 +159,7 @@ pub(super) async fn run(
         let folder = launch.filter(|_| !his).map(|it| it.repo);
         remembering(db, args, his, folder, agent).await?
     } else if his && tool == "noyce_chat" {
-        Box::pin(super::chats::work(db, args)).await?
+        Box::pin(super::chats::work(db, host, args)).await?
     } else if his && tool == "noyce_app" {
         Box::pin(super::app::work(db, host, args)).await?
     } else if his && !matches!(tool, "noyce_jake" | "noyce_steps") {

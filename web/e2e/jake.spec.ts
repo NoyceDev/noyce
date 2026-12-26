@@ -264,6 +264,28 @@ test.describe('after a day with him', () => {
     if (process.env.JAKE_SHOTS) await page.screenshot({ path: `${process.env.JAKE_SHOTS}/replied.png` });
   });
 
+  test('his settings: a chat with full access that he may write in can be taken back', async ({ page }) => {
+    let chats = [{ chat: 'claude-code:a', title: 'Release', since: '2026-12-26T01:40:00Z' }];
+    const asked: unknown[] = [];
+    await page.route('**/api/v1/command', async (route) => {
+      const body = route.request().postDataJSON() as { type?: string; op?: string; settings?: { writes_in?: typeof chats } };
+      if (body.type !== 'jake') return route.fallback();
+      if (body.op === 'settings' && body.settings?.writes_in) { asked.push(body.settings.writes_in); chats = body.settings.writes_in; }
+      const reply = await route.fetch(body.op === 'settings' && body.settings?.writes_in ? { postData: { ...body, op: 'state' } } : {});
+      const json = await reply.json();
+      if (json.settings) json.settings.writes_in = chats;
+      return route.fulfill({ response: reply, json });
+    });
+    await open(page);
+    await page.locator('.jake-who').click();
+    await page.getByRole('button', { name: /Jake.s settings/ }).click();
+    const settings = page.getByRole('dialog', { name: 'Jake' });
+    await expect(settings.getByText('Writes in chats with full access')).toBeVisible();
+    await settings.getByRole('button', { name: 'Remove Release' }).click();
+    await expect(settings.getByText('Writes in chats with full access')).toHaveCount(0);
+    expect(asked).toEqual([[]]);
+  });
+
   test('his settings: nothing is trusted before the person confirms it', async ({ page }) => {
     await open(page);
     await page.locator('.jake-who').click();

@@ -70,7 +70,7 @@ mod tools_tests;
 
 pub(crate) use accounts::hosts;
 pub(crate) use chat::{HERE, folder, wrote_meanwhile};
-pub(crate) use chats::late;
+pub(crate) use chats::{late, mark};
 #[cfg(test)]
 pub(crate) use control::NOT_ON_PHONE;
 pub(crate) use control::command;

@@ -3648,6 +3648,7 @@ fn conversation_chat_with_seq_inner(
     let mut rows = db.conversation_chat_with_seq(id, limit, before)?;
     redact_chat_events_with_seq(&mut rows);
     crate::lead::mark(db, id, &mut rows);
+    crate::jake::mark(db, id, &mut rows);
     Ok(rows)
 }
 
@@ -3705,6 +3706,7 @@ fn conversation_chat_after_seq_inner(
     let mut rows = db.conversation_chat_after_seq(id, after_seq, limit)?;
     redact_chat_events_with_seq(&mut rows);
     crate::lead::mark(db, id, &mut rows);
+    crate::jake::mark(db, id, &mut rows);
     Ok(rows)
 }
 

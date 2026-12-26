@@ -26,6 +26,7 @@ export type JakeSettings = {
   chat_agent: string | null; chat_model: string | null; agent_order: string[]; claude_for: Use[]; daily_auto_start_cap: number; min_left_pct: number; concurrency: number; step_timeout_minutes: number;
   task_cap_input_tokens: number | null; day_cap_input_tokens: number | null; alerts: { scope: string; input_tokens: number | null; cost_usd: number | null }[];
   trusted: Record<string, string>; nudges: boolean; /** HH:MM:SS. */ morning_at: string | null; keep_days?: number | null; talks_in: { place: string }[]; stay: boolean;
+  /** Chats with full access he may write in. */ writes_in?: { chat: string; title: string; since: string }[];
 };
 type Place = { id: string; name: string };
 
@@ -179,6 +180,12 @@ export function JakeSettings({ source, connected, onOpen, onMeet }: { source: So
         {SENDS.map(([id, name]) => <Row key={id} title={name}><Switch label={name} on={Boolean(value.trusted[id])} disabled={phone && !value.trusted[id]} onChange={(on) => { if (on) setAsking({ action: id, name }); else void trust(id, false); }} /></Row>)}
         <Row title="Everything" desc={phone ? 'Turned on at your computer.' : 'Mail and invitations still wait for your yes.'}><Switch label="Everything" on={all} disabled={phone && !all} onChange={(on) => { if (on) setAsking({ action: 'everything', name: 'Everything' }); else void trust('everything', false); }} /></Row>
       </Group>
+
+      {(value.writes_in ?? []).length > 0 && (
+        <Group title="Writes in chats with full access">
+          {value.writes_in!.map((it) => <Row key={it.chat} title={it.title} desc="The agent there does everything without asking. Removed, he asks you again."><Remove name={it.title} onClick={() => void set({ writes_in: value.writes_in!.filter((other) => other.chat !== it.chat) })} /></Row>)}
+        </Group>
+      )}
 
       <Group><Row title="Meet Jake again" desc="His introduction, with what you chose."><button type="button" className="btn sm outline" onClick={() => void ask('settings', { settings: { met: false } }).then(onMeet)}>Show</button></Row></Group>
 

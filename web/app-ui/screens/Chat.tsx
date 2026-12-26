@@ -270,7 +270,7 @@ function UserMessage({ source, chatId, m, his, tapped, onOpen, onImageLoaded, bu
   }, [m.text]);
   return (
     <div className="bubble-wrap" data-ask={m.id} data-event-id={m.id} data-tapped={tapped || undefined}>
-      {his && <span className="said-by-jake"><JakeMark size={16} />Jake</span>}
+      {(his || m.fromJake) && <span className="said-by-jake"><JakeMark size={16} />Jake</span>}
       {m.fromLead && <span className="from-main-chat">From the main chat</span>}
       {side && <SideContextChip context={side}><ReplyMarkdown text={side.brief} /></SideContextChip>}
       {images > 0 && <HistoryImages source={source} chatId={chatId} eventId={m.id} count={images} onOpen={onOpen} onImageLoaded={onImageLoaded} buildGallery={buildGallery} names={names} label={`Pasted image, ${clock(m.at)}`} />}

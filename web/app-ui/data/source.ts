@@ -182,6 +182,8 @@ export interface Message {
   thought?: boolean;
   /** The main chat of this worker sent it, not the person. The daemon says so from its own record, never from the text. */
   fromLead?: boolean;
+  /** Jake wrote it here for the person. */
+  fromJake?: boolean;
   /** Monotonic SQLite row sequence for persistent Remote catch-up. */
   seq?: number;
   /** Known from its notification only: what the computer sends takes its place. */
