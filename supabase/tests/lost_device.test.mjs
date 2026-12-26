@@ -221,6 +221,37 @@ it('what the marker says only ever asks more of a device', async () => {
   }
 });
 
+it('a lost device cannot push its own name out, and when there is no room every device is in doubt', async () => {
+  const ANY = '0'.repeat(32);
+  const names = async (token, first, then) => {
+    let last;
+    for (const it of [...first, ...then]) {
+      const { status, body } = await step(token, it);
+      assert.equal(status, 200, JSON.stringify(body));
+      last = body;
+    }
+    return last;
+  };
+  const others = () => Array.from({ length: 40 }, () => ({ p_jake: hex(16), p_desktop: hex(16) }));
+  const lost = { p_jake: hex(16), p_desktop: hex(16) };
+  // The person says which one it was, and whoever has it takes the step 40 times for others.
+  let me = await on.account();
+  let said = await names((await on.signIn(me)).access_token, [lost], others());
+  // The other way round: 40 names are there before the person says which one it was.
+  me = await on.account();
+  const late = await names((await on.signIn(me)).access_token, others(), [lost]);
+  assert.deepEqual([said.step, late.step], [41, 41]);
+  for (const [list, id] of [['jake_devices', lost.p_jake], ['desktops', lost.p_desktop]]) {
+    assert.ok(said[list].includes(id), `${list} lost the name`);
+    for (const it of [said, late]) assert.deepEqual([it[list].includes(ANY), it[list].length, new Set(it[list]).size], [true, 32, 32], list);
+  }
+  // A few names leave nobody else in doubt, and the same one twice is there once.
+  me = await on.account();
+  const token = (await on.signIn(me)).access_token;
+  said = await names(token, [lost, lost, { p_jake: ANY }], [{ p_jake: ANY }]);
+  assert.deepEqual([said.jake_devices, said.desktops], [[ANY, lost.p_jake], [lost.p_desktop]]);
+});
+
 it('two devices that press at the same moment: one of them stays signed in', async () => {
   const me = await on.account();
   const all = [await on.signIn(me), await on.signIn(me), await on.signIn(me)];

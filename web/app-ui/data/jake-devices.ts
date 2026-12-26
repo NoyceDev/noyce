@@ -20,6 +20,8 @@ export type JakeConfirm = {
   /** On a phone or browser: the computer that makes the next key. It stays. */
   by?: string;
   staying: JakeDeviceStaying[];
+  /** The ids of those among them that were reported lost, and nobody said at the computer that they are back. */
+  lost?: string[];
   /** Since when this device knows the others only by itself, in seconds since 1970. */
   alone_since: number | null;
 };
@@ -254,7 +256,7 @@ export async function jakeDevices(source: Source, op: string, more: Record<strin
         confirm: {
           device: { ...gone, name: known[gone.id]?.name ?? gone.name, kind: known[gone.id]?.kind ?? gone.kind, me: gone.id === mine.id },
           me: mine.id, by: view.confirm.me, alone_since: mine.alone_since ?? null,
-          staying: await staying(known, view.confirm, mine.id),
+          staying: await staying(known, view.confirm, mine.id), lost: view.confirm.lost,
         },
       };
     }

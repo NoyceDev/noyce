@@ -308,7 +308,7 @@ test('a removal asks on the phone who stays, as the phone knows them, and the ne
     if (inside.op !== 'remove') return {};
     // The computer says which devices it would seal the next key for, under names of its own.
     const stay = state.devices.filter(one => one.id !== inside.device);
-    if (!inside.keep) return { confirm: { device: { ...state.devices.find(one => one.id === inside.device), name: 'whatever', me: false }, me: desk.id, staying: stay.map(one => ({ ...one, name: `${one.name}?` })), alone_since: 7 } };
+    if (!inside.keep) return { confirm: { device: { ...state.devices.find(one => one.id === inside.device), name: 'whatever', me: false }, me: desk.id, staying: stay.map(one => ({ ...one, name: `${one.name}?` })), lost: [laptop.id], alone_since: 7 } };
     // One call in the account: the closing list of the key that ends, the next key for those who
     // were confirmed and nobody else, and its first list.
     const kept = [desk, phone, laptop, lost].filter(one => inside.keep.some(it => it.id === one.id && it.key === one.key));
@@ -329,6 +329,8 @@ test('a removal asks on the phone who stays, as the phone knows them, and the ne
   assert.deepEqual(first.confirm.device, { id: lost.id, key: lost.key, kind: 'phone', name: 'Lost phone', me: false });
   assert.deepEqual([first.confirm.me, first.confirm.by, first.confirm.alone_since], [phone.id, desk.id, null]);
   assert.deepEqual(first.confirm.staying.map(one => [one.name, one.since, typeof one.first_seen]).sort(), [['Desk', true, 'number'], ['Laptop', true, 'number'], ['Phone', false, 'number']]);
+  // Which of them was reported lost, the computer knows.
+  assert.deepEqual(first.confirm.lost, [laptop.id]);
   // The person unticks the laptop: it goes in the same step, and the next key is sealed for
   // exactly the ones that were confirmed, each with the key that was shown.
   const keep = first.confirm.staying.filter(one => one.name !== 'Laptop').map(one => ({ id: one.id, key: one.key }));

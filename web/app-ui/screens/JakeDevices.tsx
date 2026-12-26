@@ -14,6 +14,9 @@ type Asked = { title: string; body: string; action: string; danger?: boolean; ty
 type Code = { title: string; code: string };
 /** A removal the person is asked about: the devices that stay, and the ones they said are not theirs. */
 export type Leaving = { confirm: JakeConfirm; out: string[]; again?: string };
+/** The question as it starts. One that was reported lost is not ticked: it stays only when the person says so. */
+export const leavingFrom = (next?: { confirm?: JakeConfirm; again?: string } | null): Leaving | null => (next?.confirm
+  ? { confirm: next.confirm, out: (next.confirm.lost ?? []).filter((id) => id !== next.confirm!.me && id !== next.confirm!.by), again: next.again } : null);
 const CONFIRM = 'start over';
 export const KINDS: Record<string, string> = { computer: 'Computer', phone: 'Phone', browser: 'Browser' };
 // What a removal does not do. The step that does all of it is right below the list (LostDevice.tsx).
@@ -122,7 +125,7 @@ export function JakeDevices({ source, computers: homes }: { source: Source; comp
   // not finished, it finishes that one.
   const remove = async (it: JakeDevice, keep?: { id: string; key: string }[]) => {
     const next = await codeFrom('Your recovery code has changed', 'remove', keep ? { device: it.id, keep } : { device: it.id });
-    setLeaving(next?.confirm ? { confirm: next.confirm, out: [], again: next.again } : null);
+    setLeaving(leavingFrom(next));
     setSaid(next?.removed ? gone(it.name) : '');
   };
 
@@ -275,6 +278,7 @@ function WhoStays({ leaving: { confirm, out, again }, here, onOut }: { leaving: 
                 <span>
                   <span className="who-stays-name">{it.name}</span>
                   <span className="set-desc">{KINDS[it.kind] ?? 'Device'}{fixed && `, ${fixed}`}. {seen}{listedAs(it.renamed)}</span>
+                  {confirm.lost?.includes(it.id) && <span className="who-stays-check">It was reported lost. Tick it only if you have it back.</span>}
                   {it.since && <span className="who-stays-check">Check this one: {confirm.device.name} could have added it.</span>}
                 </span>
               </label>

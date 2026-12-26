@@ -169,6 +169,25 @@ begin
 end;
 $$;
 
+-- One more lost device next to the ones that were named before. None of them is ever dropped: any
+-- device that is signed in takes the step, so the lost one could push its own name out. The last of
+-- the 32 places is for all zeros, which says that nobody knows which one it was: every device is in
+-- doubt then.
+create or replace function public.noyce_lost_names(p_names text[], p_name text)
+returns text[]
+language sql
+immutable
+set search_path = ''
+as $$
+  select case
+    when p_name is null or p_name = any(p_names) then p_names
+    when p_name = repeat('0', 32) or cardinality(p_names) < 31 then (p_name || p_names)[1:32]
+    when repeat('0', 32) = any(p_names) then p_names
+    else (repeat('0', 32) || p_names)[1:32]
+  end;
+$$;
+revoke all on function public.noyce_lost_names(text[],text) from public, anon, authenticated;
+
 -- What a computer or phone asks at every contact: whether a device was lost, and which sign-ins
 -- the account has now, so the others can tell the person about a new one. `signed_out` (401) says
 -- that the sign-in of the one that asks was ended.
@@ -236,8 +255,8 @@ begin
     values (me, 1, p_press, p_name, array_remove(array[p_desktop], null), array_remove(array[p_jake], null))
   on conflict (user_id) do update set
     step = l.step + 1, at = now(), press = excluded.press, name = excluded.name,
-    desktops = (excluded.desktops || l.desktops)[1:32],
-    jake_devices = (excluded.jake_devices || l.jake_devices)[1:32];
+    desktops = public.noyce_lost_names(l.desktops, p_desktop),
+    jake_devices = public.noyce_lost_names(l.jake_devices, p_jake);
   return public.noyce_lost_state();
 end;
 $$;

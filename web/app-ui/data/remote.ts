@@ -633,7 +633,7 @@ export class RemoteLink {
       // An account directory without the newer column answers without it.
       const [answer, lost] = await Promise.all([withAccepting.error ? read('id,name,last_seen_at,remote_enabled') : withAccepting, lostComputers(this.deps.supabase, owner)]);
       return { ...answer, lost };
-    }) as { lost: string[]; data: { id: string; name: string; last_seen_at: string; remote_enabled: boolean; accepting?: boolean | null }[] | null; error: unknown };
+    }) as { lost: (id: string) => boolean; data: { id: string; name: string; last_seen_at: string; remote_enabled: boolean; accepting?: boolean | null }[] | null; error: unknown };
     if (hosts.error) throw new Error('Directory unavailable');
     const nowMs = Date.now();
     this.hostsAt = nowMs;
@@ -646,7 +646,7 @@ export class RemoteLink {
         online: Number.isFinite(Date.parse(h.last_seen_at)) && nowMs - Date.parse(h.last_seen_at) < ONLINE_WINDOW_MS,
         remoteEnabled: Boolean(h.remote_enabled),
         accepting: typeof h.accepting === 'boolean' ? h.accepting : null,
-        lost: hosts.lost.includes(h.id),
+        lost: hosts.lost(h.id),
       }));
   }
 

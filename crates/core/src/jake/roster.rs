@@ -19,8 +19,9 @@
 //! - **After a lost device** a device with Jake's key is not enough: the lost one has it too. From
 //!   then on a computer takes a next key, a yes ([`super::lost`]) and its own removal only from a
 //!   device it knew before that, or that the person let in or confirmed there
-//!   ([`Memory::trust`]). Who sealed a key and who said a yes is proven from device to device;
-//!   what a list says is not, because every device with the key can write one.
+//!   ([`Memory::trust`]), for as long as every list names that device. Who sealed a key and who
+//!   said a yes is proven from device to device; what a list says is not, because every device
+//!   with the key can write one.
 //! - **A device that removes itself** made the next key, so it could keep it. Remove a device you
 //!   do not trust from another one.
 //! - **Somebody who is only signed in** (a stolen password) reads nothing and changes nothing of
@@ -318,6 +319,14 @@ impl Memory {
         }
     }
 
+    /// Every device that is not on `list` was taken off, so none of them counts here any more: not
+    /// when somebody writes it onto a later list either.
+    pub fn only(&mut self, list: &Roster) {
+        for (id, known) in &mut self.0 {
+            known.sure &= list.member(id).is_some();
+        }
+    }
+
     /// Whether a key or a yes of this device counts here after a lost device.
     #[must_use]
     pub fn trusts(&self, id: &str) -> bool {
@@ -326,8 +335,10 @@ impl Memory {
 
     /// Takes a list this device opened. Devices it sees for the first time are remembered as the
     /// list names them. For the others the list is answered with the name and kind this device
-    /// knows, and `true` when the list called one of them something else.
+    /// knows, and `true` when the list called one of them something else. Who is not on it does
+    /// not count here any more ([`Memory::only`]).
     pub fn take(&mut self, list: &Roster, now: i64) -> (Roster, bool) {
+        self.only(list);
         let mut mine = list.clone();
         let mut differs = false;
         for device in &mut mine.devices {
@@ -635,6 +646,11 @@ mod tests {
         new.inherit(&memory.handed(&list)).unwrap();
         assert!(new.trusts(&laptop().id) && !new.trusts(&phone().id));
         assert_eq!(new.get(&laptop().id).unwrap().first_seen, 1);
+        // Taken off, it does not count any more, and a list that has it again changes nothing.
+        new.trust(&phone().id);
+        new.take(&roster(), 300);
+        new.take(&list, 400);
+        assert!(new.trusts(&laptop().id) && !new.trusts(&phone().id));
         // One was lost, and then one nobody can name.
         new.trust(&phone().id);
         new.doubt(Some(&laptop().id));
