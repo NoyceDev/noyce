@@ -882,7 +882,10 @@ impl House {
         if self.gave_back(seat, &told).await {
             return;
         }
-        let theirs = told.position > mark.position;
+        // The account counts on when he is started over. Nothing was written since, and no other
+        // computer can have another Jake.
+        let empty = told.swept == told.position && seat.alone();
+        let theirs = told.position > mark.position && !empty;
         if !mark.follows && !mark.mine {
             let mut choose = theirs && self.has_own().await;
             if choose && self.world.is_copy() {
