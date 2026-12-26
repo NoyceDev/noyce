@@ -15,6 +15,7 @@
 ### Fixes
 
 - Messages to a Claude Code chat that was left alone for a while arrive again. Claude shortens such a chat by itself, and Noyce took that for work, so every message stayed "Queued" until something was typed in the agent terminal.
+- Antigravity no longer counts as signed out because it says so for a moment while it starts. Jake and scheduled tasks stopped and asked for a sign-in although nothing was wrong. The same goes for Codex while it tries a refused request again, and for these words in an answer or a command. A real sign-out is still noticed, and a message no longer lands in Antigravity's sign-in menu.
 - "My laptop" no longer means the server Jake happens to be on.
 - "Open its chat" under Jake's message opens a chat on another computer, on the desktop and on the phone.
 - An agent keeps your browser, with your tabs and sign-ins, while you look at another chat or minimize Noyce. Before, it was given a hidden, empty browser without a word. When it does work in the hidden one, because no Noyce window is open, it is told so.
