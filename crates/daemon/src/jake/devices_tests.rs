@@ -1879,6 +1879,14 @@ async fn an_older_key_ends_after_30_days_whatever_the_account_says_is_left() {
     assert_eq!(floor(&a), 1);
     look_at(&cloud, &mut a, 401 * DAY).await;
     assert_eq!(floor(&a), 2);
+    // So has one that was on for two days before.
+    let (cloud, mut a) = after_a_removal().await;
+    for days in [2, 33] {
+        look_at(&cloud, &mut a, 100 + days * DAY).await;
+        assert_eq!(floor(&a), 1, "{days}");
+    }
+    look_at(&cloud, &mut a, 100 + 34 * DAY).await;
+    assert_eq!(floor(&a), 2);
 }
 
 #[tokio::test]

@@ -1100,7 +1100,13 @@ fn end_older(state: &mut State, now: DateTime<Utc>) {
         };
     } else if !(0..HOUR).contains(&passed) {
         // After a long time off, the computer that has him still gets a day to seal what is left.
-        had.seconds += passed.clamp(0, OLDER_HOLDS - 24 * HOUR);
+        let last_day = OLDER_HOLDS - 24 * HOUR;
+        let counted = had.seconds.saturating_add(passed.max(0));
+        had.seconds = if had.seconds < last_day {
+            counted.min(last_day)
+        } else {
+            counted
+        };
         had.at = now;
     }
     if had.seconds >= OLDER_HOLDS {
