@@ -799,9 +799,9 @@ impl House {
                 }
             };
             if due {
-                let met = self.is_met().await;
-                self.state().asked = met.then_some(now);
-                if met {
+                let used = self.is_used().await;
+                self.state().asked = used.then_some(now);
+                if used {
                     self.world.set_up().await;
                 }
             }
@@ -845,6 +845,13 @@ impl House {
         let own = |mark: &mut Mark| (mark.follows, mark.old_copy) = (false, false);
         self.account.set_mark(own).await?;
         self.mirror(None).await
+    }
+
+    /// Whether he may move into the account from here by himself. Where he is off (a server that
+    /// only runs agents) he would be there first, in front of the one the person talks to.
+    async fn is_used(&self) -> bool {
+        let settings = store(&self.db, Database::jake_settings).await;
+        settings.is_ok_and(|it| it.met && it.enabled)
     }
 
     async fn is_met(&self) -> bool {

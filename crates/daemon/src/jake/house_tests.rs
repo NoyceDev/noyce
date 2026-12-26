@@ -802,6 +802,36 @@ async fn before_the_storage_is_there_he_goes_on_here_and_then_moves_in_by_himsel
     assert_eq!(one.world.count("arrive first"), 1, "it is said once");
 }
 
+/// A server that only runs agents was updated first, and its unused Jake took the place in the
+/// account before the one the person talks to.
+#[tokio::test]
+async fn where_he_is_off_he_does_not_move_into_the_account_first() {
+    alone!("where_he_is_off_he_does_not_move_into_the_account_first");
+    let cloud = Cloud::new(1, 0);
+    let one = Computer::new(&cloud, 1, 1, 0).await;
+    one.hears("m1").await;
+    one.sit(Seat::Without);
+    let turned = async |on: bool| {
+        let db = one.db.lock().await;
+        let mut settings = db.jake_settings().unwrap();
+        settings.enabled = on;
+        db.jake_set_settings(&settings).unwrap();
+        drop(db);
+        one.house.reorder(&settings);
+    };
+    turned(false).await;
+    run(&cloud, &[&one], 7_300).await;
+    assert_eq!(one.world.count("set_up"), 0);
+    assert!(one.house.here(), "he stays usable on this computer");
+    turned(true).await;
+    run(&cloud, &[&one], 5).await;
+    assert_eq!(
+        one.world.count("set_up"),
+        1,
+        "turned on, he moves in at once"
+    );
+}
+
 #[tokio::test]
 async fn where_two_of_him_meet_the_person_says_which_one_goes_on() {
     alone!("where_two_of_him_meet_the_person_says_which_one_goes_on");
