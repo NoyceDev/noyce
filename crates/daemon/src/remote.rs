@@ -7605,23 +7605,32 @@ mod tests {
         assert_eq!(own(&delta, "sessions"), ["s-delta-1"]);
 
         // Chat delta: unchanged cursor returns empty, older cursor with after_turn filters
-        let chat_full = dispatch(
-            &db,
-            json!({"type":"chat","session_id":"s-delta-1","limit":50}),
-        )
-        .await;
-        let chat_cursor = chat_full["cursor"]
-            .as_str()
-            .expect("chat cursor")
-            .to_owned();
-        assert_eq!(chat_full["events"].as_array().unwrap().len(), 2);
-        let chat_empty = dispatch(
-            &db,
-            json!({"type":"chat","session_id":"s-delta-1","since":chat_cursor,"after_turn":2}),
-        )
-        .await;
-        assert_eq!(chat_empty["delta"], true);
-        assert_eq!(chat_empty["events"], json!([]));
+        // Tests beside this one move the cursor too, and then the last turn is sent again: ask until
+        // nothing came between the two questions.
+        let mut quiet = None;
+        for _ in 0..200 {
+            let chat_full = dispatch(
+                &db,
+                json!({"type":"chat","session_id":"s-delta-1","limit":50}),
+            )
+            .await;
+            assert_eq!(chat_full["events"].as_array().unwrap().len(), 2);
+            let cursor = chat_full["cursor"]
+                .as_str()
+                .expect("chat cursor")
+                .to_owned();
+            let again = dispatch(
+                &db,
+                json!({"type":"chat","session_id":"s-delta-1","since":cursor,"after_turn":2}),
+            )
+            .await;
+            assert_eq!(again["delta"], true);
+            if again["events"] == json!([]) {
+                quiet = Some(cursor);
+                break;
+            }
+        }
+        let chat_cursor = quiet.expect("an unchanged cursor brings no events");
 
         crate::changes::notify_messages(vec!["s-delta-1".into()]);
         let chat_delta = dispatch(
