@@ -31,3 +31,20 @@ test('stored or empty text keeps what is shown for a moment and shows nothing ne
   // The last reply of the turn before is never shown as a new one.
   assert.equal(nextGrowing(null, answer({ stored: true, last: 'a1' }), 'Old.'), null);
 });
+
+test('a clipped Codex screen fragment gives way to the commentary already saved in the same turn', () => {
+  const full = 'The approved changes are pushed in `69c11cac`. Local type checking, lint, Clippy, and the browser smoke tests passed. GitHub has no failures so far.';
+  const fragment = { text: 'in `69c11cac`. Local type checking, lint, Clippy, and the\nbrowser smoke tests passed.', last: 'a1' };
+  const sameTurn = [m('u1', 'user'), m('a1', 'assistant', { text: full }), m('t1', 'tool')];
+  assert.equal(isFinished(fragment, sameTurn, true), true);
+  assert.equal(isFinished(fragment, sameTurn), false);
+  assert.equal(isFinished(fragment, [...sameTurn, m('u2', 'user')], true), false);
+  assert.equal(isFinished({ ...fragment, text: 'tests passed.' }, sameTurn, true), false);
+  assert.equal(isFinished({ ...fragment, text: fragment.text + ' Working on the next step.' }, sameTurn, true), false);
+});
+
+test('an unchanged live frame keeps its old anchor when the stored transcript moves ahead', () => {
+  const shown = { text: 'One.', last: 'a1' };
+  assert.equal(nextGrowing(shown, answer({ last: 'a2' }), shown.text), shown);
+  assert.deepEqual(nextGrowing(shown, answer({ last: 'a2' }), 'One. Two.'), { text: 'One. Two.', last: 'a2' });
+});
