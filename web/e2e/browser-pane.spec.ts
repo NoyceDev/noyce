@@ -188,7 +188,7 @@ for (const width of [1440, 390]) {
     const phone = width === 390;
     await prepareBrowser(page, width);
     await openApp();
-    if (phone) await page.getByRole('button', { name: 'Chats', exact: true }).click();
+    if (phone) await page.getByRole('button', { name: 'Home', exact: true }).click();
     const poll = page.waitForRequest((request) => request.method() === 'POST'
       && request.url().endsWith('/api/v1/command') && request.postDataJSON().type === 'browser_poll');
     await page.locator('.chat-row').first().click();
@@ -544,7 +544,7 @@ for (const width of [1440, 390]) {
     }
 
     await openApp();
-    if (phone) await page.getByRole('button', { name: 'Chats', exact: true }).click();
+    if (phone) await page.getByRole('button', { name: 'Home', exact: true }).click();
     const changes = page.waitForResponse((response) => response.url().endsWith('/api/v1/command') && response.request().postDataJSON()?.type === 'session_changes');
     await page.locator('.chat-row').first().click();
     const pane = page.getByRole('region', { name: 'Browser preview' });
@@ -685,7 +685,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       } } });
     });
     await openApp();
-    if (phone) await page.getByRole('button', { name: 'Chats', exact: true }).click();
+    if (phone) await page.getByRole('button', { name: 'Home', exact: true }).click();
     await page.locator('.chat-row').first().click();
     if (phone) await page.getByRole('button', { name: 'Show overview', exact: true }).click();
     await browserRow(page).click();

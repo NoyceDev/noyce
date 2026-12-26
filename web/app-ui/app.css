@@ -403,7 +403,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 /* Sidebar */
 /* In a low window, or under a stack of approvals, the chats keep a few rows and the whole bar scrolls. */
 .sidebar { flex-shrink: 0; display: flex; flex-direction: column; padding: 0 var(--s3); min-width: 0; overflow: hidden auto; }
-.sidebar > .nav-row { flex-shrink: 0; }
+:is(.sidebar, .nav-rows) > .nav-row { flex-shrink: 0; }
 .new-chat { height: var(--h-md); display: flex; align-items: center; gap: 10px; padding: 0 14px; border-radius: 10px; background: var(--hover); border: 1px solid var(--line-strong); color: var(--text); font-weight: 500; }
 .new-chat:hover { background: var(--selected); }
 .nav-row { height: 36px; width: 100%; display: flex; align-items: center; gap: 10px; padding: 0 14px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); text-align: left; text-decoration: none; }
@@ -1157,7 +1157,7 @@ a.btn { text-decoration: none; cursor: pointer; }
 @media (max-width: 760px) {
   .mobile-tool-nav { display: flex; align-items: center; gap: var(--s3); position: fixed; top: var(--top-bar); left: 0; right: 0; height: 44px; padding-inline: var(--s2); background: var(--panel); z-index: 45; border-bottom: 1px solid var(--line); }
   .chat-workspace .pane-actions, .chat-workspace .add-pane, .titlebar .history-button { display: none; }
-  /* In an open chat the tabs are hidden; Show sidebar opens the chat list, where they return. */
+  /* In an open chat the tabs are hidden; Home, where they return, is one tap back. */
   .tabs[data-in-chat='true'] { display: none; }
   /* While the keyboard is open (ui/touch-keyboard.ts) the tabs step aside, so the message box sits
      right above it. */
@@ -1233,7 +1233,9 @@ a.btn { text-decoration: none; cursor: pointer; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
 
-/* Phone: the sidebar becomes the Chats tab; bottom tabs appear */
+/* What the sidebar opens. On a phone it is a row to swipe under what goes on now. */
+.nav-rows { display: contents; }
+/* Phone: the sidebar becomes Home; bottom tabs appear */
 .tabs { display: none; }
 @media (max-width: 760px) {
   .titlebar .today { display: none; }
@@ -1245,9 +1247,22 @@ a.btn { text-decoration: none; cursor: pointer; }
   .resizer { display: none; }
   .sidebar, .overview, .diff-pane { position: fixed; top: var(--top-bar); bottom: calc(64px + env(safe-area-inset-bottom)); left: 0; right: 0; width: auto !important; max-width: none; margin: 0; z-index: 30; border-radius: 0; background: var(--canvas); }
   .diff-pane { z-index: 31; }
-  .sidebar { z-index: 32; }
+  /* Home is the page itself, below what waits for an answer. One list scrolls, not a list in a list. */
+  .body { position: relative; }
+  .body[data-sidebar-open='true'] > :not(.sidebar-shell) { visibility: hidden; }
+  .sidebar { position: absolute; inset: 0; z-index: 32; padding-bottom: 0; }
+  .sidebar-tree-wrap { flex: none; min-height: 0; }
+  .sidebar .tree { overflow: visible; flex: none; }
   /* The tabs below have these; the room goes to the chats. */
-  .sidebar > .nav-row[data-tab] { display: none; }
+  .sidebar .nav-row[data-tab] { display: none; }
+  .nav-rows { display: flex; gap: var(--s2); flex: none; margin: 0 calc(-1 * var(--s3)); padding: var(--s2) var(--s3); overflow-x: auto; scrollbar-width: none; }
+  .nav-rows > .nav-row { width: auto; flex: none; margin: 0; padding-inline: var(--s3); gap: var(--s2); background: var(--panel); border: 1px solid var(--line); border-radius: 22px; }
+  .home-now + .nav-rows { margin-top: var(--s3); }
+  .home-now .section-head { margin: var(--s2) 0 0; font-weight: 400; }
+  .home-now .chat-row-wrap { margin-left: 0; }
+  .home-now .chat-row .hit { margin-left: calc(7px + var(--s2)); }
+  /* Always under the thumb. */
+  .sidebar > .nav-row[aria-label='New chat'] { order: 1; position: sticky; bottom: var(--s3); margin: auto 0 var(--s3); min-height: 52px; justify-content: center; border-radius: 26px; background: var(--accent); color: var(--on-accent); font-weight: 600; z-index: 2; box-shadow: 0 var(--s3) 0 var(--s3) var(--canvas); }
   .app:has(> .tabs[data-in-chat='true']) :is(.overview, .diff-pane) { bottom: env(safe-area-inset-bottom); }
   .panel { border-radius: 0; border-width: 0; box-shadow: none; }
   .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 64px; border-top: 1px solid var(--line); flex-shrink: 0; padding-bottom: env(safe-area-inset-bottom); }
@@ -5174,9 +5189,11 @@ button.turn-files:hover > span:first-of-type { text-decoration: underline; text-
   .jake-check { min-height: 44px; }
 }
 @media (max-width: 760px) {
-  .tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .titlebar[data-jake] :is(.bar-secondary, .profile-switcher-wrap), .titlebar[data-jake] > :is(.spacer, .profile-switcher-wrap) { display: none; }
   .titlebar[data-jake] > .sidebar-toggle { margin-left: 0 !important; }
+  /* Home's own bar: nothing of the page it covers. */
+  .titlebar[data-home] > svg[role='img'] { display: block; flex: none; margin-left: var(--s2); }
+  .titlebar[data-home] > :is(.titlebar-jake, .titlebar-workspace-actions) { display: none; }
   .titlebar-jake { flex: 1; justify-content: space-between; margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {

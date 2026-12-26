@@ -23,7 +23,7 @@ async function openManagedChat(page: Page, openApp: (hash?: string) => Promise<v
     return route.fulfill({ response, json: body });
   });
   await openApp();
-  if (width < 761) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  if (width < 761) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   await page.locator('.chat-row').first().click();
   const box = page.getByRole('textbox', { name: 'Message' });
   // The box may still be settling on the chat it opened: fill until its focused controls are there.

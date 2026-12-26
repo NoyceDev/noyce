@@ -542,10 +542,10 @@ test('PR 4A QA: phone 390px Tasks (stress)', async ({ page }) => {
   await page.screenshot({ path: path.join(screenshotDir, 'phone-tasks-390-dark.png') });
 });
 
-test('PR 4A QA: phone 390px Hosts tab', async ({ page }) => {
+test('PR 4A QA: phone 390px Hosts from Home', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mountPr4aApp(page, 'normal', 'dark');
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Hosts' }).click();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Hosts' }).click();
   // On the computer itself the card is the one Remote switch, named as in Settings and the tray.
   const hub = page.locator('.mobile-hub-page');
   await expect(hub).toContainText('This computer');

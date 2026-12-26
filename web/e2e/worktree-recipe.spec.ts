@@ -4,7 +4,7 @@ import { test, expect } from './fixtures';
 
 async function openFirstChat(page: Page) {
   const phone = (page.viewportSize()?.width ?? 1280) < 761;
-  if (phone) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  if (phone) await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   await expect(page).toHaveURL(/#\/chat\//);
 }

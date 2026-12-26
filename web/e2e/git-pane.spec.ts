@@ -53,7 +53,7 @@ test('desktop: consolidated toolbar opens dockable Git pane with Branches collap
 test('phone (390px): Git button opens full-screen Git sheet', async ({ page, openApp }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp();
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   const firstChat = page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first();
   await expect(firstChat).toBeVisible();
   await firstChat.click();
@@ -127,7 +127,7 @@ test('phone: Push is enabled on a branch with an origin without opening Overview
     return route.continue();
   });
   await openApp();
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
   const gitPane = page.locator('[data-pane="git"]');
@@ -151,7 +151,7 @@ test('phone: Changes load and refresh after a commit without opening Overview', 
     return route.continue();
   });
   await openApp();
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
   await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
   await page.getByRole('region', { name: 'Session Git toolbar' }).locator('.st-git-btn').click();
   const gitPane = page.locator('[data-pane="git"]');

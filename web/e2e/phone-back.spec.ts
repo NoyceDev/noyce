@@ -6,13 +6,12 @@ test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 812 }
 
 const back = (page: import('@playwright/test').Page) => page.evaluate(() => (window as unknown as { noyceBack(): boolean }).noyceBack());
 
-test('back closes what is open, then goes from a chat to the chats, then leaves the app', async ({ page, openApp }) => {
+test('back closes what is open, then goes from a chat to Home, then leaves the app', async ({ page, openApp }) => {
   await openApp();
   const tabs = page.getByRole('navigation', { name: 'Main' });
   await expect(tabs).toBeVisible();
   expect(await back(page)).toBe(false);
 
-  await tabs.getByRole('button', { name: 'Chats' }).click();
   const chats = page.getByRole('navigation', { name: 'Projects and chats' });
   await chats.locator('.chat-row, [data-session-id], a[href^="#/chat/"]').first().click();
   const reply = page.getByRole('button', { name: 'Copy reply' }).first();
@@ -27,14 +26,14 @@ test('back closes what is open, then goes from a chat to the chats, then leaves 
   await page.getByRole('button', { name: 'Show overview' }).click();
   await expect(page.getByRole('button', { name: 'Back to chat', exact: true })).toBeVisible();
   expect(await back(page)).toBe(true);
-  await expect(page.getByRole('button', { name: 'Back to chats' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Back to Home' })).toBeVisible();
   await expect(chats).toBeHidden();
   expect(await back(page)).toBe(true);
   await expect(chats).toBeVisible();
   expect(await back(page)).toBe(false);
 });
 
-test('back leaves a settings page for the list, the list for the app, and any other tab for Home', async ({ page, openApp }) => {
+test('back leaves a settings page for the list, the list for the app, and any other tab for Home, New chat too', async ({ page, openApp }) => {
   await openApp();
   const tabs = page.getByRole('navigation', { name: 'Main' });
   await tabs.getByRole('button', { name: 'Tasks' }).click();
@@ -49,6 +48,11 @@ test('back leaves a settings page for the list, the list for the app, and any ot
   expect(await back(page)).toBe(true);
   await expect(settings).toHaveCount(0);
   expect(await back(page)).toBe(true);
-  await expect(tabs.getByRole('button', { name: 'Tasks' })).not.toHaveAttribute('aria-current', 'page');
+  const home = page.getByRole('navigation', { name: 'Projects and chats' });
+  await expect(home).toBeVisible();
+  await home.getByRole('button', { name: 'New chat', exact: true }).click();
+  await expect(home).toBeHidden();
+  expect(await back(page)).toBe(true);
+  await expect(home).toBeVisible();
   expect(await back(page)).toBe(false);
 });

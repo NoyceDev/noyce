@@ -153,7 +153,7 @@ for (const [name, width] of [['desktop', 1280], ['phone', 390]] as const) {
       return route.continue();
     });
     await openApp();
-    if (name === 'phone') await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    if (name === 'phone') await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
     await page.locator('.chat-row').first().click();
     const overview = page.getByRole('complementary', { name: 'Overview' });
     const archive = overview.getByRole('button', { name: 'Archive worktree' });

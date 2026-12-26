@@ -9,6 +9,7 @@
 
 ### Improvements
 
+- The phone opens on Home: the chats that wait for you, the ones at work, your last chats and your projects on one page, with New chat always at the bottom, under your thumb. Every screen has a way back to it. Hosts is on Home now, so there are four tabs instead of five.
 - Jake works with the chats on all your computers, not only on the one he is on. He finds one by its name, its project or what was said in it, reads it, writes there, opens and stops chats, and brings the answer back. Name a computer and he does the rest of Noyce there too. A computer that does not answer he names, instead of saying that a chat does not exist. Both computers need Remote on and this version.
 - Agents reach for Noyce's tools by themselves more often. They are now told when each one fits, such as the browser for checking a page or your limits before long work, so you do not have to name them.
 

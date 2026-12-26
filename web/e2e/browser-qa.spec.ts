@@ -10,7 +10,7 @@ async function openBrowser(page: import('@playwright/test').Page, width: number)
   if (width === 1440) {
     await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: 'Browser', exact: true }).click();
   } else {
-    if (width === 390) await page.getByRole('button', { name: 'Chats', exact: true }).click();
+    if (width === 390) await page.getByRole('button', { name: 'Home', exact: true }).click();
     await page.locator('.chat-row').first().click();
     // Phones and tablets start with the Overview closed.
     await page.getByRole('button', { name: 'Show overview', exact: true }).click();
@@ -282,7 +282,7 @@ test('PR 4B-UI QA: 390px Phone Browser viewport (Dark & Light, WCAG AA)', async 
   await page.setViewportSize({ width: 390, height: 844 });
   await seedQaData(page);
   await openApp();
-  await page.getByRole('button', { name: 'Chats', exact: true }).click();
+  await page.getByRole('button', { name: 'Home', exact: true }).click();
   await page.locator('.chat-row').first().click();
   await page.getByRole('button', { name: 'Show overview', exact: true }).click();
   await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: /^Browser\b/ }).click();
