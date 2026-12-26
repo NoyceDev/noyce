@@ -331,7 +331,7 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
             : snoozedChats ? <EmptyState size="inline" title="No snoozed chats." />
             : snoozed > 0 ? <EmptyState size="inline" title="Your chats are snoozed." />
             : hiddenTemp + hiddenArchived > 0 ? <EmptyState size="inline" title="Your chats are in hidden folders." />
-              : <EmptyState size="inline" title={emptyChatListText(sharing?.unshared ?? 0, sharing?.failed)}
+              : <EmptyState size="inline" title={allDevices ? 'No chats on this device.' : emptyChatListText(sharing?.unshared ?? 0, sharing?.failed)}
                 action={sharing?.failed && <button type="button" className="btn sm outline" onClick={() => announceChange(source, ['chats'])}>Try again</button>} />)}
         {listed.map((g, i) => {
           // A pinned chat is always in sight: its project is shown, open, with all its pins.
