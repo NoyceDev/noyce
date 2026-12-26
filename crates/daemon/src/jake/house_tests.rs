@@ -1205,32 +1205,35 @@ async fn a_big_first_move_shows_how_far_it_is_and_goes_on_where_it_stopped() {
 #[tokio::test]
 async fn a_computer_that_just_joined_does_not_take_him_from_one_that_worked_alone() {
     alone!("a_computer_that_just_joined_does_not_take_him_from_one_that_worked_alone");
-    let cloud = Cloud::new(3, 1);
-    // Two devices as far as the first one knows: itself and the phone, which lets the second in.
-    let one = Computer::new(&cloud, 1, 3, 1).await;
-    let mut before = seat(1, 3, 1, 1);
-    before.devices.retain(|it| it.id != id(2));
-    before.roster_version = 2;
-    one.sit(Seat::In(Arc::new(before)));
-    cloud.kept().roster = 2;
-    one.hears("m1").await;
-    run(&cloud, &[&one], 300).await;
-    assert_eq!(standings(&[&one]), [Standing::Alone]);
-    cloud.kept().roster = 3;
-    let two = Computer::new(&cloud, 2, 3, 1).await;
-    for _ in 0..40 {
-        run(&cloud, &[&one, &two], 1).await;
-        if one.world.count("follow") > 0 {
-            // It reads the new list as soon as the account says there is one.
-            one.sit(Seat::In(Arc::new(seat(1, 3, 1, 1))));
+    // However long ago the first one looked last.
+    for since in [0, 8, 16, 24] {
+        let cloud = Cloud::new(3, 1);
+        // Two devices as far as the first one knows: itself and the phone, which lets the second in.
+        let one = Computer::new(&cloud, 1, 3, 1).await;
+        let mut before = seat(1, 3, 1, 1);
+        before.devices.retain(|it| it.id != id(2));
+        before.roster_version = 2;
+        one.sit(Seat::In(Arc::new(before)));
+        cloud.kept().roster = 2;
+        one.hears("m1").await;
+        run(&cloud, &[&one], 300 + since).await;
+        assert_eq!(standings(&[&one]), [Standing::Alone]);
+        cloud.kept().roster = 3;
+        let two = Computer::new(&cloud, 2, 3, 1).await;
+        for _ in 0..40 {
+            run(&cloud, &[&one, &two], 1).await;
+            if one.world.count("follow") > 0 {
+                // It reads the new list as soon as the account says there is one.
+                one.sit(Seat::In(Arc::new(seat(1, 3, 1, 1))));
+            }
         }
+        run(&cloud, &[&one, &two], 120).await;
+        assert_eq!(
+            standings(&[&one, &two]),
+            [Standing::Holder, Standing::Standby]
+        );
+        assert!(two.knows("m1").await);
     }
-    run(&cloud, &[&one, &two], 120).await;
-    assert_eq!(
-        standings(&[&one, &two]),
-        [Standing::Holder, Standing::Standby]
-    );
-    assert!(two.knows("m1").await);
 }
 
 /// The recovery code brings him to a second computer. The first one was the only device, and
