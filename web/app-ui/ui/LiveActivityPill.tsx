@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { dotState } from '../data/activity';
 import type { Chat, Source } from '../data/source';
+import { Elapsed } from './Elapsed';
 import { useFocusTrap } from './focus-trap';
 import { Icon } from './Icon';
 import { usePopoverFocus } from './popover-focus';
@@ -181,16 +182,13 @@ export function LiveActivityPill({
                 <section className="live-activity-group" aria-label="Background tasks">
                   <h3>Background tasks</h3>
                   <div className="live-activity-list">
-                    {tasks.map((task) => {
-                      const elapsed = formatElapsedSeconds(task.elapsed_seconds);
-                      return (
-                        <div key={task.id} className="live-activity-row static">
-                          <span className="dot running" aria-hidden="true" />
-                          <span className="live-activity-name ellipsis">{task.label}</span>
-                          {elapsed && <span className="live-activity-time">{elapsed}</span>}
-                        </div>
-                      );
-                    })}
+                    {tasks.map((task) => (
+                      <div key={task.id} className="live-activity-row static">
+                        <span className="dot running" aria-hidden="true" />
+                        <span className="live-activity-name ellipsis">{task.label}</span>
+                        {task.elapsed_seconds !== null && <span className="live-activity-time"><Elapsed seconds={task.elapsed_seconds} live /></span>}
+                      </div>
+                    ))}
                   </div>
                 </section>
               )}

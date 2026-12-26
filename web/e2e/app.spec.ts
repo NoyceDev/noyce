@@ -840,6 +840,19 @@ test.describe('on a touch phone', () => {
     await expect.poll(() => sent.join('')).toBe('\x1b[A\x1b');
   });
 
+  test('a tap on a web address in the terminal opens it', async ({ page, context, openApp }) => {
+    await terminalWithLink(page);
+    await openApp();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+    await page.getByRole('button', { name: 'Show overview' }).click();
+    await page.getByRole('complementary', { name: 'Overview' }).getByRole('button', { name: 'Agent terminal' }).click();
+    const row = page.locator('.term-host .xterm-rows > div').nth(2);
+    await expect(row).toContainText('redirect_uri');
+    const [opened] = await Promise.all([context.waitForEvent('page'), page.touchscreen.tap(...await inRow(page, 2))]);
+    await expect.poll(() => opened.url()).toBe(SIGN_IN_URL);
+  });
+
   test('fast typing on an Android keyboard reaches the agent once, in order', async ({ page, openApp }) => {
     await managedTerminalFixture(page);
     const sent: string[] = [];
@@ -910,6 +923,62 @@ test('the terminal pastes with Ctrl+V and right-click, and Ctrl+C with nothing s
   await page.evaluate(() => navigator.clipboard.writeText('whoami'));
   await term.click({ button: 'right' });
   await expect.poll(() => sent.join('')).toContain('whoami');
+});
+
+const SIGN_IN_URL = 'https://accounts.example.com/o/oauth2/auth?client_id=88435-abc.apps.example.com&redirect_uri=https%3A%2F%2Fagent.example%2Fcallback&state=h7v7h-HAW';
+/** A terminal of 60 columns with an address over three rows, broken without a mark as tmux does. Answers what was typed. */
+async function terminalWithLink(page: Page) {
+  await managedTerminalFixture(page);
+  const rows = `  ${SIGN_IN_URL}`.match(/.{1,60}/g)!;
+  const screen = [...Buffer.from(`Open this:\r\n${rows.map((row, n) => `\x1b[${n + 2};1H${row}`).join('')}\r\n\r\nPaste the code:`)];
+  const sent: string[] = [];
+  let first = true;
+  await page.route('**/api/v1/command', (route) => {
+    const body = route.request().postDataJSON?.() ?? {};
+    if (body.type === 'terminal_screen') {
+      const data = first ? screen : [];
+      first = false;
+      return route.fulfill({ json: { type: 'terminal_screen', session_id: body.session_id, terminal_data: data, cursor: 1, reset: false, cols: 60, rows: 20 } });
+    }
+    if (body.type === 'terminal_input') { sent.push(body.text); return route.fulfill({ json: { type: 'terminal_input_ack', session_id: body.session_id, request_id: body.request_id } }); }
+    return route.continue();
+  });
+  await page.context().route('https://accounts.example.com/**', (route) => route.fulfill({ contentType: 'text/html', body: 'Sign in' }));
+  return sent;
+}
+
+/** Where a row of the terminal is on the screen: a layer of the terminal lies over its rows. */
+async function inRow(page: Page, row: number, x = 40) {
+  const box = (await page.locator('.term-host .xterm-rows > div').nth(row).boundingBox())!;
+  return [box.x + x, box.y + box.height / 2] as const;
+}
+
+test('a web address in a terminal opens with a click, also when it goes over several rows', async ({ page, context, openApp }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const sent = await terminalWithLink(page);
+  await openApp();
+  await page.getByRole('navigation', { name: 'Projects and chats' }).locator('.chat-row').first().click();
+  const overview = page.getByRole('complementary', { name: 'Overview' });
+  const open = await overview.waitFor({ state: 'visible', timeout: 3_000 }).then(() => true, () => false);
+  if (!open) await page.getByRole('button', { name: /^Show overview$/i }).click();
+  await overview.getByRole('button', { name: 'Agent terminal' }).click();
+  const rows = page.locator('.term-host .xterm-rows > div');
+  await expect(rows.nth(1)).toContainText('https://accounts.example.com');
+  for (const row of [1, 2, 3]) {
+    const [opened] = await Promise.all([context.waitForEvent('page'), page.mouse.click(...await inRow(page, row))]);
+    await expect.poll(() => opened.url()).toBe(SIGN_IN_URL);
+    await opened.close();
+  }
+  // Right-click on it offers the choice and types nothing; next to it, it still pastes.
+  await page.mouse.click(...await inRow(page, 2), { button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Link' });
+  await menu.getByRole('menuitem', { name: 'Copy link address' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(SIGN_IN_URL);
+  expect(sent.join('')).toBe('');
+  await page.evaluate(() => navigator.clipboard.writeText('4/code'));
+  await page.mouse.click(...await inRow(page, 0, 300), { button: 'right' });
+  await expect.poll(() => sent.join('')).toContain('4/code');
+  await expect(menu).toBeHidden();
 });
 
 test('typing / offers quick actions and attachments show as chips', async ({ page, openApp }) => {

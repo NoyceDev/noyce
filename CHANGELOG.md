@@ -8,6 +8,11 @@
 - A computer on which Jake is off, such as a server that only runs agents, no longer puts its unused Jake in your account before the one you talk to.
 - The database step for accounts also works when it is pasted on Windows.
 - Jake names a computer whose name looks like a key, instead of hiding it.
+- Web addresses in every terminal open with a click or a tap, also long ones that go over several rows. Ctrl or Cmd and click opens your own browser, and right-click offers the choice and copies the address.
+- Sign-in pages open in your own browser, where you are already signed in.
+- The time next to a background task counts on while you look at it.
+- The terminal of a machine in Settings no longer shows up as a chat named after its folder.
+- Reading Antigravity's limits keeps one log file instead of leaving a new one every minute.
 
 ## 2.6.0 - 2026-12-26
 

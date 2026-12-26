@@ -4,7 +4,7 @@ import { Confirm } from './Confirm';
 import { Icon } from './Icon';
 import { EmptyState } from './Primitives';
 import { LoadError } from './Skeleton';
-import { formatElapsedSeconds } from './live-activity';
+import { Elapsed } from './Elapsed';
 import { agentName } from './format';
 import { useTransientNotice } from './live';
 import { Toast } from './Toast';
@@ -48,7 +48,7 @@ function plural(n: number, one: string, many = `${one}s`) { return `${n} ${n ===
 
 function taskTime(task: Task) {
   if (task.elapsed_seconds === null) return `${task.state}, duration unknown`;
-  return `${task.state}, ${task.trust === 'exact' ? '' : 'about '}${formatElapsedSeconds(task.elapsed_seconds)}`;
+  return <>{task.state}, {task.trust === 'exact' ? '' : 'about '}<Elapsed seconds={task.elapsed_seconds} live={task.state === 'running'} /></>;
 }
 
 function placeName(key: string, name?: string) {
