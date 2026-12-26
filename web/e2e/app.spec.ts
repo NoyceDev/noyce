@@ -2068,21 +2068,55 @@ test('Settings keeps the active input during background refresh', async ({ page,
 test('Insights ignores an older response after switching periods', async ({ page, openApp }) => {
   let releaseOld!: () => void;
   const old = new Promise<void>((resolve) => { releaseOld = resolve; });
-  await page.route('**/api/v1/report?range=*', async (route) => {
-    const range = new URL(route.request().url()).searchParams.get('range');
+  const week = (request: import('@playwright/test').Request) => request.url().endsWith('/api/v1/command') && request.postDataJSON()?.range === '7d';
+  await page.route('**/api/v1/command', async (route) => {
+    const { type, range } = route.request().postDataJSON() ?? {};
+    if (type !== 'insights') return route.fallback();
     if (range === '7d') await old;
-    return route.fulfill({ json: { timeline: { total_tokens: range === '7d' ? 765 : 432 } } });
+    return route.fulfill({ json: { type: 'insights', timeline: { total_tokens: range === '7d' ? 765 : 432 } } });
   });
   await openApp('#/insights');
-  const oldRequest = page.waitForRequest((r) => r.url().includes('/api/v1/report?range=7d'));
+  const oldRequest = page.waitForRequest(week);
   await page.getByRole('radio', { name: '7 days' }).click();
   await oldRequest;
   await page.getByRole('radio', { name: 'Today' }).click();
   await expect(page.locator('.summary')).toContainText('432 tokens');
-  const oldResponse = page.waitForResponse((r) => r.url().includes('/api/v1/report?range=7d'));
+  const oldResponse = page.waitForResponse((r) => week(r.request()));
   releaseOld();
   await (await oldResponse).finished();
   await expect(page.locator('.summary')).toContainText('432 tokens');
+});
+
+test('Insights adds up all computers, says which did not answer, and shows one alone', async ({ page, openApp }) => {
+  const computers = [
+    { id: 'me', name: 'Laptop', on: true, as_of: null },
+    { id: 'vm', name: 'Server', on: false, as_of: new Date(Date.now() - 3 * 3_600_000).toISOString() },
+    { id: 'old', name: 'Old desktop', on: false, as_of: null },
+  ];
+  await page.route('**/api/v1/command', (route) => {
+    const { type, everywhere, computer } = route.request().postDataJSON() ?? {};
+    if (type !== 'insights') return route.fallback();
+    if (computer === 'old') return route.fulfill({ json: { type: 'error', message: 'That computer is off and has not told what it used yet.' } });
+    const tokens = computer === 'vm' ? 200 : everywhere ? 900 : 700;
+    return route.fulfill({ json: { type: 'insights', timeline: { total_tokens: tokens }, computers } });
+  });
+  await openApp('#/insights');
+  await expect(page.locator('.summary')).toContainText('900 tokens');
+  await expect(page.getByText('Server did not answer. It counts with what it used until 3h ago.')).toBeVisible();
+  await expect(page.getByText('Old desktop did not answer and is not counted yet.')).toBeVisible();
+  const choice = page.getByRole('combobox', { name: 'Computer' });
+  await expect(choice).toContainText('All computers');
+  await choice.click();
+  await page.getByRole('option', { name: 'Server' }).click();
+  await expect(page.locator('.summary')).toContainText('200 tokens');
+  await expect(page.getByText('Old desktop did not answer')).toHaveCount(0);
+  // One that never told can be left again.
+  await choice.click();
+  await page.getByRole('option', { name: 'Old desktop' }).click();
+  await expect(page.getByText(/has not told what it used yet/)).toBeVisible();
+  await choice.click();
+  await page.getByRole('option', { name: 'All computers' }).click();
+  await expect(page.locator('.summary')).toContainText('900 tokens');
 });
 
 test('Automations shows a failed runs read with the reason and Retry', async ({ page, openApp }) => {

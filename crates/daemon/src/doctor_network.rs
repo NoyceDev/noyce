@@ -328,7 +328,7 @@ pub fn destinations(endpoints: &Endpoints, setup: &Setup) -> Vec<Destination> {
         entry(
             "Remote relay",
             &[&host(&endpoints.relay)],
-            "End-to-end encrypted traffic with your phone or browser, and between your computers: Jake's steps, files and unfinished work.",
+            "End-to-end encrypted traffic with your phone or browser, and between your computers: Jake's steps, files, unfinished work and how much each used.",
             Use::from(setup.remote),
         ),
         entry(

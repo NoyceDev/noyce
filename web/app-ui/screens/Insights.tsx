@@ -1,10 +1,11 @@
 // Insights: what you spent and how much your plans were worth. Totals read as a sentence,
 // not stat tiles; the heatmap and tables carry the detail.
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { heatSlice, type Span } from '../ui/heat';
-import type { Cost, Insights as Data, ProviderLimits, Range, Source } from '../data/source';
-import { compact, costTotal, money, unpricedNote, usedTone, when } from '../ui/format';
+import type { Cost, Insights as Data, InsightsComputer, ProviderLimits, Range, Source } from '../data/source';
+import { ago, compact, costTotal, money, unpricedNote, usedTone, when } from '../ui/format';
 import { Segmented } from './Settings';
+import { Select, SelectOption } from '../ui/Select';
 import { LoadingState, SkInsights, SkLimits } from '../ui/Skeleton';
 import { EmptyState } from '../ui/Primitives';
 import { SpendingRules } from './automations/SpendingRules';
@@ -75,6 +76,17 @@ function Spend({ cost }: { cost: Cost }) {
   return <span title={note}>{costTotal(cost)}{note && <span className="sr-only"> {note}</span>}</span>;
 }
 
+/** What the numbers leave out or have from earlier, because a computer did not answer. */
+function Silent({ computers }: { computers: InsightsComputer[] }) {
+  const silent = computers.filter((it) => !it.on);
+  if (!silent.length) return null;
+  return <p className="faint small">{silent.map((it) => {
+    if (!it.as_of) return `${it.name} did not answer and is not counted yet.`;
+    const age = ago(it.as_of);
+    return `${it.name} did not answer. It counts with what it used until ${age === 'now' ? 'just now' : `${age} ago`}.`;
+  }).join(' ')}</p>;
+}
+
 export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLimitsSettings }: { source: Source; limits: ProviderLimits[] | null; limitsError?: string; onRetryLimits?: () => void; onOpenLimitsSettings?: () => void }) {
   const [range, setRange] = useState<Range>(() => {
     try { const v = localStorage.getItem('noyce-app-range'); return (RANGES.some(([r]) => r === v) ? v : '30d') as Range; } catch { return '30d'; }
@@ -82,23 +94,34 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  /** Empty: all of them. */
+  const [computer, setComputer] = useState('');
+  const [computers, setComputers] = useState<InsightsComputer[]>([]);
 
   const [span, setSpan] = useState<Span>('6m');
   const used = data ? data.tokens > 0 || data.agents.length > 0 : false;
   const ever = data?.days.some((d) => d.tokens > 0) ?? false;
   const shown = useMemo(() => (data ? heatSlice(data.days, span) : []), [data, span]);
 
+  /** Which question the page shows the answer to. */
+  const now = useRef('');
+  now.current = `${range} ${computer}`;
+
   useEffect(() => {
     try { localStorage.setItem('noyce-app-range', range); } catch { /* storage unavailable */ }
     setData(null);
     setError('');
     let current = true;
-    source.insights(range).then((result) => { if (current) setData(result); }).catch((e: unknown) => { if (current) setError(e instanceof Error && e.message ? e.message : 'the desktop did not answer'); });
+    source.insights(range, computer || undefined).then((result) => { if (current) { setData(result); setComputers(result.computers ?? []); } }).catch((e: unknown) => { if (current) setError(e instanceof Error && e.message ? e.message : 'the desktop did not answer'); });
     return () => { current = false; };
-  }, [source, range, reload]);
+  }, [source, range, computer, reload]);
   // A chat or project changed anywhere: refresh the numbers in place, without blanking them.
   useDataChanged(source, ['chats', 'projects'], () => {
-    source.insights(range).then(setData).catch(() => undefined);
+    const asked = now.current;
+    source.insights(range, computer || undefined).then((result) => {
+      // Another period or computer was chosen in the meantime.
+      if (now.current === asked) { setData(result); setComputers(result.computers ?? []); }
+    }).catch(() => undefined);
   }, 400);
 
   return (
@@ -106,6 +129,12 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
       <div className="page-inner insights-page">
         <div className="page-head">
           <h1 id="insights-title">Insights</h1>
+          {computers.length > 1 && (
+            <Select aria-label="Computer" value={computer} onValueChange={setComputer}>
+              <SelectOption value="">All computers</SelectOption>
+              {computers.map((it) => <SelectOption key={it.id} value={it.id}>{it.name}</SelectOption>)}
+            </Select>
+          )}
           <Segmented label="Period" value={range} options={RANGES} onChange={setRange} />
         </div>
         <div className="insights-grid">
@@ -129,6 +158,8 @@ export function Insights({ source, limits, limitsError, onRetryLimits, onOpenLim
                 : <>, worth <b><Spend cost={data} /></b> at API prices</>}
               {data.cacheSavedUsd > 0 && <>. Caching saved another <b>{money(data.cacheSavedUsd, 'estimated')}</b></>}.
             </p>}
+
+            <Silent computers={computers.filter((it) => !computer || it.id === computer)} />
 
             {data.days.length > 0 && (
               <section aria-label="Activity" className="heat-wrap">

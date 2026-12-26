@@ -11,7 +11,7 @@ export default function Page() {
   return (
     <DocPage
       path="/docs/insights"
-      updated="2026-12-19"
+      updated="2026-12-26"
       published="2026-12-05"
       title="Insights: Usage, Spend and Plan Value"
       answer="Insights shows how much your agents did and what that work would have cost at API prices: total tokens, cache savings, a daily activity heatmap, a table per agent that compares the spend with your plan price, a table per project, and every agent's limits. Numbers that are estimates carry a ~."
@@ -31,6 +31,11 @@ export default function Page() {
         </ul>
       </section>
       <section>
+        <h2>{"Does it count all my computers?"}</h2>
+        <p>{"Yes, when they share your Jake and Remote is on. Tokens, cost, activity and projects are added up, and a day counts for your streak when you worked on any of them. Projects with the same name count as one. Choose a single computer at the top to see it alone."}</p>
+        <p>{"A computer that is off counts with what it used until it was last seen, and the page says how long ago that was. Limits belong to your agent accounts, so they are not added up: you see the readings of the computer you are on. The computers ask each other directly over the encrypted Remote connection. The numbers are kept on your computers, not in your Noyce account. Plan value uses the plan prices set on the computer you are on."}</p>
+      </section>
+      <section>
         <h2>{"How do I set my plan price?"}</h2>
         <p>{"Open Settings > Advanced. Under Plans, type the monthly price for Claude plan, ChatGPT plan and Google AI plan. The plan price is monthly whatever period you view; Value compares API prices with the share of your plan for that period."}</p>
       </section>
@@ -48,7 +53,7 @@ export default function Page() {
       </section>
       <section>
         <h2>{"On the phone"}</h2>
-        <p>{"On the desktop, Settings > Account > Publish usage to your account lets your phone show limits, spend and activity. It is off by default, and chat text is never sent."}</p>
+        <p>{"On the desktop, Settings > Account > Publish usage to your account lets your phone show limits, spend and activity of that computer while it is off. It is off by default, and chat text is never sent."}</p>
       </section>
       <section>
         <h2>Related reading</h2>

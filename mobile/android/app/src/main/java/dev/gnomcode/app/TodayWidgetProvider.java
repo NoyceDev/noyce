@@ -20,7 +20,7 @@ public class TodayWidgetProvider extends AppWidgetProvider {
         JSONObject today = snap == null ? null : snap.optJSONObject("today");
         JSONArray waiting = snap == null ? null : snap.optJSONArray("waiting");
         int n = waiting == null ? 0 : waiting.length();
-        String scope = WidgetData.scopeBadge(snap);
+        String scope = WidgetData.usageBadge(snap);
         String money = today == null ? "" : WidgetData.money(today);
         String cost = money.isEmpty() ? "--" : money;
         String tokens = today == null ? (snap == null ? "Open Noyce while your computer is on" : "No usage yet today") : WidgetData.compact(today.optLong("tokens")) + " tokens" + WidgetData.costNote(today);

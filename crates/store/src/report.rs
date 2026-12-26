@@ -175,7 +175,7 @@ pub(crate) fn group_activity(
 }
 
 /// One UTC day in the activity grid.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeatmapDay {
     /// UTC date `YYYY-MM-DD`.
     pub date: String,
@@ -192,7 +192,7 @@ pub struct HeatmapDay {
 }
 
 /// Summary figures for the activity grid.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeatmapStats {
     /// Tokens over days since the first recording.
     pub total_tokens: u64,
@@ -207,7 +207,7 @@ pub struct HeatmapStats {
 }
 
 /// Busiest recorded day.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeatmapBusiest {
     /// UTC date `YYYY-MM-DD`.
     pub date: String,
@@ -216,7 +216,7 @@ pub struct HeatmapBusiest {
 }
 
 /// Dense daily activity for the trailing year, starting on a Monday.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActivityHeatmap {
     /// First date (a Monday).
     pub from: String,
@@ -892,7 +892,10 @@ impl Database {
 }
 
 /// Where a report range starts (`None`: all time) and its label. `from_ts` overrides the start.
-fn report_range_start(range_kind: &str, from_ts: Option<&str>) -> (Option<String>, String) {
+pub(crate) fn report_range_start(
+    range_kind: &str,
+    from_ts: Option<&str>,
+) -> (Option<String>, String) {
     let now = Utc::now();
     match range_kind {
         "today" => {

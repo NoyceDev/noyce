@@ -17,7 +17,7 @@ mod far;
 mod github;
 mod gitlab;
 mod guest;
-mod hop;
+pub(crate) mod hop;
 mod house;
 mod intake;
 mod jira;
@@ -117,6 +117,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
     tokio::spawn(places::serve(db.clone()));
     tokio::spawn(nudge::serve(db.clone()));
     tokio::spawn(hop::serve(db.clone()));
+    tokio::spawn(crate::insights::serve());
     tokio::spawn(devices::serve());
     tokio::spawn(projects_ready::serve(db.clone()));
     let mut watcher = watch::Watcher::new(db.clone(), crate::connections::Endpoints::live());

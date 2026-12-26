@@ -101,16 +101,24 @@ final class WidgetData {
         return "unknown".equals(today.optString("basis")) ? ", some unpriced" : "";
     }
 
-    /** Local "HH:mm" today, or "EEE HH:mm" on another day; empty when absent or malformed. */
+    /** Local "HH:mm" today, "EEE HH:mm" later this week, with the date from next week on; empty when absent or malformed. */
     static String timeLabel(String iso) {
         if (iso == null || iso.isEmpty() || "null".equals(iso)) return "";
         try {
             java.time.ZonedDateTime at = Instant.parse(iso).atZone(ZoneId.systemDefault());
-            String pattern = at.toLocalDate().equals(LocalDate.now()) ? "HH:mm" : "EEE HH:mm";
-            return DateTimeFormatter.ofPattern(pattern, Locale.getDefault()).format(at);
+            boolean today = at.toLocalDate().equals(LocalDate.now());
+            return today ? DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()).format(at) : dayLabel(at, LocalDate.now(), Locale.getDefault());
         } catch (Exception e) {
             return "";
         }
+    }
+
+    /** "Fri 18:00" in the calendar week of {@code today}, "Fri 2 Jan 18:00" in any other: a weekday alone would mean this week's. */
+    static String dayLabel(java.time.ZonedDateTime at, LocalDate today, Locale locale) {
+        java.time.DayOfWeek first = java.time.temporal.WeekFields.of(locale).getFirstDayOfWeek();
+        java.time.temporal.TemporalAdjuster weekStart = java.time.temporal.TemporalAdjusters.previousOrSame(first);
+        boolean thisWeek = at.toLocalDate().with(weekStart).equals(today.with(weekStart));
+        return DateTimeFormatter.ofPattern(thisWeek ? "EEE HH:mm" : "EEE d MMM HH:mm", locale).format(at);
     }
 
     static String resetLabel(String iso) {
@@ -130,6 +138,11 @@ final class WidgetData {
             case "opencode": return "OpenCode";
             default: return slug;
         }
+    }
+
+    /** Whose usage it is: "All computers", or as {@link #scopeBadge} when it is that of one. */
+    static String usageBadge(JSONObject snap) {
+        return snap == null || snap.isNull("usage_of") ? scopeBadge(snap) : snap.optString("usage_of");
     }
 
     static String scopeBadge(JSONObject snap) {

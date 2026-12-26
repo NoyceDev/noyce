@@ -116,9 +116,13 @@ pub fn hash_project_key(org_salt: &[u8], canonical_project_name: &str) -> String
 
 /// A range's project totals for Remote. Names and totals only: the report's id can be derived
 /// from a local path.
-fn project_totals(db: &Database, range: &str) -> Result<Vec<Value>, noyce_store::Error> {
+fn project_totals(
+    db: &Database,
+    range: &str,
+    from: Option<&str>,
+) -> Result<Vec<Value>, noyce_store::Error> {
     Ok(db
-        .generate_project_report(range, None, None)?
+        .generate_project_report(range, from, None)?
         .into_iter()
         .take(500)
         .map(|p| json!({"name": p.name, "sessions": p.sessions, "total_tokens": p.total_tokens, "cost_usd": p.cost_usd, "priced_turns": p.priced_turns, "unpriced_turns": p.unpriced_turns}))
@@ -128,8 +132,14 @@ fn project_totals(db: &Database, range: &str) -> Result<Vec<Value>, noyce_store:
 /// `insights` over Remote: one range's totals, plan value, activity and projects, as the
 /// desktop's Insights page reads them, so a phone does not depend on the published snapshot
 /// (which is off unless the person publishes usage to their account).
-pub(crate) fn remote_insights(db: &Database, range: &str) -> Result<Value, noyce_store::Error> {
-    let timeline = db.generate_usage_report_timeline(range, None, None)?;
+///
+/// `from` is where the range begins for another computer, whose day may begin at another time.
+pub(crate) fn remote_insights(
+    db: &Database,
+    range: &str,
+    from: Option<&str>,
+) -> Result<Value, noyce_store::Error> {
+    let timeline = db.generate_usage_report_timeline(range, from, None)?;
     let roi = crate::api::report_roi(&timeline, &db.get_user_profile()?, range);
     Ok(json!({
         "type": "insights",
@@ -137,7 +147,7 @@ pub(crate) fn remote_insights(db: &Database, range: &str) -> Result<Value, noyce
         "timeline": timeline,
         "roi_by_provider": roi["roi_by_provider"],
         "activity_heatmap": db.activity_heatmap(Utc::now().date_naive())?,
-        "projects": project_totals(db, range)?,
+        "projects": project_totals(db, range, from)?,
     }))
 }
 
@@ -220,7 +230,7 @@ fn build_remote_snapshot(db: &Database) -> Result<Value, noyce_store::Error> {
     // Per-range totals from the same report the desktop shows, so Remote never sums a partial list.
     let mut projects_by_timeline = serde_json::Map::new();
     for range in ["today", "7d", "30d", "all"] {
-        projects_by_timeline.insert(range.into(), json!(project_totals(db, range)?));
+        projects_by_timeline.insert(range.into(), json!(project_totals(db, range, None)?));
     }
     let profiles: Vec<Value> = db
         .list_profiles()

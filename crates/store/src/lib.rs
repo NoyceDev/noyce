@@ -27,6 +27,7 @@ mod conversation;
 mod copies;
 
 mod chat;
+mod everywhere;
 mod graph;
 pub use chat::{ChatSearchFilters, ChatSearchHit, ChatSearchPage, QueuedMessage, escape_fts_query};
 pub use graph::{ConversationMemberRow, GraphMark};
@@ -65,6 +66,9 @@ pub use copies::{Copies, CopyKind, DatabaseCopy, DatabaseNow, measure_free_space
 pub use schema::SCHEMA_VERSION;
 pub use zone::{Zone, ZoneOffset};
 
+pub use everywhere::{
+    DayShare, ProjectShare, Usage, UsageDays, range_start, together, usage_of_days,
+};
 pub use ingest::*;
 pub use jake::{BriefItemRow, JakeCursor, JakeStepRow, JakeTask, JakeUsage, OutboxRow, StepUse};
 pub use jake_chat::{JakeChat, ListItem, Reminder, Turn};

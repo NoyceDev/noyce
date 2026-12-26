@@ -33,7 +33,7 @@ public class ActivityWidgetProvider extends AppWidgetProvider {
         }
         String money = today == null ? "" : WidgetData.money(today);
         String todayLine = today == null ? "" : "Today " + WidgetData.compact(today.optLong("tokens")) + (money.isEmpty() ? "" : " · " + money) + WidgetData.costNote(today);
-        String scope = WidgetData.scopeBadge(snap);
+        String scope = WidgetData.usageBadge(snap);
         float density = context.getResources().getDisplayMetrics().density;
         float pitch = Math.max(8f, Math.min(18f, (heightDp - 96) / 7f));
         int weeks = Math.max(8, (int) ((widthDp - 28) / pitch));

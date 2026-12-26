@@ -57,10 +57,18 @@ test('project totals keep only the twelve costliest projects', () => {
   assert.equal(out[0].name, 'p19');
 });
 
-test('desktop and Remote data sources both build projects through projectTotals', async () => {
+test('desktop and Remote data sources both read Insights through insightsFrom', async () => {
   const { readFile } = await import('node:fs/promises');
   for (const file of ['local.ts', 'account.ts']) {
     const text = await readFile(new URL(`../app-ui/data/${file}`, import.meta.url), 'utf8');
-    assert.match(text, /projectTotals\(/, file);
+    assert.match(text, /insightsFrom\(/, file);
   }
+  const read = source.insightsFrom({
+    timeline: { total_tokens: 600, total_cost_usd: 4, priced_turns: 2, unpriced_turns: 0, providers: [{ provider: 'Codex', total_cost_usd: 4, priced_turns: 2, unpriced_turns: 0 }] },
+    roi_by_provider: [{ provider: 'Codex', plan_usd: 2, monthly_plan_usd: 20, multiplier: 2 }],
+    projects: rows,
+  });
+  assert.equal(read.tokens, 600);
+  assert.deepEqual(read.agents, [{ name: 'Codex', costUsd: 4, basis: 'estimated', planUsd: 20, multiplier: 2 }]);
+  assert.deepEqual(read.projects, source.projectTotals(rows));
 });
