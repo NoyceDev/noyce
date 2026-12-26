@@ -58,19 +58,24 @@ printf '{{"tokens":{{"access_token":%s,"account_id":%s,"id_token":%s}}}}' "$(v a
             file = crate::credential_sync::remote_file("codex"),
         ),
         // First line: the newest logged sign-in. Then the usage text. agy before 1.5.7 would
-        // take `/usage` for a prompt, so it is never sent there.
+        // take `/usage` for a prompt, so it is never sent there. From 1.6.4 every reading writes over
+        // one log (`agy_usage::reading_log`) instead of leaving a new one each minute.
         _ => format!(
             r#"{find}
 p=$(noyce_find agy); [ -n "$p" ] || exit 3
 PATH="${{p%/*}}:$PATH"
 t=; command -v timeout >/dev/null 2>&1 && t="timeout 20"
 d=$(mktemp -d) && cd "$d" || exit 5
-$t "$p" --version </dev/null 2>/dev/null | awk -F. 'NF==3 && /^[0-9.]+$/ && ($1>1 || ($1==1 && ($2>5 || ($2==5 && $3>=7)))) {{ok=1}} END {{exit !ok}}' && u=$($t "$p" --output-format text -p=/usage </dev/null 2>/dev/null)
+g="${{GEMINI_HOME:-$HOME/.gemini}}/antigravity-cli/log"
+v=$($t "$p" --version </dev/null 2>/dev/null)
+since() {{ printf '%s\n' "$v" | awk -F. -v a="$1" -v b="$2" -v c="$3" 'NF==3 && /^[0-9.]+$/ && ($1>a || ($1==a && ($2>b || ($2==b && $3>=c)))) {{ok=1}} END {{exit !ok}}'; }}
+l=; since 1 6 4 && l=1
+since 1 5 7 && u=$($t "$p" ${{l:+--log-file "$g/cli-noyce.log"}} --output-format text -p=/usage </dev/null 2>/dev/null)
 c=$?
 cd / && rm -rf "$d"
 [ "$c" = 0 ] || exit 4
 e=
-if cd "${{GEMINI_HOME:-$HOME/.gemini}}/antigravity-cli/log" 2>/dev/null; then
+if cd "$g" 2>/dev/null; then
   for l in $(ls -r | grep '^cli-.*\.log$' | head -n 5); do
     e=$(grep -o 'applyAuthResult: email=[^, ]*' "$l" | tail -n 1)
     [ -n "$e" ] && break
@@ -400,7 +405,7 @@ mod tests {
             // From a child process: a script this process wrote can be "Text file busy" when
             // another test thread starts a program at the same time.
             let script = format!(
-                "#!/bin/sh\ncase $1 in --version) echo {version};; *) echo asked >> \"$HOME/asked\"; printf 'Gemini Models\\tWeekly Limit Remaining\\t63%%\\t2099-12-27T01:35:00Z\\n';; esac\n"
+                "#!/bin/sh\ncase $1 in --version) echo {version};; *) echo \"$@\" >> \"$HOME/asked\"; printf 'Gemini Models\\tWeekly Limit Remaining\\t63%%\\t2099-12-27T01:35:00Z\\n';; esac\n"
             );
             let status = std::process::Command::new("sh")
                 .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
@@ -426,6 +431,14 @@ mod tests {
         let rows = noyce_adapters::antigravity::parse_cli_usage(usage, chrono::Utc::now());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].used_pct, 37.0);
+        // One that can name its log writes every reading to the same file.
+        let asked = || std::fs::read_to_string(home.path().join("asked")).expect("asked");
+        assert!(!asked().contains("--log-file"));
+        install("1.6.4");
+        let out = on_machine(home.path(), &["antigravity"]);
+        assert_eq!(answer(&out, "antigravity").map(|(code, _)| code), Some(0));
+        let log = logs.join("cli-noyce.log");
+        assert!(asked().contains(&format!("--log-file {} --output-format", log.display())));
     }
 
     #[tokio::test]

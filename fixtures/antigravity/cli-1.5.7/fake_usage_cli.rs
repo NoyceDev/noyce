@@ -16,7 +16,14 @@ fn main() -> std::io::Result<()> {
         );
         return Ok(());
     }
-    if args != ["--output-format", "text", "-p=/usage"] {
+    let asked = match args.as_slice() {
+        [flag, log, rest @ ..] if flag == "--log-file" => {
+            std::fs::write(log, "x applyAuthResult: email=dev@x.com, authMethod=consumer\n")?;
+            rest
+        }
+        all => all,
+    };
+    if asked != ["--output-format", "text", "-p=/usage"] {
         std::process::exit(2);
     }
     match std::env::var("NOYCE_FAKE_USAGE_MODE")

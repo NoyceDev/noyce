@@ -3,9 +3,19 @@
 use noyce_core::QuotaSnapshot;
 use std::{process::Command, time::Duration};
 
-fn supported_version(version: &str) -> bool {
+fn at_least(version: &str, wanted: (u64, u64, u64)) -> bool {
     let parts: Vec<_> = version.trim().split('.').map(str::parse::<u64>).collect();
-    matches!(parts.as_slice(), [Ok(major), Ok(minor), Ok(patch)] if (*major, *minor, *patch) >= (1, 5, 7))
+    matches!(parts.as_slice(), [Ok(major), Ok(minor), Ok(patch)] if (*major, *minor, *patch) >= wanted)
+}
+
+/// The one log every reading of the CLI at `gemini` (`~/.gemini`) writes over. The CLI starts a new
+/// log of up to 0.5 MB each time it runs, and Noyce asks it every minute. The name sorts before the
+/// dated ones, so [`cli_email`] reads the account from it first.
+fn reading_log(gemini: &std::path::Path) -> std::path::PathBuf {
+    gemini
+        .join("antigravity-cli")
+        .join("log")
+        .join("cli-noyce.log")
 }
 
 /// Keeps the running-server source authoritative, with the verified CLI as fallback.
@@ -15,6 +25,7 @@ pub(crate) async fn fallback(
     fallback_with(
         current,
         || noyce_platform::executables::background_agent_command("agy"),
+        reading_log(&crate::vendor_limits::gemini_home()).to_str(),
         Duration::from_secs(8),
     )
     .await
@@ -64,12 +75,13 @@ async fn output(
 async fn fallback_with(
     current: Result<Vec<QuotaSnapshot>, String>,
     command: impl Fn() -> Command,
+    log: Option<&str>,
     deadline: Duration,
 ) -> Result<Vec<QuotaSnapshot>, String> {
     if current.as_ref().is_ok_and(|rows| !rows.is_empty()) {
         return current;
     }
-    probe(command, deadline).await
+    probe(command, log, deadline).await
 }
 
 /// Files an Antigravity at `gemini` (`~/.gemini`) changes as it is used.
@@ -166,14 +178,22 @@ pub(crate) async fn wsl() -> Vec<(String, bool, Result<Vec<QuotaSnapshot>, Strin
                 let used = geminis
                     .iter()
                     .any(|gemini| crate::vendor_limits::used_lately(&activity(gemini)));
-                Some((format!("wsl:{distro}"), used, wrapped))
+                // Several homes: which one the CLI runs in is not known, so it names its own logs.
+                let log = match geminis.as_slice() {
+                    [gemini] => reading_log(gemini)
+                        .to_str()
+                        .and_then(noyce_core::wsl::unc_to_linux)
+                        .map(|(_, path)| path),
+                    _ => None,
+                };
+                Some((format!("wsl:{distro}"), used, wrapped, log))
             })
             .collect::<Vec<_>>()
     })
     .await
     .unwrap_or_default();
     let mut out = Vec::new();
-    for (origin, used, wrapped) in commands {
+    for (origin, used, wrapped, log) in commands {
         let command = || {
             let mut command = Command::new(&wrapped.executable);
             command.args(&wrapped.arguments);
@@ -184,7 +204,8 @@ pub(crate) async fn wsl() -> Vec<(String, bool, Result<Vec<QuotaSnapshot>, Strin
             }
             command
         };
-        out.push((origin, used, probe(command, Duration::from_secs(8)).await));
+        let reading = probe(command, log.as_deref(), Duration::from_secs(8)).await;
+        out.push((origin, used, reading));
     }
     out
 }
@@ -220,21 +241,24 @@ pub(crate) fn merge_origins(
 
 async fn probe(
     command: impl Fn() -> Command,
+    log: Option<&str>,
     deadline: Duration,
 ) -> Result<Vec<QuotaSnapshot>, String> {
     tokio::time::timeout(deadline, async {
         let cwd = tempfile::tempdir()
             .map_err(|_| "Cannot create isolated Antigravity probe workspace")?;
         let version = output(command(), &["--version"], cwd.path()).await?;
-        if !std::str::from_utf8(&version).is_ok_and(supported_version) {
+        let version = String::from_utf8_lossy(&version);
+        if !at_least(&version, (1, 5, 7)) {
             return Err("Antigravity usage fallback requires agy >= 1.5.7");
         }
-        let bytes = output(
-            command(),
-            &["--output-format", "text", "-p=/usage"],
-            cwd.path(),
-        )
-        .await?;
+        // 1.6.4 is the oldest release the option was tried on; an unknown one would fail the reading.
+        let mut args = match log.filter(|_| at_least(&version, (1, 6, 4))) {
+            Some(log) => vec!["--log-file", log],
+            None => Vec::new(),
+        };
+        args.extend(["--output-format", "text", "-p=/usage"]);
+        let bytes = output(command(), &args, cwd.path()).await?;
         let text =
             std::str::from_utf8(&bytes).map_err(|_| "Antigravity usage is not valid UTF-8")?;
         let rows = noyce_adapters::antigravity::parse_cli_usage(text, chrono::Utc::now());
@@ -303,6 +327,7 @@ mod tests {
             fallback_with(
                 Ok(vec![existing.clone()]),
                 || command("", "1.5.7"),
+                None,
                 Duration::from_secs(8)
             )
             .await
@@ -316,6 +341,7 @@ mod tests {
         let rows = fallback_with(
             Err("no server".into()),
             || command("", "1.5.7"),
+            None,
             Duration::from_secs(8),
         )
         .await
@@ -336,11 +362,29 @@ mod tests {
                 .expect("usage call")
                 .ends_with("|--output-format|text|-p=/usage")
         );
+        // One that can name its log writes every reading to the same file, which also says who is
+        // signed in: a reading a minute left a log of up to 0.5 MB each.
+        let gemini = dir.path().join(".gemini");
+        let logs = gemini.join("antigravity-cli").join("log");
+        std::fs::create_dir_all(&logs).expect("logs");
+        let log = reading_log(&gemini).display().to_string();
+        for _ in 0..2 {
+            let rows = probe(|| command("", "1.6.4"), Some(&log), Duration::from_secs(8)).await;
+            assert_eq!(rows.expect("reading").len(), 5);
+        }
+        assert_eq!(std::fs::read_dir(&logs).expect("logs").count(), 1);
+        std::fs::write(
+            logs.join("cli-20261222_080000.log"),
+            "x applyAuthResult: email=before@x.com, authMethod=consumer\n",
+        )
+        .expect("older log");
+        assert_eq!(cli_email(&gemini).as_deref(), Some("dev@x.com"));
         std::fs::remove_file(&marker).expect("reset marker");
         assert!(
             fallback_with(
                 Err("no server".into()),
                 || command("", "1.5.6"),
+                None,
                 Duration::from_secs(8)
             )
             .await
@@ -357,6 +401,7 @@ mod tests {
                 fallback_with(
                     Err("no server".into()),
                     || command(mode, "1.5.7"),
+                    None,
                     Duration::from_secs(8)
                 )
                 .await
@@ -370,6 +415,7 @@ mod tests {
             fallback_with(
                 Err("no server".into()),
                 || command("hang", "1.5.7"),
+                None,
                 Duration::from_secs(3)
             )
             .await
@@ -491,11 +537,11 @@ mod email_tests {
 mod version_tests {
     #[test]
     fn usage_versions_accept_supported_releases() {
-        assert!(super::supported_version("1.5.7"));
-        assert!(super::supported_version("1.5.27"));
-        assert!(super::supported_version("2.0.0"));
-        assert!(!super::supported_version("1.5.6"));
-        assert!(!super::supported_version("invalid"));
-        assert!(!super::supported_version("1.5.7-beta"));
+        assert!(super::at_least("1.5.7", (1, 5, 7)));
+        assert!(super::at_least("1.5.27", (1, 5, 7)));
+        assert!(super::at_least("2.0.0", (1, 5, 7)));
+        assert!(!super::at_least("1.5.6", (1, 5, 7)));
+        assert!(!super::at_least("invalid", (1, 5, 7)));
+        assert!(!super::at_least("1.5.7-beta", (1, 5, 7)));
     }
 }
