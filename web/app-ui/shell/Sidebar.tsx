@@ -275,6 +275,12 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false,
       <button type="button" className="nav-row" title={collapsed ? "New chat" : undefined} aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
+      {source.kind === 'local' && (
+        <a className="nav-row" href="https://noyce.dev/console#/hosts" target="_blank" rel="noopener noreferrer" data-external
+          title={collapsed ? 'Shared chats' : undefined} aria-label="Shared chats" aria-description="Opens Remote in your browser">
+          <Icon name="computer" size={18} /><span className="nav-label">Shared chats</span><Icon name="external" size={14} />
+        </a>
+      )}
       {phone && <NowOnHome chats={chats} chatId={chatId} machines={machines} conflicts={conflicts} source={source} onOpen={onOpenChat} onChanged={onChanged} />}
       <div className="nav-rows">
         <button type="button" className="nav-row" data-tab title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-description={jakeLine} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeFace mood={jakeMood} outfit={jakeOutfit} size={18} close /></span><span className="nav-label">Jake</span></button>
