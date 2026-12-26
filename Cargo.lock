@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "noyce"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2270,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-adapters"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "chrono",
  "insta",
@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-core"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -2303,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-daemon"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "aes-gcm",
  "async-imap",
@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-ingest"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "chrono",
  "notify",
@@ -2373,7 +2373,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-platform"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "libc",
  "noyce-core",
@@ -2387,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-pty"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "axum",
  "chrono",
@@ -2411,7 +2411,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-store"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "chrono",
  "jiff",
@@ -2428,7 +2428,7 @@ dependencies = [
 
 [[package]]
 name = "noyce-tray"
-version = "2.5.2"
+version = "2.6.0"
 dependencies = [
  "chrono",
  "noyce-core",

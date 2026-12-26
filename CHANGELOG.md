@@ -13,7 +13,7 @@ Jake lives in your account and goes on when a computer goes off. Go back in a ch
 - A new computer or phone is let in once, with a code, on a device that already has him. A recovery code brings him back when every device is gone.
 - Your GitHub, GitLab, Bitbucket, Linear, Jira, calendar and mail sign-ins go with him, so you connect them once.
 - Your recent projects are kept ready on the computer that is next in line. Settings shows how much room they take and can remove them.
-<!-- JAKE: two jobs at once -->
+- Ask for one thing on your laptop and another on your server in the same message, and he starts both at once.
 - He knows your computers and what is on them. Ask for work on a project that is only on another one, and he copies it to his own first. When that cannot be, he says why.
 - With every computer off, your phone still shows the conversation. What you write waits until one is back.
 - Remove a lost device everywhere: its sign-in, Remote and Jake's key end in one place, and Noyce lists what you still have to end yourself.
