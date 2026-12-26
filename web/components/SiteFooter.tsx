@@ -13,7 +13,6 @@ export default function SiteFooter() {
         <Link href="/downloads">Download</Link>
         <Link href="/docs">Docs</Link>
         <Link href="/changelog">Changelog</Link>
-        <Link href="/docs/alternatives">Compare</Link>
         <Link href="/console">Web app</Link>
         <a href={branding.sourceRepository} rel="noopener">GitHub</a>
         <a href="https://discord.gg/PbGx9hz766" rel="noopener">Discord</a>
