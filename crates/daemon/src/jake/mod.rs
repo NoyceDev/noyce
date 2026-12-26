@@ -3,6 +3,7 @@
 
 mod account;
 mod accounts;
+mod across;
 mod app;
 mod bitbucket;
 mod calendar;
@@ -45,6 +46,8 @@ mod watch;
 mod work;
 
 #[cfg(test)]
+mod across_tests;
+#[cfg(test)]
 mod desk_tests;
 #[cfg(test)]
 mod engine_tests;
@@ -69,6 +72,7 @@ mod tests;
 mod tools_tests;
 
 pub(crate) use accounts::hosts;
+pub(crate) use across::{REACHES, on_field};
 pub(crate) use chat::{HERE, folder, wrote_meanwhile};
 pub(crate) use chats::{late, mark};
 #[cfg(test)]
@@ -80,7 +84,7 @@ pub(crate) use outbox::CARD;
 pub(crate) use places::{listens, receive};
 pub(crate) use review::{Review, worktree as review_worktree};
 pub(crate) use shell::{Last, last_answer};
-pub(crate) use tools::{call, definitions, needs, only_his};
+pub(crate) use tools::{TELL, call, definitions, needs, only_his, takes_notes};
 
 use noyce_store::Database;
 use std::sync::Arc;
@@ -138,6 +142,7 @@ pub(crate) async fn serve(db: Arc<Mutex<Database>>) {
         if let Err(error) = chats::look(&db).await {
             tracing::warn!("Jake could not look into a chat he wrote to: {error}");
         }
+        across::look(&db);
         if let Err(error) = engine.tick().await {
             tracing::warn!("Jake could not go on with his tasks: {error}");
         }

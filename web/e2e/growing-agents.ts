@@ -20,6 +20,9 @@ const given = at < 0 ? '{}' : process.argv[at + 1];
 const hook = JSON.parse(given.trim().startsWith('{') ? given : fs.readFileSync(given, 'utf8')).hooks.MessageDisplay[0].hooks[0];
 const pieces = fs.readFileSync(${JSON.stringify(path.join(FIXTURES, 'claude-code', 'v2.1.358', 'message-display-hooks.jsonl'))}, 'utf8').trim().split('\\n').map((line) => JSON.parse(line));
 let n = 0;
+// The real one has been on the network long before it writes. The first call of a fresh Node takes
+// longer than the 50 ms a piece may take, and without its first piece no reply is shown.
+fetch(hook.url).catch(() => {});
 setTimeout(() => { const timer = setInterval(() => {
   const piece = pieces[n % pieces.length];
   piece.message_id = 'message-' + Math.floor(n / pieces.length);

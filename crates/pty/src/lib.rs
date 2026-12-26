@@ -1245,7 +1245,8 @@ pub struct Scrollback {
     written: Option<(u64, std::time::Instant)>,
     /// When a screen last asked what Claude Code is writing, while its marker is there.
     reader: Option<std::time::Instant>,
-    /// Claude said its credential was refused (only acted on for token launches).
+    /// The last turn failed because the sign-in was refused, as a protocol host was told
+    /// ([`refused`]).
     auth_failed: bool,
     total_bytes: u64,
     live_start: u64,
@@ -1344,9 +1345,6 @@ impl Scrollback {
             noyce_core::quota::terminal_limit_message(&String::from_utf8_lossy(data))
         {
             self.limit_message = Some(message);
-        }
-        if !self.auth_failed && claude_token::is_auth_failure(&String::from_utf8_lossy(data)) {
-            self.auth_failed = true;
         }
         match &mut self.reply {
             Some(reply) => reply.draw(&mut self.parser, data, &mut self.writing),
@@ -2498,7 +2496,7 @@ async fn host_health_handler(
                     } else {
                         live_limit_message(&state.agent, &output.screen_rows(), flagged)
                     },
-                    output.auth_failed,
+                    refused(&output, &state.agent, state.protocol),
                 )
             });
     // Offered only once the agent has finished and waits for nothing else.
@@ -2713,6 +2711,7 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
         "agy" | "antigravity" => (
             &[
                 "do you trust the contents of this project?",
+                AGY_LOGIN,
                 // First-run screens (seen live 2026-12-23): the look, then the data-use consent.
                 "choose your color scheme",
                 "terms of service & data use",
@@ -2724,6 +2723,9 @@ fn setup_marks(agent: &str) -> (&'static [&'static str], &'static [&'static str]
         _ => (TERMINAL_TRUST_MARKS, &["? for shortcuts"], false),
     }
 }
+
+/// The menu Antigravity waits at when it has no sign-in (seen live 2026-12-26, 1.6.4).
+const AGY_LOGIN: &str = "select login method";
 
 /// Position of the agent's last normal input prompt on the rendered screen text.
 fn last_ready(agent: &str, text: &str) -> Option<usize> {
@@ -2843,6 +2845,22 @@ fn live_limit_message(agent: &str, rows: &[String], flagged: bool) -> Option<Str
         return None;
     }
     noyce_core::quota::live_terminal_limit(rows)
+}
+
+/// Whether the agent's sign-in is refused now. A protocol host was told by the agent; a terminal
+/// is judged by the screen it shows, so a line that passes leaves no mark.
+fn refused(output: &Scrollback, agent: &str, protocol: bool) -> bool {
+    if protocol {
+        return output.auth_failed;
+    }
+    let rows = output.screen_rows();
+    if native_turn_state(agent, false, &rows).busy == Some(true) {
+        return false;
+    }
+    let text = screen_text_from_rows(&rows);
+    let menu = matches!(agent, "agy" | "antigravity")
+        && last_of(&text, &[AGY_LOGIN]) > last_ready(agent, &text);
+    menu || claude_token::refused_on_screen(agent, &rows)
 }
 
 /// Whether pasted input should wait: a limit is shown and no ready prompt was drawn after it.
@@ -7488,6 +7506,99 @@ mod tests {
             "Limit reached. You've hit your limit \u{b7} resets 11pm"
         );
         assert_eq!(live_limit_message("claude", &sb.screen_rows(), false), None);
+    }
+
+    /// Issue: Antigravity says "You are currently not signed in" for a moment while it signs in.
+    /// The chat counted as signed out from then on, and its job was stopped.
+    #[test]
+    fn a_passing_sign_in_line_is_not_a_refusal_but_the_login_menu_is() {
+        let refused = |sb: &Scrollback| refused(sb, "agy", false);
+        let screen = |bytes: &[u8]| {
+            let mut sb = Scrollback::new(SCROLLBACK_BYTES);
+            sb.resize(40, 120);
+            sb.append(bytes);
+            sb
+        };
+        let start = include_bytes!("../../../fixtures/antigravity/cli-1.6.4/start-signed-in.pty")
+            .as_slice();
+        let greeting = b"not signed in.";
+        let at = start
+            .windows(greeting.len())
+            .position(|it| it == greeting)
+            .expect("greeting")
+            + greeting.len();
+        let signing = b"Signing in...";
+        let shown = start
+            .windows(signing.len())
+            .position(|it| it == signing)
+            .expect("signing in")
+            + signing.len();
+        let mut sb = screen(&start[..at]);
+        assert!(!refused(&sb), "only the greeting is drawn yet");
+        sb.append(&start[at..shown]);
+        assert!(!refused(&sb), "it is signing in");
+        sb.append(&start[shown..]);
+        assert!(!refused(&sb), "signed in");
+
+        let menu = include_bytes!("../../../fixtures/antigravity/cli-1.6.4/start-signed-out.pty")
+            .as_slice();
+        let sb = screen(menu);
+        assert!(refused(&sb), "it waits for a sign-in");
+        assert_eq!(
+            blocker("agy", menu),
+            Some(SetupBlocker::Setup),
+            "a message must not choose a sign-in method"
+        );
+    }
+
+    #[test]
+    fn printed_sign_in_words_are_not_a_refusal_but_an_error_at_the_end_is() {
+        let shown = |agent: &str, text: &str| {
+            let mut sb = Scrollback::new(SCROLLBACK_BYTES);
+            sb.resize(40, 100);
+            sb.append(text.replace('\n', "\r\n").as_bytes());
+            refused(&sb, agent, false)
+        };
+        let line = "\u{2500}".repeat(60);
+        let claude = |above: &str| {
+            format!("\u{276f} hi\n\n{above}\n\n{line}\n\u{276f} \n{line}\n  ? for shortcuts")
+        };
+        // As Claude Code 2.1.358 and Codex 0.179 draw a refused key.
+        for error in [
+            "\u{2237} Please run /login \u{b7} API Error: 401 Invalid bearer token",
+            "\u{25cf} API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\n  \"authentication_error\"}}",
+            "\u{25cf} Bash(ls)\n  \u{23bf}  Not logged in \u{b7} Please run /login",
+            "\u{25cf} Please run /login \u{b7} API Error: 401\n\n\u{273b} Worked for 2m 10s",
+        ] {
+            assert!(shown("claude", &claude(error)), "{error}");
+        }
+        let codex = |above: &str| {
+            format!(
+                "\u{203a} hi\n\n{above}\n\n{line}\n\u{203a} Ask anything\n{line}\n  ? for shortcuts"
+            )
+        };
+        assert!(shown(
+            "codex",
+            &codex(
+                "\u{25a0} unexpected status 401 Unauthorized: Incorrect API key provided. You can find your API\nkey at https://platform.openai.com/account/api-keys., auth error: 401"
+            )
+        ));
+        // Codex tries again by itself.
+        assert!(!shown(
+            "codex",
+            &codex(
+                "\u{25e6} Reconnecting... 2/5 (3s \u{2022} esc to interrupt)\n  \u{2514} Unexpected status 401 Unauthorized: Incorrect API key provided"
+            )
+        ));
+        // The same words in a command, its output or an answer.
+        for text in [
+            "\u{25cf} The page says \"not logged in\" when the cookie is gone.",
+            "\u{25cf} The server answered 401 Unauthorized, so I fixed the header.",
+            "\u{25cf} Bash(curl localhost)\n  \u{23bf}  401 Unauthorized\n\n\u{25cf} It needs a key.",
+        ] {
+            assert!(!shown("claude", &claude(text)), "{text}");
+            assert!(!shown("codex", &codex(text)), "{text}");
+        }
     }
 
     #[test]

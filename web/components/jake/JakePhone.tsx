@@ -8,10 +8,9 @@ const line = { fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLin
 const Icon = ({ d, size = 18 }: { d: string; size?: number }) => <svg viewBox="0 0 18 18" width={size} height={size} aria-hidden="true"><path d={d} {...line} /></svg>;
 
 const TABS = [
-  { name: "Chats", d: "M2.5 3h13v9.5H6L2.5 15.500z" },
+  { name: "Home", d: "M2.5 8 9 2.500 15.500 8v7.500h-13zM7 15.500v-4.500h4v4.500" },
   { name: "Jake", d: "" },
   { name: "Tasks", d: "M9 1.5 16.5 9 9 16.5 1.5 9zM9 6l3 3-3 3-3-3z" },
-  { name: "Hosts", d: "M2 3h14v9.500H2zM6 15.500h6" },
   { name: "Settings", d: "M9 6.200a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.600zM7.6 1.800h2.800l.4 2 1.5.9 1.9-.7 1.4 2.4-1.5 1.300v1.700l1.5 1.3-1.4 2.4-1.9-.7-1.5.9-.4 2H7.600l-.4-2-1.5-.9-1.9.7-1.4-2.4 1.5-1.300V8.200L2.4 6.900l1.4-2.4 1.9.7 1.5-.9z" },
 ];
 

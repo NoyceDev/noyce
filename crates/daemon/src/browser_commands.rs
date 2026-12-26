@@ -15,6 +15,39 @@ struct Job {
 static JOBS: LazyLock<Mutex<HashMap<String, Job>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 const WAIT: Duration = Duration::from_secs(30);
 const PANE_CLAIM_WAIT: Duration = Duration::from_millis(1500);
+/// With a Noyce Desktop window open, the person's own browser is there for the chat, on screen or
+/// not. The window gets longer to pick the action up, so a busy or minimized one is not passed over.
+const WINDOW_CLAIM_WAIT: Duration = Duration::from_secs(5);
+/// A window says at least this often that it is there, a minimized one included.
+const WINDOW_SEEN: Duration = Duration::from_secs(90);
+/// When a Noyce Desktop window last asked about browser actions. Only those windows do.
+static LAST_WINDOW: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// Told to the agent when its action ran in the hidden browser: the pages there are not the
+/// person's, and nothing the person does in their pane changes that.
+const HIDDEN_BROWSER: &str = "No Noyce Desktop window took this action, so it ran in a separate hidden browser. That one does not have the tabs or sign-ins of the user's browser pane.";
+
+fn window_is_here() {
+    if let Ok(mut seen) = LAST_WINDOW.lock() {
+        *seen = Some(std::time::Instant::now());
+    }
+}
+
+/// How long a queued action waits for a window before the hidden browser runs it.
+fn claim_wait(pane_action: bool, window_seen: Option<Duration>) -> Duration {
+    if !pane_action && window_seen.is_some_and(|ago| ago < WINDOW_SEEN) {
+        WINDOW_CLAIM_WAIT
+    } else {
+        PANE_CLAIM_WAIT
+    }
+}
+
+/// Adds [`HIDDEN_BROWSER`] to what the hidden browser answered.
+fn say_hidden(mut reply: Value) -> Value {
+    if let Some(result) = reply.get_mut("result").and_then(Value::as_object_mut) {
+        result.insert("browser".into(), json!(HIDDEN_BROWSER));
+    }
+    reply
+}
 /// Nothing ever asked for the queued job. Only an open chat polls for one, so this means the
 /// chat is not open in Noyce Desktop and the action was never going to run: waiting the full
 /// [`WAIT`] only delayed saying so.
@@ -93,6 +126,7 @@ pub(crate) async fn handle_for_conversation(
 /// the person is not looking at and offer to take them there. Without it an agent working in
 /// another chat sat silent until it expired.
 pub(crate) async fn waiting() -> Value {
+    window_is_here();
     let mut jobs = JOBS.lock().await;
     jobs.retain(|_, job| !job.reply.is_closed());
     let waiting: Vec<Value> = jobs
@@ -172,6 +206,10 @@ pub(crate) async fn handle_with_profile(request: Value, profile_id: String) -> V
                 },
             );
             drop(jobs);
+            // A window that is minimized or shows another chat hears of it at once.
+            crate::changes::notify(&["browser"], Vec::new());
+            let seen = LAST_WINDOW.lock().ok().and_then(|seen| *seen);
+            let claim_wait = claim_wait(pane_action, seen.map(|at| at.elapsed()));
             let started = tokio::time::Instant::now();
             tokio::select! {
                 res = &mut response => {
@@ -181,7 +219,7 @@ pub(crate) async fn handle_with_profile(request: Value, profile_id: String) -> V
                     };
                 }
                 _ = claimed_notify.notified() => {}
-                _ = tokio::time::sleep(PANE_CLAIM_WAIT) => {
+                _ = tokio::time::sleep(claim_wait) => {
                     if pane_action {
                         let unclaimed = {
                             let mut jobs = JOBS.lock().await;
@@ -212,7 +250,7 @@ pub(crate) async fn handle_with_profile(request: Value, profile_id: String) -> V
                                 &noyce_platform::noyce_home(),
                             )
                             .await;
-                            return mark_page_content(&action, reply);
+                            return say_hidden(mark_page_content(&action, reply));
                         }
                     }
                 }
@@ -233,6 +271,7 @@ pub(crate) async fn handle_with_profile(request: Value, profile_id: String) -> V
             }
         }
         Some("browser_poll") => {
+            window_is_here();
             let request = jobs.get_mut(session).filter(|job| !job.claimed).map(|job| {
                 job.claimed = true;
                 job.claimed_notify.notify_one();
@@ -246,6 +285,16 @@ pub(crate) async fn handle_with_profile(request: Value, profile_id: String) -> V
                 && jobs
                     .get(session)
                     .is_some_and(|job| job.claimed && job.request["id"] == request["id"]);
+            // The view that took it was gone before it could start: the next one gets it.
+            if matches
+                && request["untouched"] == true
+                && let Some(job) = jobs.get_mut(session)
+            {
+                job.claimed = false;
+                drop(jobs);
+                crate::changes::notify(&["browser"], Vec::new());
+                return json!({ "type": "browser_reply" });
+            }
             if matches && let Some(job) = jobs.remove(session) {
                 let result = if request["stopped"] == true {
                     error(
@@ -749,6 +798,49 @@ mod tests {
                 .expect("max")["ratio"],
             0.8
         );
+    }
+
+    #[tokio::test]
+    async fn an_action_handed_back_untouched_goes_to_the_next_view() {
+        let submit = tokio::spawn(handle(
+            json!({"type":"browser_agent", "session_id":"handed-back", "action":"list"}),
+        ));
+        let poll = || handle(json!({"type":"browser_poll", "session_id":"handed-back"}));
+        let mut id = Value::Null;
+        for _ in 0..200 {
+            id = poll().await["request"]["id"].clone();
+            if !id.is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(poll().await["request"].is_null(), "taken once only");
+        handle(
+            json!({"type":"browser_reply", "session_id":"handed-back", "id":id, "untouched":true}),
+        )
+        .await;
+        assert_eq!(poll().await["request"]["id"], id);
+        handle(json!({"type":"browser_reply", "session_id":"handed-back", "id":id, "result":{"tabs":[]}})).await;
+        assert_eq!(submit.await.expect("submit")["result"]["tabs"], json!([]));
+    }
+
+    #[test]
+    fn an_open_window_gets_longer_to_take_an_action_than_no_window() {
+        let just_now = Some(Duration::from_secs(1));
+        let long_ago = Some(Duration::from_secs(600));
+        assert_eq!(claim_wait(false, just_now), WINDOW_CLAIM_WAIT);
+        assert_eq!(claim_wait(false, long_ago), PANE_CLAIM_WAIT);
+        assert_eq!(claim_wait(false, None), PANE_CLAIM_WAIT);
+        // Panes of a chat that is not on screen do not exist: nothing to wait for.
+        assert_eq!(claim_wait(true, just_now), PANE_CLAIM_WAIT);
+    }
+
+    #[test]
+    fn an_answer_from_the_hidden_browser_says_whose_browser_it_was() {
+        let reply = say_hidden(json!({"type": "browser_agent", "result": {"tabs": []}}));
+        assert_eq!(reply["result"]["browser"], HIDDEN_BROWSER);
+        assert_eq!(reply["result"]["tabs"], json!([]));
+        assert_eq!(say_hidden(error("x")), error("x"));
     }
 
     /// R3: with no desktop window for the chat, a pane action fails at once with what to do,

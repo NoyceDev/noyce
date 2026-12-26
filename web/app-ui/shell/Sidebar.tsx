@@ -90,9 +90,45 @@ const ChatRow = memo(function ChatRow({ chat: c, current, machines, conflict: cf
   );
 });
 
-export const Sidebar = memo(function Sidebar({ collapsed = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, chatsError, conflicts, jakeWaits = false, jakeMood = 'watching', jakeOutfit, jakeLine }:  {
+const NOW = 5;
+const RECENT = 3;
+
+/** What a phone's Home begins with: the chats that wait for the person, the ones at work, and the
+ * ones they were last in. */
+function NowOnHome({ chats, chatId, machines, conflicts, source, onOpen, onChanged }: {
+  chats: Chat[] | null;
+  chatId: string | null;
+  machines: MachineInventory | null;
+  conflicts?: Map<string, ConflictEntry>;
+  source: Source;
+  onOpen: (id: string) => void;
+  onChanged: (id: string, action: string, until?: string) => Promise<unknown>;
+}) {
+  const list = (chats ?? []).filter((c) => shouldShowInSidebar(c, { archivedChats: false, showWorkers: false }) && !isSnoozed(c))
+    .sort((a, b) => (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0));
+  // One that waits is shown wherever it is; scratch and temp folders are otherwise hidden here as below.
+  const seen = list.filter((c) => !isHiddenProject(c.project));
+  const quiet = seen.filter((c) => c.state !== 'waiting' && c.state !== 'running');
+  const parts: [string, Chat[]][] = [
+    ['Needs you', list.filter((c) => c.state === 'waiting')],
+    ['Working now', seen.filter((c) => c.state === 'running').slice(0, NOW)],
+    // In one project the list below begins with the same chats.
+    ['Recent', new Set(seen.map((c) => c.projectId ?? c.project)).size > 1 ? quiet.slice(0, RECENT) : []],
+  ];
+  return parts.filter(([, some]) => some.length).map(([title, some]) => (
+    <section key={title} className="home-now" aria-label={title}>
+      <h2 className="section-head">{title}</h2>
+      {some.map((c) => <ChatRow key={c.id} chat={c} current={chatId === c.id} machines={machines} conflict={conflicts?.get(c.id)} hit={c.project}
+        source={source} onOpen={onOpen} onChanged={onChanged} />)}
+    </section>
+  ));
+}
+
+export const Sidebar = memo(function Sidebar({ collapsed = false, phone = false, chats, projects, searchContent, width, view, chatId, onNavigate, onOpenChat, onSettings, onNewChatIn, onArchive, onDeleteChats, source, onChanged, chatsError, conflicts, jakeWaits = false, jakeMood = 'watching', jakeOutfit, jakeLine }:  {
   /** True when the sidebar shows icons only; the nav rows then need a tooltip for their name. */
   collapsed?: boolean;
+  /** On a phone this is Home, the screen Noyce opens with. */
+  phone?: boolean;
   /** Predicted merge conflicts by worktree session id. */
   conflicts?: Map<string, ConflictEntry>;
   chats: Chat[] | null;
@@ -239,13 +275,17 @@ export const Sidebar = memo(function Sidebar({ collapsed = false, chats, project
       <button type="button" className="nav-row" title={collapsed ? "New chat" : undefined} aria-label="New chat" aria-current={view === 'home' ? 'page' : undefined} onClick={() => onNavigate('home')}>
         <Icon name="plus" size={18} /><span className="nav-label">New chat</span>
       </button>
-      <button type="button" className="nav-row" data-tab title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-description={jakeLine} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeFace mood={jakeMood} outfit={jakeOutfit} size={18} close /></span><span className="nav-label">Jake</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="running" size={18} /><span className="nav-label">Running</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
-      <button type="button" className="nav-row" data-tab title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
-      <button type="button" className="nav-row" title={collapsed ? "Pull requests" : undefined} aria-label="Pull requests" aria-current={view === 'pulls' ? 'page' : undefined} onClick={() => onNavigate('pulls')}><Icon name="pull" size={18} /><span className="nav-label">Pull requests</span></button>
+      {phone && <NowOnHome chats={chats} chatId={chatId} machines={machines} conflicts={conflicts} source={source} onOpen={onOpenChat} onChanged={onChanged} />}
+      <div className="nav-rows">
+        <button type="button" className="nav-row" data-tab title={collapsed ? "Jake" : undefined} aria-label={jakeWaits ? 'Jake, needs you' : 'Jake'} aria-description={jakeLine} aria-current={view === 'jake' ? 'page' : undefined} onClick={() => onNavigate('jake')}><span className="jake-spot" data-waits={jakeWaits || undefined}><JakeFace mood={jakeMood} outfit={jakeOutfit} size={18} close /></span><span className="nav-label">Jake</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Insights" : undefined} aria-label="Insights" aria-current={view === 'insights' ? 'page' : undefined} onClick={() => onNavigate('insights')}><Icon name="insights" size={18} /><span className="nav-label">Insights</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Running" : undefined} aria-label="Running" aria-current={view === 'running' ? 'page' : undefined} onClick={() => onNavigate('running')}><Icon name="running" size={18} /><span className="nav-label">Running</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Automations" : undefined} aria-label="Automations" aria-current={view === 'automations' ? 'page' : undefined} onClick={() => onNavigate('automations')}><Icon name="clock" size={18} /><span className="nav-label">Automations</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Browser" : undefined} aria-label="Browser" aria-current={view === 'browser' ? 'page' : undefined} onClick={() => onNavigate('browser')}><Icon name="globe" size={18} /><span className="nav-label">Browser</span></button>
+        <button type="button" className="nav-row" data-tab title={collapsed ? "Tasks" : undefined} aria-label="Tasks" aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => onNavigate('tasks')}><Icon name="issue" size={18} /><span className="nav-label">Tasks</span></button>
+        <button type="button" className="nav-row" title={collapsed ? "Pull requests" : undefined} aria-label="Pull requests" aria-current={view === 'pulls' ? 'page' : undefined} onClick={() => onNavigate('pulls')}><Icon name="pull" size={18} /><span className="nav-label">Pull requests</span></button>
+        {phone && <button type="button" className="nav-row" aria-current={view === 'hosts' ? 'page' : undefined} onClick={() => onNavigate('hosts')}><Icon name="computer" size={18} /><span className="nav-label">Hosts</span></button>}
+      </div>
 
       <div className="sidebar-tree-wrap">
       <div className="section-head">

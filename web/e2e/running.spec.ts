@@ -31,7 +31,7 @@ for (const width of [1200, 390]) {
       }
       return route.fulfill({ status: 404 });
     });
-    await page.goto(origin);
+    await page.goto(`${origin}/#/home`);
     const media = page.locator('.media');
     await expect(media).toBeVisible();
     const mediaBounds = await media.boundingBox();

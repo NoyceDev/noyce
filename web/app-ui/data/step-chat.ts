@@ -1,4 +1,4 @@
-// The chat of a step on another of Jake's computers. It is the same chat screen as any other: what
+// A chat on another of Jake's computers: of a step, or one of the person's he wrote in. It is the same chat screen as any other: what
 // that asks goes over the line between the computers, the way a phone asks its computer.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AccountSource } from './account';
@@ -11,6 +11,14 @@ import type { Chat, Reply, Source } from './source';
 const STEP = 'step:';
 /** What the address of such a chat holds in place of a chat's id. */
 export const stepChatId = (step: string) => STEP + step;
+const FAR = 'on:';
+/** The same for a chat of the person's on the computer `machine`. */
+export const farChatId = (machine: string, chat: string) => `${STEP}${FAR}${machine}/${chat}`;
+/** What names the chat in a request: its step, or its computer and id. */
+export function chatRef(step: string): Record<string, string> {
+  const at = step.indexOf('/');
+  return step.startsWith(FAR) && at > 0 ? { machine: step.slice(FAR.length, at), chat: step.slice(at + 1) } : { step };
+}
 export const stepOf = (chatId: string | null) => (chatId?.startsWith(STEP) ? chatId.slice(STEP.length) : null);
 
 /** Another model and going on after a limit are for the computer the chat is on. */
@@ -42,7 +50,7 @@ class StepLink extends RemoteLink {
     const there = THERE[String(request.type)];
     if (there) return there;
     this.open += 1;
-    try { return (await askJake<{ reply: Reply }>(this.here, 'step_chat', { step: this.step, request })).reply; } finally { this.open -= 1; }
+    try { return (await askJake<{ reply: Reply }>(this.here, 'step_chat', { ...chatRef(this.step), request })).reply; } finally { this.open -= 1; }
   }
 }
 

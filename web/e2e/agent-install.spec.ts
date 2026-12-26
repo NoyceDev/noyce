@@ -46,6 +46,8 @@ for (const [width, height] of [[1280, 800], [320, 640]] as const) {
     const sent: string[] = [];
     page.on('request', (r) => { if (r.url().includes('/api/v1/command')) sent.push(r.postDataJSON()?.type); });
     await page.goto(daemon!.consoleUrl);
+    // A phone opens on Home.
+    if (width < 760) await page.getByRole('button', { name: 'New chat', exact: true }).click();
     const card = page.getByRole('region', { name: 'Set up an agent' });
     const install = card.getByRole('button', { name: /^Install .*Codex$/ });
     await expect(install).toBeVisible({ timeout: 30000 });

@@ -21,6 +21,10 @@ const TRIGGER_CURSOR_KEY: &str = "bot_trigger_cursor";
 /// Seconds between pull request trigger checks.
 pub(crate) const TRIGGER_POLL_SECS: u64 = 120;
 
+/// How long the GitHub CLI may take to say its token. Every bot waits for this answer before it
+/// shows how it connects, so a `gh` that hangs must not take the two minutes a command may run.
+const TOKEN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The GitHub CLI's token for github.com, if `gh auth login` was done.
 pub(crate) async fn gh_cli_token() -> Option<String> {
     let home = noyce_platform::noyce_home();
@@ -29,10 +33,13 @@ pub(crate) async fn gh_cli_token() -> Option<String> {
     } else {
         std::env::temp_dir()
     };
-    let out =
-        crate::worktree_session::run("gh", &dir, &["auth", "token", "--hostname", "github.com"])
-            .await
-            .ok()?;
+    token_from("gh", &dir).await
+}
+
+async fn token_from(gh: &str, dir: &std::path::Path) -> Option<String> {
+    let args = ["auth", "token", "--hostname", "github.com"];
+    let asked = crate::worktree_session::run(gh, dir, &args);
+    let out = tokio::time::timeout(TOKEN_WAIT, asked).await.ok()?.ok()?;
     let token = out.stdout.trim().to_owned();
     (out.ok && !token.is_empty()).then_some(token)
 }
@@ -605,4 +612,32 @@ pub(crate) async fn test(
         )
     };
     Ok(json!({"ok": true, "login": login, "repos": checked, "message": message}))
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn stand_in(dir: &std::path::Path, script: &str) -> String {
+        let path = dir.join("gh");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("gh");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_github_cli_that_hangs_does_not_keep_the_bots_waiting() {
+        let dir = tempfile::tempdir().expect("dir");
+        let quick = stand_in(dir.path(), "echo a-token");
+        assert_eq!(
+            token_from(&quick, dir.path()).await.as_deref(),
+            Some("a-token")
+        );
+        let hangs = stand_in(dir.path(), "exec sleep 20");
+        let began = std::time::Instant::now();
+        assert_eq!(token_from(&hangs, dir.path()).await, None);
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
+    }
 }

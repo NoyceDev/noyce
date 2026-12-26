@@ -23,10 +23,11 @@ const blueSurfaces = (page: Page) => page.evaluate(() => {
   return [...found];
 });
 
-const screens: [string, (page: Page, phone: boolean) => Promise<void>][] = [
+const screens: [string, (page: Page) => Promise<void>][] = [
   ['home', async () => undefined],
-  ['menu', async (page, phone) => { if (phone) await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click(); await page.getByRole('button', { name: 'Filter and sort chats' }).click(); }],
-  ['chat', async (page, phone) => { if (phone) await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click(); await page.locator('.chat-row').first().click(); }],
+  ['new chat', async (page) => { await page.getByRole('button', { name: 'New chat', exact: true }).click(); }],
+  ['menu', async (page) => { await page.getByRole('button', { name: 'Filter and sort chats' }).click(); }],
+  ['chat', async (page) => { await page.locator('.chat-row').first().click(); }],
   ['insights', async (page) => { await page.evaluate(() => { location.hash = '#/insights'; }); }],
   ['automations', async (page) => { await page.evaluate(() => { location.hash = '#/automations'; }); }],
   ['settings', async (page) => { await page.evaluate(() => { location.hash = '#settings'; }); }],
@@ -39,7 +40,7 @@ for (const width of [1280, 390]) for (const accent of [null, '#ff0000', '#facc15
     if (accent) await page.addInitScript((a) => localStorage.setItem('noyce-look-dark', JSON.stringify({ accent: a })), accent);
     for (const [name, open] of screens) {
       await openApp('');
-      await open(page, width === 390);
+      await open(page);
       await page.waitForTimeout(350);
       if (shots) await page.screenshot({ path: `${shots}/${name}-${width}-${accent?.slice(1) ?? 'default'}.png` });
       expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), name).toBe('rgb(0, 0, 0)');

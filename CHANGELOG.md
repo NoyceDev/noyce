@@ -5,9 +5,25 @@
 ### New
 
 - Insights adds up all computers that share your Jake: tokens, cost, activity, streak and projects. One that is off counts with what it used until it was last seen, and the page says so. You can still choose a single computer. The numbers go from computer to computer, encrypted, and are not kept in your account. The Activity and Today widgets on Android show the same.
+- Tell any chat to let Jake know something, or to have him remind you, and its agent leaves him a note. He shows which chat it came from, and does nothing else for it until you say so. It also works when he is on another of your computers.
+
+### Improvements
+
+- The phone opens on Home: the chats that wait for you, the ones at work, your last chats and your projects on one page, with New chat always at the bottom, under your thumb. Every screen has a way back to it. Hosts is on Home now, so there are four tabs instead of five.
+- Jake works with the chats on all your computers, not only on the one he is on. He finds one by its name, its project or what was said in it, reads it, writes there, opens and stops chats, and brings the answer back. Name a computer and he does the rest of Noyce there too. A computer that does not answer he names, instead of saying that a chat does not exist. Both computers need Remote on and this version.
+- Agents reach for Noyce's tools by themselves more often. They are now told when each one fits, such as the browser for checking a page or your limits before long work, so you do not have to name them.
 
 ### Fixes
 
+- Messages to a Claude Code chat that was left alone for a while arrive again. Claude shortens such a chat by itself, and Noyce took that for work, so every message stayed "Queued" until something was typed in the agent terminal.
+- Antigravity no longer counts as signed out because it says so for a moment while it starts. Jake and scheduled tasks stopped and asked for a sign-in although nothing was wrong. The same goes for Codex while it tries a refused request again, and for these words in an answer or a command. A real sign-out is still noticed, and a message no longer lands in Antigravity's sign-in menu.
+- When an agent makes a worktree and goes on there, the turn shows what changed in it. Noyce said "its changes were not kept" below the answer, as if the work were gone.
+- "My laptop" no longer means the server Jake happens to be on.
+- "Open its chat" under Jake's message opens a chat on another computer, on the desktop and on the phone.
+- An agent keeps your browser, with your tabs and sign-ins, while you look at another chat or minimize Noyce. Before, it was given a hidden, empty browser without a word. When it does work in the hidden one, because no Noyce window is open, it is told so.
+- A page that reloads itself on the first visit, as Reddit does, no longer counts as "did not load" when an agent opens it.
+- A GitHub command line tool that hangs no longer keeps every bot at "Starting" for two minutes.
+- A computer that is closed in the second after another one was added now hands Jake over at once.
 - On a Mac, two worker plans could get the same number, and their workers were then mixed up. Every plan and every profile now gets a number of its own.
 - The open chat in the sidebar has one rounded highlight that includes its menu, and chats no longer stick together.
 - Jake's widget on Android shows the date of a reminder, not only the weekday, from the next calendar week on.

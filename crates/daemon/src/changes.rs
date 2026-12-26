@@ -286,6 +286,10 @@ pub(crate) struct NoticeBatcher {
 
 impl NoticeBatcher {
     pub(crate) fn push(&mut self, change: Change, now: tokio::time::Instant) {
+        // Only a desktop window has a browser pane: phones need not hear of every action in it.
+        if change.topics == ["browser"] {
+            return;
+        }
         self.due.get_or_insert(now + NOTICE_DEBOUNCE);
         self.revision = self.revision.max(change.revision);
         self.topics.extend(change.topics);

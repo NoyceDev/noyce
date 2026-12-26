@@ -125,7 +125,7 @@ async fn he_uses_the_chats_of_the_person_and_tells_what_came_back() {
     let open = json!({"op":"open","project":"shop","text":"Look at it"});
     assert!(chat(open).await.unwrap_err().contains("Pass agent"));
 
-    super::chats::follow(&db, "codex:cart", "Empty carts", "Codex")
+    super::chats::follow(&db, "codex:cart", None, "Empty carts", "Codex")
         .await
         .unwrap();
     let news = async || {
@@ -196,7 +196,7 @@ async fn he_writes_in_a_chat_with_full_access_after_one_yes_that_can_be_taken_ba
     }
     let chat = json!({"id":"claude-code:release","title":"2.6.0"});
     let may = async || {
-        let mut asked = None;
+        let mut asked = super::across::Asking::default();
         super::chats::may_write(&db, "his-write", &chat, "Is it done?", &mut asked).await
     };
     let decided = async |decision| {
@@ -1225,4 +1225,65 @@ async fn work_on_another_computer_is_a_step_there_and_a_wrong_name_is_said_at_on
     let tasks = db.lock().await.jake_tasks(true).unwrap();
     let mut all = tasks.into_iter().flat_map(|it| it.wanted.unwrap().steps);
     assert!(all.any(|it| it.what == "Check it" && it.on.as_ref() == Some(&own)));
+}
+
+/// A chat can tell him something. He shows it, and starts nothing because of it.
+#[tokio::test]
+async fn a_chat_leaves_him_a_note_that_is_never_the_persons_word() {
+    use noyce_core::jake::FROM_CHAT;
+    let dir = tempfile::tempdir().unwrap();
+    let db = home(&dir);
+    let tell = async |chat: &str, args: Value| ask(&db, chat, "noyce_tell_jake", args).await;
+    let notes = async || {
+        let all = db.lock().await.jake_messages(chrono::DateTime::UNIX_EPOCH);
+        let all = all.unwrap().into_iter();
+        all.filter(|it| it.about.as_deref() == Some(FROM_CHAT))
+            .collect::<Vec<_>>()
+    };
+    let yes = json!({"text": "yes"});
+    tell("other", yes.clone()).await.unwrap_err();
+    assert!(notes().await.is_empty(), "nobody has met him yet");
+    {
+        let db = db.lock().await;
+        let mut settings = db.jake_settings().unwrap();
+        settings.met = true;
+        db.jake_set_settings(&settings).unwrap();
+    }
+
+    tell("other", yes).await.unwrap();
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    let text = json!({"text": format!("The release is on the 30th. {key}")});
+    tell("other", text).await.unwrap();
+    let left = notes().await;
+    assert_eq!(left.len(), 2);
+    assert!(
+        left.iter()
+            .all(|it| !it.mine && it.text.starts_with("The agent in "))
+    );
+    assert!(left[1].text.contains("on the 30th") && !left[1].text.contains(&key));
+    // His agent is not started for it, and nothing was taken for a yes.
+    assert!(db.lock().await.jake_unanswered().unwrap().is_empty());
+
+    // A reminder only says something. A time nobody can read leaves nothing behind.
+    let at = |at: &str| json!({"text": "Release it", "remind_at": at});
+    tell("other", at("soon")).await.unwrap_err();
+    assert_eq!(notes().await.len(), 2);
+    tell("other", at("2999-12-30 09:00")).await.unwrap();
+    let reminders = db.lock().await.jake_reminders().unwrap();
+    assert_eq!(reminders.len(), 1);
+    assert!(!reminders[0].act && reminders[0].text.contains("Release it"));
+
+    // Not from himself, not from outside, not too long and not without end.
+    for (chat, text) in [
+        ("his", "a"),
+        ("", "a"),
+        ("other", " "),
+        ("other", &"a".repeat(1_001)),
+    ] {
+        tell(chat, json!({"text": text})).await.unwrap_err();
+    }
+    for _ in 0..40 {
+        let _ = tell("other", json!({"text": "again"})).await;
+    }
+    assert_eq!(notes().await.len(), 20);
 }

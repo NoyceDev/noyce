@@ -43,7 +43,8 @@ const OLD_LIST: &str = "jake-machines.json";
 
 /// What can wait in the account until he reads it. The rest is asked of him directly or not at
 /// all: its answer is what the person wants, or it changes too much to happen later.
-const LATER: [&str; 15] = [
+const LATER: [&str; 16] = [
+    "chat_note",
     "start",
     "again",
     "anyway",
@@ -171,6 +172,11 @@ pub(super) fn own_id() -> String {
 /// What the settings show of his computers.
 pub(super) fn shown(_: &JakeSettings) -> Value {
     let mut shown = house().map_or_else(|| json!({}), |it| it.shown());
+    for it in shown["list"].as_array_mut().into_iter().flatten() {
+        // What a phone knows the computer by.
+        let name = format!("reach/{}", it["id"].as_str().unwrap_or_default());
+        it["remote"] = account::read(&name).unwrap_or_default();
+    }
     if here() {
         for it in shown["list"].as_array_mut().into_iter().flatten() {
             let machine = JakeMachine::deserialize(&*it).unwrap_or_default();
@@ -621,13 +627,18 @@ async fn answered(db: &Arc<Mutex<Database>>, request: &Value, key: &str) -> Resu
             let said = super::guest::asked(db, &super::engine::host(), request).await;
             Ok(json!({"type": "jake_peer", "said": said}))
         }
+        "across" => {
+            let mut reply = super::across::asked(db, request).await?;
+            reply["type"] = json!("jake_peer");
+            Ok(reply)
+        }
         "ask" => Err("Jake is on his way to another computer. Try again in a moment.".to_owned()),
         _ => Err(NEW.to_owned()),
     }
 }
 
 /// What a Noyce says to something it has not learned yet.
-const NEW: &str = "Jake does not know that request.";
+pub(super) const NEW: &str = "Jake does not know that request.";
 
 /// Asks his other machines about steps.
 pub(super) fn reach(db: &Arc<Mutex<Database>>) -> super::far::Reach {
@@ -803,6 +814,20 @@ fn attached(text: &str) -> Vec<(String, PathBuf)> {
         (path.parent() == Some(&*chat::folder())).then_some((name, path))
     };
     paths.filter_map(|it| his(PathBuf::from(it))).collect()
+}
+
+/// Asks another computer of his something that has to come at once.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) async fn ask(on: &JakeMachine, request: Value, wait: Duration) -> Result<Value, String> {
+    let peer = peer(on)?;
+    let away = || format!("{} does not answer.", on.name);
+    match tokio::time::timeout(wait, peer.ask(request)).await {
+        Ok(reply) => reply,
+        Err(_) => {
+            peer.leave_alone(&away());
+            Err(away())
+        }
+    }
 }
 
 /// Asks him on the computer he is on, and nowhere else.

@@ -26,7 +26,9 @@ pub(crate) struct World {
 impl World {
     pub(crate) async fn new(chats: &[&str]) -> Self {
         let home = tempfile::tempdir().expect("dir");
-        let top = home.path().canonicalize().expect("path").join("app");
+        let base = home.path().canonicalize().expect("path");
+        // Git for Windows makes no worktree below a `\\?\` path.
+        let top = PathBuf::from(noyce_platform::workspaces::display_path(&base)).join("app");
         std::fs::create_dir(&top).expect("top");
         git(&top, &["init", "-q", "-b", "main"]);
         git(&top, &["config", "core.autocrlf", "false"]);
@@ -186,6 +188,105 @@ async fn a_turn_knows_what_changed_while_it_ran_and_nothing_else() {
     );
     assert_eq!(turns[1].after, third.before);
     assert_eq!((third.event_id.as_deref(), third.files), (Some("third"), 0));
+}
+
+/// A step in which the chat's agent makes the worktree `folder`.
+fn adds_worktree(folder: &Path) -> ToolStep {
+    ToolStep {
+        command: Some(format!("git worktree add {} -b row", folder.display())),
+        ..step(StepClass::Shell, Utc::now())
+    }
+}
+
+/// Issue: an agent that made a worktree and worked there was told "its changes were not kept"
+/// below its answer, which reads as if the work were gone.
+#[tokio::test]
+async fn a_turn_that_makes_a_worktree_shows_what_changed_there() {
+    let world = World::new(&[CHAT]).await;
+    world.write("mine.txt", "not committed, from before\n");
+    let tree = world.top.with_file_name("row");
+    begin_at(&world.db, CHAT, Utc::now(), false).await;
+    world.says(CHAT, "first").await;
+    git(
+        &world.top,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            &tree.to_string_lossy(),
+            "-b",
+            "row",
+        ],
+    );
+    std::fs::write(tree.join("a.txt"), "one\ntwo\n").expect("write");
+    git(&tree, &["commit", "-qam", "row"]);
+    std::fs::write(tree.join("new.txt"), "new\n").expect("write");
+    let made = adds_worktree(&tree);
+    world.state(CHAT, SessionState::Idle, &[made]).await;
+    let first = world.quiet(CHAT).await;
+    assert_eq!(first.note, None);
+    assert_eq!((first.files, first.added, first.removed), (2, 2, 0));
+    assert_eq!(Path::new(&first.top), tree);
+    assert_eq!(first.branch, "row");
+    // The next turn begins there, and has its own.
+    world
+        .turn(CHAT, "second", |_| {
+            std::fs::write(tree.join("new.txt"), "newer\n").expect("write");
+        })
+        .await;
+    let second = world.turns(CHAT).await.pop().expect("turn");
+    assert_eq!((second.note, second.files), (None, 1));
+}
+
+#[tokio::test]
+async fn a_turn_in_two_folders_says_where_the_work_is() {
+    // One made before the turn, whose files from then nobody knows, and one made after the agent
+    // changed a file in the chat's own folder.
+    for before in [true, false] {
+        let world = World::new(&[CHAT]).await;
+        let tree = world.top.with_file_name("row");
+        let add = || {
+            let folder = tree.to_string_lossy();
+            git(&world.top, &["worktree", "add", "-q", &folder, "-b", "row"]);
+        };
+        if before {
+            add();
+            let log = git(
+                &tree,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "logs/HEAD",
+                ],
+            );
+            let text = std::fs::read_to_string(&log).expect("log");
+            let at = text.find("> ").expect("time") + 2;
+            let end = at + text[at..].find(' ').expect("end");
+            let old = format!("{}1000000000{}", &text[..at], &text[end..]);
+            std::fs::write(&log, old).expect("log");
+        }
+        begin_at(&world.db, CHAT, Utc::now(), false).await;
+        world.says(CHAT, "first").await;
+        if !before {
+            world.write("a.txt", "changed here\n");
+            add();
+        }
+        std::fs::write(tree.join("a.txt"), "two\n").expect("write");
+        let made = adds_worktree(&tree);
+        world.state(CHAT, SessionState::Idle, &[made]).await;
+        let turn = world.quiet(CHAT).await;
+        let note = turn.note.expect("note");
+        assert!(note.contains("Its work is there"), "{note}");
+        // Git writes a Windows folder with `/`.
+        let said = |it: &str| it.replace('\\', "/");
+        assert!(
+            said(&note).contains(&said(&tree.to_string_lossy())),
+            "{note}"
+        );
+        assert!(turn.before.is_some() && turn.after.is_none());
+        assert_eq!(Path::new(&turn.top), world.top, "the way back stays");
+    }
 }
 
 #[tokio::test]

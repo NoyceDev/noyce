@@ -318,28 +318,59 @@ pub fn forget(session_id: &str) {
     }
 }
 
-/// Whether Claude's output says its credential was refused (401, invalid bearer token, sign in
-/// again). Matched on lowercase text, so it works on terminal output and on `-p` results.
+/// What agents say when their credential was refused, in lower case.
+const REFUSALS: [&str; 14] = [
+    "invalid bearer token",
+    "authentication_error",
+    "api error: 401",
+    "401 unauthorized",
+    "oauth token has expired",
+    "oauth token has been revoked",
+    "invalid api key",
+    "failed to authenticate",
+    "authentication required",
+    "please run /login",
+    "login expired",
+    "not logged in",
+    "not signed in",
+    "please run codex login",
+];
+
+/// Whether an agent's error says its credential was refused (401, invalid bearer token, sign in
+/// again). For an error text or a `-p` result; a screen also shows these words in answers and
+/// commands, see [`refused_on_screen`].
 #[must_use]
 pub fn is_auth_failure(text: &str) -> bool {
-    const MARKERS: [&str; 14] = [
-        "invalid bearer token",
-        "authentication_error",
-        "api error: 401",
-        "401 unauthorized",
-        "oauth token has expired",
-        "oauth token has been revoked",
-        "invalid api key",
-        "failed to authenticate",
-        "authentication required",
-        "please run /login",
-        "login expired",
-        "not logged in",
-        "not signed in",
-        "please run codex login",
-    ];
     let lower = text.to_ascii_lowercase();
-    MARKERS.iter().any(|marker| lower.contains(marker))
+    REFUSALS.iter().any(|marker| lower.contains(marker))
+}
+
+/// Whether the screen of a terminal agent that is not working says that its sign-in was refused:
+/// the last thing on it is that error. Older lines, an answer with the same words and what
+/// Antigravity shows while it signs in are not.
+#[must_use]
+pub fn refused_on_screen(agent: &str, rows: &[String]) -> bool {
+    let said = noyce_core::quota::last_words_shown(rows);
+    if matches!(agent, "agy" | "antigravity") {
+        // Its greeting says "not signed in" also while the saved sign-in is being read.
+        let greets = |line: &&str| line.trim().starts_with("Welcome to");
+        return !said.first().is_some_and(greets) && is_auth_failure(&said.join(" "));
+    }
+    // The error of Claude Code and Codex begins its line; an answer has these words within one.
+    let own = is_claude(agent) || agent == "codex";
+    (0..said.len()).any(|at| {
+        let text = said[at..].join(" ").to_ascii_lowercase();
+        if !own {
+            return is_auth_failure(&text);
+        }
+        let text = text.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+        let text = text.strip_prefix("unexpected status ").unwrap_or(text);
+        let error = text.strip_prefix("error: ").unwrap_or(text);
+        REFUSALS.iter().any(|marker| {
+            error.starts_with(marker)
+                || (error.starts_with("api error: 40") && error.contains(marker))
+        })
+    })
 }
 
 #[cfg(test)]

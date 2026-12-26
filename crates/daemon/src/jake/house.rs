@@ -1517,6 +1517,12 @@ impl House {
     /// This computer stops or goes to sleep: what is left is written, and he is free at once for
     /// the next one.
     pub(super) async fn stop(&self) {
+        // Another computer may have been let in since it last looked, a second ago.
+        if let Seat::In(seat) = self.world.seat()
+            && let Err(error) = self.sit(&seat, self.world.now()).await
+        {
+            tracing::warn!("Jake's place in the account could not be read: {error}");
+        }
         self.state().rests = Some(self.world.now());
         // A first upload is not waited for: it goes on the next time.
         let Ok(_one) = tokio::time::timeout(LAST_WORDS, self.moving.lock()).await else {

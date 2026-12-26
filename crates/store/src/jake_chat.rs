@@ -410,7 +410,9 @@ impl Database {
         let mut query = self.conn.prepare_cached(
             "WITH on_it(id, title) AS (
                 SELECT j.run_id, t.title FROM jake_session j JOIN jake_task t ON t.id = j.task_id
-                UNION SELECT substr(e.external_id, 6), e.title FROM jake_brief_item b
+                UNION SELECT substr(e.external_id, 6, CASE instr(e.external_id, '?on=')
+                        WHEN 0 THEN length(e.external_id)
+                        ELSE instr(e.external_id, '?on=') - 6 END), e.title FROM jake_brief_item b
                     JOIN jake_event e ON e.id = b.event_id
                     WHERE b.kind = 'working' AND b.dismissed_at IS NULL
                         AND e.external_id LIKE 'chat:%')

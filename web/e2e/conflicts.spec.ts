@@ -33,7 +33,6 @@ for (const [name, size] of [['desktop', { width: 1280, height: 800 }], ['phone',
     });
     await openApp();
     const openFirstChat = async () => {
-      if (name === 'phone') await page.getByRole('button', { name: /^(Show sidebar|Pin sidebar open|Back to chats)$/ }).click();
       const row = page.locator('.chat-row').first();
       await expect(row).toBeVisible();
       return row;
@@ -44,6 +43,7 @@ for (const [name, size] of [['desktop', { width: 1280, height: 800 }], ['phone',
     chatId = decodeURIComponent(page.url().split('#/chat/')[1]);
     await page.reload();
     await expect(page.locator('.app')).toBeVisible();
+    if (name === 'phone') await page.getByRole('button', { name: 'Back to Home' }).click();
     const row = await openFirstChat();
     await expect(row.locator('.cf-badge')).toHaveText('2 conflicts');
     expect(await row.locator('.cf-badge').evaluate((el) => getComputedStyle(el).display)).not.toBe('none');

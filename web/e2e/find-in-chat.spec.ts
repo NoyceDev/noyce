@@ -241,7 +241,7 @@ plain.describe('on a phone whose computer is away', () => {
       return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><script>window.process={env:{}};</script><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>' });
     });
     await page.goto('https://offline-phone.test/');
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Chats' }).click();
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Home' }).click();
     await page.getByRole('navigation', { name: 'Projects and chats' }).getByRole('button', { name: /Fix auth token refresh/ }).click();
     await expect(page.locator('.md')).toContainText('fixed the race');
     await page.evaluate(() => (window as unknown as { __setOfflineLinkState: (s: string) => void }).__setOfflineLinkState('offline'));
