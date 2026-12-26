@@ -39,6 +39,7 @@ export default function Page() {
           <li>{"noyce_context looks up the calling chat's own record (open requests, tests, topics, a file's history, older messages), and noyce_record_decision adds a decision to it, so the next agent keeps it. An agent can only reach the chat that started it."}</li>
           <li>{"noyce_memory: what agents learned about the project: search it, or add one fact under conventions, decisions, in progress or gotchas. It is a Markdown file per project in Noyce's data folder that you can read and edit; only you take something out."}</li>
           <li>{"ask_question: shows a question card in the chat and waits for your answer or a skip. Never used for passwords or codes."}</li>
+          <li>{"noyce_tell_jake: leaves a note for Jake, with a time if he should remind you. He shows it with the name of the chat it came from and does nothing else for it until you say so. Agents have it once you have met Jake."}</li>
           <li>{"noyce_jake, noyce_steps, noyce_chat, noyce_app, noyce_calendar and noyce_mail: only in the chat that speaks as Jake. They let him use Noyce as you do; noyce_steps puts several agents or computers on one task, in order. What pushes, merges, deletes, runs in a terminal or changes permissions waits for your yes. Passwords, his own requests and Skip all stay with you."}</li>
         </ul>
       </section>

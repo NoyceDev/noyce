@@ -246,6 +246,8 @@ async fn answer(
                 .jake_remove_reminder(id)
                 .map_err(|error| error.to_string())?;
         }
+        // From the agent of a chat, not from the person.
+        "chat_note" => super::tools::keep_note(&*db.lock().await, request)?,
         "tick" => {
             let id = request.get("id").and_then(Value::as_i64);
             let id = id.ok_or("Say which one.")?;

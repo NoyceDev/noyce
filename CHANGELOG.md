@@ -5,9 +5,15 @@
 ### New
 
 - Insights adds up all computers that share your Jake: tokens, cost, activity, streak and projects. One that is off counts with what it used until it was last seen, and the page says so. You can still choose a single computer. The numbers go from computer to computer, encrypted, and are not kept in your account. The Activity and Today widgets on Android show the same.
+- Tell any chat to let Jake know something, or to have him remind you, and its agent leaves him a note. He shows which chat it came from, and does nothing else for it until you say so. It also works when he is on another of your computers.
+
+### Improvements
+
+- Agents reach for Noyce's tools by themselves more often. They are now told when each one fits, such as the browser for checking a page or your limits before long work, so you do not have to name them.
 
 ### Fixes
 
+- A computer that is closed in the second after another one was added now hands Jake over at once.
 - On a Mac, two worker plans could get the same number, and their workers were then mixed up. Every plan and every profile now gets a number of its own.
 - The open chat in the sidebar has one rounded highlight that includes its menu, and chats no longer stick together.
 - Jake's widget on Android shows the date of a reminder, not only the weekday, from the next calendar week on.

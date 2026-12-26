@@ -150,8 +150,14 @@ test('a computer that is killed is followed within 45 seconds, and gets him back
     // What the person says on either computer is on both. He answers nothing: there is no agent.
     await one.say('two');
     await seconds('a message to be on the other computer', async () => await two.knows('two') === 1, 6);
+    // Without a way from one to the other it is found at the next look, every ten seconds.
     await two.say('three');
-    await seconds('a message left on the other computer', async () => await one.knows('three') === 1, 8);
+    await seconds('a message left on the other computer', async () => await one.knows('three') === 1, 13);
+    // So is what the agent of a chat there leaves him. It is his to show, not the person's word.
+    expect((await two.jake('chat_note', { id: 'four', text: 'This is four.' })).type).not.toBe('error');
+    await seconds('a note of a chat on the other computer', async () => await one.knows('four') === 1, 13);
+    const note = (await one.jake('thread')).messages!.find((it) => it.text === 'This is four.') as unknown as { mine: boolean; about: string };
+    expect([note.mine, note.about]).toEqual([false, 'chat']);
 
     // The idle cost, on the wire: small questions, and nothing written. This test looked at his
     // chat until now, and a computer asks more often for a minute after that.

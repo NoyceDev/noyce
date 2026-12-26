@@ -235,6 +235,11 @@ fn line(it: &Reminder, zone: Zone) -> String {
     out
 }
 
+/// A time as an agent writes it.
+pub(super) fn time(at: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(&at.replace('T', " "), "%Y-%m-%d %H:%M").ok()
+}
+
 /// `noyce_jake remind`.
 pub(super) fn add(db: &Database, args: &Value) -> Result<String, String> {
     let what = word(args, "text").ok_or("Pass text: what to remind them of, or what to do.")?;
@@ -251,8 +256,7 @@ pub(super) fn add(db: &Database, args: &Value) -> Result<String, String> {
     };
     let first = match (args["in_minutes"].as_u64(), word(args, "at")) {
         (Some(minutes), _) => after(minutes).ok_or("That is too far away.")?.naive_local(),
-        (None, Some(at)) => NaiveDateTime::parse_from_str(&at.replace('T', " "), "%Y-%m-%d %H:%M")
-            .map_err(|_| "Pass at as their local time: YYYY-MM-DD HH:MM.")?,
+        (None, Some(at)) => time(at).ok_or("Pass at as their local time: YYYY-MM-DD HH:MM.")?,
         (None, None) => return Err("Pass at, or in_minutes. Ask them when.".to_owned()),
     };
     // Counted in real minutes, also over a change of the clock.

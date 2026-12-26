@@ -142,6 +142,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "noyce_record_decision",
     "noyce_memory",
     "noyce_jake",
+    "noyce_tell_jake",
     "noyce_chat",
     "noyce_app",
     "noyce_steps",

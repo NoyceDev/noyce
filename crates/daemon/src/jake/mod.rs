@@ -80,7 +80,7 @@ pub(crate) use outbox::CARD;
 pub(crate) use places::{listens, receive};
 pub(crate) use review::{Review, worktree as review_worktree};
 pub(crate) use shell::{Last, last_answer};
-pub(crate) use tools::{call, definitions, needs, only_his};
+pub(crate) use tools::{TELL, call, definitions, needs, only_his, takes_notes};
 
 use noyce_store::Database;
 use std::sync::Arc;

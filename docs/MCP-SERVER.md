@@ -104,6 +104,12 @@ The server exposes the Noyce tools below, plus one typed tool for each connected
   `gotchas`). It is a Markdown file per project in `<NOYCE_HOME>/memory`, which the user can read
   and edit; each line an agent adds says which one. Only the user takes something out. Needs the
   running daemon.
+- `noyce_tell_jake`: Leaves a note for Jake (`text`, up to 1,000 characters), on whichever of the
+  user's computers he is. With `remind_at` (`YYYY-MM-DD HH:MM`, the user's time) he also reminds them
+  then. The note shows in his conversation with the name of the chat it came from. It starts nothing:
+  his agent reads it with the user's next message, marked as not theirs, and it never counts as a yes.
+  Listed once the user has met Jake, in chats Noyce started; not for workers and not for Jake himself.
+  He takes 20 notes an hour. Needs the running daemon.
 - `noyce_jake`: Only in the chat that speaks as Jake: his tasks and drafts, the user's lists,
   reminders and timers, reading a file or picture the user sent him, and reacting to a message. It
   cannot approve or send anything.

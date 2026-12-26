@@ -11,9 +11,9 @@ use crate::workspace_files::{canonical_confined_path, validate_relative_path};
 use chrono::Utc;
 use noyce_core::file_preview::{PreviewKind, PreviewPolicy, classify, encode_base64};
 use noyce_core::jake::{
-    EventKind, EventSource, JakeEvent, JakeMachine, MemorySection, OutboxState, SourceMapping,
-    TaskStatus, Template, Wanted, WantedStep, branch_for, forget, map_project, memory_items,
-    remember, search_memory,
+    EventKind, EventSource, FROM_CHAT, JakeEvent, JakeMachine, MemorySection, OutboxState,
+    SourceMapping, TaskStatus, Template, Wanted, WantedStep, branch_for, forget, map_project,
+    memory_items, remember, search_memory,
 };
 use noyce_core::redact::{redact_chat_content, redact_chat_content_but};
 use noyce_store::{Database, JakeTask, ListItem};
@@ -28,6 +28,12 @@ const MAX_ANSWER: usize = 8_000;
 /// Characters of a file in one answer.
 pub(super) const MAX_PAGE: usize = 7_500;
 const ONLY_JAKE: &str = "Only Jake's own chat can do this.";
+/// How the agent of any chat tells him something.
+pub(crate) const TELL: &str = "noyce_tell_jake";
+/// Characters of a note.
+const MAX_NOTE: usize = 1_000;
+/// Notes he takes in an hour, from all chats.
+const MOST_NOTES: usize = 20;
 
 pub(crate) fn definitions() -> Vec<Value> {
     let word = json!({ "type": "string" });
@@ -37,7 +43,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name": "noyce_memory",
             "annotations": own,
-            "description": "What is remembered about this project (or, in Jake's chat, about the person). search (query); add one lasting fact in a sentence: a convention, a decision, work in progress or a gotcha; forget (text). No secrets, nothing that only matters now.",
+            "description": "What is remembered about this project (or, in Jake's chat, about the person). search (query) before you ask or guess how things are done here; add, without being asked, what cost time to find out and the next agent needs: one lasting fact in a sentence: a convention, a decision, work in progress or a gotcha; forget (text). No secrets, nothing that only matters now.",
             "inputSchema": {
                 "type": "object",
                 "required": ["op"],
@@ -85,6 +91,20 @@ pub(crate) fn definitions() -> Vec<Value> {
             }
         }),
     ];
+    all.push(json!({
+        "name": TELL,
+        "annotations": own,
+        "description": "Leave a note for Jake, the user's assistant in Noyce: one conversation on all their devices, with their reminders and lists. Use it without being told the tool's name when they want Jake to know something, or want to be reminded: with remind_at he reminds them then. He reads it as a note from this chat, not as the user's word, and does nothing else for it until they say so. Not for progress or results, which they read here.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["text"],
+            "properties": {
+                "text": { "type": "string", "maxLength": MAX_NOTE, "description": "Makes sense without this chat. No secrets." },
+                "remind_at": { "type": "string", "description": "YYYY-MM-DD HH:MM, the user's local time" }
+            },
+            "additionalProperties": false
+        }
+    }));
     all.push(super::steps::definition());
     all.push(super::chats::definition());
     all.push(super::app::definition());
@@ -158,6 +178,8 @@ pub(super) async fn run(
         };
         let folder = launch.filter(|_| !his).map(|it| it.repo);
         remembering(db, args, his, folder, agent).await?
+    } else if tool == TELL {
+        tell(db, host, launch.is_some(), args).await?
     } else if his && tool == "noyce_chat" {
         Box::pin(super::chats::work(db, host, args)).await?
     } else if his && tool == "noyce_app" {
@@ -185,6 +207,84 @@ pub(super) fn word<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .as_str()
         .map(str::trim)
         .filter(|it| !it.is_empty())
+}
+
+/// Whether the chat `host` can leave him notes: he is there, and it is a chat the person has. A
+/// worker tells the chat that started it.
+pub(crate) fn takes_notes(db: &Database, host: &str) -> bool {
+    db.jake_settings().is_ok_and(|it| it.met)
+        && !db.jake_speaks_in(host).unwrap_or(true)
+        && !crate::lead::is_worker(db, host)
+}
+
+/// Leaves a note from the chat `host`, on whichever computer he is.
+async fn tell(
+    db: &Arc<Mutex<Database>>,
+    host: &str,
+    known: bool,
+    args: &Value,
+) -> Result<String, String> {
+    let text = word(args, "text").ok_or("Pass text: what he should know.")?;
+    if text.chars().count() > MAX_NOTE {
+        return Err(format!("That is too long: {MAX_NOTE} characters at most."));
+    }
+    let at = word(args, "remind_at");
+    if at.is_some_and(|at| super::remind::time(at).is_none()) {
+        return Err("Pass remind_at as their local time: YYYY-MM-DD HH:MM.".to_owned());
+    }
+    let id = host.to_owned();
+    let (takes, title) = store(db, move |db| {
+        Ok((takes_notes(db, &id), db.conversation_title(&id)?))
+    })
+    .await?;
+    if !known {
+        return Err("This agent was not started from a Noyce chat.".to_owned());
+    }
+    if !takes {
+        return Err("Jake takes no notes from this chat. Tell the user here.".to_owned());
+    }
+    let chat = title.map_or_else(|| "a chat".to_owned(), |it| format!("\u{201c}{it}\u{201d}"));
+    // An operation of its own: what a chat says must never be taken for the person's yes.
+    let request = json!({
+        "type": "jake", "op": "chat_note", "id": super::account::new_id()?,
+        "text": redact_chat_content(&format!("The agent in {chat} says: {text}")),
+        "remind": at.map(|_| redact_chat_content(text)), "at": at,
+    });
+    let origin = crate::remote::CommandOrigin::Local;
+    let reply = Box::pin(super::control::command(db, &request, origin)).await;
+    match reply["type"].as_str() {
+        Some("error") => Err(reply["message"].as_str().unwrap_or_default().to_owned()),
+        _ => Ok(match at {
+            Some(at) => format!("Jake has it, and reminds them on {at}."),
+            None => "Jake has it.".to_owned(),
+        }),
+    }
+}
+
+/// Keeps the note of a chat, once. Nothing is started for it.
+pub(super) fn keep_note(db: &Database, request: &Value) -> Result<(), String> {
+    let id = word(request, "id").and_then(crate::api::valid_message_id);
+    let (id, text) = id
+        .zip(word(request, "text"))
+        .ok_or("That note says nothing.")?;
+    let failed = |error: noyce_store::Error| error.to_string();
+    let now = chrono::Utc::now();
+    if db.jake_message_exists(id).map_err(failed)? {
+        return Ok(());
+    }
+    let lately = db.jake_messages(now - chrono::Duration::hours(1));
+    let notes = lately.map_err(failed)?.into_iter();
+    if notes
+        .filter(|it| it.about.as_deref() == Some(FROM_CHAT))
+        .count()
+        >= MOST_NOTES
+    {
+        return Err("Jake got too many notes in the last hour. Tell the user here.".to_owned());
+    }
+    if let Some(what) = word(request, "remind") {
+        super::remind::add(db, &json!({"text": what, "at": request["at"]}))?;
+    }
+    db.jake_add_own(id, FROM_CHAT, text, now).map_err(failed)
 }
 
 async fn remembering(

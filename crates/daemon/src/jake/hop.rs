@@ -43,7 +43,8 @@ const OLD_LIST: &str = "jake-machines.json";
 
 /// What can wait in the account until he reads it. The rest is asked of him directly or not at
 /// all: its answer is what the person wants, or it changes too much to happen later.
-const LATER: [&str; 15] = [
+const LATER: [&str; 16] = [
+    "chat_note",
     "start",
     "again",
     "anyway",

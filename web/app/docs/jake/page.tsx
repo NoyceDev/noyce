@@ -90,6 +90,7 @@ export default function Page() {
           <li>{"Work on code: do SHOP-42, or do SHOP-42 with Claude Opus on high, in WSL. Without a name he takes an agent that has room."}</li>
           <li>{"Reviews: read this pull request. An agent reads what it changes, without running any of it, and he drafts the comment. GitHub, GitLab and Bitbucket."}</li>
           <li>{"Your chats: find one, read it, write in it, stop it or move it to another agent. He tells you the answer when it is there."}</li>
+          <li>{"The other way round: say in any chat that Jake should know something or remind you, and its agent leaves him a note. He shows which chat it came from, and does nothing else for it until you say so."}</li>
           <li>{"What you would click in Noyce: make a folder, clone a repository, look at changes, commit, push, open or merge a pull request, tidy up chats."}</li>
           <li>{"Everyday things: reminders on days and times you choose, timers, lists, questions, and work to do later or every week."}</li>
           <li>{"Your calendar and mail, once connected: what is on, where the gaps are, who wrote. He writes answers and events for you."}</li>
