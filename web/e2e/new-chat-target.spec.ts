@@ -96,7 +96,7 @@ async function runOn(page: Page, label: string) {
 
 test('the last project in WSL starts the new chat in that distro', async ({ page, openApp }) => {
   const seen = await world(page, { projects: [shop(1), site(5)], distros: [{ name: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04', running: true }] });
-  await openApp();
+  await openApp('#/home');
   await runsOn(page, 'WSL: Ubuntu-22.04');
   await expect(folderChip(page)).toContainText('shop');
   await expect(page.locator('.home')).not.toContainText('is not running');
@@ -112,7 +112,7 @@ test('on This computer the folder list holds only this computer\'s folders', asy
     distros: [{ name: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04', running: true }],
     machines: [{ id: 'vm1', name: 'oracle-vm' }],
   });
-  await openApp();
+  await openApp('#/home');
   await runsOn(page, 'This computer');
   await expect(folderChip(page)).toContainText('site');
   expect(await folderMenu(page)).toEqual(['site']);
@@ -123,7 +123,7 @@ test('the last chat on an SSH machine starts the new chat on that machine, in it
     projects: [ssh('vm1', 'oracle-vm', '/home/ubuntu/api', 1), ssh('vm1', 'oracle-vm', '/home/ubuntu/web', 2), ssh('t2', 'devbox', '/srv/other', 3), site(4)],
     machines: [{ id: 'vm1', name: 'oracle-vm' }, { id: 't2', name: 'devbox' }],
   });
-  await openApp();
+  await openApp('#/home');
   await runsOn(page, 'oracle-vm');
   await expect(folderChip(page)).toContainText('api');
   // Only that machine's folders, newest first, and a note that does not contradict them.
@@ -142,7 +142,7 @@ test('choosing another machine brings its own folder; choosing This computer bri
     projects: [ssh('vm1', 'oracle-vm', '/home/ubuntu/api', 1), ssh('t2', 'devbox', '/srv/other', 2), site(3)],
     machines: [{ id: 'vm1', name: 'oracle-vm' }, { id: 't2', name: 'devbox' }],
   });
-  await openApp();
+  await openApp('#/home');
   await expect(folderChip(page)).toContainText('api');
   await runOn(page, 'devbox');
   await expect(folderChip(page)).toContainText('other');
@@ -153,7 +153,7 @@ test('choosing another machine brings its own folder; choosing This computer bri
 
 test('a stopped distro keeps the folder and the distro, and says it starts on send', async ({ page, openApp }) => {
   const seen = await world(page, { projects: [shop(1), site(5)], distros: [{ name: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04', running: false }] });
-  await openApp();
+  await openApp('#/home');
   await runsOn(page, 'WSL: Ubuntu-22.04');
   await expect(folderChip(page)).toContainText('shop');
   await expect(page.locator('.home')).toContainText('WSL: Ubuntu-22.04 is not running. Noyce starts it when you send.');
@@ -164,7 +164,7 @@ test('a stopped distro keeps the folder and the distro, and says it starts on se
 
 test('a distro that is not registered falls back to the newest folder on This computer', async ({ page, openApp }) => {
   const seen = await world(page, { projects: [shop(1), site(5)], distros: [] });
-  await openApp();
+  await openApp('#/home');
   await runsOn(page, 'This computer');
   await expect(folderChip(page)).toContainText('site');
   await send(page);
@@ -174,7 +174,7 @@ test('a distro that is not registered falls back to the newest folder on This co
 
 test('a distro that is not registered, with no folder on This computer, asks for one', async ({ page, openApp }) => {
   const seen = await world(page, { projects: [shop(1)], distros: [] });
-  await openApp();
+  await openApp('#/home');
   await runsOn(page, 'This computer');
   await expect(folderChip(page)).toContainText('Choose a folder');
   await send(page);
@@ -184,12 +184,12 @@ test('a distro that is not registered, with no folder on This computer, asks for
 
 test('a removed or blocked machine falls back to the newest folder on This computer', async ({ page, openApp }) => {
   await world(page, { projects: [ssh('gone', 'old-vm', '/home/ubuntu/api', 1), site(5)], machines: [{ id: 't2', name: 'devbox' }] });
-  await openApp();
+  await openApp('#/home');
   await runsOn(page, 'This computer');
   await expect(folderChip(page)).toContainText('site');
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   await world(page, { projects: [ssh('t2', 'devbox', '/home/ubuntu/api', 1), site(5)], machines: [{ id: 't2', name: 'devbox', blocked: true }] });
-  await openApp();
+  await openApp('#/home');
   await runsOn(page, 'This computer');
   await expect(folderChip(page)).toContainText('site');
 });
@@ -198,7 +198,7 @@ test('a removed or blocked machine falls back to the newest folder on This compu
 // cannot take a chat in words above the box, and nothing is sent anywhere else.
 test('a new chat asked for in a project on a machine that cannot take one stays there and says why', async ({ page, openApp }) => {
   const seen = await world(page, { projects: [ssh('t2', 'devbox', '/home/ubuntu/api', 1), site(5)], machines: [{ id: 't2', name: 'devbox', blocked: true }] });
-  await openApp();
+  await openApp('#/home');
   await runsOn(page, 'This computer');
   await page.keyboard.press('Control+p');
   const quickOpen = page.getByRole('dialog', { name: 'Quick open' });
@@ -236,7 +236,7 @@ test('an SSH machine whose list is still loading never shows the setup card', as
       .observe(document, { childList: true, subtree: true });
   });
   await world(page, { projects: [ssh('vm1', 'oracle-vm', '/home/ubuntu/api', 1), site(5)], machines: [{ id: 'vm1', name: 'oracle-vm' }], machinesDelay: 2500 });
-  await openApp();
+  await openApp('#/home');
   await runsOn(page, 'oracle-vm');
   await expect(folderChip(page)).toContainText('api');
   await page.waitForResponse((r) => r.url().includes('/api/v1/command') && r.request().postDataJSON()?.type === 'ssh_targets', { timeout: 10000 });
@@ -253,7 +253,7 @@ for (const [width, height] of [[1280, 720], [1440, 900], [375, 740]] as const) {
   test(`with 8 folders and 4 machines the folder menu fits the window and scrolls at ${width}x${height}`, async ({ page, openApp }) => {
     await page.setViewportSize({ width, height });
     await world(page, { projects: many(), machines: fourMachines, distros: [{ name: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04', running: true }] });
-    await openApp();
+    await openApp('#/home');
     await expect(folderChip(page)).toContainText('site-1');
     await folderChip(page).click();
     const menu = page.getByRole('menu', { name: 'Folder' });
@@ -281,7 +281,7 @@ for (const [width, height] of [[1280, 720], [1440, 900], [375, 740]] as const) {
 
 test('the folder menu works from the keyboard: arrows move, Escape and Tab give focus back', async ({ page, openApp }) => {
   await world(page, { projects: [site(1), row('docs', `${LOCAL}-docs`, 2, { kind: 'local' })], machines: [{ id: 'vm1', name: 'oracle-vm' }] });
-  await openApp();
+  await openApp('#/home');
   await expect(folderChip(page)).toContainText('site');
   await folderChip(page).focus();
   await page.keyboard.press('Enter');
@@ -312,7 +312,7 @@ test('the folder menu works from the keyboard: arrows move, Escape and Tab give 
 
 test('Browse folders keeps focus in its dialog and gives it back to the chip', async ({ page, openApp }) => {
   await world(page, { projects: [site(1)] });
-  await openApp();
+  await openApp('#/home');
   await expect(folderChip(page)).toContainText('site');
   await folderChip(page).focus();
   await page.keyboard.press('Enter');
@@ -333,7 +333,7 @@ test('Browse folders keeps focus in its dialog and gives it back to the chip', a
 
 test('the agent menu works from the keyboard and gives focus back', async ({ page, openApp }) => {
   await world(page, { projects: [site(1)] });
-  await openApp();
+  await openApp('#/home');
   const button = page.locator('.home .composer .bar .model-btn').first();
   await expect(button).toBeVisible();
   await button.focus();
@@ -352,7 +352,7 @@ test('switching the target clears a folder that lives elsewhere, and a project-l
     projects: [site(1), shop(2), billing(3)],
     distros: [{ name: 'Ubuntu-22.04', label: 'WSL: Ubuntu-22.04', running: true }, { name: 'Debian', label: 'WSL: Debian', running: true }, { name: 'Alpine', label: 'WSL: Alpine', running: true }],
   });
-  await openApp();
+  await openApp('#/home');
   await expect(folderChip(page)).toContainText('site');
   await runOn(page, 'WSL: Debian');
   await expect(folderChip(page)).toContainText('billing');

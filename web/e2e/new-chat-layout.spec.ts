@@ -88,7 +88,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
 
     test('a returning person sends in one step, in the last folder with the last agent', async ({ page, openApp }) => {
       const seen = await world(page);
-      await openApp('#/');
+      await openApp('#/home');
       await expect(folderChip(page)).toHaveAccessibleName('Folder: site on This computer');
       await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Codex');
       // Nothing else stands between the greeting and the box.
@@ -113,7 +113,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
 
     test('Options next to Send holds Compare with and Isolate in worktree', async ({ page, openApp }) => {
       const seen = await world(page);
-      await openApp('#/');
+      await openApp('#/home');
       const options = optionsButton(page);
       const [o, s] = [await box(options), await box(page.getByRole('button', { name: 'Send' }))];
       expect(s.x - (o.x + o.width)).toBeLessThanOrEqual(56);
@@ -136,7 +136,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
 
     test('Repository opens a picker with at most five recent repositories and a search', async ({ page, openApp }) => {
       await world(page);
-      await openApp('#/');
+      await openApp('#/home');
       const chip = folderChip(page);
       await chip.click();
       await page.getByRole('menuitem', { name: 'Start from a repository...' }).click();
@@ -179,7 +179,7 @@ for (const [what, chat] of [['a chat Noyce runs', { managed: true, can_continue_
   test(`Continue shows ${what}, on one line`, async ({ page, openApp }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await world(page, { chat });
-    await openApp('#/');
+    await openApp('#/home');
     const resume = page.getByRole('button', { name: /^Continue "/ });
     await expect(resume).toBeVisible();
     const line = await resume.evaluate((el) => parseFloat(getComputedStyle(el.querySelector('.t') ?? el).lineHeight) || 20);
@@ -195,7 +195,7 @@ for (const [what, chat] of [
   test(`Continue is not shown with ${what}`, async ({ page, openApp }) => {
     await world(page, { chat });
     const listed = page.waitForResponse(/\/api\/v1\/sessions\?page=1/);
-    await openApp('#/');
+    await openApp('#/home');
     await expect(page.locator('.home .composer')).toBeVisible();
     // Only once the chat list is in: its chats are in the sidebar, or the empty list has rendered.
     await listed;
@@ -209,7 +209,7 @@ test('a catalog that lists only agents not installed is not read as no agent whe
   // A profile that turns off the installed agents leaves only missing ones in the list; the
   // desktop still found an agent here, so the box stays and no setup card shows.
   await world(page, { installed: false, agentFound: true });
-  await openApp('#/');
+  await openApp('#/home');
   await expect(page.locator('#composer-input')).toBeVisible();
   await page.waitForTimeout(1500);
   await expect(page.getByRole('region', { name: 'Set up an agent' })).toHaveCount(0);
@@ -217,7 +217,7 @@ test('a catalog that lists only agents not installed is not read as no agent whe
 
 test('the agent menu names the agents not installed here, with their install commands', async ({ page, openApp }) => {
   await world(page, { only: ['claude'] });
-  await openApp('#/');
+  await openApp('#/home');
   await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Claude Code');
   await page.locator('.home .composer .bar > button[aria-haspopup="menu"]').first().click();
   const menu = page.getByRole('menu', { name: 'Agent' });
@@ -235,7 +235,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
   test(`every install command, its Copy and Refresh are in full view and reached with the arrow keys at ${width} px (#719)`, async ({ page, openApp }) => {
     await page.setViewportSize({ width, height });
     await world(page, { only: ['claude'], terminals: [{ id: 'gemini', name: 'Gemini CLI', binary: 'gemini' }], terminalsDelay: 3000 });
-    await openApp('#/');
+    await openApp('#/home');
     await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Claude Code');
     await page.locator('.home .composer .bar > button[aria-haspopup="menu"]').first().click();
     const menu = page.getByRole('menu', { name: 'Agent' });
@@ -293,7 +293,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
     await world(page, { only: ['claude'] });
     const refreshes: string[] = [];
     page.on('request', (r) => { if (r.url().includes('/api/v1/model-catalog') && r.url().includes('refresh=true')) refreshes.push(r.url()); });
-    await openApp();
+    await openApp('#/home');
     await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Claude Code');
     await page.locator('.home .composer .bar > button[aria-haspopup="menu"]').first().click();
     const more = page.getByRole('menu', { name: 'Agent' }).getByRole('menuitem', { name: /^More agents: install / });
@@ -308,7 +308,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
 
 test('Compare with offers only the agents that can start here, terminal agents included', async ({ page, openApp }) => {
   await world(page, { only: ['claude'], terminals: [{ id: 'opencode', name: 'OpenCode', binary: 'opencode' }] });
-  await openApp('#/');
+  await openApp('#/home');
   // Codex is not installed: the new chat moves to Claude Code, which is.
   await expect(page.locator('.home .composer .bar .model-btn').first()).toContainText('Claude Code');
   await optionsButton(page).click();
@@ -323,7 +323,7 @@ test('a terminal agent still being looked for never flashes the setup card', asy
       .observe(document, { childList: true, subtree: true });
   });
   await world(page, { only: [], terminals: [{ id: 'opencode', name: 'OpenCode', binary: 'opencode' }], terminalsDelay: 2000 });
-  await openApp('#/');
+  await openApp('#/home');
   await page.waitForResponse((r) => r.url().includes('/api/v1/command') && r.request().postDataJSON()?.type === 'generic_clis', { timeout: 10000 });
   await expect(page.locator('#composer-input')).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { setupSeen?: boolean }).setupSeen ?? false)).toBe(false);
@@ -333,7 +333,7 @@ for (const width of [1440, 390]) {
   test(`with no agent CLI one setup card replaces the controls at ${width} px`, async ({ page, openApp }) => {
     await page.setViewportSize({ width, height: 844 });
     await world(page, { installed: false });
-    await openApp('#/');
+    await openApp('#/home');
     const card = page.getByRole('region', { name: 'Set up an agent' });
     await expect(card).toBeVisible({ timeout: 30000 });
     await expect(card).toContainText('No agent CLI found on this computer. Install Claude Code, Codex, Antigravity or OpenCode.');
@@ -353,7 +353,7 @@ test('in a short window the Folder menu opens past the panel up to the title bar
   await page.setViewportSize({ width: 1280, height: 480 });
   await world(page);
   await page.route('**/api/v1/projects?**', (route) => route.fulfill({ json: Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, name: `project-${i}`, repo_root: `/work/p${i}`, last_active: new Date().toISOString(), archived: false, place: { kind: 'local' } })) }));
-  await openApp('#/');
+  await openApp('#/home');
   await folderChip(page).click();
   const menu = page.getByRole('menu', { name: 'Folder' });
   await expect(menu).toBeVisible();

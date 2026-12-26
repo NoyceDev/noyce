@@ -1859,7 +1859,7 @@ test.describe('with two agents installed', () => {
 
   test('Home dropdown and checkbox work at phone width', async ({ page, openApp }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openApp();
+    await openApp('#/home');
     await page.getByRole('button', { name: /^Options/ }).click();
     await page.getByRole('dialog', { name: 'Options' }).evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
     const compare = page.getByRole('combobox', { name: 'Compare with another agent' });
@@ -3585,7 +3585,7 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) 
       return route.continue();
     });
     await page.setViewportSize(size);
-    await openApp();
+    await openApp('#/home');
     await page.getByRole('button', { name: /^Claude Code|^Choose an agent/ }).first().waitFor();
     const button = page.locator('.model-btn').first();
     const limitIs = async (text: string) => {

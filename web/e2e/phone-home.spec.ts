@@ -110,4 +110,7 @@ test('archiving the chat that was open keeps you on Home', async ({ page, openAp
   await expect(page.getByText('Chat archived.')).toBeVisible();
   await expect(home).toBeVisible();
   await expect(page.locator('#composer-input')).toBeHidden();
+  // The tests after this one use the same chat.
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(home.locator('.chat-row').first()).toBeVisible();
 });

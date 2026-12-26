@@ -63,7 +63,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
     });
 
     test('Limits for every agent takes focus and gives it back to the agent button', async ({ page, openApp }) => {
-      await openApp();
+      await openApp('#/home');
       const trigger = page.locator('.home .composer .bar .model-btn').first();
       await trigger.focus();
       await page.keyboard.press('Enter');
@@ -85,7 +85,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
     });
 
     test('Options takes focus when it opens', async ({ page, openApp }) => {
-      await openApp();
+      await openApp('#/home');
       const trigger = page.locator('.home .composer .bar').getByRole('button', { name: /^Options/ });
       await trigger.focus();
       await page.keyboard.press('Enter');
@@ -109,7 +109,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
           ? route.fulfill({ json: { type, distros: [{ name: 'Ubuntu', label: 'Ubuntu (WSL)' }] } })
           : route.fulfill({ json: { type, targets: [] } });
       });
-      await openApp();
+      await openApp('#/home');
       await page.getByRole('button', { name: /^Folder: / }).click();
       const menu = page.getByRole('menu', { name: 'Folder' });
       const looking = menu.getByRole('menuitem', { name: 'Looking for more places to run...' });

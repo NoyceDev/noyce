@@ -513,17 +513,16 @@ test('PR 4A QA: desktop Settings > Profiles list & Create Wizard', async ({ page
 });
 
 for (const theme of ['dark', 'light'] as const) {
-  test(`PR 4A QA: phone 390px Chats 5-tab nav (${theme})`, async ({ page }) => {
+  test(`PR 4A QA: phone 390px Home and its four tabs (${theme})`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await mountPr4aApp(page, 'normal', theme);
     const tabs = page.getByRole('navigation', { name: 'Main' }).locator('.tab');
-    await expect(tabs).toHaveCount(5);
-    for (let i = 0; i < 5; i++) {
+    await expect(tabs).toHaveCount(4);
+    for (let i = 0; i < 4; i++) {
       const box = await tabs.nth(i).boundingBox();
       expect(box, `tab ${i} bounding box`).not.toBeNull();
       expect(box!.height, `tab ${i} >= 44px touch target`).toBeGreaterThanOrEqual(44);
     }
-    await tabs.filter({ hasText: 'Chats' }).click();
     await expect(page.locator('.remote-chat-badge').first()).toBeVisible();
     await page.waitForTimeout(200);
     await assertCleanLayout(page, 390, `phone-chats-${theme}`);
