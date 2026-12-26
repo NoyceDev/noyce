@@ -1193,7 +1193,7 @@ function Conversation({ conv, source, chat, limits, onChanged, onOpenPreview, on
           <HabitNotice source={source} chatId={chat.id} />
           {!watchOnly && <ResumeOnReset key={`resume-${conversationKey(chat)}`} source={source} sessionId={chat.id} offer={agentLimits?.headline?.leftPct === 0} />}
           {/* Last, whatever the agent says meanwhile: they are said after it. */}
-          {messages !== null && <QueuedMessages key={`queued-${conversationKey(chat)}`} source={source} chat={chat} lastYours={loaded?.findLast((m) => m.role === 'user')?.id} newest={loaded?.at(-1)?.id ?? null} onTaken={() => load(true)} onToast={setToast} bubble={waitingBubble} onSent={wentOut} />}
+          {messages !== null && <QueuedMessages key={`queued-${conversationKey(chat)}`} source={source} chat={chat} saved={loaded ?? []} lastYours={loaded?.findLast((m) => m.role === 'user')?.id} newest={loaded?.at(-1)?.id ?? null} onTaken={() => load(true)} onToast={setToast} bubble={waitingBubble} onSent={wentOut} />}
           <WaitingMessages source={source} chats={[chat.id, chat.hostedId, ...(chat.aliasIds ?? [])]} bubble={waitingBubble} onToast={setToast}
             onSent={(id, text, queued) => (queued ? queuedNow(chat.id, id, text) : sentNow(text))} />
         </div>

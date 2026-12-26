@@ -5,7 +5,7 @@ import test from 'node:test';
 import { register } from 'node:module';
 
 register('./ts-resolve-hook.mjs', import.meta.url);
-const { mergeTail, pendingArrived, takenFromQueue, UNSEEN_AFTER_MS, unseenStatus } = await import(new URL('../app-ui/data/chat-tail.ts', import.meta.url));
+const { mergeTail, notInChatYet, pendingArrived, takenFromQueue, UNSEEN_AFTER_MS, unseenStatus } = await import(new URL('../app-ui/data/chat-tail.ts', import.meta.url));
 
 const msg = (id, role = 'assistant', text = id, at = '2026-12-06T10:00:00Z') => ({ id, role, text, tool: null, at });
 
@@ -121,4 +121,19 @@ test('a message that waited in the queue is known however late the phone hears o
   const second = takenFromQueue(between, 'continue', seen, 0);
   assert.equal(pendingArrived(between, shown, second), false);
   assert.equal(pendingArrived([...between, msg('u3', 'user', '<w>continue</w> and more')], shown, second), true);
+});
+
+test('a queued message leaves the queue as soon as the agent has it in the chat', () => {
+  const at = Date.parse('2026-12-06T10:00:00Z');
+  const seen = new Map([['q1', { last: 'a', at }], ['q2', { last: 'a', at }], ['q3', { last: 'gone', at }]]);
+  const waiting = [{ id: 'q1', text: 'continue' }, { id: 'q2', text: 'continue' }];
+  const before = [msg('u0', 'user', 'continue', '2026-12-06T09:00:00Z'), msg('a')];
+  assert.deepEqual(notInChatYet(waiting, before, seen).map((q) => q.id), ['q1', 'q2'], 'the same words from earlier are another message');
+  const one = [...before, msg('u1', 'user', 'continue', '2026-12-06T10:00:03Z')];
+  assert.deepEqual(notInChatYet(waiting, one, seen).map((q) => q.id), ['q2'], 'one copy answers for one message');
+  assert.deepEqual(notInChatYet(waiting, [...one, msg('u2', 'user', 'continue', '2026-12-06T10:00:09Z')], seen), []);
+  // The page was read again and no longer holds the message that was newest then: the time tells.
+  assert.deepEqual(notInChatYet([{ id: 'q3', text: 'continue' }], before, seen).map((q) => q.id), ['q3']);
+  assert.deepEqual(notInChatYet([{ id: 'q3', text: 'continue' }], one, seen), []);
+  assert.equal(notInChatYet([{ id: 'new', text: 'continue' }], one, seen).length, 1, 'one never seen waiting stays');
 });

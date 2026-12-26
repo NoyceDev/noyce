@@ -217,7 +217,7 @@
 :root[data-contrast='high'] :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 /* The composer box already frames the message field; a second ring around the text reads as noise. */
 :root[data-contrast='high'] .composer textarea:focus-visible { outline: none; }
-:root[data-contrast='high'] .nav-row[aria-current='page'], :root[data-contrast='high'] .chat-row[aria-current='page'] { outline: 1px solid var(--line-strong); }
+:root[data-contrast='high'] .nav-row[aria-current='page'], :root[data-contrast='high'] .chat-row-wrap:has(> .chat-row[aria-current='page']) { outline: 1px solid var(--line-strong); }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -456,9 +456,8 @@ a.btn { text-decoration: none; cursor: pointer; }
 .toast-corner-reason { font-size: var(--t-small); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .toast-corner-close { flex-shrink: 0; }
 @media (hover: none) { .folder-actions { opacity: 1; } }
-.chat-row { height: 34px; width: calc(100% - 28px); margin-left: 28px; display: flex; align-items: center; gap: var(--s2); padding: 0 14px 0 12px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); text-align: left; }
-.chat-row:hover { background: var(--hover); color: var(--text); }
-.chat-row[aria-current='page'] { background: var(--selected); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.chat-row { height: 34px; display: flex; align-items: center; gap: var(--s2); padding: 0 6px 0 12px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); text-align: left; }
+.chat-row-wrap:hover > .chat-row, .chat-row[aria-current='page'] { color: var(--text); }
 .chat-row .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-row .when, .meta { color: var(--faint); font-size: var(--t-small); }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
@@ -1729,7 +1728,7 @@ span.diff-ln { cursor: default; }
 .img-stage { flex: 1; min-width: 0; position: relative; overflow: hidden; cursor: grab; touch-action: none; user-select: none; background: var(--canvas); outline-offset: -2px; }
 .img-stage:active { cursor: grabbing; }
 .img-stage img { position: absolute; left: 50%; top: 50%; max-width: none; transform-origin: center; will-change: transform; image-rendering: auto; }
-.img-tools { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 4px 6px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow); }
+.img-tools { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; width: max-content; max-width: calc(100% - 16px); align-items: center; gap: 2px; padding: 4px 6px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow); }
 .img-percent { min-width: 48px; text-align: center; font-size: var(--t-small); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .img-position { min-width: 56px; }
 .img-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--line-strong); }
@@ -1801,7 +1800,7 @@ span.diff-ln { cursor: default; }
 .doc-view > .media-stage:only-child { flex: 1; }
 /* The tools stand above the frame, which is small here: over it they would hide a part, and under it a low pane would cut them off. */
 .media-stage .img-viewer { display: flex; flex-direction: column; }
-.media-stage .img-tools { order: -1; position: static; transform: none; flex: none; flex-wrap: wrap; justify-content: center; margin: 4px auto; max-width: 100%; }
+.media-stage .img-tools { order: -1; position: static; transform: none; flex: none; margin: 4px auto; max-width: 100%; }
 .media-view { container: media / size; overflow-y: auto; }
 /* No room for a part that scrolls by itself: all of it scrolls. */
 @container media (max-height: 640px) {
@@ -2010,7 +2009,11 @@ button.tool-line:hover { color: var(--text-2); }
 }
 
 /* Contextual chat actions share the existing folder menu. */
-.chat-row-wrap { display: flex; align-items: center; }
+.chat-row-wrap { display: flex; align-items: center; margin-left: 28px; border-radius: var(--r-sm); }
+.chat-row-wrap + .chat-row-wrap { margin-top: 2px; }
+/* One shape for the row and its menu. */
+.chat-row-wrap:hover { background: var(--hover); }
+.chat-row-wrap:has(> .chat-row[aria-current='page']) { background: var(--selected); }
 .chat-row-wrap > .chat-row { flex: 1; min-width: 0; }
 .chat-actions > summary { list-style: none; cursor: pointer; }
 .chat-actions > summary::-webkit-details-marker { display: none; }

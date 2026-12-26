@@ -68,6 +68,22 @@ export function takenFromQueue(saved: Message[], text: string, seen: { last: str
   return known ? null : { ...mark, ahead: yours.length + ahead };
 }
 
+/**
+ * The queued messages the agent does not have yet. Its own copy can be in the chat a while before
+ * the queue is read again, and the message would stand there twice. One copy answers for one message.
+ */
+export function notInChatYet<T extends { id: string; text: string }>(waiting: T[], saved: Message[], seen: Map<string, { last: string | null; at: number }>): T[] {
+  const used = new Set<string>();
+  return waiting.filter((q) => {
+    const mark = seen.get(q.id);
+    if (!mark) return true;
+    const from = saved.findIndex((m) => m.id === mark.last) + 1;
+    const copy = saved.slice(from).find((m) => m.role === 'user' && !used.has(m.id) && isSentMessage(m.text, q.text) && (from > 0 || Date.parse(m.at) >= mark.at));
+    if (copy) used.add(copy.id);
+    return !copy;
+  });
+}
+
 /** How long a sent message may go unseen in the agent's history before the chat says so. */
 export const UNSEEN_AFTER_MS = 120000;
 

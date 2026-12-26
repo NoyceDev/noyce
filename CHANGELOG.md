@@ -2,9 +2,18 @@
 
 ## Unreleased
 
+### New
+
+- Insights adds up all computers that share your Jake: tokens, cost, activity, streak and projects. One that is off counts with what it used until it was last seen, and the page says so. You can still choose a single computer. The numbers go from computer to computer, encrypted, and are not kept in your account. The Activity and Today widgets on Android show the same.
+
 ### Fixes
 
 - On a Mac, two worker plans could get the same number, and their workers were then mixed up. Every plan and every profile now gets a number of its own.
+- The open chat in the sidebar has one rounded highlight that includes its menu, and chats no longer stick together.
+- Jake's widget on Android shows the date of a reminder, not only the weekday, from the next calendar week on.
+- On the computer itself, a chat you switch to opens at once. It waited behind slow lookups such as Git changes, pull requests and worker plans.
+- A message that waited no longer stands in the chat twice, once as "Queued", after the agent has it.
+- On a phone, every button of the picture viewer is in reach, "Select area" too.
 - A computer on which Jake is off, such as a server that only runs agents, no longer puts its unused Jake in your account before the one you talk to.
 - The database step for accounts also works when it is pasted on Windows.
 - Jake names a computer whose name looks like a key, instead of hiding it.

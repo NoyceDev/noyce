@@ -64,3 +64,7 @@ test('folder browsing, tasks and other list reads are not held or deduplicated a
   assert.equal(requestPriority('message_being_written'), HIGH);
   for (const type of ['task_start_worktree', 'git_commit', 'plugin_install', 'set_chat_remote', 'jira_link']) assert.equal(isWrite(type), true, type);
 });
+
+test('what waits in the queue is not read last: it would stay on screen after it went out', () => {
+  assert.equal(requestPriority('schedules'), NORMAL);
+});

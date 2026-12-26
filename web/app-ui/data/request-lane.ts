@@ -1,4 +1,5 @@
-// Scheduling for requests over the Remote link: transport only. The desktop answers requests in
+// Scheduling for requests over the Remote link, and for the few connections a window has to Noyce
+// on its own computer: transport only. Over the link the desktop answers requests in
 // roughly the order it hears them, so a screen that fires a dozen reads at once (the Overview)
 // delays the one the person is waiting for (the chat they tapped). This lane sends interactive
 // requests at once, lets only a few bulk reads be outstanding, and shares one answer between
@@ -31,7 +32,7 @@ const READ_ONLY = new Set([
 /** Reads the person is waiting on (a chat, the agent picker, the / menu): never queued behind bulk reads. */
 const INTERACTIVE = new Set(['chat', 'host_capabilities', 'approvals', 'sessions', 'models', 'agent_commands', 'workspaces']);
 
-const BULK = new Set(['insights', 'provider_usage', 'agent_graph', 'repo_files', 'artifacts', 'chat_sources', 'changes', 'git_stashes', 'git_branches', 'conflicts', 'workers_list', 'turns_list', 'workers_of', 'workers_settings', 'schedules', 'review_drafts', 'quick_actions', 'notification_settings', 'generic_clis', 'ssh_targets', 'wsl_distros', 'worktree_ports', 'profiles']);
+const BULK = new Set(['insights', 'provider_usage', 'agent_graph', 'repo_files', 'artifacts', 'chat_sources', 'changes', 'git_stashes', 'git_branches', 'conflicts', 'workers_list', 'turns_list', 'workers_of', 'workers_settings', 'review_drafts', 'quick_actions', 'notification_settings', 'generic_clis', 'ssh_targets', 'wsl_distros', 'worktree_ports', 'profiles']);
 
 /** Which lane a request type belongs to. Anything that changes something or is typed is interactive. */
 export function requestPriority(type: unknown): number {

@@ -1,7 +1,8 @@
 // LocalSource: reads the desktop daemon's API on this computer (Electron and the local console).
-import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, projectTotals, reportCost, type ProjectReportRow, type DeleteChatOptions, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
+import { CHAT_PAGE, modelCatalogOf, type ModelCatalog, insightsFrom, reportCost, type DeleteChatOptions, type ActivityFeedPage, type ActivityFeedQuery, type ActivityDismissRequest, activityDismissBody, type ProviderModels, type Agent, type Approval, type ApprovalWire, approvalFromWire, type QuestionAnswer, type Change, type Chat, type ChatState, type LimitWindow, type Insights, type Message, type Model, type Project, type Range, type ProviderLimits, type Reply, type Source, type Today, type Trust, nothingToStop, CommandError, ReadFailure, type HandoffPrepare, type HandoffSummaryResult, type PreparedHandoff, type SwitchResult } from './source';
 import { projectsFromRows, type ProjectRow } from './new-chat-place';
 import { doOnce } from './once';
+import { HIGH, NORMAL, requestPriority, RequestLane } from './request-lane';
 
 function token(): string {
   try {
@@ -43,7 +44,18 @@ async function fetchWithin(path: string, init: RequestInit, timeoutMs: number): 
   }
 }
 
-async function get<T>(path: string, timeoutMs = 15000): Promise<T> {
+/**
+ * A window has six connections to one address, and one of them always waits for news. Opening a chat
+ * asks for about thirty things, some of which take seconds (Git, pull requests, worker plans): only
+ * three of those at a time, so there is room for the chat itself and for what the person sends.
+ */
+const lane = new RequestLane(3);
+
+/** The chats, their messages and the approvals never wait behind the rest. */
+const get = <T,>(path: string, timeoutMs?: number): Promise<T> =>
+  lane.run(/^\/api\/v1\/(approvals|sessions(\?|\/[^/]+\/chat\?))/.test(path) ? HIGH : NORMAL, () => getNow<T>(path, timeoutMs));
+
+async function getNow<T>(path: string, timeoutMs = 15000): Promise<T> {
   const response = await fetchWithin(path, {
     headers: token() ? { Authorization: `Bearer ${token()}` } : {},
   }, timeoutMs);
@@ -362,32 +374,8 @@ export class LocalSource implements Source {
     },
   };
 
-  async insights(range: Range): Promise<Insights> {
-    type Report = {
-      timeline?: { total_tokens?: number; total_cost_usd?: number; priced_turns?: number; unpriced_turns?: number; cost_basis?: string; total_cache_savings_usd?: number; providers?: { provider: string; total_cost_usd: number; priced_turns?: number; unpriced_turns?: number }[] };
-      roi_by_provider?: { provider: string; spend_usd: number; plan_usd: number; monthly_plan_usd?: number; multiplier: number }[];
-    };
-    type Heat = { days: { date: string; total_tokens: number; level: number }[]; stats: { active_days: number; current_streak: number } };
-    const [report, heat, projects] = await Promise.all([
-      get<Report>(`/api/v1/report?range=${range}`, 60000),
-      get<Heat>('/api/v1/activity/heatmap').catch(() => null),
-      get<ProjectReportRow[]>(`/api/v1/projects?range=${range}`).catch(() => []),
-    ]);
-    const t = report.timeline || {};
-    const roi = new Map((report.roi_by_provider || []).map((r) => [r.provider, r]));
-    return {
-      tokens: t.total_tokens ?? 0,
-      ...reportCost(t.total_cost_usd, t.priced_turns, t.unpriced_turns, t.cost_basis),
-      cacheSavedUsd: t.total_cache_savings_usd ?? 0,
-      days: (heat?.days || []).map((d) => ({ date: d.date, tokens: d.total_tokens, level: d.level })),
-      activeDays: heat?.stats.active_days ?? 0,
-      streak: heat?.stats.current_streak ?? 0,
-      agents: (t.providers || []).map((p) => {
-        const r = roi.get(p.provider);
-        return { name: p.provider, ...reportCost(p.total_cost_usd, p.priced_turns, p.unpriced_turns), planUsd: r?.monthly_plan_usd ?? r?.plan_usd ?? 0, multiplier: r && r.plan_usd > 0 ? r.multiplier : null };
-      }),
-      projects: projectTotals(projects),
-    };
+  async insights(range: Range, computer?: string): Promise<Insights> {
+    return insightsFrom(await this.command({ type: 'insights', range, everywhere: true, ...(computer ? { computer } : {}) }, 'insights', 60000));
   }
 
   async suggestion(current: Agent): Promise<Agent | null> {
@@ -661,7 +649,7 @@ export class LocalSource implements Source {
 
   async command(request: Record<string, unknown>, reply: string, timeoutMs?: number): Promise<Reply> {
     const answer = await doOnce(request, async (asked) => {
-      const got = await send<Reply>('/api/v1/command', 'POST', asked, timeoutMs);
+      const got = await lane.run(requestPriority(asked.type), () => send<Reply>('/api/v1/command', 'POST', asked, timeoutMs));
       if (got.type === 'error') throw new CommandError(got);
       return got;
     });
