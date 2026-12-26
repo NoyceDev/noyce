@@ -976,15 +976,8 @@ async fn taken_off_by_another_device_every_word_stays_and_he_can_start_over_from
 
         // Start over: the account is empty, with a new key that only this computer has.
         drop(one);
-        {
-            let empty = Cloud::new(1, 0).kept().clone();
-            let mut kept = cloud.kept();
-            let (now, up) = (kept.now, kept.up);
-            *kept = empty;
-            kept.computers = vec![id(2)];
-            (kept.now, kept.up) = (now, up);
-        }
-        let mut new = seat(2, 2, 0, 1);
+        cloud.starts_over(&id(2));
+        let mut new = seat(2, 2, 0, 2);
         new.devices.retain(|it| it.id == id(2));
         two.sit(Seat::In(Arc::new(new)));
         run(&cloud, &[&two], 60).await;
@@ -1052,6 +1045,52 @@ async fn let_in_again_it_asks_before_anything_takes_the_place_of_what_is_there()
     }
 }
 
+/// What a computer knows of the account was sealed with keys that are gone.
+async fn has_old_keys(it: Computer) -> Computer {
+    it.change(|db| {
+        for mut item in db.jake_items().unwrap() {
+            item.hashed = format!("old-{}", item.hashed);
+            db.jake_keep_item(&item).unwrap();
+        }
+    })
+    .await;
+    it.again().await
+}
+
+/// Everything he has here is what the account gets: it is empty, though it counts on.
+#[tokio::test]
+async fn started_over_on_a_computer_that_had_others_he_goes_on_there_without_a_question() {
+    alone!("started_over_on_a_computer_that_had_others_he_goes_on_there_without_a_question");
+    for had_him in [false, true] {
+        let (cloud, one, two) = two().await;
+        let (me, it) = if had_him { (1, one) } else { (2, two) };
+        cloud.starts_over(&id(me));
+        let it = has_old_keys(it).await;
+        let mut new = seat(me, 2, 0, 2);
+        new.devices.retain(|it| it.id == id(me));
+        it.sit(Seat::In(Arc::new(new)));
+        run(&cloud, &[&it], 60).await;
+        assert!(it.house.here() && it.knows("first").await, "{had_him}");
+        assert!(it.house.shown()["choose"].is_null() && it.house.shown()["trouble"].is_null());
+        assert!(cloud.read().contains_key("row/jake_message/first"));
+        assert!(!it.house.account.mark().old_copy);
+    }
+}
+
+/// The computer that started over has written nothing yet, and let this one in already.
+#[tokio::test]
+async fn let_in_after_a_start_over_the_old_copy_waits_though_the_account_is_empty() {
+    alone!("let_in_after_a_start_over_the_old_copy_waits_though_the_account_is_empty");
+    let (cloud, _one, two) = two().await;
+    cloud.starts_over(&id(1));
+    cloud.kept().computers.push(id(2));
+    let two = has_old_keys(two).await;
+    two.sit(Seat::In(Arc::new(seat(2, 2, 0, 2))));
+    run(&cloud, &[&two], 60).await;
+    assert!(!two.house.here() && two.knows("first").await);
+    assert_eq!(two.house.shown()["choose"], "which");
+}
+
 /// He was started over at another computer while this one was off.
 #[tokio::test]
 async fn left_behind_and_back_the_old_copy_does_not_run_beside_him() {
@@ -1062,15 +1101,7 @@ async fn left_behind_and_back_the_old_copy_does_not_run_beside_him() {
     };
     two.sit(Seat::Cannot);
     run(&cloud, &[&one, &two], 5).await;
-    // What it knows was sealed with keys that are gone.
-    two.change(|db| {
-        for mut it in db.jake_items().unwrap() {
-            it.hashed = format!("old-{}", it.hashed);
-            db.jake_keep_item(&it).unwrap();
-        }
-    })
-    .await;
-    let two = two.again().await;
+    let two = has_old_keys(two).await;
     two.sit(Seat::In(place));
     both(&cloud, &one, &two).await;
     assert_eq!(two.house.shown()["choose"], "which");

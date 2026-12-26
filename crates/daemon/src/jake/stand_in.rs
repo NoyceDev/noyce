@@ -216,6 +216,19 @@ impl Cloud {
         id(number)
     }
 
+    /// `noyce_jake_start_over`, and the first key of the computer that did it.
+    pub(super) fn starts_over(&self, who: &str) {
+        let mut kept = self.kept();
+        kept.holder = None;
+        kept.epoch += 1;
+        kept.generation += 1;
+        kept.items.clear();
+        kept.inbox.clear();
+        kept.swept = kept.position;
+        kept.computers = vec![who.to_owned()];
+        kept.roster = 1;
+    }
+
     pub(super) fn waiting(&self) -> usize {
         self.kept().inbox.iter().filter(|it| !it.1).count()
     }
