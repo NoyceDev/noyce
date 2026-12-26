@@ -26,7 +26,9 @@ pub(crate) struct World {
 impl World {
     pub(crate) async fn new(chats: &[&str]) -> Self {
         let home = tempfile::tempdir().expect("dir");
-        let top = home.path().canonicalize().expect("path").join("app");
+        let base = home.path().canonicalize().expect("path");
+        // Git for Windows makes no worktree below a `\\?\` path.
+        let top = PathBuf::from(noyce_platform::workspaces::display_path(&base)).join("app");
         std::fs::create_dir(&top).expect("top");
         git(&top, &["init", "-q", "-b", "main"]);
         git(&top, &["config", "core.autocrlf", "false"]);
@@ -276,7 +278,12 @@ async fn a_turn_in_two_folders_says_where_the_work_is() {
         let turn = world.quiet(CHAT).await;
         let note = turn.note.expect("note");
         assert!(note.contains("Its work is there"), "{note}");
-        assert!(note.contains(&*tree.to_string_lossy()), "{note}");
+        // Git writes a Windows folder with `/`.
+        let said = |it: &str| it.replace('\\', "/");
+        assert!(
+            said(&note).contains(&said(&tree.to_string_lossy())),
+            "{note}"
+        );
         assert!(turn.before.is_some() && turn.after.is_none());
         assert_eq!(Path::new(&turn.top), world.top, "the way back stays");
     }
